@@ -20,6 +20,7 @@ test "conversation work is off by default and can be enabled on this Mac" {
 }
 
 test "sign out asks first" {
+    tap("nav-hub")
     tap("sign-out")
     expect(element("sign-out-dialog").exists)
     tap("cancel-sign-out")
@@ -39,7 +40,7 @@ test "dictation shows its key, language and permissions" {
 test "choosing a dictation key stores its name" {
     handle("appear")
     advance(20)
-    scroll(300)
+    tap("nav-dictation")
     select("dictation-key", 2)
     advance(20)
     expectCall("app.setSetting", args: ["dictationKey", "function"])
@@ -129,6 +130,16 @@ test "the Mac message layout shows the protected reply with no placement control
     expect(element("message-block-answer").exists)
     expect(!element("placement-core/message.answer-body").exists)
     expectCall("app.editSecondaryPlacement", count: 0)
+}
+
+test "the settings column lists the Mac's pages, scrolls to one and filters by the search" {
+    handle("appear")
+    advance(20)
+    expect(element("nav-thisMac").exists && element("nav-hub").exists && element("sec-hub").exists)
+    tap("nav-dictation")
+    expect(state("section") == "dictation" && element("dictation-key").exists)
+    set(query: "zzz-no-such-page")
+    expect(!element("nav-hub").exists && element("nav-empty").exists)
 }
 
 test "the direction badge has only Show and Hide in Conversation Rows" {
