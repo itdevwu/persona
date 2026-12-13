@@ -117,18 +117,35 @@ component SetCard() {
 }
 
 component SetTitle(text) {
-    Text(text).font(size: 14, weight: .semibold).color(cInk).margin(leading: 35, trailing: 31, top: 22, bottom: 5)
+    Text(text).font(size: 13.5, weight: .semibold).color(cInk).margin(leading: 35, trailing: 31, top: 16, bottom: 16)
 }
 
 component NavPage(title, icon, selected) {
     ZStack(alignment: .leading) {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(icon).frame(width: 14, height: 14).color(selected ? cAccentInk : cInk2)
-            Text(title).font(size: 14).color(selected ? cAccentInk : cNav).lineLimit(1)
+            Text(title).font(size: 13, weight: selected ? .medium : .regular).color(selected ? cAccentInk : cInk2).lineLimit(1)
             Spacer()
-        }.padding(h: 8).frame(height: 30).fillWidth().background(selected ? cHover2 : color(cHover2, opacity: 0)).cornerRadius(6)
-        if selected { Rect().fill(cAccent).cornerRadius(1).frame(width: 2, height: 16).margin(leading: -3) }
-    }.frame(height: 30).fillWidth()
+        }.padding(h: 10).frame(height: 28).fillWidth().background(selected ? cHover2 : color(cHover2, opacity: 0)).cornerRadius(6)
+        if selected { Rect().fill(cAccent).cornerRadius(1).frame(width: 2, height: 14).margin(leading: 0) }
+    }.frame(height: 28).fillWidth()
+}
+
+component SettingsChip(title, symbol) {
+    HStack(spacing: 6) {
+        Image(symbol).frame(width: 11, height: 11).color(cInk2)
+        Text(title).font(size: 12, weight: .medium).color(cInk2).lineLimit(1)
+    }.padding(h: 9).frame(height: 28).background(cInset).cornerRadius(8)
+}
+
+component SetRow(title, subtitle = "", trailing = "") {
+    HStack(spacing: 12) {
+        VStack(spacing: 2, alignment: .leading) {
+            Text(title).font(size: 13).color(cInk).lineLimit(1).frame(height: 20)
+            if subtitle != "" { Text(subtitle).font(size: 11.5).color(cInk3).lineLimit(2).frame(height: 16) }
+        }.grow()
+        if trailing != "" { Text(trailing).font(size: 11.5).color(cInk3).lineLimit(1) }
+    }.padding(h: 16, v: 10).fillWidth().border(cLine, bottom: 1)
 }
 
 component PermissionRow(title, granted, kind) {
@@ -143,13 +160,13 @@ component PermissionRow(title, granted, kind) {
 }
 
 component SwitchRow(title, subtitle = "", on, name) {
-    HStack(spacing: 10) {
+    HStack(spacing: 12) {
         VStack(spacing: 2, alignment: .leading) {
-            Text(title)
-            if subtitle != "" { Text(subtitle).font(.caption).color(.secondary) }
+            Text(title).font(size: 13).color(cInk).lineLimit(1).frame(height: 20)
+            if subtitle != "" { Text(subtitle).font(size: 11.5).color(cInk3).lineLimit(2).frame(height: 16) }
         }.grow()
-        Toggle(value: on).onTap { emit("change", name, !on) }.accessibilityLabel(title).id("switch-\(name)")
-    }.padding(h: 14, v: 10)
+        SwitchFace(on: on).onTap { emit("change", name, !on) }.accessibilityLabel(title).id("switch-\(name)")
+    }.padding(h: 16, v: 10).fillWidth().border(cLine, bottom: 1)
 }
 
 component ConversationTreePreview(expanded, selected) {
@@ -204,16 +221,19 @@ ZStack {
         HStack(spacing: 0, alignment: .top) {
             VStack(spacing: 0, alignment: .leading) {
                 Text(l10n("Nav.Settings")).font(size: 15, weight: .semibold).color(cInk).padding(leading: 5).frame(height: 20).margin(top: 31)
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     Image("magnifyingglass").frame(width: 13, height: 13).color(cInk3)
-                    TextField(l10n("Settings.Search"), text: $query).font(size: 13).grow().id("settings-search")
-                }.padding(h: 11).frame(height: 33).fillWidth().background(cSurface).border(cLineStrong, 1).cornerRadius(8).margin(top: 13)
-                VStack(spacing: 0, alignment: .leading) {
+                    TextField(l10n("Settings.Search"), text: $query).font(size: 12.5).grow().id("settings-search")
+                    Text(l10n("Settings.SearchKey")).font(size: 10, weight: .medium).color(cInk3).frame(width: 29, height: 19).background(cInset).cornerRadius(6)
+                }.padding(h: 10).frame(height: 32).fillWidth().background(cSurface).cornerRadius(8).margin(top: 10)
+                VStack(spacing: 10, alignment: .leading) {
                     for g in navGroups key g {
                         if count(filter(shown(), x => x.group == g)) > 0 {
-                            Text(l10n(g)).font(size: 12).color(cInk3).padding(leading: 8).frame(height: 16).margin(top: 9, bottom: 3)
-                            for x in slice(filter(shown(), x => x.group == g), 0, 12) key x.id {
-                                NavPage(title: l10n(x.title), icon: x.icon, selected: section == x.id).onTap { emit("go", x.id) }.id("nav-\(x.id)")
+                            VStack(spacing: 2, alignment: .leading) {
+                                Text(l10n(g)).font(size: 11, weight: .medium).color(cInk3).padding(leading: 10).frame(height: 19)
+                                for x in slice(filter(shown(), x => x.group == g), 0, 12) key x.id {
+                                    NavPage(title: l10n(x.title), icon: x.icon, selected: section == x.id).onTap { emit("go", x.id) }.id("nav-\(x.id)")
+                                }
                             }
                         }
                     }
@@ -222,11 +242,19 @@ ZStack {
                 Spacer()
             }.padding(h: 11).frame(width: 227).fillHeight().background(cInset).border(cLine, trailing: 1)
             VStack(spacing: 0, alignment: .leading) {
-                VStack(spacing: 4, alignment: .leading) {
-                    Text(l10n(pageOf(section).title)).font(size: 20, weight: .semibold).color(cInk).lineLimit(1).id("page-title")
-                    Text(l10n("Settings.Summary.\(section)")).font(size: 13).color(cInk3).lineLimit(1)
-                }.padding(leading: 31, trailing: 30, top: 27).frame(height: 96, alignment: .topLeading).fillWidth()
-                Rect().fill(cLine).frame(height: 1).margin(h: 31)
+                HStack(alignment: .top) {
+                    VStack(spacing: 4, alignment: .leading) {
+                        Text(l10n(pageOf(section).title)).font(size: 20, weight: .semibold).color(cInk).lineLimit(1).id("page-title")
+                        Text(l10n("Settings.Summary.\(section)")).font(size: 13).color(cInk3).lineLimit(1)
+                    }
+                    Spacer()
+                    HStack(spacing: 6) {
+                        SettingsChip(title: l10n("Settings.ModifiedOnly"), symbol: "line.3.horizontal.decrease").id("modified-only")
+                        SettingsChip(title: l10n("Settings.ScrollAll"), symbol: "list.bullet").id("scroll-all")
+                        SettingsChip(title: l10n("Settings.FullScreen"), symbol: "arrow.up.left.and.arrow.down.right").id("full-screen")
+                    }
+                }.padding(leading: 31, trailing: 30, top: 27).frame(height: 96, alignment: .top).fillWidth()
+                Rect().fill(color(cLine, opacity: 0.75)).frame(height: 1).margin(h: 31)
                 if error != "" { ErrorBanner(text: l10n("Error.\(error)")).id("error") }
                 ScrollView {
                     VStack(spacing: 0, alignment: .leading) {
@@ -239,7 +267,7 @@ ZStack {
                         }
                         SetTitle(text: l10n("Appearance.Title")).id("sec-appearance")
                         SetCard {
-                            Row(title: l10n("Appearance.IconsNavigation"))
+                            SetRow(title: l10n("Appearance.IconsNavigation"))
                             SwitchRow(title: l10n("Appearance.ConversationTree"), subtitle: l10n("Appearance.ConversationTreeNote"),
                                       on: settings.conversationTree == true, name: "conversationTree")
                             HStack(spacing: 10) {
@@ -271,12 +299,12 @@ ZStack {
                                     }.padding(h: 14, v: 10)
                                 }
                                 if (recommendation.status ?? "") != "" {
-                                    Row(title: l10n(recommendation.status ?? "")).id("recommendation-status")
+                                    SetRow(title: l10n(recommendation.status ?? "")).id("recommendation-status")
                                 }
                             }
                         }
                         SetCard {
-                            Row(title: l10n("Layout.Header"))
+                            SetRow(title: l10n("Layout.Header"))
 
                             HStack(spacing: 10) {
                                 Text(l10n("Layout.Terminal")).grow()
@@ -292,7 +320,7 @@ ZStack {
                                     .disabled(placements.status != "ready" || !placements.hasOverride).id("restore-placement")
                             }.padding(h: 14, v: 8)
                             if placementStatus() != "" {
-                                Row(title: l10n("Layout.\(placementStatus())")).id("placement-status")
+                                SetRow(title: l10n("Layout.\(placementStatus())")).id("placement-status")
                             }
                             if placements.canRetry {
                                 HStack {
@@ -302,8 +330,8 @@ ZStack {
                             }
                         }
                         SetCard {
-                            Row(title: l10n("Layout.MessageBlocks"))
-                            Row(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
+                            SetRow(title: l10n("Layout.MessageBlocks"))
+                            SetRow(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
                         }
                         for region in slice(secondaryLayout, 0, 3) key region.id {
                             Card {
@@ -341,7 +369,7 @@ ZStack {
                                         }
                                     }
                                     if (region.status == "ready" ? region.feedback : region.status) != "" {
-                                        Row(title: l10n("Layout.\(region.status == "ready" ? region.feedback : region.status)")).id("secondary-layout-status")
+                                        SetRow(title: l10n("Layout.\(region.status == "ready" ? region.feedback : region.status)")).id("secondary-layout-status")
                                     }
                                     HStack(spacing: 10) {
                                         Text(l10n("Layout.Scope")).font(.caption).color(.secondary).grow()
@@ -376,9 +404,9 @@ ZStack {
                                 }
                             }
                             if savedPromptStatus() != "" {
-                                Row(title: l10n("Layout.\(savedPromptStatus())")).id("saved-prompt-status")
+                                SetRow(title: l10n("Layout.\(savedPromptStatus())")).id("saved-prompt-status")
                             } else if count(savedPromptLayout.prompts) == 0 {
-                                Row(title: l10n("Layout.NoSavedPrompts"))
+                                SetRow(title: l10n("Layout.NoSavedPrompts"))
                             } else {
                                 Text(l10n("Layout.FindPrompts")).font(.caption).color(.secondary).padding(h: 14, v: 8)
                             }
@@ -422,8 +450,8 @@ ZStack {
                         }
                         SetTitle(text: l10n("Settings.Hub")).id("sec-hub")
                         SetCard {
-                            Row(title: l10n("Settings.HubAddress"), trailing: settings.hub ?? "").id("hub")
-                            Row(title: l10n("Settings.Device"), trailing: settings.device ?? "").id("device")
+                            SetRow(title: l10n("Settings.HubAddress"), trailing: settings.hub ?? "").id("hub")
+                            SetRow(title: l10n("Settings.Device"), trailing: settings.device ?? "").id("device")
                             HStack {
                                 Spacer()
                                 SecondaryButton(title: l10n("Settings.SignOut")).onTap { confirmSignOut = true }.background(.red).color(.white).id("sign-out")
@@ -431,7 +459,7 @@ ZStack {
                         }
                         SetTitle(text: l10n("Settings.More")).id("sec-more")
                         SetCard {
-                            Row(title: l10n("Settings.Advanced"), subtitle: l10n("Settings.AdvancedNote")).onTap { app.openWeb("/settings") }.id("advanced")
+                            SetRow(title: l10n("Settings.Advanced"), subtitle: l10n("Settings.AdvancedNote")).onTap { app.openWeb("/settings") }.id("advanced")
                         }
                     }.padding(bottom: 20)
                 }.grow()
