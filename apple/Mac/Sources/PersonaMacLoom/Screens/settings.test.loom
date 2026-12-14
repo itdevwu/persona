@@ -60,6 +60,7 @@ test "edits Terminal and restores only a saved override" {
     handle("appear")
     advance(20)
     expect(!element("terminal-placement").disabled && element("restore-placement").disabled)
+    scroll(300)
     select("terminal-placement", 1)
     advance(20)
     expectCall("app.editTerminalPlacement", args: ["more"], count: 1)

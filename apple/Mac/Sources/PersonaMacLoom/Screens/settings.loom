@@ -23,15 +23,18 @@ state confirmSignOut = false
 state section = "thisMac"
 state query = ""
 
+// Order follows the web's General page (web/src/views/settings-v2/GeneralPage.tsx: language and translation, the
+// main chat, then About) and its next preference pages: this Mac's basics, then dictation (the Mac's language and
+// voice input), Appearance and Interface layout, the hub connection, and More (the About slot) last.
 // The web's settings layout (web/src/views/settings/nav.ts): a 227 pt column with the title, a search that filters
 // the pages and the grouped pages, beside the selected page's title and summary above its sections. The Mac's own
 // settings are the pages here; every section stays in one scroll (the web's "scroll all" view), and a page in the
 // column scrolls to its section.
 let navPages = [
     ["id": "thisMac", "group": "Settings.GroupPreferences", "title": "Settings.General", "icon": "gearshape"],
+    ["id": "dictation", "group": "Settings.GroupPreferences", "title": "Dictation.Section", "icon": "mic"],
     ["id": "appearance", "group": "Settings.GroupPreferences", "title": "Appearance.Title", "icon": "sun.max"],
     ["id": "layout", "group": "Settings.GroupPreferences", "title": "Layout.Title", "icon": "square.grid.2x2"],
-    ["id": "dictation", "group": "Settings.GroupPreferences", "title": "Dictation.Section", "icon": "mic"],
     ["id": "hub", "group": "Settings.GroupSystem", "title": "Settings.Hub", "icon": "server.rack"],
     ["id": "more", "group": "Settings.GroupSystem", "title": "Settings.More", "icon": "ellipsis.circle"]
 ]
@@ -265,6 +268,29 @@ ZStack {
                             SwitchRow(title: l10n("Settings.Notifications"), on: settings.notifications == true, name: "notifications")
                             SwitchRow(title: l10n("Settings.Island"), subtitle: l10n("Settings.IslandNote"), on: settings.island == true, name: "island")
                         }
+                        SetTitle(text: l10n("Dictation.Section")).id("sec-dictation")
+                        SetCard {
+                            SwitchRow(title: l10n("Dictation.Enable"), subtitle: l10n("Dictation.EnableNote"), on: settings.dictation == true, name: "dictation")
+                            if settings.dictation == true {
+                                HStack(spacing: 10) {
+                                    Text(l10n("Dictation.Key")).grow()
+                                    Segments(titles: [l10n("Dictation.Key.rightOption"), l10n("Dictation.Key.rightCommand"), l10n("Dictation.Key.function")],
+                                             selected: max(0, indexOf(dictationKeys, settings.dictationKey ?? "rightOption")))
+                                        .onChange { emit("change", "dictationKey", dictationKeys[newValue]) }.frame(width: 300).id("dictation-key")
+                                }.padding(h: 14, v: 8)
+                                HStack(spacing: 10) {
+                                    Text(l10n("Dictation.Language")).grow()
+                                    Segments(titles: [l10n("Dictation.Language.auto"), "English", "中文", "日本語"],
+                                             selected: max(0, indexOf(dictationLanguages, settings.dictationLanguage ?? "auto")))
+                                        .onChange { emit("change", "dictationLanguage", dictationLanguages[newValue]) }.frame(width: 300).id("dictation-language")
+                                }.padding(h: 14, v: 8)
+                                SwitchRow(title: l10n("Dictation.Paste"), subtitle: l10n("Dictation.PasteNote"), on: settings.dictationPaste == true, name: "dictationPaste")
+                                PermissionRow(title: l10n("Dictation.Microphone"), granted: permissions.microphone == "granted", kind: "microphone")
+                                PermissionRow(title: l10n("Dictation.Speech"), granted: permissions.speech == "granted", kind: "speech")
+                                PermissionRow(title: l10n("Dictation.Accessibility"), granted: permissions.accessibility == true, kind: "accessibility")
+                                Text(l10n("Dictation.PrivacyNote")).font(.caption).color(.secondary).padding(h: 14, v: 8).id("dictation-privacy")
+                            }
+                        }
                         SetTitle(text: l10n("Appearance.Title")).id("sec-appearance")
                         SetCard {
                             SetRow(title: l10n("Appearance.IconsNavigation"))
@@ -423,29 +449,6 @@ ZStack {
                                     SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editSavedPrompt", "", "retry", savedPromptLayout.generation) }
                                         .id("retry-prompt-placement")
                                 }.padding(h: 14, v: 8)
-                            }
-                        }
-                        SetTitle(text: l10n("Dictation.Section")).id("sec-dictation")
-                        SetCard {
-                            SwitchRow(title: l10n("Dictation.Enable"), subtitle: l10n("Dictation.EnableNote"), on: settings.dictation == true, name: "dictation")
-                            if settings.dictation == true {
-                                HStack(spacing: 10) {
-                                    Text(l10n("Dictation.Key")).grow()
-                                    Segments(titles: [l10n("Dictation.Key.rightOption"), l10n("Dictation.Key.rightCommand"), l10n("Dictation.Key.function")],
-                                             selected: max(0, indexOf(dictationKeys, settings.dictationKey ?? "rightOption")))
-                                        .onChange { emit("change", "dictationKey", dictationKeys[newValue]) }.frame(width: 300).id("dictation-key")
-                                }.padding(h: 14, v: 8)
-                                HStack(spacing: 10) {
-                                    Text(l10n("Dictation.Language")).grow()
-                                    Segments(titles: [l10n("Dictation.Language.auto"), "English", "中文", "日本語"],
-                                             selected: max(0, indexOf(dictationLanguages, settings.dictationLanguage ?? "auto")))
-                                        .onChange { emit("change", "dictationLanguage", dictationLanguages[newValue]) }.frame(width: 300).id("dictation-language")
-                                }.padding(h: 14, v: 8)
-                                SwitchRow(title: l10n("Dictation.Paste"), subtitle: l10n("Dictation.PasteNote"), on: settings.dictationPaste == true, name: "dictationPaste")
-                                PermissionRow(title: l10n("Dictation.Microphone"), granted: permissions.microphone == "granted", kind: "microphone")
-                                PermissionRow(title: l10n("Dictation.Speech"), granted: permissions.speech == "granted", kind: "speech")
-                                PermissionRow(title: l10n("Dictation.Accessibility"), granted: permissions.accessibility == true, kind: "accessibility")
-                                Text(l10n("Dictation.PrivacyNote")).font(.caption).color(.secondary).padding(h: 14, v: 8).id("dictation-privacy")
                             }
                         }
                         SetTitle(text: l10n("Settings.Hub")).id("sec-hub")
