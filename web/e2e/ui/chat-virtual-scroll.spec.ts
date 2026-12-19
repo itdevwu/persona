@@ -493,6 +493,48 @@ async function scrollChatTo(page: Page, top: number) {
 
 const countAtLeast = (page: Page, n: number) => expect.poll(async () => (await metrics(page)).count, { timeout: 10_000 }).toBeGreaterThanOrEqual(n);
 
+/** A reply with a one-line block without a language and a `bash` block, as an Agent answers "how do I get in". */
+const CODE_REPLY = [
+  "Yes. The hub accepts SSH over the private network:",
+  "```\nssh someone@192.0.2.10\n```",
+  "Or from a script:",
+  "```bash\nssh someone@192.0.2.10\nuptime\n```",
+  "The service listens on port 22.",
+].join("\n\n");
+
+/**
+ * Each code block under `scope`: whether it is in a windowed row, whether its title bar is above its code, and the
+ * code lines something else is drawn over (#35341: a sticky head reads a row's layout position, not its transform).
+ */
+function codeBlockLayout(page: Page, scope: string) {
+  return page.evaluate((sel) => [...document.querySelectorAll<HTMLElement>(`${sel} [data-code-block]`)].map((block) => {
+    const head = block.querySelector<HTMLElement>(":scope > [data-code-head]")!;
+    const pre = block.querySelector<HTMLElement>(":scope > pre")!;
+    const covered: string[] = [];
+    const walker = document.createTreeWalker(pre, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const r of range.getClientRects()) {
+        if (!r.width || !r.height) continue;
+        const drawn = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (!drawn || !pre.contains(drawn)) covered.push(node.textContent ?? "");
+      }
+    }
+    return {
+      code: pre.textContent?.trim(),
+      windowed: Boolean(block.closest("[data-virtual-row]")),
+      headAboveCode: head.getBoundingClientRect().bottom <= pre.getBoundingClientRect().top + 1,
+      covered,
+    };
+  }), scope);
+}
+
+const CODE_DRAWN = [
+  { code: "ssh someone@192.0.2.10", windowed: true, headAboveCode: true, covered: [] },
+  { code: "ssh someone@192.0.2.10\nuptime", windowed: true, headAboveCode: true, covered: [] },
+];
+
 test.describe("chat bidirectional virtual scrolling", () => {
   test("desktop: bounded DOM, recycles rows both directions, and keeps the reading anchor", async ({ openVirtualChat }) => {
     const { page } = await openVirtualChat({});
@@ -759,6 +801,23 @@ test.describe("chat bidirectional virtual scrolling", () => {
       chars: longReply().length, paragraphs: 48, mounted: [blocks.mounted, top.mounted],
     }) });
   });
+
+  test("desktop: a code block in a windowed reply draws its title bar above its code", async ({ openVirtualChat }) => {
+    const items = conversation(60);
+    items.at(-1)!.text = CODE_REPLY;
+    const { page } = await openVirtualChat({ items });
+    await countAtLeast(page, 60);
+    await expect.poll(() => codeBlockLayout(page, '[data-line="seg:u60#0"]')).toEqual(CODE_DRAWN);
+  });
+
+  test("desktop: a code block in an oversized reply's windowed blocks draws its title bar above its code", async ({ openVirtualChat }) => {
+    const items = conversation(60, { longReplyTurn: 60 });
+    items.at(-1)!.text = `${items.at(-1)!.text}\n\n${CODE_REPLY}`;
+    const { page } = await openVirtualChat({ items });
+    await countAtLeast(page, 60);
+    await expect.poll(async () => page.locator("[data-virtual-blocks] [data-vblock] [data-code-block]").count()).toBe(2);
+    await expect.poll(() => codeBlockLayout(page, '[data-line="seg:u60#0"]')).toEqual(CODE_DRAWN);
+  });
 });
 
 test.describe("touch phone virtual scrolling", () => {
@@ -835,5 +894,13 @@ test.describe("touch phone virtual scrolling", () => {
     const end = await metrics(page);
     expect(end.mounted).toBeLessThan(end.count);
     await shot(page, "virtual-touch-dark.png");
+  });
+
+  test("touch: a code block in a windowed reply draws its title bar above its code", async ({ openVirtualChat }) => {
+    const items = conversation(60);
+    items.at(-1)!.text = CODE_REPLY;
+    const { page } = await openVirtualChat({ items, theme: "dark" });
+    await countAtLeast(page, 60);
+    await expect.poll(() => codeBlockLayout(page, '[data-line="seg:u60#0"]')).toEqual(CODE_DRAWN);
   });
 });

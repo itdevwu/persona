@@ -249,7 +249,9 @@ export function VirtualBlockList({
             data-vblock=""
             data-vblock-index={item.index}
             data-vblock-start={block.start}
-            style={{ position: "absolute", top: 0, left: 0, right: 0, transform: `translateY(${item.start - scrollMargin}px)` }}
+            // placed by `top`, not a transform: a code block's sticky title bar works from where the row is laid out, and a
+            // translated row is laid out at the list's top, so the bar would count as scrolled past and cover the code (#35341)
+            style={{ position: "absolute", top: item.start - scrollMargin, left: 0, right: 0 }}
           >
             {renderBlock(item.index)}
           </div>
