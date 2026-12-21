@@ -46,7 +46,7 @@ type latencyAggregate struct {
 func referenceLatency(events []latencyEvent) latencyWant {
 	ms := func(n int) time.Duration { return time.Duration(n) * time.Millisecond }
 	var got latencyWant
-	pause, onset, over, called, usefulFrom, handoverFrom := -1, -1, -1, -1, -1, -1
+	pause, onset, over, called, calledFrom, usefulFrom, handoverFrom := -1, -1, -1, -1, -1, -1, -1
 	awaitAudio := false
 	useful := func(from, at int) {
 		if from > usefulFrom && from >= 0 && ms(at-from) <= 10*time.Minute {
@@ -80,12 +80,12 @@ func referenceLatency(events []latencyEvent) latencyWant {
 			}
 			onset = -1
 		case "tool_call":
-			called = e.At
+			called, calledFrom = e.At, pause // the pause before the route, not one after it
 		case "tool_result":
 			got.Tool = append(got.Tool, e.At-called)
 			if got.Routes++; e.Code == "" {
 				got.RoutesOK++
-				useful(pause, e.At)
+				useful(calledFrom, e.At)
 			}
 		case "undeclared_call":
 			got.Routes++

@@ -57,14 +57,31 @@
         "routes": 2,
         "routes_ok": 1
       }
+    },
+    {
+      "name": "the user speaks again while a hub tool runs",
+      "events": [
+        {"at": 0, "kind": "voice"},
+        {"at": 100, "kind": "tool_call"},
+        {"at": 150, "kind": "voice"},
+        {"at": 400, "kind": "tool_result"}
+      ],
+      "want": {
+        "pause_to_first_audio": [],
+        "barge_in_to_clear": [],
+        "tool_round_trip": [300],
+        "first_useful_result": [400],
+        "routes": 1,
+        "routes_ok": 1
+      }
     }
   ],
   "aggregate": {
     "pause_to_first_audio": {"samples": 1, "p50_ms": 800, "p95_ms": 800},
     "barge_in_to_clear": {"samples": 1, "p50_ms": 350, "p95_ms": 350},
-    "tool_round_trip": {"samples": 2, "p50_ms": 100, "p95_ms": 200},
-    "first_useful_result": {"samples": 2, "p50_ms": 500, "p95_ms": 2100},
-    "routes": 6,
-    "routes_ok": 3
+    "tool_round_trip": {"samples": 3, "p50_ms": 200, "p95_ms": 300},
+    "first_useful_result": {"samples": 3, "p50_ms": 500, "p95_ms": 2100},
+    "routes": 7,
+    "routes_ok": 4
   }
 }
