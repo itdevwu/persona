@@ -114,9 +114,28 @@ type Occurrence struct {
 	OrganizerName string
 	// Private: the event is private in the owner's calendar: its title never goes into a notice.
 	Private bool
+	// Location is the in-person room or place name, when set.
+	Location string
+	// Attendees are display names of invited people (meeting room resources excluded), when available.
+	Attendees []string
 	// Declined: the owner declined this occurrence.
 	Declined bool
+	// Answer is the owner's answer to it otherwise: accepted, tentative or none yet; empty when the provider cannot say
+	// (taken as not answered). An auto-join rule reads it (docs/protocol/protocol.md "Auto-join rules").
+	Answer Answer
 }
+
+// Answer is the owner's answer to a calendar occurrence they did not decline (Occurrence.Declined says that).
+type Answer string
+
+const (
+	// AnswerAccepted: the owner accepted it (an organizer's own event counts as accepted).
+	AnswerAccepted Answer = "accepted"
+	// AnswerTentative: the owner said maybe.
+	AnswerTentative Answer = "tentative"
+	// AnswerNone: the owner has not answered yet.
+	AnswerNone Answer = "none"
+)
 
 // CalendarRead is a provider's calendar as read: its access, the open authorization's page while one is pending, and
 // the occurrences when ready.

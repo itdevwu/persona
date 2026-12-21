@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -6,15 +8,16 @@ import (
 	"errors"
 	"io"
 	"log"
-	"net"
-	"os"
-	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/bridgehub"
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -37,65 +40,6 @@ func wantCompanionSocketWake(t *testing.T, wake <-chan struct{}, want bool) {
 	if woke != want {
 		t.Fatalf("socket worker wake = %t, want %t", woke, want)
 	}
-}
-
-// testRuntimeHost keeps the fixture's data beside its endpoint, as in the default
-// installation. Hosted runner tests with separate directories pass both explicitly.
-func testRuntimeHost(t testing.TB, version, path string) *RuntimeHost {
-	t.Helper()
-	switch path {
-	case "":
-		path = RuntimeSocketPath()
-	case "runtime.sock":
-		return NewRuntimeHost(version, shortTempDir(t), path)
-	}
-	return NewRuntimeHost(version, filepath.Dir(path), path)
-}
-
-func lookupTestRuntime(reg *runtimeRegistry, id string) *runtimeConn {
-	reg.mu.Lock()
-	defer reg.mu.Unlock()
-	return reg.byRuntime(id)
-}
-
-// listenTestRuntime isolates the runtime protocol fixtures from the manager
-// and hook endpoints. Production starts runtime acceptance with its owner.
-func listenTestRuntime(ctx context.Context, rh *RuntimeHost) error {
-	owner := newSocketOwner(filepath.Join(filepath.Dir(rh.path), "test-node.run"), nil, rh.path)
-	if err := owner.check(ctx, rh.path, false, socketLockWait); err != nil {
-		return err
-	}
-	rh.start(ctx, nil)
-	rh.startAutoCompanions()
-	rh.bgWG.Go(func() {
-		defer owner.close(nil)
-		defer rh.stop()
-		owner.serve(ctx, rh.path, rh.logger.Printf, nil, func(c net.Conn, _ *socketBinding) {
-			rh.bgWG.Go(func() { rh.serve(ctx, c) })
-		})
-	})
-	return nil
-}
-
-func newNodeTestRuntime(n *Node, path string) *RuntimeHost {
-	rh := NewRuntimeHost(n.Version, n.dir, path)
-	rh.logger, rh.autoCompanions = n.logger, n.autoCompanions
-	if n.runtimes != nil {
-		rh.reg = n.runtimes
-	}
-	if rh.reg.logf == nil && n.logger != nil {
-		rh.reg.logf = n.logger.Printf
-	}
-	return rh
-}
-
-func listenNodeTestRuntime(ctx context.Context, n *Node, path string) (*RuntimeHost, error) {
-	rh := newNodeTestRuntime(n, path)
-	if err := listenTestRuntime(ctx, rh); err != nil {
-		return nil, err
-	}
-	rh.attach(n)
-	return rh, nil
 }
 
 func TestCompanionHelloTimeoutsShareSocketCheck(t *testing.T) {
@@ -129,7 +73,7 @@ func TestCompanionHelloWaitEndsWithLaunch(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
 				rh, wake := companionHelloTestHost(t.Context())
-				rh.opencode.instance = "builtin-test"
+				rh.opencode().instance = "builtin-test"
 				register := func() {
 					conn, hello := startOpencodeHello(t, ctx, rh, opencodeRuntimeID, "builtin-test")
 					if err := <-hello; err != nil {
@@ -145,9 +89,9 @@ func TestCompanionHelloWaitEndsWithLaunch(t *testing.T) {
 					rh.pipe = `\\.\pipe\persona-test-runtime`
 				}
 				exited := make(chan struct{})
-				rh.opencode.mu.Lock()
-				stop := rh.opencode.hello.watch(ctx, rh, exited)
-				rh.opencode.mu.Unlock()
+				rh.opencode().mu.Lock()
+				stop := rh.opencode().hello.watch(ctx, rh, exited)
+				rh.opencode().mu.Unlock()
 				defer stop()
 				switch reason {
 				case "registered after start":
@@ -177,8 +121,8 @@ func TestCompanionHelloIgnoresExternalAndPreviousInstances(t *testing.T) {
 		var previous companionHello
 		stopPrevious := previous.watch(ctx, rh, nil)
 		stopPrevious()
-		rh.opencode.instance = "current"
-		defer rh.opencode.hello.watch(ctx, rh, nil)()
+		rh.opencode().instance = "current"
+		defer rh.opencode().hello.watch(ctx, rh, nil)()
 		for _, id := range []string{opencodeRuntimeID + "-external", opencodeRuntimeID} {
 			conn, hello := startOpencodeHello(t, ctx, rh, id, "previous")
 			defer conn.Close()
@@ -189,30 +133,6 @@ func TestCompanionHelloIgnoresExternalAndPreviousInstances(t *testing.T) {
 		synctest.Sleep(companionHelloGrace)
 		wantCompanionSocketWake(t, wake, true)
 	})
-}
-
-// sharedHost is a resident node's runtime host on a short temp socket, listening until the test ends.
-func sharedHost(t *testing.T) *RuntimeHost {
-	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "jrh")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	rh := testRuntimeHost(t, "test", filepath.Join(dir, "runtime.sock"))
-	rh.logger = log.New(io.Discard, "", 0)
-	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	if err := listenTestRuntime(ctx, rh); err != nil {
-		t.Fatal(err)
-	}
-	return rh
-}
-
-func (f *fakeRuntime) hubStates() []bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return slices.Clone(f.hubs)
 }
 
 // A resident node's runtimes connect before any hub does and stay connected while the hub reconnects: the next
@@ -287,12 +207,6 @@ func TestRuntimeOwnSocketWithoutResidentNode(t *testing.T) {
 	}
 }
 
-func detachTestHub(rh *RuntimeHost, n *Node) {
-	if b := rh.hub.Snapshot(); b.Value() == n {
-		rh.detach(b)
-	}
-}
-
 func TestRuntimeBindingReplacedOnSameEndpoint(t *testing.T) {
 	n, _ := testNode(t)
 	rh := newNodeTestRuntime(n, "")
@@ -306,5 +220,52 @@ func TestRuntimeBindingReplacedOnSameEndpoint(t *testing.T) {
 	disconnect()
 	if rh.current() != nil {
 		t.Fatal("stale connection after detach")
+	}
+}
+
+// TestRuntimeHostBridgeRegistryWiring binds every bridgeDrivers row to state and
+// hooks; the exhaustive 9-driver table is in bridgehub and attach/detach in the
+// lifecycle/engine-shutdown tables.
+func TestRuntimeHostBridgeRegistryWiring(t *testing.T) {
+	rh := testRuntimeHost(t, "test", "runtime.sock")
+	if rh.bridges.Len() != len(bridgeDrivers) || len(bridgeDrivers) != 9 {
+		t.Fatalf("registry=%d rows=%d, want 9", rh.bridges.Len(), len(bridgeDrivers))
+	}
+	// Each typed accessor must return the registry-owned pointer, never a second state.
+	accessorState := map[string]any{
+		cursor.ECursorACPRuntimeID: rh.cursorACP(), agyDesktopRuntimeID: rh.agyDesktop(), kiroRuntimeID: rh.kiro(),
+		opencodeRuntimeID: rh.opencode(), agyRuntimeID: rh.agy(), proto.EnginePaseo: rh.paseo(),
+		proto.EngineOrca: rh.orca(), proto.EngineCindy: rh.cindy(), proto.EngineT3Code: rh.t3code(),
+	}
+	for _, d := range bridgeDrivers {
+		e, err := rh.bridges.Resolve(bridgehub.LocalKey(d.family))
+		if err != nil || e.Driver() != d.family || e.State() == nil || !e.HooksBound() || accessorState[d.family] != e.State() {
+			t.Fatalf("bridge %s not fully wired: err=%v entry=%+v", d.family, err, e)
+		}
+		e.Enable(false) // never-started host: disable/stop are safe no-ops
+		e.Stop("wiring test")
+	}
+	if _, err := rh.bridges.Resolve(bridgehub.LocalKey("missing")); !errors.Is(err, bridgehub.ErrNotFound) {
+		t.Fatalf("missing key error=%v, want bridgehub.ErrNotFound", err)
+	}
+}
+
+// TestRuntimeHostBridgeShapeIsOneRegistry pins W5-7: one bridgehub.Registry and
+// no per-driver bridge fields, so a ninth driver is a table row, not a struct field.
+func TestRuntimeHostBridgeShapeIsOneRegistry(t *testing.T) {
+	rt := reflect.TypeOf(RuntimeHost{})
+	legacy := map[string]bool{"paseo": true, "orca": true, "cindy": true, "t3code": true, "agy": true, "agyDesktop": true, "opencode": true, "kiro": true, "cursorACP": true}
+	registry, old := 0, 0
+	for i := 0; i < rt.NumField(); i++ {
+		f := rt.Field(i)
+		if f.Type == reflect.TypeOf(bridgehub.Registry{}) {
+			registry++
+		}
+		if legacy[f.Name] {
+			old++
+		}
+	}
+	if registry != 1 || old != 0 {
+		t.Fatalf("bridge fields registry=%d legacy=%d, want 1/0", registry, old)
 	}
 }

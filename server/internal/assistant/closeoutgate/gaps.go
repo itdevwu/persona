@@ -3,6 +3,7 @@ package closeoutgate
 import (
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Kind identifies one closeout gap. It is a plain string constant set rather
@@ -69,6 +70,7 @@ type Facts struct {
 	doneScoped, doneCriteriaMet           bool
 	doneFollowUpCovered, doneFindingBound bool
 	doneContradiction                     bool
+	briefClosed                           bool
 }
 
 // FactsBuilder constructs Facts.
@@ -104,6 +106,10 @@ func (b *FactsBuilder) Contradiction() *FactsBuilder {
 	b.f.doneContradiction = true
 	return b
 }
+func (b *FactsBuilder) BriefClosed(closed bool) *FactsBuilder {
+	b.f.briefClosed = closed
+	return b
+}
 func (b *FactsBuilder) Build() Facts { return b.f }
 
 // ReviewFacts describes the report version state.
@@ -115,6 +121,23 @@ type ReviewFacts struct {
 // NewReviewFacts builds the report-version fact set.
 func NewReviewFacts(present, current, confirmed bool, supervisor string) ReviewFacts {
 	return ReviewFacts{present: present, current: current, confirmed: confirmed, supervisor: supervisor}
+}
+
+// UnreportedInvestigation reports whether an investigation_findings payload is
+// an empty legacy placeholder without an active opt-in or report (no version,
+// confirmation, round, stale or required marker, report timestamp, reporting
+// worker, or finding items). Closeout-rejection bookkeeping alone does not
+// constitute a findings report.
+func UnreportedInvestigation(version, confirmed uint64, round int, stale, required bool, reportedAt time.Time, workerMachine, workerSession string, itemCount int) bool {
+	return version == 0 &&
+		confirmed == 0 &&
+		round == 0 &&
+		!stale &&
+		!required &&
+		reportedAt.IsZero() &&
+		workerMachine == "" &&
+		workerSession == "" &&
+		itemCount == 0
 }
 
 // ReviewRequired returns the single version gate gap when the findings report
@@ -159,8 +182,13 @@ func ForFinding(f Facts) []Gap {
 		}
 		if !(f.doneScoped && f.doneCriteriaMet) && !f.doneFollowUpCovered && !f.doneFindingBound {
 			if !f.doneScoped {
-				add(KindDoneUnscoped,
-					fmt.Sprintf("The next action %q is not bound to the task's done_when. Retry task_review with the done_evidence disposition and the gate auto-adds the exact next action to done_when; if done_when already holds six criteria, the evidence is recorded on the finding itself (finding-scoped). Do not use free text alone.", f.next))
+				if f.briefClosed {
+					add(KindDoneUnscoped,
+						fmt.Sprintf("The parent task is already closed so its done_when is frozen (do not call task_scope). Retry task_review(verdict=%q, findings_review=...) with non-empty done_evidence for %q to bind the evidence directly on the finding (finding-scoped), or reassign the finding to a supervised follow-up.", "findings", f.next))
+				} else {
+					add(KindDoneUnscoped,
+						fmt.Sprintf("The next action %q is not bound to the task's done_when. Retry task_review with the done_evidence disposition and the gate auto-adds the exact next action to done_when; if done_when already holds six criteria, the evidence is recorded on the finding itself (finding-scoped). Do not use free text alone.", f.next))
+				}
 			} else {
 				add(KindDoneEvidenceWeak,
 					fmt.Sprintf("Mark the exact done_when criterion %q met with the done_evidence and a supervisor check.", f.next))
@@ -179,7 +207,7 @@ func ForFinding(f Facts) []Gap {
 					fmt.Sprintf("Follow-up %q must have a supervisor. Supervise it with task_plan/task_review before handing the finding to it.", fu.id))
 			case fu.open && !fu.boundNext:
 				add(KindFollowUpUnbound,
-					fmt.Sprintf("Follow-up %q must carry the exact next action %q in its part_of/done_when/title/notes. Retry with the structured follow_up_todo_id disposition and the gate auto-sets part_of and appends the action to its notes.", fu.id, f.next))
+					fmt.Sprintf("Follow-up %q must be a usable supervised task. Check its start error and put the exact next action %q in its done_when, title or notes before retrying.", fu.id, f.next))
 			case !fu.open && !fu.completedMet:
 				add(KindFollowUpUnsupervised,
 					fmt.Sprintf("Follow-up %q is completed but does not prove the exact next action %q: give it a supervisor-met criterion or a bound completion.", fu.id, f.next))
@@ -215,6 +243,19 @@ func NewAcceptanceGap(source, text, fix string) AcceptanceGap {
 // Aggregate groups gaps with findings first and renders one complete,
 // copy-ready refusal. It returns "" when there are no gaps.
 func Aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap) string {
+	return aggregate(reviewGap, findingGaps, acceptance, `Then call task_review(verdict="accepted") again with the matching disposition and checks. Nothing was written by this refusal.`)
+}
+
+// AggregateFor renders a findings review refusal for an open or closed parent.
+func AggregateFor(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, briefClosed bool) string {
+	retry := `Then call task_review(verdict="findings", findings_review=...) again with the matching disposition. The review was not recorded.`
+	if briefClosed {
+		retry += " The parent task is already closed, so do not call task_scope."
+	}
+	return aggregate(reviewGap, findingGaps, acceptance, retry)
+}
+
+func aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap, retry string) string {
 	total := len(findingGaps) + len(acceptance)
 	if reviewGap.kind != "" {
 		total++
@@ -237,6 +278,6 @@ func Aggregate(reviewGap Gap, findingGaps []Gap, acceptance []AcceptanceGap) str
 		n++
 		fmt.Fprintf(&b, "%d. [acceptance:%s] %s\n   Fix: %s\n", n, g.source, g.text, g.fix)
 	}
-	b.WriteString("Then call task_review(verdict=\"accepted\") again with the matching disposition and checks. Nothing was written by this refusal.")
+	b.WriteString(retry)
 	return b.String()
 }

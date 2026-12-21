@@ -62,7 +62,7 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			s.purposeHealth.releaseShared(shared)
 		})
 	}
-	return client.WithCallResult(func(reply ai.Reply, err error, shortBudget bool) {
+	report := func(reply ai.Reply, err error, shortBudget bool, sample db.JudgeSample) {
 		u := reply.Usage
 		var cliQuota *ModelQuotaError
 		var cliRateLimit *modelRateLimitError
@@ -76,6 +76,10 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 				s.terminalCooldown.ReleaseProbe(terminalKey, terminalToken)
 			}
 			s.purposeHealth.releaseShared(shared)
+			if purpose == judgePurpose {
+				sample.State = "excluded"
+				s.writeJudge(sample)
+			}
 			return
 		}
 		// Best-effort calls with a short timeout budget (< ai.MinNormalTimeoutBudget) have a
@@ -97,17 +101,21 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			}
 			s.recordTerminalOutcome(terminalKey, terminalProbe, terminalToken, err)
 		}
-		result := "ok"
+		result, level := "ok", "INFO" // the line states its level: an error report takes only ERROR (errreport.lineLevel)
 		if bestEffortTimeout {
-			result = "timeout_fallback"
+			result, level = "timeout_fallback", "WARN" // the planned give-up above, not a failure
 		} else if err != nil {
-			result = "error"
+			result, level = "error", "ERROR"
 		}
 		model := cmp.Or(reply.Model, c.Model)
-		s.host.Logf("model_usage purpose=%q operation=%q route=%s provider=%q model=%q result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
-			purpose, operation, route, provider, model, result, u != (ai.Usage{}),
+		s.host.Logf("%s model_usage purpose=%s operation=%s route=%s provider=%s model=%s result=%s usage_reported=%t input_tokens=%d output_tokens=%d cache_read_input_tokens=%d cache_creation_input_tokens=%d%s",
+			level, textfmt.LogIdent(purpose), textfmt.LogIdent(operation), route, textfmt.LogIdent(provider), textfmt.LogIdent(model), result, u != (ai.Usage{}),
 			u.InputTokens, u.OutputTokens, u.CacheReadInputTokens, u.CacheCreationInputTokens, modelUsageError(err))
 		if bestEffortTimeout && u == (ai.Usage{}) {
+			if purpose == judgePurpose {
+				sample.State = "excluded"
+				s.writeJudge(sample)
+			}
 			return
 		}
 		st := s.ModelUsageStore()
@@ -115,17 +123,21 @@ func (s *Component) countedClientWithHealth(purpose, operation, provider string,
 			return
 		}
 		at := time.Now()
-		call := db.ModelCall{Purpose: purpose, Route: route, Provider: provider, Model: model,
+		call := db.ModelCall{Judge: sample, Purpose: purpose, Route: route, Provider: provider, Model: model,
 			Failed: err != nil && !bestEffortTimeout, InputTokens: int64(u.InputTokens), OutputTokens: int64(u.OutputTokens),
 			CacheReadInputTokens: int64(u.CacheReadInputTokens), CacheCreationInputTokens: int64(u.CacheCreationInputTokens)}
 		s.host.StartEventWrite(func() {
 			ctx, cancel := context.WithTimeout(s.host.RunCtx(), db.BackgroundWriteTimeout)
 			defer cancel()
-			if err := st.AddModelCall(ctx, at, call); err != nil {
+			if err := db.AddModelCallBatched(ctx, st, at, call); err != nil {
 				s.host.Logf("model_usage: count: %v", err)
 			}
 		})
-	})
+	}
+	if purpose == judgePurpose {
+		return judgeClient(client, operation, report)
+	}
+	return client.WithCallResult(func(reply ai.Reply, err error, short bool) { report(reply, err, short, db.JudgeSample{}) })
 }
 
 // recordTerminalOutcome feeds a finished call into the cross-purpose (provider, model) terminal cooldown. A

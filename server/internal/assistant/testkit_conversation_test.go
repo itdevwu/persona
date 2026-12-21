@@ -22,6 +22,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
@@ -80,49 +82,7 @@ var scopeSnapshot = livesnapshot.Scope
 
 func fitSnapshot(s prompts.Snapshot) string { return livesnapshot.Fit(s, snapshotBudget) }
 
-// bigSnapshot fills every section the snapshot can carry, in Chinese as the real one is (a character is three bytes,
-// the budget counts characters), with lines as long as the sources let them be (#3203).
-func bigSnapshot(now time.Time) prompts.Snapshot {
-	line := strings.Repeat("构建在等评审结论", 20) // 160 characters, the agents' line limit
-	agents := func(n int, machine string) []prompts.SnapshotAgent {
-		out := make([]prompts.SnapshotAgent, n)
-		for i := range out {
-			out[i] = prompts.SnapshotAgent{Label: "assistant › 整理发布说明", Machine: machine, Session: "01a1c3f3", Line: line,
-				Link: "http://hub.example:18660/s/hub-1/01a1c3f3", Plan: &prompts.SnapshotAgentPlan{Done: 2, Total: 5, Current: "跑全量测试"}}
-		}
-		return out
-	}
-	tasks := make([]prompts.SnapshotTask, 12)
-	for i := range tasks {
-		tasks[i] = prompts.SnapshotTask{ID: "todo_1", Title: "落一份很长的报告", State: "在做", Last: line[:80*3], Doing: line[:80*3]}
-	}
-	unaccepted := make([]prompts.SnapshotAccept, 8)
-	for i := range unaccepted {
-		unaccepted[i] = prompts.SnapshotAccept{Title: "上线了", Verdict: line[:120*3], Changed: line[:60*3], Since: now}
-	}
-	followups := make([]prompts.SnapshotFollowup, 8)
-	for i := range followups {
-		followups[i] = prompts.SnapshotFollowup{At: now.Add(time.Hour), Label: "看一眼构建结果"}
-	}
-	return prompts.Snapshot{
-		Now: now, Zone: "Asia/Shanghai",
-		Machines: []prompts.SnapshotMachine{{Name: "the hub machine", ID: "hub-1", Online: true}},
-		Needs:    agents(6, "hub-1"), Unread: agents(6, "build-1"), Awaiting: agents(4, "build-1"),
-		Waiting: agents(6, "build-2"), Done: agents(20, "build-3"), Muted: agents(4, "build-4"),
-		Working:  agents(12, "hub-1"),
-		Chats:    &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "发布群", Unread: 3, Preview: line[:40*3]}}, Other: []prompts.SnapshotChat{{Name: "运维群", Unread: 9}}},
-		Calendar: &prompts.SnapshotCalendar{Events: []prompts.SnapshotEvent{{Start: now, End: now.Add(time.Hour), Title: "周会"}}},
-		KB:       strings.Repeat("知识库条目很长很长。\n", 30), Tasks: tasks, Unaccepted: unaccepted, UnacceptedTotal: 12,
-		Approvals: []prompts.SnapshotApproval{{ID: "todo_2", Title: "合并", Stage: "CI 绿", Gate: "等你点头"}},
-		Plans:     []prompts.SnapshotPlan{{At: now, Titles: []string{"a", "b"}, Tasks: 2}},
-		Asked:     []prompts.SnapshotAsked{{TodoID: "todo_3", Question: "先发哪个？", At: now}},
-		Followups: followups, FollowupsTotal: 11, FollowingEnabled: true,
-		Following: []prompts.SnapshotFollowing{{Title: "跟进的报价", Where: "项目群", Who: "评审", Next: "再问一次", CheckAt: now}}, FollowingTotal: 1,
-		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1,
-		Missed: []prompts.SnapshotMiss{{At: now, Label: "清单", Why: line[:60*3]}}, MissedTotal: 1,
-		Notified: []prompts.SnapshotNotified{{At: now, Level: "P1", Title: "构建完成了"}, {At: now, Level: "P0", Title: "发布卡住了", Held: true}}, NotifiedTotal: 2,
-	}
-}
+var bigSnapshot = snapshottest.BigSnapshot
 
 var fitNow = time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
 
@@ -654,10 +614,19 @@ func convCode(err error) string { return codeOf(err) }
 func conversationSwitchTestSettle(t *testing.T, s *Service) {
 	t.Helper()
 	waitFor(t, "segment sweeps to finish", func() bool {
-		s.logical.mu.Lock()
-		defer s.logical.mu.Unlock()
-		return len(s.logical.running) == 0
+		return s.logicalHistory().SweepIdle()
 	})
+}
+
+// logicalTestDevices wraps physical devices with the logical projection bound to the service's singleton component,
+// replacing the old root-package logicalDevices literal the moved wrapper no longer names.
+func logicalTestDevices(d Devices, s *Service) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, s.logicalHistory())
+}
+
+// logicalTestDevicesBare wraps devices without a component for capability-only assertions that never read the index.
+func logicalTestDevicesBare(d Devices) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, nil)
 }
 
 type memConvSwitchTerminalStore struct {
@@ -1262,6 +1231,14 @@ func (e *guestExt) RecordNodeSent(_ context.Context, machine string, params json
 func (e *guestExt) MailAttachment(_ context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 	e.attachments = append(e.attachments, req)
 	return proto.MailAttachment{Filename: "statement.pdf", Mime: "application/pdf", Size: 4, Data: []byte("%PDF")}, nil
+}
+
+// settingsToolAs is persona_settings as conversation session on the server calls it: its text, and whether it refused.
+func settingsToolAs(ctx context.Context, s *Service, session string) func(args string) (string, bool) {
+	return func(args string) (string, bool) {
+		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: session})
+		return r.Content[0].Text, r.IsError
+	}
 }
 
 func guestService(t *testing.T) (*fakeHub, *Service, *guestExt) {
@@ -2109,8 +2086,8 @@ func triesOf(f *fakeHub, ids *[]string) []string {
 }
 
 func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg relayMsg) error {
-	if s.holdMainBackground(ctx, to, msg) {
-		return nil
+	if held, err := s.holdMainBackground(ctx, to, msg); held {
+		return err
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
 	if err != nil || res.Queued {
@@ -2170,93 +2147,71 @@ func savedRelay(t *testing.T, store *memStore, to string) relayMsg {
 	return state.Queue[to][0]
 }
 
-var testTimerServices struct {
-	mu sync.Mutex
-	m  map[testing.TB][]*Service
+// Timings can be set before constructing a service (including restarts),
+// or after it. Only this test's fixtures receive the immutable snapshots.
+// Callbacks never consult testing.TB or the registry.
+type testRelayFixtures struct {
+	mu     sync.Mutex
+	limits relayTimings
+	books  []*relayBook
 }
 
-// trackTestTimers records a Service whose background timers read package-level relay timing globals so
-// presenceTimes/ownerTurnTimes cleanups drain those timers before restoring globals even if registered later.
-func trackTestTimers(t testing.TB, s *Service) {
-	testTimerServices.mu.Lock()
-	if testTimerServices.m == nil {
-		testTimerServices.m = map[testing.TB][]*Service{}
+var relayFixtures sync.Map // testing.TB -> *testRelayFixtures
+
+func relayFixturesFor(t testing.TB) *testRelayFixtures {
+	v, loaded := relayFixtures.LoadOrStore(t, &testRelayFixtures{limits: defaultRelayTimings()})
+	if !loaded {
+		t.Cleanup(func() { relayFixtures.Delete(t) })
 	}
-	testTimerServices.m[t] = append(testTimerServices.m[t], s)
-	testTimerServices.mu.Unlock()
-	t.Cleanup(func() {
-		testTimerServices.mu.Lock()
-		list := slices.DeleteFunc(testTimerServices.m[t], func(cur *Service) bool { return cur == s })
-		if len(list) == 0 {
-			delete(testTimerServices.m, t)
-		} else {
-			testTimerServices.m[t] = list
-		}
-		testTimerServices.mu.Unlock()
-	})
+	return v.(*testRelayFixtures)
 }
 
-func stopTrackedTimers(t testing.TB) {
-	testTimerServices.mu.Lock()
-	services := slices.Clone(testTimerServices.m[t])
-	testTimerServices.mu.Unlock()
-	for _, s := range services {
-		s.stopSuperviseTimers()
-		s.stopQuietTimers()
-		waitAnsweredCardHooks(t, s)
+func bindRelayTimings(t testing.TB, b *relayBook) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	limits := f.limits
+	b.timingOverride.Store(&limits)
+	f.books = append(f.books, b)
+}
+
+func updateRelayTimings(t testing.TB, change func(*relayTimings)) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(&f.limits)
+	limits := f.limits
+	for _, b := range f.books {
+		b.timingOverride.Store(&limits)
 	}
 }
 
-// presenceTimes sets how long the owner counts as present and the longest a decision waits, for a test.
 func presenceTimes(t testing.TB, present, decision time.Duration) {
 	t.Helper()
-	oldPresent, oldDecision := ownerPresentFor, relayDecisionMax
-	ownerPresentFor, relayDecisionMax = present, decision
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerPresentFor, relayDecisionMax = oldPresent, oldDecision
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.present, l.decision = present, decision })
 }
 
-// ownerTurnTimes sets the owner-turn gate's safety limits for a test (#6394).
 func ownerTurnTimes(t *testing.T, startWait, max time.Duration) {
 	t.Helper()
-	oldStart, oldMax := ownerTurnStartWait, ownerTurnMax
-	ownerTurnStartWait, ownerTurnMax = startWait, max
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerTurnStartWait, ownerTurnMax = oldStart, oldMax
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.start, l.maxTurn = startWait, max })
 }
 
-// stopHolds stops the timers a test's held queues left.
 func stopHolds(t *testing.T, s *Service) {
 	t.Helper()
-	t.Cleanup(func() {
-		b := &s.relays
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		for id, tm := range b.holds {
-			tm.Stop()
-			delete(b.holds, id)
-		}
-	})
+	t.Cleanup(func() { stopRelayCallbacks(&s.relays) })
 }
 
-// quiesceRelaysBeforeRestore, at the test's end, waits for s's relay drains to end and stops the timers they and the test
-// armed (holds), so no drain of s runs on into the package vars a later cleanup or test writes.
+func stopRelayCallbacks(b *relayBook) {
+	b.holdCallbacks.Close(&b.mu, &b.holds)
+}
+
 func quiesceRelaysBeforeRestore(t testing.TB, s *Service) {
 	t.Helper()
 	t.Cleanup(func() {
+		stopRelayCallbacks(&s.relays)
 		waitFor(t, "relay drains to finish", func() bool {
 			s.relays.mu.Lock()
 			defer s.relays.mu.Unlock()
-			for id, timer := range s.relays.holds {
-				if timer != nil {
-					timer.Stop()
-				}
-				delete(s.relays.holds, id)
-			}
 			for _, active := range s.relays.draining {
 				if active {
 					return false

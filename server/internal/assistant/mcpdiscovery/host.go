@@ -37,17 +37,32 @@ type Host interface {
 	CaptureModules(ctx context.Context) context.Context
 	// ToolLanguage is the language the listed tools are described in.
 	ToolLanguage(ctx context.Context) string
-	// VisibleTools are the tools the session may list under visibility, described in language.
-	VisibleTools(ctx context.Context, machine, session string, assistant, guest bool, visibility assistantwire.ToolVisibilityDecision, language string) ([]proto.Tool, error)
+	// VisibleTools lists under visibility. For a watch the host can also return a private
+	// invalidation signal sampled before listing, or a zero watch when no scope is verified.
+	VisibleTools(ctx context.Context, machine, session string, assistant, guest bool, visibility assistantwire.ToolVisibilityDecision, language string, watch bool) ([]proto.Tool, TrackWatch, error)
 	// GuardDiscoveryCursor is base with what else the session's list depends on (its space, a page it writes, the
-	// dispatch guard's targets): a change of any of them changes the revision.
-	GuardDiscoveryCursor(ctx context.Context, machine, session string, assistant bool, base string) string
+	// dispatch guard's targets): a change of any of them changes the revision. It uses the same captured page-routine
+	// identity and grant as VisibleTools; an identity-read error is returned rather than issuing a revision that could
+	// cache a list with the wrong page access. Discovery adds the catalog digest and visibility fingerprint afterwards.
+	GuardDiscoveryCursor(ctx context.Context, machine, session string, assistant bool, base string) (string, error)
 	// Heartbeat is how long a watch waits for a change before it lists again.
 	Heartbeat() time.Duration
 	// WatchEvent observes a watch's waits and heartbeats; the root's tests read them.
 	WatchEvent(event string)
 	// Lang is the user's language, for the answer when the visibility policy cannot be read.
 	Lang(ctx context.Context) i18n.Lang
+}
+
+// TrackWatch wakes this listing only. The callback rechecks the original caller
+// after a signal, before even its timing can reach a former reader.
+type TrackWatch struct {
+	changed <-chan struct{}
+	current func() bool
+}
+
+// WatchTrack couples an invalidation signal to its live authorization check.
+func WatchTrack(signal <-chan struct{}, current func() bool) TrackWatch {
+	return TrackWatch{changed: signal, current: current}
 }
 
 // Component is the discovery on a Host. It holds no state, so the root makes one on each use.

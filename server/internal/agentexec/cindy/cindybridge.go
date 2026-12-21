@@ -59,10 +59,11 @@ type cindyBridge struct {
 }
 
 type cindyAsk struct {
-	cindyID string
-	reqID   string
-	cancel  context.CancelFunc
-	retryAt time.Time
+	cindyID  string
+	reqID    string
+	cancel   context.CancelFunc
+	retryAt  time.Time
+	decision agentjson.Object
 }
 
 type cindyDBRow struct {
@@ -121,7 +122,7 @@ func (b *cindyBridge) run(ctx context.Context, version string) error {
 		"agent":     "claude",
 		"version":   version,
 		"instance":  agentutil.NewUUID(),
-		"caps":      agentjson.Object{"send": w, "interrupt": w, "start": w, "resume": w, "close": w, "modes": w, "backend_workspace_root": w},
+		"caps":      agentjson.Object{"check_idle": true, "send": w, "interrupt": w, "start": w, "resume": w, "close": w, "modes": w, "backend_workspace_root": w},
 		"launchers": launchers,
 	}
 	if err := b.peer.Call(ctx, "runtime.hello", hello, nil); err != nil {
@@ -350,25 +351,36 @@ func (b *cindyBridge) refresh(ctx context.Context) error {
 	}
 	cindyOf := map[string]string{}
 	rowByID := map[string]cindyDBRow{}
-	waiting := map[string]string{}
+	livePrompts := map[string]bool{}
+	keepPrompts := map[string]bool{}
 	out := make([]agentjson.Object, 0, len(rows))
 	for _, r := range rows {
 		if r.ID == "" || r.Status == "archived" || r.Status == "deleted" {
 			continue
 		}
 		var pending []cindyPendingInteraction
+		pendingErr := false
 		if b.writable() {
-			_ = b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending)
+			if err := b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending); err != nil {
+				pendingErr = true
+			}
 		}
-		mapped, sid := mapCindySessionRow(r, running[r.ID], len(pending) > 0, aliases)
+		blocked := len(pending) > 0 || (pendingErr && b.hasAsk(r.ID))
+		mapped, sid := mapCindySessionRow(r, running[r.ID], blocked, aliases)
 		if sid == "" {
 			continue
 		}
 		out = append(out, mapped)
 		cindyOf[sid] = r.ID
 		rowByID[r.ID] = r
-		if len(pending) > 0 {
-			waiting[r.ID] = sid
+		if pendingErr {
+			keepPrompts[r.ID] = true
+		} else if len(pending) > 0 {
+			for _, p := range pending {
+				if p.RequestID != "" {
+					livePrompts[r.ID+"/"+p.RequestID] = true
+				}
+			}
 			b.syncPrompts(ctx, r.ID, sid, pending)
 		}
 	}
@@ -381,7 +393,7 @@ func (b *cindyBridge) refresh(ctx context.Context) error {
 			b.pushed = string(raw)
 		}
 	}
-	b.prunePrompts(ctx, waiting)
+	b.prunePrompts(ctx, livePrompts, keepPrompts)
 	return nil
 }
 
@@ -422,4 +434,33 @@ func (b *cindyBridge) loadSessions(ctx context.Context) ([]cindyDBRow, map[strin
 		return rows, running, aliases, err
 	}
 	return nil, nil, nil, errors.New("no Cindy endpoint or database")
+}
+
+// The presentation list can fall back to a database or omit live state on
+// failure. Only an explicit runtime answer can authorize a handover.
+func (b *cindyBridge) checkIdle(ctx context.Context) bool {
+	if !b.writable() || b.http == nil {
+		return false
+	}
+	var live []struct {
+		ID      string `json:"sessionId"`
+		Running *bool  `json:"isTurnRunning"`
+	}
+	if err := b.postJSON(ctx, "/api/runtime/sessions", agentjson.Object{}, &live); err != nil || live == nil {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, r := range live {
+		if r.ID == "" || seen[r.ID] || r.Running == nil || *r.Running {
+			return false
+		}
+		seen[r.ID] = true
+		var pending []cindyPendingInteraction
+		if err := b.postJSON(ctx, "/api/interactions/pending", agentjson.Object{"sessionId": r.ID}, &pending); err != nil || pending == nil || len(pending) != 0 {
+			return false
+		}
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return len(b.asks) == 0
 }

@@ -10,7 +10,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/ai"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -77,8 +79,14 @@ const ModelNoAPIStatus = "status_no_api"
 
 // modelRunAgentSupported reports whether a launcher running agent can answer API-kind background purposes via
 // model.run with strict zero-tool, zero-MCP, zero-hook, and no-session-persistence isolation (#12027).
+// An empty agent leaves the source/provenance checks to decide; a known family is admitted only when its
+// DriverDescriptor declares the ModelRun behavior.
 func modelRunAgentSupported(agent string) bool {
-	return agent == "" || agent == "claude" || agent == "codex" || agent == "agy"
+	if agent == "" {
+		return true
+	}
+	d, ok := agentdesc.DescriptorForFamily(agent)
+	return ok && d.Behaviors.ModelRun
 }
 
 // modelRunSourceSupported reports whether a launcher with the given source, agent, and built-in companion provenance
@@ -176,7 +184,11 @@ func MessagesAPI(api string) bool { return api == "" || api == "messages" }
 // ones without an address, a default model or a key are skipped. "" when there is none.
 func FallbackAPIProviderFrom(stored []StoredLauncher, hidden []string) string {
 	usable := func(l StoredLauncher) bool {
-		return !proto.IsExternalLauncher(l.Name) && !slices.Contains(hidden, l.Name) && l.BaseURL != "" && l.Model != "" && l.KeySealed != ""
+		if l.Kind == proto.KindFallback || proto.IsExternalLauncher(l.Name) || slices.Contains(hidden, l.Name) || l.BaseURL == "" || l.Model == "" || l.KeySealed == "" {
+			return false
+		}
+		_, unlisted := UnlistedGatewayModel(l, "")
+		return !unlisted
 	}
 	for _, l := range stored {
 		if l.Kind == "api" && usable(l) {
@@ -252,13 +264,23 @@ func (c *Component) ResolveModel(ctx context.Context, id string) (assistantwire.
 
 // ResolveModelRecord is resolveModel on id's record r when the caller has read it already (nil: it reads it).
 func (c *Component) ResolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, error) {
+	b, _, err := c.resolveModelRecord(ctx, id, r)
+	return b, err
+}
+
+// resolveModelRecord also returns the evaluated record, including the owner record of a shared purpose.
+func (c *Component) resolveModelRecord(ctx context.Context, id string, r *ModelRecord) (assistantwire.ModelBinding, ModelRecord, error) {
 	e := c.modelEvaluator(ctx)
 	p, err := e.definition(id)
 	if err != nil {
-		return assistantwire.ModelBinding{}, err
+		return assistantwire.ModelBinding{}, ModelRecord{}, err
 	}
 	result, err := e.evaluate(p, r, nil)
-	return result.effective, err
+	if err != nil {
+		return result.effective, result.record, err
+	}
+	result.effective, err = c.resolveConfiguredFamilyAlias(ctx, result.effective)
+	return result.effective, result.record, err
 }
 
 func LauncherProvider(name string) string {
@@ -285,8 +307,17 @@ func (s *Component) apiConfig(ctx context.Context, b assistantwire.ModelBinding,
 		c = s.legacyModelConfig(ctx, b.Provider)
 	} else if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
 		found := false
-		for _, l := range s.StoredLaunchers(ctx) {
+		stored := s.StoredLaunchers(ctx)
+		for _, l := range stored {
 			if l.Name == name {
+				if l.Kind == proto.KindFallback {
+					return s.fallbackAPIConfig(ctx, stored, name, b, connect)
+				}
+				if b.Model == "" {
+					if model, unlisted := UnlistedGatewayModel(l, ""); unlisted {
+						return c, i18n.Err("assistant-model_profiles.err_tier_model_not_listed", i18n.Args{"launcher": l.Name, "model": model})
+					}
+				}
 				if l.Kind != "api" && !MessagesAPI(l.API) {
 					break // no gateway the manager can call: its CLI answers on a computer (models_run.go)
 				}
@@ -451,7 +482,8 @@ func (c *Component) bindingFingerprint(ctx context.Context, b assistantwire.Mode
 		raw = append(raw, v...)
 	}
 	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
-		for _, l := range c.StoredLaunchers(ctx) {
+		stored := c.StoredLaunchers(ctx)
+		for _, l := range stored {
 			if l.Name == name {
 				l.GatewayCatalog = nil // discovery is catalog data, not a change of execution settings
 				v, _ := json.Marshal(l)
@@ -459,10 +491,46 @@ func (c *Component) bindingFingerprint(ctx context.Context, b assistantwire.Mode
 					v = []byte(l.ProcRevFor(l.KeySealed))
 				}
 				raw = append(raw, v...)
+				if l.Kind == proto.KindFallback {
+					for _, t := range fallback.Expand(managedLaunchersOf(stored), name, b.Model, b.Effort) {
+						raw = append(raw, []byte(c.bindingFingerprint(ctx, assistantwire.ModelBinding{Provider: t.Provider, Model: t.Model, Effort: t.Effort}, process))...)
+					}
+				}
 				break
 			}
 		}
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
+}
+
+func (s *Component) fallbackAPIConfig(ctx context.Context, stored []StoredLauncher, name string, b assistantwire.ModelBinding, connect bool) (ai.Config, error) {
+	var firstCfg ai.Config
+	hasFirst := false
+	hidden := s.HiddenLaunchers(ctx)
+	for _, t := range fallback.Expand(managedLaunchersOf(stored), name, b.Model, b.Effort) {
+		if _, unlisted := unlistedFallbackTarget(stored, t, b.Model); unlisted {
+			continue
+		}
+		if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && (proto.IsExternalLauncher(ln) || slices.Contains(hidden, ln)) {
+			continue
+		}
+		cfg, err := s.apiConfig(ctx, assistantwire.ModelBinding{Provider: t.Provider, Model: t.Model, Effort: t.Effort}, connect)
+		if err != nil || cfg.RunLauncher != "" || !cfg.Configured() {
+			continue
+		}
+		if !hasFirst {
+			firstCfg, hasFirst = cfg, true
+		}
+		if !connect {
+			return cfg, nil
+		}
+		if ai.HeldActive(cfg) == nil && !s.terminalCooldown.CoolingDown(terminalCooldownKey{Provider: t.Provider, Model: cmp.Or(cfg.Model, t.Model)}) && !s.viaMachineUnavailable(ctx, cfg.ViaMachine) {
+			return cfg, nil
+		}
+	}
+	if hasFirst {
+		return firstCfg, nil
+	}
+	return ai.Config{}, i18n.Err("assistant-models_launchers.err_fallback_no_target", i18n.Args{"name": name})
 }

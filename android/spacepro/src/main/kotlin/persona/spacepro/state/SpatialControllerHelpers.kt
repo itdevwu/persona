@@ -70,6 +70,15 @@ internal object SpatialHubEndpoints {
         val normalizedLive = PairingInputParser.normalizeUrl(liveUrl)
             ?.takeIf(HubScreenPage::isAllowedHubUrl)
             ?: return null
+        if (normalizedLive.startsWith("http://", ignoreCase = true) && PairingInputParser.isLoopbackUrl(normalizedLive)) {
+            return HubWebAccess(
+                hubUrl = normalizedLive,
+                bearerToken = token,
+                hubFingerprint = null,
+                systemTrusted = true,
+                loopbackPreferred = true,
+            )
+        }
         val liveSystemTrusted = fingerprint == null ||
             (HubScreenPage.originKey(normalizedLive)?.let { it in systemOrigins } == true)
         val loopbackHttp = allAllowedUrls
@@ -154,55 +163,74 @@ internal object SpatialParityCodecs {
      */
     fun mergeSessionItems(existing: List<Item>, incoming: List<Item>): List<Item> {
         if (incoming.isEmpty()) return existing
-        if (existing.isEmpty()) {
-            return if (incoming.size == 1) incoming else incoming.associateBy { it.id }.values.sortedBy { it.seq }
-        }
-        val lastExistingSeq = existing.last().seq
-        var existingSorted = true
-        for (i in 1 until existing.size) {
-            if (existing[i].seq < existing[i - 1].seq) {
-                existingSorted = false
-                break
-            }
-        }
-        if (existingSorted) {
-            var strictlyAfter = true
-            var prevSeq = lastExistingSeq
-            for (item in incoming) {
-                if (item.seq <= prevSeq) {
-                    strictlyAfter = false
+        if (existing.isEmpty() && incoming.size == 1) return incoming
+        if (existing.isNotEmpty()) {
+            val lastExistingSeq = existing.last().seq
+            var existingSorted = true
+            for (i in 1 until existing.size) {
+                if (existing[i].seq < existing[i - 1].seq) {
+                    existingSorted = false
                     break
                 }
-                prevSeq = item.seq
             }
-            if (strictlyAfter) {
-                // Verify incoming has distinct IDs internally AND no ID collision against existing (O(k)).
-                val incomingDistinct = when (incoming.size) {
-                    1 -> true
-                    2 -> incoming[0].id != incoming[1].id
-                    else -> {
-                        val seen = HashSet<String>(incoming.size)
-                        incoming.all { seen.add(it.id) }
+            if (existingSorted) {
+                var strictlyAfter = true
+                var prevSeq = lastExistingSeq
+                for (item in incoming) {
+                    if (item.seq <= prevSeq) {
+                        strictlyAfter = false
+                        break
                     }
+                    prevSeq = item.seq
                 }
-                if (incomingDistinct) {
-                    val existingIds = if (existing.size <= 32) null else HashSet<String>(existing.size).apply { existing.forEach { add(it.id) } }
-                    val noCollision = incoming.all { inc ->
-                        if (existingIds != null) inc.id !in existingIds else existing.none { it.id == inc.id }
+                if (strictlyAfter) {
+                    // Verify incoming has distinct IDs internally AND no ID collision against existing (O(k)).
+                    val incomingDistinct = when (incoming.size) {
+                        1 -> true
+                        2 -> incoming[0].id != incoming[1].id
+                        else -> {
+                            val seen = HashSet<String>(incoming.size)
+                            incoming.all { seen.add(it.id) }
+                        }
                     }
-                    if (noCollision) {
-                        return ArrayList<Item>(existing.size + incoming.size).apply {
-                            addAll(existing)
-                            addAll(incoming)
+                    if (incomingDistinct) {
+                        val existingIds = if (existing.size <= 32) null else HashSet<String>(existing.size).apply { existing.forEach { add(it.id) } }
+                        val noCollision = incoming.all { inc ->
+                            if (existingIds != null) inc.id !in existingIds else existing.none { it.id == inc.id }
+                        }
+                        if (noCollision) {
+                            return ArrayList<Item>(existing.size + incoming.size).apply {
+                                addAll(existing)
+                                addAll(incoming)
+                            }
                         }
                     }
                 }
             }
         }
-        return (existing + incoming)
-            .associateBy { it.id }
-            .values
-            .sortedBy { it.seq }
+        val merged = LinkedHashMap<String, Item>(existing.size + incoming.size)
+        for (item in existing) {
+            merged[item.id] = item
+        }
+        for (item in incoming) {
+            val prev = merged[item.id]
+            // Never allow a later truncated summary page to re-truncate an item whose full text was already expanded.
+            val keepExpandedPrev = prev != null &&
+                prev.fullSize == null &&
+                item.fullSize != null &&
+                prev.seq == item.seq &&
+                prev.text.orEmpty().length >= item.text.orEmpty().length
+            val chosen = if (keepExpandedPrev) prev else item
+            val preservedClientMsgId = chosen.clientMsgId?.takeIf(String::isNotBlank)
+                ?: item.clientMsgId?.takeIf(String::isNotBlank)
+                ?: prev?.clientMsgId?.takeIf(String::isNotBlank)
+            merged[item.id] = if (preservedClientMsgId != null && preservedClientMsgId != chosen.clientMsgId) {
+                chosen.copy(clientMsgId = preservedClientMsgId)
+            } else {
+                chosen
+            }
+        }
+        return merged.values.sortedBy { it.seq }
     }
 
     fun parseHubDictationSettings(assistantJson: JsonObject): HubDictationSettings {
@@ -284,6 +312,19 @@ internal object SpatialParityCodecs {
             ?: (obj["feed_id"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
             ?: (obj["feed"] as? JsonPrimitive)?.contentOrNull?.takeIf(String::isNotBlank)
         val mailReplyTarget = parseMailReplyTarget(obj)
+        val version = (obj["version"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        val folder = (obj["folder"] as? JsonPrimitive)?.contentOrNull
+            ?.let(persona.core.contracts.InboxFolders::normalizeFolder)
+            ?.takeIf(String::isNotEmpty)
+        val folderBy = (obj["folder_by"] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf(String::isNotEmpty)
+        val muteOptions = (obj["mutes"] as? JsonArray).orEmpty().mapNotNull { entry ->
+            val mObj = entry as? JsonObject ?: return@mapNotNull null
+            val tag = (mObj["tag"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val value = (mObj["value"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            if (tag.isEmpty() || value.isEmpty()) return@mapNotNull null
+            val name = (mObj["name"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().ifEmpty { value }
+            SpatialInboxMuteOption(tag = tag, value = value, name = name)
+        }
         return InboxItemSummary(
             id = appId,
             hubId = rawId,
@@ -303,6 +344,11 @@ internal object SpatialParityCodecs {
             linkedProgressState = primaryTask?.progressState?.trim()?.takeIf(String::isNotEmpty),
             feedId = feedId,
             mailReplyTarget = mailReplyTarget,
+            version = version,
+            folder = folder,
+            folderBy = folderBy,
+            suggestion = event.suggestion,
+            muteOptions = muteOptions,
         )
     }
 
@@ -549,6 +595,15 @@ internal object SpatialParityCodecs {
                     "Bridges team inbox messages, calendar summaries, and review threads.",
                 ),
                 contributes = mapOf("connectors" to listOf("inbox", "calendar")),
+                market = "official",
+                upgrade = persona.core.contracts.api.ExtensionUpgrade(
+                    id = "feishu-connector",
+                    name = str(persona.spacepro.R.string.spacepro_demo_ext_feishu_name, "Feishu Connector"),
+                    market = "official",
+                    from = "2.1.0",
+                    to = "2.2.0",
+                    state = "needs_permission",
+                ),
             ),
             persona.core.contracts.api.HubExtension(
                 id = "github-connector",
@@ -747,7 +802,11 @@ internal object SpatialErrorFormatting {
         return formatUserFacingError(error, languageTag)
     }
 
-    fun formatUserFacingError(error: Throwable, languageTag: String = ""): String {
+    fun formatUserFacingError(
+        error: Throwable,
+        languageTag: String = "",
+        includeDeliveryDoubt: Boolean = true,
+    ): String {
         val effective = SpatialLocale.resolveEffectiveTag(languageTag, Locale.getDefault().toLanguageTag())
         val causes = generateSequence(error) { it.cause }.take(16).toList()
         causes.filterIsInstance<CoreTextFailure>().firstOrNull()?.let { coreFailure ->
@@ -783,7 +842,7 @@ internal object SpatialErrorFormatting {
             HubError.AccessRequired, HubError.AccessRejected,
         )
         if (!authOrTransportBoundary) {
-            if (failure.delivered == "unknown" || failure.code == "assistant_in_doubt") {
+            if (includeDeliveryDoubt && (failure.delivered == "unknown" || failure.code == "assistant_in_doubt")) {
                 return "hub_err_unknown"
             }
             if (failure.code == "node_unreachable") {

@@ -169,7 +169,7 @@
   "folded_chats": "折りたたんだチャット：{list}",
   "unread_messages_count": "未読メッセージ{count}件",
   "inbox_badge_title": "受信トレイ：未読の項目{count}件。タスクの確認はメイン会話の「確認待ち」へ",
-  "home_badge_title": "あなたの対応が必要なエージェント {count}件",
+  "home_badge_title": "対応が必要な項目 {count} 件",
   "todos_badge_title": "あなたの対応が必要なToDo {count}件",
   "tasks_badge_title": "あなたの対応が必要なタスク {count}件",
   "list_menu": "エージェント一覧のオプション",
@@ -272,5 +272,12 @@
   "open_todo": "タスクを開く",
   "locate_hidden_by_filter": "現在の会話はサイドバーのフィルターで非表示になっています",
   "conversation_menu": "Personaのチャットのオプション",
-  "open_backing_todo": "ToDo を開く: {title}"
+  "open_backing_todo": "ToDo を開く: {title}",
+  "derived_open": "派生チャットとタスクを開く（{count}）",
+  "drop_to_agents": "ドロップして Agents に移動",
+  "drop_to_persona_chats": "ドロップして Persona チャットに戻す",
+  "moved_to_agents": "Agents に移動しました",
+  "moved_to_persona_chats": "Persona チャットに戻しました",
+  "move_to_agents_failed": "Agents に移動できませんでした：{error}",
+  "move_to_persona_chats_failed": "Persona チャットに戻せませんでした：{error}"
 }

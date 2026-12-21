@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -127,7 +130,9 @@ func TestAgyProfileDeletionWaitsForDrainBeforeCleanup(t *testing.T) {
 func TestAgyProfilesRPC(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("ANTIGRAVITY_CLI_CONFIG_DIR", agyProfileData(home))
-	n := &Node{home: home}
+	n, prevOS, prevKC := &Node{home: home}, agyRuntimeGOOS, agy.KeychainStampFn
+	t.Cleanup(func() { agyRuntimeGOOS, agy.KeychainStampFn = prevOS, prevKC })
+	agyRuntimeGOOS, agy.KeychainStampFn = "linux", func() string { return "" }
 	call := func(method, body string) assistantwire.AgyProfiles {
 		t.Helper()
 		response, err := n.agyProfilesCall(method, json.RawMessage(body))
@@ -136,7 +141,9 @@ func TestAgyProfilesRPC(t *testing.T) {
 		}
 		return response.(assistantwire.AgyProfiles)
 	}
-	if view := call(assistantwire.AgyProfilesListRPC, "{}"); view.PoolMode != assistantwire.AgyPoolExplicit || len(view.Profiles) != 1 {
+	// A Linux default account with no token file may be signed in through the system keyring: unknown (#37938).
+	if view := call(assistantwire.AgyProfilesListRPC, "{}"); view.PoolMode != assistantwire.AgyPoolExplicit || len(view.Profiles) != 1 ||
+		view.Profiles[0].SignedIn != proto.BoolUnset || view.Profiles[0].IsolationMode != "" {
 		t.Fatalf("initial view: %+v", view)
 	}
 	if _, err := n.agyProfilesCall(assistantwire.AgyProfilesPatchRPC, json.RawMessage(`{"pool_mode":"pooled"}`)); err == nil {
@@ -187,9 +194,9 @@ func TestAgyProfilesRPC(t *testing.T) {
 	// Unified token pair (agy 1.5.31+) is detected on status and removed on delete.
 	call(assistantwire.AgyProfilesAddRPC, `{"id":"gamma"}`)
 	gammaData := agyProfileData(agyProfileHome(home, "gamma"))
-	writeAgyProfileFixture(t, filepath.Join(gammaData, agyUnifiedTokenFile),
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agy.UnifiedTokenFile),
 		`{"id_token_email":"gamma@example.test","unified":true,"token":{"refresh_token":"secret-marker-gamma"}}`)
-	writeAgyProfileFixture(t, filepath.Join(gammaData, agyUnifiedSessionFile), "")
+	writeAgyProfileFixture(t, filepath.Join(gammaData, agy.UnifiedSessionFile), "")
 	view = call(assistantwire.AgyProfilesListRPC, `{}`)
 	var gamma *assistantwire.AgyProfileView
 	for i := range view.Profiles {
@@ -202,7 +209,7 @@ func TestAgyProfilesRPC(t *testing.T) {
 		t.Fatalf("unified-token profile not reported signed in: %+v", view.Profiles)
 	}
 	call(assistantwire.AgyProfilesDeleteRPC, `{"id":"gamma"}`)
-	for _, name := range []string{agyUnifiedTokenFile, agyUnifiedSessionFile} {
+	for _, name := range []string{agy.UnifiedTokenFile, agy.UnifiedSessionFile} {
 		if _, err := os.Stat(filepath.Join(gammaData, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s was not cleared on profile delete: %v", name, err)
 		}

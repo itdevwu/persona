@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/channelpace"
+	"github.com/nwverse/persona/server/internal/assistant/models/pace"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -184,7 +184,8 @@ type Component struct {
 	gatewayModels      gatewayModelRefreshes
 	purposeHealth      PurposeHealthBook
 	terminalCooldown   terminalCooldownBook
-	ratePace           channelpace.Coordinator
+	canary             modelCanaryBook
+	ratePace           pace.Coordinator
 	terminalCfgMu      sync.Mutex
 	terminalCfgAt      time.Time
 	terminalCfg        terminalCooldownConfig
@@ -192,6 +193,7 @@ type Component struct {
 	refPrices          referencePrices
 	tierRank           tierRanker
 	quotaRouting       quotaRoutingState // the quota routing setting as last read and the quality holds (quota_routing.go)
+	agyRunCooling      agyRunCooldowns   // Antigravity accounts a model.run found out of quota (agy_run_rotation.go)
 	// cursorPushMu sends one Cursor CLI history switch to the computers at a time (discovered_cursor_history.go).
 	cursorPushMu sync.Mutex
 }

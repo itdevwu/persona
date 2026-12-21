@@ -753,11 +753,12 @@ func (h *Hub) fleetClientsRefresh() {
 
 // markSeen tells the manager the user looked at a session (an app's WebSocket seen); manual when they pressed Mark as
 // read (#7356).
-func (h *Hub) markSeen(machine, session string, manual bool) {
+func (h *Hub) markSeen(machine, session string, manual bool, observedAt time.Time) {
 	_ = h.notifyBus(h.sessionOwner(machine, session), assistantwire.EventSeen, assistantwire.FleetSeen{
-		MachineID: wireids.MachineID(machine),
-		SessionID: wireids.SessionID(session),
-		Manual:    manual,
+		MachineID:  wireids.MachineID(machine),
+		SessionID:  wireids.SessionID(session),
+		Manual:     manual,
+		ObservedAt: observedAt,
 	})
 }
 
@@ -1290,7 +1291,8 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 			return nil, errors.New("an input push needs its interaction")
 		}
 		ix, ok := h.pendingInteraction(n.Interaction.ID)
-		if !ok || cmp.Or(ix.Manager, assistantwire.AssistantID) != from {
+		if !ok || cmp.Or(ix.Manager, assistantwire.AssistantID) != from ||
+			ix.Kind == proto.IxScreen && !n.Interaction.CreatedAt.IsZero() && !ix.CreatedAt.Equal(n.Interaction.CreatedAt) {
 			return nil, &rpc.Error{Code: devicewire.CodeNoDevice, Message: "an input push is for a pending card the manager reported"}
 		}
 		o := h.notifyInteractionFor(from, n.ID, ix, n.Subtitle, n.LinkCovered, n.Level, n.RelatedKey, n.Depth, n.Track, n.GateClass)
@@ -1343,7 +1345,7 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		o := h.notifyDoneUnder(from, "done", n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body,
 			pushWants{Kind: "done", Took: time.Duration(n.TookMS) * time.Millisecond, Long: time.Duration(n.LongMS) * time.Millisecond},
 			"", "", pushPolicy{kind: assistantwire.NotifyDone, level: levelFor(n.Kind, n.Level), relatedKey: n.RelatedKey, notificationID: n.ID, todoID: relatedTodoID(n.RelatedKey, false),
-				done: true, track: n.Track, gateClass: n.GateClass})
+				done: true, track: n.Track, gateClass: n.GateClass, scheduledBriefing: from == assistantwire.AssistantID && n.ScheduledBriefing && h.push.pushGradingOn()})
 		out = &o
 	case assistantwire.NotifyReply:
 		if held := h.notifyReplyFor(from, n.ID, n.DeviceID, n.Subtitle, n.SessionID, n.Title, n.Body, n.RelatedKey); held != "" {

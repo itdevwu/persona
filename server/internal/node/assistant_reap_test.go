@@ -1,56 +1,12 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
 	"context"
-	"os/exec"
-	"sync"
 	"testing"
 	"time"
 )
-
-type reapHookStdin struct {
-	mu      sync.Mutex
-	closes  int
-	writes  int
-	onWrite func()
-}
-
-func (s *reapHookStdin) Write(p []byte) (int, error) {
-	s.mu.Lock()
-	s.writes++
-	fn := s.onWrite
-	s.onWrite = nil
-	s.mu.Unlock()
-	if fn != nil {
-		fn()
-	}
-	return len(p), nil
-}
-
-func (s *reapHookStdin) Close() error {
-	s.mu.Lock()
-	s.closes++
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *reapHookStdin) counts() (closes, writes int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.closes, s.writes
-}
-
-func reapTestProc(id string, idleFor time.Duration) (*assistantProc, *reapHookStdin) {
-	in := &reapHookStdin{}
-	return &assistantProc{
-		id:         id,
-		agent:      "claude",
-		stdin:      in,
-		cmd:        &exec.Cmd{},
-		exited:     make(chan struct{}),
-		lastActive: time.Now().Add(-idleFor),
-	}, in
-}
 
 // Reaping idle candidates after releasing n.mu must not kill a process that was replaced, became active, or is held
 // under assistantLife during the sweep window (for example while another conversation runs compactIdle).
@@ -59,7 +15,6 @@ func TestSweepAssistantsDoesNotReapAfterConcurrentActivity(t *testing.T) {
 		compactID = "11111111-1111-4111-8111-111111111111"
 		idleID    = "22222222-2222-4222-8222-222222222222"
 	)
-
 	for _, tc := range []struct {
 		name  string
 		inter func(t *testing.T, n *Node, idleProc *assistantProc) (wantProc *assistantProc, wantStdin *reapHookStdin, cleanup func())
@@ -101,7 +56,6 @@ func TestSweepAssistantsDoesNotReapAfterConcurrentActivity(t *testing.T) {
 			pCompact.compactIdleAt = 100000
 
 			pIdle, idleIn := reapTestProc(idleID, assistantIdleTimeout+time.Minute)
-
 			var wantProc *assistantProc
 			var wantIn *reapHookStdin
 			var cleanup func()
@@ -115,7 +69,6 @@ func TestSweepAssistantsDoesNotReapAfterConcurrentActivity(t *testing.T) {
 			n.processes.Register(compactID, "", pCompact)
 			n.processes.Register(idleID, "", pIdle)
 			n.mu.Unlock()
-
 			n.sweepAssistants()
 			if cleanup != nil {
 				cleanup()
@@ -145,7 +98,6 @@ func TestSweepAssistantsDoesNotReapAfterConcurrentActivity(t *testing.T) {
 func TestReapableGuardsActiveProcessState(t *testing.T) {
 	now := time.Now()
 	stale := now.Add(-(assistantIdleTimeout + time.Minute))
-
 	for _, tc := range []struct {
 		name string
 		set  func(p *assistantProc)
@@ -193,14 +145,13 @@ func TestSweepAndCompactIdleRespectRecoveriesHooksAndWorkingState(t *testing.T) 
 		p, in := reapTestProc(sid, assistantIdleTimeout+time.Minute)
 		n.mu.Lock()
 		n.processes.Register(sid, "", p)
-		n.recoveries = map[string]*assistantTurnRecovery{sid: {proc: p}}
+		n.recoveryReg().Replace(map[string]*assistantTurnRecovery{sid: {proc: p}})
 		n.mu.Unlock()
-
 		n.sweepAssistants()
 
 		n.mu.Lock()
 		got := n.processes.Session(sid)
-		rec := n.recoveries[sid]
+		rec := n.recoveryReg().Lookup(sid)
 		n.mu.Unlock()
 		if got != p || rec == nil {
 			t.Fatalf("process or recovery dropped during active recovery: proc=%v rec=%v", got != nil, rec != nil)
@@ -209,7 +160,6 @@ func TestSweepAndCompactIdleRespectRecoveriesHooksAndWorkingState(t *testing.T) 
 			t.Fatalf("closes=%d, want 0", closes)
 		}
 	})
-
 	t.Run("sweep keeps process with active hook flight", func(t *testing.T) {
 		n := assistantNode(t)
 		p, in := reapTestProc(sid, assistantIdleTimeout+time.Minute)
@@ -220,7 +170,6 @@ func TestSweepAndCompactIdleRespectRecoveriesHooksAndWorkingState(t *testing.T) 
 		defer leave()
 
 		n.sweepAssistants()
-
 		n.mu.Lock()
 		got := n.processes.Session(sid)
 		n.mu.Unlock()
@@ -250,7 +199,7 @@ func TestSweepAndCompactIdleRespectRecoveriesHooksAndWorkingState(t *testing.T) 
 		}},
 		{name: "active recovery", set: func(n *Node, p *assistantProc) func() {
 			n.mu.Lock()
-			n.recoveries = map[string]*assistantTurnRecovery{p.id: {proc: p}}
+			n.recoveryReg().Replace(map[string]*assistantTurnRecovery{p.id: {proc: p}})
 			n.mu.Unlock()
 			return func() {}
 		}},
@@ -268,7 +217,6 @@ func TestSweepAndCompactIdleRespectRecoveriesHooksAndWorkingState(t *testing.T) 
 			n.mu.Unlock()
 			cleanup := tc.set(n, p)
 			defer cleanup()
-
 			n.compactIdle(p)
 
 			if _, writes := in.counts(); writes != 0 {

@@ -6,7 +6,9 @@
 import { act, useSyncExternalStore } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatHeaderContribution } from "./ChatHeaderActions";
+import { resolveSidebarConversationMenuPlacements } from "../sidebar-conversation-menu-placements";
+import { groupAssistantMenu } from "../agent-menu-layout";
+import { ChatHeaderContribution } from "../shell/chat/ChatHeaderActions";
 import { openAgentMore } from "../../test/agent-menu";
 import { AGENT_ARCHIVES_FEATURE } from "../../lib/agent-archives";
 import { COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../../lib/compaction";
@@ -28,6 +30,7 @@ import {
   CONVERSATION_ASK_ON_SIDE,
   CONVERSATION_CLEAR,
   CONVERSATION_COMPACT,
+  CONVERSATION_NEW_SEGMENT,
   CONVERSATION_COPY_SESSION_ID,
   CONVERSATION_DELETE,
   CONVERSATION_DIRECTION_HANDOFF,
@@ -96,7 +99,7 @@ vi.mock("../../lib/ui-placements-client", async (original) => ({
   usePublicUIPlacements: () => useSyncExternalStore(managed.subscribe, () => managed.value, () => managed.value),
 }));
 
-const { ChatView, Header } = await import("./ChatView");
+const { ChatView, Header } = await import("../shell/chat/ChatView");
 const { chooseManager } = await import("../../lib/manager-choice");
 const { applyCompleteSessions, reset, upsertSession } = await import("../../lib/store");
 const { closePanel, getPanel, openPanel } = await import("../../lib/panel");
@@ -126,6 +129,7 @@ const SERVER_GLOBAL_ENTRIES: readonly [PlacementID, UIPlacementVisibility][] = [
   ...PHASE3_GLOBAL_ENTRIES,
   [CONVERSATION_TERMINAL, "more"],
   [CONVERSATION_COMPACT, "more"],
+  [CONVERSATION_NEW_SEGMENT, "more"],
   [CONVERSATION_CLEAR, "more"],
   [CONVERSATION_NEW_MAIN, "more"],
   [CONVERSATION_PIN, "more"],
@@ -837,6 +841,64 @@ describe("core/conversation.header full runtime projection (#28869 Phase 3-a1)",
       act(() => context!.click());
       expect(allMenuLabels()).toContain(t("assistant-assistantchat.compact"));
     }
+  });
+
+  it.each([true, false])("offers one fresh session action in the context menu (direction %s)", async (direction) => {
+    applyCompleteSessions([assistantSession], [], {
+      assistant: { main: "main", machine_id: "hub", conversations: [assistantSession], leaders: direction ? [assistantSession.session_id] : [] },
+      features: [COMPACT_FEATURE, "assistant_direction_clear", "assistant_new_segment"],
+    });
+    managed.value = makeSnapshot();
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ enabled: true, epoch: 2, direction_clear: true })));
+    act(() => root.render(<ChatView mid="hub" sid={assistantSession.session_id} assistant inPage />));
+    await flush();
+    await openMoreMenu();
+    act(() => menuRows().find((row) => row.textContent === t("assistant-assistantchat.context_menu"))!.click());
+    expect(allMenuLabels().filter((label) => label === t("assistant-assistantchat.segment_menu"))).toHaveLength(1);
+    expect(allMenuLabels()).not.toContain(t("assistant-assistantchat.clear"));
+  });
+
+  it.each([500, 900])("shows Start fresh session after Compact by default and respects a hidden override at width %i", (width) => {
+    const offered = [
+      { id: CONVERSATION_COMPACT, menuKey: "compact", onSelect: vi.fn() },
+      { id: CONVERSATION_NEW_SEGMENT, menuKey: "new-segment", onSelect: vi.fn() },
+    ] as const;
+    expect(resolveConversationHeaderPlacements(width, offered).overflowIds.has(CONVERSATION_NEW_SEGMENT)).toBe(true);
+    const defaults = makeSnapshot();
+    const projected = projectConversationHeaderPlacements(defaults.layout, defaults.recommendation);
+    const { overflow } = resolveConversationHeaderPlacements(width, offered, projected);
+    const menu = groupAssistantMenu(overflow.map((action) => ({ ...action, key: action.menuKey! })));
+    const children = menu.find((item) => item.key === "context")?.children;
+    expect(Array.isArray(children) && children.map((item) => item.key)).toEqual(["compact", "new-segment"]);
+    const snapshot = makeSnapshot([{
+      scope: uIPlacementScope(width === 500 ? "web:compact" : "web:regular"), region_id: REGION,
+      entries: [{ id: uIPlacementID(CONVERSATION_NEW_SEGMENT), visibility: "hidden" }],
+    }]);
+    const customized = projectConversationHeaderPlacements(snapshot.layout, snapshot.recommendation);
+    expect(resolveConversationHeaderPlacements(width, offered, customized).hiddenIds.has(CONVERSATION_NEW_SEGMENT)).toBe(true);
+  });
+
+  it("respects hidden project and segment commands in the corresponding sidebar layout", () => {
+    const snapshot = makeSnapshot();
+    const effective: UIPlacementBucket[] = [
+      { scope: uIPlacementScope("web:regular"), region_id: REGION,
+        entries: [{ id: uIPlacementID(CONVERSATION_NEW_SEGMENT), visibility: "hidden", binding: { hosts: ["web"] } }] },
+      { scope: uIPlacementScope("web:regular"), region_id: uIPlacementRegionID("core/conversation.header-overflow"),
+        entries: [{ id: uIPlacementID("core/conversation.project"), visibility: "hidden", binding: { hosts: ["web"] } }] },
+    ];
+    const layout = { ...snapshot, effective };
+    expect(resolveSidebarConversationMenuPlacements(layout, "regular")).toMatchObject({ showProject: false, showNewSegment: false });
+    expect(resolveSidebarConversationMenuPlacements(layout, "compact")).toMatchObject({ showProject: true, showNewSegment: true });
+  });
+
+  it("reserves compose for a standalone chat and distinguishes replacement from clearing", () => {
+    const offered = ([CONVERSATION_NEW_CHAT, CONVERSATION_NEW_MAIN, CONVERSATION_CLEAR] as const).map((id) => ({ id, onSelect: vi.fn() }));
+    const { toolbar, overflow } = resolveConversationHeaderPlacements(900, offered);
+    expect(toolbar.find((item) => item.key === CONVERSATION_NEW_CHAT)?.icon).toBe("compose");
+    expect(overflow.find((item) => item.key === CONVERSATION_NEW_MAIN)).toMatchObject({
+      label: t("assistant-assistantchat.new_main_ellipsis"), icon: "repeat",
+    });
+    expect(overflow.find((item) => item.key === CONVERSATION_CLEAR)?.icon).not.toBe("repeat");
   });
 
   it("controls Assistant main chat context actions (compact, clear, new-main) in real time", async () => {

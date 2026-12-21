@@ -68,17 +68,18 @@ one, is more specific).
   items, `total` all of them, `current` is the first `in_progress` item's `activeForm` (else its subject) on one line,
   clipped to 120 characters. With no item in progress `current` is empty: the next pending item is not what the agent
   is doing. A list whose items are all done stays as "N/N" until the next one; an empty list is no plan. `at` moves only
-  when done, total or current change. Subagents' sidechain calls are excluded. Codex rollout parsing also accepts a native `plan_update` event or a
-  successful `update_plan` response. It emits the same todo snapshot and coalesces the two records when they describe
-  the same revision.
+  when the counts, current step or shown items change. Subagents' sidechain calls are excluded. Codex rollout parsing
+  accepts a native `plan_update` event or a successful `update_plan` response. It emits the same todo snapshot and
+  coalesces the two records when they describe the same revision.
 - **node**: a `TodoWrite` is often far back in a long turn, so the plan is read by the same `bgScan` as the goal. Its
-  markers are the call lines (`"name":"TodoWrite"`, `"TaskCreate"`, `"TaskUpdate"`, `"TaskList"`); a result line does
-  not name its tool, so the scan also parses lines holding the id of a call still waiting for its result
+  markers cover the plan call lines and Codex's `plan_update` event; a result line does not name its tool, so
+  the scan also parses lines holding the id of a call still waiting for its result
   (`Meta.PlanPending`). Big first reads stay in `scanBackgroundLater`; a resident node's next hub connection goes on
   with the last one's scans (`server/internal/node/carry.go`), so its first list already has the plan. `Session.plan` is
-  set for agents in panes, Claude background sessions and runtime sessions whose conversation is a Claude transcript
-  here (#5809), not for other runtimes; the list's key has done, total and current, so a step is pushed when it
-  happens.
+  set for agents in panes, Claude background sessions and runtime sessions whose conversation is a local Claude or
+  Codex transcript. A connected Codex app-server also publishes `turn/plan/updated` directly to the row, including
+  explicit clears, without waiting for the rollout. The checklist notification is independent of the `plan` item
+  carrying a proposal for approval. Both live and historical updates use the same progress counts.
 - **Snapshot** (`prompts/assistant/snapshot_plan.md`): a task's line and the agents' rows say "计划 3/5：<current>";
   a task whose agent reported to the supervisor after the plan last changed shows only the report.
 - **Web**: the task card has a line "3/5 · current" under the step (`data-plan-line`, `lib/plan.ts`) unless a newer
@@ -203,7 +204,7 @@ On the node (`server/internal/node/codex_goal_sync.go`):
   `usage_limited` or `budget_limited`.
 
 Codex records a goal's status, not who set it, so the node keeps its own durable ledger in the session state
-(`server/internal/node/goalpause`). It either holds a pause the guard made (the wait generation and the rollout
+(`server/internal/sessionexec/goalpause`). It either holds a pause the guard made (the wait generation and the rollout
 update's digest), or it is **released**: the guard saw the goal active with no pause of its own, or confirmed its own
 resume. A pause found after a release was made by somebody else and is the owner's manual pause. No ledger at all
 means nothing is known: the guard never looked at this goal, or its record was lost. A release is stored rather than
@@ -238,8 +239,11 @@ nothing and the live read itself fails, the send goes as it did before; a goal t
 be resumed holds the wake back through the same bounded recovery. The owner's own card answer keeps the cached
 decision and never forces a resume. Failed wake recovery is retried once per minute, at most
 three attempts for the same wake generation. The third failure reports once that the Agent could not be resumed, with
-the session and sanitized node error, and the wake text is not sent as if delivery had succeeded. A later explicit
-wake has a new generation and a fresh budget. Generation, reserved attempts, last error, next retry time, terminal
+the session and sanitized node error, and the wake text is not sent as if delivery had succeeded. A failure of a
+terminal class (the Agent's terminal has ended, its thread or its goal is gone: `assistantwire.TerminalGoalSyncCode`)
+cannot change on a later attempt, so it ends the episode at that attempt and reports at once (`codexwake.Final`,
+#35534); the durable terminal suppression keeps a later wake from reporting the same dead session again. A later
+explicit wake has a new generation and a fresh budget. Generation, reserved attempts, last error, next retry time, terminal
 outcome and alert marker persist in `codex_wake_recovery` by machine and session. A manager restart continues the same
 budget on the next recovery call; there is no worker that reconstructs and replays an arbitrary original wake message,
 so the existing send/watch retry still owns that delivery and passes through this barrier.

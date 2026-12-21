@@ -103,6 +103,7 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'components/AssistantSearchSheet.ets',
     'components/AutoConversationsSheet.ets',
     'components/AssistantCards.ets',
+    'components/AssistantPlanCard.ets',
     'components/KnowledgeWorkspacePage.ets',
     'components/InboxWorkspacePage.ets',
     'components/HealthWorkspacePage.ets',
@@ -453,7 +454,8 @@ test('Wave 12: Widget card, HealthKit sync, Continuation, and Drag-Drop wiring f
   assert.match(conv, /\.allowDrop\(/);
   assert.match(conv, /\.onDrop\(/);
   assert.match(conv, /runConversationComposerDrop\(/);
-  assert.match(convControllers, /sanitizeDropRecords\(/);
+  assert.match(convControllers, /normalizeExternalDropToComposer\(/);
+  assert.match(readEts('core/DragDropPayload.ts'), /sanitizeDropRecords\(/);
 
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   const entryAbility = moduleJson.module.abilities.find((a) => a.name === 'EntryAbility');
@@ -570,7 +572,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     }
   }
 
-  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\(6\)/);
+  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\((?:6|this\.model\.listCachedCount\('transcript',\s*this\.environment\.activePaneCount\))\)/);
   assert.match(readEts('components/Conversation.ets'), /reusable:\s*true/);
   for (const rel of [
     'components/AgentListPage.ets',
@@ -578,7 +580,7 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     'components/InboxWorkspacePage.ets',
     'components/KnowledgeWorkspacePage.ets'
   ]) {
-    assert.match(readEts(rel), /\.cachedCount\(5\)/, `${rel} sets .cachedCount(5)`);
+    assert.match(readEts(rel), /\.cachedCount\((?:5|this\.model\.listCachedCount\([^)]+\))\)/, `${rel} sets .cachedCount(5) or adaptive listCachedCount`);
   }
 
   const index = readEts('pages/Index.ets');

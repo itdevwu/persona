@@ -1,16 +1,14 @@
 package hub
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"maps"
 	"net/http"
-	"os"
 	"reflect"
 	"slices"
 	"sort"
@@ -20,14 +18,15 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
-	"golang.org/x/sync/semaphore"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/memtrim"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -96,6 +95,7 @@ func handleBusEvent(event string, fn busEvent) {
 
 func init() {
 	handleBus(bus.MethodPing, func(*Hub, context.Context, *busConn, json.RawMessage) (any, error) { return map[string]any{}, nil })
+	handleTypedBus(assistantwire.ManagerHandoverMethod, assistantwire.MethodManagerHandover+": ", (*Hub).handleManagerHandover)
 }
 
 // busHello is the handshake: the only call a connection may make before it went through.
@@ -114,6 +114,7 @@ type busState struct {
 	mu                     sync.Mutex
 	live                   map[*busConn]struct{} // every open connection, handshake or not
 	current                map[string]*busConn   // the roster: identity id -> the connection whose handshake went through last
+	probation              map[string]*busConn   // Stage-A probation successor connections awaiting handover confirm
 	componentPrefixes      map[string]string     // prefix -> owning component identity id, sticky across reconnects until revoked
 	hangUpSeq              uint64
 	lastHangUp             map[string]uint64
@@ -123,12 +124,16 @@ type busState struct {
 	pingEvery, pingTimeout, helloTimeout time.Duration
 	maxMessage                           int
 	stats                                *busStats
+	counters                             causaltrace.BusCounters
 	// idents keeps the identities instead of h.store (tests without Postgres).
 	idents busStore
 	// A failed lookup backs off new dials until storeDown (UnixNano).
-	storeErrLog everyMinute
-	storeDown   atomic.Int64
-	voidErrLog  everyMinute
+	storeErrLog     everyMinute
+	storeDown       atomic.Int64
+	voidErrLog      everyMinute
+	broadcastGapLog everyMinute
+	// onBroadcastDeliver is an optional test hook invoked in drainBroadcasts before each delivery.
+	onBroadcastDeliver func()
 	// saidOld: the managers already said to be from before manager.json (no config.own), once each while the hub runs.
 	saidOld map[string]bool
 	// rosterGen numbers the roster changes (busRosterChanged): an older list never goes out after a newer one.
@@ -137,32 +142,31 @@ type busState struct {
 	needsYouPush  bool
 	needsYouDelay time.Duration
 	// seen holds per-identity serialized SeeBusIdentity persistence state (including deferred writes during quiesce).
-	seenMu sync.Mutex
-	seen   map[string]*busSeenEntry
-}
-
-type busSeenEntry struct {
-	mu      sync.Mutex // serializes SeeBusIdentity writes for this identity
-	pending bool
-	where   *db.BusIdentity
-	gen     uint64
+	seen           bus.SeenTracker[db.BusIdentity]
+	epochs         bus.EpochTracker
+	handover       bus.HandoverHold
+	childProbation hubedge.ChildProbationTracker
 }
 
 // busConn is one service connection.
 type busConn struct {
-	ctx             context.Context // canceled before disconnect persistence starts
-	broadcasts      chan managerBroadcast
-	broadcastBudget *semaphore.Weighted
-	ident           db.BusIdentity
-	ws              *websocket.Conn
-	peer            *rpc.Peer
-	helloed         chan struct{} // closed once a handshake went through
-	once            sync.Once
-	closing         sync.Once
-	tokenRevoked    atomic.Bool // the identity was removed while the socket may still be closing
+	ctx          context.Context // canceled before disconnect persistence starts
+	broadcasts   *bus.BroadcastQueue
+	ident        db.BusIdentity
+	instanceTag  string
+	busEpoch     atomic.Int64
+	ws           *websocket.Conn
+	peer         *rpc.Peer
+	helloed      chan struct{} // closed once a handshake went through
+	once         sync.Once
+	closing      sync.Once
+	tokenRevoked atomic.Bool // the identity was removed while the socket may still be closing
+	probation    atomic.Bool // Stage-A handover probation slot (never replaces current until confirmed)
 
 	lanesAllowed   atomic.Bool          // the accepted hello offered lanes
 	fleetListEpoch atomic.Pointer[byte] // a distinct token for each accepted hello, with no reference to the connection
+	// healthDeepUnsupported caches CodeUnknownMethod on assistant.health_deep for this connection (carrier/N-1).
+	healthDeepUnsupported atomic.Bool
 
 	// mutesSettled: its first word after the handshake was heard, and the mutes went once more (fleet_link.go).
 	mutesSettled atomic.Bool
@@ -187,16 +191,11 @@ type busConn struct {
 	replaced bool // a newer connection of the identity took over
 	ended    bool
 	// The two reported views expire with the connection.
-	inboxNeedsYou *int
+	inboxNeedsYou inboxCounts
 	countsView    json.RawMessage
 
 	// roster is the managers event on its way to it (sendRoster): the newest list, its number and the one sent last.
-	roster struct {
-		mu         sync.Mutex
-		want, sent uint64
-		list       []busManagerBrief
-		sending    bool // a rosterSender runs
-	}
+	roster bus.RosterSender[busManagerBrief]
 }
 
 // busPresence is a connected identity as the roster has it: who, and where its handshake says it runs.
@@ -222,11 +221,17 @@ type busPresence struct {
 	component *componentInfo
 	// tasksKernel is the opt-in from the latest accepted snapshot on this connection.
 	tasksKernel bool
+	writerEpoch int64
+	probation   bool
 }
 
 // close sends the close frame saying why; the read loop then ends the connection.
 func (c *busConn) close(code websocket.StatusCode, reason string) {
-	c.closing.Do(func() { go func() { _ = c.ws.Close(code, reason) }() })
+	c.closing.Do(func() {
+		if c.ws != nil {
+			go func() { _ = c.ws.Close(code, reason) }()
+		}
+	})
 }
 
 // storeDownFor is how long after a failed token lookup the bus answers 503 without another.
@@ -236,25 +241,7 @@ var storeDownFor = 2 * time.Second
 var busLookupTimeout = 5 * time.Second
 
 // everyMinute lets one thing through a minute (a log line).
-type everyMinute struct {
-	mu   sync.Mutex
-	next time.Time
-}
-
-// Allow: the minute since the last one let through is over.
-func (e *everyMinute) Allow(now time.Time) bool {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.allowLocked(now)
-}
-
-func (e *everyMinute) allowLocked(now time.Time) bool {
-	if now.Before(e.next) {
-		return false
-	}
-	e.next = now.Add(time.Minute)
-	return true
-}
+type everyMinute = bus.EveryMinute
 
 // busRoutes stays local to each hub and authenticates with service credentials.
 func (h *Hub) busRoutes(mux *http.ServeMux) {
@@ -288,7 +275,7 @@ func (h *Hub) busCaller(w http.ResponseWriter, r *http.Request, roles ...string)
 	if err != nil {
 		// A store outage is retryable and must never count as a bad credential.
 		if h.bus.storeErrLog.Allow(time.Now()) {
-			h.logf("bus: looking the token up: %v", err)
+			h.busSlog().Error("bus: looking the token up", slog.String("event", "token_lookup_failed"), slog.Any("reason", err))
 		}
 		h.bus.storeDown.Store(time.Now().Add(storeDownFor).UnixNano())
 		writeErrCode(w, http.StatusServiceUnavailable, bus.CodeStoreUnavailable, errors.New("the hub cannot check tokens right now"))
@@ -336,35 +323,37 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 	limit := h.busMaxMessage()
 	conn := bus.NewConn(ctx, ws)
 	tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ") // the one busCaller took
-	c := &busConn{ctx: ctx, ident: ident, proofKey: extwire.ProofKey(tok), ws: ws, peer: rpc.New("h", conn), helloed: make(chan struct{})}
+	c := &busConn{ctx: ctx, ident: ident, instanceTag: bus.SanitizeInstanceTag(r.Header.Get(bus.HeaderBusInstance)), proofKey: extwire.ProofKey(tok), ws: ws, peer: rpc.New("h", conn), helloed: make(chan struct{})}
 	h.observeBus(c)
+	c.peer.AcceptTrace = true
 	bus.EnableManagerLanes(c.peer)
 	c.peer.AcceptLanes = func() bool { return c.lanesAllowed.Load() && h.busCurrent(c) }
-	c.peer.ReadLimit = limit
-	c.peer.WriteLimit = limit
-	c.peer.OnWriteRejected = func(kind, op string, size, max int) {
-		h.logf("bus: [%s] rejected outgoing %s %s: %d bytes (limit %d)", ident.ID, kind, op, size, max)
-	}
+	bus.ApplyLimits(c.peer, limit, ident.ID, h.logf)
 	// These manager calls can cancel their downstream work.
 	c.peer.Cancels = map[string]bool{assistantwire.MethodFleetAsk: true, assistantwire.MethodFleetAskPrepared: true, extwire.MethodHubCall: true, devicewire.MethodFileCall: true, devicewire.MethodRetireCall: true, devicewire.MethodReadCall: true, devicewire.MethodTerminalOutput: true, devicewire.MethodSSHProbe: true, assistantwire.MethodSettingsCopyTarget: true}
 	c.peer.OnRequest = func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		return h.busRequest(ctx, c, method, params)
 	}
-	c.peer.OnEvent = func(event string, params json.RawMessage) { h.busEvent(c, event, params) }
+	c.peer.OnEventContext = func(ctx context.Context, event string, params json.RawMessage) {
+		h.busEventContext(ctx, c, event, params)
+	}
 	if code, reason := h.busAdd(c, beforeAuth); code != 0 {
 		_ = ws.Close(code, reason)
 		return
 	}
 	defer h.busEnded(c)
+	const (
+		busBroadcastQueueMax = 64
+		busBroadcastMaxBytes = 8 << 20
+	)
 	var workers sync.WaitGroup
-	defer func() { cancel(); close(c.broadcasts); workers.Wait() }()
-	c.broadcasts = make(chan managerBroadcast, 64)
-	c.broadcastBudget = semaphore.NewWeighted(int64(limit))
+	c.broadcasts = bus.NewBroadcastQueue(busBroadcastQueueMax, min(int64(limit), busBroadcastMaxBytes))
+	defer func() { cancel(); c.broadcasts.Close(); workers.Wait() }()
 	workers.Go(func() { h.drainBroadcasts(c) })
 	workers.Go(func() {
 		err := conn.Keepalive(ctx, c.peer, durationOr(h.bus.pingEvery, bus.PingEvery), durationOr(h.bus.pingTimeout, bus.PingTimeout))
 		if ctx.Err() == nil {
-			h.logf("bus: [%s] %v: hanging up", ident.ID, err)
+			h.busSlog().Warn("bus: hanging up", slog.String("event", "keepalive_hangup"), slog.String("manager", ident.ID), slog.Any("reason", err))
 			_ = ws.CloseNow()
 		}
 	})
@@ -376,7 +365,7 @@ func (h *Hub) serveBus(w http.ResponseWriter, r *http.Request) {
 		case <-c.helloed:
 		case <-ctx.Done():
 		case <-timer.C:
-			h.logf("bus: [%s] no %s within %s: hanging up", ident.ID, busHello, limit)
+			h.busSlog().Warn("bus: no handshake in time; hanging up", slog.String("event", "hello_timeout"), slog.String("manager", ident.ID), slog.Duration("limit", limit))
 			c.close(bus.CloseRefused, "no handshake in time")
 		}
 	})
@@ -402,6 +391,9 @@ func (h *Hub) busRequest(ctx context.Context, c *busConn, method string, params 
 		return h.managerHello(ctx, c, params)
 	}
 	if !h.busCurrent(c) {
+		if h.busProbation(c) && (method == bus.MethodPing || method == assistantwire.MethodManagerHandover) {
+			return busMethods[method](h, ctx, c, params)
+		}
 		return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: "say " + busHello + " on the current connection first"}
 	}
 	h.settleBus(c)
@@ -419,14 +411,21 @@ func (h *Hub) settleBus(c *busConn) {
 	h.clientsSettle(c)
 }
 
+func (h *Hub) busSlog() *slog.Logger { return causaltrace.NewLogfAdapter(h.logf, "bus") }
+
 func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
-	if !h.busCurrent(c) {
-		return // before the handshake, or replaced: not heard
-	}
-	if c.ident.Role == bus.RoleComponent && event != assistantwire.EventBroadcast {
+	h.busEventContext(context.Background(), c, event, params)
+}
+
+func (h *Hub) busEventContext(ctx context.Context, c *busConn, event string, params json.RawMessage) {
+	if !h.busCurrent(c) || (c.ident.Role == bus.RoleComponent && event != assistantwire.EventBroadcast) {
 		return
 	}
 	h.settleBus(c)
+	if event == assistantwire.EventBroadcast {
+		h.busBroadcastContext(ctx, c, params)
+		return
+	}
 	if f := busEvents[event]; f != nil {
 		f(h, c, params)
 	}
@@ -434,7 +433,7 @@ func (h *Hub) busEvent(c *busConn, event string, params json.RawMessage) {
 
 // refuse answers a handshake it will not take and hangs up a moment later, once the answer went out.
 func (c *busConn) refuse(h *Hub, err error) (any, error) {
-	h.logf("bus: [%s] %v: hanging up", c.ident.ID, err)
+	h.busSlog().Warn("bus: hanging up", slog.String("event", "hello_refused"), slog.String("manager", c.ident.ID), slog.Any("reason", err))
 	time.AfterFunc(200*time.Millisecond, func() { c.close(bus.CloseRefused, "wrong identity") })
 	return nil, &rpc.Error{Code: bus.CodeWrongIdentity, Message: err.Error()}
 }
@@ -452,15 +451,20 @@ type busManagerHello struct {
 	Capabilities           []string `json:"capabilities"`
 	Features               []string `json:"features"`
 	ProjectReviewAppInputs *bool    `json:"project_review_app_inputs,omitempty"`
+	WriterEpoch            int64    `json:"writer_epoch,omitempty"`
+	Probation              bool     `json:"probation,omitempty"`
+	Handover               int64    `json:"handover,omitempty"`
 }
 
 // busHelloReply hands this manager its roster, profile and owned machines.
 type busHelloReply struct {
-	Name     string            `json:"name"`
-	Role     string            `json:"role"`
-	Managers []busManagerBrief `json:"managers"`
+	Name      string            `json:"name"`
+	Role      string            `json:"role"`
+	Managers  []busManagerBrief `json:"managers"`
+	Probation bool              `json:"probation,omitempty"`
 	assistantwire.Hello
 	assistantwire.BusLanesHello
+	assistantwire.BusEpochHello
 	assistantwire.ManagerStatusHello
 	// Devices: hub.json's machines and what the manager that carries them needs (devices_handover.go); only to it.
 	Devices *devicewire.Config `json:"devices,omitempty"`
@@ -493,19 +497,21 @@ func (h *Hub) managerHello(ctx context.Context, c *busConn, params json.RawMessa
 			}
 		}()
 	}
+	probation := p.Probation && assistantwire.HotHandoverEnabled()
 	if err := h.busAccept(ctx, c, busPresence{Host: clip(p.Host, 200), MachineUID: clip(strings.TrimSpace(p.MachineUID), 80),
 		OS: clip(p.OS, 40), Arch: clip(p.Arch, 40), Deploy: clip(p.Deploy, 40), Version: clip(p.Version, 80),
-		PendingRestart: p.PendingRestart, Capabilities: capabilities, Features: features}); err != nil {
+		PendingRestart: p.PendingRestart, Capabilities: capabilities, Features: features, writerEpoch: p.WriterEpoch, probation: probation}); err != nil {
 		return nil, err
 	}
-	// Older managers cannot receive queued project-review inputs. A settings write failure must leave their connection usable.
-	appInputs := p.ProjectReviewAppInputs != nil && *p.ProjectReviewAppInputs &&
-		slices.Contains(p.Capabilities, assistantwire.CapabilityProjectReview)
-	if err := h.setProjectReviewAppInputs(ctx, c.ident.ID, appInputs); err != nil {
-		h.logf("bus: [%s] project review App inputs not saved: %v", c.ident.ID, err)
-	}
-	if slices.Contains(p.Capabilities, assistantwire.CapabilityProjectReview) {
-		h.pokeProjectReviewOwners() // its rows, kept while it was away
+	if !probation {
+		appInputs := p.ProjectReviewAppInputs != nil && *p.ProjectReviewAppInputs &&
+			slices.Contains(p.Capabilities, assistantwire.CapabilityProjectReview)
+		if err := h.setProjectReviewAppInputs(ctx, c.ident.ID, appInputs); err != nil {
+			h.logf("bus: [%s] project review App inputs not saved: %v", c.ident.ID, err)
+		}
+		if slices.Contains(p.Capabilities, assistantwire.CapabilityProjectReview) {
+			h.pokeProjectReviewOwners()
+		}
 	}
 	for _, l := range []struct {
 		what      string
@@ -529,7 +535,8 @@ func (h *Hub) managerHello(ctx context.Context, c *busConn, params json.RawMessa
 	}
 	devices := h.devicesHelloForConn(c.ident.ID, c, helloPending)
 	helloPending = false
-	reply := busHelloReply{Name: c.ident.Name, Role: c.ident.Role, Managers: h.busManagers(ctx), Hello: h.assistantHelloFor(ctx, c.ident.ID),
+	reply := busHelloReply{Name: c.ident.Name, Role: c.ident.Role, Managers: h.busManagers(ctx), Probation: probation, Hello: h.assistantHelloFor(ctx, c.ident.ID),
+		BusEpochHello:      assistantwire.BusEpochHello{BusEpoch: c.busEpoch.Load()},
 		ManagerStatusHello: assistantwire.ManagerStatusHello{LiveManagerStatus: c.ident.Role == bus.RoleManager}, Devices: devices}
 	if c.ident.ID == assistantwire.AssistantID && p.Deploy != "child" { // elsewhere, or a service of its own
 		reply.LegacyConfig = h.legacyConfig()
@@ -546,18 +553,8 @@ func (h *Hub) managerHello(ctx context.Context, c *busConn, params json.RawMessa
 const maxManagerCapabilities = 96
 
 // capabilityList bounds distinct nonempty names and returns overflow names for diagnostics.
-func capabilityList(in []string) (out, cut []string) {
-	for _, c := range in {
-		if c = strings.TrimSpace(c); c == "" || len(c) > 64 || slices.Contains(out, c) || slices.Contains(cut, c) {
-			continue
-		}
-		if len(out) < maxManagerCapabilities {
-			out = append(out, c)
-		} else {
-			cut = append(cut, c)
-		}
-	}
-	return out, cut
+func capabilityList(in []string) ([]string, []string) {
+	return bus.FilterCapabilityNames(in, maxManagerCapabilities)
 }
 
 // busAccept makes c its identity's current connection, and hangs up the one it replaces.
@@ -567,19 +564,106 @@ func (p busPresence) where() *db.BusIdentity {
 
 func (p busPresence) sameStatus(other busPresence) bool {
 	return p.PendingRestart == other.PendingRestart && reflect.DeepEqual(p.Switch, other.Switch) &&
-		sameFeatureNames(p.Capabilities, other.Capabilities) && sameFeatureNames(p.Features, other.Features)
+		bus.SameNameSet(p.Capabilities, other.Capabilities) && bus.SameNameSet(p.Features, other.Features)
 }
 
-// sameFeatureNames compares the distinct names in two announcements. Their order carries no meaning.
-func sameFeatureNames(a, b []string) bool {
-	if slices.Equal(a, b) {
-		return true
+// busEpochStore is the optional Postgres capability for monotonic bus_epoch allocation.
+type busEpochStore interface {
+	AdvanceBusEpoch(ctx context.Context, id string, floor int64) (epoch int64, ok bool, err error)
+	SyncBusEpochFloor(ctx context.Context, id string, floor int64) error
+}
+
+type busWriterEpochStore interface {
+	BusWriterEpoch(ctx context.Context, id string) (int64, error)
+	SyncBusWriterEpoch(ctx context.Context, id string, epoch int64) (high int64, ok bool, err error)
+}
+
+var _ busEpochStore = (*db.DB)(nil)
+var _ busWriterEpochStore = (*db.DB)(nil)
+
+func (h *Hub) busEpochStore() busEpochStore { s, _ := h.busStore().(busEpochStore); return s }
+func (h *Hub) busWriterEpochStore() busWriterEpochStore {
+	s, _ := h.busStore().(busWriterEpochStore)
+	return s
+}
+
+func (h *Hub) syncBusWriterEpoch(ctx context.Context, id string, epoch int64, persist bool) (int64, bool) {
+	ws := h.busWriterEpochStore()
+	if ws == nil {
+		return 0, true
 	}
-	return len(a) == len(b) && !slices.ContainsFunc(a, func(name string) bool { return !slices.Contains(b, name) })
+	return h.bus.handover.SyncWriterEpoch(ctx, id, epoch, persist, busLookupTimeout, h.quiesce.beginOrDefer, h.quiesce.end, ws.BusWriterEpoch, ws.SyncBusWriterEpoch)
+}
+
+func (h *Hub) beginChildHandoverHold(ctx context.Context) {
+	h.syncBusWriterEpoch(ctx, busAssistant, 0, false)
+	_ = h.bus.handover.Begin(busAssistant, 0, 0, bus.DefaultHandoverHoldBudget, func() { h.dropProbationConn(busAssistant, "handover hold timed out") })
+}
+
+func (h *Hub) allocateBusEpoch(ctx context.Context, id string) (int64, bool) {
+	var advance func(context.Context, string, int64) (int64, bool, error)
+	if es := h.busEpochStore(); es != nil {
+		advance = es.AdvanceBusEpoch
+	}
+	return h.bus.epochs.Allocate(ctx, id, busLookupTimeout, h.quiesce.beginOrDefer, h.quiesce.end, advance, h.logf)
+}
+
+func (h *Hub) resumeBusEpochs() {
+	es := h.busEpochStore()
+	if es == nil || len(h.bus.epochs.PendingSync()) == 0 {
+		return
+	}
+	h.nodeWorkers.Go(func() {
+		h.bus.epochs.FlushPending(busLookupTimeout, h.quiesce.beginOrDefer, h.quiesce.end, es.SyncBusEpochFloor, h.logf)
+	})
+}
+
+func (h *Hub) swapActiveBusConnLocked(c *busConn, p busPresence, epoch int64) (old *busConn, prev busPresence, reason string) {
+	old = h.bus.current[c.ident.ID]
+	if old != nil {
+		prev = old.presence
+	}
+	if old == c {
+		p.Since, p.tasksKernel = prev.Since, prev.tasksKernel
+	}
+	putEntry(&h.bus.current, c.ident.ID, c)
+	c.presence = p
+	c.busEpoch.Store(epoch)
+	c.fleetListEpoch.Store(new(byte))
+	if old != nil && old != c {
+		old.replaced = true
+		self := old.instanceTag != "" && c.instanceTag != "" && old.instanceTag == c.instanceTag
+		reason = bus.FormatReplacedReason(epoch, old.busEpoch.Load(), c.instanceTag, self)
+	}
+	return old, prev, reason
 }
 
 func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 	p.ID, p.Role, p.Name, p.Since = c.ident.ID, c.ident.Role, c.ident.Name, time.Now().UTC()
+	h.bus.mu.Lock()
+	if c.replaced || c.ended {
+		h.bus.mu.Unlock()
+		return &rpc.Error{Code: bus.CodeStaleConnection, Message: "a newer connection took over"}
+	}
+	reuseEpoch := int64(0)
+	if h.bus.current[c.ident.ID] == c {
+		reuseEpoch = c.busEpoch.Load()
+	}
+	h.bus.mu.Unlock()
+	epoch := reuseEpoch
+	if epoch == 0 {
+		var ok bool
+		if epoch, ok = h.allocateBusEpoch(ctx, c.ident.ID); !ok {
+			c.tokenRevoked.Store(true)
+			c.close(bus.CloseRevoked, "its token was revoked")
+			return &rpc.Error{Code: bus.CodeTokenRevoked, Message: "token was revoked or deleted"}
+		}
+	}
+	if assistantwire.HotHandoverEnabled() && c.ident.Role == bus.RoleManager {
+		if high, ok := h.syncBusWriterEpoch(ctx, c.ident.ID, p.writerEpoch, !p.probation && p.writerEpoch > 0); !ok {
+			return &rpc.Error{Code: bus.CodeStaleConnection, Message: fmt.Sprintf("stale writer epoch %d < %d", p.writerEpoch, high)}
+		}
+	}
 	h.bus.mu.Lock()
 	if c.replaced || c.ended {
 		h.bus.mu.Unlock()
@@ -592,32 +676,90 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 				return &rpc.Error{Code: bus.CodeInvalidParams, Message: fmt.Sprintf("component prefix %q is already claimed", prefix)}
 			}
 		}
+	}
+	if assistantwire.HotHandoverEnabled() && p.writerEpoch > 0 {
+		if ok, high := h.bus.handover.CheckWriterEpoch(c.ident.ID, p.writerEpoch); !ok {
+			h.bus.mu.Unlock()
+			return &rpc.Error{Code: bus.CodeStaleConnection, Message: fmt.Sprintf("stale writer epoch %d < %d", p.writerEpoch, high)}
+		}
+	}
+	if reuseEpoch == 0 && !p.probation && h.bus.current[c.ident.ID] == c {
+		if cur := c.busEpoch.Load(); cur > 0 {
+			epoch, reuseEpoch = cur, cur
+		}
+	}
+	if p.probation {
+		var curEpoch, oldProbEpoch int64
+		if cur := h.bus.current[c.ident.ID]; cur != nil && !cur.replaced && !cur.ended {
+			curEpoch = cur.presence.writerEpoch
+		}
+		oldProb := h.bus.probation[c.ident.ID]
+		if oldProb != nil && oldProb != c && !oldProb.replaced && !oldProb.ended {
+			oldProbEpoch = oldProb.presence.writerEpoch
+		}
+		if err := bus.ValidateProbationHello(p.writerEpoch, curEpoch, oldProbEpoch); err != nil {
+			h.bus.mu.Unlock()
+			return err
+		}
+		putEntry(&h.bus.probation, c.ident.ID, c)
+		c.probation.Store(true)
+		c.presence = p
+		c.busEpoch.Store(epoch)
+		c.fleetListEpoch.Store(new(byte))
+		if oldProb != nil && oldProb != c {
+			oldProb.replaced = true
+		}
+		h.bus.mu.Unlock()
+		c.once.Do(func() { close(c.helloed) })
+		if oldProb != nil && oldProb != c {
+			oldProb.close(websocket.StatusNormalClosure, "replaced probation")
+		}
+		return nil
+	}
+	if assistantwire.HotHandoverEnabled() && p.writerEpoch > 0 {
+		if ok, high := h.bus.handover.RecordWriterEpoch(c.ident.ID, p.writerEpoch); !ok {
+			h.bus.mu.Unlock()
+			return &rpc.Error{Code: bus.CodeStaleConnection, Message: fmt.Sprintf("stale writer epoch %d < %d", p.writerEpoch, high)}
+		}
+	}
+	if reuseEpoch == 0 {
+		if ok, curHigh, curHolder := h.bus.epochs.CheckOrRecord(c.ident.ID, epoch, c.instanceTag); !ok {
+			c.replaced = true
+			h.bus.mu.Unlock()
+			prev := epoch
+			if prev == curHigh {
+				prev = 0
+			}
+			reason := bus.FormatReplacedReason(curHigh, prev, curHolder, c.instanceTag != "" && c.instanceTag == curHolder)
+			c.close(bus.CloseReplaced, reason)
+			return &rpc.Error{Code: bus.CodeStaleConnection, Message: reason}
+		}
+	}
+	if p.component != nil {
 		for _, prefix := range p.component.Prefixes {
 			putEntry(&h.bus.componentPrefixes, prefix, c.ident.ID)
 		}
 	}
-	old := h.bus.current[c.ident.ID]
-	var prevPresence busPresence
-	if old != nil {
-		prevPresence = old.presence
+	var staleProb *busConn
+	if assistantwire.HotHandoverEnabled() && p.writerEpoch > 0 {
+		if prob := h.bus.probation[c.ident.ID]; prob != nil && prob != c && p.writerEpoch >= prob.presence.writerEpoch {
+			delete(h.bus.probation, c.ident.ID)
+			prob.replaced = true
+			prob.probation.Store(false)
+			staleProb = prob
+		}
 	}
-	if old == c {
-		p.Since = prevPresence.Since
-		p.tasksKernel = prevPresence.tasksKernel
-	}
-	putEntry(&h.bus.current, c.ident.ID, c)
-	c.presence = p
-	c.fleetListEpoch.Store(new(byte))
-	if old != nil && old != c {
-		old.replaced = true
-	}
+	old, prevPresence, closeReason := h.swapActiveBusConnLocked(c, p, epoch)
 	h.bus.mu.Unlock()
-	if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
-		go h.pushNodeFeatures(p.ID)
-	}
 	c.once.Do(func() { close(c.helloed) })
+	if staleProb != nil {
+		staleProb.close(bus.CloseReplaced, "superseded probation")
+	}
 	if old != nil && old != c {
-		old.close(bus.CloseReplaced, "replaced by a newer connection")
+		old.close(bus.CloseReplaced, closeReason)
+	}
+	if assistantwire.HotHandoverEnabled() && p.writerEpoch > 0 {
+		h.bus.handover.AbortIfHigherEpoch(c.ident.ID, p.writerEpoch)
 	}
 	if p.component != nil {
 		if old != c {
@@ -626,6 +768,9 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		return nil
 	}
 	if old == c {
+		if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
+			go h.pushNodeFeatures(p.ID)
+		}
 		if prevPresence.Host != p.Host || prevPresence.MachineUID != p.MachineUID || prevPresence.OS != p.OS ||
 			prevPresence.Arch != p.Arch || prevPresence.Deploy != p.Deploy || prevPresence.Version != p.Version {
 			h.busSeen(ctx, c.ident.ID, p.where())
@@ -634,27 +779,183 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		}
 		return nil // a second handshake on the same connection
 	}
-	h.logf("bus: [%s] connected: host %q %s/%s, version %q", p.ID, p.Host, p.OS, p.Arch, p.Version)
+	h.afterManagerConnected(ctx, c, p, prevPresence)
+	return nil
+}
+
+func (h *Hub) afterManagerConnected(ctx context.Context, c *busConn, p, prevPresence busPresence) {
+	if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
+		go h.pushNodeFeatures(p.ID)
+	}
+	h.busSlog().Info("bus: connected", slog.String("event", "connected"), slog.String("manager", p.ID), slog.String("host", p.Host), slog.String("os", p.OS), slog.String("arch", p.Arch), slog.String("version", p.Version))
 	h.busSeen(ctx, c.ident.ID, p.where())
 	h.busRosterChanged(ctx, c)
 	if c.ident.ID == assistantwire.AssistantID {
+		h.slot.ManagerArrived()
 		go h.assistantConnected()
 	} else {
-		h.managerReconnected(c.ident.ID) // its tools are asked for again (manager_state.go)
+		h.managerReconnected(c.ident.ID)
 	}
 	if c.ident.Role == bus.RoleManager {
-		h.devicesConnected(c.ident.ID)    // its first report: the sessions the apps watch, watched again (devices_reports.go)
-		if _, ok := h.mutesEvent(); !ok { // not in the hello's answer: handed over once they can be read (fleet_link.go)
+		h.devicesConnected(c.ident.ID)
+		if _, ok := h.mutesEvent(); !ok {
 			go h.mutesRetry(c.ident.ID)
 		}
-		if _, ok := h.pinsEvent(); !ok { // likewise for pins (fleet_link.go)
+		if _, ok := h.pinsEvent(); !ok {
 			go h.pinsRetry(c.ident.ID)
 		}
-		if _, ok := h.deletedSessionsEvent(); !ok { // likewise for deleted sessions (fleet_link.go)
+		if _, ok := h.deletedSessionsEvent(); !ok {
 			go h.deletedSessionsRetry(c.ident.ID)
 		}
 	}
-	return nil
+}
+
+func (h *Hub) busProbation(c *busConn) bool {
+	h.bus.mu.Lock()
+	defer h.bus.mu.Unlock()
+	return h.bus.probation[c.ident.ID] == c && !c.replaced && !c.ended
+}
+
+func (h *Hub) dropProbationConn(id, reason string) {
+	h.bus.mu.Lock()
+	prob := h.bus.probation[id]
+	if prob != nil {
+		delete(h.bus.probation, id)
+		prob.replaced = true
+		prob.probation.Store(false)
+	}
+	cur := h.bus.current[id]
+	h.bus.mu.Unlock()
+	if prob != nil {
+		prob.close(websocket.StatusNormalClosure, reason)
+	}
+	if reason == "handover hold timed out" && cur == nil {
+		go func() {
+			h.devicesGone(id)
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			h.busSeen(ctx, id, nil)
+			h.busRosterChanged(ctx, nil)
+		}()
+	}
+}
+
+func (h *Hub) handleManagerHandover(ctx context.Context, c *busConn, p assistantwire.ManagerHandover) (assistantwire.ManagerHandoverReply, error) {
+	id := c.ident.ID
+	return h.bus.handover.HandleRPC(id, p, func() bool { return h.busCurrent(c) }, func(epoch int64) (func(), error) {
+		if high, ok := h.syncBusWriterEpoch(ctx, id, epoch, true); !ok {
+			return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: fmt.Sprintf("stale writer epoch %d < %d", epoch, high)}
+		}
+		var promoBusEpoch int64
+		if h.busProbation(c) {
+			var ok bool
+			if promoBusEpoch, ok = h.allocateBusEpoch(ctx, id); !ok {
+				c.tokenRevoked.Store(true)
+				c.close(bus.CloseRevoked, "its token was revoked")
+				return nil, &rpc.Error{Code: bus.CodeTokenRevoked, Message: "token was revoked or deleted"}
+			}
+		}
+		h.bus.mu.Lock()
+		var old, staleProb *busConn
+		var prev busPresence
+		var closeReason string
+		promoted := false
+		switch {
+		case h.bus.probation[id] == c && !c.replaced && !c.ended:
+			if promoBusEpoch <= 0 {
+				promoBusEpoch = c.busEpoch.Load()
+			}
+			if ok, curHigh, curHolder := h.bus.epochs.CheckOrRecord(id, promoBusEpoch, c.instanceTag); !ok {
+				delete(h.bus.probation, id)
+				c.replaced = true
+				c.probation.Store(false)
+				h.bus.mu.Unlock()
+				reason := bus.FormatReplacedReason(curHigh, promoBusEpoch, curHolder, c.instanceTag != "" && c.instanceTag == curHolder)
+				c.close(bus.CloseReplaced, reason)
+				return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: reason}
+			}
+			delete(h.bus.probation, id)
+			c.probation.Store(false)
+			c.presence.probation = false
+			c.presence.writerEpoch = max(c.presence.writerEpoch, epoch)
+			old, prev, closeReason = h.swapActiveBusConnLocked(c, c.presence, promoBusEpoch)
+			promoted = true
+		case h.bus.current[id] == c && !c.replaced && !c.ended:
+			c.presence.writerEpoch = max(c.presence.writerEpoch, epoch)
+			if prob := h.bus.probation[id]; prob != nil && prob != c {
+				delete(h.bus.probation, id)
+				prob.replaced = true
+				prob.probation.Store(false)
+				staleProb = prob
+			}
+		default:
+			h.bus.mu.Unlock()
+			return nil, &rpc.Error{Code: bus.CodeStaleConnection, Message: "stale handover confirmation"}
+		}
+		curPresence := c.presence
+		h.bus.mu.Unlock()
+		if old != nil && old != c {
+			old.close(bus.CloseReplaced, cmp.Or(closeReason, "handover confirmed"))
+		}
+		if staleProb != nil {
+			staleProb.close(bus.CloseReplaced, "handover confirmed")
+		}
+		if promoted {
+			return func() { h.afterManagerConnected(ctx, c, curPresence, prev) }, nil
+		}
+		return nil, nil
+	}, func(reason string) { h.dropProbationConn(id, reason) }, func(epoch int64) error {
+		if high, ok := h.syncBusWriterEpoch(ctx, id, epoch, true); !ok {
+			return &rpc.Error{Code: bus.CodeStaleConnection, Message: fmt.Sprintf("stale writer epoch %d < %d", epoch, high)}
+		}
+		h.bus.mu.Lock()
+		if cur := h.bus.current[id]; cur != nil && epoch > cur.presence.writerEpoch {
+			cur.presence.writerEpoch = epoch
+		}
+		h.bus.mu.Unlock()
+		return nil
+	})
+}
+
+func (h *Hub) writeHandoverHoldErr(w http.ResponseWriter, r *http.Request, send bool, err error) {
+	if retryAfter, canceled := bus.ClassifyHandoverHoldError(r.Context().Err(), err, send); canceled {
+		w.WriteHeader(statusClientClosedRequest)
+		return
+	} else if retryAfter != "" {
+		w.Header().Set("Retry-After", retryAfter)
+	}
+	if op, ok := w.(*clientOpWriter); send && ok {
+		op.managerNotDispatched = true
+	}
+	writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+}
+
+func (h *Hub) waitHandoverHoldTurnHTTP(w http.ResponseWriter, r *http.Request, id string, send bool) (func(), bool) {
+	_, done, err := h.bus.handover.WaitTurn(r.Context(), id)
+	if err != nil {
+		h.writeHandoverHoldErr(w, r, send, err)
+		return nil, false
+	}
+	return done, true
+}
+
+func (h *Hub) waitHandoverHoldHTTP(w http.ResponseWriter, r *http.Request, id string) bool {
+	done, ok := h.waitHandoverHoldTurnHTTP(w, r, id, false)
+	if done != nil {
+		done()
+	}
+	return ok
+}
+
+func (h *Hub) requireBusConn(w http.ResponseWriter, r *http.Request, id string) bool {
+	if !h.waitHandoverHoldHTTP(w, r, id) {
+		return false
+	}
+	if h.busConnOf(id) == nil {
+		writeErrCode(w, http.StatusServiceUnavailable, assistantwire.CodeAssistantOffline, errAssistantOffline)
+		return false
+	}
+	return true
 }
 
 func (h *Hub) busAdd(c *busConn, beforeAuth uint64) (websocket.StatusCode, string) {
@@ -677,8 +978,14 @@ func (h *Hub) busEnded(c *busConn) {
 	delete(h.bus.live, c)
 	c.ended = true
 	current := h.bus.current[c.ident.ID] == c
+	if current && c.ident.Role != bus.RoleComponent {
+		h.extLost.lost(c.ident.ID, time.Now()) // as it goes off the bus: its extensions may still call (extensions_proof.go)
+	}
 	if current {
 		delete(h.bus.current, c.ident.ID)
+	}
+	if h.bus.probation[c.ident.ID] == c {
+		delete(h.bus.probation, c.ident.ID)
 	}
 	features := c.presence.Features
 	h.bus.mu.Unlock()
@@ -692,15 +999,17 @@ func (h *Hub) busEnded(c *busConn) {
 	h.forgetDevicesSentConn(c)
 	h.retireRelays(c.ident.ID, c) // its idle relay streams (extensions_relays.go)
 	if current {
-		h.logf("bus: [%s] disconnected", c.ident.ID)
+		h.busSlog().Info("bus: disconnected", slog.String("event", "disconnected"), slog.String("manager", c.ident.ID))
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if c.ident.Role == bus.RoleComponent {
 			h.busSeen(ctx, c.ident.ID, nil)
 			return
 		}
-		h.extLost.lost(c.ident.ID, time.Now()) // its extensions may still call for a while (extensions_proof.go)
-		h.countsViewEnded(c)                   // the apps hear that its view stopped (counts_view.go); they keep the one they have
+		if h.bus.handover.IsHolding(c.ident.ID) {
+			return
+		}
+		h.countsViewEnded(c) // the apps hear that its view stopped (counts_view.go); they keep the one they have
 		if c.ident.Role == bus.RoleManager {
 			go h.devicesGone(c.ident.ID) // its machines (devices_reports.go)
 		}
@@ -792,36 +1101,7 @@ func (h *Hub) busRosterChanged(ctx context.Context, except *busConn) {
 
 // sendRoster coalesces pending generations without blocking the bus reader on a slow manager.
 func (c *busConn) sendRoster(gen uint64, list []busManagerBrief) {
-	r := &c.roster
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if gen <= r.want {
-		return
-	}
-	r.want, r.list = gen, list
-	if !r.sending {
-		r.sending = true
-		go c.rosterSender()
-	}
-}
-
-// rosterSender writes c's queued list until the newest one went out (or failed: the connection is ending).
-func (c *busConn) rosterSender() {
-	ctx := cmp.Or(c.ctx, context.Background())
-	r := &c.roster
-	r.mu.Lock()
-	for r.sent < r.want && ctx.Err() == nil {
-		r.sent = r.want
-		list := r.list
-		r.mu.Unlock()
-		err := c.peer.NotifyContext(ctx, "managers", map[string]any{"managers": list})
-		r.mu.Lock()
-		if err != nil {
-			break
-		}
-	}
-	r.sending = false
-	r.mu.Unlock()
+	c.roster.Send(c.ctx, gen, list, c.peer.NotifyContext)
 }
 
 // callBus supplies a default deadline for ordinary manager calls.
@@ -844,6 +1124,14 @@ func (h *Hub) callBusAsIs(ctx context.Context, id, method string, params, out an
 }
 
 func (h *Hub) callBusAsIsDetail(ctx context.Context, id, method string, params, out any, detail string) error {
+	if method != assistantwire.MethodManagerHandoverAbort {
+		_, release, err := h.bus.handover.WaitTurn(ctx, id)
+		if err != nil {
+			return err
+		}
+		defer release()
+		ctx = rpc.WithAfterDispatched(ctx, release)
+	}
 	c := h.busConnOf(id)
 	if c == nil {
 		return fmt.Errorf("%s: %w", id, errBusOffline)
@@ -860,19 +1148,11 @@ func (c *busConn) callWithFrameDetail(ctx context.Context, method string, params
 	if params == nil {
 		params = map[string]any{}
 	}
+	ctx = rpc.WithTraceIfUnset(ctx, causaltrace.TraceparentOf(ctx))
+	ctx = rpc.WithLineageIfUnset(ctx, rpc.LineageID(causaltrace.LineageOf(ctx)))
 	err := c.peer.CallWithFrameDetail(ctx, method, params, out, detail)
-	switch {
-	case errors.Is(err, rpc.ErrDropped):
-		// The manager may already have read the request while its writer is still returning.
-		if cause := ctx.Err(); cause != nil && errors.Is(err, cause) {
-			if c.peer.Cancels[method] || method == devicewire.MethodCall {
-				return err // deviceError must retain the caller's cancellation and RPC's dispatch marker.
-			}
-			return fmt.Errorf("%s: %w: %w", c.ident.ID, errBusDropped, err)
-		}
-		return fmt.Errorf("%s: %w", c.ident.ID, errBusDropped)
-	case errors.Is(err, rpc.ErrClosed), errors.Is(err, rpc.ErrSuspended):
-		return fmt.Errorf("%s: %w", c.ident.ID, errBusOffline)
+	if wrapped := bus.WrapBusCallError(ctx, c.ident.ID, method, err, c.peer.Cancels[method] || method == devicewire.MethodCall, errBusDropped, errBusOffline); wrapped != err {
+		return fmt.Errorf("%s: %w", c.ident.ID, wrapped)
 	}
 	return err
 }
@@ -897,14 +1177,18 @@ func (h *Hub) busHangUp(id string, code websocket.StatusCode, reason string) {
 	h.bus.mu.Lock()
 	h.bus.hangUpSeq++
 	putEntry(&h.bus.lastHangUp, id, h.bus.hangUpSeq)
+	delete(h.bus.probation, id)
 	var cut []*busConn
 	for c := range h.bus.live {
 		if c.ident.ID == id {
-			c.replaced = true
-			cut = append(cut, c)
+			c.replaced, cut = true, append(cut, c)
+			if h.bus.current[id] == c && c.ident.Role != bus.RoleComponent {
+				h.extLost.lost(id, time.Now())
+			}
 		}
 	}
 	h.bus.mu.Unlock()
+	_ = h.bus.handover.Abort(id, 0)
 	for _, c := range cut {
 		c.close(code, reason)
 	}
@@ -912,6 +1196,7 @@ func (h *Hub) busHangUp(id string, code websocket.StatusCode, reason string) {
 
 // stopBus refuses new connections and returns the open ones, for the shutdown to close (stopWebSockets).
 func (h *Hub) stopBus() []*busConn {
+	h.bus.handover.Close()
 	h.bus.mu.Lock()
 	defer h.bus.mu.Unlock()
 	h.bus.stopping = true
@@ -920,96 +1205,16 @@ func (h *Hub) stopBus() []*busConn {
 
 // busSeen serializes the latest presence per manager across quiesce and reconnects.
 func (h *Hub) busSeen(ctx context.Context, id string, where *db.BusIdentity) {
-	if h.managerStore() != nil {
-		h.bus.seenMu.Lock()
-		e := h.bus.seen[id]
-		if e == nil {
-			e = &busSeenEntry{}
-			putEntry(&h.bus.seen, id, e)
-		}
-		if where != nil {
-			snapshot := *where
-			where = &snapshot
-		}
-		e.where = where
-		e.pending = true
-		e.gen++
-		wantGen := e.gen
-		h.bus.seenMu.Unlock()
-		h.flushBusSeen(ctx, id, e, wantGen)
+	if s := h.managerStore(); s != nil {
+		h.bus.seen.Record(ctx, id, where, h.quiesce.beginOrDefer, h.quiesce.end, s.SeeBusIdentity, h.logf)
 	}
 	h.managersChanged()
 }
 
-func (h *Hub) flushBusSeen(ctx context.Context, id string, e *busSeenEntry, wantGen uint64) {
-	if h.managerStore() == nil {
-		return
-	}
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	first := true
-	for {
-		h.bus.seenMu.Lock()
-		if !e.pending {
-			h.bus.seenMu.Unlock()
-			return
-		}
-		where := e.where
-		gen := e.gen
-		e.pending = false
-		h.bus.seenMu.Unlock()
-		if !h.quiesce.beginOrDefer(func() {
-			h.bus.seenMu.Lock()
-			if e.gen == gen {
-				e.pending = true
-			}
-			h.bus.seenMu.Unlock()
-		}) {
-			return
-		}
-		useCallerCtx := first && wantGen != 0 && gen == wantGen && ctx != nil && ctx.Err() == nil
-		first = false
-		s := h.managerStore()
-		if s != nil {
-			var wctx context.Context
-			var cancel context.CancelFunc
-			if useCallerCtx {
-				wctx = ctx
-			} else {
-				// Only the originating write may use its caller's deadline.
-				wctx, cancel = context.WithTimeout(context.Background(), 5*time.Second)
-			}
-			if err := s.SeeBusIdentity(wctx, id, where); err != nil {
-				h.logf("bus: [%s] roster: %v", id, err)
-			}
-			if cancel != nil {
-				cancel()
-			}
-		}
-		h.quiesce.end()
-	}
-}
-
 func (h *Hub) resumeBusSeen() {
-	if h.managerStore() == nil {
-		return
+	if s := h.managerStore(); s != nil {
+		h.bus.seen.Resume(h.nodeWorkers.Go, h.quiesce.beginOrDefer, h.quiesce.end, s.SeeBusIdentity, h.logf)
 	}
-	h.bus.seenMu.Lock()
-	todo := make(map[string]*busSeenEntry)
-	for id, e := range h.bus.seen {
-		if e.pending {
-			todo[id] = e
-		}
-	}
-	h.bus.seenMu.Unlock()
-	if len(todo) == 0 {
-		return
-	}
-	h.nodeWorkers.Go(func() {
-		for id, e := range todo {
-			h.flushBusSeen(nil, id, e, 0)
-		}
-	})
 }
 
 // busStore persists manager identities. A hub without one refuses bus connections.
@@ -1130,17 +1335,9 @@ func (h *Hub) callBufferedHTTP(ctx context.Context, id, route string, req assist
 			chunks = blocks.chunks
 		}
 		err := h.streamHTTP(ctx, id, caller, req, res, int64(size), func(ctx context.Context, c *websocket.Conn) bool {
-			defer c.CloseNow()
-			ctx = c.CloseRead(ctx)
-			for b := range chunks {
-				if c.Write(ctx, websocket.MessageBinary, b) != nil {
-					return false
-				}
-			}
-			_ = c.Close(websocket.StatusNormalClosure, "")
-			return true
+			return bus.WriteBodyChunks(ctx, c, chunks)
 		}, nil)
-		code := bodyRefusalCode(err)
+		code := bus.BodyRefusalCode(err)
 		if code == "" {
 			return err
 		}
@@ -1157,15 +1354,7 @@ func (h *Hub) httpCaller(ctx context.Context, id string, large bool) (buswire.Ca
 }
 
 func (h *Hub) logBodyRefusal(id string, req assistantwire.HTTPRequest, code string) {
-	h.logf("bus: [%s] %s %s: the body stream was turned down (%s), sent inline", id, req.Method, req.Path, code)
-}
-
-func bodyRefusalCode(err error) string {
-	var coded *rpc.Error
-	if errors.As(err, &coded) && (coded.Code == assistantwire.CodeBodyIncomplete || coded.Code == bus.CodeUnknownMethod) {
-		return coded.Code
-	}
-	return ""
+	h.busSlog().Warn("bus: body stream turned down, sent inline", slog.String("event", "body_stream_refused"), slog.String("manager", id), slog.String("method", req.Method), slog.String("path", loggedPath(req.Path)), slog.String("code", code))
 }
 
 // managerCan: manager id's current connection named capability in its manager.hello.
@@ -1202,7 +1391,7 @@ func (h *Hub) streamHTTP(ctx context.Context, id string, caller buswire.Caller, 
 	req.BodyStream = &assistantwire.BodyStream{ID: rid, Size: size}
 	err := caller.Call(ctx, assistantwire.MethodHTTPStreamed, req, res)
 	stop()
-	if interrupt != nil && bodyRefusalCode(err) == "" {
+	if interrupt != nil && bus.BodyRefusalCode(err) == "" {
 		interrupt()
 	}
 	<-done
@@ -1222,120 +1411,9 @@ var relayChunks = sync.Pool{New: func() any { return new([bus.BodyChunk]byte) }}
 // Limit the disk occupied by concurrent one-shot replay bodies (each is also route-limited).
 var relaySpools = make(chan struct{}, 16)
 
-type relayUpload struct {
-	body     io.ReadCloser // MaxBytesReader over the original request
-	reopen   func() (io.ReadCloser, error)
-	size     int64
-	file     *os.File
-	prefix   int64  // bytes safely written to the anonymous file
-	memory   []byte // suffix retained if anonymous storage is unavailable
-	readErr  error
-	consumed int64
-	reading  atomic.Bool
-}
-
-// Preserve a readable prefix on disk if the volume fills mid-write.
-func (u *relayUpload) retain(b []byte) {
-	if u.file != nil && u.memory == nil {
-		n, err := u.file.Write(b)
-		u.prefix += int64(n)
-		if err == nil {
-			return
-		}
-		b = b[n:]
-	}
-	u.memory = append(u.memory, b...)
-}
-
-func (u *relayUpload) pump(ctx context.Context, c *websocket.Conn, timer *time.Timer, budget time.Duration) bool {
-	defer c.CloseNow()
-	ctx = c.CloseRead(ctx)
-	if ctx.Err() != nil {
-		return false
-	}
-	if u.reopen == nil {
-		u.file, _ = openRelaySpool() // the route and spool permits bound a memory fallback
-	}
-	chunk := relayChunks.Get().(*[bus.BodyChunk]byte)
-	defer relayChunks.Put(chunk)
-	for ctx.Err() == nil {
-		u.reading.Store(true)
-		if ctx.Err() != nil {
-			u.reading.Store(false)
-			return false
-		}
-		n, err := readRelayBlock(u.body, chunk[:])
-		u.reading.Store(false)
-		if n > 0 {
-			u.consumed += int64(n)
-			if u.reopen == nil {
-				u.retain(chunk[:n])
-			}
-		}
-		if err != nil && err != io.EOF {
-			if ctx.Err() == nil {
-				u.readErr = err
-			}
-			return false
-		}
-		// Only EOF at the advertised length permits a normal close and execution.
-		if u.consumed > u.size {
-			return false
-		}
-		if n > 0 {
-			timer.Reset(budget)
-			err := c.Write(ctx, websocket.MessageBinary, chunk[:n])
-			if !timer.Stop() || err != nil {
-				return false
-			}
-		}
-		if err == io.EOF {
-			if u.consumed == u.size {
-				timer.Reset(budget) // the manager may execute as soon as it reads the close
-				_ = c.Close(websocket.StatusNormalClosure, "")
-				return true
-			}
-			return false
-		}
-	}
-	return false
-}
-
-// replay reconstructs the whole request, including bytes beyond an inaccurate Content-Length.
-func (u *relayUpload) replay(ctx context.Context, w http.ResponseWriter, r *http.Request) ([]byte, error) {
-	if u.reopen != nil && u.consumed != 0 {
-		b, err := u.reopen()
-		if err != nil {
-			return nil, err
-		}
-		defer b.Close()
-		defer onRelayCancel(ctx, func() { _ = b.Close() })()
-		return readRelayBytes(http.MaxBytesReader(w, b, relayLimit(r)), u.size)
-	}
-	var src io.Reader = u.body
-	if len(u.memory) != 0 {
-		src = io.MultiReader(bytes.NewReader(u.memory), src)
-	}
-	if u.file != nil {
-		src = io.MultiReader(io.NewSectionReader(u.file, 0, u.prefix), src)
-	}
-	return readRelayBytes(src, u.size)
-}
-
-// onRelayCancel returns a cleanup that joins an interrupt already in flight.
-func onRelayCancel(ctx context.Context, interrupt func()) func() {
-	done := make(chan struct{})
-	stop := context.AfterFunc(ctx, func() { defer close(done); interrupt() })
-	return func() {
-		if !stop() {
-			<-done
-		}
-	}
-}
-
 func (h *Hub) relayUpload(ctx context.Context, caller buswire.Caller, id string, req assistantwire.HTTPRequest, res *assistantwire.HTTPResponse, w http.ResponseWriter, r *http.Request) (callErr, bodyErr error) {
-	u := relayUpload{size: r.ContentLength, body: http.MaxBytesReader(w, r.Body, relayLimit(r)), reopen: r.GetBody}
-	if u.reopen == nil {
+	u := bus.NewRelayUpload(http.MaxBytesReader(w, r.Body, relayLimit(r)), r.GetBody, r.ContentLength)
+	if !u.CanReopen() {
 		select {
 		case relaySpools <- struct{}{}:
 			defer func() { <-relaySpools }()
@@ -1344,48 +1422,45 @@ func (h *Hub) relayUpload(ctx context.Context, caller buswire.Caller, id string,
 		}
 	}
 	defer func() {
-		if u.file != nil {
-			_ = u.file.Close()
-		}
-		if len(u.memory) != 0 {
+		u.Close()
+		if u.UsedMemorySpool() {
 			h.logf("bus: [%s] upload replay used memory because temporary storage was unavailable", id)
 		}
 	}()
 	var once sync.Once
 	interrupt := func() {
-		if u.reading.Load() {
+		if u.Reading() {
 			once.Do(func() { _ = http.NewResponseController(w).SetReadDeadline(time.Now()); _ = r.Body.Close() })
 		}
 	}
-	// A canceled HTTP/2 request or manager deadline must also release a blocked ingress read.
-	defer onRelayCancel(ctx, interrupt)()
+	defer bus.OnCancel(ctx, interrupt)()
 	callCtx, cancelCall := context.WithCancelCause(ctx)
 	defer cancelCall(nil)
-	// Only negotiation and execution have wall-clock budgets. The HTTP reader
-	// already limits idle ingress, and the caller's own deadline applies throughout.
 	timer := time.AfterFunc(busCallTimeout, func() { cancelCall(context.DeadlineExceeded) })
 	defer timer.Stop()
 	budget := relayHTTPTimeout(r.Pattern)
 	if deadline, ok := ctx.Deadline(); ok {
 		budget = time.Until(deadline)
 	}
-	err := h.streamHTTP(callCtx, id, caller, req, res, u.size, func(pctx context.Context, c *websocket.Conn) bool {
+	err := h.streamHTTP(callCtx, id, caller, req, res, u.Size(), func(pctx context.Context, c *websocket.Conn) bool {
 		if !timer.Stop() {
 			_ = c.CloseNow()
 			return false
 		}
-		completed := u.pump(pctx, c, timer, budget)
-		if u.readErr != nil {
-			cancelCall(u.readErr)
+		chunk := relayChunks.Get().(*[bus.BodyChunk]byte)
+		defer relayChunks.Put(chunk)
+		completed := u.Pump(pctx, c, timer, budget, chunk[:], openRelaySpool)
+		if u.ReadErr() != nil {
+			cancelCall(u.ReadErr())
 		} else if !completed {
-			timer.Reset(budget) // wait for a refusal after an incomplete relay
+			timer.Reset(budget)
 		}
 		return completed
 	}, interrupt)
-	if u.readErr != nil {
-		return nil, u.readErr
+	if u.ReadErr() != nil {
+		return nil, u.ReadErr()
 	}
-	code := bodyRefusalCode(err)
+	code := bus.BodyRefusalCode(err)
 	if code == "" {
 		if errors.Is(err, context.Canceled) && context.Cause(callCtx) == context.DeadlineExceeded {
 			if errors.Is(err, rpc.ErrNotSent) {
@@ -1396,13 +1471,13 @@ func (h *Hub) relayUpload(ctx context.Context, caller buswire.Caller, id string,
 		return err, nil
 	}
 	timer.Stop()
-	u.reading.Store(true)
+	u.SetReading(true)
 	if ctx.Err() != nil {
-		u.reading.Store(false)
+		u.SetReading(false)
 		return rpc.NotSent(ctx.Err()), nil
 	}
-	body, err := u.replay(ctx, w, r)
-	u.reading.Store(false)
+	body, err := u.Replay(ctx, w, relayLimit(r), readRelayBytes)
+	u.SetReading(false)
 	if err != nil {
 		return nil, err
 	}

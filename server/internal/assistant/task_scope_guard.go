@@ -103,10 +103,10 @@ func (s *Service) hasInvestigationFindingScopeBlocker(ctx context.Context, t Tod
 			continue
 		}
 		d := f.Disposition
-		if d.Done != "" && s.findingDoneCovered(t, v, f.Next) {
+		if d.Done != "" && (s.findingDoneCovered(t, v, f.Next) || d.DoneScoped) {
 			continue
 		}
-		if len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f) {
+		if len(d.followUpIDs()) > 0 && s.investigationActionCovered(ctx, t, f, true) {
 			continue
 		}
 		if d.NeedsUser != "" && s.investigationDecisionMatches(ctx, t, f, true) {

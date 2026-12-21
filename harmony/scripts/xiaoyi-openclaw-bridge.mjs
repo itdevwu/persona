@@ -563,6 +563,56 @@ export function classifyRelayCommand(text) {
   return { kind: 'ask', arg: text };
 }
 
+const GENERIC_NOT_FOUND_TEXT = [
+  'Not Found',
+  'The requested resource was not found.',
+  '找不到请求的内容。',
+  '要求された内容が見つかりません。'
+];
+const GENERIC_METHOD_NOT_ALLOWED_TEXT = [
+  'Method Not Allowed',
+  'This operation is not supported.',
+  '当前操作不受支持。',
+  'この操作はサポートされていません。'
+];
+
+/**
+ * Wave 1 (#34278): decide whether a failed /tasks request is verifiably a pre-handler route
+ * absence on an N-1 Hub, so the addTodo write may be retried once at /todos. A handler business
+ * 404/405 with a domain sentence must NOT be retried: it can mean the request was processed and a
+ * second POST would create a duplicate. Kept in sync with harmony TaskRouteCompat.ets.
+ *
+ * The 405 case matters for `POST /tasks/accept-verifications` on an N-1 Hub that only has the
+ * `/tasks/{id}` wildcard: ServeMux rejects the method/pattern before any handler runs. Only the
+ * router-generated generic signature qualifies.
+ */
+export function isLegacyTodoRouteAbsent(err) {
+  if (!err || typeof err !== 'object') return false;
+  let parsedBody;
+  if (typeof err.body === 'string') {
+    try { parsedBody = JSON.parse(err.body); } catch { parsedBody = undefined; }
+  }
+  const bodyCode = String(parsedBody?.code || '').toLowerCase();
+  const code = String(err.code || bodyCode || '').toLowerCase();
+  if (['route_not_found', 'not_implemented', 'tasks_contracts_unavailable'].includes(code)) {
+    return true;
+  }
+  const status = Number(err.status || 0);
+  const raw = typeof err.body === 'string' ? err.body : '';
+  const message = String(parsedBody?.error || '');
+  if (status === 404) {
+    if (raw.trim() === '404 page not found') return true;
+    if ((bodyCode === 'not_found' || bodyCode === '') && GENERIC_NOT_FOUND_TEXT.includes(message)) return true;
+    return false;
+  }
+  if (status === 405) {
+    if (raw.trim() === 'Method Not Allowed') return true;
+    if ((bodyCode === 'method_not_allowed' || bodyCode === '') && GENERIC_METHOD_NOT_ALLOWED_TEXT.includes(message)) return true;
+    return false;
+  }
+  return false;
+}
+
 export class PersonaHubClient {
   constructor(cfg, fetchImpl = globalThis.fetch) {
     this.hubUrl = cfg.hubUrl;
@@ -649,9 +699,20 @@ export class PersonaHubClient {
 
   async addTodo(title) {
     const opId = randomUUID();
-    const res = await this.request('/api/v1/todos', 'POST', { title }, opId);
-    const savedTitle = res?.todo?.title || title;
-    return `To-do saved: ${savedTitle}`;
+    // Wave 1 (#34278): POST /tasks is the canonical Core create twin. It returns {"task":…};
+    // accept the legacy {"todo":…} envelope too. On an N-1 Hub without the twin, retry once at
+    // /todos only for a verifiable pre-handler route absence — never after a handler business
+    // refusal, which would risk creating the to-do twice (review finding on #34413).
+    try {
+      const res = await this.request('/api/v1/tasks', 'POST', { title }, opId);
+      const savedTitle = res?.task?.title || res?.todo?.title || title;
+      return `To-do saved: ${savedTitle}`;
+    } catch (err) {
+      if (!isLegacyTodoRouteAbsent(err)) throw err;
+      const res = await this.request('/api/v1/todos', 'POST', { title }, opId);
+      const savedTitle = res?.todo?.title || res?.task?.title || title;
+      return `To-do saved: ${savedTitle}`;
+    }
   }
 
   async logWater(amountMl) {
@@ -681,28 +742,31 @@ export class PersonaHubClient {
       (m) => m && m.id && m.trust !== 'pending' && !m.pending_confirm && !m.pending
     );
     const query = String(machineName || '').trim();
-    let pickedMachine;
+    let candidateMachines;
     if (query) {
       const lowered = query.toLowerCase();
-      pickedMachine = machines.find((m) => m.id === query) ||
+      const pickedMachine = machines.find((m) => m.id === query) ||
         machines.find((m) => String(m.name || '').toLowerCase() === lowered) ||
         machines.find((m) => String(m.name || '').toLowerCase().includes(lowered) || String(m.id).toLowerCase().includes(lowered));
       if (!pickedMachine) throw new Error(`Could not find a computer named ${query}.`);
       if (pickedMachine.online === false) throw new Error(`${pickedMachine.name || pickedMachine.id} is offline.`);
+      candidateMachines = [pickedMachine];
     } else {
-      pickedMachine = machines.find((m) => m.online !== false);
-      if (!pickedMachine) throw new Error('No computer is online right now.');
+      candidateMachines = machines.filter((m) => m.online !== false);
+      if (candidateMachines.length === 0) throw new Error('No computer is online right now.');
     }
 
+    const machineById = new Map(candidateMachines.map((m) => [m.id, m]));
     const sessions = (Array.isArray(sessionsRes.sessions) ? sessionsRes.sessions : []).filter((s) => {
       if (!s) return false;
       const mId = s.machine_id || s.machine || '';
-      if (mId !== pickedMachine.id || s.assistant) return false;
+      if (!machineById.has(mId) || s.assistant) return false;
+      if (s.archived || s.deleted || s.hidden_by_directory || s.starting || s.awaiting_first_message) return false;
       const status = String(s.status || '').toLowerCase();
       const state = String(s.state || '').toLowerCase();
       if (status === 'offline' || state === 'offline') return false;
-      const readOnly = Boolean(s.read_only) || s.source_kind === 'identity_conflict';
-      const canSend = !readOnly && (!s.source_kind || Boolean(s.capabilities?.send));
+      const readOnly = Boolean(s.read_only) || Boolean(s.read_only_reason) || s.source_kind === 'identity_conflict';
+      const canSend = !readOnly && s.capabilities?.send !== false && (!s.source_kind || Boolean(s.capabilities?.send));
       return canSend;
     }).sort((a, b) => {
       const ta = Date.parse(a.updated_at || '');
@@ -726,9 +790,11 @@ export class PersonaHubClient {
       pickedSession = sessions[0];
     }
     if (!pickedSession) {
-      throw new Error(`No active session found on ${pickedMachine.name || pickedMachine.id}. Open Persona to start one.`);
+      const fallbackMachine = candidateMachines[0];
+      throw new Error(`No active session found on ${fallbackMachine.name || fallbackMachine.id}. Open Persona to start one.`);
     }
 
+    const pickedMachine = machineById.get(pickedSession.machine_id || pickedSession.machine) || candidateMachines[0];
     const sessionId = pickedSession.session_id || pickedSession.id;
     const sessionTitle = pickedSession.title || pickedSession.name || sessionId;
     const machineLabel = pickedMachine.name || pickedMachine.id;

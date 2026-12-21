@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/feed"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,7 +41,7 @@ type feedClearWindowKey struct{}
 
 func (s *Service) feedClearWindow(ctx context.Context, conversation string, before bool, now time.Time) (feedClearWindow, error) {
 	window := feedClearWindow{now: now}
-	st, ok := s.store().(logicalConversationStore)
+	st, ok := s.store().(logicalhistory.LogicalConversationStore)
 	if !ok {
 		return window, nil
 	}
@@ -108,10 +109,6 @@ func (s *Service) extensionViewConversations(ctx context.Context, list []proto.S
 	return feedOf(s).ExtensionViewConversations(ctx, list)
 }
 
-// extensionViewHidden says whether live card id is one an extension's token is never shown (feed.ExtensionViewHidden;
-// tasks.go).
-func extensionViewHidden(id string) bool { return feed.ExtensionViewHidden(id) }
-
 // A brief's body as the scope filters it, which feed_scope_test.go builds and reads.
 type (
 	extBriefBody      = feed.ExtBriefBody
@@ -158,7 +155,9 @@ func (h feedHost) InteractionStore(machine string) (feed.InteractionStore, strin
 
 func (h feedHost) IsAssistantRow(c proto.Session) bool { return h.s.isAssistantRow(c) }
 
-func (h feedHost) IsLogicalOfflineRow(row proto.Session) bool { return h.s.isLogicalOfflineRow(row) }
+func (h feedHost) IsLogicalOfflineRow(row proto.Session) bool {
+	return h.s.logicalHistory().IsLogicalOfflineRow(row)
+}
 
 func (h feedHost) KeptFeed(conversation string, keep func(it FeedItem, planAt *time.Time, planOpen bool) bool) []FeedItem {
 	var items []FeedItem
@@ -195,7 +194,7 @@ func (h feedHost) LaterTodos(ctx context.Context) (map[string]string, bool) {
 }
 
 func (h feedHost) LogicalRowSpace(ctx context.Context, row proto.Session) (string, bool) {
-	return h.s.logicalRowSpace(ctx, row)
+	return h.s.logicalHistory().LogicalRowSpace(ctx, row)
 }
 
 func (h feedHost) MachineAllowed(ctx context.Context, machine string, id string) bool {

@@ -15,10 +15,16 @@ import {
 } from "../../lib/execution";
 import { launcherFailing, launcherHealthStale, launcherNotLoggedIn, type LauncherHealthRecord } from "../../lib/machine-alerts";
 import { ago } from "../../lib/format";
+import { BUILTIN_MANAGER, useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import { useStore } from "../../lib/store";
 import { Button, Dialog, Loading, Pill, SECRET_INPUT, toast } from "../../ui/atoms";
 import { protocolLabel } from "./RuntimesCard";
 import { Disclosure, Group, SettingsHint } from "./SettingsParts";
+import {
+  resolveExtensionDetailJump,
+  useInstalledExtensionsForManager,
+  type OpenIntegrationHandler,
+} from "./extension-detail-jump";
 import { discoveryOutcome, hasDiscoveryRules, parsePatterns, patternsText, withDiscoveryRules } from "../../lib/channel-discovery";
 import { modelsChanged, runtimeFormProblem, runtimeForms, runtimeSettingsPatch, slotKey, type RuntimeForm } from "../../lib/channel-runtime";
 import { ChannelModelsSection, ClaudeCodeSection } from "./ChannelEditorSections";
@@ -96,7 +102,20 @@ function healthPillProps(r: LauncherHealthRecord): { tone: "green" | "red" | "or
   return { tone: "red", text: t("execution.health_failing"), title: r.error };
 }
 
-export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog | null } = {}) {
+export interface ExecutionChannelsCardProps {
+  catalog?: ExecutionCatalog | null;
+  manager?: string;
+  onOpenIntegration?: OpenIntegrationHandler;
+}
+
+export function ExecutionChannelsCard({ catalog, manager, onOpenIntegration }: ExecutionChannelsCardProps = {}) {
+  const pickedManager = useChosenManager();
+  const knownDefault = useKnownDefault();
+  // Without an explicit manager prop, wait for the roster default before resolving jumps so a cold Models deep link
+  // never queries the placeholder "assistant" catalog while headerless channel reads target another default manager.
+  const activeManager =
+    manager?.trim() ||
+    (pickedManager && (knownDefault || pickedManager !== BUILTIN_MANAGER) ? pickedManager : knownDefault);
   const machines = useStore((s) => s.machines);
   const machinesLoaded = useStore((s) => s.loaded);
   const [view, setView] = useState<ChannelCatalogView | null>(null);
@@ -110,6 +129,17 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
   const reload = () => setRound((n) => n + 1);
   const shown = useRef<ChannelCatalogView | null>(null);
   shown.current = view;
+  const hasLiveExtensionChannels = Boolean(
+    onOpenIntegration &&
+      view?.channels.some(
+        (c) =>
+          c.extension_source?.mode === "live" &&
+          Boolean(c.extension_source.extension_id?.trim()) &&
+          c.extension_source.degraded_reason !== "extension_disabled" &&
+          c.extension_source.degraded_reason !== "extension_removed",
+      ),
+  );
+  const installedExtensions = useInstalledExtensionsForManager(activeManager, hasLiveExtensionChannels, round);
 
   useEffect(() => {
     let live = true;
@@ -278,6 +308,13 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
           const ext = c.extension_source;
           const isLiveExt = ext?.mode === "live";
           const isDegraded = isLiveExt && ext.health_state === "cached_degraded";
+          const extJumpBlocked = ext?.degraded_reason === "extension_disabled" || ext?.degraded_reason === "extension_removed";
+          const extensionJump =
+            isLiveExt && !extJumpBlocked && onOpenIntegration
+              ? resolveExtensionDetailJump(activeManager, ext.extension_id, installedExtensions?.extensions, {
+                  catalogManagerId: installedExtensions?.managerId,
+                })
+              : null;
           const chHealth = healthByChannel(c.name);
           return (
             <div key={c.name} data-channel={c.name} className="flex flex-col gap-1.5 px-4 py-3">
@@ -331,6 +368,20 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
                     {ext.last_error ? ` · ${ext.last_error}` : ""}
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
+                    {extensionJump && onOpenIntegration && (
+                      <Button
+                        size="sm"
+                        tone="quiet"
+                        icon="plug"
+                        disabled={busy}
+                        testId={`channel-ext-open-${c.name}`}
+                        data-extension-jump-manager={extensionJump.managerId}
+                        data-extension-jump-id={extensionJump.extensionId}
+                        onClick={() => onOpenIntegration(extensionJump.route)}
+                      >
+                        {t("execution.ext_manage_in_extension")}
+                      </Button>
+                    )}
                     <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>
                       {t("execution.ext_retry_sync")}
                     </Button>
@@ -339,6 +390,9 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
                     </Button>
                   </div>
                 </div>
+              )}
+              {!isLiveExt && c.model_policy?.discover?.refresh === "hourly" && (
+                <p className="text-submeta text-ink-3">{t("execution.discovery_hourly")}</p>
               )}
               {discoveryOutcome(c.model_policy?.last_discovery) === "over" && (
                 <p data-testid={`channel-over-limit-${c.name}`} className="text-submeta text-ink-3">
@@ -355,6 +409,20 @@ export function ExecutionChannelsCard({ catalog }: { catalog?: ExecutionCatalog 
                   </>
                 ) : (
                   <>
+                    {isLiveExt && !isDegraded && extensionJump && onOpenIntegration && (
+                      <Button
+                        size="sm"
+                        tone="quiet"
+                        icon="plug"
+                        disabled={busy}
+                        testId={`channel-ext-open-${c.name}`}
+                        data-extension-jump-manager={extensionJump.managerId}
+                        data-extension-jump-id={extensionJump.extensionId}
+                        onClick={() => onOpenIntegration(extensionJump.route)}
+                      >
+                        {t("execution.ext_manage_in_extension")}
+                      </Button>
+                    )}
                     {isLiveExt && !isDegraded && (
                       <Button size="sm" disabled={busy} testId={`channel-ext-sync-${c.name}`} onClick={() => void syncExtension(c.name)}>{t("execution.ext_sync")}</Button>
                     )}
@@ -446,6 +514,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
   const [problem, setProblem] = useState("");
   const [conflict, setConflict] = useState(false);
   const discover0 = channel?.model_policy?.discover;
+  const refreshMode = draft.model_policy?.discover?.refresh || "manual";
   const [rulesOpen, setRulesOpen] = useState(false);
   const [includeText, setIncludeText] = useState(() => patternsText(discover0?.include));
   const [excludeText, setExcludeText] = useState(() => patternsText(discover0?.exclude));
@@ -474,7 +543,7 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
     if (!NAME_RE.test(draft.name.trim())) return t("execution.err_name");
     if (!draft.base_url.trim()) return t("execution.err_base_url");
     if (draft.endpoints.length === 0) return t("execution.err_endpoints");
-    if (policyOf(draft) === "fixed" && (draft.models?.length ?? 0) === 0) return t("execution.err_fixed_needs_models");
+    if (policyOf(draft) === "fixed" && !draft.models?.length && refreshMode !== "save" && refreshMode !== "hourly") return t("execution.err_fixed_needs_models");
     if (runtimeProblem === "window") return t("execution.err_runtime_window");
     if (runtimeProblem === "args") return t("execution.err_runtime_args");
     return "";
@@ -609,7 +678,21 @@ export function ChannelEditor({ channel, revision, onClose, onSaved, onConflict 
           onClaudeDefault={claudeShown ? (id) => setRuntime({ ...claude!, text: { ...claude!.text, model: id } }) : undefined} />
         {claudeShown && <ClaudeCodeSection form={claude!} onChange={setRuntime} models={draft.models ?? []} busy={busy} problem={runtimeProblem} />}
         <Disclosure title={t("execution.discovery_rules")} open={rulesOpen} onToggle={() => setRulesOpen((o) => !o)}
-          badge={hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
+          badge={refreshMode === "hourly" ? t("execution.discovery_hourly") : hasDiscoveryRules(discover0) ? t("execution.discovery_rules_set") : undefined}>
+          {draft.extension_source?.mode !== "live" && (
+            <label className="block">
+              {label("refresh", t("execution.discovery_refresh"))}
+              <select data-testid="channel-discovery-refresh" className={field} value={refreshMode} disabled={busy}
+                aria-labelledby={`${ids}-refresh`} aria-describedby={refreshMode === "hourly" ? `${ids}-refresh-note` : undefined}
+                onChange={(e) => set({ model_policy: { ...draft.model_policy, mode: policyOf(draft),
+                  discover: { path: "/v1/models", ...draft.model_policy?.discover, refresh: e.target.value } } })}>
+                <option value="manual">{t("execution.discovery_manual")}</option>
+                <option value="save">{t("execution.discovery_save")}</option>
+                <option value="hourly">{t("execution.discovery_hourly")}</option>
+              </select>
+              {refreshMode === "hourly" && <span id={`${ids}-refresh-note`} className="mt-1 block text-submeta text-ink-3">{t("execution.discovery_hourly_note")}</span>}
+            </label>
+          )}
           <p className="text-submeta text-ink-3">{t("execution.discovery_rules_note")}</p>
           <label className="block">
             {label("include", t("execution.discovery_include"))}

@@ -597,12 +597,9 @@ func TestPageToolCallers(t *testing.T) {
 	s.originSet(ctx, "server", "lark-1", OriginLarkAgent, "lark", "lark")
 	s.originSet(ctx, "server", "ext-1", OriginExtension, "", "sample-ext")
 	s.originSet(ctx, "server", "opened-1", OriginUser, "", "sample-ext") // opened by an extension's token
-	s.guests.mu.Lock()
-	if err := s.guestsLocked(ctx); err != nil {
+	if err := s.guestSet(ctx, "server", "guest-1", []string{"lark_agent_reply"}); err != nil {
 		t.Fatal(err)
 	}
-	s.guests.m["guest-1"] = &guestConv{MachineID: "server", Tools: []string{"lark_agent_reply"}, At: time.Now()}
-	s.guests.mu.Unlock()
 	sc, err := s.schedule().LockedSchedule(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -666,14 +663,14 @@ func TestPageToolCallers(t *testing.T) {
 	}
 	s.id = ""
 	// Dashboards off: nobody; an open conversation's list is made again (its discovery cursor moves)
-	on := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base")
+	on := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base")
 	setSettings(t, s, func(v *Settings) { v.Dashboards = nil })
 	if pageListed(s, "server", "main-1") {
 		t.Fatal("listed while Dashboards are off")
 	}
 	// Dashboards on adds the cursor's :page segment; off removes exactly that one (others, such as
 	// :external-sources, stay as they are).
-	if off := s.guardDiscoveryCursor(ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
+	if off := guardDiscoveryCursorForTest(s, ctx, "server", "main-1", true, "base"); off == on || !strings.Contains(on, ":page") || off != strings.Replace(on, ":page", "", 1) {
 		t.Fatalf("the discovery cursor: on %q, off %q", on, off)
 	}
 	if _, err := callPage(s, "server", "main-1", map[string]any{"action": "list"}); err == nil || !strings.Contains(err.Error(), "Settings › Assistant") {

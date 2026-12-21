@@ -1,3 +1,5 @@
+//go:build !node_shard || node_claude
+
 package node
 
 import (
@@ -11,7 +13,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 )
 
 func TestClaudePowerShellPreferencesPreserveUserPolicy(t *testing.T) {
@@ -61,7 +63,7 @@ func TestClaudePowerShellGeneratedHooksPreserveLegacyBash(t *testing.T) {
 		s := hookSettingsForOS("windows", "personad.exe", dir, assistant)
 		hooks := s["hooks"].(map[string]any)
 		pre := hooks["PreToolUse"].([]any)
-		want := []string{"AskUserQuestion", "Bash", readonlyguard.ToolMatcher}
+		want := []string{"AskUserQuestion", "Bash", secgate.ToolMatcher}
 		if len(pre) != len(want) {
 			t.Fatalf("assistant=%v: wrong PreToolUse lifecycle: %v", assistant, pre)
 		}

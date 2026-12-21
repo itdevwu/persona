@@ -1,10 +1,11 @@
-import { cloneElement, isValidElement, memo, startTransition, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { cloneElement, isValidElement, lazy, memo, startTransition, Suspense, useContext, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components, type UrlTransform } from "react-markdown";
 import remarkGfm from "./remark-gfm-parse";
 import remarkCjkFriendly from "remark-cjk-friendly/parseOnly";
 import remarkMath from "remark-math";
 import type { Pluggable, PluggableList } from "unified";
-import { clickLink, linkHref, linkRoute, prefetchLink, type LinkRoute } from "../lib/links";
+import { linkRoute, type LinkRoute } from "../lib/links";
+import { clickLink, linkHref, prefetchLink } from "../lib/link-more";
 import { isMachineRef, isWindowsDrivePath, linkLine, resolveRef, windowsFilePath } from "../lib/files";
 import { sameManager, useLinkManager } from "../lib/manager-choice";
 import { useReadOnlyFile } from "../lib/panel";
@@ -29,6 +30,7 @@ import { LocalImageRun, ReplyImagesRun, useReplyImages } from "./reply-images-la
 import { AssistantCard, CARD_LANGUAGES, CardItem } from "./AssistantCard";
 import { assistantBlocks, cardTooLarge, type AssistantBlock } from "../lib/assistant-card-text";
 import { MachinePathLink, openPathRef, pathHref, prefixGlyph, textPaths, writtenText } from "./PathLinks";
+import { bareSessionLabel, conversationPrefix, sessionTarget, type SessionTarget } from "./session-links";
 import { linkify, normalizeMath, hasMath } from "./markdown-syntax";
 import { usePathLinks } from "../lib/path-presence";
 import { StreamChunk } from "./stream/Chunk";
@@ -57,6 +59,10 @@ import { CodeTerminal, isShellLanguage } from "./code-terminal";
 
 export { trimURL, splitCode, normalizeMath, linkify, hasMath } from "./markdown-syntax";
 export { rehypeTableBreaks } from "./markdown-rehype";
+export const LONG_REPLY_BLOCK_VIRTUALIZE_CHARS = 64 * 1024;
+// The oversized-reply block virtualizer (and @tanstack/react-virtual) loads on demand, only for a finished reply past
+// LONG_REPLY_BLOCK_VIRTUALIZE_CHARS.
+const VirtualReplyMarkdown = lazy(() => import("./VirtualReplyMarkdown"));
 
 // App links to a page of Persona's survive (persona://open<path>, persona://session|task|kb…: they open that page,
 // docs/protocol/deep-links.md), and Windows drive paths (`C:\…` / `C:/…`) are preserved for local machine files;
@@ -133,7 +139,8 @@ function Link({ href, children, mid, cwd, line, title: hover, detected, readOnly
   const sourceCtx = useReviewSourceContext();
   const activeAssistantSid = sourceCtx.assistant ? sourceCtx.sid : undefined;
   const route = href ? linkRoute(href) : undefined;
-  const sessionLink = !detected && isSessionLink(route) ? route : undefined;
+  // a conversation, an Agent, or one message of either (?at=): never a file on the chat's computer
+  const sessionLink = !detected ? sessionTarget(route) : undefined;
   const path = mid && href && !sessionLink ? resolveRef(cwd ?? "", href) : "";
   const targetLine = line ?? (path && href ? linkLine(href) : undefined);
   if (path && mid && !readOnly && MD_LINK_PATH.test(path)) {
@@ -163,41 +170,18 @@ type InlineLinkProps = {
   children?: React.ReactNode;
 };
 
-// A bare to-do label can follow a cached row even after the surrounding Markdown tree has been kept.
+// A bare to-do label can follow a cached row even after the surrounding Markdown tree has been kept. Without a title in
+// the cache it says what it opens, never the id (#36373).
 function CachedTodoLink({ id, manager, ...link }: InlineLinkProps & { id: string }) {
   const title = useStore((s) => s.todos.find((todo) => todo.id === id && (!manager || sameManager(todo.manager, manager)))?.title?.trim());
-  return <InlineLink {...link} manager={manager} hover={title ? id : link.hover}>{title || link.children}</InlineLink>;
-}
-
-type SessionLinkRoute = Extract<LinkRoute, { kind: "conversation" | "agent" | "session" }>;
-type ConversationLinkRoute = Extract<SessionLinkRoute, { kind: "conversation" }>;
-
-function isSessionLink(route: LinkRoute | undefined): route is SessionLinkRoute {
-  return route?.kind === "conversation" || route?.kind === "agent" || route?.kind === "session";
-}
-
-// Same minimum as the hub's conversation lookup.
-function conversationPrefix(prefix: string, sid: string): boolean {
-  return prefix.length >= 8 && sid.startsWith(prefix);
-}
-
-function bareSessionLabel(label: string, href: string, route: SessionLinkRoute): boolean {
-  if (label === route.sid || label === href) return true;
-  if (route.kind === "conversation" && conversationPrefix(label, route.sid)) return true;
-  if (!label.startsWith("/") && !label.includes("://")) return false;
-  const written = linkRoute(label);
-  if (route.kind === "conversation") {
-    return written.kind === "conversation" && written.sid === route.sid &&
-      (!written.mid || written.mid === route.mid) && (!written.manager || sameManager(written.manager, route.manager));
-  }
-  return (written.kind === "agent" || written.kind === "session") && written.sid === route.sid && written.mid === route.mid;
+  return <InlineLink {...link} manager={manager} hover={id}>{title || t("ui-markdown.link_todo")}</InlineLink>;
 }
 
 function sessionsOn(sessions: State["sessions"], mid: string): Session[] {
   return Object.hasOwn(sessions, mid) ? sessions[mid] : [];
 }
 
-function cachedConversation({ sessions, assistant, sessionSummaries }: State, { sid, mid }: ConversationLinkRoute, manager?: string): Session | undefined {
+function cachedConversation({ sessions, assistant, sessionSummaries }: State, { sid, mid }: { sid: string; mid?: string }, manager?: string): Session | undefined {
   const profile = assistant?.conversations;
   const lists = [...(mid ? [sessionsOn(sessions, mid)] : Object.values(sessions)), profile, sessionSummaries];
   let match: Session | undefined;
@@ -229,22 +213,25 @@ function cachedConversation({ sessions, assistant, sessionSummaries }: State, { 
   return ambiguous ? undefined : match;
 }
 
-function CachedSessionLink({ route, ...link }: InlineLinkProps & { route: SessionLinkRoute }) {
-  const title = useStore((s) => {
+// Without a title in the cache it says what it opens, never the id: a Persona chat, or a session on that computer
+// (#36373). A link to one message of either says so after the name.
+function CachedSessionLink({ route, ...link }: InlineLinkProps & { route: SessionTarget }) {
+  const name = useStore((s) => {
     if (route.kind === "conversation") {
       const row = cachedConversation(s, route, route.manager ?? link.manager);
-      if (!row) return undefined;
-      const name = conversationTitle(row);
-      return name === t("assistant-conversations.untitled") || name === row.session_id ? undefined : name;
+      const title = row && conversationTitle(row);
+      return title && title !== t("assistant-conversations.untitled") && title !== row.session_id ? title : t("ui-markdown.link_conversation");
     }
     const { mid, sid } = route;
     const detail = sessionsOn(s.sessions, mid).find((row) => row.session_id === sid);
     const listed = s.sessionSummaries.find((row) => row.machine_id === mid && row.session_id === sid);
     // The paged list can update while an already opened chat still holds an older complete row.
     const row = detail && (detail.rev ?? 0) >= (listed?.rev ?? 0) ? detail : listed;
-    return row && !row.deleted ? sessionTitle(row) : undefined;
+    if (row && !row.deleted) return sessionTitle(row);
+    return t("ui-markdown.link_session", { machine: s.machines.find((m) => m.id === mid)?.name || mid });
   });
-  return <InlineLink {...link} hover={title ? route.sid : link.hover}>{title || link.children}</InlineLink>;
+  const glyph = route.kind === "agent" ? "agent" : "chat";
+  return <InlineLink {...link} glyph={glyph} hover={route.sid}>{route.at ? t("ui-markdown.link_message", { name }) : name}</InlineLink>;
 }
 
 function InlineLink({ href, hover, glyph, manager, children }: InlineLinkProps) {
@@ -664,6 +651,48 @@ function CodeBlock({ children, lang = "" }: { children: React.ReactNode; lang?: 
 // skipped exchange is placed when the exchange is drawn; the button only shows on hover, so it is there before it is seen.
 // The same report says whether the table overflows its column; a wide one in a chat gets a horizontal scrollbar pinned to
 // the chat's bottom edge while its own is below it (table-scrollbar.ts).
+interface TableCapWrite { pin: () => void; place: () => void }
+/** What each observed element's table reads; one ResizeObserver for every table on the page. Its report reads every
+ *  table it names first, then moves the scrollbars, then writes every cap: a long chat's tables were each read after
+ *  the last one's writes, and each read laid the page out again, two layouts a table when a chat with tables opened. */
+const tableCaps = new Map<Element, Set<() => TableCapWrite | null>>();
+let tableCapObserver: ResizeObserver | null = null;
+function observeTableCap(els: (Element | null)[], read: () => TableCapWrite | null): () => void {
+  tableCapObserver ??= new ResizeObserver((entries) => {
+    const reads = new Set<() => TableCapWrite | null>();
+    for (const e of entries) for (const r of tableCaps.get(e.target) ?? []) reads.add(r);
+    const writes = [...reads].map((r) => r()).filter((w): w is TableCapWrite => w !== null);
+    for (const w of writes) w.pin();
+    for (const w of writes) w.place();
+  });
+  const observer = tableCapObserver;
+  const mine = els.filter((el): el is Element => el !== null);
+  for (const el of mine) {
+    const set = tableCaps.get(el) ?? new Set();
+    if (!set.size) observer.observe(el);
+    set.add(read);
+    tableCaps.set(el, set);
+  }
+  return () => {
+    for (const el of mine) {
+      const set = tableCaps.get(el);
+      set?.delete(read);
+      if (set && !set.size) {
+        tableCaps.delete(el);
+        observer.unobserve(el);
+      }
+    }
+    if (!tableCaps.size && tableCapObserver === observer) {
+      observer.disconnect();
+      tableCapObserver = null;
+    }
+  };
+}
+/** Writes a style only when it changes: an equal write still marks the element for a new style pass. */
+function setStyle(el: HTMLElement, key: "top" | "right" | "height", value: string) {
+  if (el.style[key] !== value) el.style[key] = value;
+}
+
 function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"table">) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const tableRef = useRef<HTMLTableElement>(null);
@@ -676,26 +705,34 @@ function TableBlock({ children, ref: _ref, ...rest }: React.ComponentProps<"tabl
     const cap = capRef.current;
     if (!table || !cap) return;
     const pin = pinTableScrollbar(table);
-    const place = () => {
+    // Every read first, the writes after: the cap's placement, read in the same report as every other table's.
+    const read = (): TableCapWrite | null => {
       const host = cap.parentElement;
-      if (!host) return;
-      pin?.update(table.scrollWidth - table.clientWidth > 1);
+      if (!host) return null;
+      const wide = table.scrollWidth - table.clientWidth > 1;
       const gap = Math.max(0, host.clientWidth - table.offsetWidth);
-      cap.style.top = `${table.offsetTop}px`;
-      cap.style.right = `${gap}px`;
+      const top = table.offsetTop;
       // the header row, its bottom line left showing
       const head = table.rows[0];
-      if (head) cap.style.height = `${Math.max(0, head.offsetHeight - 1)}px`;
+      const height = head ? Math.max(0, head.offsetHeight - 1) : undefined;
+      return {
+        pin: () => pin?.update(wide),
+        place: () => {
+          setStyle(cap, "top", `${top}px`);
+          setStyle(cap, "right", `${gap}px`);
+          if (height !== undefined) setStyle(cap, "height", `${height}px`);
+        },
+      };
     };
     if (typeof ResizeObserver === "undefined") {
-      place();
+      const write = read();
+      write?.pin();
+      write?.place();
       return pin?.stop;
     }
-    const obs = new ResizeObserver(place);
-    obs.observe(table);
-    if (cap.parentElement) obs.observe(cap.parentElement);
+    const stop = observeTableCap([table, cap.parentElement], read);
     return () => {
-      obs.disconnect();
+      stop();
       pin?.stop();
     };
   }, []);
@@ -809,20 +846,36 @@ function componentsFor(mid: string, cwd: string | undefined, readOnly = false): 
 // `outward`: words a card will send for others to read once allowed (a GitHub comment, #24195): drawn so that nothing
 // that goes out is hidden. A link shows where it really goes beside its words, a picture is never loaded (it would
 // tell its host who looked) and shows as a link instead, and raw HTML stays literal text, as everywhere here.
-export type MarkdownProps = { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; skipFade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string; outward?: boolean; sharePreview?: boolean };
+export type MarkdownProps = { text: string; small?: boolean; compact?: boolean; mid?: string; cwd?: string; streaming?: boolean; fade?: boolean; skipFade?: boolean; lineBreaks?: boolean; askImages?: boolean; readOnly?: boolean; replyItem?: string; outward?: boolean; sharePreview?: boolean;
+  /** Owning conversation + segment identity for block-level virtualization of an oversized finished reply. */
+  virtualSessionKey?: string; virtualSegmentKey?: string; virtualFoldState?: string };
 const MAX_RICH_TEXT_CHARS = 250_000;
 
 export const Markdown = memo(function Markdown(props: MarkdownProps) {
   const override = useContext(MarkdownOverride);
   const over = override?.source === props.text ? override : null;
-  const text = useThrottledText(over?.text ?? props.text, Boolean(props.streaming));
-  if (text.length > MAX_RICH_TEXT_CHARS) {
-    return <LongMarkdown {...props} text={text} over={over} />;
-  }
-  return <RichMarkdown {...props} text={text} over={over} />;
+  const replyText = useThrottledText(over?.text ?? props.text, Boolean(props.streaming));
+  return renderMarkdownBody(props, replyText, (text, fade = props.fade) => {
+    if (text.length > MAX_RICH_TEXT_CHARS) {
+      return <LongMarkdown {...props} text={text} pictureText={replyText} over={over} />;
+    }
+    return <RichMarkdown {...props} text={text} pictureText={replyText} fade={fade} over={over} />;
+  });
 });
 
-type RenderProps = MarkdownProps & { over: React.ContextType<typeof MarkdownOverride> };
+// Keep both ordinary messages and virtual blocks on the same renderer, including its oversized-fence limits.
+function renderMarkdownBody(props: MarkdownProps, text: string, render: (text: string, fade?: boolean) => ReactElement) {
+  if (props.virtualSessionKey && props.virtualSegmentKey && !props.streaming && text.length >= LONG_REPLY_BLOCK_VIRTUALIZE_CHARS) {
+    return (
+      <Suspense fallback={null}>
+        <VirtualReplyMarkdown text={text} sessionKey={props.virtualSessionKey} segmentIdentity={props.virtualSegmentKey}
+          foldState={props.virtualFoldState} render={render} />
+      </Suspense>
+    );
+  }
+  return render(text);
+}
+type RenderProps = MarkdownProps & { pictureText: string; over: React.ContextType<typeof MarkdownOverride> };
 type LongPart =
   | { start: number; card: AssistantBlock }
   | { start: number; code: { lang: string; content: string } }
@@ -923,7 +976,7 @@ function prepareChunkMarkdown(text: string, streaming: boolean, lineBreaks: bool
   return linkify(normalizeMath(streaming ? repairStreamingMarkdown(lines) : lines), { math: true });
 }
 
-function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFade, lineBreaks, askImages, readOnly, replyItem, outward, sharePreview, over }: RenderProps) {
+function RichMarkdown({ text, pictureText, small, compact, mid, cwd, streaming, fade, skipFade, lineBreaks, askImages, readOnly, replyItem, outward, sharePreview, over }: RenderProps) {
   const inheritedReadOnly = useReadOnlyFile();
   const openFile = useContext(MarkdownFileLinks);
   const ro = Boolean(readOnly || inheritedReadOnly);
@@ -956,7 +1009,7 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   );
   const settled = streaming ? writtenText(text) : text;
   const paths = useMemo(() => mainThreadMarkdown && !sharePreview && mid
-    ? textPaths(settled).filter((path) => !path.startsWith("/") || !isSessionLink(linkRoute(path)))
+    ? textPaths(settled).filter((path) => !path.startsWith("/") || !sessionTarget(linkRoute(path)))
     : [], [mainThreadMarkdown, settled, mid, sharePreview]);
   const { linkable, key, stat } = usePathLinks(sharePreview ? undefined : mid, cwd, paths);
   // Code is highlighted by its blocks (CodeBlock), or with the switch off by rehype-highlight over the whole reply.
@@ -976,7 +1029,8 @@ function RichMarkdown({ text, small, compact, mid, cwd, streaming, fade, skipFad
   const wantsReplyImages = useMemo(() => !sharePreview && !outward && (mid ? /!\[[^\]\n]*\]\(/.test(text) : /!\[[^\]\n]*\]\(\s*<?https?:/i.test(text)), [text, mid, outward, sharePreview]);
   const images = useReplyImages(wantsReplyImages)?.rehypeReplyImages;
   const wantsAgentEmbed = useMemo(() => !sharePreview && !outward && Boolean(mid) && /<agent-embed\b/i.test(text), [text, mid, outward, sharePreview]);
-  const picturesContext = useMemo(() => ({ text, ask: Boolean(askImages), mid, cwd, replyItem }), [text, askImages, mid, cwd, replyItem]);
+  // Keep the viewer scoped to the entire reply even when other blocks are unmounted.
+  const picturesContext = useMemo(() => ({ text: pictureText, ask: Boolean(askImages), mid, cwd, replyItem }), [pictureText, askImages, mid, cwd, replyItem]);
   // Keep file labels intact while the message is being written. Reuse the plugin list when there are no paths.
   const compactFileLinks = Boolean(key && !streaming);
   const rehypePlugins = useMemo<PluggableList>(
@@ -1112,7 +1166,7 @@ function FinishedMarkdown({
   }
   const paths = useMemo(() => {
     if (sharePreview || !mid || !prepared) return [];
-    return prepared.paths.filter((path) => !path.startsWith("/") || !isSessionLink(linkRoute(path)));
+    return prepared.paths.filter((path) => !path.startsWith("/") || !sessionTarget(linkRoute(path)));
   }, [sharePreview, mid, prepared]);
   const { linkable, key, stat } = usePathLinks(sharePreview ? undefined : mid, cwd, paths);
   // The worker runs KaTeX itself (katex: auto); the fallback waits for the main-thread rehype-katex plugin as before.

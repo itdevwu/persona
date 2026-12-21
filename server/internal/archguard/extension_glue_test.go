@@ -73,7 +73,7 @@ func scanExtensionGlue(t *testing.T, pkg string, files map[string][]byte) extens
 }
 
 var standardExtensionAPI = []string{
-	"field DisableBuiltinHandoff", "field EnabledByDefault", "field Locales", "field Manifest",
+	"field AutoHandoff", "field DisableBuiltinHandoff", "field EnabledByDefault", "field Locales", "field Manifest",
 	"field Module", "field Run", "field Subcommand", "field Summary",
 	"func RegisterStandard", "func StandardExtensions", "struct StandardExtension",
 }
@@ -81,6 +81,13 @@ var standardExtensionAPI = []string{
 var genericBuiltinext = map[string]string{
 	"StandardExtension": "struct", "RegisterStandard": "func", "StandardExtensions": "func",
 	"Program": "type", "AddProgram": "func", "ProgramOff": "func", "LookupProgram": "func", "ProgramUsage": "func",
+	// The generic built-in node program -> module ownership seam (RegisterBuiltinProgramModule /
+	// BuiltinProgramModule) plus its build-presence half (RegisterBuiltinProgramModulePresent /
+	// BuiltinProgramModulePresent): Core reads them to switch-filter node programs and gate surfaces, and module
+	// composition roots register the pairings and the linked provider, so they are generic program mechanics rather
+	// than extension glue.
+	"RegisterBuiltinProgramModule": "func", "BuiltinProgramModule": "func",
+	"RegisterBuiltinProgramModulePresent": "func", "BuiltinProgramModulePresent": "func",
 }
 
 func standardExtensionFields(body *ast.StructType) []string {
@@ -295,7 +302,7 @@ type StandardExtension struct {
 	Module, Subcommand, Summary, Extra, private string
 	Manifest []byte
 	Locales map[string][]byte
-	EnabledByDefault, DisableBuiltinHandoff bool
+	EnabledByDefault, DisableBuiltinHandoff, AutoHandoff bool
 	*ExtraHooks
 }
 func RegisterStandard(StandardExtension) {}

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { capturePendingInput } from "./prompt-session.js";
 import { completedReply, modelWork } from "./map.js";
 
 export const BG_WAIT_GRACE_MS = 5_000;
@@ -27,6 +28,7 @@ interface TurnActivity {
   wakeCheckedMax?: number;
   bgSettledIndex?: number;
   foregroundAt: number;
+  foregroundWorkAt?: number;
   streamingText: string;
   activeThoughtStep: TurnStep | null;
   pendingThought: string;
@@ -54,14 +56,48 @@ export function explicitInputs(steps: readonly TurnStep[]): number {
   return steps.filter(explicitInput).length;
 }
 
-export function captureTurnInputCursor(base: ExportedTurn, pending: readonly TurnStep[], exported: ExportedTurn, max: number) {
+export function captureTurnInputCursor(exported: ExportedTurn, max: number, pendingCount = 0) {
+  // An overlay can still display inputs already skipped by agy. Carry the
+  // reconciled count instead of counting those inputs again on the next send.
+  const exportBaseInputs = explicitInputs(exported.steps);
+  const initialInputOrdinal = Math.max(exportBaseInputs, pendingCount) + 1;
   return {
     exportedBaseMax: max,
     exportBranch: exported.branch,
     wakeCheckedMax: max,
-    inputCount: explicitInputs(base.steps) + explicitInputs(pending) + 1,
-    exportBaseInputs: explicitInputs(exported.steps),
+    inputCount: initialInputOrdinal,
+    initialInputOrdinal,
+    exportBaseInputs,
   };
+}
+
+// A delayed predecessor can have exactly the same reply. Only an explicit
+// input in the new part of this export can move the prompt's ordinal back.
+export function reconcileExportedInputOrdinal(cursor: NonNullable<ReturnType<typeof capturePendingInput>>,
+  steps: readonly TurnStep[], replyText: string, now: number, baseInputs = 0): number {
+  const { expectedOrdinal, exportBaseInputs, exportedBaseMax } = cursor;
+  let ordinal = baseInputs;
+  let found = expectedOrdinal;
+  const reply = replyText.trim();
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i]!;
+    if (!explicitInput(step)) continue;
+    if (++ordinal > expectedOrdinal) break;
+    if (ordinal <= exportBaseInputs || step.step_index === undefined || step.step_index <= exportedBaseMax) continue;
+    const ms = Date.parse(step.created_at ?? "");
+    if (!cursor.matches(step, ms)) continue;
+    // Prefer the original slot when both identical inputs have arrived.
+    if (ordinal === expectedOrdinal) return expectedOrdinal;
+    if (!cursor.repeated || ms > cursor.priorLastInputMs + 1_000 || now >= cursor.priorExpiresAt) {
+      found = ordinal;
+    } else if (reply && !cursor.priorReplies.has(reply)) {
+      for (let j = i + 1; j < steps.length && !explicitInput(steps[j]); j++) {
+        const next = steps[j]!;
+        if (completedReply(next) && replyMatchesStep(next, reply)) found = ordinal;
+      }
+    }
+  }
+  return found;
 }
 
 export function isRelevantTurnStep(step: TurnStep | undefined): boolean {
@@ -153,16 +189,21 @@ export function selectForegroundCompletion(turn: TurnActivity & { inputCount: nu
   since: number;
   tasks: () => BackgroundTasks;
   nativeIdle?: (stepIndex: number) => boolean;
+  onReject?: (reason: string, detail: Record<string, unknown>) => void;
 }): ForegroundCompletion | undefined {
-  const { now = Date.now(), graceMs, quietMs, since } = options;
+  const { now = Date.now(), graceMs, quietMs, since, onReject } = options;
+  const reject = (reason: string, detail: Record<string, unknown> = {}) => {
+    onReject?.(reason, detail);
+    return undefined;
+  };
   const base = turn.exportedBaseMax;
-  if (base === undefined || !canSettle(turn)) return undefined;
+  if (base === undefined || !canSettle(turn)) return reject("unsettled_or_no_base");
   const stream = turn.streamingText.trim();
   const silence = now - turn.foregroundAt;
   const latestEnded = turn.latestPromptEndedAt !== undefined;
   const fastDue = !!stream && silence >= graceMs;
   const quietDue = options.forceAfter !== undefined || quietMs > 0 && silence >= quietMs;
-  if (!latestEnded && !fastDue && !quietDue) return undefined;
+  if (!latestEnded && !fastDue && !quietDue) return reject("not_due", { silence_ms: silence });
 
   const cursor = {
     baseMaxIndex: Math.max(base, turn.wakeCheckedMax ?? base, turn.lastBgReplyIndex ?? base),
@@ -170,15 +211,37 @@ export function selectForegroundCompletion(turn: TurnActivity & { inputCount: nu
     branch: turn.exportBranch,
   };
   const last = lastRelevantStep(exported.steps);
-  if (!last || !completedReply(last) ||
-      hasForegroundWork(turn) && !(Date.parse(last.created_at ?? "") > (options.forceAfter ?? Infinity)) ||
-      !alignedStep(last, exported, cursor)) return undefined;
+  const foregroundWork = hasForegroundWork(turn);
+  const lastDetail = {
+    has_foreground_work: foregroundWork,
+    last_step_index: last?.step_index,
+    last_step_type: last?.type,
+    last_step_status: last?.status,
+  };
+  if (!last || !completedReply(last)) return reject("no_completed_reply", lastDetail);
+  const lastCreatedMs = Date.parse(last.created_at ?? "");
+  if (foregroundWork && !(lastCreatedMs > (options.forceAfter ?? Infinity))) {
+    return reject("foreground_work_active", {
+      ...lastDetail,
+      last_created_ms: Number.isFinite(lastCreatedMs) ? lastCreatedMs : undefined,
+      force_after_ms: options.forceAfter,
+    });
+  }
+  if (!alignedStep(last, exported, cursor)) {
+    return reject("step_unaligned", {
+      ...lastDetail,
+      base_max_index: cursor.baseMaxIndex,
+      input_count: cursor.inputCount,
+      exported_inputs: inputCount(exported.steps),
+      branch_match: exported.branch === cursor.branch,
+    });
+  }
 
   const streamMatches = !!stream && replyMatchesStep(last, stream);
   if (!quietDue && !latestEnded) {
-    if (!streamMatches) return undefined;
+    if (!streamMatches) return reject("stream_mismatch", lastDetail);
     if (!options.tasks().runningAll.some(task => Date.parse(task.started_at ?? "") >= since) &&
-        !options.nativeIdle?.(last.step_index)) return undefined;
+        !options.nativeIdle?.(last.step_index)) return reject("no_bg_or_native_idle", lastDetail);
   }
 
   // Keep a complete stream that the truncated export proves. A complete export already has the authoritative text.
@@ -210,6 +273,7 @@ export function scanLiveWakes(turn: {
   wakeCheckedMax: number;
   inputCount: number;
   priorPending: readonly TurnStep[];
+  initialInputOrdinal?: number;
   deferredSteers?: readonly { ordinal: number }[];
   wakeScan?: WakeScan;
 }, steps: readonly TurnStep[], isPrompt: boolean, baseInputs = 0): LiveWake[] {
@@ -236,7 +300,7 @@ export function scanLiveWakes(turn: {
     }
     if (index <= turn.exportedBaseMax) continue;
     if (isPrompt && inputs > turn.inputCount) break;
-    if (isPrompt && turn.priorPending.length && inputs !== turn.inputCount) continue;
+    if (isPrompt && turn.priorPending.length && inputs < (turn.initialInputOrdinal ?? turn.inputCount)) continue;
     if (step.type === "SYSTEM_MESSAGE" || step.type === "CORTEX_STEP_TYPE_SYSTEM_MESSAGE") {
       if (delivered && index > turn.wakeCheckedMax) {
         lastWake = { reply: delivered, sys: step, idx: index, hasWork: false };

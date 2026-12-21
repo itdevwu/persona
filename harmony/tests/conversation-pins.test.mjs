@@ -32,25 +32,25 @@ registerHooks({
     if (specifier === '@kit.ArkTS') return { url: 'pins-boundary:' + specifier, shortCircuit: true };
     if (specifier === '../core/SessionSnapshot' ||
       (context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache') ||
-      (context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation') ||
+      (context.parentURL?.endsWith('/BotmuxSettings.ts') && (specifier === './BotmuxPresentation' || specifier === './UnreadQuietRules')) ||
       (context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility')) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext',
-        './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision',
+        './ChatDraftStore', './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision',
         '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents',
         '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent',
-        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity',
-        '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive',
+        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity',
+        '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention', './SessionArchive',
         './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat',
         '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace',
-        '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings',
+        '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement', '../core/CountsView', '../core/NotificationSettings',
         '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation',
         '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover',
         '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings',
-        '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/PhoneInterfaceStyle',
+        '../core/ConversationOrder', '../core/ConversationPins', '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget', '../core/PhoneInterfaceStyle',
         '../core/ChatForwardWire', '../core/Markdown'].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
         return { url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true };
@@ -59,7 +59,7 @@ registerHooks({
     }
     if (context.parentURL?.endsWith('/DemoRepository.ets') || context.parentURL?.endsWith('/DemoTransport.ets') ||
       context.parentURL?.endsWith('/HubRepository.ets') || context.parentURL?.endsWith('/MutationStore.ets')) {
-      if (['./Wire', './TodoViewWire', './IDsWire', './HubRepository', './InteractionDecision', './MutationStore', './DemoTransport'].includes(specifier)) {
+      if (['./Wire', './TodoViewWire', './IDsWire', './HubRepository', './InteractionDecision', './MutationStore', './DemoTransport', './TaskRouteCompat'].includes(specifier)) {
         return { url: new URL(specifier + '.ets', context.parentURL).href, shortCircuit: true };
       }
       if (['../core/StorageOwnership', '../core/DemoRichMediaFixtures', '../core/ClientLocale', '../core/SupervisionFleet'].includes(specifier)) {
@@ -80,7 +80,7 @@ registerHooks({
       return { url: new URL('../core/ChatForwardWire.ts', context.parentURL).href, shortCircuit: true };
     }
     if (context.parentURL?.endsWith('.ets') &&
-      ['../core/OutboundSenders', '../core/ItemsLoadRecovery', '../core/SupervisionFleet', '../core/ConversationPins'].includes(specifier)) {
+      ['../core/OutboundSenders', '../core/ItemsLoadRecovery', '../core/SupervisionFleet', '../core/ConversationPins', '../core/DriverDescriptor'].includes(specifier)) {
       return { url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true };
     }
     if ((context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')) && specifier.startsWith('.')) {

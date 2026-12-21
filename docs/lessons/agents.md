@@ -1,5 +1,26 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## An Antigravity input box can follow an eligibility refusal (#36447)
+
+Check a fresh terminal start separately from a working ACP session. A resident terminal server has its own
+environment. The companion can discover a system proxy even when the shell has none. Apply a system default only
+to the plain command in its private start file and respect explicit choices, including an empty proxy variable.
+The CLI can still refuse access and paint its usual footer. Look for the current warning before typing and while
+confirming an unacknowledged submission. A refused start and an uncertain paste need different recovery text.
+Never include the account diagnostic in that text.
+
+## Run companion fixtures with and without the runtime package (#34520)
+
+An empty package hash can pass in a source checkout and fail during the handshake after packaging.
+For an origin or availability check, give the simulated companion the current package hash. Keep a different
+instance when checking external access, and exercise outdated companions in their own refusal tests.
+
+## Reconnect a fresh node when testing the first message (#34460)
+
+A runtime can remember the first input ID in memory. A test that reads the same process twice will miss a lost Hub record.
+Start with a new client message ID, then reconnect with an empty runtime cache. Read the same user line with its ID omitted.
+Check the expected and matched records in both arrival orders and verify that the ordinary send ledger still accepts a fresh claim.
+
 ## Check approval again at the proxy (#33387)
 
 A confirmation can outlive a connection, and reading a request body can outlive a policy update.
@@ -298,6 +319,11 @@ Keep routing and `interaction_answer` admission aligned: a zero-push test alone 
 Exercise the actual answer, its assistant attribution, origin reload and expiry, with the interactive side chat as a
 negative control. Bypass still permits a conservative command gate to ask about an unresolved executable expansion;
 that card's recipient is a separate decision from whether the shell command was classified.
+A route can name a reviewer for a source the Agent list never shows (a desktop runtime's headless child agent):
+admission that resolves the source through `findAgent` then strands the card. Answer it from the card, and keep the
+private, unattended and hidden-folder refusals on the lookup. Resolve only the caller's machine by name; the card's
+machine id is an id, and an old one can be another computer's name. Treat a conversation the manager started
+(`startedAssistantOn`) as an assistant conversation before any list shows it: its folder and the card's may say nothing.
 
 For native Codex children, test the reply at the app-server boundary too (#26078). Approval can arrive before the
 first inventory update. The same-home parent can identify the dispatch, while the original child and card occurrence
@@ -330,6 +356,12 @@ dialogs available. Never send terminal keys to clear a supposed duplicate.
 ## A missing queue receipt leaves delivery unknown (#17444)
 
 Fall back to steering after an explicit queue rejection. A lost or incomplete receipt may follow a persisted submission, so steering then can deliver a duplicate.
+
+## Reorder updates when testing withdrawn messages (#34483)
+
+A queue withdrawal and an expectation can reach storage in either order. Read the result on reconnect.
+Cover a confirmed line after an unmatched withdrawal, a stale notice after a matched withdrawal and a
+withdrawal from a previous attempt. Check that a second send claim still returns the original delivery state.
 
 ## Native queue acceptance is not transcript delivery (#21040)
 
@@ -404,7 +436,7 @@ the new snapshot decides whether the record still belongs to the pane's Agent.
 
 - Codex 0.169 and later take `/model <model> --reasoning=<level>` for this session only. `/model <model>` alone does not keep the effort: Codex
   puts the new model on that model's default level. To keep the user's effort, type it with the model when the new model takes it
-  (`setCodexTerminalSettings` in `server/internal/node/codex_terminal_modes.go`).
+  (`setCodexTerminalSettings` in `server/internal/node/codex_terminal_modes_shim.go`).
 - Confirm the change from the rollout, not the screen: Codex writes `thread_settings_applied` with the thread's `model` and `reasoning_effort` as
   soon as it applies them, between turns and mid-turn. The screen's `Model changed to …` line can scroll away or be a line from earlier; read the
   screen only for Codex's refusal, and only lines that are new since the typing (a repeated refusal is printed again below the first).
@@ -771,6 +803,11 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
   in-person decision (P0). A blocked status that asks nothing must therefore be recognized and get no card. Claude Code's usage-limit wait
   (`Usage limit reached · … Continuing automatically at <time>` / `Continuing shortly`, below the input box) rang phones at every
   5-hour reset until `screen.LimitAutoContinue` recognized it (#29724).
+- A Codex terminal can be waiting for input before its app-server has a turn (#36594). A history scan gap can
+  hide that terminal. Ending its card also closes the channel message and releases the notification guard, so
+  recreating the same dialog with a new creation time rings again. Keep the occurrence through short gaps.
+  Handing a card back sends no keys and cannot confirm an interrupt. Set the startup update override only for
+  explicit remote terminals because a config flag on plain local Codex changes shared daemon selection.
 - A Codex thread can have a live pane and an app-server write lease (#21618). After checking the lease epoch, send
   terminal keys and close to the session's verified pane. If a screen answer returns `codex_read_only`, record the
   failed delivery and suppress the same dialog as a hand-back to the computer.
@@ -782,7 +819,7 @@ may legitimately repeat an earlier answer, so retirement follows the landed stre
 - ExitPlanMode: uses PermissionRequest, not PreToolUse. `allow` must carry `updatedInput` + `updatedPermissions:[{type:setMode,...}]`
   to work; plain `{behavior:allow}` still shows the TUI dialog. `deny` + `message` delivers feedback to the model as tool_result.
 - A recorded post-plan mode must reach the interaction, not only the node's session state: the clients' legacy primary actions hard-code different modes. Put `plan_then` on the card, show that one mode, and normalize the answer in the manager as well as the hook so old clients cannot make history disagree with Claude's actual `setMode` (#3784). Terminal decisions use `answered_by: "terminal"`; a dismissal alone also covers other hand-backs and does not prove the source.
-- A read-only `task_plan` task on Claude starts in `bypassPermissions` and carries its read-only constraint in the first prompt (#4864). Codex read-only tasks keep the plan-mode sandbox; TRAE CLI and omp start with no mode at all, so the hub must not send `plan`, a default mode or a tier's effort to them, or the node refuses the start (#7559); the work agents pi, cursor and agy (`proto.WorkAgentTypes`) get none either, but the node ignores rather than refuses one, so the hub drops a caller's instead of refusing it (#8151); a read-only task for one of them is refused when it is planned instead, since sending no mode would bypass the node's `plan` refusal and leave only the prompt line (#8316). Name the agents that take no modes (`proto.NoModeAgentTypes`, `proto.WorkAgentTypes`) rather than the ones that do: Paseo providers report the agent `paseo` and take `bypassPermissions` through their bridge (#8141), and an allow-list of Claude and Codex would drop it. If a read-only task is already in plan mode, resolve its `ExitPlanMode` request with a denial and instructions to return findings before registering a card; allowing the exit would lift that constraint. Look up the task's saved `readonly` value, including a reused topic to-do whose plan carries its binding instead of `Todo.PlanID` (#3985).
+- Every `enforce_readonly` Claude dispatch launches in `default` (ask) mode with `PERSONA_DISPATCH_READONLY=1` and a dedicated wildcard `onFailure: "block"` `PreToolUse` hook (`claude-hooks/readonly` or merged `launcher-settings/readonly-*.json`; older Claude versions that ignore `onFailure` fall back to the hook client's fail-closed denial and the `PermissionRequest` second gate), refusing `EnterPlanMode` and `session.modes` → `plan`, keeping persisted `AppMode: "plan"` for older-node rollback safety, and clamping both `SourcePermission` and reported session rows to `plan`, while the hub keeps sending wire `permission_mode: "plan"` (#4864, #34501). Keeping Claude in Plan Mode contradicts `readonlyguard` because Plan Mode requires writing a plan file (`plansDirectory` cannot leave the workspace root per #32759) and calling `ExitPlanMode` (which cannot be allowed because leaving Plan Mode lifts read-only). Using `bypassPermissions` would drop Claude's `PermissionRequest` → hub capability-rule/card second gate, whereas `default` mode avoids Plan Mode while preserving that second gate (`--allowedTools` pre-allows `assistantwire.AgentOwnTools` plus built-in skill no-ask Bash rules, so `file_transfer`, folded `persona_tool_call`, and any tool reaching `PermissionRequest` if hooks fail or are disabled by project settings are still checked or denied by the hub). As the first gate, `PERSONA_DISPATCH_READONLY=1` / `--dispatch-readonly` routes `PowerShell` to the node and fails closed on invalid JSON, unreachable node, or standby; `readonlyguard` is default-deny (allowing only known read-only built-ins, provably read-only `Bash`, and Persona's exact MCP namespace, deliberately denying `Skill`, `Task`, `Agent` including `Agent(Explore)`, and internal task/output tools such as `TodoWrite`, `TaskCreate`/`TaskUpdate`/`TaskList`/`TaskGet`, and `TaskOutput` because the node cannot verify nested skill, subagent, or local task-file side effects pre-execution); `dispatchReadonlyDecision` runs before muted-session/folder early returns; non-readonly sessions never load the wildcard `onFailure: "block"` hook and never fail closed on missing state; and `DispatchReadonly` is propagated across resume, herdr backfill (including non-plugin merged settings), engine switch, fork/aside, session clear, and secret-ticket wrapping (`withSecretTicket` before `PERSONA_DISPATCH_READONLY=1`), keeping one-shot `fastMode` out of the persisted resume spec. Codex read-only tasks keep the plan-mode sandbox; TRAE CLI and omp start with no mode at all, so the hub must not send `plan`, a default mode or a tier's effort to them, or the node refuses the start (#7559); the work agents pi, cursor and agy (`proto.WorkAgentTypes`) get none either, but the node ignores rather than refuses one, so the hub drops a caller's instead of refusing it (#8151); a read-only task for one of them is refused when it is planned instead, since sending no mode would bypass the node's `plan` refusal and leave only the prompt line (#8316). Name the agents that take no modes (`proto.NoModeAgentTypes`, `proto.WorkAgentTypes`) rather than the ones that do: Paseo providers report the agent `paseo` and take `bypassPermissions` through their bridge (#8141), and an allow-list of Claude and Codex would drop it. If a read-only task is already in plan mode, resolve its `ExitPlanMode` request with a denial and instructions to return findings before registering a card; allowing the exit would lift that constraint. Look up the task's saved `readonly` value, including a reused topic to-do whose plan carries its binding instead of `Todo.PlanID` (#3985).
 - After approving a plan in `herdr`, the `PermissionRequest` hook may not exit promptly, and `interaction.cancel` may not reach hub (2026-11-01: the transcript already had a successful `ExitPlanMode` tool_result, session working, phone still needs_you). On sessions / revs changes, hub reads bounded transcript pages for pending plans and ends them using the matching tool_use_id's tool_result. For old hooks without an id, accept only a unique ExitPlanMode call within 30 seconds before creation, with a result no earlier than card creation. Ambiguous matches, offline nodes, "working" alone, or model text never clear it. A 30-second timer covers lost events; per-card rate limiting and single-flight avoid duplicate disk reads.
   Cleanup only removes stale cards, broadcasts `interaction_resolved`, and records dismissed history; it doesn't fabricate phone approval, permission mode, or answers. A still-waiting hook receives only Dismiss, not allow. New plans, questions / tool permissions aren't affected by old plan results. Regressions: `assistant/fleet_cards_test.go` (missing tool_use_id, cross-page matching, local deny / interrupt, fake approval text, old/new card races, App push and persistence).
 - Tool permissions have the same issue (#3563): answering the terminal permission dialog doesn't end PermissionRequest, leaving the phone card until timeout. Permission cards likewise end from the tool_use_id's tool_result, but require an exact id (don't guess for id-less cards); don't collect phone-answered (claimed) cards, to avoid rewriting resolved as dismissed.
@@ -1742,7 +1779,9 @@ Closing is not durable merely because the card vanished: persist the interaction
     `settled` + `not_running`, or `turn_over_background` when background work still runs (#10828). Working, blocked and
     unknown states still take Esc; idle/done must also have a transcript with no open turn, so a stale host status cannot
     swallow a real Stop. The same guard covers host agents discovered during route refresh and outside tmux Claudes, and
-    `agent_interrupt` re-reads session status after phone confirmation.
+    `agent_interrupt` re-reads session status after phone confirmation. A caller that counts every error as a failed stop
+    misreads `turn_over_background`, which is an outcome: custody release reports the turn as over, and the node recovery
+    sweep's freeze leaves that Agent at work instead of reporting it as unresumable to the supervisor (#35533).
   - Not guarded: the `/effort` picker (`node/modes.go`) sends `esc` when it could not recognize the picker within its own
     timeout (`_ = n.sendKeys(ctx, pane, "esc")` before returning "没打开思考强度的选择器…"), right after `/effort` was typed
     and submitted. On a version without `/effort` the box is idle at that moment — exactly the case above. It also sends
@@ -1922,7 +1961,7 @@ through a queue that nothing reset, so one orphan call shifted every later resul
 newest calls ended with no result, which the hub does not fold and the web draws as running tools. A step whose index
 no retained step has is a late arrival: insert it in step order, keep the branch (item IDs) and change the content
 revision so watchers re-read. A planner step, a prompt or an error closes the calls before it. `integrations/antigravity/lib/map.js`
-and `server/internal/node/agytranscript.go` must stay in step. Test with a real export's shape (the swapped lines,
+and `server/internal/agentexec/agy/transcript/transcript.go` must stay in step. Test with a real export's shape (the swapped lines,
 an interrupted call, a system message between results) and compare each result with its own call, not only the counts.
 
 ## A send is not a history rewrite, even for steps the export has not caught up with (#12014)
@@ -2086,6 +2125,13 @@ recorded turn when the catalog still advertises it. Use the configured default w
 Retry persisting the accepted model after the turn because the native brain directory can appear after `session/new`.
 Leave history reads passive and announce a model only after ACP accepts it.
 
+`settings.json` can keep a label from before the catalog renamed the model (`Gemini 4 Neon (XHigh)` for
+`Gemini Neon (XHigh)`). agy still resolves it, but ACP `session/set_model` accepts only IDs (#35881). Map an exact ID or
+name, else the one catalog ID the label's words spell (`gemini-4-neon-xhigh`). Send only an ID the catalog lists, refreshing
+a cold catalog first, whatever the value looks like, and derive effort siblings and rollbacks only from an ID ACP accepted:
+with no unique match, keep ACP's model and warn. An ordinary discovery failure keeps its retry backoff; a sign-in failure
+or timeout is probed again on the next request and lifts once the sign-in changes.
+
 ## A long-running agy acp keeps the account it saw (#10368)
 
 `agy acp` kept the model list it read when the plan lapsed after the user renewed and signed in again: `session/set_model`
@@ -2100,8 +2146,14 @@ Signals that only cover a sign-out or a missing model miss the common case (#178
 account because the first one ran out of quota, discovery never fails, and every turn fails with `RESOURCE_EXHAUSTED`.
 A caller that retries every few minutes keeps the stale process from ever idling out. On macOS the sign-in lives in the
 login keychain, so a check on `antigravity-oauth-token` never fires there. Stamp where the CLI keeps its sign-in by
-metadata only (file stat, keychain item dates), compare it per process, treat quota and sign-in errors as a reason to
-replace, rate-limit that, and remember that terminal `agy` sessions on the old account write it back too.
+metadata only (file stat, keychain item dates) and compare it per process. Rate-limit replacement on a sign-in
+failure and remember that terminal `agy` sessions on the old account write it back too.
+
+Quota alone can leave perfectly good credentials in the worker (#19409). Recycling it on every quota error
+disrupts other conversations and spends the same exhausted account again. Pause automatic compaction across
+the affected launcher's conversations. A concurrency limit still lets a long queue run back to back, so reserve
+one recovery probe before starting it and pace the backlog only after its final success. Keep that decision
+outside the session record, which can change or disappear during the pause.
 
 ## Saving to the keyring deletes agy's token file (#19904)
 

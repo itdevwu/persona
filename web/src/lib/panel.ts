@@ -103,14 +103,18 @@ export type Panel =
   /** A task of a conversation, opened from it while Agents open in the side panel (lib/agent-open.ts, #5424): its
    *  Agent's chat (docs/assistant/unified-entry.md "Task details"). `manager` scopes ids shared by assistants. */
   | { kind: "task"; todo: string; manager?: string; agent?: TaskPanelAgent }
-  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string }
+  /** The Workspace button uses Tasks as its fallback. A direct request for Tasks always opens the list. */
+  | { kind: "conversation-tasks"; mid: string; sid: string; manager: string; workspaceDefault?: boolean }
   /** An Agent opened from a conversation while Agents open in the side panel (#5424), one no task stands for (#1113)
    *  included: its chat. */
   | { kind: "agent"; mid: string; sid: string }
   | { kind: "terminal"; mid: string; sid: string }
   /** An Agent chat's session overview as the first tab of the right-hand workspace (#30419, the owner's D3, Settings › Labs):
-   *  the chat draws its overview into the panel (views/SidePanel.tsx OverviewSlot), not beside itself. */
+   *  the chat draws its overview into the panel (views/shell/overlays/SidePanel.tsx OverviewSlot), not beside itself. */
   | { kind: "overview"; mid: string; sid: string }
+  /** The right-hand workspace's New tab (#35847, Settings › Labs): what the conversation `mid` / `sid` (a Persona chat's:
+   *  mid "") can open there, to choose one (views/WorkspaceRow.tsx NewTabPage; lib/workspace.ts openNewTab). */
+  | { kind: "new-tab"; mid: string; sid: string }
   /** A lead's Team (#5180, lib/team.ts): its workers' strip and the conversation of `worker` (else the one lib/team.ts
    *  shownWorker picks). `sid` is the lead's: the panel stays while the page shows the lead. */
   | { kind: "team"; mid: string; sid: string; worker?: string; at?: string }
@@ -219,6 +223,7 @@ function panelTargetKey(p: Panel): string {
     case "agent":
     case "terminal":
     case "overview":
+    case "new-tab":
     case "team":
     case "sides":
     case "background":

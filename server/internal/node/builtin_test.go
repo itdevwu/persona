@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/node/computerport"
 	"github.com/nwverse/persona/server/internal/node/imessageport"
 	"github.com/nwverse/persona/server/internal/node/iphoneport"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -28,6 +29,7 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 		{"computer.status", "cua", "status", map[string]any{}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "not_a_tool", "args": map[string]any{}}},
 		{"computer.call", "cua", "call", map[string]any{"session": "s", "tool": "click", "args": "not an object"}},
+		{"computer.inspect", "cua", "inspect", map[string]any{"backend": "cua", "session": false}},
 		{"computer.nolock", "cua", "nolock", map[string]any{"on": false}},
 		{"browser.status", "ego", "status", map[string]any{}},
 		{"browser.call", "ego", "call", map[string]any{}},
@@ -56,8 +58,15 @@ func TestBuiltinProgramsAnswerLikeTheirOldNames(t *testing.T) {
 	if _, err := pluginCall(t, n, "computer.nope", map[string]any{}); err == nil || err.Error() != "unknown method computer.nope" {
 		t.Errorf("computer.nope: %v", err)
 	}
-	if _, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "cua", Method: "nope"}); err == nil || !strings.Contains(err.Error(), "unknown method") {
-		t.Errorf("cua nope: %v", err)
+	// With the computer-use module built in (and its composition root linked into the test binary), an unknown cua
+	// method is unknown-method; in a trimmed build the whole slot is unavailable first.
+	_, err := pluginCall(t, n, "plugin.node.call", proto.PluginNodeCall{ID: "cua", Method: "nope"})
+	if computerport.Cua(moduleswitch.Set{}) != nil {
+		if err == nil || !strings.Contains(err.Error(), "unknown method") {
+			t.Errorf("cua nope: %v", err)
+		}
+	} else if err == nil || !strings.Contains(err.Error(), "unavailable") {
+		t.Errorf("cua nope in a trimmed build: %v", err)
 	}
 }
 
@@ -81,7 +90,7 @@ func TestEveryOldNameIsABuiltinMethod(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, row := range []struct{ prefix, id, methods string }{
-		{"computer.", "cua", "status call install grant cancel clipboard cursor nolock lock"},
+		{"computer.", "cua", "status call inspect install grant cancel clipboard cursor nolock lock"},
 		{"browser.", "ego", "status install open cancel call download_info download_chunk cookies.list cookies.import cookies.clear"},
 		{"", "imessage", "connector.list connector.chats connector.older connector.changes connector.search"},
 	} {
@@ -107,7 +116,14 @@ func TestBuiltinProgramsInInfoAndNeverAPackage(t *testing.T) {
 	if !slices.Equal(builtinProgramIDs, []string{"cua", "ego", "imessage", "iphone"}) {
 		t.Fatalf("builtin_programs %v", builtinProgramIDs)
 	}
-	want := []string{"cua", "ego"}
+	// The advertised list follows the same port presence as builtinProgramsInfo: a trimmed build omits cua and ego.
+	var want []string
+	if computerport.Cua(moduleswitch.Set{}) != nil {
+		want = append(want, "cua")
+	}
+	if computerport.Browser(moduleswitch.Set{}) != nil {
+		want = append(want, "ego")
+	}
 	if imessageport.Serve(moduleswitch.Set{}) != nil {
 		want = append(want, "imessage")
 	}

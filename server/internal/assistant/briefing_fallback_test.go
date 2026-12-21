@@ -103,7 +103,7 @@ func TestBriefFallbackDeduplicatesOccurrenceAcrossRetryAndRestart(t *testing.T) 
 	header := i18n.T(i18n.ZhHans, "assistant-briefing.fallback_header")
 	first := f.pushed()[0]
 	if !strings.HasPrefix(first.Body, header+"\n") || !strings.Contains(first.Body, "Stopped on quota") ||
-		first.ID != "ntf_brief_fallback_"+briefFallbackID(run) {
+		first.ID != "ntf_brief_fallback_"+briefFallbackID(run) || !first.ScheduledBriefing {
 		t.Fatalf("first fallback = %+v", first)
 	}
 
@@ -255,7 +255,7 @@ func TestBriefNotStartedFallbackDeduplicatesRetryAndRestart(t *testing.T) {
 	waitFor(t, "the not-started fallback", func() bool { return len(f.pushed()) == 1 })
 	header := i18n.T(i18n.ZhHans, "assistant-briefing.fallback_header")
 	first := f.pushed()[0]
-	if !strings.HasPrefix(first.Body, header+"\n") || !strings.Contains(first.Body, "Stopped on quota") || strings.Contains(first.Body, "mock launcher unavailable") {
+	if !strings.HasPrefix(first.Body, header+"\n") || !strings.Contains(first.Body, "Stopped on quota") || strings.Contains(first.Body, "mock launcher unavailable") || !first.ScheduledBriefing {
 		t.Fatalf("not-started fallback = %+v", first)
 	}
 	if cards := capture.cards(); len(cards) != 1 || !strings.Contains(cards[0], "Stopped on quota") {
@@ -445,10 +445,12 @@ func briefRetryRun(t *testing.T, succeedRetry bool) (*Service, *fakeHub, *briefF
 			case <-time.After(5 * time.Second):
 				return
 			}
-			f.mu.Lock()
-			if step == 2 && succeedRetry { // the retry's prompt as sent, its answer and the turn's end
-				f.items = []proto.Item{f.items[0], {ID: "a2", Role: "assistant", Kind: proto.KindText, Text: briefSummary}, {ID: "e2", Role: "assistant", Kind: "turn_duration"}}
+			if step == 2 && succeedRetry {
+				retryPrompt, _ := f.lastSend(t)["text"].(string)
+				f.setItems(proto.Item{ID: "u2", Role: "user", Kind: proto.KindText, Text: retryPrompt},
+					proto.Item{ID: "a2", Role: "assistant", Kind: proto.KindText, Text: briefSummary}, turnDurationItem())
 			}
+			f.mu.Lock()
 			for i := range f.sessions["server"] {
 				if f.sessions["server"][i].SessionID == "s1" {
 					f.sessions["server"][i].Status, f.sessions["server"][i].State = proto.StatusIdle, proto.StateIdle

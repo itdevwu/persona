@@ -10,9 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -897,11 +900,13 @@ func ResolveCachedOrStored[T any](
 	return nil
 }
 
-// MatchJudgedTask validates the model's chosen task ID against tasks, evidence, PR delivery, and routing confidence.
+// MatchJudgedTask validates the model's chosen task ID against tasks, evidence, PR delivery, and routing confidence:
+// an item about pull requests prs goes only to a task delivering one of them.
 func MatchJudgedTask[T any](
 	tasks []T,
 	idOf func(T) string,
-	chosenID, evidence, confidence, eventQuote, eventText, pr string,
+	chosenID, evidence, confidence, eventQuote, eventText string,
+	prs []string,
 	routing bool,
 	minQuoteRunes int,
 	evidenceOK func(T, string) bool,
@@ -918,11 +923,110 @@ func MatchJudgedTask[T any](
 			onNoEvidence(id)
 			return "", "", false, nil
 		}
-		if pr != "" && !prDelivers(id, pr) {
+		if len(prs) > 0 && !slices.ContainsFunc(prs, func(pr string) bool { return prDelivers(id, pr) }) {
 			return "", "", false, nil
 		}
 		high = routing && confidence == "high" && len([]rune(eventQuote)) >= minQuoteRunes && strings.Contains(eventText, eventQuote)
 		return id, confidence, high, nil
 	}
 	return "", "", false, nil
+}
+
+// BuildInboxPromptItem projects an inbox item's source-neutral metadata, content coverage,
+// and structured alert fields onto prompts.InboxItem.
+func BuildInboxPromptItem(
+	language, kind, source, described, contextText string,
+	mailDirect bool,
+	conn *assistantwire.InboxConnector,
+	doc *assistantwire.InboxDoc,
+	lark *assistantwire.InboxLark,
+	moment *assistantwire.InboxMoment,
+) prompts.InboxItem {
+	p := prompts.InboxItem{Language: language, Kind: kind, MailDirect: mailDirect, Context: contextText}
+	if conn != nil {
+		p.Source, p.Described = source, described
+		cov, reason := cardpolicy.EffectiveContextCoverage(conn, contextText)
+		p.ContentCoverage, p.ContentCoverageReason = string(cov), reason
+		if o := conn.Oncall; o != nil {
+			p.AlertSeverity, p.AlertTicketRef, p.AlertAssigned = string(o.Severity), o.TicketRef, o.Assigned
+		}
+	}
+	if doc != nil {
+		p.DocNotice = doc.Notice
+	}
+	if lark != nil {
+		p.AtMe, p.AtAll = lark.AtMe, lark.AtAll
+	}
+	if moment != nil {
+		p.MomentNotice = moment.Notice
+	}
+	return p
+}
+
+// OwnerReplyInstruction collects verified user-authored reply instructions for an inbox item:
+// the active unconsumed instruction (item field or latest ChainInstructed before Confirmed/Rejected)
+// and, when suggesting from a Draft Agent handoff session (fromMachine/fromSession non-empty),
+// the user-supplied Draft Agent instruction recorded on its matching ChainHandling entry.
+func OwnerReplyInstruction[E any](
+	chain []E,
+	replyInstruction string,
+	fromMachine, fromSession string,
+	inspect func(E) (kind, via, detail, linkType, linkMachine, linkSession string),
+) string {
+	var parts []string
+	if s := strings.TrimSpace(replyInstruction); s != "" {
+		parts = append(parts, s)
+	}
+	seenDecision := false
+	foundInstructed := false
+	foundDraftAgent := fromSession == ""
+	for i := len(chain) - 1; i >= 0; i-- {
+		kind, via, detail, linkType, lm, ls := inspect(chain[i])
+		if !seenDecision && !foundInstructed {
+			switch kind {
+			case "confirmed", "rejected":
+				seenDecision = true
+			case "instructed":
+				if s := strings.TrimSpace(detail); s != "" {
+					parts = append(parts, s)
+				}
+				foundInstructed = true
+			}
+		}
+		if !foundDraftAgent && kind == "handling" && via == "user" && linkType == "session" && lm == fromMachine && ls == fromSession {
+			if s := strings.TrimSpace(detail); s != "" {
+				parts = append(parts, s)
+			}
+			foundDraftAgent = true
+		}
+		if (seenDecision || foundInstructed) && foundDraftAgent {
+			break
+		}
+	}
+	return strings.Join(parts, "\n")
+}
+
+// ProcessingPrompt freezes the item and source at the start of preparation.
+// Reuse and fallback render separate copies of the same snapshot.
+func ProcessingPrompt(turn string, snapshot prompts.InboxAgent, source *proto.MessageSource) func(kbc *prompts.KBContext, richCtx *prompts.InboxAgentRichContext, allowKBContext bool, targets []prompts.InboxHandoffTarget, agents []prompts.InboxLinkedAgent, style ownerstyle.Guidance, suggested []prompts.InboxSuggestedTask, reused bool, prevTitle string) string {
+	return func(kbc *prompts.KBContext, richCtx *prompts.InboxAgentRichContext, allowKBContext bool, targets []prompts.InboxHandoffTarget, agents []prompts.InboxLinkedAgent, style ownerstyle.Guidance, suggested []prompts.InboxSuggestedTask, reused bool, prevTitle string) string {
+		promptAgent := snapshot
+		if allowKBContext {
+			if len(style.Samples) > 0 {
+				promptAgent.OwnerStyleSamples = style.Samples
+				promptAgent.OwnerStyleTag = ownerstyle.NewTag(style.Samples, style.Profile)
+			}
+			if style.Profile != "" {
+				promptAgent.OwnerStyleProfile = style.Profile
+				promptAgent.OwnerStyleProfileTag = ownerstyle.NewProfileTag(promptAgent.OwnerStyleTag, style.Samples, style.Profile)
+			}
+			promptAgent.RichContext = richCtx
+		}
+		promptAgent.KB, promptAgent.ToneCard = kbc, style.Card
+		promptAgent.HandoffTargets = targets
+		promptAgent.LinkedAgents = agents
+		promptAgent.SuggestedTasks = suggested
+		promptAgent.ReusedFromChat, promptAgent.PreviousTitle = reused, prevTitle
+		return FormatProcessingPrompt(turn, prompts.RenderInboxAgent(promptAgent), source)
+	}
 }

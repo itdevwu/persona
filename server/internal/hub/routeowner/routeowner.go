@@ -29,6 +29,32 @@ func NamesExecutionMachine(pattern string) bool {
 	return pattern == executionCatalog || pattern == executionValidate
 }
 
+// Wave 0 /tasks twins of the chat-thread routes act on the same {id} todo as their /todos originals, so the hub must
+// resolve them to the manager that owns that id (byTodo) even though the pattern no longer contains "/todos/{id}"
+// (#34278). The literals mirror assistantwire.RouteTaskThreadPut/Delete without importing the wire package.
+const (
+	todoThreadTaskPut    = "PUT /api/v1/tasks/{id}/thread"
+	todoThreadTaskDelete = "DELETE /api/v1/tasks/{id}/thread"
+)
+
+// W2-S3 (#34745) gives the conversation-rounds read and the card-report artifact their canonical /tasks/{id}
+// sub-resources. Like the thread twins they act on the one to-do the {id} names, so they resolve through byTodo
+// (the owner stamp learned from list reads) instead of only the request's manager selector. The literals mirror
+// assistantwire.RouteTaskRounds and assistantwire.RouteTaskReport without importing the wire package.
+const (
+	todoRoundsTaskGet = "GET /api/v1/tasks/{id}/rounds"
+	todoReportTaskGet = "GET /api/v1/tasks/{id}/reports/{report}"
+)
+
+// TodoOwnerRoute reports whether the route acts on one to-do by its {id} and the hub should forward it to the manager
+// that owns that to-do. Every /todos/{id} route does; the Wave 0 /tasks thread twins and the W2-S3 rounds/report
+// sub-resources do too. The Task write family keeps its selector-only relay (taskWriteRelay) and is not listed here.
+func TodoOwnerRoute(pattern string) bool {
+	return strings.Contains(pattern, "/todos/{id}") ||
+		pattern == todoThreadTaskPut || pattern == todoThreadTaskDelete ||
+		pattern == todoRoundsTaskGet || pattern == todoReportTaskGet
+}
+
 // ExecutionMachine is the computer execution check r names: GET's ?machine=, otherwise the "machine" field of its JSON
 // body; "" for none. The body bytes it reads are put back in front of the rest, so the body forwarded is the one sent.
 func ExecutionMachine(r *http.Request) string {

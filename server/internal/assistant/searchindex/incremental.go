@@ -26,9 +26,9 @@ type indexStore interface {
 	SearchIndexRowsAfter(ctx context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error)
 	SearchStageIndexRowsAfter(ctx context.Context, machine, session string, afterSeq int, afterItemID string, limit int) ([]db.SearchItemRow, error)
 	PutSearchPage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
-	PutSearchStagePage(ctx context.Context, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
+	PutSearchStagePage(ctx context.Context, generation, machine, session, history string, afterSeq int, prefixHash string, items []db.SearchItemRow) error
 	PruneSearchTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error
-	PruneSearchStageTail(ctx context.Context, machine, session, history string, divergeSeq int, prefixHash string) error
+	PruneSearchStageTail(ctx context.Context, generation, machine, session, history string, divergeSeq int, prefixHash string) error
 	UpdateSearchHistory(ctx context.Context, machine, session, history string, prefixHash string) error
 	UpdateSearchStageHistory(ctx context.Context, machine, session, history string, prefixHash string) error
 	SearchStageCursors(ctx context.Context) ([]db.SearchCursorRow, error)
@@ -47,8 +47,24 @@ func sourceRowChecksum(r db.SearchItemRow) string {
 	return db.SearchRowChecksum(r.Seq, r.ItemID, r.Role, r.Body, r.Folded)
 }
 
+// searchTimestampAtDBPrecision normalizes a timestamp to the precision PostgreSQL timestamptz stores: microseconds,
+// rounded to the nearest value (Postgres rounds, it does not truncate). The content digest deliberately excludes the
+// timestamp, so timestamp parity is compared separately at this precision rather than folded into the checksum.
+func searchTimestampAtDBPrecision(t time.Time) time.Time {
+	return t.UTC().Round(time.Microsecond)
+}
+
+func sameSearchTimestamp(stored, source time.Time) bool {
+	return searchTimestampAtDBPrecision(stored).Equal(searchTimestampAtDBPrecision(source))
+}
+
 func sameSearchRow(stored, source db.SearchItemRow) bool {
 	if stored.Seq != source.Seq || stored.ItemID != source.ItemID {
+		return false
+	}
+	// A timestamp correction (e.g. a cross-day fix) must diverge even though the body digest is unchanged. Compare at
+	// database precision so a microsecond round-trip does not look like a rewrite.
+	if !sameSearchTimestamp(stored.TS, source.TS) {
 		return false
 	}
 	checksum := sourceRowChecksum(source)
@@ -162,6 +178,12 @@ type verifyOutcome struct {
 	divergeSeq int
 	history    string
 	chain      string
+	// rawTail is the highest raw source seq (searchable rows included, non-searchable tool/turn rows too) of the
+	// fully verified source stream on an identical completion. It lets a rewind that removed only non-searchable
+	// tail rows move the source cursor back to the new real tail instead of leaving it past it. rawTailKnown
+	// distinguishes a verified zero tail (an emptied source) from the early return that leaves rawTail unset.
+	rawTail      int
+	rawTailKnown bool
 	// page, when non-nil, is a source page already fetched from seq divergeSeq-1 that can be written next without
 	// another source read.
 	page *searchPage
@@ -237,7 +259,8 @@ func (s *Component) verifyPrefix(ctx context.Context, st indexStore, machine, se
 					continue
 				}
 				if len(state.stored) == 0 {
-					return &verifyOutcome{identical: true, history: state.newHistory, chain: state.chain}, nil, nil
+					return &verifyOutcome{identical: true, history: state.newHistory, chain: state.chain,
+						rawTail: state.srcAfter, rawTailKnown: true}, nil, nil
 				}
 				return divergenceOutcome(state, state.stored[0].Seq), nil, nil
 			}
@@ -353,6 +376,14 @@ func (s *Component) staging() bool {
 	return s.search.rebuild
 }
 
+// currentRebuildGeneration returns the generation the active staged rebuild is writing for, or "" in live mode. Stage
+// writes fence on it in the database so a rebuild that was replaced mid-flight rejects the stale worker.
+func (s *Component) currentRebuildGeneration() string {
+	s.search.mu.Lock()
+	defer s.search.mu.Unlock()
+	return s.search.rebuildGen
+}
+
 func (s *Component) reconcileHistory(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, trigger *searchPage, staging bool) (*verifyOutcome, *verifyState, error) {
 	k := searchKey{c.MachineID, c.SessionID}
 	s.search.mu.Lock()
@@ -374,7 +405,7 @@ func (s *Component) pruneTail(ctx context.Context, st indexStore, c proto.Sessio
 	writeCtx, cancel := backgroundWriteCtx(ctx)
 	defer cancel()
 	if staging {
-		return st.PruneSearchStageTail(writeCtx, c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
+		return st.PruneSearchStageTail(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
 	}
 	return st.PruneSearchTail(writeCtx, c.MachineID, c.SessionID, history, divergeSeq, prefixHash)
 }
@@ -419,6 +450,10 @@ func chunkItems(items []proto.Item, maxItems int) [][]proto.Item {
 // applyPageChunks writes one fetched page into the index in bounded chunks, advancing its cursor after every chunk
 // so a yield mid-page never loses or duplicates progress. It returns whether the conversation reached its end.
 func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, page searchPage, staging bool, backfill bool) (searchCursor, bool, error) {
+	return s.applyPageChunksCursor(ctx, st, c, cur, page, staging, backfill, cur != (searchCursor{}))
+}
+
+func (s *Component) applyPageChunksCursor(ctx context.Context, st indexStore, c proto.Session, cur searchCursor, page searchPage, staging bool, backfill, hasCursor bool) (searchCursor, bool, error) {
 	k := searchKey{c.MachineID, c.SessionID}
 	raw := slices.Clone(page.Items)
 	slices.SortStableFunc(raw, func(a, b proto.Item) int { return cmp.Compare(a.Seq, b.Seq) })
@@ -465,26 +500,31 @@ func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.
 			history = cur.history
 		}
 		after := max(cur.afterSeq, last)
-		fence := s.host.DeletionFence()
-		fence.Lock()
-		err := s.host.ConversationAvailable(ctx, c.MachineID, c.SessionID)
-		if err == nil {
-			writeCtx, cancel := backgroundWriteCtx(ctx)
-			if staging {
-				err = st.PutSearchStagePage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
-			} else {
-				err = st.PutSearchPage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
-			}
+		skipWrite := hasCursor && !cur.reconcilePending && len(rows) == 0 && after == cur.afterSeq && history == cur.history
+		if !skipWrite {
+			fence := s.host.DeletionFence()
+			fence.Lock()
+			err := s.host.ConversationAvailable(ctx, c.MachineID, c.SessionID)
 			if err == nil {
-				s.host.OwnerLines(writeCtx, c, rows, chunkFiltered)
+				writeCtx, cancel := backgroundWriteCtx(ctx)
+				if staging {
+					err = st.PutSearchStagePage(writeCtx, s.currentRebuildGeneration(), c.MachineID, c.SessionID, history, after, chain, rows)
+				} else {
+					err = st.PutSearchPage(writeCtx, c.MachineID, c.SessionID, history, after, chain, rows)
+				}
+				if err == nil {
+					s.host.OwnerLines(writeCtx, c, rows, chunkFiltered)
+				}
+				cancel()
 			}
-			cancel()
+			fence.Unlock()
+			if err != nil {
+				return cur, false, err
+			}
+			hasCursor = true
+			cur.reconcilePending = false
 		}
-		fence.Unlock()
-		if err != nil {
-			return cur, false, err
-		}
-		cur = searchCursor{history: history, afterSeq: after}
+		cur = searchCursor{history: history, afterSeq: after, reconcilePending: cur.reconcilePending}
 		s.setCursorPrefix(k, chain)
 		if i+1 < len(chunks) {
 			if err := pace(ctx, s.pacingGap(backfill, staging, 0)); err != nil {
@@ -502,6 +542,10 @@ func (s *Component) applyPageChunks(ctx context.Context, st indexStore, c proto.
 // searchReadIncremental is searchRead on an indexStore: history-token changes verify and prune only the diverged
 // suffix, pages are bounded and paced, and foreground reads / database pressure yield with the cursor persisted.
 func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, ist indexStore, c proto.Session, cur searchCursor, backfill bool) (searchCursor, bool, error) {
+	return s.searchReadIncrementalCursor(ctx, st, ist, c, cur, backfill, cur != (searchCursor{}))
+}
+
+func (s *Component) searchReadIncrementalCursor(ctx context.Context, st searchStore, ist indexStore, c proto.Session, cur searchCursor, backfill, hasCursor bool) (searchCursor, bool, error) {
 	machine, session := c.MachineID, c.SessionID
 	k := searchKey{machine, session}
 	staging := s.staging()
@@ -546,8 +590,16 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 			}
 			s.saveVerifyState(k, nil)
 			if outcome.identical {
+				cur.reconcilePending = true // persist the replacement history and any verified raw-tail rewind even when no rows change
 				cur.history = outcome.history
 				s.setCursorPrefix(k, outcome.chain)
+				// The indexed (searchable) prefix is unchanged, but the verified raw source tail can be lower: a
+				// rewind removed only non-searchable rows (tool calls), or the source emptied completely. Move the
+				// source cursor back to that real tail (including zero) so a later searchable append reusing a freed
+				// sequence is not skipped by a cursor past the source end.
+				if outcome.rawTailKnown && outcome.rawTail < cur.afterSeq {
+					cur.afterSeq = outcome.rawTail
+				}
 				if page.History != "" && page.History != outcome.history {
 					continue // the source changed again; refetch from the preserved cursor
 				}
@@ -562,7 +614,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 				continue
 			}
 		}
-		newCur, done, err := s.applyPageChunks(ctx, ist, c, cur, page, staging, backfill)
+		newCur, done, err := s.applyPageChunksCursor(ctx, ist, c, cur, page, staging, backfill, hasCursor)
 		cur = newCur
 		if err != nil {
 			if !errors.Is(err, errSearchYielded) && !errors.Is(err, errSearchBudget) && ctx.Err() == nil {
@@ -573,6 +625,7 @@ func (s *Component) searchReadIncremental(ctx context.Context, st searchStore, i
 			}
 			return cur, false, err
 		}
+		hasCursor = true
 		if done {
 			if s.paused(ctx) {
 				return cur, false, errSearchYielded

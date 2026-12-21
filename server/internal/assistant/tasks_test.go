@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -77,25 +76,6 @@ func TestTaskStartRetriesADroppedLink(t *testing.T) {
 	waitFor(t, "the receipt", func() bool { return strings.Contains(feedKinds(s2, "conv1"), "receipt") })
 	if len(f2.starts) != 0 {
 		t.Fatalf("%d starts reached a machine that was down", len(f2.starts))
-	}
-}
-
-func TestTransientStartErr(t *testing.T) {
-	for _, c := range []struct {
-		err  error
-		want bool
-	}{
-		{rpc.ErrClosed, true},
-		{fmt.Errorf("box: %w", apierr.ErrOffline), true},
-		{fmt.Errorf("wrapped: %w", rpc.ErrClosed), true},
-		{&rpc.Error{Message: "rpc: connection closed"}, true}, // a link further on dropped
-		{&rpc.Error{Code: proto.CodeTerminalNotReady, Message: "pane_send_failed: …"}, true},
-		{&rpc.Error{Message: "session.start: no such launcher"}, false},
-		{errors.New("launcher not found"), false},
-	} {
-		if got := transientStartErr(c.err); got != c.want {
-			t.Errorf("transientStartErr(%v) = %v", c.err, got)
-		}
 	}
 }
 
@@ -1645,5 +1625,54 @@ func TestTaskPlanDismissOfAPlanNoLongerOpen(t *testing.T) {
 	open := plan()
 	if code, p := dismiss(open); code != http.StatusOK || p.State != planDismissed {
 		t.Fatalf("dismissing an open plan: %d %+v", code, p)
+	}
+}
+
+func TestNextMainSnapshotAfterOwnerStartsPlan(t *testing.T) {
+	ctx := context.Background()
+	for _, direct := range []bool{false, true} {
+		name := "standard"
+		if direct {
+			name = "direct"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, _ := newTaskService(t)
+			setSettings(t, s, func(v *Settings) { v.Main, v.MachineID = "main1", "box" })
+			if _, err := s.toolTaskPlan(ctx, "main1", planArgs(false)); err != nil {
+				t.Fatal(err)
+			}
+			setSettings(t, s, func(v *Settings) { v.OrchestrationPolicy = orchestrationAutonomous; v.PromptDirect = &direct })
+			if s.settings(ctx).directPromptOn() != direct {
+				t.Fatal("wrong profile")
+			}
+			plans, total := s.snapshotPlans(ctx, s.location(ctx), time.Now())
+			if total != 1 || len(plans) != 1 {
+				t.Fatalf("pending %d", total)
+			}
+			id := plans[0].ID
+			read := func() (string, int64) {
+				return s.contextSnapshotRev(ctx, "", false, true, false, true, "box", "main1", nil)
+			}
+			before, r0 := read()
+			if !strings.Contains(before, id) {
+				t.Fatalf("missing pending plan id in warm snapshot: %q", before)
+			}
+			started, err := s.startPlan(ownerStart(ctx), id, nil, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, r1 := read()
+			todo := started.Tasks[0].TodoID
+			if r1 <= r0 || todo == "" || !strings.Contains(after, todo) || !strings.Contains(after, id) || !(strings.Contains(after, "started") || strings.Contains(after, "已开始")) {
+				t.Fatalf("transition %d->%d, plan %s, todo %s, after=%q", r0, r1, id, todo, after)
+			}
+			recent := s.snapshotRecentPlans(ctx, "main1", s.location(ctx), time.Now(), nil)
+			if len(recent) != 1 || !recent[0].OwnerAction || recent[0].State != "started" || recent[0].LaunchState == "" {
+				t.Fatalf("missing recent action: %+v", recent)
+			}
+			if pending, total := s.snapshotPlans(ctx, s.location(ctx), time.Now()); total != 0 || len(pending) != 0 {
+				t.Fatal("stale pending plan")
+			}
+		})
 	}
 }

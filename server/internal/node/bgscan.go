@@ -13,9 +13,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/node/bgmatch"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/transcript/bgmatch"
 )
 
 const (
@@ -172,18 +172,18 @@ func recentBackgroundEnded(tasks []proto.BackgroundTask) []proto.BackgroundTask 
 	return ended
 }
 
-// bgPlan is the plan the last backgroundTasks scan of path found (transcript.Meta.Plan), nil while a big first read runs.
-func (n *Node) bgPlan(path string) *proto.PlanInfo {
+// bgPlan returns the last scanned checklist and the Codex revision time, including a clear.
+func (n *Node) bgPlan(path string) (*proto.PlanInfo, time.Time) {
 	sc := n.backgroundScan(path)
 	if sc == nil {
-		return nil
+		return nil, time.Time{}
 	}
 	sc.mu.Lock()
 	defer sc.mu.Unlock()
-	if sc.pending || sc.meta.Plan == nil {
-		return nil
+	if sc.pending {
+		return nil, time.Time{}
 	}
-	return sc.meta.Plan.Clone()
+	return sc.meta.Plan.Clone(), sc.meta.CodexPlanAt
 }
 
 // bgReaders are scanBackground's 256 KiB buffers: every session list scans each growing transcript, and a fresh
@@ -199,58 +199,43 @@ func scanBackground(f *os.File, off *int64, m *transcript.Meta, size int64) {
 		r.Reset(nil) // drop the file; what m keeps of a line is a copy (below)
 		bgReaders.Put(r)
 	}()
-	at, long := *off, false
-	var refusalLine []byte
+	var lines bgmatch.Lines
 	match, metaMatch := bgMatch(), bgMetaMatch()
 	for {
-		line, err := r.ReadSlice('\n')
-		at += int64(len(line))
-		if err == bufio.ErrBufferFull {
-			// While a fallback is active, a large reply can switch back and a large prompt can end a turn-scoped
-			// fallback. Keep those rows and compaction boundaries whole; request blobs only repeat history.
-			if !long && (m.ModelFallback != nil || bytes.Contains(line, []byte("model_refusal_")) ||
-				bytes.Contains(line, []byte(`"type":"assistant"`)) || bytes.Contains(line, []byte(`"type":"compacted"`)) ||
-				bytes.Contains(line, []byte(`"compact_boundary"`))) &&
-				!bytes.Contains(line, []byte(`"type":"api-request-blob"`)) {
-				refusalLine = append(refusalLine[:0], line...)
-			} else if refusalLine != nil {
-				refusalLine = append(refusalLine, line...)
-			}
-			long = true
-			continue
-		}
+		line, n, err := lines.Read(r)
 		if err != nil {
 			return
 		}
-		// api-request blobs repeat everything; skip them
-		// The static markers (bgMarkers and transcript's goal, ultracode and plan ones) in one pass over the line (bgmatch).
-		// Plan and Stop result lines do not name the tool: they hold the call's id.
-		if !long {
-			mask := metaMatch.Mask(line)
-			if bgmatch.ParseEligible(line, match.Match(line), containsAny(line, m.PlanPending()) || containsAny(line, m.BackgroundPending())) {
-				// A copy: m outlives this scan, and the parser keeps the line it was given (the tree's raw record, #8407),
-				// which here would be the pooled buffer, holding another transcript's lines by the next look (#8440).
-				transcript.ParseLine(0, bytes.Clone(bytes.TrimSuffix(line, []byte("\n"))), m)
-			} else if m.ModelFallback != nil || mask&bgMetaRefusal != 0 {
-				m.ObserveModelFallback(bytes.TrimSuffix(line, []byte("\n")))
-			}
-			if mask&bgMetaNaming != 0 {
-				m.ObserveNamingMetadata(line)
-			}
-			if mask&bgMetaSpeed != 0 {
-				m.ObserveSpeed(line)
-			}
-			if mask&bgMetaModelSet != 0 {
-				m.ObserveClaudeModelSet(line)
-			}
-		} else if refusalLine != nil {
-			refusalLine = append(refusalLine, line...)
-			m.ObserveModelFallback(bytes.TrimSuffix(refusalLine, []byte("\n")))
-			m.ObserveNamingMetadata(refusalLine)
+		*off += n
+		if line == nil {
+			continue
 		}
-		refusalLine = nil
-		long = false
-		*off = at
+		// Split rows only need the notification marker and the existing fallback and naming observers.
+		mask := bgMetaRefusal | bgMetaNaming
+		hit, pending := false, false
+		if len(line) > r.Size() {
+			hit = bytes.Contains(line, bgmatch.NotificationMarker)
+		} else {
+			mask, hit = metaMatch.Mask(line), match.Match(line)
+			// Plan and Stop result lines name only the pending call's id.
+			pending = containsAny(line, m.PlanPending()) || containsAny(line, m.BackgroundPending())
+		}
+		raw := bytes.TrimSuffix(line, []byte("\n"))
+		if bgmatch.ParseEligible(line, hit, pending) {
+			// The parser retains raw records beyond the lifetime of both reusable buffers (#8440).
+			transcript.ParseLine(0, bytes.Clone(raw), m)
+		} else if m.ModelFallback != nil || mask&bgMetaRefusal != 0 {
+			m.ObserveModelFallback(raw)
+		}
+		if mask&bgMetaNaming != 0 {
+			m.ObserveNamingMetadata(line)
+		}
+		if mask&bgMetaSpeed != 0 {
+			m.ObserveSpeed(line)
+		}
+		if mask&bgMetaModelSet != 0 {
+			m.ObserveClaudeModelSet(line)
+		}
 	}
 }
 

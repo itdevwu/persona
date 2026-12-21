@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -13,28 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-func TestRuntimeQueueReview(t *testing.T) {
-	var row proto.Session
-	if err := json.Unmarshal([]byte(`{"queued":["","later"],"queued_unconfirmed":[0]}`), &row); err != nil {
-		t.Fatal(err)
-	}
-	away := awayRow(row)
-	if len(away.Queued) != 0 || away.Hierarchy != nil && len(away.Hierarchy.QueuedUnconfirmed) != 0 {
-		t.Fatal("offline row retained the runtime queue")
-	}
-	data, err := json.Marshal(row)
-	if err != nil || !strings.Contains(string(data), `"queued_unconfirmed":[0]`) || row.TurnError != "" {
-		t.Fatalf("lost per-item delivery evidence: %s, %v", data, err)
-	}
-}
-
-// runtimeGone: no connection of runtime rt is left.
-func runtimeGone(n *Node, rt string) bool {
-	n.runtimes.mu.Lock()
-	defer n.runtimes.mu.Unlock()
-	return n.runtimes.byRuntime(rt) == nil
-}
 
 // A runtime that leaves the node (Paseo stopped for more than half a minute, the computer switched to another engine)
 // leaves its Claude conversations behind (#8131): each of its rows whose conversation is a transcript here stays
@@ -120,7 +100,7 @@ func TestRuntimeAwayKeepsItsClaudeConversations(t *testing.T) {
 	waitFor(t, "away again", func() bool { return runtimeGone(n, "paseo") && listed(t, n)[claudeID].Status == proto.StatusOffline })
 	n.runtimes.mu.Lock()
 	a := n.runtimes.away["paseo"]
-	a.gone = time.Now().Add(-unlistedKeep - time.Second)
+	a.Gone = time.Now().Add(-unlistedKeep - time.Second)
 	n.runtimes.away["paseo"] = a
 	n.runtimes.mu.Unlock()
 	freshOffline()

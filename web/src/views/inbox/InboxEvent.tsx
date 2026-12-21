@@ -4,10 +4,11 @@
 // Drawn only for an item that carries this phase's fields (lib/inbox-events.ts `hasEvent`).
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
 import {
-  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, isContinueAgentSuggestion, preparing, safeSuggestionLinks, suggestionButtons, suggestionTitle,
+  actOnSuggestion, autoStartNotice, canExpand, chainRows, chainTap, chainTime, firstLine, handlingFailed, handlingWord, isContinueAgentSuggestion, preparing, replyPublisher, safeSuggestionLinks, suggestionButtons, suggestionTitle,
   type AgentConfirmOptions, type ChainEntry, type ChainTap, type InboxSuggestion, type InboxSuggestionLink,
 } from "../../lib/inbox-events";
-import { getInbox, handOffToMain, isDone, itemKey, itemPath, itemRequest, itemRoute, reloadInbox, replaceItem, sameItem, suggestionAct, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { isDone, itemKey, itemRoute, reloadInbox, sameItem, uncertainReplyKey, useInbox, type InboxItem } from "../../lib/inbox";
+import { getInbox, handOffToMain, itemPath, itemRequest, replaceItem, suggestionAct } from "../../lib/inbox-more";
 import { conversationRoute } from "../../lib/conversation-page";
 import { api, ApiError, errorText } from "../../lib/api";
 import { markdownBody, markdownInSummary, withoutMarks } from "../../lib/inbox-markdown";
@@ -943,10 +944,12 @@ function TextSuggestion({ item, suggestion: s, onSource }: SuggestionCardProps) 
     ? latestMessage.position
     : undefined;
   const autoStartText = autoStartNotice(s);
+  const publisher = replyPublisher(s);
   return (
     <section className="rounded-[14px] bg-surface p-3.5 shadow-card" data-suggestion={s.kind} data-handback={s.handback ? "" : undefined}>
       <p className="flex items-center gap-1.5 text-submeta font-medium text-accent-ink">
-        <span className="min-w-0 wrap-anywhere"><Spark /><SuggestionLabel item={item} suggestion={s} /></span>
+        <span className={publisher ? "shrink-0" : "min-w-0 wrap-anywhere"}><Spark /><SuggestionLabel item={item} suggestion={s} /></span>
+        {publisher && <span className="min-w-0 truncate font-normal text-ink-2" title={publisher}>· {t("inbox-inboxevent.reply_publisher", { name: publisher })}</span>}
         {s.handback && <span className="text-ink-3">· {t("inbox-inboxevent.handback")}</span>}
       </p>
       {s.kind === "agent" && (

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"io"
 	"log"
 	"maps"
@@ -184,6 +185,40 @@ func newFakeCodex(t *testing.T, n *Node, cwd string) (*assistantProc, *codexConn
 	go c.read(outR)
 	t.Cleanup(func() { _ = inW.Close(); _ = outW.Close(); <-f.ended })
 	return p, c, f
+}
+
+func TestAssistantCodexLiveChecklist(t *testing.T) {
+	n := codexTestNode(t)
+	p, conn, _ := newFakeCodex(t, n, t.TempDir())
+	p.id = testThread
+	conn.mu.Lock()
+	conn.threadID, conn.turnID = testThread, "turn-1"
+	conn.mu.Unlock()
+	n.processes.Register(testThread, "", p)
+	n.state.put(testThread, sessionState{Launcher: "codex", Cwd: p.cwd, OriginKnown: true})
+
+	notify := func(thread, plan string) {
+		conn.notification("turn/plan/updated", json.RawMessage(fmt.Sprintf(`{"threadId":%q,"turnId":"turn-1","plan":%s}`, thread, plan)))
+	}
+	row := func() proto.Session {
+		t.Helper()
+		for _, session := range n.assistantSessions() {
+			if session.SessionID == testThread {
+				return session
+			}
+		}
+		t.Fatal("headless Codex session missing from snapshot")
+		return proto.Session{}
+	}
+	notify(testThread, `[{"step":"Inspect parser","status":"completed"},{"step":"Run tests","status":"inProgress"}]`)
+	notify("other-thread", `[]`)
+	if plan := row().Plan; plan == nil || plan.Done != 1 || plan.Total != 2 || plan.Current != "Run tests" {
+		t.Fatalf("headless live checklist = %+v", plan)
+	}
+	notify(testThread, `[]`)
+	if plan := row().Plan; plan != nil {
+		t.Fatalf("headless clear left a checklist: %+v", plan)
+	}
 }
 
 func TestCodexInterruptReportsBackgroundCleanupFailure(t *testing.T) {
@@ -412,6 +447,7 @@ func TestCodexTerminalCleanupSkipsCanceledRequest(t *testing.T) {
 // fakeHub answers the node's calls the way the hub would: the Feishu gate config, the snapshot, and the phone's answers.
 type fakeHub struct {
 	modeSets      []proto.ModeSetEvent
+	events        []string // every event's name, in order
 	mu            sync.Mutex
 	asked         []proto.Interaction
 	answer        func(proto.Interaction) proto.Resolution
@@ -572,6 +608,9 @@ func withFakeHub(t *testing.T, n *Node) *fakeHub {
 		return map[string]any{}, nil
 	}
 	hub.OnEvent = func(event string, params json.RawMessage) {
+		fh.mu.Lock()
+		fh.events = append(fh.events, event)
+		fh.mu.Unlock()
 		if event == proto.EventModeSet {
 			var e proto.ModeSetEvent
 			_ = json.Unmarshal(params, &e)
@@ -914,14 +953,14 @@ func TestResolveAssistantKey(t *testing.T) {
 func TestModeFromCodex(t *testing.T) {
 	for _, mode := range []string{"default", "auto", "plan", proto.ModeBypass} {
 		a, s := codexPolicy(mode)
-		if got := modeFromCodex(a, s); got != mode {
+		if got := modelpool.ModeFromCodex(a, s); got != mode {
 			t.Errorf("%s → (%s, %s) → %s", mode, a, s, got)
 		}
 	}
-	if got := modeFromCodex("untrusted", "danger-full-access"); got != proto.ModeBypass {
+	if got := modelpool.ModeFromCodex("untrusted", "danger-full-access"); got != proto.ModeBypass {
 		t.Errorf("historical full access read as %q", got)
 	}
-	if got := modeFromCodex("untrusted", "read-only"); got != proto.ModePlan {
+	if got := modelpool.ModeFromCodex("untrusted", "read-only"); got != proto.ModePlan {
 		t.Errorf("historical plan read as %q", got)
 	}
 }

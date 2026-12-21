@@ -24,7 +24,9 @@ A channel has a kind (`proto.ChannelKind`):
 - `native`: a runtime's own sign-in on a computer (a subscription login). Named `native:<runtime>`; a computer has it
   when its launcher list shows the runtime's own launcher, or for Claude Code (`native:claude`) whenever the computer
   reports `claude_version` (matching #4660, because a node omits plain `claude` from its launcher list when the shell
-  defines another Claude launcher).
+  defines another Claude launcher). A launcher named as its runtime whose own wrapper sets a Base URL (a shell function
+  or a script on `PATH`) is still what the computer runs by default: it keeps its `shell:<launcher>` channel and alias,
+  and the computer also serves `native:<runtime>` through it, unless a Persona-managed launcher owns the name (#37596).
 - `managed`: a gateway or API connection Persona keeps: one key, one set of headers, one proxy and one device scope,
   shared by every runtime that speaks one of its protocols. Kept in `execution.channels` (key and headers sealed,
   re-sealed by the key rotation). Every Persona-managed launcher of its own (not folded into a channel yet) is also
@@ -49,7 +51,7 @@ A managed channel declares:
   `<model>-<level>`), and per protocol an edge: `native`, `bridged_stable` or `bridged_experimental`, with an optional
   wire model id, effort transport and warnings.
 - `model_policy`: `fixed` runs only the listed models; `passthrough` runs any id and the list is a recommendation;
-  `discover` (a path, protocol, refresh, an optional include / exclude filter and default thinking levels) reads the gateway list on explicit refresh or an opted-in save. A channel with no
+  `discover` (a path, protocol, refresh, an optional include / exclude filter and default thinking levels) reads the gateway list on request, on save or hourly. A channel with no
   policy is `passthrough` when it lists no models and `fixed` when it lists some, as before the field existed.
 - its usage source (`quota`: a gateway source and the `claude` or `codex` provider).
 
@@ -171,7 +173,14 @@ An unlisted UI `default` placeholder inherits the target route's model. Codex te
 
 `model_policy.discover` selects a `path` (normally `/v1/models`) and optional endpoint
 `protocol`; `refresh: "save"` also fetches on an explicit channel save, while omitted or `"manual"` fetches only on
-request. Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
+request. Choose `"hourly"` to fetch on save and have the manager refresh in the background every hour.
+The manager checks for stale lists on startup. It skips live extension channels. Only hourly mode retires unedited
+discovered rows missing from a successful list. Manual rows, edits and exclusions are preserved. A failed or empty
+read in hourly mode leaves the last good list in place. An unchanged background read creates no new revision or rollback
+point. The discovery timestamp records the last saved result. A gateway's optional `owned_by` appears as the model
+source in the web picker. It describes the listing and does not affect routing or guarantee which server handles a turn.
+
+Other refresh values are rejected. The standard model path retains the endpoint's API prefix without doubling `/v1`; other explicit paths are
 origin-relative. The Hub uses that endpoint's address, the channel's decrypted stored key,
 headers and proxy; it never resolves a secret-provider reference for discovery. Redirects are refused. A fetch has a
 15-second total timeout, 16-page limit, 4 MiB total response limit and a 2,048 unique-model read limit (8 × the

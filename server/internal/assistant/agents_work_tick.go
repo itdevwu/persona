@@ -344,6 +344,14 @@ func (s *Service) workWake(ctx context.Context, v *workView, k [2]string, now ti
 		e.Retries++
 		text, kind = prompts.RenderAgentLimitContinue(answerLanguage(s.hello(ctx).Locale)), "limit_continued"
 	case e.Work.On == proto.WaitTransient:
+		if s.softFailSuppressesRetry(ctx, k[0], c) {
+			clearWorkWake(&e)
+			e.Work.Line = ""
+			s.putWork(ctx, e)
+			s.logf("work %s/%s: auto-continue suppressed by softfail guard", k[0], short(k[1]))
+			s.scheduleTaskTurnSettle(context.WithoutCancel(ctx), e.MachineID, e.SessionID) // a settle timer: disarmed by the stop
+			return
+		}
 		e.Retries++
 		text, kind = continueText, "continued"
 		if runtimeStepDesync(c) {

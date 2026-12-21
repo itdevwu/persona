@@ -540,7 +540,7 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 	}
 
 	// Step 7: Final readonly enforcement check (for explicit runtimes), outbound inheritance, and planThen clamp.
-	if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) {
+	if !runtimeSupportsCapability(machine, rtDecl, finalCap, facts.caller.promptReadonly) {
 		alts := readonlyAlternatives(machine, rtDecl.name, chDecl.name, merged.model.val, facts)
 		return out.Err(runtimeUnavailableFailure{
 			Refusal:      fail.NewRefusal(fail.NewCode("launch.runtime.readonly_unsupported")),
@@ -591,6 +591,18 @@ func Resolve(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[ResolvedLaunc
 		preset:         merged.preset,
 		notices:        NoticeList{noticeList: notices},
 	})
+}
+
+// MergedModel is the model Resolve's first step merges for draft, before it looks at any computer: each model layer on
+// its own (Explicit > Preset > SpaceDefault > ModelConfig), then the merged launcher's alias default where that
+// launcher's layer outranks the model's. None leaves the choice to the launcher. A placement check that must judge the
+// model a start runs reads it here rather than repeating these rules. It fails as Resolve's merge does.
+func MergedModel(draft LaunchDraft, facts LaunchFacts) (out outcome.Of[opt.Option[ModelQuery], Fail]) {
+	merged, f := mergeLayers(draft, facts)
+	if f != nil {
+		return out.Err(f)
+	}
+	return out.Ok(merged.model.val)
 }
 
 func mergeLayers(draft LaunchDraft, facts LaunchFacts) (mergedDraft, Fail) {
@@ -714,17 +726,14 @@ func resolveCapabilityLevel(
 	return finalCap, capSrc, clamped, nil
 }
 
-func runtimeSupportsCapability(rt RuntimeDecl, cap Capability, promptRO PromptReadonly) bool {
+func runtimeSupportsCapability(machine MachineFact, rt RuntimeDecl, cap Capability, promptRO PromptReadonly) bool {
 	if cap != CapabilityReadonly() {
 		return true
 	}
 	if rt.enforcesReadonly == ReadonlyUnsupported() {
 		return false
 	}
-	if rt.enforcesReadonly == ReadonlyPromptOnly() && promptRO != PromptReadonlyAllowed() {
-		return false
-	}
-	return true
+	return rt.enforcesReadonly != ReadonlyPromptOnly() || promptRO == PromptReadonlyAllowed() || machine.hasReadonlyEnforced(rt.name)
 }
 
 type launcherChoice struct {
@@ -843,7 +852,7 @@ func pickBestMachine(candidates []MachineFact, merged mergedDraft, finalCap Capa
 		if pairErr != nil {
 			continue
 		}
-		if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) {
+		if !runtimeSupportsCapability(m, rtDecl, finalCap, facts.caller.promptReadonly) {
 			continue
 		}
 		// Prefer machines where the requested model verifies cleanly with lowest edge tier rank.
@@ -938,7 +947,7 @@ func resolveRuntimeChannel(
 				return RuntimeDecl{}, ChannelDecl{}, Source{}, Source{}, noNotice, readonlyLauncherFailure(machine, rtDecl, facts)
 			}
 			// Skip default runtime that cannot enforce the required capability (e.g. readonly).
-			if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) && !isPinnedSource(merged.runtime.src) {
+			if !runtimeSupportsCapability(machine, rtDecl, finalCap, facts.caller.promptReadonly) && !isPinnedSource(merged.runtime.src) {
 				req := pairRequest{model: merged.model.val, capability: finalCap}
 				chSrc := SourceLauncherDefault()
 				if isPinnedSource(merged.channel.src) {
@@ -1087,7 +1096,7 @@ func resolveRuntimeChannel(
 		}, facts)
 		if altOK {
 			notice := altNotice
-			if rtDecl, known := facts.findRuntime(rtName); known && !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) {
+			if rtDecl, known := facts.findRuntime(rtName); known && !runtimeSupportsCapability(machine, rtDecl, finalCap, facts.caller.promptReadonly) {
 				notice = opt.Some(ResolutionNotice{
 					kind:           NoticeKindPairSwitchedReadonly(),
 					skippedRuntime: opt.Some(rtName),
@@ -1159,7 +1168,7 @@ func resolveRuntimeChannel(
 				alternatives: runnableAlternatives(machine, rtDecl.name, ChannelName{}, merged.model.val, finalCap, facts),
 			}
 		}
-		if !runtimeSupportsCapability(rtDecl, finalCap, facts.caller.promptReadonly) {
+		if !runtimeSupportsCapability(machine, rtDecl, finalCap, facts.caller.promptReadonly) {
 			return RuntimeDecl{}, ChannelDecl{}, Source{}, Source{}, noNotice, runtimeUnavailableFailure{
 				Refusal:      fail.NewRefusal(fail.NewCode("launch.runtime.readonly_unsupported")),
 				machine:      machine.id,
@@ -1306,7 +1315,7 @@ func selectBestUnhealthyFallbackPair(
 			if !pairCompatible(rt, ch) || !machine.isPairDeferrable(rt.name, ch.name) {
 				continue
 			}
-			if !runtimeSupportsCapability(rt, req.capability, facts.caller.promptReadonly) {
+			if !runtimeSupportsCapability(machine, rt, req.capability, facts.caller.promptReadonly) {
 				continue
 			}
 			if launcherForPair(machine, rt, ch, sourcedLauncher{}, req.capability, facts).blocksReadonly() {
@@ -1479,7 +1488,7 @@ func pickBestPair(
 				tier:    tier,
 				rank:    Count{count: score},
 			}
-			if !runtimeSupportsCapability(rt, req.capability, facts.caller.promptReadonly) {
+			if !runtimeSupportsCapability(machine, rt, req.capability, facts.caller.promptReadonly) {
 				skippedReadonly = append(skippedReadonly, cand)
 				continue
 			}
@@ -1551,7 +1560,7 @@ func runnableAlternatives(
 			if !pairCompatible(rt, ch) {
 				continue
 			}
-			if !runtimeSupportsCapability(rt, finalCap, facts.caller.promptReadonly) {
+			if !runtimeSupportsCapability(machine, rt, finalCap, facts.caller.promptReadonly) {
 				continue
 			}
 			if launcherForPair(machine, rt, ch, sourcedLauncher{}, finalCap, facts).blocksReadonly() {
@@ -1610,7 +1619,7 @@ func readonlyAlternatives(
 			if rt.name.isUnknown() || (rt.name == avoidRT && ch.name == avoidCH) {
 				continue
 			}
-			if rt.enforcesReadonly != ReadonlyEnforced() {
+			if rt.enforcesReadonly != ReadonlyEnforced() && !(rt.enforcesReadonly == ReadonlyPromptOnly() && machine.hasReadonlyEnforced(rt.name)) {
 				continue
 			}
 			if launcherForPair(machine, rt, ch, sourcedLauncher{}, CapabilityReadonly(), facts).blocksReadonly() {

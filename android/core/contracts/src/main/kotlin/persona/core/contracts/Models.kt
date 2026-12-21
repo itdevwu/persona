@@ -424,6 +424,18 @@ data class CodexTakeoverCapability(
     val reason: String? = null,
 )
 
+/**
+ * Explicit takeover / fork eligibility for a read-only Claude session (`proto.ClaudeTakeover`, w7-f5).
+ * Absent on older hubs and ordinary sessions.
+ */
+@KeepGeneratedSerializer
+@Serializable(with = ClaudeTakeoverCapabilitySerializer::class)
+data class ClaudeTakeoverCapability(
+    val running: Boolean = false,
+    @SerialName("can_resume") val canResume: Boolean = false,
+    val reason: String? = null,
+)
+
 /** Error code returned on 409 when a Codex takeover can only continue in a new session. */
 const val CODEX_TAKEOVER_CONTINUE_ONLY = "codex_takeover_continue_only"
 
@@ -469,6 +481,8 @@ data class SessionCapabilities(
     val modes: Boolean? = null,
     /** Explicit takeover / continuation offered for a read-only Codex CLI session (#5813). */
     val takeover: CodexTakeoverCapability? = null,
+    /** Explicit takeover / fork offered for a read-only Claude session (`proto.ClaudeTakeover`, w7-f5). */
+    @SerialName("claude_takeover") val claudeTakeover: ClaudeTakeoverCapability? = null,
     /** Close the agent, terminal or not (a runtime's session, #6294); null from an older node: the app keeps its terminal rule. */
     val close: Boolean? = null,
     /** Rename it, terminal or not (a runtime's session, #6294); null from an older node: the app keeps its terminal rule. */
@@ -583,7 +597,7 @@ const val PaseoAgent = "paseo"
 const val TraeCliDisplayName = "TRAE CLI"
 
 /** Known wire and launcher identifiers for the CLI. The IDE's `trae` identifier is separate. */
-fun isTraeCliId(id: String?): Boolean = id == "traex" || id == "traecli" || id == "trae-cli"
+fun isTraeCliId(id: String?): Boolean = id == "traex" || id == "traecli" || id == "trae-cli" || id == "trae_cli"
 
 internal fun isTraeCliLabel(label: String): Boolean {
     val normalized = label.trim().lowercase()
@@ -803,6 +817,11 @@ data class Session(
      * the conversation is free (docs/protocol/protocol.md, `queued_relayed`): they are shown, never changed. Absent: none.
      */
     @SerialName("queued_relayed") val queuedRelayed: Int? = null,
+    /**
+     * Persona-sent client message IDs removed from a native runtime queue before ever executing
+     * (docs/protocol/protocol.md, `withdrawn_queued_ids`): settles stale local outbox bubbles and send receipts.
+     */
+    @SerialName("withdrawn_queued_ids") val withdrawnQueuedIds: List<String>? = null,
     @SerialName("background") val background: List<BackgroundTask>? = null,
     /** A short-lived list of shell and Monitor outcomes. Summary rows and older hubs can omit it. */
     @SerialName("background_ended") val backgroundEnded: List<BackgroundTask>? = null,
@@ -967,6 +986,8 @@ data class Session(
     @SerialName("service_tiers") val serviceTiers: List<ServiceTier> = emptyList(),
     /** Current computer after a logical chat moves. Routing and identity still use [machineId]. */
     @SerialName("execution_machine_id") val executionMachineId: String? = null,
+    /** Optional driver capability descriptor for this session's family; omitted by older hubs. */
+    @SerialName("driver") val driver: DriverDescriptorWire? = null,
 ) {
     val key: SessionKey get() = SessionKey(machineId, sessionId)
     /** True for an archived non-assistant Agent session kept outside the active list. */
@@ -1044,29 +1065,81 @@ data class Session(
     }
     val folderName: String get() = compactFolderName(cwd)
     val displayTitle: String get() = if (title.isEmpty() || title == "Claude Code") folderName.ifEmpty { sessionId.take(8) } else title
-    /** Codex in a terminal, or a thread from a Codex app-server / Codex history. */
-    val isCodex: Boolean get() = agent == "codex" || sourceKind == "codex_app_server" || sourceKind == "codex_history"
+    /** Descriptor-first driver resolution: supplied [driver] wins, else built-in fallback by [sourceKind]/[agent]. */
+    val resolvedDriver: DriverDescriptorWire?
+        get() = resolveDriver(driver, agent, sourceKind, defaultToClaudeWhenAbsent = true)
+
+    /** Codex in a terminal, or a thread from a Codex app-server / Codex history; descriptor wins when supplied. */
+    val isCodex: Boolean
+        get() = when {
+            driver != null -> driver.family == DriverFamily.Codex
+            else -> agent == "codex" || sourceKind == "codex_app_server" || sourceKind == "codex_history" ||
+                BuiltinDrivers.byFamilyOrAlias(agent)?.family == DriverFamily.Codex
+        }
 
     /** The launcher's catalog identity when a row omits an explicit launcher (#14889: agy terminal sessions resolve to "agy"). */
-    val effectiveLauncher: String get() = launcher?.takeIf(String::isNotEmpty) ?: when {
-        agent.equals("agy", ignoreCase = true) -> "agy"
-        spaceKind == "codex_app" -> "codex-app"
-        isCodex -> "codex"
-        else -> "claude"
-    }
+    val effectiveLauncher: String
+        get() = launcher?.takeIf(String::isNotEmpty) ?: when {
+            spaceKind == "codex_app" -> "codex-app"
+            driver != null -> when {
+                driver.family.known -> driver.family.raw
+                else -> driver.runtimeId?.takeIf(String::isNotBlank)
+                    ?: driver.family.raw.takeIf(String::isNotBlank)
+                    ?: agent?.takeIf(String::isNotBlank)
+                    ?: ""
+            }
+            agent.equals("agy", ignoreCase = true) -> "agy"
+            isCodex -> "codex"
+            else -> "claude"
+        }
 
-    /** Claude Code, or an older hub that does not name the agent: what Claude-only controls (modes, /model, /clear) need. */
-    val isClaude: Boolean get() = !isCodex && (agent.isNullOrEmpty() || agent == "claude")
     /**
-     * Who the user talks to: Claude, Codex, a compatible CLI, what the hub calls a runtime's agent ("DSH"), or a Paseo
-     * provider by its own name ("Grok", [unknownAgentName]), never the engine's.
+     * Claude Code, or an older hub that does not name the agent: what Claude-only controls (modes, /model, /clear) need.
+     * An unknown [driver] family never falls back to Claude.
      */
-    val agentLabel: String get() = when {
-        isCodex -> "Codex"
-        isTraeCliId(agent) -> TraeCliDisplayName
-        isClaude -> "Claude"
-        else -> unknownAgentName(agent, agentLabelHint, launcher)
-    }
+    val isClaude: Boolean
+        get() = when {
+            driver != null -> driver.family == DriverFamily.Claude
+            else -> !isCodex && (agent.isNullOrEmpty() || agent == "claude" ||
+                BuiltinDrivers.byFamilyOrAlias(agent)?.family == DriverFamily.Claude)
+        }
+
+    /**
+     * Who the user talks to: a Paseo provider by its own name ("My Grok", its launcher id, [unknownAgentName]) even when
+     * a descriptor brands the family; the descriptor display name is only the fallback when the row names no provider.
+     * Otherwise descriptor display name, then Claude, Codex, a compatible CLI, what the hub calls a runtime's agent
+     * ("DSH"), or a Paseo provider by its own name, never the engine's.
+     */
+    val agentLabel: String
+        get() {
+            if (agent == PaseoAgent) {
+                val provider = unknownAgentName(agent, agentLabelHint, launcher)
+                val namesProvider = launcher?.trim()?.isNotEmpty() == true ||
+                    agentLabelHint?.trim()?.takeIf { it.isNotEmpty() && !it.equals(PaseoAgent, ignoreCase = true) } != null
+                if (namesProvider || driver == null) return provider
+                return driver.displayName?.trim()?.takeIf(String::isNotEmpty) ?: provider
+            }
+            driver?.let { d ->
+                d.displayName?.trim()?.takeIf(String::isNotEmpty)?.let { return it }
+                return when (d.family) {
+                    DriverFamily.Codex -> "Codex"
+                    DriverFamily.Traex -> TraeCliDisplayName
+                    DriverFamily.Claude -> "Claude"
+                    DriverFamily.Agy -> BuiltinDrivers.Agy.displayName.orEmpty()
+                    is DriverFamily.Unknown -> unknownAgentName(
+                        agent ?: d.family.raw.takeIf(String::isNotBlank),
+                        agentLabelHint,
+                        launcher,
+                    )
+                }
+            }
+            return when {
+                isCodex -> "Codex"
+                isTraeCliId(agent) -> TraeCliDisplayName
+                isClaude -> "Claude"
+                else -> unknownAgentName(agent, agentLabelHint, launcher)
+            }
+        }
     val isLive: Boolean get() = status != "offline"
     /** [failureReason] without the warning sign botmux starts it with (the app draws its own); null when there is none. */
     val failureText: String? get() = failureReason?.let(::failureNoticeText)?.takeIf(String::isNotEmpty)
@@ -1288,6 +1361,18 @@ data class Item(
     @SerialName("retired_segment") val retiredSegment: Boolean = false,
     /** Prior edited/rewound versions anchored at this user message (#18238); absent on unedited items and older hubs. */
     @SerialName("branch_group") val branchGroup: BranchGroup? = null,
+    /** Durable-copy completeness marker for an oversized/truncated history row (#36137); absent when complete. */
+    @SerialName("stored") val stored: StoredItem? = null,
+)
+
+/**
+ * Wire `proto.StoredItem`: [complete] is false when the persisted row is truncated, so its arguments cannot prove an
+ * internal verdict and the background fold boundary fails visible. The remaining source-locator fields are not needed
+ * by the client classifier and are ignored under the lenient wire JSON.
+ */
+@Serializable
+data class StoredItem(
+    @SerialName("complete") val complete: Boolean = true,
 )
 
 /** One selectable entry inside a [BranchGroup] version switcher (`‹ 1/2 ›`, #18238). */
@@ -1726,6 +1811,12 @@ data class Interaction(
     @SerialName("can_queue_answer") val canQueueAnswer: Boolean? = null,
     /** The delivery state of the answer to this terminal Codex question. See [AnswerDelivery] (#18270). */
     @SerialName("answer_delivery") val answerDelivery: String? = null,
+    /** When the manager accepted the queued answer (RFC 3339, #19397). */
+    @WireTime @SerialName("answer_queued_at") val answerQueuedAt: String? = null,
+    /** Structured reason why a queued answer is waiting before delivery (#19397). */
+    @SerialName("answer_wait_reason") val answerWaitReason: String? = null,
+    /** Whether the user may explicitly interrupt the turn to deliver the queued answer now (#19397). */
+    @SerialName("can_interrupt_answer") val canInterruptAnswer: Boolean? = null,
     /** Opt-in card rendering format (e.g. `"markdown"`); absent keeps literal text. */
     @SerialName("format") val format: String? = null,
     /** Explicit independent review card report markdown (`tool_name == "persona_session_review"`). */
@@ -1752,6 +1843,8 @@ data class Interaction(
     val isSessionReview: Boolean get() = kind == "question" && toolName == SESSION_REVIEW_TOOL
     val answerDeliveryState: AnswerDelivery? get() = AnswerDelivery.entries.firstOrNull { it.wire == answerDelivery }
     val answerLocked: Boolean get() = answerDeliveryState?.locksAnswer == true
+    val canInterruptQueuedAnswer: Boolean
+        get() = answerDeliveryState == AnswerDelivery.Queued && canInterruptAnswer == true
 
     val sessionKey: SessionKey get() = SessionKey(machineId, sessionId)
     /** Aggregate surfaces count the authoritative request; conversation views still show both cards. */
@@ -1986,6 +2079,7 @@ object LoopInfoSerializer : WireSerializer<LoopInfo>(LoopInfo.generatedSerialize
 object GoalInfoSerializer : WireSerializer<GoalInfo>(GoalInfo.generatedSerializer())
 object BackgroundTaskSerializer : WireSerializer<BackgroundTask>(BackgroundTask.generatedSerializer())
 object CodexTakeoverCapabilitySerializer : WireSerializer<CodexTakeoverCapability>(CodexTakeoverCapability.generatedSerializer())
+object ClaudeTakeoverCapabilitySerializer : WireSerializer<ClaudeTakeoverCapability>(ClaudeTakeoverCapability.generatedSerializer())
 object SessionCapabilitiesSerializer : WireSerializer<SessionCapabilities>(SessionCapabilities.generatedSerializer())
 object SessionTodoSerializer : WireSerializer<SessionTodo>(SessionTodo.generatedSerializer())
 object WorkflowSerializer : WireSerializer<Workflow>(Workflow.generatedSerializer())

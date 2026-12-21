@@ -26,7 +26,7 @@ func (s *Service) searchIndex() *searchindex.Component {
 	if c := s.search.Load(); c != nil {
 		return c
 	}
-	s.search.CompareAndSwap(nil, searchindex.New(searchindexHost{s, s, s}))
+	s.search.CompareAndSwap(nil, searchindex.NewWithOwners(searchindexHost{s, s, s}, s.logicalHistory().LogicalIndexCached, s.physicalAliases))
 	return s.search.Load()
 }
 
@@ -60,8 +60,8 @@ func (h searchindexHost) Conversations(ctx context.Context) ([]proto.Session, st
 	return h.s.conversations(ctx, true, "")
 }
 
-// DeletionFence is the read side of conversationWrites.
-func (h searchindexHost) DeletionFence() sync.Locker { return h.s.conversationWrites.RLocker() }
+// DeletionFence is the read side of the conversation write guard.
+func (h searchindexHost) DeletionFence() sync.Locker { return h.s.conversationGuard.ReadLocker() }
 
 // DeletionLedger reads the cached ledger (deletedConversationsSnapshot) and each computer's names once.
 func (h searchindexHost) DeletionLedger(ctx context.Context) func(machine, session string) bool {

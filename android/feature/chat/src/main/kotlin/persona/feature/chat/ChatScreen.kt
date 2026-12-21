@@ -404,6 +404,7 @@ private class ChatPageActions {
 
 @Stable
 private class ChatPageContext(
+    val privateView: MutableState<persona.core.contracts.api.OutboxView?>,
     val inputs: ChatPageInputs,
     val actions: ChatPageActions,
     val saveables: ChatPageSaveables,
@@ -504,6 +505,12 @@ private class ChatPageContext(
     val search get() = pageHeaderFold.search
     val timeline get() = pageAwait.timeline
 
+    /**
+     * Session-memory cache of lazily expanded server background folds by fold id (#35466). In-memory only: it never
+     * reaches the Room history cache budget and is dropped with this page context.
+     */
+    private val backgroundFoldCache = java.util.concurrent.ConcurrentHashMap<String, List<Item>>()
+
     fun deliveryAction(message: OutboxMessage, action: DeliveryAction) =
         interactionController.deliveryAction(message, action)
 
@@ -565,6 +572,12 @@ private class ChatPageContext(
 
     fun expand(item: Item) {
         val fold = item.fold ?: return
+        // Server scope="background" placeholders use the dedicated fold_work=1 range read with more continuation and
+        // a fold-id session-memory cache (#35466); ordinary work folds keep the reducer-driven expandFold path.
+        if (fold.scope == "background") {
+            expandBackgroundFold(item)
+            return
+        }
         var folding by pageFolds.folding
         var foldErrors by pageFolds.foldErrors
         if (item.id in folding) return
@@ -584,6 +597,60 @@ private class ChatPageContext(
                     FoldExpandOutcome.Failed -> foldErrors = foldErrors + (item.id to res.getString(R.string.chat_screen_fold_failed))
                 }
             } finally { folding = folding - item.id }
+        }
+    }
+
+    /**
+     * Lazy expansion of a server background fold: reads `[item.seq, fold.throughSeq]` with `fold_work=1`, follows
+     * `more` under a bounded page cap, caches the accumulated items in session memory by fold id, and splices them into
+     * the timeline (the same in-memory unfold as ordinary folds). Nothing here writes the persistent history cache.
+     */
+    private fun expandBackgroundFold(item: Item) {
+        val fold = item.fold ?: return
+        var folding by pageFolds.folding
+        var foldErrors by pageFolds.foldErrors
+        if (item.id in folding) return
+        backgroundFoldCache[item.id]?.let { cached ->
+            timeline.unfold(item, cached)
+            pageAwait.timelineVersion.intValue++
+            pageAwait.projectionVersion.intValue++
+            return
+        }
+        folding = folding + item.id; foldErrors = foldErrors - item.id
+        scope.launch {
+            try {
+                val accumulated = LinkedHashMap<String, Item>()
+                var from = item.seq
+                var more = true
+                var pages = 0
+                while (more && pages < persona.core.domain.tasks.MAX_BACKGROUND_FOLD_PAGES) {
+                    val page = inputs.repository.loadBackgroundFoldPage(key, from, fold.throughSeq)
+                    pages++
+                    page.items.forEach { accumulated[it.id] = it }
+                    val lastSeq = page.items.lastOrNull()?.seq
+                    val next = persona.core.domain.tasks.backgroundFoldNextFromSeq(
+                        currentFrom = from, throughSeq = fold.throughSeq, lastSeq = lastSeq, more = page.more,
+                    )
+                    if (next == null) { more = false } else { from = next }
+                }
+                val items = accumulated.values.toList()
+                // A non-empty page is valid even when every row is an inner work fold: fold_work=1 returns those
+                // collapsed tool runs, which the timeline renders as expandable work folds ("inner fold expansion").
+                if (items.isEmpty()) {
+                    foldErrors = foldErrors + (item.id to res.getString(R.string.chat_background_fold_failed))
+                } else {
+                    backgroundFoldCache[item.id] = items
+                    timeline.unfold(item, items)
+                    pageAwait.timelineVersion.intValue++
+                    pageAwait.projectionVersion.intValue++
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                foldErrors = foldErrors + (item.id to res.getString(R.string.chat_background_fold_failed))
+            } finally {
+                folding = folding - item.id
+            }
         }
     }
 
@@ -931,7 +998,13 @@ private fun ChatPage(inputs: ChatPageInputs) {
         pageProjection.projection, rewindEdit.displayedFeed, rewindEdit.taskPlans, rewindEdit.taskCards,
         childCards.list, modeChanges = pageModeChanges.changes, modeChangesUntil = pageModeChanges.until,
         collaborationRoles = chrome.collaborationRolesEnabled,
+        pendingInteractions = allRequests,
     )
+    // Opt latest / before_seq reads into fold_background=1 for default-folded main and direction conversations (#35466).
+    // Any real on/off change re-reads with the new hint so the placeholder window is rebuilt in both directions.
+    LaunchedEffect(key, pageTrays.foldsBackground) {
+        repository.setBackgroundFoldRequest(key, pageTrays.foldsBackground)
+    }
     val earlierEngines = rememberEarlierEngines(
         repository, key, windows, sourceSnapshot,
         ready = snapshot.olderBoundaryKnown && !snapshot.hasOlder && !snapshot.loading,
@@ -1126,6 +1199,9 @@ private fun ChatPage(inputs: ChatPageInputs) {
             !pageHeaderFold.chatList.programmaticScroll && !pageHeaderFold.search.pending && !pageHeaderFold.search.returning,
     )
     val ctx = ChatPageContext(
+        privateView = remember(session?.machineId, session?.sessionId) {
+            mutableStateOf<persona.core.contracts.api.OutboxView?>(null)
+        },
         inputs = inputs, actions = actions, saveables = saveables, flags = flags, pageSources = pageSources, pageSession = pageSession,
         snapshot = snapshot, liveItems = liveItems, pageCloseout = pageCloseout, canSend = canSend,
         canApprove = canApprove, canTerminal = canTerminal, connection = connection, controls = controls,
@@ -1214,6 +1290,7 @@ private fun ChatPage(inputs: ChatPageInputs) {
         hasWithheld = hasWithheldState,
         onRevealWithheld = actions.onRevealWithheldTimeline,
         onJumpToRow = onQuestionReadJump,
+        onExpandFold = actions.onExpand,
     )
     ChatPageBodyHost(ctx)
 }
@@ -1425,7 +1502,15 @@ private fun ChatPageLinkBody(ctx: ChatPageContext, linkInset: Dp) {
             topBar = { ChatPageTopBar(ctx, linkInset, siblingSessions, activityPill, tabs, preferHerdrTabName) },
             bottomBar = { ChatPageBottomBar(ctx, footerMeasure, linkInset) },
         ) { pagePaddingValues ->
-            ChatPageReaderHost(ctx, pagePaddingValues)
+            val privateView = ctx.privateView.value
+            if (BuildConfig.FOCUS_LAB && ctx.viewSnapshot.items.isEmpty() && !ctx.readOnly &&
+                !ctx.rewindEdit.branchView.viewingHistory && privateView?.enabled == true &&
+                privateView.session == session?.sessionId && privateView.rows.any { it.state == "consumed" && it.body != null }
+            ) {
+                PrivateTranscript(privateView, Modifier.fillMaxSize().padding(pagePaddingValues))
+            } else {
+                ChatPageReaderHost(ctx, pagePaddingValues)
+            }
         }
         ChatSendFlightOverlay(ctx.sendFlight)
     }
@@ -1529,6 +1614,20 @@ private fun ChatPageTopBar(
     val onOpenSibling = chrome.onOpenSession
     val pageFolds = ctx.pageFolds
     val pageHeaderFold = ctx.pageHeaderFold
+    var swarmBoardFilter by remember(session?.key) { mutableStateOf<SwarmBoardFilter?>(null) }
+    val swarmProbeTarget = remember(inputs.showTopBar, session?.key, session?.assistant, session?.manager, session?.agent, session?.sourceKind, session?.deleted) {
+        if (inputs.showTopBar && session != null && shouldProbeSwarm(session)) swarmBoardTargetOf(session) else null
+    }
+    val swarmOnline = ctx.connection == null || ctx.connection == ConnectionState.Online
+    val swarmWorking = session?.isForegroundWorking == true
+    val swarmProbe by rememberSwarmProbe(
+        target = swarmProbeTarget,
+        api = chrome.swarmBoard,
+        online = swarmOnline,
+        working = swarmWorking,
+        paused = swarmBoardFilter != null,
+        refreshKey = session?.agentState,
+    )
     Column(Modifier.onSizeChanged { flags.topBarHeight.intValue = it.height }) {
         val header: @Composable () -> Unit = {
             Column {
@@ -1567,6 +1666,9 @@ private fun ChatPageTopBar(
                     pendingInteractions = ctx.pageRequests.requests,
                     withdrawnTail = ctx.pageAwait.withdrawnTail,
                     onInspectContext = { openContextInspector(ctx) },
+                    swarmProbe = swarmProbe,
+                    swarmBoardOpen = swarmBoardFilter != null,
+                    onOpenSwarmBoard = if (chrome.swarmBoard != null && session != null) ({ filter -> swarmBoardFilter = filter }) else null,
                 )
                 if (tabs && session != null && onOpenSibling != null) {
                     ChatSiblingTabs(session, siblingSessions, onOpenSibling, trailing = activityPill)
@@ -1574,6 +1676,20 @@ private fun ChatPageTopBar(
                 if (inputs.showTopBar && inputs.renderStyle != ChatRenderStyle.Assistant) ChatPortChips(session?.ports)
                 if (inputs.showTopBar) ChatGoalBar(session?.goal)
             }
+        }
+        val activeSwarmFilter = swarmBoardFilter
+        val activeSwarmApi = chrome.swarmBoard
+        if (activeSwarmFilter != null && activeSwarmApi != null && session != null) {
+            val openTarget = remember(session.key, session.assistant, session.manager) { swarmBoardTargetOf(session) }
+            LiveSwarmBoardSheet(
+                target = openTarget,
+                api = activeSwarmApi,
+                initialFilter = activeSwarmFilter,
+                fallbackMachineId = session.machineId,
+                currentSessionKey = session.key,
+                onOpenWorkerSession = chrome.onOpenSubagent ?: chrome.onOpenSession,
+                onDismiss = { swarmBoardFilter = null },
+            )
         }
         val headerFold = pageHeaderFold.headerFold
         if (pageHeaderFold.foldsHeader) JFoldingHeader(
@@ -1996,8 +2112,13 @@ private fun ChatPageActiveFooter(
         val allRequests = ctx.pageSources.allRequests.value
         val taps = ctx.pageRequests.taps.value
         val taskKeys = ctx.pageRequests.taskKeys
-        val trayRequests = remember(allRequests, taps, ctx.key, taskKeys, host.sessions, owner, managerChoice.defaultId) {
-            persona.core.domain.tasks.trayRequests(ctx.key, taps.shown(allRequests), host.sessions, taskKeys, owner, managerChoice.defaultId)
+        val mainConversation by host.tasks.mainConversation.collectAsStateWithLifecycle()
+        val isMainConversation = mainConversation != null && mainConversation == ctx.key.sessionId
+        val trayRequests = remember(allRequests, taps, ctx.key, taskKeys, host.sessions, owner, managerChoice.defaultId, isMainConversation) {
+            persona.core.domain.tasks.trayRequests(
+                ctx.key, taps.shown(allRequests), host.sessions, taskKeys, owner, managerChoice.defaultId,
+                includeSessionlessOwnerCards = isMainConversation,
+            )
         }
         val inboxDrafts = pageTrays.inboxDrafts.value
         val trayInboxDrafts = remember(inboxDrafts, owner, managerChoice.defaultId) {
@@ -2061,6 +2182,11 @@ private fun ChatPageActiveFooter(
     val composerWorking = !ctx.pageAwait.withdrawnTail && session?.isForegroundWorking == true && !(ctx.agentChat && ctx.pageRequests.machine?.online == false)
     val followUpOpts = ctx.followUpOptions()
     val followUpDeliveryMode = persona.core.domain.FollowUpDelivery.deliveryMode(session, followUpOpts)
+    if (BuildConfig.FOCUS_LAB && session != null && session.agent == "codex" && session.agentSurface == "desktop" &&
+        !ctx.readOnly && !ctx.rewindEdit.branchView.viewingHistory && chrome.actions != null
+    ) {
+        if (PrivateOutbox(session, chrome.actions, ctx.privateView, ctx.viewSnapshot.items.isEmpty())) return
+    }
     LargeWindowComposer(
         ctx.key, composer, composerWorking,
         ctx.interactionController.sending.value || ctx.interactionController.submittedDraft.value != null,

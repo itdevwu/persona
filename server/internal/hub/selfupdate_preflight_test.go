@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -34,7 +36,7 @@ func TestUndeclaredCandidatePreflightDoesNoWork(t *testing.T) {
 	u := new(updater)
 	r := &update.Published{Manifest: &update.Manifest{Protocol: 99}}
 	ctx := t.Context()
-	if result := u.candidatePreflight(ctx, r, ""); len(result.checks) != 0 || result.problem != "" {
+	if result := u.candidatePreflight(ctx, r, ""); len(result.Checks()) != 0 || result.Problem() != "" {
 		t.Fatalf("ordinary update: %+v", result)
 	}
 	if n := testing.AllocsPerRun(100, func() { _ = u.candidatePreflight(ctx, r, "") }); n != 0 {
@@ -52,8 +54,8 @@ func TestExplicitClientFloorRequiresConfirmationAndLeavesControlsReachable(t *te
 	h.build.Commit = commit
 	u := h.upd
 	h.apps.byCred = map[string]assistantwire.ClientApp{
-		"from-request": {Platform: "ios", Version: "1.2", Build: "12", SeenAt: time.Now()},
-		"offline":      {Platform: "android", Version: "1.1", Build: "5", SeenAt: time.Now()},
+		"from-request": {Platform: "ios", Version: "1.2", Build: "12", ClientProtocol: proto.MinClientProtocol, MinHubProtocol: proto.Protocol, SeenAt: time.Now()},
+		"offline":      {Platform: "android", Version: "1.1", Build: "5", ClientProtocol: proto.MinClientProtocol, MinHubProtocol: proto.Protocol, SeenAt: time.Now()},
 	}
 	var downloads atomic.Int64
 	p.asked = func(path string) {
@@ -100,35 +102,35 @@ func TestExplicitClientFloorRequiresConfirmationAndLeavesControlsReachable(t *te
 	}
 }
 
-func TestUpgradeRequestBeforeHello(t *testing.T) {
-	u := newTestHub(t).upd
-	ctx := context.WithValue(t.Context(), principalKey{}, principal{ID: "phone"})
-	for _, test := range []struct {
-		request                  requestClient
-		wantProtocol, wantMinHub int
-	}{
-		{requestClient{Version: "1", Build: 8, ClientProtocol: 2, MinHubProtocol: 1}, 2, 1},
-		{requestClient{Version: "1", Build: 7, ClientProtocol: 2}, 2, 0},
-		{requestClient{Version: "1", Build: 7, MinHubProtocol: 1}, 0, 1},
-		{requestClient{Version: "1", Build: 8}, 0, 0},
-		{requestClient{Version: "2", Build: 7}, 0, 0},
-		{requestClient{Version: "1", Build: 7}, 1, 1},
-	} {
-		c := test.request
-		c.Platform = "android"
-		apps := map[string]assistantwire.ClientApp{"phone": {Platform: "android", Version: "1", Build: "7", ClientProtocol: 1, MinHubProtocol: 1}}
-		var got assistantwire.ClientApp
-		u.visitUpgradeClients(context.WithValue(ctx, requestClientKey{}, c), apps, func(_ string, a assistantwire.ClientApp, _, _ bool) { got = a })
-		if got.Version != c.Version || got.Build != fmt.Sprint(c.Build) || got.ClientProtocol != test.wantProtocol || got.MinHubProtocol != test.wantMinHub {
-			t.Fatalf("request %+v became %+v", c, got)
-		}
+func TestPreflightRequestersNowByLockedConcurrentRace(t *testing.T) {
+	u := &updater{h: &Hub{}}
+	ctx := context.WithValue(context.WithValue(t.Context(), principalKey{}, principal{ID: "phone"}), requestClientKey{}, requestClient{Platform: "android"})
+	var gotID string
+	var requesting bool
+	u.visitUpgradeClients(ctx, map[string]assistantwire.ClientApp{}, func(id string, _ assistantwire.ClientApp, _, req bool) { gotID, requesting = id, req })
+	if gotID != "phone" || !requesting {
+		t.Fatalf("no-job context requester missing: id=%q requesting=%v", gotID, requesting)
 	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			u.mu.Lock()
+			u.nowBy = upgradeRequestedBy(ctx)
+			u.mu.Unlock()
+		}
+	}()
+	for range 100 {
+		_ = u.preflightRequesters(ctx)
+		u.visitUpgradeClients(ctx, nil, func(string, assistantwire.ClientApp, bool, bool) {})
+	}
+	<-done
 }
 
 func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 	t.Parallel()
 	p := newPublisherWith(t, "v2.0.0", 202611021700, func(m *update.Manifest) {
-		m.MinClientProtocol = 2
+		m.MinClientProtocol = proto.MinClientProtocol + 1
 	})
 	h, _, _, _ := updatingHub(t, p, update.Release)
 	token := "jd_" + randomHex(24)
@@ -143,7 +145,7 @@ func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 	defer cancel()
 	auth := "Bearer " + token
 	conn, _, err := websocket.Dial(ctx, api.URL+"/api/v1/ws", &websocket.DialOptions{
-		HTTPHeader: http.Header{"Authorization": {auth}},
+		HTTPHeader: http.Header{"Authorization": {auth}, "X-Persona-Client-Protocol": {fmt.Sprint(proto.MinClientProtocol)}, "X-Persona-Min-Hub-Protocol": {fmt.Sprint(proto.Protocol)}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -157,8 +159,10 @@ func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 		for frameType(readFrame(t, ctx, conn)) != want {
 		}
 	}
+	negotiated := proto.MinClientProtocol
 	hello := func(protocol int) {
 		t.Helper()
+		negotiated = protocol
 		frame := fmt.Sprintf(`{"type":"client_hello","platform":"ios-app","version":"1.2+12","client_protocol":%d,"min_hub_protocol":1}`, protocol)
 		if err := conn.Write(ctx, websocket.MessageText, []byte(frame)); err != nil {
 			t.Fatal(err)
@@ -171,8 +175,8 @@ func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", auth)
-		req.Header.Set("Content-Type", "application/json")
+		// Track the hello-negotiated protocol and same build so the live client stays the initiating one.
+		req.Header = http.Header{"Authorization": {auth}, "Content-Type": {"application/json"}, "X-Persona-Client": {"ios-app/1.2+12"}, "X-Persona-Client-Protocol": {fmt.Sprint(negotiated)}, "X-Persona-Min-Hub-Protocol": {fmt.Sprint(proto.Protocol)}}
 		resp, err := api.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -186,7 +190,7 @@ func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 	}
 
 	waitFrame("hello")
-	hello(1)
+	hello(proto.MinClientProtocol)
 	const updatePath = "/api/v1/hub/update"
 	check := request(http.MethodPost, updatePath+"/check", `{"preview":true}`, http.StatusOK)
 	if !check.CanUpdate || check.Upgrade == nil || check.Upgrade.Risk != proto.HubUpgradeRiskClientCompatWarning || len(check.Upgrade.Checks) != 1 {
@@ -216,7 +220,7 @@ func TestClientHelloFeedsUpdatePreflightAndCanRenegotiate(t *testing.T) {
 	auth = "Bearer " + token
 
 	// The same authenticated connection can still negotiate, and its new report changes the next preflight.
-	hello(2)
+	hello(proto.MinClientProtocol + 1)
 	check = request(http.MethodPost, updatePath+"/check", `{"preview":true}`, http.StatusOK)
 	if !check.CanUpdate || check.Upgrade != nil && (len(check.Upgrade.Checks) != 0 || len(check.Upgrade.AffectedClients) != 0 || check.Upgrade.Risk != "") {
 		t.Fatalf("compatible client preflight: %+v", check)
@@ -232,7 +236,7 @@ func TestBlockingCandidateAtFinalSwitchCannotBeBypassedByNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	u.release = r // a checked selection with no prior findings
-	ctx := context.WithValue(t.Context(), requestClientKey{}, requestClient{Platform: "ios-app", Version: "1.2+12"})
+	ctx := context.WithValue(t.Context(), requestClientKey{}, requestClient{Platform: "ios-app", Version: "1.2+12", ClientProtocol: proto.MinClientProtocol, MinHubProtocol: proto.Protocol})
 	if err := u.begin(ctx, true); err != nil {
 		t.Fatal(err)
 	}
@@ -398,10 +402,10 @@ func TestCandidateBlockIsDistinctFromMissingUpdateSource(t *testing.T) {
 	if v := u.viewIn(i18n.En); !v.CanUpdate || v.Why != "" {
 		t.Fatalf("normal candidate cannot be installed: %+v", v)
 	}
-	u.setPreflightLocked(r, preflightResult{checks: []proto.HubUpgradeCheck{{
+	u.setPreflightLocked(r, newPreflightResult([]proto.HubUpgradeCheck{{
 		Category: proto.HubUpgradeCategoryDb, Severity: proto.HubUpgradeSeverityBlocking,
 		Code: proto.HubUpgradeCodeDatabaseIncompatible, NextStep: proto.HubUpgradeNextStepReviewUpdate,
-	}}})
+	}}))
 	for _, lang := range []i18n.Lang{i18n.En, "zh-Hans", "ja"} {
 		v := u.viewIn(lang)
 		if v.CanUpdate || v.Latest == nil || !v.Latest.Newer || v.Why != su(lang, "upgrade_checks_blocked") || v.Error != v.Why {

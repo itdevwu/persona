@@ -1,5 +1,6 @@
 package persona.core.contracts.api
 
+import java.io.IOException
 import persona.core.contracts.FeedItem
 import persona.core.contracts.LnModeResponse
 import persona.core.contracts.PushInterceptsResponse
@@ -15,6 +16,12 @@ data class MessageDraftDismissal(val item: FeedItem, val dismissalId: String)
 
 /** [TasksApi.sessionChanges]: the revision to follow next, and every session added, changed or removed before it. */
 data class SessionChanges(val revision: String, val touched: Set<persona.core.contracts.SessionKey>)
+
+/** A task-private report's exact response bytes and declared Content-Type. */
+data class TodoReportContent(val bytes: ByteArray, val mime: String)
+
+/** The bounded native reader refuses a response before it can exhaust the app's memory. */
+class TodoReportTooLargeException : IOException("Todo report is too large")
 
 /** One bounded feed range, with its request owner captured before the first page. */
 fun interface FeedPageReader {
@@ -92,6 +99,9 @@ interface TasksApi {
     /** Reads one private to-do image's exact bytes (`GET /api/v1/todos/{id}/images/{image}`, #11084) under [manager]. */
     suspend fun todoImageBytes(todoId: String, imageId: String, manager: String? = null): ByteArray =
         throw persona.core.contracts.TodoImagesUnsupportedException()
+    /** Reads a task-private Markdown/text report. Null [manager] sends no ambient manager scope. */
+    suspend fun todoReport(todoId: String, reportId: String, manager: String? = null): TodoReportContent =
+        throw UnsupportedOperationException("Task reports unavailable")
     /**
      * Reads on-demand causal audit events for a to-do (`GET /api/v1/todos/{id}/trace`, #16433) under [manager].
      * Returns null when the hub does not expose the trace route (older hub 404) or when `todos_v2` is disabled (409).
@@ -158,6 +168,20 @@ interface TasksApi {
     suspend fun startPlan(id: String, remember: Boolean): TaskPlan
     /** "Start" after "Edit": [tasks] replaces the plan's tasks by index with what the user changed (null: as planned). */
     suspend fun startPlan(id: String, remember: Boolean, tasks: List<persona.core.contracts.PlanTask>?): TaskPlan = startPlan(id, remember)
+    /** Previews resolved per-task execution permissions before starting a plan or resuming deferred tasks. */
+    suspend fun previewPlanPermissions(
+        id: String,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+    ): persona.core.contracts.generated.PlanPermissionReview =
+        throw UnsupportedOperationException("Plan permission preview unavailable")
+    /** Starts a plan (or resumes deferred tasks) with a confirmed permission snapshot. */
+    suspend fun startPlanWithPermissions(
+        id: String,
+        remember: Boolean,
+        tasks: List<persona.core.contracts.PlanTask>? = null,
+        permissions: List<persona.core.contracts.generated.TaskPermissionPreview> = emptyList(),
+        startReadyOnly: Boolean = false,
+    ): TaskPlan = if (tasks == null) startPlan(id, remember) else startPlan(id, remember, tasks)
     suspend fun dismissPlan(id: String): TaskPlan
     /**
      * "Retry" on a task whose agent did not start (#1396): the hub starts the same task again in the same todo and answers
@@ -278,11 +302,18 @@ interface TasksApi {
     /** What an assistant's HTML page asked for through its bridge, after the user confirmed it. */
     suspend fun viewHtmlAction(conversation: String, key: String, input: persona.core.contracts.generated.ExtensionAssistantHTMLActionInput): AssistantViewAnswer =
         error("viewHtmlAction not implemented")
+
+    /** Hot-swaps the active role of a running role-orchestration pipeline (`POST /api/v1/tasks/{id}/pipeline/hot-swap`). */
+    suspend fun hotSwapRolePipeline(todoId: String, manager: String?, role: String, reason: String? = null) = Unit
 }
 
 /** An owner's answer to a decision (`POST /api/v1/todos/{id}/accept`): an option by its label, or a fixed response. */
 sealed interface AskAnswer {
-    data class Option(val label: String) : AskAnswer
+    data class Option(
+        val label: String,
+        val executionMode: String? = null,
+        val executionRevision: String? = null,
+    ) : AskAnswer
 
     /** [code]: `decide_yourself`, `not_what_i_asked` or `explain_first`. */
     data class Response(val code: String) : AskAnswer

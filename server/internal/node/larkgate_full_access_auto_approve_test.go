@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -5,26 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
+	"github.com/nwverse/persona/server/internal/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // #25228: an owner's local Full access Assistant conversation never asks, while refusals stay refusals and every
 // other kind of conversation keeps its cards. The reconciled red line: an owner-identity message send still asks
 // per use even in Full access; only the documented --as bot shortcut and non-message writes stay auto-approved.
-
-var autoApprovePolicy = proto.CommandGatePolicy{}
-
-func autoApproveCheck(t *testing.T, n *Node, cwd, cmd string) larkCheckOutcome {
-	t.Helper()
-	res, err := n.larkCheckOutcome(context.Background(), testThread, cwd, cmd,
-		proto.Interaction{SessionID: testThread, ExpiresAt: time.Now().Add(time.Minute)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return res
-}
 
 func TestFullAccessAutoApproveLetsCardsThrough(t *testing.T) {
 	needsLarkGate(t)
@@ -131,4 +121,74 @@ func TestFullAccessAutoApproveOnlyInLocalFullAccess(t *testing.T) {
 	n, fh, _, work = newBypassScriptPolicyTestNode(t, autoApprovePolicy, proto.ModeBypass, false)
 	n.processes.Session(testThread).origin = originInbox
 	wantCard(t, "inbox", n, fh, work)
+}
+
+func TestFullAccessSpaceReadHook(t *testing.T) {
+	needsLarkGate(t)
+	for _, optIn := range []bool{false, true} {
+		name := "full_access_only"
+		if optIn {
+			name = "explicit_unattended"
+		}
+		t.Run(name, func(t *testing.T) {
+			n, fh, home, _ := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{UnattendedFullAccess: optIn}, proto.ModeBypass, false)
+			cwd := filepath.Join(home, ".persona", "health")
+			if err := os.MkdirAll(cwd, 0700); err != nil {
+				t.Fatal(err)
+			}
+			for _, sub := range []string{"+cells-get", "+csv-get"} {
+				cmd := "python3 - <<'PY'\nimport subprocess\nsubprocess.run(['lark-cli', 'sheets', '" + sub + "', '--range', 'A1:B3'])\nPY"
+				in := hookInput{HookEventName: "PreToolUse", SessionID: testThread, ToolName: "Bash", PermissionMode: proto.ModeBypass, Cwd: cwd, ToolInput: hookwire.Payload(mustRaw(map[string]string{"command": cmd}))}
+				out, err := n.larkGateWithEdit(context.Background(), in, proto.Interaction{SessionID: testThread})
+				if err != nil || len(fh.interactions()) != 0 {
+					t.Fatalf("%s unexpected card or error: %d, %v", sub, len(fh.interactions()), err)
+				}
+				if !optIn {
+					if out != nil {
+						t.Fatalf("%s expected the usual runtime permission flow, got %#v", sub, out)
+					}
+					continue
+				}
+				payload, ok := out.(map[string]any)
+				if !ok {
+					t.Fatalf("%s missing hook output", sub)
+				}
+				result, ok := payload["hookSpecificOutput"].(map[string]any)
+				if !ok || result["permissionDecision"] != "allow" {
+					t.Fatalf("%s expected an explicit allow, got %#v", sub, out)
+				}
+			}
+		})
+	}
+}
+
+func TestUnattendedOwnerGateHonorsModeAndDenials(t *testing.T) {
+	needsLarkGate(t)
+	const send = "lark-cli im +messages-send --chat-id oc_example --text sample"
+	policy := proto.CommandGatePolicy{UnattendedFullAccess: true}
+	for _, tc := range []struct {
+		name, mode    string
+		remote, allow bool
+	}{
+		{"local opt-in", proto.ModeBypass, false, true},
+		{"remote", proto.ModeBypass, true, false},
+		{"ordinary mode", proto.ModeDefault, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, fh, _, cwd := newBypassScriptPolicyTestNode(t, policy, tc.mode, false)
+			if tc.remote {
+				n.gates().markRemote(testThread)
+			}
+			res := autoApproveCheck(t, n, cwd, send)
+			cards := len(fh.interactions())
+			if tc.allow && (res.decision != "allow" || cards != 0) || !tc.allow && (res.decision == "allow" || cards != 1) {
+				t.Fatalf("decision=%q cards=%d want allow=%t", res.decision, cards, tc.allow)
+			}
+		})
+	}
+	deny := proto.LarkRule{Method: "DELETE", Path: "/messages/*", Action: "deny"}
+	n, fh, _, cwd := newBypassScriptPolicyTestNode(t, policy, proto.ModeBypass, false, deny)
+	if res := autoApproveCheck(t, n, cwd, "ol DELETE /messages/m1"); res.decision != "deny" || len(fh.interactions()) != 0 {
+		t.Fatalf("operator denial must prevail, got %q and %d cards", res.decision, len(fh.interactions()))
+	}
 }

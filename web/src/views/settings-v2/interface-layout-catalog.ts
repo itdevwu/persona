@@ -920,6 +920,13 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "more",
       },
       {
+        id: "core/conversation.new-segment",
+        titleKey: "settings-ui-layout.item_header_new_segment",
+        descKey: "settings-ui-layout.item_header_new_segment_desc",
+        icon: "plus",
+        defaultVisibility: "more",
+      },
+      {
         id: "core/conversation.clear",
         titleKey: "settings-ui-layout.item_header_clear",
         descKey: "settings-ui-layout.item_header_clear_desc",
@@ -1036,7 +1043,6 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "core/conversation.goal-bar", titleKey: "settings-ui-layout.item_chrome_goal_bar", descKey: "settings-ui-layout.item_chrome_goal_bar_desc", icon: "target", defaultVisibility: "pinned" },
       { id: "core/conversation.running-status-bar", titleKey: "settings-ui-layout.item_chrome_running_status", descKey: "settings-ui-layout.item_chrome_running_status_desc", icon: "sparkles", defaultVisibility: "pinned" },
       { id: "core/conversation.queue-strip", titleKey: "settings-ui-layout.item_chrome_queue_strip", descKey: "settings-ui-layout.item_chrome_queue_strip_desc", icon: "clock", defaultVisibility: "pinned" },
-      { id: "core/conversation.leader-timeline", titleKey: "settings-ui-layout.item_chrome_leader_timeline", descKey: "settings-ui-layout.item_chrome_leader_timeline_desc", icon: "sliders", defaultVisibility: "hidden" },
     ],
   },
   {
@@ -1078,6 +1084,17 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "default", titleKey: "settings-ui-layout.variant_process_blocks_default", descKey: "settings-ui-layout.variant_process_blocks_default_desc", thumb: "standard" },
     ],
     items: [
+      {
+        id: "core/message.background-activity",
+        titleKey: "settings-ui-layout.item_process_background_activity",
+        descKey: "settings-ui-layout.item_process_background_activity_desc",
+        icon: "activity",
+        defaultVisibility: "hidden",
+        management: {
+          labelKey: "settings-ui-layout.link_automation",
+          route: { category: "automation", anchor: "background-folded" },
+        },
+      },
       { id: "core/message.thinking-block", titleKey: "settings-ui-layout.item_process_thinking", descKey: "settings-ui-layout.item_process_thinking_desc", icon: "light", defaultVisibility: "pinned" },
       { id: "core/message.work-steps", titleKey: "settings-ui-layout.item_process_work_steps", descKey: "settings-ui-layout.item_process_work_steps_desc", icon: "tool", defaultVisibility: "pinned" },
       {
@@ -1625,6 +1642,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "core/inbox.hand-off", titleKey: "settings-ui-layout.item_inbox_hand_off", descKey: "settings-ui-layout.item_inbox_hand_off_desc", icon: "hand", defaultVisibility: "more" },
       { id: "core/inbox.detail-status", titleKey: "settings-ui-layout.item_inbox_detail_status", descKey: "settings-ui-layout.item_inbox_detail_status_desc", icon: "flag", defaultVisibility: "pinned" },
       { id: "core/inbox.reply-quote", titleKey: "settings-ui-layout.item_inbox_reply_quote", descKey: "settings-ui-layout.item_inbox_reply_quote_desc", icon: "quote", defaultVisibility: "pinned" },
+      { id: "core/inbox.handoff-images", titleKey: "settings-ui-layout.item_inbox_handoff_images", descKey: "settings-ui-layout.item_inbox_handoff_images_desc", icon: "clip", defaultVisibility: "hidden" },
       {
         id: "protected/inbox.reply-delivery",
         hostProtected: true,
@@ -1748,6 +1766,16 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
       { id: "core/schedules.remove-watch", titleKey: "settings-ui-layout.item_schedules_remove_watch", descKey: "settings-ui-layout.item_schedules_remove_watch_desc", icon: "trash", defaultVisibility: "pinned" },
       { id: "core/schedules.refresh-subscriptions", titleKey: "settings-ui-layout.item_schedules_refresh_subscriptions", descKey: "settings-ui-layout.item_schedules_refresh_subscriptions_desc", icon: "retry", defaultVisibility: "pinned" },
       { id: "core/schedules.filter-sources", titleKey: "settings-ui-layout.item_schedules_filter_sources", descKey: "settings-ui-layout.item_schedules_filter_sources_desc", icon: "filter", defaultVisibility: "pinned" },
+      {
+        // The Automation settings row owning the task-outcomes switch; one row is one
+        // hidden-by-default entry, pinned explicitly in this same Automation scene.
+        id: "core/schedules.usage-task-outcomes",
+        titleKey: "settings-ui-layout.item_schedules_usage_task_outcomes",
+        descKey: "settings-ui-layout.item_schedules_usage_task_outcomes_desc",
+        icon: "gauge",
+        defaultVisibility: "hidden",
+        management: { labelKey: "settings-ui-layout.link_automation", route: { category: "automation" } },
+      },
     ],
   },
   {
@@ -1870,6 +1898,7 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
         defaultVisibility: "pinned",
       },
       { id: "core/agents.row-seen", titleKey: "settings-ui-layout.item_agents_row_seen", descKey: "settings-ui-layout.item_agents_row_seen_desc", icon: "check", defaultVisibility: "more" },
+      { id: "core/agents.row-promote-unread", titleKey: "settings-ui-layout.item_agents_row_promote_unread", descKey: "settings-ui-layout.item_agents_row_promote_unread_desc", icon: "flag", defaultVisibility: "hidden" },
       { id: "core/agents.row-attach", titleKey: "settings-ui-layout.item_agents_row_attach", descKey: "settings-ui-layout.item_agents_row_attach_desc", icon: "link", defaultVisibility: "more" },
       { id: "core/agents.row-open-spatial", titleKey: "settings-ui-layout.item_agents_row_open_spatial", descKey: "settings-ui-layout.item_agents_row_open_spatial_desc", icon: "external", defaultVisibility: "more" },
       { id: "core/agents.row-open-split", titleKey: "settings-ui-layout.item_agents_row_open_split", descKey: "settings-ui-layout.item_agents_row_open_split_desc", icon: "grid", defaultVisibility: "more" },

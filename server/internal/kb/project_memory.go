@@ -17,6 +17,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -102,9 +104,16 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 		return ErrReadOnly
 	}
 	defer s.invalidatePrompt()
-	raw := make([][]byte, len(records))
+	memoryChanged := false
+	// Registered before the unlock defers so the observer runs after both locks are released.
+	defer func() {
+		if memoryChanged {
+			s.notify(KindProject, slug, "memory")
+		}
+	}()
 	ids := map[string]bool{}
-	for i, record := range records {
+	anyLinks := false
+	for _, record := range records {
 		if record.ID == "" {
 			return errors.New("project memory record has no id")
 		}
@@ -112,11 +121,9 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 			return errors.New("project memory batch has duplicate id " + record.ID)
 		}
 		ids[record.ID] = true
-		encoded, err := json.Marshal(record)
-		if err != nil {
-			return err
+		if len(record.Links) > 0 {
+			anyLinks = true
 		}
-		raw[i] = encoded
 	}
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
@@ -125,26 +132,53 @@ func (e *Engine) AppendProjectMemoryBatch(slug string, records []ProjectMemoryRe
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	existing, err := s.projectMemoryIDsLocked(slug)
+	var (
+		all      []ProjectMemoryRecord
+		existing map[string]bool
+		err      error
+	)
+	if anyLinks {
+		all, existing, err = s.projectMemoryRecordsLocked(slug)
+	} else {
+		existing, err = s.projectMemoryIDsLocked(slug)
+	}
 	if err != nil {
 		return err
 	}
 	if existing[records[len(records)-1].ID] {
 		return nil
 	}
-	var payload bytes.Buffer
-	for i, record := range records {
+	toWrite := make([]ProjectMemoryRecord, 0, len(records))
+	for _, record := range records {
 		if existing[record.ID] {
 			continue
 		}
-		payload.Write(raw[i])
+		toWrite = append(toWrite, record)
+	}
+	if len(toWrite) == 0 {
+		return nil
+	}
+	if anyLinks {
+		sanitizeProjectMemoryBatchLinks(all, toWrite)
+	}
+	var payload bytes.Buffer
+	for _, record := range toWrite {
+		encoded, err := json.Marshal(record)
+		if err != nil {
+			return err
+		}
+		payload.Write(encoded)
 		payload.WriteByte('\n')
 		existing[record.ID] = true
 	}
 	if payload.Len() == 0 {
 		return nil
 	}
-	return appendProjectMemoryFile(s.path(KindProject, slug, "memory.jsonl"), payload.Bytes())
+	if err := appendProjectMemoryFile(s.path(KindProject, slug, "memory.jsonl"), payload.Bytes()); err != nil {
+		return err
+	}
+	memoryChanged = true
+	return nil
 }
 
 // projectMemoryIDsLocked reads every valid durable record ID. Callers hold s.mu.
@@ -424,6 +458,14 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 	if s.readOnly {
 		return ErrReadOnly
 	}
+	memoryChanged := false
+	// Registered before the unlock defers so it runs after both persistence locks are released; Store.notify then
+	// fans the existing kb.changed change out to observers (same channel as other project edits, #31303).
+	defer func() {
+		if memoryChanged {
+			s.notify(KindProject, slug, "memory")
+		}
+	}()
 	baseID := "accepted:" + in.todoID + ":" + in.doneAt.UTC().Format(time.RFC3339Nano)
 	recorded := in.recordedAt
 	if recorded.IsZero() {
@@ -448,9 +490,13 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 		return nil
 	}
 	superseded := map[string]bool{}
+	retired := map[string]bool{}
 	for _, r := range all {
 		if r.SupersedesID != "" {
 			superseded[r.SupersedesID] = true
+		}
+		if r.Type == ProjectMemoryRetired && r.SupersedesID != "" {
+			retired[r.SupersedesID] = true
 		}
 	}
 	isAgentReported := func(v string) bool {
@@ -458,8 +504,44 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 	}
 	var promoteOutcomes, promoteDecisions, promotePitfalls []ProjectMemoryRecord
 	var hasDecisionForTodo, hasPitfallForTodo bool
+	// vetoOutcomeTexts holds the collapsed text of this todo's outcome sources that are already retired or hidden by a
+	// newer version. Acceptance must not re-create the same content as a fresh visible accepted outcome (S1 outcome
+	// boundary); genuinely new accepted text is not in this set and is written normally.
+	vetoOutcomeTexts := map[string]bool{}
+	// vetoDecisionKeys holds the exact collapsed question+choice keys of inline decisions on retired/hidden outcomes.
+	// Matching both fields avoids dropping a new decision that merely shares a short choice such as "Yes" (A1).
+	vetoDecisionKeys := map[string]bool{}
+	// vetoDecisionChoiceOnly covers legacy M1 outcome rows whose inline decision stored no question: those match by
+	// choice alone so an accepted re-statement still does not resurrect them.
+	vetoDecisionChoiceOnly := map[string]bool{}
 	for _, r := range all {
-		if r.TodoID != in.todoID || superseded[r.ID] {
+		if r.TodoID != in.todoID {
+			continue
+		}
+		if (r.Type == "" || r.Type == ProjectMemoryOutcome) && (retired[r.ID] || superseded[r.ID]) {
+			if text := collapseMemoryLine(r.Conclusion); text != "" {
+				vetoOutcomeTexts[text] = true
+			}
+			if c := collapseMemoryLine(r.Decision); c != "" {
+				q := collapseMemoryLine(r.Question)
+				vetoDecisionKeys[memoryDecisionVetoKey(q, c)] = true
+				if q == "" {
+					vetoDecisionChoiceOnly[c] = true
+				}
+			}
+		}
+		if retired[r.ID] {
+			// A record a tombstone retired before acceptance stays retired: never promote it, and still mark the
+			// kind present so the accepted-input fallback below does not rewrite the same content (S1 resurrection).
+			switch r.Type {
+			case ProjectMemoryDecision:
+				hasDecisionForTodo = true
+			case ProjectMemoryPitfall:
+				hasPitfallForTodo = true
+			}
+			continue
+		}
+		if superseded[r.ID] {
 			continue
 		}
 		switch r.Type {
@@ -469,8 +551,11 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 			}
 			// Legacy M1 outcome row with inline decision.
 			if r.Decision != "" {
-				legacyID := r.ID + ":legacy-decision"
-				if !superseded[legacyID] {
+				legacyID := r.ID + legacyDecisionIDSuffix
+				if retired[legacyID] {
+					// The synthesized legacy decision was retired directly; keep it vetoed and suppress the fallback.
+					hasDecisionForTodo = true
+				} else if !superseded[legacyID] {
 					hasDecisionForTodo = true
 					if isAgentReported(r.Verification) {
 						d := r
@@ -522,6 +607,13 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 	if !hasDecisionForTodo {
 		for i, d := range in.decisions {
 			if strings.TrimSpace(d.question) == "" && strings.TrimSpace(d.choice) == "" {
+				continue
+			}
+			q, c := collapseMemoryLine(d.question), collapseMemoryLine(d.choice)
+			if vetoDecisionKeys[memoryDecisionVetoKey(q, c)] || vetoDecisionChoiceOnly[c] {
+				// Same question+choice as the inline decision of a retired/hidden outcome is not written back (M1/A1).
+				// The choice-only set covers legacy outcome rows that stored no question; a different question with
+				// the same choice from a question-bearing source has a different exact key and is kept.
 				continue
 			}
 			batch = append(batch, ProjectMemoryRecord{
@@ -611,13 +703,39 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 		seal.Origin = cmp.Or(last.Origin, OriginAgent)
 		seal.SupersedesID = last.ID
 	}
+	if vetoOutcomeTexts[collapseMemoryLine(seal.Conclusion)] {
+		// The accepted input restates content from a retired/hidden outcome source. Prefer the newest live promoted
+		// worker outcome's conclusion when that text is not itself vetoed, so a corrected newer claim is not covered by
+		// an empty seal that still supersedes it (A2). Only blank the seal when no live candidate survives.
+		replaced := false
+		if n := len(promoteOutcomes); n > 0 {
+			last := promoteOutcomes[n-1]
+			if lastText := collapseMemoryLine(last.Conclusion); lastText != "" && !vetoOutcomeTexts[lastText] {
+				seal.Conclusion = last.Conclusion
+				replaced = true
+			}
+		}
+		if !replaced {
+			// Keep the baseID seal as the idempotency anchor but drop its text; a contentless seal is the same shape
+			// pitfall-only acceptance already writes.
+			seal.Conclusion = ""
+		}
+	}
 	batch = append(batch, seal)
 
-	var payload bytes.Buffer
+	toWrite := make([]ProjectMemoryRecord, 0, len(batch))
 	for _, r := range batch {
 		if existingIDs[r.ID] {
 			continue
 		}
+		toWrite = append(toWrite, r)
+	}
+	if len(toWrite) == 0 {
+		return nil
+	}
+	sanitizeProjectMemoryBatchLinks(all, toWrite)
+	var payload bytes.Buffer
+	for _, r := range toWrite {
 		encoded, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -629,57 +747,101 @@ func (e *Engine) SettleAcceptedProjectMemory(slug string, in AcceptedProjectMemo
 	if payload.Len() == 0 {
 		return nil
 	}
-	return appendProjectMemoryFile(s.path(KindProject, slug, "memory.jsonl"), payload.Bytes())
+	if err := appendProjectMemoryFile(s.path(KindProject, slug, "memory.jsonl"), payload.Bytes()); err != nil {
+		return err
+	}
+	memoryChanged = true
+	return nil
 }
+
+// Retire resolution statuses returned as plain strings so the kb package adds no exported named primitive/record
+// type (the internal/kb app-* ratchets only fall). Callers outside kb switch on these literal values.
+const (
+	retireStatusCreated   = "created"   // a new memory_retired tombstone was appended
+	retireStatusAlready   = "already"   // a tombstone already names the target id
+	retireStatusTombstone = "tombstone" // the requested id is itself a memory_retired tombstone
+	retireStatusHidden    = "hidden"    // the target is already hidden by a newer supersedes_id record
+)
 
 // RetireProjectMemory appends a memory_retired tombstone for one effective outcome, decision or pitfall of slug. The
 // tombstone names the target through SupersedesID, so every read that already honors supersedes_id stops showing it
 // without a read-path change. Retiring the M1 inline decision uses its synthesized "<outcome id>:legacy-decision" id.
 //
-// A second retire of the same id returns the existing tombstone without writing another line (idempotent). A missing
-// id fails with ErrMemoryRecordGone and writes nothing; a lesson id fails with ErrMemoryRetireLesson because lessons
-// have their own owner-only route. by is ProjectMemoryOwner or ProjectMemoryLeader and is stored as Verification.
+// A second retire of the same id returns the existing tombstone without writing another line (idempotent). Retiring a
+// tombstone's own id or an already-superseded record is likewise an idempotent no-op. A missing id fails with
+// ErrMemoryRecordGone and writes nothing; a lesson id fails with ErrMemoryRetireLesson because lessons have their own
+// owner-only route. by is ProjectMemoryOwner or ProjectMemoryLeader and is stored as Verification.
 func (e *Engine) RetireProjectMemory(slug, id, reason, by string, now time.Time) (ProjectMemoryRecord, error) {
+	tomb, _, err := e.RetireProjectMemoryDetailed(slug, id, reason, by, now)
+	return tomb, err
+}
+
+// RetireProjectMemoryDetailed is RetireProjectMemory with a plain-string resolution status (retireStatus*), so callers
+// can count only tombstones this call actually created and report idempotent no-ops separately. The tombstone is zero
+// for retireStatusHidden, where no tombstone applies.
+func (e *Engine) RetireProjectMemoryDetailed(slug, id, reason, by string, now time.Time) (ProjectMemoryRecord, string, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
-		return ProjectMemoryRecord{}, fmt.Errorf("%w: empty id", ErrMemoryRecordGone)
+		return ProjectMemoryRecord{}, "", fmt.Errorf("%w: empty id", ErrMemoryRecordGone)
 	}
 	if by != ProjectMemoryLeader {
 		by = ProjectMemoryOwner
 	}
 	s := e.Store
 	if s.readOnly {
-		return ProjectMemoryRecord{}, ErrReadOnly
+		return ProjectMemoryRecord{}, "", ErrReadOnly
 	}
+	memoryChanged := false
+	// Registered before the unlock defers so the observer runs after both locks are released.
+	defer func() {
+		if memoryChanged {
+			s.notify(KindProject, slug, "memory")
+		}
+	}()
 	s.metaMu.Lock()
 	defer s.metaMu.Unlock()
 	if err := s.checkProjectDetailWrite(slug, "project memory"); err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	all, _, err := s.projectMemoryRecordsLocked(slug)
 	if err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
 	for _, r := range all { // idempotent: the first tombstone for the id wins
 		if r.Type == ProjectMemoryRetired && r.SupersedesID == id {
-			return r, nil
+			return r, retireStatusAlready, nil
 		}
 	}
 	target, snapshot, err := findMemoryRetireTarget(all, id)
 	if err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
 	if target.Type == ProjectMemoryLesson || target.Type == ProjectMemoryLessonRetired {
-		return ProjectMemoryRecord{}, ErrMemoryRetireLesson
+		return ProjectMemoryRecord{}, "", ErrMemoryRetireLesson
+	}
+	if target.Type == ProjectMemoryRetired {
+		// Retiring a tombstone's own id must not stack a second tombstone on the tombstone (S2).
+		return target, retireStatusTombstone, nil
+	}
+	superseded := map[string]bool{}
+	for _, r := range all {
+		if r.SupersedesID != "" {
+			superseded[r.SupersedesID] = true
+		}
+	}
+	if superseded[id] {
+		// The target is already hidden by a newer version (or its synthesized legacy decision is). Retiring an old
+		// version is idempotent and must not append another line or count a new retirement (S3).
+		return ProjectMemoryRecord{}, retireStatusHidden, nil
 	}
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	var idBytes [4]byte
 	if _, err := rand.Read(idBytes[:]); err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
 	tomb := ProjectMemoryRecord{
 		ID:           "memory-retired-" + hex.EncodeToString(idBytes[:]),
@@ -692,12 +854,13 @@ func (e *Engine) RetireProjectMemory(slug, id, reason, by string, now time.Time)
 	}
 	encoded, err := json.Marshal(tomb)
 	if err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
 	if err := appendProjectMemoryFile(s.path(KindProject, slug, "memory.jsonl"), append(encoded, '\n')); err != nil {
-		return ProjectMemoryRecord{}, err
+		return ProjectMemoryRecord{}, "", err
 	}
-	return tomb, nil
+	memoryChanged = true
+	return tomb, retireStatusCreated, nil
 }
 
 // legacyDecisionIDSuffix marks the synthesized id of an M1 outcome row's inline decision.
@@ -862,6 +1025,179 @@ func mergeUniqueMemoryLinks(primary, fallback []string) []string {
 	return out
 }
 
+// sanitizeProjectMemoryBatchLinks de-pollutes Links across all records in batch as one atomic unit:
+//  1. Existing accepted records retired or superseded by batch remain available in byID so a
+//     superseding record preserves their full URLs, while retiring/superseded old records do not
+//     leak into the surviving accepted pool for unrelated records.
+//  2. Raw links from all surviving verification=="accepted" records in batch are pre-cleaned
+//     together first so an earlier truncated/partial promoted outcome cannot blind a fuller URL
+//     in a later record (such as the settlement seal) in the same batch.
+func sanitizeProjectMemoryBatchLinks(all []ProjectMemoryRecord, batch []ProjectMemoryRecord) {
+	if len(batch) == 0 {
+		return
+	}
+	batchSuperseded := make(map[string]bool)
+	for _, r := range batch {
+		if r.SupersedesID != "" {
+			batchSuperseded[r.SupersedesID] = true
+		}
+	}
+	survivingAccepted, preBatchAcceptedByID := effectiveAcceptedMemoryLinksWithSuperseded(all, batchSuperseded)
+
+	var batchAcceptedRaw []string
+	for _, r := range batch {
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			continue
+		}
+		if r.ID != "" && batchSuperseded[r.ID] {
+			continue
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			continue
+		}
+		var supersededAccepted []string
+		if r.SupersedesID != "" {
+			supersededAccepted = preBatchAcceptedByID[r.SupersedesID]
+		}
+		// Restore any downgraded links against the superseded accepted record before pooling.
+		restored := textfmt.FilterTruncatedMemoryLinks(r.Links, nil, supersededAccepted)
+		batchAcceptedRaw = append(batchAcceptedRaw, restored...)
+	}
+	cleanedBatchAccepted := textfmt.FilterTruncatedMemoryLinks(batchAcceptedRaw, survivingAccepted, nil)
+	effectivePool := make([]string, 0, len(survivingAccepted)+len(cleanedBatchAccepted))
+	effectivePool = append(effectivePool, survivingAccepted...)
+	effectivePool = append(effectivePool, cleanedBatchAccepted...)
+
+	for i := range batch {
+		if len(batch[i].Links) == 0 {
+			continue
+		}
+		var supersededAccepted []string
+		if batch[i].SupersedesID != "" {
+			supersededAccepted = preBatchAcceptedByID[batch[i].SupersedesID]
+		}
+		batch[i].Links = textfmt.FilterTruncatedMemoryLinks(batch[i].Links, effectivePool, supersededAccepted)
+	}
+}
+
+// effectiveAcceptedMemoryLinksWithSuperseded collects:
+//   - links: links from effective verification=="accepted" records in all that remain live after
+//     extraSuperseded is applied (newest first),
+//   - byID: links of all pre-batch effective verification=="accepted" records by ID so records
+//     explicitly superseding them can preserve their authoritative full URLs.
+func effectiveAcceptedMemoryLinksWithSuperseded(all []ProjectMemoryRecord, extraSuperseded map[string]bool) ([]string, map[string][]string) {
+	if len(all) == 0 {
+		return nil, nil
+	}
+	superseded := make(map[string]bool)
+	for _, r := range all {
+		if r.SupersedesID != "" {
+			superseded[r.SupersedesID] = true
+		}
+	}
+	var links []string
+	var byID map[string][]string
+	seen := make(map[string]bool)
+	for i := len(all) - 1; i >= 0; i-- {
+		r := all[i]
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			continue
+		}
+		if r.ID != "" && superseded[r.ID] {
+			continue
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			continue
+		}
+		if r.ID != "" {
+			if byID == nil {
+				byID = make(map[string][]string)
+			}
+			byID[r.ID] = slices.Clone(r.Links)
+			if extraSuperseded[r.ID] {
+				continue
+			}
+		}
+		for _, raw := range r.Links {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" && !seen[trimmed] {
+				seen[trimmed] = true
+				links = append(links, trimmed)
+			}
+		}
+	}
+	return links, byID
+}
+
+// AcceptedProjectMemoryLinks reads a bounded tail of slug's memory.jsonl newest-first and
+// returns deduplicated links from effective (non-superseded, non-retired) records whose
+// verification == "accepted", capped at maxLinks. Missing or unreadable files return nil.
+func (e *Engine) AcceptedProjectMemoryLinks(slug string, maxLinks int) []string {
+	if e == nil || e.Store == nil || strings.TrimSpace(slug) == "" || maxLinks <= 0 {
+		return nil
+	}
+	s := e.Store
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f, err := os.Open(s.path(KindProject, slug, "memory.jsonl"))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil
+	}
+	size, start := info.Size(), int64(0)
+	var partialFirstLine bool
+	if size > projectLessonsScanMost {
+		start = size - projectLessonsScanMost
+		var preceding [1]byte
+		if _, err := f.ReadAt(preceding[:], start-1); err != nil {
+			return nil
+		}
+		partialFirstLine = preceding[0] != '\n'
+	}
+	remaining := size - start
+	superseded := map[string]bool{}
+	seen := map[string]bool{}
+	var out []string
+	_ = linesBack(io.NewSectionReader(f, start, remaining), remaining, logChunk, func(line []byte) bool {
+		if partialFirstLine && remaining == int64(len(line)) {
+			return false
+		}
+		remaining -= int64(len(line)) + 1
+		var r ProjectMemoryRecord
+		if len(bytes.TrimSpace(line)) == 0 || json.Unmarshal(line, &r) != nil || r.ID == "" {
+			return true
+		}
+		if r.SupersedesID != "" {
+			superseded[r.SupersedesID] = true
+		}
+		if r.Type == ProjectMemoryRetired || r.Type == ProjectMemoryLessonRetired {
+			return true
+		}
+		if r.ID != "" && superseded[r.ID] {
+			return true
+		}
+		if r.Verification != ProjectMemoryAccepted || len(r.Links) == 0 {
+			return true
+		}
+		for _, raw := range r.Links {
+			trimmed := strings.TrimSpace(raw)
+			if trimmed != "" && !seen[trimmed] {
+				seen[trimmed] = true
+				out = append(out, trimmed)
+				if len(out) >= maxLinks {
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return out
+}
+
 // LeaderKBMemoryEntry is one deterministic, single-line memory.jsonl decision, pitfall, or lesson entry formatted for
 // a direction leader's snapshot and compaction recovery. FormatLeaderKBMemory makes it.
 type LeaderKBMemoryEntry struct {
@@ -966,6 +1302,12 @@ func FormatLeaderKBMemory(slug string, mem ProjectMemoryDispatch, lessons []Proj
 
 func collapseMemoryLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
+}
+
+// memoryDecisionVetoKey is the exact question+choice veto key for an inline decision. The NUL separator cannot occur
+// in collapsed single-line text.
+func memoryDecisionVetoKey(question, choice string) string {
+	return question + "\x00" + choice
 }
 
 func clipUTF8MemoryBytes(s string, maxBytes int) string {

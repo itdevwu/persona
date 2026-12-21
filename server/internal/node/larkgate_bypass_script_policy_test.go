@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -8,39 +10,9 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/buswire"
+	larkgate "github.com/nwverse/persona/server/internal/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func newBypassScriptPolicyTestNode(t *testing.T, policy proto.CommandGatePolicy, mode string, authProxy bool, extraRules ...proto.LarkRule) (*Node, *fakeHub, string, string) {
-	t.Helper()
-	home := t.TempDir()
-	work := filepath.Join(home, "work")
-	if err := os.MkdirAll(work, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	olGate := exampleGate("http://127.0.0.1:18000", extraRules...)
-	olGate.Command = "ol"
-	olGate.Script = "example/scripts/ol.sh"
-	if authProxy {
-		olGate.Auth = &proto.GateAuth{Header: "Authorization", Value: "Bearer ${EXAMPLE_TOKEN}"}
-	}
-	cfg := proto.AssistantLark{
-		CLI:    &proto.LarkCLI{Bin: "/nonexistent/lark-cli"},
-		Gates:  []proto.CommandGate{olGate},
-		Policy: policy,
-	}
-	n, fh := readCardBypassNode(t, cfg)
-	n.home = home
-	n.dir = filepath.Join(home, ".persona")
-	n.persistModes(testThread, mode, "")
-	n.larkRisks = map[string]string{
-		"\x00im +chat-messages-list": "read",
-		"\x00auth status":            "read",
-		"\x00im +messages-send":      "write",
-		"\x00im +messages-reply":     "write",
-	}
-	return n, fh, home, work
-}
 
 func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 	needsLarkGate(t)
@@ -172,7 +144,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 		}
 
 		// Case 14 (Hard Redline 3): origin:inbox strictly blocked (hard DENY via inboxLarkOutbound,
-		// and defense-in-depth false inside canRelaxNonGatedBypassScript) even in ModeBypass.
+		// and defense-in-depth false inside CanRelaxNonGatedBypassScript) even in ModeBypass.
 		for _, mode := range []string{proto.ModeDefault, proto.ModeBypass} {
 			nInbox, fhInbox, _, workInbox := newBypassScriptPolicyTestNode(t, proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true}, mode, false)
 			nInbox.processes.Session(testThread).origin = originInbox
@@ -182,7 +154,7 @@ func TestLarkBypassScriptPolicyMatrix(t *testing.T) {
 				t.Fatalf("origin:inbox mode=%s: decision=%q cards=%d err=%v, want hard DENY", mode, res.decision, len(fhInbox.interactions()), err)
 			}
 		}
-		if canRelaxNonGatedBypassScript(
+		if larkgate.CanRelaxNonGatedBypassScript(
 			proto.CommandGatePolicy{RelaxNonGatedBypassScripts: true},
 			proto.AssistantLark{},
 			larkVerdict{Other: true, Unknown: true, Dynamic: true},

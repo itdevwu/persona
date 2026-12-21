@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -30,18 +31,19 @@ func ClassifyOriginKind(kind, scenario string, isInbox, isMain, isLeader bool) c
 	return connectorwire.SentOriginAPI
 }
 
-// IsBotSenderKey reports whether a SenderKey (for example "larkcli:bot" or "extim:bot:acct1")
-// explicitly identifies a bot sender option.
+// IsBotSenderKey reports whether a SenderKey (for example "larkcli:bot",
+// "larkcli:bot_invite", or "extim:bot:acct1") explicitly identifies a bot
+// sender option.
 func IsBotSenderKey(key string) bool {
 	trimmed := strings.ToLower(strings.TrimSpace(key))
 	if trimmed == "" {
 		return false
 	}
-	if trimmed == string(connectorwire.OutboundIdentityBot) {
+	if trimmed == string(connectorwire.OutboundIdentityBot) || trimmed == "bot_invite" {
 		return true
 	}
 	parts := strings.Split(trimmed, ":")
-	return len(parts) >= 2 && parts[1] == string(connectorwire.OutboundIdentityBot)
+	return len(parts) >= 2 && (parts[1] == string(connectorwire.OutboundIdentityBot) || parts[1] == "bot_invite")
 }
 
 // IsBotIdentitySend reports whether row was sent as an im_bot identity rather than as the owner (im_user),
@@ -51,6 +53,7 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 		Identity       string `json:"identity"`
 		SenderIdentity string `json:"sender_identity"`
 		ChatScope      string `json:"chat_scope"`
+		TargetKind     string `json:"target_kind"`
 	}
 	if len(row.Target) > 0 {
 		_ = json.Unmarshal(row.Target, &target)
@@ -58,9 +61,11 @@ func IsBotIdentitySend(row connectorwire.SentAsUser) bool {
 	id := strings.ToLower(strings.TrimSpace(target.Identity))
 	senderID := strings.ToLower(strings.TrimSpace(target.SenderIdentity))
 	scope := strings.ToLower(strings.TrimSpace(target.ChatScope))
+	kind := strings.ToLower(strings.TrimSpace(target.TargetKind))
 	if id == string(connectorwire.OutboundIdentityBot) ||
 		senderID == string(connectorwire.OutboundIdentityBot) ||
-		scope == string(connectorwire.OutboundChatScopeBotDM) {
+		scope == string(connectorwire.OutboundChatScopeBotDM) ||
+		kind == string(connectorwire.TargetKindBotP2P) {
 		return true
 	}
 	var through struct {
@@ -196,6 +201,23 @@ func StampSentVoiceMeta(
 	lintHits *proto.VoiceLintReport,
 	editReason proto.VoiceLintEditReason,
 ) {
+	StampSentVoiceMetaWithMeta(row, identity, originKind, nodeID, voiceTier, lintHits, editReason, nil, nil)
+}
+
+// StampSentVoiceMetaWithMeta is StampSentVoiceMeta with optional connector-declared handle prefixes
+// and autolink prefixes applied to deterministic entity-observation scans. For bot-identity sends,
+// user-voice columns remain cleared while anonymous observation counts and checker status are
+// recorded in row.LetThrough alongside outbound_event_id.
+func StampSentVoiceMetaWithMeta(
+	row *connectorwire.SentAsUser,
+	identity string,
+	originKind connectorwire.SentOriginKind,
+	nodeID string,
+	voiceTier connectorwire.VoiceTier,
+	lintHits *proto.VoiceLintReport,
+	editReason proto.VoiceLintEditReason,
+	handlePrefixes, autolinks []string,
+) {
 	if row == nil {
 		return
 	}
@@ -215,6 +237,8 @@ func StampSentVoiceMeta(
 		row.PipelineVersion = ""
 		row.LintHits = nil
 		row.EditReason = ""
+		status, includeObs, obs := scanBotObservations(row.Connector, row.Text, handlePrefixes, autolinks)
+		stampLetThroughChecker(row, status, includeObs, obs)
 		return
 	}
 	if voiceTier.Valid() {
@@ -223,8 +247,18 @@ func StampSentVoiceMeta(
 	row.PipelineVersion = connectorwire.SentVoicePipelineVersion
 	if row.Authored == proto.SentAuthoredOwner || LedgerAuthored(*row) == proto.SentAuthoredOwner {
 		row.LintHits = CloneLintReport(lintHits)
+		stampLetThroughChecker(row, CheckerStatusSkippedOwnerAuthored, false, nil)
 	} else {
-		row.LintHits = AttachObservations(lintHits, row.Text, entityOptionsForConnector(row.Connector)...)
+		row.LintHits = AttachObservationsWithMeta(lintHits, row.Text, row.Connector, handlePrefixes, autolinks)
+		if strings.TrimSpace(row.Text) == "" && row.LintHits == nil {
+			stampLetThroughChecker(row, CheckerStatusSkippedEmpty, false, nil)
+		} else {
+			var obs []proto.VoiceLintObservation
+			if row.LintHits != nil {
+				obs = row.LintHits.Observations
+			}
+			stampLetThroughChecker(row, CheckerStatusChecked, true, obs)
+		}
 	}
 	if editReason.Valid() {
 		row.EditReason = editReason
@@ -267,6 +301,42 @@ func ParseNodeSentMeta(raw json.RawMessage) (sessionID, interactionID string, is
 		isCard = interactionID != ""
 	}
 	return sessionID, interactionID, isCard
+}
+
+// SelfCheckBotRuleCandidate returns (chat, scenario, true) when row is a
+// manually approved plain larkcli bot group send eligible for self_check
+// standing-rule recommendation. Owner-identity (send-as-user) sends, replies,
+// recalled rows, and membership-mutating bot_invite sends are always excluded.
+func SelfCheckBotRuleCandidate(row connectorwire.SentAsUser, since, until time.Time) (chat, scenario string, ok bool) {
+	if row.At.Before(since) || !row.At.Before(until) || row.RecalledAt != nil ||
+		row.Connector != "larkcli" || row.Action != "message_send" {
+		return "", "", false
+	}
+	var target struct {
+		Chat          string `json:"chat"`
+		Identity      string `json:"identity"`
+		ReplyTo       string `json:"reply_to"`
+		ReplyInThread string `json:"reply_in_thread"`
+	}
+	if json.Unmarshal(row.Target, &target) != nil || target.Identity != "bot" || !ValidMessageChat(target.Chat) ||
+		strings.TrimSpace(target.ReplyTo) != "" ||
+		(strings.TrimSpace(target.ReplyInThread) != "" && strings.TrimSpace(target.ReplyInThread) != "false") {
+		return "", "", false
+	}
+	var through struct {
+		Kind           string `json:"kind"`
+		Scenario       string `json:"scenario"`
+		Outcome        string `json:"outcome"`
+		SelectedSender string `json:"selected_sender"`
+	}
+	if json.Unmarshal(row.LetThrough, &through) != nil ||
+		through.Kind != "card" ||
+		(through.Outcome != "sent" && through.Outcome != "already_delivered") ||
+		(through.Scenario != "assistant_message" && through.Scenario != "inbox_reply") ||
+		proto.IsBotInviteSenderKey(proto.SenderKey(through.SelectedSender)) {
+		return "", "", false
+	}
+	return target.Chat, through.Scenario, true
 }
 
 // AttestedEditReason returns the manager-attested edit reason from a card resolution only when

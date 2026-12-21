@@ -30,7 +30,7 @@ class RuleTests(unittest.TestCase):
                       [CORE.replace(".go", "_test.go")], ["server/internal/hub/testdata/a.json"],
                       ["web/src/views/chat/Chat.test.tsx"], [],
                       # the default panel (tier panel) is not Core
-                      ["web/src/views/chat/ChatView.tsx", "web/src/App.tsx"], ["android/feature/agents/src/main/kotlin/A.kt"],
+                      ["web/src/views/shell/chat/ChatView.tsx", "web/src/App.tsx"], ["android/feature/agents/src/main/kotlin/A.kt"],
                       ["android/app/src/main/kotlin/A.kt", "apple/Persona/Views/Chat/ChatView.swift"],
                       # web/src/lib files that serve one page, menu or popover (the review of #14928)
                       ["web/src/lib/model-panel.ts", "web/src/lib/session-panel.ts", "web/src/lib/node-palette.ts",
@@ -70,6 +70,7 @@ class RuleTests(unittest.TestCase):
             ok, message = self.ok([CORE], labels, body)
             self.assertTrue(ok)
             self.assertTrue(message.splitlines()[0].startswith(first_prefix), message.splitlines()[0])
+            self.assertIn("extensions/<id>/", message)
             self.assertIn("nwverse/persona-extensions", message)
             self.assertIn("experimental", message)
             self.assertIn("builtin_standard", message)
@@ -82,7 +83,7 @@ class RuleTests(unittest.TestCase):
         self.assertIn("Extension-first triage (#34326)", message)
 
     def test_core_paths_named_even_without_label(self):
-        ok, message = self.ok(["web/src/views/chat/ChatView.tsx", "web/src/lib/model-config.ts"])
+        ok, message = self.ok(["web/src/views/shell/chat/ChatView.tsx", "web/src/lib/model-config.ts"])
         self.assertTrue(ok)
         self.assertIn("tier core", message)
         self.assertIn("web/src/lib/model-config.ts", message)

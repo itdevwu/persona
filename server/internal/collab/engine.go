@@ -17,11 +17,8 @@ import (
 // EngineOption configures an Engine instance.
 type EngineOption func(*Engine)
 
-// EventListener receives structured CollabEvents emitted during group, run, and org transitions.
-type EventListener func(collabwire.CollabEvent)
-
-// MessagingChangedSink receives contributes.messaging change notifications for the "collab" source.
-type MessagingChangedSink func(wire.MessagingChanged)
+// EventListener and MessagingChangedSink are aliases of the collabport contract
+// types in port.go, so *Engine satisfies collabport.Engine across the boundary.
 
 // WithClock overrides the wall clock used for timestamps, TurnPermit expiry, and timeout guardrails.
 func WithClock(clock func() time.Time) EngineOption {
@@ -1374,15 +1371,18 @@ func (e *Engine) startRoundtableLocked(ctx context.Context, req collabwire.Start
 func (e *Engine) ConfirmRoundtableAgenda(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, agenda []string) (collabwire.GroupRun, error) {
 	defer e.lock()()
 	var run collabwire.GroupRun
+	var confirmErr error
 	err := e.commitTurnChange(func() error {
-		var err error
-		run, err = e.confirmRoundtableAgendaLocked(ctx, groupID, runID, actorID, agenda)
-		return err
+		run, confirmErr = e.confirmRoundtableAgendaLocked(ctx, groupID, runID, actorID, agenda)
+		if errors.Is(confirmErr, ErrGuardrailTripped) {
+			return nil // the timeout transition itself must be durable
+		}
+		return confirmErr
 	})
 	if err != nil {
 		return collabwire.GroupRun{}, err
 	}
-	return run, nil
+	return run, confirmErr
 }
 
 func (e *Engine) confirmRoundtableAgendaLocked(ctx context.Context, groupID collabwire.GroupID, runID collabwire.GroupRunID, actorID collabwire.ParticipantID, agenda []string) (collabwire.GroupRun, error) {

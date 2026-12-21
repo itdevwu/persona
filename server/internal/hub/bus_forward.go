@@ -3,24 +3,24 @@ package hub
 import (
 	"bytes"
 	"cmp"
-	"compress/gzip"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/memtrim"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -46,6 +46,7 @@ var strippedRelayHeaders = []string{
 	assistantwire.DeviceNameHeader, assistantwire.DeviceIDHeader, assistantwire.ClientHeader, assistantwire.PersonHeader,
 	assistantwire.UIPlacementHubHeader, assistantwire.HealthCatalogHeader, assistantwire.ConversationPinsHeader,
 	extwire.HeaderVoiceOriginDevice,
+	"Traceparent", "Tracestate", causaltrace.HeaderLineageID,
 }
 
 // forwardHTTP passes r on to manager id as http.request and writes its answer.
@@ -98,103 +99,23 @@ func relayLimit(r *http.Request) int64 {
 	return busHTTPLimit
 }
 
-// readRelayBytes delays large allocations until input arrives.
-func readRelayBytes(r io.Reader, size int64) ([]byte, error) {
-	if size >= 0 && size < bus.BodyChunk {
-		return fillRelayBytes(r, make([]byte, size+1), 0)
-	}
-	first := relayChunks.Get().(*[bus.BodyChunk]byte)
-	n, err := readRelayBlock(r, first[:inlineBlock])
-	if err != nil {
-		defer relayChunks.Put(first)
-		if err == io.EOF {
-			err = nil
-		}
-		return bytes.Clone(first[:n]), err
-	}
+var relayReservations = make(chan struct{}, 2)
 
-	// Reserve at most two declared-size buffers, and only after receiving a block.
-	if size >= bus.BodyChunk && size <= busHTTPLimit {
-		select {
-		case relayReservations <- struct{}{}:
-			defer func() { <-relayReservations }()
-			b := make([]byte, size+1)
-			copy(b, first[:n])
-			relayChunks.Put(first)
-			b, err = fillRelayBytes(r, b, n)
-			if int64(len(b))*2 < size {
-				b = bytes.Clone(b)
-			} // release an inflated reservation
-			return b, err
-		default:
-		}
-	}
-	blocks := inlineRelayBody{blocks: []*[bus.BodyChunk]byte{first}, size: n}
-	defer blocks.release()
-	err = blocks.read(r)
-	body := make([]byte, blocks.size)
-	for i, b := range blocks.blocks {
-		copy(body[i*inlineBlock:], b[:inlineBlock])
-	}
-	return body, err
+func readRelayBytes(r io.Reader, size int64) ([]byte, error) {
+	return bus.ReadRelayBytes(r, size, busHTTPLimit, &relayChunks, relayReservations)
 }
 
 func fillRelayBytes(src io.Reader, b []byte, offset int) ([]byte, error) {
-	n, err := readRelayBlock(src, b[offset:])
-	b = b[:offset+n]
-	if err == io.EOF {
-		return b, nil
-	}
-	if err != nil {
-		return b, err
-	}
-	tail, err := readRelayBytes(src, -1)
-	return append(b, tail...), err
+	return bus.FillRelayBytes(src, b, offset, busHTTPLimit, &relayChunks, relayReservations)
 }
 
-var relayReservations = make(chan struct{}, 2)
+func readRelayBlock(r io.Reader, b []byte) (int, error) { return bus.ReadRelayBlock(r, b) }
 
-func readRelayBlock(r io.Reader, b []byte) (int, error) {
-	for n := 0; ; {
-		m, err := r.Read(b[n:])
-		n += m
-		if err != nil || n == len(b) {
-			return n, err
-		}
-	}
-}
-
-// encodedHTTPBody appends a contiguous or pooled body directly to the outbound RPC line.
 func encodedHTTPBody(req assistantwire.HTTPRequest, blocks *inlineRelayBody) any {
-	body := req.Body
-	size := len(body)
 	if blocks != nil {
-		size = blocks.size
+		return bus.EncodedHTTPBody(req, blocks.size, blocks.chunks)
 	}
-	if size == 0 {
-		return req
-	}
-	req.Body = nil
-	head, err := rpc.Marshal(req)
-	if err != nil {
-		return req // the RPC encoder reports the same invalid request metadata
-	}
-	head = head[:len(head)-1] // its closing brace; method and path are always there before the body
-	const mid, tail = `,"body":"`, `"}`
-	return rpc.Appended{
-		Size: len(head) + len(mid) + base64.StdEncoding.EncodedLen(size) + len(tail),
-		Append: func(b []byte) []byte {
-			b = append(append(b, head...), mid...)
-			if blocks == nil {
-				b = base64.StdEncoding.AppendEncode(b, body)
-			} else {
-				for block := range blocks.chunks {
-					b = base64.StdEncoding.AppendEncode(b, block)
-				}
-			}
-			return append(b, tail...)
-		},
-	}
+	return bus.EncodedHTTPBody(req, len(req.Body), nil)
 }
 
 // inlineRelayBody keeps legacy uploads in pooled, base64-triplet-aligned blocks.
@@ -276,56 +197,23 @@ func readsBusReply(w http.ResponseWriter, r *http.Request) bool {
 	}
 }
 
-// decodeBusReplyGzip restores identity before any headers are committed. A partial response's range is in encoded
-// bytes, and a bodyless response has no gzip member to decode. h must already be canonicalized.
 func decodeBusReplyGzip(res *assistantwire.HTTPResponse, h http.Header) error {
-	codings := h.Values("Content-Encoding")
-	if len(codings) != 1 || !strings.EqualFold(strings.TrimSpace(codings[0]), "gzip") ||
-		len(res.Body) == 0 || res.Status == http.StatusPartialContent || h.Get("Content-Range") != "" {
-		return nil
-	}
-	z, err := gzip.NewReader(bytes.NewReader(res.Body))
-	if err != nil {
-		return err
-	}
-	defer z.Close()
-	body, err := io.ReadAll(io.LimitReader(z, bus.MaxMessage+1))
-	defer memtrim.AfterLarge(len(body))
-	if err != nil {
-		return err
-	}
-	if len(body) > bus.MaxMessage {
-		return errors.New("manager gzip response exceeds the decoded size limit")
-	}
-	h.Del("Content-Encoding")
-	h.Del("Content-Length")
-	h.Del("Content-Digest")
-	h.Del("Repr-Digest")
-	h.Del("Content-MD5")
-	if tag := h.Get("ETag"); tag != "" && !strings.HasPrefix(tag, "W/") {
-		h.Set("ETag", "W/"+tag)
-	}
-	res.Header = h
-	res.Body = body
-	return nil
+	n, err := bus.DecodeBusReplyGzip(res, h)
+	memtrim.AfterLarge(n)
+	return err
 }
 
-// relayQuery removes every query-authenticated credential while leaving each nonsecret parameter's original bytes,
-// ordering, duplicates and encoding untouched. In particular, malformed nonsecret parameters are not silently lost.
-func relayQuery(raw string) string {
-	parts := strings.Split(raw, "&")
-	kept := parts[:0]
-	for _, part := range parts {
-		key, _, _ := strings.Cut(part, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil && (decoded == "token" || decoded == urlSignParam) {
-			continue
-		}
-		kept = append(kept, part)
-	}
-	return strings.Join(kept, "&")
-}
+func relayQuery(raw string) string { return bus.RelayQuery(raw, urlSignParam) }
 
 func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send, admin bool) {
+	if _, pinned := r.Context().Value(managerHTTPConnectionKey{}).(managerHTTPConnection); !pinned {
+		turnDone, ok := h.waitHandoverHoldTurnHTTP(w, r, id, send)
+		if !ok {
+			return
+		}
+		defer turnDone()
+		r = r.WithContext(rpc.WithAfterDispatched(r.Context(), turnDone))
+	}
 	large := r.Body != nil && r.Body != http.NoBody && r.ContentLength >= bodyStreamMin && r.ContentLength <= relayLimit(r) && r.Method != http.MethodDelete
 	caller, direct := h.httpCaller(r.Context(), id, large)
 	var body []byte
@@ -461,7 +349,10 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 			body["error"] = i18n.Localize(errSendInDoubt, h.requestLang(r))
 			body["delivered"], body["retryable"] = "unknown", false
 			writeErrorBody(w, http.StatusBadGateway, body)
-		case errors.Is(err, errBusOffline):
+		case errors.Is(err, bus.ErrHandoverHoldOverflow):
+			w.Header().Set("Retry-After", bus.RetryAfterHandoverOverflow)
+			writeOffline()
+		case errors.Is(err, errBusOffline), errors.Is(err, bus.ErrHandoverHoldTimeout), errors.Is(err, bus.ErrHandoverAborted):
 			writeOffline()
 		case errors.As(err, &coded):
 			writeErrCode(w, http.StatusBadGateway, coded.Code, err)
@@ -474,7 +365,8 @@ func (h *Hub) relayHTTP(w http.ResponseWriter, r *http.Request, id string, send,
 	res.Status = cmp.Or(res.Status, http.StatusOK)
 	// Reject invalid manager statuses before any of its headers or body reach the client.
 	if res.Status < http.StatusOK || res.Status > 599 {
-		h.logf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, loggedPath(r.URL.Path), res.Status)
+		h.busSlog().Error(fmt.Sprintf("bus: [%s] http.request %s %s: answered HTTP status %d, the app gets 502", id, r.Method, loggedPath(r.URL.Path), res.Status),
+			slog.String("event", "invalid_http_status"), slog.String("manager", id), slog.Int("status", res.Status))
 		writeErr(w, http.StatusBadGateway, fmt.Errorf("the manager answered HTTP status %d", res.Status))
 		return
 	}
@@ -552,32 +444,46 @@ func (h *Hub) relayConversationWriter(w http.ResponseWriter, r *http.Request, ow
 	return w
 }
 
-// busBroadcast is ws.broadcast from a manager.
+// busBroadcast is ws.broadcast from a manager. Runs on the connection's read loop, so it must not block.
 func (h *Hub) busBroadcast(c *busConn, params json.RawMessage) {
+	h.busBroadcastContext(context.Background(), c, params)
+}
+
+func (h *Hub) busBroadcastContext(ctx context.Context, c *busConn, params json.RawMessage) {
 	var p struct {
 		Message json.RawMessage `json:"message"`
 	}
 	err := json.Unmarshal(params, &p)
 	if err == nil {
-		var event managerBroadcast
-		event.typ, event.data, err = h.rewriteBusMessage(c, p.Message)
+		var typ string
+		var data []byte
+		typ, data, err = h.rewriteBusMessage(c, p.Message)
 		if err == nil {
-			// A single oversized projection occupies the entire byte budget.
-			event.weight = min(int64(len(event.data)), int64(h.busMaxMessage()))
-			// The worker outlives the reader and drains every admitted frame.
-			_ = c.broadcastBudget.Acquire(context.Background(), event.weight)
-			c.broadcasts <- event
+			c.broadcasts.EnqueueTraced(typ, bus.BroadcastCoalesceKey(typ, data), data, int64(len(data)), rpc.CallerTrace(ctx), string(rpc.CallerLineage(ctx)))
 			return
 		}
 	}
-	h.logf("bus: [%s] ws.broadcast: %v", c.ident.ID, err)
+	h.busSlog().Error("bus: ws.broadcast decode failed", slog.String("event", "broadcast_error"), slog.String("manager", c.ident.ID), slog.Any("reason", err))
 }
 
 func (h *Hub) drainBroadcasts(c *busConn) {
 	ctx := context.WithoutCancel(c.ctx)
-	for event := range c.broadcasts {
-		h.deliverManagerBroadcast(ctx, c.managerID(), event)
-		c.broadcastBudget.Release(event.weight)
+	from := c.managerID()
+	for {
+		item, ok := c.broadcasts.Next()
+		if !ok {
+			return
+		}
+		if h.bus.onBroadcastDeliver != nil {
+			h.bus.onBroadcastDeliver()
+		}
+		if item.IsGap() {
+			h.deliverBroadcastGap(ctx, from, item.Dropped(), item.InboxInvalidated(), item.HealthInvalidated())
+			continue
+		}
+		done := hubhealth.StartBroadcastSpan(h.hubID(), from, item.Type(), item.Trace(), item.Lineage())
+		h.deliverManagerBroadcast(ctx, from, managerBroadcast{typ: item.Type(), data: item.Data()})
+		done()
 	}
 }
 

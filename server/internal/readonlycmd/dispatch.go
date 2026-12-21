@@ -7,17 +7,86 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
 func isReadonlyPersonaTool(name string) bool {
-	switch name {
-	case "report_to_supervisor", "a2a_report", "a2a_get", "expand_event":
-		return true
-	default:
+	return assistantwire.IsReadonlyReportTool(name)
+}
+
+func safeScratchRel(rel string) bool {
+	if rel == "" || rel == "." || !filepath.IsLocal(rel) {
 		return false
 	}
+	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
+		if readonlyCredentialSegment(seg) || strings.HasPrefix(strings.ToLower(seg), "manager.json") {
+			return false
+		}
+	}
+	return true
+}
+
+// safePersonaScratchJSONFile permits a read-only internal tool --json-file operand pointing strictly
+// inside a Persona scratch directory, while keeping every other .persona file (such as hub.json or
+// admin.cred), symlink escapes, traversal segments, and credential names denied.
+func (policy scope) safePersonaScratchJSONFile(pathArg, cwd string) bool {
+	if pathArg == "" || strings.ContainsRune(pathArg, '\\') || strings.ContainsRune(pathArg, '\x00') || hasDotDotSegment(pathArg) {
+		return false
+	}
+	if !policy.local() {
+		for _, stateDir := range []string{".persona", compat.StateDir} {
+			prefix := "~/" + stateDir + "/" + scratchDirName + "/"
+			if rel, ok := strings.CutPrefix(pathArg, prefix); ok {
+				return safeScratchRel(filepath.FromSlash(rel))
+			}
+		}
+		return false
+	}
+	target := pathArg
+	if strings.HasPrefix(target, "~/") {
+		if policy.home == "" {
+			return false
+		}
+		target = filepath.Join(policy.home, target[2:])
+	} else if !filepath.IsAbs(target) {
+		target = filepath.Join(cwd, target)
+	}
+	physical, ok := physicalPath(target)
+	if !ok {
+		return false
+	}
+	var scratchRoots []string
+	for _, dir := range policy.state {
+		if dir != "" {
+			scratchRoots = append(scratchRoots, filepath.Join(dir, scratchDirName))
+		}
+	}
+	if policy.home != "" {
+		scratchRoots = append(scratchRoots,
+			filepath.Join(policy.home, ".persona", scratchDirName),
+			filepath.Join(policy.home, compat.StateDir, scratchDirName),
+		)
+	}
+	for _, scratchRoot := range scratchRoots {
+		realRoot, ok := physicalPath(scratchRoot)
+		if !ok || realRoot != scratchRoot {
+			continue
+		}
+		rel, err := filepath.Rel(scratchRoot, physical)
+		if err != nil || !safeScratchRel(rel) {
+			continue
+		}
+		if info, err := os.Stat(physical); err != nil {
+			return os.IsNotExist(err)
+		} else {
+			return info.Mode().IsRegular()
+		}
+	}
+	return false
 }
 
 // safeReadonlyPersonaTool allows CLI-form invocations of internal Persona reporting tools that
@@ -46,7 +115,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return true
 		}
 		if pathArg, ok := strings.CutPrefix(arg, "--json-file="); ok {
-			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+			return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 		}
 		if strings.HasPrefix(arg, "-") {
 			return false
@@ -58,7 +127,7 @@ func (policy scope) safeReadonlyPersonaTool(args []string, cwd string) bool {
 			return false
 		}
 		pathArg := toolArgs[1]
-		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd)
+		return pathArg == "-" || policy.readPath(pathArg, cwd, false) && policy.inWorkspace(pathArg, cwd) || policy.safePersonaScratchJSONFile(pathArg, cwd)
 	default:
 		return false
 	}
@@ -155,11 +224,19 @@ func (policy scope) safeFind(args []string, cwd string) bool {
 // The zero scope is a permission card. Only the executing node can
 // interpret symlinks, home and state directories on its own filesystem.
 type scope struct {
-	stdinOnly, strictWorkspace  bool
-	root, home, space, rootHint string
-	denied                      *bool
-	state                       []string
+	stdinOnly, strictWorkspace, stateChecked bool
+	root, home, space, rootHint              string
+	// logicalRoot is the caller-supplied cwd before physical resolution. cd -L
+	// processes ".." against this logical (PWD) path; root is the physical cwd.
+	logicalRoot string
+	// scratchState and scratchLexState record the verified physical and lexical
+	// Persona state directories owning a managed scratch cwd (<state>/scratch/<id>).
+	scratchState, scratchLexState string
+	denied                        *bool
+	state                         []string
 }
+
+const scratchDirName = "scratch"
 
 func (policy scope) local() bool { return policy.root != "" }
 
@@ -186,6 +263,13 @@ func (policy scope) mask(name string) string {
 		name = filepath.Join(filepath.Dir(state), "managed", rel)
 		rel, _ = filepath.Rel(state, root)
 		root = filepath.Join(filepath.Dir(state), "managed", rel)
+	} else if state, ok := policy.scratchMaskState(name, root); ok {
+		rel, _ := filepath.Rel(state, name)
+		name = filepath.Join(filepath.Dir(state), "managed", rel)
+		if within(root, state) {
+			rel, _ = filepath.Rel(state, root)
+			root = filepath.Join(filepath.Dir(state), "managed", rel)
+		}
 	}
 	rootPrefix, tail, ok := strings.Cut(filepath.ToSlash(filepath.Clean(root)), "/.claude/worktrees/")
 	if !ok || tail == "" {
@@ -219,6 +303,7 @@ func EvaluateForDispatch(raw json.RawMessage, cwd string, external ExternalClass
 	if !ok {
 		return Verdict{Code: "deny_protected_path", Subject: "Bash"}
 	}
+	policy.logicalRoot = cwd
 	return policy.evaluate(raw, policy.root, external)
 }
 
@@ -244,12 +329,163 @@ func managedState(root string) string {
 	return ""
 }
 
+func hasDotDotSegment(p string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(p), "/") {
+		if seg == ".." {
+			return true
+		}
+	}
+	return false
+}
+
+func isNamedPersonaState(dir string) bool {
+	base := filepath.Base(filepath.Clean(dir))
+	return strings.EqualFold(base, ".persona") || strings.EqualFold(base, compat.StateDir)
+}
+
+// scratchRootUnder reports whether target is a Persona-managed scratch workspace
+// (<state>/scratch/<valid-id>) or a subdirectory inside it, returning the
+// scratch workspace root (<state>/scratch/<valid-id>).
+func scratchRootUnder(target, state string) (string, bool) {
+	if !filepath.IsAbs(target) || !filepath.IsAbs(state) || hasDotDotSegment(target) {
+		return "", false
+	}
+	cleanTarget := filepath.Clean(target)
+	cleanState := filepath.Clean(state)
+	rel, err := filepath.Rel(cleanState, cleanTarget)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) < 2 || parts[0] != scratchDirName || !nodeproto.ValidScratchID(parts[1]) {
+		return "", false
+	}
+	return filepath.Join(cleanState, scratchDirName, parts[1]), true
+}
+
+// managedScratchState identifies a Persona-managed scratch workspace under a
+// named Persona state directory for non-local checks that lack explicit stateDirs.
+func managedScratchState(root string) (state, scratchRoot string, ok bool) {
+	if !filepath.IsAbs(root) || hasDotDotSegment(root) {
+		return "", "", false
+	}
+	clean := filepath.Clean(root)
+	for d := clean; ; {
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		if isNamedPersonaState(parent) {
+			if sr, valid := scratchRootUnder(clean, parent); valid {
+				state, scratchRoot, ok = parent, sr, true
+			}
+		}
+		d = parent
+	}
+	return state, scratchRoot, ok
+}
+
+// verifyLocalScratch checks that cwd resolves inside a real (non-symlinked)
+// Persona-managed scratch workspace under resolvedState, returning the lexical
+// state directory prefix of cwd when valid.
+func verifyLocalScratch(cwd, root, resolvedState string) (lexState string, ok bool) {
+	if hasDotDotSegment(cwd) {
+		return "", false
+	}
+	scratchRoot, ok := scratchRootUnder(root, resolvedState)
+	if !ok {
+		return "", false
+	}
+	scratchParent := filepath.Join(resolvedState, scratchDirName)
+	if p, ok := physicalPath(scratchParent); !ok || p != scratchParent {
+		return "", false
+	}
+	if p, ok := physicalPath(scratchRoot); !ok || p != scratchRoot {
+		return "", false
+	}
+	relFromScratch, err := filepath.Rel(scratchRoot, root)
+	if err != nil || !filepath.IsLocal(relFromScratch) {
+		return "", false
+	}
+	depth := 0
+	if relFromScratch != "." {
+		depth = len(strings.Split(filepath.ToSlash(relFromScratch), "/"))
+	}
+	lexScratchRoot := filepath.Clean(cwd)
+	for range depth {
+		lexScratchRoot = filepath.Dir(lexScratchRoot)
+	}
+	lexScratchParent := filepath.Dir(lexScratchRoot)
+	if filepath.Base(lexScratchParent) != scratchDirName || filepath.Base(lexScratchRoot) != filepath.Base(scratchRoot) {
+		return "", false
+	}
+	lexState = filepath.Dir(lexScratchParent)
+	if p, ok := physicalPath(lexState); !ok || p != resolvedState {
+		return "", false
+	}
+	if p, ok := physicalPath(lexScratchParent); !ok || p != scratchParent {
+		return "", false
+	}
+	if p, ok := physicalPath(lexScratchRoot); !ok || p != scratchRoot {
+		return "", false
+	}
+	return lexState, true
+}
+
+// traversesStateDir reports whether any lexical ancestor of cwd resolves to
+// resolvedState (for example <state>/scratch/sym_outside -> /tmp/outside).
+func traversesStateDir(cwd, resolvedState string) bool {
+	for d := filepath.Clean(cwd); ; {
+		if p, ok := physicalPath(d); ok && p == resolvedState {
+			return true
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return false
+		}
+		d = parent
+	}
+}
+
+func (policy scope) scratchMaskState(name, root string) (string, bool) {
+	if policy.stateChecked {
+		if policy.scratchState == "" {
+			return "", false
+		}
+		if within(name, policy.root) {
+			return policy.scratchState, true
+		}
+		if policy.logicalRoot != "" && policy.scratchLexState != "" && within(name, policy.logicalRoot) {
+			return policy.scratchLexState, true
+		}
+		return "", false
+	}
+	if state, _, ok := managedScratchState(root); ok && within(name, root) {
+		return state, true
+	}
+	return "", false
+}
+
+func (policy scope) managedStateFor(root string) string {
+	if state := managedState(root); state != "" {
+		return state
+	}
+	if policy.scratchState != "" && root == policy.root {
+		return policy.scratchState
+	}
+	return ""
+}
+
+func (policy scope) inRootScope(target string) bool {
+	return within(target, policy.root) || policy.logicalRoot != "" && within(target, policy.logicalRoot)
+}
+
 func localScope(cwd string, stateDirs ...string) (scope, bool) {
-	if !filepath.IsAbs(cwd) || protected(scope{root: cwd}.mask(cwd)) {
+	if !filepath.IsAbs(cwd) {
 		return scope{}, false
 	}
 	root, ok := physicalPath(cwd)
-	if !ok || protected(scope{root: root}.mask(root)) {
+	if !ok {
 		return scope{}, false
 	}
 	home, err := os.UserHomeDir()
@@ -260,7 +496,13 @@ func localScope(cwd string, stateDirs ...string) (scope, bool) {
 	if !ok {
 		return scope{}, false
 	}
-	policy := scope{root: root, home: h, space: identity.SpaceAt(root)}
+	policy := scope{
+		stateChecked: true,
+		root:         root,
+		home:         h,
+		space:        identity.SpaceAt(root),
+		logicalRoot:  cwd,
+	}
 	if len(stateDirs) == 0 {
 		stateDirs = []string{identity.DataDir(home)}
 	}
@@ -269,10 +511,30 @@ func localScope(cwd string, stateDirs ...string) (scope, bool) {
 			continue
 		}
 		resolved, ok := physicalPath(dir)
-		if !ok || within(root, resolved) && managedState(root) != resolved {
+		if !ok {
 			return scope{}, false
 		}
 		policy.state = append(policy.state, resolved)
+		if within(root, resolved) {
+			if managedState(root) == resolved {
+				continue
+			}
+			lexState, ok := verifyLocalScratch(cwd, root, resolved)
+			if !ok {
+				return scope{}, false
+			}
+			policy.scratchState = resolved
+			policy.scratchLexState = lexState
+		} else if traversesStateDir(cwd, resolved) {
+			return scope{}, false
+		}
+	}
+	if policy.scratchState != "" {
+		if protected(policy.mask(cwd)) || protected(policy.mask(root)) {
+			return scope{}, false
+		}
+	} else if protected(scope{stateChecked: true, root: cwd}.mask(cwd)) || protected(policy.mask(root)) {
+		return scope{}, false
 	}
 	return policy, true
 }
@@ -350,11 +612,14 @@ func (policy scope) resolve(arg, cwd string) (string, bool) {
 	if policy.strictWorkspace && !within(physical, policy.root) {
 		return "", false
 	}
+	if policy.scratchState != "" && policy.inRootScope(target) && !within(physical, policy.root) {
+		return "", false
+	}
 	if sp := identity.SpaceAt(physical); sp != "" && sp != policy.space {
 		return "", false
 	}
 	for _, dir := range policy.state {
-		if within(physical, dir) && !(managedState(policy.root) == dir && within(physical, policy.root)) {
+		if within(physical, dir) && !(policy.managedStateFor(policy.root) == dir && within(physical, policy.root)) {
 			return "", false
 		}
 	}
@@ -399,6 +664,9 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	if !policy.local() {
 		return policy.workspacePath(arg, cwd)
 	}
+	if strings.ContainsRune(arg, '*') && !strings.ContainsAny(arg, "?[]{}$~\\") {
+		return policy.readGlobPath(arg, cwd, recursive)
+	}
 	if !policy.validPathSyntax(arg, cwd, true) {
 		return false
 	}
@@ -427,6 +695,71 @@ func (policy scope) readPath(arg, cwd string, recursive bool) (allowed bool) {
 	}
 	remaining := 100000
 	return policy.inspectTree(target, target, &remaining, 0)
+}
+
+// readGlobPath validates a non-leading `*`-only glob pattern on the local
+// filesystem, refusing credential patterns/segments and requiring every
+// matched file to satisfy policy.readPath.
+func (policy scope) readGlobPath(arg, cwd string, recursive bool) bool {
+	if arg == "" || strings.ContainsRune(arg, '\x00') || strings.HasPrefix(arg, "-") ||
+		strings.HasPrefix(arg, "*") || hasWindowsDrivePrefix(arg) || isUnsafeCrossOSOrUNCPath(arg) {
+		return false
+	}
+	norm := normalizeReadonlySlash(arg)
+	segs := strings.Split(norm, "/")
+	for i, seg := range segs {
+		if seg == ".." {
+			return false
+		}
+		if seg == "." && i == 0 {
+			continue
+		}
+		if strings.HasPrefix(seg, ".") || readonlyCredentialSegment(seg) {
+			return false
+		}
+		if strings.ContainsRune(seg, '*') {
+			lower := strings.ToLower(seg)
+			for _, bad := range []string{".env", ".pem", ".key", ".cred", ".p12", ".pfx", ".keychain", "hub.json", "credentials", "secrets", "id_rsa", "id_ed25519", "id_ecdsa", ".ssh", ".aws", ".persona"} {
+				if strings.Contains(lower, bad) {
+					return false
+				}
+			}
+		}
+	}
+	// Resolve the static parent directory prefix before the first wildcard segment.
+	var prefixSegs []string
+	for _, seg := range segs {
+		if strings.ContainsRune(seg, '*') {
+			break
+		}
+		prefixSegs = append(prefixSegs, seg)
+	}
+	dir := strings.Join(prefixSegs, "/")
+	if dir == "" {
+		dir = "."
+	}
+	if !policy.readPath(dir, cwd, false) {
+		return false
+	}
+	absPattern := arg
+	if !filepath.IsAbs(absPattern) {
+		absPattern = filepath.Join(cwd, arg)
+	}
+	matches, err := filepath.Glob(absPattern)
+	if err != nil {
+		return false
+	}
+	if len(matches) == 0 {
+		// Unmatched glob is allowed only when its leaf has a fixed non-credential suffix (e.g. `*.go`).
+		leaf := segs[len(segs)-1]
+		return leaf != "*" && strings.Contains(leaf, ".")
+	}
+	for _, m := range matches {
+		if !policy.readPath(m, cwd, recursive) {
+			return false
+		}
+	}
+	return true
 }
 
 // Limit both directory fan-out and depth. Never treat a partial scan,

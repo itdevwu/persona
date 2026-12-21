@@ -136,6 +136,10 @@ const CLOCK_SLACK_MS = 120_000;
  *  computer's, two minutes' slack for its clock, so a near tie leaves the failed message below); none for other lines. */
 function lineWritten(line: ChatLine): number | undefined {
   if (line.kind === "supervision") return line.lines.map(lineWritten).find((at) => at !== undefined);
+  if (line.kind === "background_fold") {
+    const ts = Date.parse(line.item.ts ?? "");
+    return Number.isNaN(ts) ? undefined : ts - CLOCK_SLACK_MS;
+  }
   if (line.kind !== "segment" || !line.seg.user) return undefined;
   const mine = line.seg.user.client_msg_id ? written.get(line.seg.user.client_msg_id) : undefined;
   if (mine !== undefined) return mine;
@@ -353,12 +357,23 @@ type Outgoing = Pick<OutboxEntry, "id" | "text" | "images" | "at"> & Partial<Out
 const keptImages = new Map<string, OutboxImage[]>();
 const keptImageOnly = new Map<string, Outgoing>();
 const cloneImages = (images: OutboxImage[]): OutboxImage[] => images.map(({ mime, data }) => ({ mime, data }));
+// Moves on every change to the kept copies: this page's own, and another tab's (a storage event). restoreOutbox
+// reads every key in localStorage, and a transcript update calls it again: with these copies, the store's list and the
+// sends in flight all as they were last time, it would bring nothing back, so it does not read them again.
+let keptRevision = 0;
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === null || e.key.startsWith(KEPT_PREFIX)) keptRevision++;
+  });
+}
+const lastRestore = new Map<string, { revision: number; entries: OutboxEntry[] | undefined; inFlight: string }>();
 
 /** Keeps one message's words until its transcript copy arrives (pictures stay in memory for same-tab navigation,
  *  never in localStorage where they would fill the quota). Storage can be full or refused; the message then lasts
  *  only as long as the page. */
 export function keepOutgoing(key: string, e: Outgoing) {
   if (conversationKeyDeleted(key)) return;
+  keptRevision++;
   const hasText = Boolean(e.text.trim());
   const hasImages = e.images.length > 0;
   if (!hasText && !hasImages) return;
@@ -388,6 +403,7 @@ export function keepOutgoing(key: string, e: Outgoing) {
  *  (possibly in another tab) before the HTTP response arrived. */
 export function acceptOutgoing(key: string, id: string, acceptedAt = Date.now()) {
   if (conversationKeyDeleted(key)) return;
+  keptRevision++;
   // Navigation can restore the message while its original page's POST is still open. Update that existing bubble
   // too; the original component's setPending no longer reaches it. An already settled entry stays absent.
   const entries = list(key);
@@ -409,6 +425,7 @@ export function acceptOutgoing(key: string, id: string, acceptedAt = Date.now())
 }
 
 export function forgetOutgoing(key: string, id: string) {
+  keptRevision++;
   const storageKey = keptKey(key, id);
   keptImages.delete(storageKey);
   keptImageOnly.delete(storageKey);
@@ -477,6 +494,9 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
   if (conversationDeleted(mid, sid)) return;
   const key = outboxKey(mid, sid);
   const first = !restored.has(key);
+  const flying = inFlight.join("\n");
+  const last = lastRestore.get(key);
+  if (!first && last?.revision === keptRevision && last.entries === getState().outbox[key] && last.inFlight === flying) return;
   restored.add(key);
   const now = Date.now();
   const back = keptEntries(key).filter((k) => {
@@ -497,8 +517,12 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
     }
     return true;
   });
-  if (!back.length) return;
-  const entries = back.map(({ lostImages, images, ...k }): OutboxEntry => ({
+  if (back.length) setOutbox(key, [...list(key), ...restoredEntries(back)]);
+  lastRestore.set(key, { revision: keptRevision, entries: getState().outbox[key], inFlight: flying });
+}
+
+function restoredEntries(back: (Outgoing & { lostImages: boolean })[]): OutboxEntry[] {
+  return back.map(({ lostImages, images, ...k }): OutboxEntry => ({
     ...k, images, restored: true,
     ...(k.state === "sent"
       ? { ...clearFailure, state: "sent" }
@@ -508,12 +532,12 @@ export function restoreOutbox(mid: string, sid: string, inFlight: string[] = [])
           : k.error ?? t(k.inDoubt ? "lib-outbox.delivery_unknown" : "lib-outbox.not_confirmed"),
       }),
   }));
-  setOutbox(key, [...list(key), ...entries]);
 }
 
 /** A fresh page for the tests: every conversation can restore its unconfirmed messages once again. */
 export function resetRestoredForTests() {
   restored.clear();
+  lastRestore.clear();
   keptImages.clear();
   keptImageOnly.clear();
 }
@@ -785,9 +809,9 @@ export function startOutboxRechecks(): () => void {
 }
 
 /** Shows an accepted Inbox turn until its manager confirms delivery. */
-export function notePendingHandoff(mid: string, sid: string, id: string, text: string, inboxItemId: string) {
+export function notePendingHandoff(mid: string, sid: string, id: string, text: string, inboxItemId: string, images?: OutboxImage[]) {
   const key = outboxKey(mid, sid);
-  write(key, [...list(key), { id, text, images: [], inboxItemId, at: Date.now(), state: "sending" }]);
+  write(key, [...list(key), { id, text, images: images ?? [], inboxItemId, at: Date.now(), state: "sending" }]);
   return (sent: boolean) => {
     if (sent) update(key, id, { state: "sent", acceptedAt: Date.now() });
     else write(key, list(key).filter((entry) => entry.id !== id));

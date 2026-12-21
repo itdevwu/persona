@@ -2,8 +2,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { ChatActionsContext, liveValue, type ChatActions } from "./chat-actions";
 import { t } from "../../i18n";
-import { MessageActions } from "./MessageActions";
-import { moreActions, rewindActions, savePromptActions } from "./ReplyBar";
+import { MessageActions } from "../shell/chat/MessageActions";
+import { moreActions, rewindActions, savePromptActions } from "../shell/chat/ReplyBar";
 import { takeCheckpointTurn } from "../../lib/rewind-checkpoints";
 import { LatestReplyId } from "./latest-message-time";
 
@@ -126,6 +126,13 @@ describe("rewindActions", () => {
     const [rewind] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, run });
     const [, choice] = rewind.children as { key: string; label: string }[];
     expect([choice.key, choice.label]).toEqual(["rewind-code", "回退代码和对话"]);
+  });
+  it("says the checkpoints could not be read on the legacy code choice (#36558)", () => {
+    const [rewind] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, checkpointsUnreadable: true, run });
+    const [, choice] = rewind.children as { key: string; label: string; detail?: string }[];
+    expect([choice.key, choice.label, choice.detail]).toEqual(["rewind-code", "回退代码和对话", "读不到检查点"]);
+    const [readable] = rewindActions("u1#0", "继续", { block: "", checkpoint: null, run });
+    expect((readable.children as { detail?: string }[])[1].detail).toBeUndefined();
   });
   it("offers the checkpoint fork choice only when the Labs fork callback is available", () => {
     const forked: number[] = [];

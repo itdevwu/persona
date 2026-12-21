@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -54,7 +56,7 @@ func launchSpaceSubagent(t *testing.T, s *Service, st *memA2AStore, cfg assistan
 		task, err = decodeA2A(st.A2AGet(t.Context(), view.ID))
 		return err == nil && task != nil && task.Launch != nil && !task.Launch.Pending
 	})
-	return view.ID, task.target()
+	return view.ID, task.Target()
 }
 
 // Space conversations participate in A2A with parity and may launch subagents under <space>/work/:
@@ -147,7 +149,7 @@ func TestA2ASpaceParityAndWorkdirRoot(t *testing.T) {
 func TestA2ASpaceWorkdirAndPermissionGuards(t *testing.T) {
 	s, h, _, space, _, _, _ := spaceA2AFixture(t)
 	h.fakeModel(t)
-	for _, cwd := range []string{"/home/me/.persona/assistant", "/home/me/.persona/tracks/qa-notes", "/home/me/.persona/tracks/qa-other/scratch", "/home/me/.persona/health"} {
+	for _, cwd := range []string{"/home/me/.persona/assistant", "/home/me/.persona/tracks/qa-notes", "/home/me/.persona/tracks/qa-other/work", "/home/me/.persona/health"} {
 		if res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": cwd,
 			"message_id": "space-into-track-" + strings.ReplaceAll(cwd, "/", "_"), "text": "Work in a blocked folder."}); !res.IsError || !strings.Contains(resultText(res), errA2ATrackDir.Error()) {
 			t.Errorf("launch into %s = %s, want errA2ATrackDir", cwd, resultText(res))
@@ -155,6 +157,10 @@ func TestA2ASpaceWorkdirAndPermissionGuards(t *testing.T) {
 	}
 	if !errors.Is(errA2ATrackDir, errA2AUnavailable) {
 		t.Error("errA2ATrackDir must wrap errA2AUnavailable")
+	}
+	money := a2aRef{Machine: "mac", Session: "space-money-0001"}
+	if _, err := validateA2ALaunchTarget(s, t.Context(), s.a2aConfig(t.Context()), money, a2aRef{Machine: "box"}, "", &a2aLaunch{}); err == nil {
+		t.Fatal("sensitive Space caller launched with an omitted cwd")
 	}
 	for _, mode := range []string{"acceptEdits", "auto", "bypassPermissions"} {
 		if res := spaceA2ACall(t, s, space, "a2a_send", map[string]any{"machine_id": "box", "cwd": "/code/app", "permission_mode": mode,
@@ -164,6 +170,40 @@ func TestA2ASpaceWorkdirAndPermissionGuards(t *testing.T) {
 	}
 	if len(h.starts) != 0 {
 		t.Fatalf("refused requests started Agents: %+v", h.starts)
+	}
+}
+
+func TestA2AOmittedCwdReusesOneSpaceWorkDir(t *testing.T) {
+	s, h, _, _, _, _, _ := spaceA2AFixture(t)
+	dev := Device{ID: "box", Home: "/home/me", DataDir: "/home/me/.persona"}
+	devs := overDevs(newFleetDevs())
+	devs.add("box", "box")
+	devs.nodeAnnounced = func(_, capability string) bool {
+		return capability == nodeproto.TrackSpaces || capability == nodeproto.TrackSpaceMD
+	}
+	s.devs = devs
+	h.answerNode(DeviceAssistantPrepare, func(string, json.RawMessage) (any, error) { return map[string]any{}, nil })
+	var ids []nodeproto.ScratchID
+	dirs := map[nodeproto.ScratchID]bool{}
+	h.answerNode(nodeproto.MethodWorkspaceSpacePrepare, func(_ string, raw json.RawMessage) (any, error) {
+		var req nodeproto.SpaceWorkspaceRequest
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, err
+		}
+		ids = append(ids, req.TodoID)
+		created := !dirs[req.TodoID]
+		dirs[req.TodoID] = true
+		return nodeproto.SpaceWorkspaceResult{Created: created, Reused: !created}, nil
+	})
+	track, _ := s.spaceTrack(t.Context(), "qa-notes")
+	cwd := spacework.SpaceDir(dev.DataDir, dev.Home, track.DirName) + "/work"
+	for range 2 {
+		if err := s.ensureSpaceWorkdir(t.Context(), dev, "qa-notes", cwd); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(ids) != 2 || ids[0] != ids[1] || len(dirs) != 1 {
+		t.Fatalf("two launches used IDs %v and created %d directories, want one reused ID", ids, len(dirs))
 	}
 }
 

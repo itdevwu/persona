@@ -225,11 +225,15 @@ export class DemoRepository extends HubRepository {
     'sessions_side_fold',
     'assistant_model_pick',
     'assistant_segments',
+    'assistant_new_segment',
     'launcher_switch',
     'engine_switch',
     'code_intelligence',
     'tasks_contracts_v1',
-    'tasks_write_routes_v1'
+    'tasks_write_routes_v1',
+    'tasks_summary_v2',
+    'tasks_write_ack_v2',
+    'tasks_rounds_v1'
   ];
   private sessionsData: DemoRecord[] = [];
   private conversationsData: DemoRecord[] = [];
@@ -704,7 +708,7 @@ export class DemoRepository extends HubRepository {
       launcher: string, model: string, lastText: string): DemoRecord => demoRecord(
       ['id', 'session_id', 'machine_id', 'manager', 'title', 'state', 'status', 'cwd', 'repo_root', 'worktree', 'branch', 'git_branch', 'space_name',
         'source_kind', 'capabilities', 'pane_id', 'slot_name', 'launcher', 'model', 'last_text', 'assistant', 'archived', 'read_only', 'can_fork', 'updated_at'],
-      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, '/demo/ReleaseDesk', cwd, branch, branch, 'ReleaseDesk', 'live',
+      [id, id, DEMO_MACHINE, DEMO_MANAGER, title, state, status, cwd, (cwd === '/demo/Notes' ? '/demo/Notes' : '/demo/ReleaseDesk'), cwd, branch, branch, (cwd === '/demo/Notes' ? 'Notes' : 'ReleaseDesk'), 'live',
         cloneRecord(capabilities), 'demo:pane-' + id, title, launcher, model, lastText, false, false, false, true, '2026-11-27T09:00:00Z']);
     const changelog = session('demo-agent-changelog', 'Prepare the changelog', 'working', 'working', '/demo/ReleaseDesk', 'docs', 'codex', 'gpt-5.3-codex', 'Drafting v2.4 changelog & verifying diffs...');
     const coverageId = 'demo-agent-changelog@coverage';
@@ -750,6 +754,10 @@ export class DemoRepository extends HubRepository {
     changelog['queued_relayed'] = 0;
     changelog['context_tokens'] = 168000;
     changelog['context_window'] = 200000;
+    changelog['swarm'] = demoRecord(
+      ['present', 'swarm_id', 'title', 'active', 'worker_count', 'working_count', 'waiting_count', 'stopped_count', 'member_count'],
+      [true, 'demo-swarm-1', 'Harmony Fold Polish', true, 2, 2, 0, 0, 3]
+    );
     const archivedAgent = session('demo-agent-archived', 'Audit Q4 release tags', 'idle', 'offline', '/demo/ReleaseDesk', 'release/q4', 'claude', 'claude-sonnet-4-6', 'Archived release audit session from last week.');
     archivedAgent['archived'] = true;
     archivedAgent['updated_at'] = '2026-11-24T17:15:00Z';
@@ -766,8 +774,9 @@ export class DemoRepository extends HubRepository {
       demoRecord(['session_id', 'agent', 'until'], ['demo-agent-notes-prior', 'codex', '2026-11-27T08:40:00Z'])
     ];
     notesAgent['work'] = demoRecord(
-      ['kind', 'closeout', 'artifacts'],
+      ['phase', 'kind', 'closeout', 'artifacts'],
       [
+        'done',
         'work',
         demoRecord(
           ['status', 'delivery', 'unblock', 'did', 'merged', 'deployed', 'verified', 'next', 'missing', 'checked'],
@@ -786,8 +795,8 @@ export class DemoRepository extends HubRepository {
         ),
         [
           demoRecord(['kind', 'ref'], ['pr', 'https://github.com/nwverse/persona/pull/22043']),
-          demoRecord(['kind', 'commit'], ['9faede56d']),
-          demoRecord(['kind', 'branch'], ['feat/harmony-wave27c-code-diagrams-closeout'])
+          demoRecord(['kind', 'ref'], ['commit', '9faede56d']),
+          demoRecord(['kind', 'ref'], ['branch', 'feat/harmony-wave27c-code-diagrams-closeout'])
         ]
       ]
     );
@@ -2445,7 +2454,6 @@ export class DemoRepository extends HubRepository {
           'owner_reply_approval_phrases',
           'delivery_gate',
           'github_auth_status',
-          'todos_v2',
           'timeline_highlights',
           'tasks_kernel',
           'intelligent_ui_v1',
@@ -2479,7 +2487,6 @@ export class DemoRepository extends HubRepository {
           this.ownerReplyApprovalPhrases.slice(),
           this.demoDeliveryGate,
           demoRecord(['state', 'reason'], ['missing', 'GitHub connector not signed in']),
-          true,
           this.timelineHighlightsFlag,
           true,
           this.intelligentUIV1Flag,
@@ -3057,6 +3064,47 @@ export class DemoRepository extends HubRepository {
       this.appendTranscript(DEMO_MACHINE, parts[2], [handoff, reply]);
       return demoRecord(['operation_id', 'phase', 'epoch'], [opId, 'preparing', nextEpoch]);
     }
+    if (parts.length === 4 && parts[1] === 'conversations' && parts[3] === 'new-segment' && method === 'POST') {
+      const conv = this.conversationsData.find((item: DemoRecord) => (Wire.text(item, 'session_id') || Wire.text(item, 'id')) === parts[2]);
+      if (!conv) throw new HttpFailure(404, 'demo_chat_not_found');
+      const allowedKeys = new Set(['machine_id', 'operation_id', 'expected_epoch', 'carry']);
+      for (const k of Object.keys(body)) {
+        if (!allowedKeys.has(k)) throw new HttpFailure(400, 'unknown_field_' + k);
+      }
+      const opId = nonEmpty(Wire.text(body, 'operation_id'), 128);
+      const machineId = Wire.text(body, 'machine_id').trim();
+      const expectedMachine = (Wire.text(conv, 'machine_id') || DEMO_MACHINE).trim();
+      if (!machineId || machineId !== expectedMachine) throw new HttpFailure(400, 'invalid_machine_id');
+      const expectedEpoch = Wire.number(body, 'expected_epoch', 0);
+      const carry = Wire.text(body, 'carry').trim();
+      if (carry !== 'summary' && carry !== 'none') throw new HttpFailure(400, 'invalid_carry');
+      if (!Number.isSafeInteger(expectedEpoch) || expectedEpoch < 1) throw new HttpFailure(400, 'invalid_epoch');
+      if (this.demoSwitchOperations.has(opId)) {
+        const prior = this.demoSwitchOperations.get(opId)!;
+        if (Wire.text(prior, 'op_kind') !== 'new_segment' ||
+          Wire.text(prior, 'conversation_id') !== parts[2] ||
+          Wire.text(prior, 'machine_id') !== machineId ||
+          Wire.number(prior, 'expected_epoch', 0) !== expectedEpoch ||
+          Wire.text(prior, 'carry') !== carry) {
+          throw new HttpFailure(409, 'operation_conflict');
+        }
+        return demoRecord(
+          ['operation_id', 'phase', 'epoch'],
+          [opId, Wire.text(prior, 'phase'), Wire.number(prior, 'next_epoch', expectedEpoch + 1)]
+        );
+      }
+      const currentEpoch = this.demoConversationEpochs.get(parts[2]) || 1;
+      if (expectedEpoch !== currentEpoch) throw new HttpFailure(409, 'epoch_mismatch');
+      if (!this.demoSegmentsEnabled) throw new HttpFailure(409, 'segments_disabled');
+      const nextEpoch = currentEpoch + 1;
+      this.demoConversationEpochs.set(parts[2], nextEpoch);
+      const opRec = demoRecord(
+        ['operation_id', 'op_kind', 'conversation_id', 'machine_id', 'phase', 'expected_epoch', 'next_epoch', 'carry', 'error', 'blocked_input'],
+        [opId, 'new_segment', parts[2], machineId, 'active', expectedEpoch, nextEpoch, carry, '', Wire.parse('{"v":null}')['v']]
+      );
+      this.demoSwitchOperations.set(opId, opRec);
+      return demoRecord(['operation_id', 'phase', 'epoch'], [opId, 'active', nextEpoch]);
+    }
     if (parts.length === 5 && parts[1] === 'conversations' && parts[3] === 'switch' && method === 'GET') {
       const opId = parts[4];
       const opRec = this.demoSwitchOperations.get(opId);
@@ -3065,6 +3113,9 @@ export class DemoRepository extends HubRepository {
     }
     if (parts.length === 6 && parts[1] === 'conversations' && parts[3] === 'views' && parts[5] === 'html-actions' && method === 'POST') {
       return this.demoHandleHTMLAction(parts[2], parts[4], query, body);
+    }
+    if (parts.length === 4 && parts[1] === 'conversations' && parts[3] === 'swarm' && method === 'GET') {
+      return this.demoSwarmBoard(DEMO_MACHINE, parts[2], query, true);
     }
     if (parts.length === 6 && parts[1] === 'conversations' && parts[3] === 'views' && parts[5] === 'actions' && method === 'POST') {
       return this.demoHandleViewAction(parts[2], parts[4], query, body);
@@ -3952,6 +4003,7 @@ export class DemoRepository extends HubRepository {
     let source = '';
     let sourceLabel = '';
     let sourceDetail = '';
+    let kinds: string[] = [];
     let senders: string[] = [];
     let keywords: string[] = [];
     let onMatch = 'notify';
@@ -3969,7 +4021,7 @@ export class DemoRepository extends HubRepository {
       keywords = ['billing']; onMatch = 'wake'; instruction = w['do']; oneShot = false; triggerCount = 1;
     } else if (wid === 'watch_mock_pr') {
       title = w['t3']; source = 'github'; sourceLabel = w['github']; sourceDetail = 'example/weather-app · PR #42';
-      onMatch = 'notify'; oneShot = true; triggerCount = 1;
+      kinds = ['review_comment', 'ci_failed']; onMatch = 'notify'; oneShot = true; triggerCount = 1;
     } else {
       title = w['t4']; source = 'subscription'; sourceLabel = w['sub']; sourceDetail = 'feeds.example.com';
       keywords = ['Tokyo']; onMatch = 'notify'; oneShot = false; triggerCount = 0;
@@ -3977,6 +4029,7 @@ export class DemoRepository extends HubRepository {
     }
 
     const parts: string[] = [sourceLabel];
+    if (kinds.length > 0) parts.push((lang === 'zh-Hans' ? '事件类型：{value}' : lang === 'ja' ? 'イベント種別：{value}' : 'Types: {value}').replace('{value}', kinds.join(', ')));
     if (senders.length > 0) parts.push(w['from'].replace('{value}', senders.join(', ')));
     if (keywords.length > 0) parts.push(w['kw'].replace('{value}', keywords.join(', ')));
     if (parts.length === 1) parts.push(lang === 'zh-Hans' ? '有新动态时' : lang === 'ja' ? '新しい更新があったとき' : 'Any new update');
@@ -3991,6 +4044,7 @@ export class DemoRepository extends HubRepository {
       onMatch, w[onMatch], oneShot, w[oneShot ? 'once' : 'standing'],
       status, w[status] || status, triggerCount, createdAt, updatedAt
     ];
+    if (kinds.length > 0) { keys.push('kinds'); values.push(kinds); }
     if (senders.length > 0) { keys.push('senders'); values.push(senders); }
     if (keywords.length > 0) { keys.push('keywords'); values.push(keywords); }
     if (instruction) { keys.push('instruction'); values.push(instruction); }
@@ -4491,18 +4545,22 @@ export class DemoRepository extends HubRepository {
   private workspacesRoute(parts: string[], method: string): DemoRecord {
     if (parts.length !== 1 || method !== 'GET') throw new HttpFailure(404, 'demo_unsupported');
     const rows: DemoRecord[] = [
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', true]),
-      demoRecord(['id', 'title', 'machine_id', 'cwd', 'branch', 'available'],
-        ['demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', true])
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-releasedesk', 'session-directory', 'demo-ws-releasedesk', 'ReleaseDesk', DEMO_MACHINE, '/demo/ReleaseDesk', 'main', '/demo/ReleaseDesk', 'ReleaseDesk', true, true, true]
+      ),
+      demoRecord(
+        ['id', 'source', 'source_id', 'title', 'machine_id', 'cwd', 'branch', 'project_path', 'project_name', 'is_main', 'online', 'available'],
+        ['demo-ws-notes', 'session-directory', 'demo-ws-notes', 'Notes', DEMO_MACHINE, '/demo/Notes', 'main', '/demo/Notes', 'Notes', true, true, true]
+      )
     ];
-    return demoRecord(['workspaces'], [rows]);
+    return demoRecord(['workspaces', 'errors', 'stale'], [rows, [], false]);
   }
 
   managerRecord(name: string): DemoRecord {
     return demoRecord(
-      ['id', 'name', 'default', 'online', 'capabilities_catalog_v1', 'tasks_contracts_v1', 'tasks_write_routes_v1', 'module_features'],
-      [DEMO_MANAGER, name, true, true, true, true, true, ['modules', 'module.personal-todos']]
+      ['id', 'name', 'default', 'online', 'capabilities_catalog_v1', 'tasks_contracts_v1', 'tasks_write_routes_v1', 'tasks_summary_v2', 'tasks_write_ack_v2', 'tasks_rounds_v1', 'module_features'],
+      [DEMO_MANAGER, name, true, true, true, true, true, true, true, true, ['modules', 'module.personal-todos']]
     );
   }
 
@@ -5868,6 +5926,9 @@ export class DemoRepository extends HubRepository {
     if (action === 'info' && parts.length === 4 && method === 'GET') {
       return this.demoSessionInfo(record, sessionId);
     }
+    if (action === 'swarm' && parts.length === 4 && method === 'GET') {
+      return this.demoSwarmBoard(parts[1] || DEMO_MACHINE, sessionId, query, false);
+    }
     if (action === 'items' && method === 'GET') {
       if (query['user_inputs'] === '1') {
         return this.demoUserInputsIndex(record, sessionId, query['highlights'] === '1', query['meta_only'] === '1');
@@ -6136,7 +6197,60 @@ export class DemoRepository extends HubRepository {
     if (Wire.has(record, 'context_tokens')) info['context_tokens'] = record['context_tokens'];
     if (Wire.has(record, 'context_window')) info['context_window'] = record['context_window'];
     if (Wire.has(record, 'prompt_cache')) info['prompt_cache'] = cloneRecord(Wire.object(record, 'prompt_cache'));
+    if (Wire.has(record, 'swarm')) info['swarm'] = cloneRecord(Wire.object(record, 'swarm'));
     return info;
+  }
+
+  private demoSwarmBoard(machineId: string, sessionId: string, query: Record<string, string>, assistant: boolean): DemoRecord {
+    const isDemoSwarm = !assistant && machineId === DEMO_MACHINE && sessionId === 'demo-agent-changelog';
+    if (!isDemoSwarm) {
+      return demoRecord(
+        ['present', 'active', 'machine_id', 'session_id', 'latest_seq', 'has_more', 'truncated', 'members', 'messages'],
+        [false, false, machineId, sessionId, 0, false, false, [], []]
+      );
+    }
+    const allMessages: DemoRecord[] = [
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [1, 'coordinator', 'Goal: polish dual/tri-fold inspector layout and verify 4-locale strings.', '2026-12-19T08:00:00Z', 'brief']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [2, 'fold-ui', 'Mounted SwarmBoardPanel cleanly inside Pulse tab with zero new controls.', '2026-12-19T08:01:30Z', 'status']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [3, 'i18n-check', 'Verified base, en_US, zh_CN, and ja_JP swarm_meetings strings.', '2026-12-19T08:02:45Z', 'status']),
+      demoRecord(['seq', 'agent', 'text', 'time', 'kind'], [4, 'fold-ui', 'Testing Mate XT tri-fold line clamps and dark surface contrast.', '2026-12-19T08:03:10Z', 'status'])
+    ];
+    const summaryOnly = query['summary'] === '1';
+    const rawSince = query['since_seq'] ? Number(query['since_seq']) : 0;
+    const sinceSeq = Number.isSafeInteger(rawSince) && rawSince > 0 ? rawSince : 0;
+    const rawLimit = query['limit'] !== undefined && query['limit'] !== '' ? Number(query['limit']) : 200;
+    const limit = Number.isFinite(rawLimit) && rawLimit >= 0 ? Math.min(500, Math.floor(rawLimit)) : 200;
+    const filtered = summaryOnly || limit === 0
+      ? []
+      : allMessages.filter((m: DemoRecord) => Wire.number(m, 'seq', 0) > sinceSeq);
+    const sliced = sinceSeq > 0 ? filtered.slice(0, limit) : filtered.slice(Math.max(0, filtered.length - limit));
+    const hasMore = sinceSeq > 0 && !summaryOnly && limit > 0 && filtered.length > sliced.length;
+    const truncated = sinceSeq === 0 && !summaryOnly && limit > 0 && filtered.length > sliced.length;
+    const members: DemoRecord[] = [
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['coordinator', 'coordinator', 'working', 'gemini-4-carbon', machineId, sessionId]),
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['fold-ui', 'worker', 'working', 'claude-sonnet-4-6', machineId, 'demo-swarm-w1']),
+      demoRecord(['name', 'role', 'state', 'model', 'machine_id', 'session_id'], ['i18n-check', 'worker', 'working', 'gemini-4-flash', machineId, 'demo-swarm-w2'])
+    ];
+    const threads: DemoRecord[] = [
+      demoRecord(['id', 'title', 'goal', 'tasks'], ['t-fold', 'Fold Inspector', 'Mount read-only Swarm Board in Mate X7/XT', ['fold-ui']]),
+      demoRecord(['id', 'title', 'goal', 'tasks'], ['t-i18n', '4-Locale Copy', 'Verify EN/ZH/JA Swarm labels', ['i18n-check']])
+    ];
+    return demoRecord(
+      ['present', 'active', 'machine_id', 'session_id', 'latest_seq', 'has_more', 'truncated', 'swarm', 'plan', 'members', 'messages'],
+      [
+        true,
+        true,
+        machineId,
+        sessionId,
+        4,
+        hasMore,
+        truncated,
+        demoRecord(['swarm_id', 'title', 'backend'], ['demo-swarm-1', 'Harmony Fold Polish', 'antigravity']),
+        demoRecord(['goal', 'threads'], [demoRecord(['title', 'line'], ['Polish dual/tri-fold Swarm cockpit', 'Zero-chrome when absent; read-only live sync.']), threads]),
+        members,
+        sliced
+      ]
+    );
   }
 
   private demoRewind(record: DemoRecord, session: string, body: DemoRecord): DemoRecord {
@@ -7353,7 +7467,49 @@ export class DemoRepository extends HubRepository {
     return 'idle';
   }
 
+  /**
+   * Wave 1 (#34278): demo parity for the migrated /tasks action twins. The real Hub serves one
+   * shared handler at both prefixes, so the demo delegates the same shapes to its /todos route.
+   * Returns undefined when the shape is not part of this migration slice; tasksRoute keeps its
+   * existing Core Task behavior for the rest.
+   */
+  private delegateTaskTwinToTodos(parts: string[], query: Record<string, string>, method: string, body: DemoRecord): DemoRecord | undefined {
+    if (parts.length === 2 && parts[1] === 'accept-verifications' && method === 'POST') {
+      return this.todosRoute(['todos', 'accept-verifications'], query, method, body);
+    }
+    if (parts.length < 2) return undefined;
+    const id = parts[1];
+    const rest = parts.slice(2);
+    const mapped: string[] = ['todos', id];
+    let supported = false;
+    if (rest.length === 1 && ['accept', 'retry', 'seen', 'pipeline'].includes(rest[0])) {
+      mapped.push(rest[0]); supported = true;
+    } else if (rest[0] === 'decisions' && rest.length <= 2) {
+      mapped.push('decisions'); if (rest.length === 2) mapped.push(rest[1]); supported = true;
+    } else if (rest[0] === 'asks' && rest.length === 3 && rest[2] === 'answer') {
+      mapped.push('asks', rest[1], 'answer'); supported = true;
+    } else if (rest[0] === 'start' && rest.length === 2 && rest[1] === 'answer') {
+      mapped.push('start', 'answer'); supported = true;
+    } else if (rest[0] === 'agents' && rest.length === 3) {
+      mapped.push('agents', rest[1], rest[2]); supported = true;
+    } else if (rest[0] === 'spaces' && rest.length >= 3) {
+      mapped.push('spaces');
+      for (const spacePart of rest.slice(1)) { mapped.push(spacePart); }
+      supported = true;
+    } else if (rest[0] === 'handoffs' && rest.length === 1) {
+      // GET stays plural; POST's legacy twin is singular /handoff.
+      mapped.push(method === 'POST' ? 'handoff' : 'handoffs'); supported = true;
+    }
+    if (!supported) return undefined;
+    return this.todosRoute(mapped, query, method, body);
+  }
+
   private tasksRoute(parts: string[], query: Record<string, string>, method: string, body: DemoRecord): DemoRecord {
+    // Wave 1 (#34278): the migrated action families share the same demo handler as the legacy
+    // /todos twins. Delegate the exact sub-resource shapes this PR switches; the plural handoffs
+    // GET stays on the plural demo branch while POST maps back to singular /handoff.
+    const delegated = this.delegateTaskTwinToTodos(parts, query, method, body);
+    if (delegated !== undefined) return delegated;
     if (parts.length === 2 && parts[1] === 'revision' && method === 'GET') {
       return demoRecord(['revision'], ['demo-tasks-rev-' + String(this.todosData.length) + '-' + String(this.counter)]);
     }
@@ -7368,6 +7524,19 @@ export class DemoRepository extends HubRepository {
         if (Wire.text(waitObj, 'kind')) rec['wait'] = cloneRecord(waitObj);
         const pipelineSummary = this.demoTaskPipelineSummary(Wire.text(row, 'id'));
         if (pipelineSummary) rec['role_pipeline'] = pipelineSummary;
+        const createdAt = Wire.text(row, 'created_at');
+        if (createdAt) rec['created_at'] = createdAt;
+        const doneAt = Wire.text(row, 'done_at');
+        if (doneAt) rec['done_at'] = doneAt;
+        const cancelledAt = Wire.text(row, 'cancelled_at') || (phase === 'cancelled' ? doneAt : '');
+        if (cancelledAt) rec['cancelled_at'] = cancelledAt;
+        const dueAt = Wire.text(row, 'due_at');
+        if (dueAt) rec['due_at'] = dueAt;
+        const project = Wire.text(row, 'project');
+        if (project) rec['project'] = project;
+        const priority = Wire.text(row, 'priority');
+        if (priority) rec['priority'] = priority;
+        if (Wire.bool(row, 'quiet')) rec['quiet'] = true;
         return rec;
       });
       let openCount = 0;
@@ -7405,7 +7574,13 @@ export class DemoRepository extends HubRepository {
       return demoRecord(['task'], [cloneRecord(created)]);
     }
     const id = parts[1];
-    const todo = this.todosData.find((item: DemoRecord) => Wire.text(item, 'id') === id && Wire.text(item, 'item_type') !== 'personal');
+    // The Core GET detail/list projection excludes personal rows, but bare PATCH/DELETE
+    // /api/v1/tasks/{id} share the legacy edit/delete handler and must operate on personal todos
+    // too: the Widget toggle, Tray done and ResourcePage save/remove now use these /tasks writes.
+    // Keep the personal filter for reads and every sub-resource branch below.
+    const bareTaskWrite = parts.length === 2 && (method === 'PATCH' || method === 'PUT' || method === 'DELETE');
+    const todo = this.todosData.find((item: DemoRecord) =>
+      Wire.text(item, 'id') === id && (bareTaskWrite || Wire.text(item, 'item_type') !== 'personal'));
     if (!todo) throw new HttpFailure(404, 'task_not_found');
     if (parts.length === 2 && method === 'GET') {
       const detailTask = cloneRecord(todo);
@@ -7441,6 +7616,9 @@ export class DemoRepository extends HubRepository {
     if (parts.length === 2 && method === 'DELETE') {
       this.todosData = this.todosData.filter((row: DemoRecord) => Wire.text(row, 'id') !== id);
       return demoRecord(['ok'], [true]);
+    }
+    if (parts.length === 3 && parts[2] === 'rounds' && method === 'GET') {
+      return demoRecord(['rounds', 'more'], [[], false]);
     }
     if (parts.length === 3 && parts[2] === 'quiet' && method === 'PUT') {
       const updated = cloneRecord(todo);

@@ -110,10 +110,7 @@ func (r *residentAttach) end() {
 // few callers until stop is called, which says the first error any of them had. more waits for another answer.
 func (r *residentAttach) load(ctx context.Context) (stop func() error, more func()) {
 	r.t.Helper()
-	dir := filepath.Join(r.home, "load")
-	if err := os.Mkdir(dir, 0o700); err != nil {
-		r.t.Fatal(err)
-	}
+	dir := mkdir(r.t, filepath.Join(r.home, "load"))
 	for i := range 400 {
 		name := fmt.Sprintf("%03d-%s.txt", i, strings.Repeat("persona", 20))
 		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
@@ -464,6 +461,11 @@ func TestAttachHookEventsDoNotWaitForAResume(t *testing.T) {
 	next.OnRequest = func(context.Context, string, json.RawMessage) (any, error) { return map[string]any{}, nil }
 	go func() { _ = next.Serve(r.ctx, m3) }()
 	if err := next.Call(cctx, "ping", map[string]any{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	// A manager's first call on a connection is node.info; its answer releases the stop-loss sync barrier.
+	var info proto.NodeInfo
+	if err := next.Call(cctx, "node.info", map[string]any{}, &info); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, "the kept events on the next connection", func() bool { return len(replayed.all()) == 2 })

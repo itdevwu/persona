@@ -93,10 +93,9 @@ func RecordingEnd(r *Recording) time.Time {
 // MatchWindow is when a calendar item or imported meeting starts that can be the one r recorded: from CalendarAhead
 // before r started (included) until r ended (excluded, RecordingEnd). The writers match a recording in it
 // (matchCalendar), and the knowledge base folds an imported meeting's other join entries in it (kb meetingFold). False
-// for no recording or one with no start, which a stored recording always has: a damaged one matches nothing rather
-// than everything since the year 1.
+// for a missing recording, a missing start or an import carrying only a calendar date.
 func MatchWindow(r *Recording) (from, to time.Time, ok bool) {
-	if r == nil || r.StartedAt.IsZero() {
+	if !r.HasClock() {
 		return time.Time{}, time.Time{}, false
 	}
 	return r.StartedAt.Add(-CalendarAhead), RecordingEnd(r), true
@@ -110,6 +109,9 @@ func InMatchWindow(r *Recording, at time.Time) bool {
 
 // MinutesSpan is the recording's start and end in the user's zone, to the second: the span minutes are about.
 func MinutesSpan(r *Recording, zone *time.Location) (time.Time, time.Time) {
+	if r.DateOnly() != "" {
+		return time.Time{}, time.Time{}
+	}
 	return r.StartedAt.In(zone).Truncate(time.Second), RecordingEnd(r).In(zone).Truncate(time.Second)
 }
 
@@ -122,13 +124,29 @@ func CoverageTo(r *Recording) float64 {
 	return r.Duration
 }
 
-// DayStart is the start of day (YYYY-MM-DD) in zone, and of the day after.
+// DayStart is the start of day (YYYY-MM-DD) in zone, and of the day after. Where the clocks jump forward at midnight
+// (America/Havana, America/Santiago), that midnight does not exist and time.Date answers 23:00 the evening before;
+// the day then begins at the jump (01:00).
 func DayStart(day string, zone *time.Location) (time.Time, time.Time, bool) {
-	d, err := time.ParseInLocation(time.DateOnly, day, zone)
+	d, err := time.Parse(time.DateOnly, day)
 	if err != nil {
 		return time.Time{}, time.Time{}, false
 	}
-	return d, time.Date(d.Year(), d.Month(), d.Day()+1, 0, 0, 0, 0, zone), true
+	y, m, dd := d.Date()
+	return dayStart(y, m, dd, zone), dayStart(y, m, dd+1, zone), true
+}
+
+// dayStart is the first instant of calendar date year-month-day in loc.
+func dayStart(year int, month time.Month, day int, loc *time.Location) time.Time {
+	y, m, d := time.Date(year, month, day, 0, 0, 0, 0, time.UTC).Date()
+	t := time.Date(y, m, d, 0, 0, 0, 0, loc)
+	if t.Year() != y || t.Month() != m || t.Day() != d {
+		_, end := t.ZoneBounds()
+		if !end.IsZero() {
+			return end.In(loc)
+		}
+	}
+	return t
 }
 
 // GetsMinutes: the recording gets minutes. A day recording never does (it gets a recap, day_recap.go).

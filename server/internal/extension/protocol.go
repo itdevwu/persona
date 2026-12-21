@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/browsersite"
 	"github.com/nwverse/persona/server/internal/extension/negotiation"
 )
 
@@ -47,6 +49,7 @@ func hasManifest(dir string) bool {
 const (
 	MInitialize = "initialize"
 	MPing       = "ping"
+	MDrain      = "drain"
 	// MManifest answers persona-plugin.json, before initialize too: how the hub learns what a plugin elsewhere is
 	// (remote: installs). A program the hub starts from its package need not answer it.
 	MManifest = "manifest"
@@ -67,8 +70,9 @@ const (
 	CodeNoContribution   = "no_contribution"
 	CodePermissionDenied = "permission_denied"
 	// CodeBrowserSiteDenied: browser.run tried to navigate an extension task space to an origin not in
-	// permissions.browser.sites. Data carries {"origin":"https://…"}.
-	CodeBrowserSiteDenied = "browser_site_denied"
+	// permissions.browser.sites. Data carries {"origin":"https://…"}. The wire-stable value is owned by the
+	// browsersite leaf so the node module emits the identical code without importing this core package.
+	CodeBrowserSiteDenied = browsersite.CodeDenied
 	// CodeBrowserSiteGuardUnavailable: the paired node cannot enforce an extension's declared browser sites, so
 	// browser.run is refused rather than silently running without the allowlist.
 	CodeBrowserSiteGuardUnavailable = "browser_site_guard_unavailable"
@@ -188,13 +192,25 @@ const (
 	HubAppointmentCalls     = "appointment_calls"
 	// HubModelCacheSystem accepts cache_system on model.complete.
 	HubModelCacheSystem = "model_cache_system"
+	HubExtensionDrain   = "extension_drain"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
 	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
-		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem}
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem, HubExtensionDrain}
 }
+
+// Drain is optional in protocol v1. Keep the process contract identical to the SDK.
+type DrainAction = wire.DrainAction
+type DrainParams = wire.DrainParams
+type DrainResult = wire.DrainResult
+
+const (
+	DrainActionDrain  = wire.DrainActionDrain
+	DrainActionResume = wire.DrainActionResume
+	DrainActionStatus = wire.DrainActionStatus
+)
 
 // ExtensionInfo is the plugin as the hub installed it.
 type ExtensionInfo struct {

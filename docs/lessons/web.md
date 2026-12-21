@@ -1,5 +1,15 @@
 # Lessons: web UI and interactions
 
+## An overlay over the macOS titlebar drags the window, whatever its z-index (#32694)
+
+Under the unified titlebar the window's top 44 px is a drag region (`-webkit-app-region: drag` on the sidebar's
+`::before` and the main headers), and Electron builds that region from `app-region` values without looking at what is
+stacked above them. A `fixed z-50` popover tall enough to reach the strip had its title covered by the traffic lights
+and its close button moved the window instead of closing it. A placed overlay keeps its top edge below
+`currentMacTitlebarInset()` / `--mac-titlebar-inset` (lib/mac-chrome.ts) and scrolls what does not fit; `placeMenu` and
+`placeSubmenu` do this for their callers. styles.css also marks dialogs, menus, listboxes and tooltips `no-drag` while
+windowed, for any that still end up there. `no-drag` alone fixes the click but not the covered title.
+
 ## Test local module loading separately from Electron request filtering (#31301)
 
 Electron 45.3.2 executed the opaque guest's `blob:null` imports without an `onBeforeRequest` event. A working
@@ -243,6 +253,15 @@ renames those imports and the locals that follow them. Six splits that left ever
 moved the idle count by −12 to +34 B a step and +49 B in all; in the +34 B step no idle chunk's raw size changed by
 more than 3 B. Before chasing such a change, check that the idle chunks hold the same modules (source maps) and compare
 their raw sizes.
+
+When the half a module's first-screen importers read cannot move, move the other half (#36006). `changed_ratchets.py
+--ui-only` keys a helper it reads as UI (an `out.push(…)` under an `if`, a `.filter` on items, an undo entry) by its
+file, so moving one into a new file reports a new item and a lost filter, however unchanged (#32943): moving
+`lib/inbox.ts`'s list out failed that way, moving its lazy-only half into `lib/inbox-more.ts` passed. The old module then
+exports the state and helpers the new one changes the list through, and re-exports nothing from it; functions the check
+reads, names an idle page imports (else the new module joins that idle chunk and the early catalog check fails) and
+state the module's test reset clears stay where they are. After the move, read the build's surplus line: a catalog key
+only the early chunks still read moves from the startup list to the early list.
 
 ## Split a click-only overlay without moving its owner state
 
@@ -730,6 +749,24 @@ refreshing it in place.
 Moving a lazy entry also moves its path in `web/src/i18n/early-entries.json`. Vitest can resolve the new import even
 while the production build rejects the old catalog entry.
 
+## Whatever the main conversation's first messages wait for must be an early entry (#35494)
+
+On a cold load of `/` the rest catalog waits for the first messages, and every lazy import not in `early-entries.json`
+waits for the rest catalog. #33477 made the transcript read its IndexedDB page cache before its first page, through a
+lazy `lib/feed-cache-idb.ts` that was not an early entry, so the two waited for each other until the gate's ten-second
+deadline: "Loading conversation" for ten seconds on every load, unless the user clicked or pressed a key first. Unit
+tests load all catalogs and cannot see it, and the main thread is idle meanwhile. A production build against the mock
+hub shows it as a gap with no requests; wrapping `globalThis.__personaI18nRest` to log each caller's stack names the
+held import.
+
+## A dynamic import of a first-screen module keeps all of its exports there (#34631)
+
+#34361 bound the recorder's triage loader in `App.tsx` with `const m = await import("./lib/todo-triage")` and read three
+names off `m`. The module was already on the first screen, so the import loaded nothing new, but the build keeps every
+export of a dynamically imported module, and the parts of `lib/todo-triage.ts` that only lazy pages use came back onto
+the first screen (+1,798 raw bytes, about 380 B counted for ja). Hand such a loader the statically imported bindings
+instead (`async () => ({ triage, … })`).
+
 ## A change's first-screen cost depends on the main it is measured on (#6348)
 
 The paged Agents list's groups measured +1,402 B for ja on one `main`, then +1,510 B, +1,396 B and +1,501 B on the
@@ -741,6 +778,27 @@ off. Measure the branch and `main` at the same commit, after the last merge, and
 size. Every build prints each language's count (#7418; before, a build under its budget printed none, and the way to
 see them was a scratch build with the constant at 1 B). While the PR waits, `main` may raise the budget for its own
 changes: merge it, keep its note, and append yours with a new pair.
+
+## An automatic pager needs a stop that its own scrolling cannot reset (#36511)
+
+- The chat pages older history by itself while the top is in reach, at most `MAX_AUTO_EARLIER_FILLS` in a row. The scroll that keeps the reader's place after a page lands is a scroll too: counted as the reader's (any `scrollTop >= 300`, any upward delta), it re-armed the pager forever, and a page that came back with nothing new while it said more was left was asked for again at the same cursor. In production that was the same 703-byte page every few hundred milliseconds, and the chat redrawing each time. Re-arm only on the reader's own wheel, touch, key or scrollbar drag, and don't ask again for a cursor that brought nothing.
+
+## A key that changes the page makes every layout read in its event a whole-page layout (#36790)
+
+- Typing into a text box lays the box out as part of the edit, so a size check that reads the box's `scrollHeight` in the key's event costs nothing on its own (on the mock, 30 keys in a new comment forced 1 layout). It costs a whole-page layout when the key also changed something else on the page. A quote card's note writes itself to the quote store on every key, and the card in the composer shows the new words. On a page where a layout took about 30 ms, that was 29.3 s in ten minutes of writing one note.
+- Skip the read when it cannot change anything: while the box holds one line, keep the line's room (font and width, read right after a measurement, when the page is already laid out) and measure the words on a canvas, which lays nothing out. And give derived lists the same identity when their entries are the same: `CommentMarks` rebuilt its marks from the quote list on every key and measured every mark's range again, though none had moved.
+- Measure with the dev server and a trace with JS stacks (`disabled-by-default-devtools.timeline.stack`): count the `Layout` events that carry a stack, per key, by the source line on top.
+
+## A merge that changes nothing returns what it was given (#36534)
+
+- `mergeItems` built a new array on every call, so a batch that only repeated what the chat had still gave React new items. Every line was then recomputed, every effect keyed on the items ran again, and the scroll effect read `scrollHeight` (a forced page layout). In production, after a switch into some chats, the page did this eight to ten times a second for over a minute: React's scheduler ran each round, with no input, request or socket message behind it.
+- A merge keeps an unchanged item's object and returns `have` when nothing changed (`stabilizeById` in `lib/stable-lines.ts`), so the same batch merged again is dropped before any render. Any loop that repeats such a batch then ends by itself.
+- An effect that runs on every items change must stay cheap. `restoreOutbox` read every localStorage key on each update; it now reads them only when the kept copies, the store's list or the sends in flight changed. Another tab's writes reach the page as `storage` events.
+
+## A new top-level function moves the first screen by more than its own bytes (#36378)
+
+- The minifier names a chunk's top-level bindings in order. One more top-level function (a helper, a new hook module) renames everything after it in `app-first`, and the first screen's brotli count moves with the renames. #36378's few dozen lines measured +179, +295, +307 and +369 B for ja depending on how they were arranged, and inlining its hook into ChatView came out larger than keeping it in a module of its own. A helper used by only one function costs less nested inside it.
+- Compare arrangements with full builds in the same tree, each into a fresh `--outDir`: `vite build --outDir` outside `web/` does not empty the directory, so older chunks stay beside the new ones. Report the real pair; do not chase a smaller number by rewriting other code.
 
 ## A startup namespace ships every one of its strings in every first screen (#7418)
 
@@ -1264,6 +1322,7 @@ A successful new sign-in is a new generation even when the token is identical. A
 
 ## Modal focus and autoFocus (2026-11-09, #1822)
 
+- A dialog in a React root of its own (`askConfirm`, What's New, the export and fork dialogs) must not take the focus from a passive effect (#36199). React 19.1 and later can hold a Suspense reveal in the app's root on a timer, and that timer can fire before the dialog root's passive effects have run. React flushes them first, the focus move runs the app root's blur handlers (a synchronous update), and the held commit then throws #177 "Cannot commit the same tree as before" from the timer (react/react#37762). `useModalFocus` moves the focus in from a layout effect, inside the dialog's own commit. Giving it back stays in the passive cleanup. Right after a commit's DOM changes, React DOM focuses again whatever had the focus before them, if it is still in the document. So a focus move from a layout-effect cleanup is undone while the dialog is still mounted (its exit). The race only shows with real timers and two roots: `act()` runs everything in order (`web/src/ui/overlay.focus-roots.test.tsx`).
 - React focuses an `autoFocus` field (and runs a child's `useLayoutEffect` focus) while it commits, before any `useEffect`. A modal that reads `document.activeElement` in its effect to learn where focus goes back on close sees its own field, so a closed `Dialog` gave focus to that field during the exit and then to `<body>`. `useModalFocus` (`web/src/ui/overlay.ts`) notes the opener while rendering the first open frame. StrictMode then replays the effect of a dialog mounted open: its cleanup gives the focus to the opener and `autoFocus` does not run again, so the hook puts the focus back on what had it inside. A modal can open in the same render another closes (a Palette command such as Keyboard shortcuts, or a Dialog button that opens the next Dialog): the opener read while rendering is then inside the closing modal, which unmounts after its exit, so the closing modal's cleanup notes its own opener by element and the new one takes that over (every cleanup in a commit runs before any setup). A focus-return test needs a body with an `autoFocus` field (a plain button inside never takes the focus first), a case under `StrictMode` and a handoff case (`web/src/ui/dialog-focus.test.tsx`, `web/src/views/Palette.a11y.test.tsx`).
 
 ## New sessions and multimodal input
@@ -1479,6 +1538,22 @@ Six parallel lanes (chat rendering, message actions, Agents list / Machines, Ter
   Two more reads remained in that frame (#2905): each table placed its copy button from `offsetTop` / `offsetWidth` in a mount effect, and the lazy highlighter read each code block's position. Place the button from the table's ResizeObserver, whose first report comes after layout and is not made for a table in a skipped exchange until that exchange is drawn (the synchronous placement stays only where there is no ResizeObserver). A block's own `getBoundingClientRect` inside a skipped exchange lays that exchange out; the exchange's own box does not, so read it first and leave the chat's blocks in a far exchange to the IntersectionObserver. A block in a box of its own (an open quote, a fold) is still read: it is near by its place in that box, and was colored before that box came into view.
 - Context that every row reads but only an open menu uses (why "Rewind to here" is off) belongs in a small store, read with `useSyncExternalStore` only while the menu is open. A set that every reader checks for its own id (fresh words) becomes a per-id subscription. With these, a send and a pushed item render the rows they touch instead of every exchange.
 
+## A node added anywhere can restyle the whole page through `:has()` (#35531, #35633)
+
+- In Chrome a `:has()` rule can turn each node added to or removed from the page into a style recalculation of every
+  element under its anchor. In a long chat that was about 2,000 elements for each streamed word, each row the virtual
+  list mounted while scrolling, and (#35531) each key in the composer, where React rewrote the controlled textarea's
+  `defaultValue`, its text child. Streaming and scrolling at 4× CPU went from 22–29 FPS to 39–53 FPS once it was gone.
+- Two shapes did it. Tailwind v4's `group-has-*` utilities come out as `.u:is(:where(.group\/n):has(…) *)`; the same
+  rule as `:where(.group\/n):has(…) .u` (the same elements, the same specificity) does not, so the build rewrites that
+  shape (`src/lib/has-selectors.ts`). A hand-written `[data-chat-call]:has(> [data-chat-stage-cover]:not(:empty))`
+  anchored on an ancestor of the chat did it in every selector shape tried; it now keys on an attribute set while the
+  cover holds anything (`ui/chat-stage-cover.ts`).
+- To find one: a trace with `disabled-by-default-devtools.timeline.invalidationTracking` shows "Affected by :has()" and
+  `UpdateLayoutTree` events with thousands of elements; delete every `:has()` rule from the page's style sheets
+  (CSSOM) to confirm, then put them back by halves while one DOM change repeats. Probe single mutations too: setting a
+  textarea's `.value` was free, its `defaultValue` was not.
+
 ## Opening and refreshing chats stays at latest (2026-11-04, #1340)
 
 - Do not determine latest-following solely from distance to bottom at scroll-event time. Events caused by our `scrollTop = scrollHeight` arrive next frame;
@@ -1693,6 +1768,20 @@ Nothing may float under a page's header assuming its height: the connection-stat
 - Cap the dock (`[data-chat-dock]`) at `DOCK_MAX` at every width, putting content above the composer in a shrinkable, independently scrolling `[data-chat-dock-above]`. Previously only narrow screens / side panels were capped; in short wide windows, main-chat task questions + cards + composer exceeded available height and squeezed chat to 0. On capped narrow screens, dock contents overflowed upward over chat.
 - Test beyond the cap (20–30 lines), measuring "chat bottom = dock top" and `scrollHeight - scrollTop - clientHeight`. An e2e test typing only 6 lines cannot expose it.
 
+## Composer: one layout per key (#36302)
+
+- The collapse-and-measure above forces four synchronous layouts of the whole page per key (the holder's rect, the box's `scrollTop`, `scrollHeight` at `height: 0`, the `scrollTop` written back) and a style pass for `getComputedStyle`. Each costs what one layout of the page costs, not what the box costs. Production profiles of a heavy page measured 25–60 ms per forced layout, so 40–90 ms of every key went into this effect. In some bursts keys queued for seconds.
+- Words only added (longer, no fewer line breaks, same box and conversation) cannot make the box shorter. While `scrollHeight <= clientHeight` the effect keeps the height and returns after one read. A new line, a deletion, another conversation or a new box still take the full measure. The test fakes `clientHeight` from the set height (jsdom lays nothing out) and counts the writes that leave `height: 0px` behind.
+- When a key feels slow, count the forced layouts per key before shaving render work: CDP `Performance.getMetrics` `LayoutCount` per key went from 5.4 to 1.5 in the mock with this change.
+- Every other autosizing box needs the same treatment. The selection's comment bar (`CommentBar.tsx`, #36369) also collapsed to measure on every key, re-placed itself from an effect keyed on the words (the bar's width is fixed; only the box's lines and an empty note change its size), and let React rewrite the controlled textarea's `defaultValue` (the `:has()` lesson below). That cost about 72 ms a key in production. In the mock at 4x CPU, style time per key fell from 10.0-13.0 ms to 2.1-2.7 ms and layouts per key from 3.4-3.5 to 1.4-1.7.
+
+## A layout read after every render is a whole-page layout per render (#36378)
+
+- A `useLayoutEffect` with no dependencies that reads a box (`offsetWidth`, `getBoundingClientRect`) makes the browser lay out the whole page every time its component renders, at whatever one layout of the page costs: 24–48 ms in production profiles of a heavy page. Three of them sat in components that render on every push and click (`SegmentedTrack` in the sidebar, the sidebar's `useReorderGlide` while the pointer is in it, ChatView's flow-row preview). Together with the composer they made about 11 forced layouts per chat switch, about 0.34 s.
+- Read a box when what it depends on changes. Compare something that reads no layout first (which element is chosen, which rows are mounted). Leave size changes to a `ResizeObserver`, whose callbacks come after layout. Or note the box after the next paint (`requestAnimationFrame`, then `setTimeout(…, 0)`), when layout is already clean.
+- Count forced layouts with a CDP trace (`devtools.timeline`): the forced ones are the `Layout` events inside a script event (`FunctionCall`, `RunMicrotasks`, `EventDispatch`, `TimerFire`, `FireAnimationFrame`).
+- The first forced layout of a commit only does the frame's own layout early; the ones read after a write cost extra. Taking away a read that comes first hands its cost to the next read in the commit (#36404 measured that in the sidebar), so a commit saves only once none of its reads follows a write. The mock hub's later layouts cost about 1 ms where production's cost 24–48 ms, so it shows the count, not the time (#36422 opened the comment bar with one layout instead of two).
+
 ## A 14 px mark slid ⓘ under Interrupt only in English (2026-11-06, #3428)
 
 - The composer's mode chips sit in a `shrink-0` span, so their labels never truncate: when the row is too wide the next item (the phone-width ⓘ) slides under the red Interrupt button, which is drawn on top, so tapping the visible part of ⓘ can stop the agent. The ultracode mark added 14 px; Chinese at 390 px still fit, English overlapped by 15 px. Letting an agent's chips shrink only at phone width (`max-sm:min-w-0 max-sm:shrink`, where the path beside them is hidden) changes nothing that fits and truncates the labels where it would overlap.
@@ -1732,7 +1821,7 @@ current sign-in. Test with a different assistant selected and let a retired read
 
 - A drag that sets React state on every `pointermove` re-renders whatever owns that state. The sidebar sits in the app shell, so keeping its width in shell state would re-render the whole app on every move. Instead, a leaf component (`views/SidebarResize.tsx`) writes the width straight to a CSS variable on the column (`--sidebar-w`, read by `lg:w-[var(--sidebar-w,284px)]`) while dragging, and writes the store (`lib/layout.ts`) once when the drag ends. To catch a regression, count renders or DOM mutations in the shell over a 30-step drag; it should stay at zero.
 - On the first commit a child's `useLayoutEffect` runs before React attaches its parent's ref, so a child that reads `parentRef.current` there gets `null` and the column renders without its width. Pass the column's `id` (`useId`) and look it up with `document.getElementById` instead.
-- Modules mocked by `AppShellRenders.test` (for example `views/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
+- Modules mocked by `AppShellRenders.test` (for example `views/shell/overlays/SidePanel`) expose only the exports the mock defines, so a new shell component that imports a constant from such a module fails with `No "X" export is defined on the mock`. Shared layout constants (`CHAT_MIN`, `PANEL_MIN`) belong in `lib/layout.ts`.
 
 ## Rows that keep their memo across pushes (2026-11-10, #2914)
 

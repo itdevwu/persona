@@ -124,6 +124,9 @@ type sourceStatus struct {
 	// Chats is each conversation's progress, keyed by the same 12-hex HMAC reference the call log uses (never the
 	// source chat id). It is the reconciliation view; the authoritative resume state remains history/state/<chat>.json.
 	Chats map[string]historyChatStatus `json:"chats,omitempty"`
+	// Turn is the reference (as in Chats) of the chat whose turn is in progress, empty between turns. A run that ends
+	// in the middle of a turn leaves it set, and the next run reads that chat first (historyDriver.resumeTurn).
+	Turn string `json:"turn,omitempty"`
 }
 
 func (st *sourceStatus) requestRequeue() {
@@ -227,7 +230,8 @@ func updateStatus(data, source string, f func(*sourceStatus)) error {
 	historyStatusMu.Lock()
 	defer historyStatusMu.Unlock()
 	all := map[string]sourceStatus{}
-	if _, err := readJSONFile(historyStatusPath(data), &all); err != nil {
+	raw, _, err := readJSONFileRaw(historyStatusPath(data), &all)
+	if err != nil {
 		return err
 	}
 	if all == nil {
@@ -236,7 +240,8 @@ func updateStatus(data, source string, f func(*sourceStatus)) error {
 	st := all[source]
 	f(&st)
 	all[source] = st
-	return writeJSONFile(historyStatusPath(data), all)
+	_, err = writeJSONFileIfChanged(historyStatusPath(data), raw, all)
+	return err
 }
 
 func (d *historyDriver) status(source string) sourceStatus {

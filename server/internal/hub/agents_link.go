@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/hub/startplan"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -98,7 +99,7 @@ func (h *Hub) managerConnected() {
 		version = c.presence.Version
 	}
 	h.bus.mu.Unlock()
-	if c != nil && nodeMismatch(h.version, version) {
+	if c != nil && machinecards.NodeMismatch(h.version, version) {
 		h.logf("assistant: its build %q is not the hub's %q: the Agents triage may run in both or in neither", version, h.version)
 	}
 }
@@ -162,14 +163,19 @@ func (h *Hub) reserveExecutionPool(ctx context.Context, owner string, req proto.
 
 // releaseExecutionPoolSlot releases a pool slot reservation minted by reserveExecutionPool. Best effort: uses a fresh
 // bounded context so client disconnects still free the slot; a lost hub is covered by the manager's reservation TTL.
-func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionPoolReservationID) {
+// machine and sid name the session the reservation started ("" none): the manager then counts it as that pool's own.
+func (h *Hub) releaseExecutionPoolSlot(owner string, id assistantwire.ExecutionPoolReservationID, machine, sid string) {
 	if id == "" {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	var out assistantwire.ExecutionPoolReleaseResult
-	err := h.callBus(ctx, owner, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{ReservationID: id}, &out)
+	err := h.callBus(ctx, owner, assistantwire.MethodExecutionPoolRelease, assistantwire.ExecutionPoolReleaseParams{
+		ReservationID: id,
+		MachineID:     wireids.MachineID(machine),
+		SessionID:     wireids.SessionID(sid),
+	}, &out)
 	if err != nil && !errors.Is(err, errBusOffline) {
 		h.logf("pool release %s on %s: %v", id, owner, err)
 	}
@@ -193,7 +199,7 @@ func (h *Hub) settledStart(machine, sid string, wait time.Duration) (proto.Sessi
 
 func (h *Hub) releasePoolSlotOnceSettled(owner, machine, sid string, id assistantwire.ExecutionPoolReservationID) {
 	h.settledStart(machine, sid, poolSlotSettleWait)
-	h.releaseExecutionPoolSlot(owner, id)
+	h.releaseExecutionPoolSlot(owner, id, machine, sid)
 }
 
 // attachSessionLinks has the manager keep the links a start asked for (POST /api/v1/sessions parent and links): all of

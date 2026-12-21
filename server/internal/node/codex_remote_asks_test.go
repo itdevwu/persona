@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -570,7 +572,7 @@ func TestCodexRemotePlanExitOmitsReasoningEffortForNoEffortModel(t *testing.T) {
 	if err := c.refresh(); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, _, err := n.setModelAndModes(t.Context(), id, "no-effort-model", "", "", false); err != nil {
+	if _, _, _, err := n.setModelAndModes(t.Context(), id, "no-effort-model", "", "", false, nil); err != nil {
 		t.Fatal(err)
 	}
 	yes := true

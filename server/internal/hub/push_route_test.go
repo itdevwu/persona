@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
@@ -248,7 +250,7 @@ func TestDoctorListsPushRoutes(t *testing.T) {
 	defer srv.Close()
 	get := func(ctx context.Context, path string) (*http.Response, error) {
 		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+path, nil)
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		return http.DefaultClient.Do(req)
 	}
 	d := &doctorReport{l: i18n.ZhHans} // the wording the report had before it spoke other languages

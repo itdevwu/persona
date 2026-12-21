@@ -12,6 +12,12 @@ import (
 
 type AssistantSelectedFile struct{ Name, Path string }
 
+func RenderTaskConversationContext(language, id, title, notes, state string) string {
+	return render("assistant/task_conversation_context", struct {
+		Language, ID, Title, Notes, State string
+	}{language, ContextBody(id), ContextBody(title), ContextBody(notes), state})
+}
+
 func RenderAssistantSelectedFiles(files []AssistantSelectedFile, language string) string {
 	quoted := make([]AssistantSelectedFile, len(files))
 	for i, file := range files {
@@ -481,6 +487,7 @@ type Snapshot struct {
 	UnstartedHidden int                // unstarted tasks in this scope without a displayed row
 	Plans           []SnapshotPlan     // plan cards in the main conversation waiting for "Start", newest first (at most five)
 	PlansTotal      int
+	RecentPlans     []SnapshotRecentPlan // plans in this conversation recently started or dismissed (live-read)
 
 	FollowingEnabled bool                // Inbox is enabled and available; false leaves the whole section out
 	Following        []SnapshotFollowing // open inbox matters being followed, earliest check first (at most five)
@@ -663,6 +670,9 @@ type TaskRun struct {
 	PageHeader string
 	// Wake: for a one-off that waited for a reply in a chat, the rendered task_wake block (RenderTaskWake).
 	Wake string
+	// SpaceTargetWorkdir is a validated optional working directory for a Space task. The conversation itself starts
+	// in the Space directory; this asks the Agent to do the task's work in that directory.
+	SpaceTargetWorkdir string
 }
 
 func RenderTaskRun(t TaskRun) string { return render("assistant/task_run", t) }
@@ -949,6 +959,8 @@ type SuperviseEntry struct {
 	LeaderGone      bool                // decide: its task leader agent cannot be reached, so the supervisor takes the task over
 	SupervisorGone  bool                // decide: its assigned Assistant supervisor cannot receive the relay, so main takes over
 	Background      bool                // escalated: by the background supervisor, not a leader conversation (#4927)
+	Held            bool                // escalated: the decision is still held for the briefing (can_wait, no push or card yet) (#33596)
+	HeldTimeout     bool                // escalated with Held: told by the 2h no-briefing fallback, not because it blocked the only work
 	DoneWhen        []string            // what done means
 	Round           int                 // reworks so far
 	Machine         string              // where its agent runs (a name)
@@ -1008,7 +1020,7 @@ type SuperviseEntry struct {
 	// LastReview: the task's last review, shown only in a Fresh message (#7315): a round that does not see the earlier
 	// ones does not ask or send back the same thing again. nil when it was never reviewed.
 	LastReview *SuperviseLastReview
-	// TodoReady: an open, unstarted dependent to-do whose after prerequisites are all satisfied (#12606).
+	// TodoReady: an open dependent to-do whose after prerequisites are all satisfied (#12606).
 	TodoReady *SuperviseTodoReady
 	// ExternalInfo: new external information received while a needs_user ask is still pending (#13112).
 	ExternalInfo *NeedsUserExternalInfo
@@ -1026,10 +1038,11 @@ type SuperviseEntry struct {
 	DeliveryEvidence string
 }
 
-// SuperviseTodoReady describes an open, unstarted to-do whose prerequisites are settled.
+// SuperviseTodoReady describes an open to-do whose prerequisites are settled.
 type SuperviseTodoReady struct {
-	PartOf string // parent request to-do id (when set)
-	Notes  string // saved notes / launch instructions on the ready to-do
+	ResumeAgent bool   // an existing Agent can continue after its dependency wait
+	PartOf      string // parent request to-do id (when set)
+	Notes       string // saved notes / launch instructions on the ready to-do
 	// Satisfied lists the resolved prerequisites, with any merged PR URLs. When Delivered is true, the entries are
 	// supervisor-accepted but still in owner user_check (Reason "user_check"): an advisory to prepare/advance, never
 	// proof the owner passed verification.
@@ -1069,6 +1082,9 @@ type SuperviseInbox struct {
 	// #7346), "unhandled" when its bounded retry failed, "" when only the supervisor is told.
 	URL, ToAgent    string
 	AfterAcceptance bool // new feedback on a still-open PR of an accepted task
+	// PRs is the pull or merge requests the item is about, as comparison keys, kept with the signal so a restart or the
+	// item leaving memory cannot lose whose they are; absent before they were kept.
+	PRs []string `json:",omitempty"`
 }
 
 // InboxToAgent is the note a task's agent gets when someone else writes on the task's GitHub thread (#7346): who,
@@ -1141,9 +1157,12 @@ func RenderEstimateDue(p EstimateDue) string { return render("assistant/estimate
 // SuperviseReviewed is the independent review of a task waiting for review: State clean (nothing blocking), blocking
 // (blocking findings left once the rework rounds ran out) or failed (Error says why), its counts and report.
 type SuperviseReviewed struct {
-	State           string
-	Count, Blocking int
-	Findings, Error string
+	State            string
+	Count, Blocking  int
+	Findings, Error  string
+	SameModelWarning bool
+	ReviewerModel    string
+	WorkerModel      string
 }
 
 // SuperviseRework is what a task's agent is sent when its supervisor sends the work back.

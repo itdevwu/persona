@@ -20,7 +20,9 @@ import (
 // that knows config.own: the manager lays its manager.json over the hello (assistant/ownconfig); an older hub still
 // sends its hub.json's, which a manager.json section replaces. Its own settings are its own (Profile).
 type Hello struct {
-	Owner string `json:"owner"`
+	// UIPlacementsOwner is present only on the manager serving the hub's shared Interface Layout.
+	UIPlacementsOwner UIPlacementOwnerRef `json:"ui_placements_owner,omitzero"`
+	Owner             string              `json:"owner"`
 	// OwnerNotes is manager.json's assistant.notes: what the assistant knows about the user until "About me" is edited.
 	OwnerNotes string `json:"owner_notes"`
 	// AssistantName is what the owner calls this assistant (a custom name, else the chosen look's), which its prompts
@@ -50,6 +52,11 @@ type Hello struct {
 	// Locale is the user's language (zh-Hans / en / ja, docs/protocol/i18n.md): the assistant answers in it. "" (an older hub)
 	// is zh-Hans.
 	Locale string `json:"locale,omitempty"`
+	// PublicURL is the hub's web address as the hub runs with it now (hub.json's public_url, without the trailing
+	// slash): what the hub tells the apps its links start with, so a manager writes its links to tasks and
+	// conversations from this one, not from the copy it read at its own start (#36081). "" from a hub that has none
+	// and from an older hub; the manager then goes by its own copy.
+	PublicURL string `json:"public_url,omitempty"`
 	// Mutes are the muted spaces / agents (the hub's settings mutes) of the manager's own machines only (as
 	// fleet.mutes), so a manager has them before anything it pushes; nil from an older hub or while the hub cannot
 	// read them (fleet.mutes brings them later).
@@ -171,7 +178,10 @@ type Placement struct {
 	// WorkMachines is retired; kept only for wire compatibility with older hubs and ignored.
 	WorkMachines []string `json:"work_machines,omitempty"`
 	// Standby: this hub is a member of a mesh group, whose center runs the scheduled tasks (docs/server/mesh.md).
-	Standby              bool                        `json:"standby,omitempty"`
+	Standby bool `json:"standby,omitempty"`
+	// DRQuarantine: this hub is in disaster-recovery quarantine or self-fenced safe mode; managers halt autonomous
+	// outbound side effects and outbox delivery until cleared.
+	DRQuarantine         bool                        `json:"dr_quarantine,omitempty"`
 	MemoryDreaming       bool                        `json:"memory_dreaming,omitempty"`
 	OutboundVoiceGate    proto.OutboundVoiceGateMode `json:"outbound_voice_gate,omitempty"`
 	OutboundComposeMode  string                      `json:"outbound_compose_mode,omitempty"`
@@ -420,6 +430,8 @@ type NotifyResult struct {
 	Devices      *int   `json:"devices,omitempty"`
 	Kept         int    `json:"kept,omitempty"`
 	Queued       bool   `json:"-"`
+	// Unknown distinguishes a duplicate whose original outcome is unavailable from an allowed delivery.
+	Unknown bool `json:"unknown,omitempty"`
 }
 
 // Notification is one notification intent: a push (kind assistant) to every device whose settings take it, like an
@@ -434,7 +446,9 @@ type Notification struct {
 	SessionID string `json:"session_id,omitempty"`
 	// Asked: the conversation asked for this push itself (notify_user): the conversation's own finished push is left
 	// out. (The assistant sends it to the Feishu bot and the channels with pushes on itself.)
-	Asked             bool `json:"asked,omitempty"`
+	Asked bool `json:"asked,omitempty"`
+	// ScheduledBriefing: the push delivers a scheduled briefing: its first-turn notify_user (with Asked), or the routine's
+	// own NotifyDone (its counts, or the fallback when the run failed). Honoured only from the assistant while grading is on.
 	ScheduledBriefing bool `json:"scheduled_briefing,omitempty"`
 	// Interaction is a NotifyInput push's card.
 	Interaction *proto.Interaction `json:"interaction,omitempty"`
@@ -667,6 +681,8 @@ type SessionView struct {
 	Direction *proto.Direction `json:"direction,omitempty"`
 	// ModelPick: what the user set the conversation to run on (assistant/models/model_pick.go, #5033); nil follows the default.
 	ModelPick *proto.ModelPick `json:"model_pick,omitempty"`
+	// ListedInAgents: an eligible Lark-originated assistant conversation placed in the Agents sidebar section (#37843).
+	ListedInAgents bool `json:"listed_in_agents,omitempty"`
 }
 
 // ErrStaleSnapshot is manager.snapshot's stale_snapshot: a newer one came in first (two changes reported at once).

@@ -4,7 +4,8 @@ import { CriterionSummary } from "./CriterionSummary";
 import { openTask } from "../../lib/handoff";
 import { lazy, Suspense, useRef, useState } from "react";
 import { t } from "../../i18n";
-import { api, credentialOwner, enc, errorText } from "../../lib/api";
+import { credentialOwner, enc, errorText } from "../../lib/api";
+import { apiTaskTwin } from "../../lib/task-twin";
 import { decisionLaterKey, decisionRound } from "../../lib/assistant-entries";
 import { askRow } from "../../lib/brief-rows";
 import { blockedChoice } from "../../lib/answer-taken";
@@ -38,7 +39,9 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager);
   const review = latestReview(todoWithDetail(todo, detail).supervision);
   const round = decisionRound(todo);
-  const kept = blockedChoice(ask);
+  const [refused, setRefused] = useState<{ round: string; choice: string }>();
+  const [blockedDeclinedRound, setBlockedDeclinedRound] = useState<string | null>(null);
+  const kept = blockedChoice(ask) || (ask && refused?.round === ask.asked_at ? refused.choice : "");
   const admission = useRef(false);
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
@@ -58,10 +61,14 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     if (now && decisionRound(now) === round) putTodo({ ...now, decision_review: state });
     void refreshTodos();
   };
-  const write = (undo?: string) => api<Review>(`/todos/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`, {
-    method: "POST", json: { review_at: round, ...(undo ? { dismissal_id: undo } : {}) },
-    headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
-  });
+  const write = (undo?: string) => apiTaskTwin<Review>(
+    `/tasks/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`,
+    `/todos/${enc(todo.id)}/decision-${undo ? "undo-dismiss" : "dismiss"}`,
+    {
+      method: "POST", json: { review_at: round, ...(undo ? { dismissal_id: undo } : {}) },
+      headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
+    },
+  );
   const dismiss = async () => {
     if (admission.current || (!kept && (!round || dismissBlocked)) || !current()) return;
     admission.current = true;
@@ -72,14 +79,20 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     try {
       if (kept && ask) {
         // Don't handle on a blocked round hands its recorded answer to the supervisor to pass on (#25534): the asks
-        // route's decline, not a dismissal of the decision, so nothing to undo
-        await api(`/todos/${enc(todo.id)}/asks/${enc(`todo:decision@${ask.asked_at}`)}/answer`, {
-          method: "POST", json: { outcome: "decline" }, headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
-        });
+        // route's decline, not a dismissal of the decision, so nothing to undo.
+        const answerSegment = enc(`todo:decision@${ask.asked_at}`);
+        await apiTaskTwin(
+          `/tasks/${enc(todo.id)}/asks/${answerSegment}/answer`,
+          `/todos/${enc(todo.id)}/asks/${answerSegment}/answer`,
+          {
+            method: "POST", json: { outcome: "decline" }, headers: { [MANAGER_HEADER]: manager }, isAuthContextCurrent: current,
+          },
+        );
         if (!current()) return;
-        later(deferredKey, false);
+        setBlockedDeclinedRound(ask.asked_at);
         toast(t("assistant-brief.recorded_not_delivered"), "ok");
-        void refreshTodos();
+        await refreshTodos().catch(() => {});
+        if (current()) later(deferredKey, false);
         return;
       }
       const state = await write();
@@ -119,6 +132,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   const offersLater = aside && decisionLater.canDefer && !activeDecisionLater(todo) && cardOffer(ask?.card, "later", true).offered;
   const dismissOffer = cardOffer(ask?.card, "dismiss", true);
   const offersDismiss = aside && dismissOffer.offered;
+  const offersBlockedDismiss = Boolean(ask) && dismissOffer.offered;
   const dismissBlocked = !kept && (declaresActions(ask?.card) ? dismissOffer.disabled : !round);
   const collapse = onCollapse && <IconButton icon="chevron" label={t("chat-interactions.decision_collapse")} onClick={onCollapse} />;
   const buttons = (offersLater || offersDismiss) && <>
@@ -155,7 +169,7 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
   if (ask?.questions?.length) return <><ExpiredQuestion key={ask.asked_at} todo={todo} ask={ask} rowKey={rowKey} />
     {offersLater && <Button className="min-h-11" busy={decisionLater.busy} disabled={busy} onClick={defer}>{t("assistant-task-actions.later")}</Button>}
   </>;
-  if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} /><RuleSuggestionLine of={rule} /></>;
+  if (ask && askOptions(ask).length) return <><DecisionRow todo={todo} ask={ask} trayKeys={aside && !dock} rowKey={rowKey} hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} moreItems={moreItems} dock={dock} collapse={collapse} onBlockedChoice={(choice) => setRefused({ round: ask.asked_at, choice })} onDismiss={offersBlockedDismiss ? () => void dismiss() : undefined} dismissingBlocked={dismissing} blockedDone={blockedDeclinedRound === ask.asked_at} /><RuleSuggestionLine of={rule} /></>;
   return <><div data-needs-row={rowKey} className="flex min-w-0 flex-col gap-1.5 rounded-control bg-field px-3 py-2.5">
     {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(todo, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
       <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>

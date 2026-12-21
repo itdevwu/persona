@@ -49,6 +49,8 @@ class CoreOnlySmokeDiscoveryTests(unittest.TestCase):
         self.assertEqual(
             default_on,
             {
+                "captures",
+                "computer-use",
                 "engines-extra",
                 "github",
                 "health",

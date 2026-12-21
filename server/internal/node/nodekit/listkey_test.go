@@ -7,7 +7,21 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+func TestListKeyRuntimeHints(t *testing.T) {
+	seen := make(map[string]bool)
+	for bits := range 16 {
+		h := &proto.SessionHierarchy{RuntimeFollowup: bits&1 != 0, RuntimeDispatch: bits&2 != 0, ScheduledRun: bits&4 != 0, AgentIntroduced: bits&8 != 0}
+		rows := []proto.Session{{SessionID: "worker", Hierarchy: h}}
+		key := listKey(rows)
+		if seen[key] || key != listKeyFmt(rows) {
+			t.Fatalf("runtime evidence must republish independently of origin: %04b", bits)
+		}
+		seen[key] = true
+	}
+}
 
 func TestListKeyQueueDelivery(t *testing.T) {
 	row := proto.Session{Queued: []string{"same", "same"}, Hierarchy: &proto.SessionHierarchy{QueuedUnconfirmed: []int{0}}}
@@ -15,6 +29,20 @@ func TestListKeyQueueDelivery(t *testing.T) {
 	row.Hierarchy.QueuedUnconfirmed = []int{1}
 	if listKey([]proto.Session{row}) == before {
 		t.Fatal("a change of delivery state must publish even when the text is unchanged")
+	}
+}
+
+func TestListKeyWithdrawnQueuedIDs(t *testing.T) {
+	row := proto.Session{SessionID: "s1", Status: proto.StatusWorking}
+	before := listKey([]proto.Session{row})
+	row.SetWithdrawnQueuedIDs([]wireids.ClientMsgID{"msg-1"})
+	after := listKey([]proto.Session{row})
+	if after == before {
+		t.Fatal("adding withdrawn_queued_ids must change ListKey so clients settle deleted queued bubbles")
+	}
+	row.SetWithdrawnQueuedIDs([]wireids.ClientMsgID{"msg-1", "msg-2"})
+	if listKey([]proto.Session{row}) == after {
+		t.Fatal("appending another withdrawn queued ID must change ListKey")
 	}
 }
 
@@ -30,7 +58,11 @@ func listKeyFmt(list []proto.Session) string {
 			fmt.Fprintf(&b, "current-place:%q/%q/%q\n", h.CurrentCwd, h.CurrentWorktree, h.CurrentBranch)
 		}
 		if h := s.Hierarchy; h != nil {
-			fmt.Fprintf(&b, "lineage:%q/%d\n", h.AskingParentSessionID, unixOf(&h.StartedAt))
+			fmt.Fprintf(&b, "lineage:%q/%d/", h.AskingParentSessionID, unixOf(&h.StartedAt))
+			if h.RuntimeFollowup || h.RuntimeDispatch || h.ScheduledRun {
+				fmt.Fprintf(&b, "%t/%t/%t/", h.RuntimeFollowup, h.RuntimeDispatch, h.ScheduledRun)
+			}
+			fmt.Fprintf(&b, "%t\n", h.AgentIntroduced)
 		}
 		if a := s.Aliases(); len(a) > 0 {
 			fmt.Fprintf(&b, "aliases:%q\n", a)

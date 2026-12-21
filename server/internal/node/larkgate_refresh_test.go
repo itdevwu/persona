@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -257,7 +259,7 @@ func TestAssistantLarkReconnectFailsClosedUntilRefresh(t *testing.T) {
 		return proto.Resolution{Allow: boolp(true)}, nil
 	}, notifyOK)
 	keeper := newAssistantKeeper()
-	first.n.keeper = keeper
+	first.n.keeperState = keeper
 	setScriptLark(first, gateRefreshConfig("/old", "allow"), nil)
 	_ = first.n.assistantLark(context.Background())
 	first.n.handOverAssistants()
@@ -265,7 +267,7 @@ func TestAssistantLarkReconnectFailsClosedUntilRefresh(t *testing.T) {
 	next := newScriptHub(t, func(context.Context, proto.Interaction) (any, error) {
 		return proto.Resolution{Allow: boolp(true)}, nil
 	}, notifyOK)
-	next.n.keeper = keeper
+	next.n.keeperState = keeper
 	keeper.adopt(next.n)
 	setScriptLark(next, gateRefreshConfig("/new", "allow"), func(context.Context, proto.AssistantLark) (proto.AssistantLark, error) {
 		return proto.AssistantLark{}, errors.New("reconnect refresh unavailable")
@@ -429,17 +431,4 @@ func TestAssistantRulesKeepPermissionAndMixedCommandBoundaries(t *testing.T) {
 			}
 		})
 	}
-}
-
-// Fixtures publish detached configurations through the same store as a refresh.
-func (n *Node) setPolicy(cfg proto.AssistantLark, at time.Time) {
-	n.policy.Publish(n.policy.Snapshot(), cfg, at)
-}
-
-func (n *Node) policyConfig() proto.AssistantLark { return n.policy.Snapshot().Config() }
-func (n *Node) editPolicy(edit func(*proto.AssistantLark)) {
-	snapshot := n.policy.Snapshot()
-	cfg := snapshot.Config()
-	edit(&cfg)
-	n.policy.Publish(snapshot, cfg, snapshot.FetchedAt())
 }

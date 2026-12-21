@@ -14,7 +14,7 @@
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon as XFit } from "@xterm/addon-fit";
 import type { SearchAddon as XSearch } from "@xterm/addon-search";
-import { api, errorText, isAbort, sessionPath } from "../../../lib/api";
+import { api, ApiError, errorText, isAbort, sessionPath } from "../../../lib/api";
 import { openLink } from "../../../lib/links";
 import { appSocketReady, getSession, getState, onAppSocket, onHubEvent, send } from "../../../lib/store";
 import { sessionEngineName } from "../../../lib/engine-names";
@@ -74,7 +74,7 @@ import {
 } from "../../../lib/terminal-details";
 import { FIND_LIMIT, findIndex, findInLines, marksFor, stepFind, type FindMarks, type FindPos, type RowMatch } from "../../../lib/terminal-search";
 import { subscribeAppearance } from "../../../lib/terminal-appearance";
-import { readTerminalRenderer, subscribeTerminalLocalOutput, terminalLocalOutputEnabled, type TerminalRenderer } from "../../../lib/labs";
+import { subscribeTerminalLocalOutput, terminalLocalOutputEnabled } from "../../../lib/labs";
 import { toast } from "../../../ui/atoms";
 import { copyNotice, copyWith, osc52Text, transferFiles } from "../../../lib/terminal-clipboard";
 import { cjkFontStack, terminalFontReady } from "./cjk";
@@ -120,6 +120,8 @@ export interface FeedView extends TerminalRendererState {
   /** What is shown may be old: the status bar is up and the screen dimmed. */
   stale: boolean;
   failure: string | null;
+  /** Screen access itself was refused, not just streaming or control. */
+  unavailable?: boolean;
   /** A paste of several lines waiting for "Paste". */
   pasting: string | null;
   /** Files being sent to the computer to be pasted by path ("Uploading …"), null when none are. */
@@ -156,9 +158,6 @@ export interface FeedView extends TerminalRendererState {
   /** "Cursor style" / "Blinking cursor": options in "Terminal settings" (remembered). */
   cursorStyle: CursorStyle;
   cursorBlink: boolean;
-  /** Settings › Labs › Terminal renderer as this view opened with it (lib/labs.ts): read once, when the view is made, so
-   *  changing it in Labs leaves this view as it is and applies to the next terminal opened. */
-  rendererChosen: TerminalRenderer;
   /** The search: the current match (0-based, -1 when none is current) among `count`; null while not searching. */
   find: { index: number; count: number } | null;
   /** The page's own rows (history, and the screen when the page draws it) that hold a match. */
@@ -288,6 +287,9 @@ export class TerminalFeed {
   /** The plain lines of `older` (what the next page is located by). */
   private olderPlain: string[] = [];
   private screenFrame = 0;
+  private shown = true;
+  private dirtyScreen = false;
+  private dirtyRecount = false;
   /** Files pasted or dropped (transfer.ts): sent to the computer, their paths typed in. */
   private transfer: FileTransfer;
   /** A link was opened by this click (the click is not also a click in the terminal). */
@@ -390,7 +392,6 @@ export class TerminalFeed {
       palette: null,
       cursorStyle: parseCursorStyle(localStorage.getItem(CURSOR_KEY)),
       cursorBlink: parseFlag(localStorage.getItem(BLINK_KEY)),
-      rendererChosen: readTerminalRenderer().value,
       renderer: "standard",
       rendererFellBack: false,
       find: null,
@@ -418,7 +419,7 @@ export class TerminalFeed {
     const v = this.view as unknown as Record<string, unknown>;
     if (!Object.entries(p).some(([k, x]) => v[k] !== x)) return;
     const next = { ...this.view, ...p };
-    next.screenKeys = next.mode === "poll" && !this.paneAddress;
+    next.screenKeys = next.mode === "poll" && !this.paneAddress && !next.unavailable;
     next.typing = typingIn(next);
     // The key bar's ctrl / alt / shift go with the keys: its caps are disabled once typing stops, and a disabled cap
     // gets no pointerup, so a modifier held, tapped or locked then would chord the first key typed when it comes back.
@@ -508,7 +509,7 @@ export class TerminalFeed {
       sessionId: this.sid,
       ...(this.paneAddress ? { paneAddress: this.sid.slice("pane:".length) } : {}),
       probes: terminalLocalProbes(),
-      eligible: () => localEnabled && this.subscribed && this.live() && this.has("terminal_local_output")
+      eligible: () => localEnabled && this.shown && this.subscribed && this.live() && this.has("terminal_local_output")
         && !getState().readOnlySession && !document.hidden && host.isConnected && !host.closest("[inert], [hidden]")
         && (host.checkVisibility?.({ visibilityProperty: true }) ?? getComputedStyle(host).visibility !== "hidden"),
       sendAuth: (request) => send({ ...request }),
@@ -563,9 +564,9 @@ export class TerminalFeed {
 
     this.measure(true); // the first grid sizes the empty terminal and is what driving asks for
     this.patch({ ready: true, fontFamily: family });
-    if (this.view.rendererChosen === "webgl") {
-      this.webgl = new TerminalWebgl(term, host, (state) => this.patch(state));
-    }
+    // Every terminal starts with WebGL; TerminalWebgl falls back to the standard renderer when it cannot (#36568).
+    this.webgl = new TerminalWebgl(term, host, (state) => this.patch(state), this.shown);
+    this.syncOutputPause();
     this.tick();
     void cjkFontStack(family).then((stack) => {
       if (!stack || this.disposed || !this.term) return;
@@ -656,7 +657,7 @@ export class TerminalFeed {
       }
     } else {
       this.fitTick(now);
-      if (now >= this.nextTry && !this.polling && !this.view.paused) void this.poll();
+      if (this.shown && now >= this.nextTry && !this.polling && !this.view.paused) void this.poll();
     }
     this.patch({ stale: isStale(this.lastOK, this.view.failure, now, this.since) });
   };
@@ -1040,6 +1041,7 @@ export class TerminalFeed {
           if (!this.disposed) this.readNow();
         } catch (e) {
           this.keyQueue.clear();
+          if (this.stopIfUnsupported(e)) return;
           if (!this.disposed && !isAbort(e)) toast(t("session-terminal-feed.keys_not_sent", { error: errorText(e) }), "error");
         }
       }
@@ -1528,6 +1530,7 @@ export class TerminalFeed {
   /** "Reconnect": a fresh subscription (a whole screen to start from), or a read now. One still unanswered goes first,
    * at the hub too, so this one has it ask the node again (the same subscription again would only be told what it has). */
   retry() {
+    if (this.disposed) return;
     this.nextTry = 0;
     if (this.view.mode === "stream") {
       if (this.live()) {
@@ -1654,7 +1657,53 @@ export class TerminalFeed {
     });
   }
 
+  private syncOutputPause() {
+    if (this.view.paused || !this.shown) this.output.pause();
+    else this.output.resume();
+  }
+
+  /** Suspends hidden xterm/DOM/poll/find redraw work while the terminal stays mounted behind another view. */
+  setShown(shown: boolean) {
+    if (this.shown === shown || this.disposed) return;
+    this.shown = shown;
+    this.webgl?.setPresented(shown);
+    this.refreshLocalOutput();
+    this.syncOutputPause();
+    if (!shown) {
+      this.polling?.abort();
+      this.polling = null;
+      if (this.screenFrame) {
+        cancelAnimationFrame(this.screenFrame);
+        this.screenFrame = 0;
+        this.dirtyScreen = true;
+      }
+      if (this.recountFrame) {
+        cancelAnimationFrame(this.recountFrame);
+        this.recountFrame = 0;
+        this.dirtyRecount = true;
+      }
+      return;
+    }
+    if (this.view.mode === "poll") {
+      this.nextTry = 0;
+      if (this.term && !this.polling && !this.view.paused) void this.poll();
+    }
+    if (!this.drawn() && this.view.screen) this.patch({ screen: null });
+    if (this.dirtyScreen) {
+      this.dirtyScreen = false;
+      this.screenChanged();
+    }
+    if (this.dirtyRecount) {
+      this.dirtyRecount = false;
+      if (this.found.query) this.recountSoon();
+    }
+  }
+
   private recountSoon() {
+    if (!this.shown) {
+      this.dirtyRecount = true;
+      return;
+    }
     if (this.recountFrame) return;
     this.recountFrame = requestAnimationFrame(() => {
       this.recountFrame = 0;
@@ -1718,8 +1767,8 @@ export class TerminalFeed {
     const v = this.view;
     if (v.loadingOlder || !v.hasOlder || !v.loaded || !this.term || v.control === "active" || v.control === "starting" || v.control === "fitted") return;
     const wasPaused = v.paused;
-    this.output.pause();
     this.patch({ loadingOlder: true, paused: true });
+    this.syncOutputPause();
     const { anchor, loaded } = historyAnchor([...this.olderPlain, ...this.screenPlain()]);
     try {
       const r = await api<{ text?: string; has_more?: boolean; at_limit?: boolean; dropped?: boolean }>(`${sessionPath(this.mid, this.sid)}/screen/before`, {
@@ -1732,6 +1781,7 @@ export class TerminalFeed {
       const end = historyEnd(r);
       this.patch({ older: rows.length ? [...rows, ...this.view.older] : this.view.older, hasOlder: end === "more", atLimit: end === "limit", dropped: end === "dropped" });
     } catch (e) {
+      if (this.stopIfUnsupported(e)) return;
       if (!this.disposed && !isAbort(e)) toast(t("session-terminal-feed.older_failed", { error: errorText(e) }), "error");
     } finally {
       if (!this.disposed) {
@@ -1749,7 +1799,7 @@ export class TerminalFeed {
     const wasPaused = this.view.paused;
     this.patch({ older: [], hasOlder: true, atLimit: false, dropped: false, paused: false, loadingOlder: false });
     if (!wasPaused) return;
-    this.output.resume();
+    this.syncOutputPause();
     if (this.view.mode === "poll") this.nextTry = 0;
     this.screenChanged();
   }
@@ -1792,6 +1842,11 @@ export class TerminalFeed {
 
   /** Something was written (or what draws the screen changed): read the rows again, once per frame. */
   private screenChanged() {
+    if (!this.shown) {
+      this.dirtyScreen = true;
+      if (this.found.query) this.dirtyRecount = true;
+      return;
+    }
     if (this.found.query) this.recountSoon();
     if (!this.drawn()) {
       if (this.view.screen) this.patch({ screen: null });
@@ -1835,6 +1890,13 @@ export class TerminalFeed {
     return this.view.control === "fitted" && this.view.fit ? this.view.fit : this.grid;
   }
 
+  private stopIfUnsupported(error: unknown) {
+    if (this.disposed || !(error instanceof ApiError) || error.code !== "unsupported") return false;
+    this.patch({ unavailable: true, control: "declined", why: "unsupported", fit: null });
+    this.dispose();
+    return true;
+  }
+
   private async poll() {
     const ctrl = new AbortController();
     this.polling = ctrl;
@@ -1855,10 +1917,10 @@ export class TerminalFeed {
       }
       this.healthy(now);
       // The node's quicker pace only while someone can see the panel: a hidden page reads once a second.
-      this.nextTry = now + pollDelay(document.hidden ? undefined : r.refresh_ms, this.pollChangedAt, now);
+      this.nextTry = now + pollDelay(document.hidden || !this.shown ? undefined : r.refresh_ms, this.pollChangedAt, now);
       this.patch({ offline: r.status === "offline", loaded: true, pollFast: pollDelay(r.refresh_ms, now, now) < POLL_MS });
     } catch (e) {
-      if (isAbort(e) || this.disposed) return;
+      if (isAbort(e) || ctrl.signal.aborted || this.disposed || this.stopIfUnsupported(e)) return;
       this.failed(errorText(e));
       this.patch({ loaded: true });
     } finally {

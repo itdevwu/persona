@@ -94,6 +94,14 @@ func (s *Component) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai
 		ctx, cancel = context.WithTimeout(ctx, modelRunTimeout)
 		defer cancel()
 	}
+	if proto.IsAgyAccountLauncher(c.RunLauncher) {
+		return s.modelRunAgyAccounts(ctx, c, r)
+	}
+	return s.modelRunOnce(ctx, c, r)
+}
+
+// modelRunOnce is one model.run of r with c's launcher; ctx carries its deadline.
+func (s *Component) modelRunOnce(ctx context.Context, c ai.Config, r ai.Request) (ai.Reply, error) {
 	p := proto.ModelRunParams{Launcher: c.RunLauncher, Model: c.Model, System: r.System, Prompt: runPrompt(r.Messages)}
 	if c.OrchestratorPlanner != "" || c.OrchestratorExecutor != "" {
 		p.Orchestrator = (&proto.OrchestratorConfig{
@@ -102,6 +110,13 @@ func (s *Component) modelRun(ctx context.Context, c ai.Config, r ai.Request) (ai
 		}).Normalized()
 	}
 	p.Effort, p.EffortOptional = s.modelRunEffort(ctx, c, r)
+	if judgment(ctx) != nil && r.OnEffort != nil {
+		if p.EffortOptional {
+			r.OnEffort("low_optional")
+		} else {
+			r.OnEffort(p.Effort)
+		}
+	}
 	_, p.Configured = s.ConfiguredLauncher(ctx, c.ViaMachine, c.RunLauncher)
 	d, _ := ctx.Deadline()
 	p.TimeoutMS = max(time.Until(d).Milliseconds(), 1)

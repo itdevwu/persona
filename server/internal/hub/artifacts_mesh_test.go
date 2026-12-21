@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_artifacts
+
 package hub
 
 import (
@@ -30,6 +32,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/artifactrules"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node"
@@ -37,19 +40,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-type artifactMeshNode struct {
-	h      *Hub
-	srv    *httptest.Server
-	cancel context.CancelFunc
-}
-
-func (n *artifactMeshNode) stop() {
-	n.h.stopPeerLinks()
-	n.cancel()
-	n.srv.CloseClientConnections()
-	n.srv.Close()
-}
 
 func startArtifactMeshPair(t *testing.T, centerStore *db.DB, centerArtifacts *ArtifactsConfig) (center, member *artifactMeshNode, memberStore *meshStore) {
 	t.Helper()
@@ -133,38 +123,6 @@ func startArtifactMeshPair(t *testing.T, centerStore *db.DB, centerArtifacts *Ar
 		return len(mRec.AppOrigins) > 0
 	})
 	return center, member, memberStore
-}
-
-func doArtifactNodeReq(t *testing.T, n *artifactMeshNode, host, method, path, tok, contentType string, body []byte, extraHeaders map[string]string) (*http.Response, []byte) {
-	t.Helper()
-	req, err := http.NewRequestWithContext(t.Context(), method, n.srv.URL+path, bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("NewRequest: %v", err)
-	}
-	if host != "" {
-		req.Host = host
-	}
-	if tok != "" {
-		req.Header.Set("Authorization", "Bearer "+tok)
-	}
-	if contentType != "" {
-		req.Header.Set("Content-Type", contentType)
-	}
-	for k, v := range extraHeaders {
-		req.Header.Set(k, v)
-	}
-	client := n.srv.Client()
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	resp, err := client.Do(req)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer resp.Body.Close()
-	raw, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read body %s %s: %v", method, path, err)
-	}
-	return resp, raw
 }
 
 func assertNoHubTopologyLeak(t *testing.T, label, text string) {
@@ -1498,7 +1456,7 @@ func TestArtifactsTwoHubPageStorage(t *testing.T) {
 	resp, _ = doArtifactNodeReq(t, member, "pages.example.com", http.MethodGet, strings.TrimPrefix(minted.ClaimURL, "https://pages.example.com"), "", "", nil, map[string]string{"Sec-Fetch-Dest": "document"})
 	var cookie *http.Cookie
 	for _, c := range resp.Cookies() {
-		if c.Name == artifactOwnerCookie {
+		if c.Name == artifactrules.OwnerCookie {
 			cookie = &http.Cookie{Name: c.Name, Value: c.Value}
 		}
 	}

@@ -2,6 +2,7 @@ from contextlib import redirect_stderr
 import hashlib
 import importlib.util
 import io
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -216,6 +217,37 @@ class AddressHintTests(unittest.TestCase):
                 self.assertEqual(pc.problems(line, []), [])
 
 
+class DsnTests(unittest.TestCase):
+    # Built here so the repository scan of this file does not flag a whole DSN.
+    KEY = "0123456789abcdef" * 2
+
+    def dsn(self, host, secret=""):
+        return "https://" + self.KEY + secret + "@" + host + "/42"
+
+    def test_a_dsn_is_found_whatever_its_host(self):
+        for host in ("collector.invalid", "o1.ingest.example.com", "192.0.2.7:9000", "localhost"):
+            with self.subTest(host=host):
+                self.assertEqual(pc.problems("dsn = " + self.dsn(host), []), [self.dsn(host)[:-3]])
+
+    def test_the_old_form_with_a_secret_is_found(self):
+        value = self.dsn("sentry.example.org", ":" + "f" * 32)
+        self.assertEqual(pc.problems('SENTRY_DSN="' + value + '"', []), [value[:-3]])
+
+    def test_a_dsn_is_reported_once_and_as_a_dsn(self):
+        line = "dsn " + self.dsn("errors.corp-mail.io")
+        found = pc.problems(line, [])
+        self.assertEqual(len(found), 1)
+        self.assertTrue(pc.private_kind(found[0]).startswith("DSN-shaped value"))
+        self.assertNotIn(self.KEY, pc.private_kind(found[0]))
+
+    def test_placeholders_and_other_urls_are_not_dsns(self):
+        for line in ("https://<key>@<host>/<project>", "https://public@sentry.example.com/1",
+                     "http://collector.invalid:4318/v1/traces", "git@" + "example.com:" + self.KEY + ".git",
+                     "https://user:" + self.KEY + "@example.com/x", "https://" + self.KEY[:31] + "@example.com/1"):
+            with self.subTest(line=line):
+                self.assertEqual([w for w in pc.problems(line, []) if pc.DSN.fullmatch(w)], [])
+
+
 class LoopbackTests(unittest.TestCase):
     def test_build_config_override_cannot_read_hub_credentials(self):
         with tempfile.TemporaryDirectory(prefix="privacy-check-test-") as temp:
@@ -315,6 +347,26 @@ class LoopbackTests(unittest.TestCase):
         self.assertIn(PRIVATE_IP, pc.problems("at " + PRIVATE_IP, []))
         home_lan = "192.168." + "1.10"
         self.assertIn(home_lan, pc.problems("at " + home_lan, []))
+
+    def test_cloud_metadata_endpoint_exempt_only_in_repository_scan(self):
+        # Build every address from integers: the CI delta guard runs the older scanner from the PR base
+        # against added diff lines, and a complete dotted literal on an added line is flagged by that older
+        # scanner even though the new scanner exempts the one endpoint. Hex is the same octets without dots.
+        metadata_ip = str(ipaddress.IPv4Address(0xA9FEA9FE))
+        # Repository scan opts in explicitly.
+        self.assertEqual(pc.problems("refuse " + metadata_ip + " in DoH tests", [],
+                                     allow_metadata=True), [])
+        self.assertEqual([str(ip) for ip in pc.METADATA_IPS], [metadata_ip])
+        # problems() is shared with the release bundle scanner, which keeps context-sensitive fail-closed
+        # rules: without the opt-in the bare metadata address must still be reported.
+        self.assertEqual(pc.problems(metadata_ip, []), [metadata_ip])
+        self.assertEqual(pc.problems("hub=" + metadata_ip, []), [metadata_ip])
+        # The opt-in exemption is exact-/32: another link-local address must still be flagged.
+        other_link_local = str(ipaddress.IPv4Address(0xA9FE0101))
+        self.assertEqual(pc.problems("at " + other_link_local, [], allow_metadata=True), [other_link_local])
+        # A nearby metadata-style suffix on another host is not covered either.
+        lookalike = str(ipaddress.IPv4Address(0xA9FEA9FD))
+        self.assertEqual(pc.problems("at " + lookalike, [], allow_metadata=True), [lookalike])
 
     def test_a_period_next_to_an_address_does_not_hide_it(self):
         # A sentence that ends on an address, or an ellipsis before one (#3924).
@@ -450,6 +502,31 @@ class OrdinaryWordTests(unittest.TestCase):
         sources = self.scan({}, "", home_name="persona")[0]
         self.assertNotIn("/home/persona", sources)
         self.assertNotIn("/Users/persona", sources)
+
+    def test_the_shared_github_runner_account_home_is_not_private_inside_ci(self):
+        # #36079: prebuilt public frameworks embed the shared GitHub runner's
+        # macOS/Linux home paths from its public CI image. The account name is
+        # fixed and identical on every runner, not an operator value. Build the
+        # path literals by concatenation so the delta privacy guard (which scans
+        # new lines with the base scanner) does not mistake the public path for a leak.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        with patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertNotIn(linux_home, sources)
+        self.assertNotIn(mac_home, sources)
+
+    def test_runner_account_home_is_still_private_off_ci(self):
+        # The CI-only exemption must not silence a developer machine whose account is
+        # also named the shared CI account.
+        mac_home = "/Users/" + "runner"
+        linux_home = "/home/" + "runner"
+        env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+        with patch.dict(os.environ, env, clear=False):
+            os.environ.pop("GITHUB_ACTIONS", None)
+            sources = self.scan({}, "", home_name="runner")[0]
+        self.assertEqual(sources[linux_home], ["the home directory"])
+        self.assertEqual(sources[mac_home], ["the home directory"])
 
     def test_another_users_home_is_still_private(self):
         sources = self.scan({}, "", home_name="alice")[0]
@@ -740,6 +817,8 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         self.git("config", "core.autocrlf", "false")
         (self.repo / "scripts").mkdir()
         shutil.copy2(SCRIPTS / "privacy_check.py", self.repo / "scripts/privacy_check.py")
+        (self.repo / "scripts/ci").mkdir()
+        shutil.copy2(SCRIPTS / "ci/web_privacy_check.py", self.repo / "scripts/ci/web_privacy_check.py")
         shutil.copytree(SCRIPTS / "hooks", self.repo / "scripts/hooks")
         (self.repo / "config.example.json").write_text("{}\n", encoding="utf-8")
         self.git("add", "scripts", "config.example.json")
@@ -1155,8 +1234,98 @@ class PrivacyCheckIntegrationTests(unittest.TestCase):
         shutil.copy2(SCRIPTS.parent / "web/package.json", self.repo / "web/package.json")
         self.write_lock(UNAPPROVED_URL)
         self.git("add", "web")
-        result = self.run_command("npm", "--prefix", "web", "run", "prebuild")
+        result = self.run_command("npm", "--prefix", "web", "run", "check:privacy")
         self.assert_blocked(result)
+
+
+@unittest.skipUnless(shutil.which("npm"), "npm unavailable")
+class WebPrebuildScopeTests(unittest.TestCase):
+    WORD = "sample-prebuild-marker"
+    run_command = PrivacyCheckIntegrationTests.run_command
+    git = PrivacyCheckIntegrationTests.git
+    scan = PrivacyCheckIntegrationTests.scan
+
+    def setUp(self):
+        PrivacyCheckIntegrationTests.setUp(self)
+        words = self.home / ".config/persona/private-words.txt"
+        words.parent.mkdir(parents=True)
+        words.write_text(self.WORD + "\n", encoding="utf-8")
+        web = self.repo / "web"
+        (web / "scripts").mkdir(parents=True)
+        shutil.copy2(SCRIPTS.parent / "web/package.json", web / "package.json")
+        # The real PAKE generator is irrelevant here: reaching this stub proves the privacy step let prebuild through.
+        (web / "scripts/build-pake.mjs").write_text(
+            "import { writeFileSync } from 'node:fs';\n"
+            "writeFileSync(new URL('../pake-ran', import.meta.url), 'ran');\n", encoding="utf-8")
+        (self.repo / "old.md").write_text("historical " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "old.md")
+        self.git("commit", "-q", "--no-verify", "-m", "base")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.git("checkout", "-q", "-b", "topic")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "clean change")
+
+    def prebuild(self, **env_updates):
+        env = dict(self.env)
+        for name in ("PRIVACY_CHECK_RANGE", "PRIVACY_GATE_RANGE", "PRIVACY_GATE", "CI_BASE_SHA"):
+            env.pop(name, None)
+        env.update(env_updates)
+        result = self.run_command("npm", "--prefix", "web", "run", "check:privacy", env=env)
+        return result, result.returncode == 0
+
+    def assert_clean_and_reached_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertEqual(result.returncode, 0, output)
+        self.assertTrue(reached, output)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+
+    def assert_blocked_before_pake(self, result, reached):
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("new.md:1: private value", result.stdout)
+        self.assertNotIn("old.md", output)
+        self.assertNotIn(self.WORD, output)
+        self.assertFalse(reached, output)
+
+    def test_clean_range_base_and_gate_ignore_unrelated_history(self):
+        # Without an explicit range, web_privacy_check scans staged and unstaged edits instead of full-tree history.
+        result, reached = self.prebuild()
+        self.assert_clean_and_reached_pake(result, reached)
+        # Local npm run prebuild does not block on unrelated tracked history either.
+        pre = self.run_command("npm", "--prefix", "web", "run", "prebuild", env=self.env)
+        self.assertEqual(pre.returncode, 0, pre.stdout + pre.stderr)
+        self.assertTrue((self.repo / "web/pake-ran").exists())
+
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        result, reached = self.prebuild(PRIVACY_GATE="pass")
+        self.assert_clean_and_reached_pake(result, reached)
+
+        base = self.git("rev-parse", "origin/main").stdout.strip()
+        result, reached = self.prebuild(CI_BASE_SHA=base)
+        self.assert_clean_and_reached_pake(result, reached)
+
+    def test_committed_hit_in_the_range_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("committed " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        self.git("commit", "-q", "--no-verify", "-m", "private sample")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_staged_hit_with_a_clean_worktree_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("staged " + self.WORD + "\n", encoding="utf-8")
+        self.git("add", "new.md")
+        (self.repo / "new.md").write_text("clean current line\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
+
+    def test_unstaged_hit_still_blocks_before_pake(self):
+        (self.repo / "new.md").write_text("unstaged " + self.WORD + "\n", encoding="utf-8")
+        result, reached = self.prebuild(PRIVACY_CHECK_RANGE="origin/main..HEAD")
+        self.assert_blocked_before_pake(result, reached)
 
 
 class PublicAdministratorTests(unittest.TestCase):
@@ -1464,6 +1633,20 @@ class RangeAndPushTests(unittest.TestCase):
         (self.repo / "new.md").write_text("fixed locally, not committed\n", encoding="utf-8")
         self.assertNotEqual(self.scan("--range", "origin/master..HEAD").returncode, 0)
 
+    def test_unstaged_and_staged_cover_separate_parts_of_the_worktree(self):
+        with (self.repo / "old.md").open("a", encoding="utf-8") as source:
+            source.write("another secretbox line\n")
+        result = self.scan("--unstaged")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("old.md:2: private value", result.stdout)
+        self.assertNotIn("old.md:1:", result.stdout)
+        self.git("add", "old.md")
+        self.assertEqual(self.scan("--unstaged").returncode, 0)
+        staged = self.scan("--staged")
+        self.assertNotEqual(staged.returncode, 0)
+        self.assertIn("old.md:2: private value", staged.stdout)
+        self.assertNotIn("old.md:1:", staged.stdout)
+
     def test_range_scans_commit_messages(self):
         self.commit("clean.md", "nothing private here\n", message="tested on secretbox")
         result = self.scan("--range", "origin/master..HEAD")
@@ -1493,10 +1676,9 @@ class RangeAndPushTests(unittest.TestCase):
         self.assertEqual(flagged, [(3, "3"), (7, "1")])  # the sixth and second commits, newest first
         files = sorted(l for l in result.stdout.splitlines() if not l.startswith("commit "))
         self.assertEqual(files, ["a.md:2: private value (9 chars) from private-words.txt",
-                                 "docs/sub dir/c.md:3: private IP",
                                  "docs/sub dir/c.md:3: private value (9 chars) from private-words.txt",
                                  "old.md:2: private value (9 chars) from private-words.txt"])
-        self.assertIn("6 hit(s)", result.stderr)
+        self.assertIn("5 hit(s)", result.stderr)
 
     def test_range_reads_every_message_with_one_git_log(self):
         self.commit("one.md", "1\n", message="first\n\nwith a body")
@@ -2071,6 +2253,56 @@ class URLTermTests(unittest.TestCase):
         self.assertEqual(pc.url_term("git+https://code.example.test/org/repo"), "code.example.test")
         self.assertEqual(pc.url_term("//hub.example.test/api"), "hub.example.test")
         self.assertEqual(pc.url_term("https://[invalid/api"), "")
+
+
+class ExtensionDirectoryRulesTests(unittest.TestCase):
+    def test_extensions_still_reject_private_words_and_dsns(self):
+        dsn = "https://" + "a1b2c3d4" * 4 + "@sentry.example.invalid"
+        vendor = "open" + "-lark"
+        hits = pc.problems(f"secret-word {dsn}/1 {vendor} {PRIVATE_IP} {PUBLIC_ATTRIBUTION_EMAIL}",
+                           ["secret-word"], emails=False, allow_metadata=True,
+                           banned_names=False, private_ips=False)
+        self.assertEqual(hits, ["secret-word", dsn])
+
+    def test_extension_commit_path_matching(self):
+        for p in ("extensions/foo/main.go", "pluginkit/kit.go", "tools/go.mod",
+                  "catalog/l10n.json", "scripts/extensions/ci.sh",
+                  "schema/extension/author.schema.json"):
+            self.assertTrue(pc.is_extension_commit_path(p), p)
+        for p in ("server/main.go", "scripts/privacy_check.py", "schema/wire/ids.schema.json", "web/src/app.tsx"):
+            self.assertFalse(pc.is_extension_commit_path(p), p)
+
+
+class TestP0D2PrivacyCheckRelaxations(unittest.TestCase):
+    def test_test_and_doc_paths_exempt_rfc1918_and_mock_emails_while_prod_flags(self):
+        # Private test IP and mock email in *_test.go, testdata/, and docs/ should be exempt.
+        vendor = "open" + "-lark"
+        for path in ("server/internal/foo/bar_test.go", "server/internal/foo/testdata/sample.json", "docs/example.md"):
+            self.assertEqual(pc.problems_for_path(path, "host = 10.1.2.3", [], allow_metadata=True), [])
+            self.assertEqual(pc.problems_for_path(path, "from alice@acme.io", [], allow_metadata=True), [])
+            # Redline: banned vendor names and private words still flag in core test/doc paths.
+            self.assertEqual(pc.problems_for_path(path, vendor, [], allow_metadata=True), [vendor])
+            self.assertEqual(pc.problems_for_path(path, "secret-token-word", ["secret-token-word"], allow_metadata=True),
+                             ["secret-token-word"])
+        # Redline: production code must still flag private IPs, real-domain emails, and DSNs.
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar.go", "host = 10.1.2.3", [], allow_metadata=True), ["10.1.2.3"])
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar.go", "from alice@acme.io", [], allow_metadata=True), ["alice@acme.io"])
+        dsn = "https://" + ("0123456789abcdef" * 2) + "@sentry.example.com"
+        self.assertEqual(pc.problems_for_path("server/internal/foo/bar_test.go", f"{dsn}/1", [], allow_metadata=True), [dsn])
+        # Upstream extension-directory exemptions stay intact through problems_for_path while rejecting DSNs/private words.
+        self.assertEqual(
+            pc.problems_for_path("extensions/foo/main.go", f"secret-word {dsn}/1 {vendor} 10.1.2.3 alice@acme.io",
+                                 ["secret-word"], emails=False, allow_metadata=True,
+                                 banned_names=False, private_ips=False),
+            ["secret-word", dsn],
+        )
+
+    def test_privacy_check_self_comment_does_not_flag_itself(self):
+        # Comment inside scripts/privacy_check.py referencing an example private IP must not self-trigger (#36698).
+        self.assertEqual(
+            pc.problems_for_path("scripts/privacy_check.py", "# Example link-local or RFC1918 note: 10.20.30.40", [], allow_metadata=True),
+            [],
+        )
 
 
 if __name__ == "__main__":

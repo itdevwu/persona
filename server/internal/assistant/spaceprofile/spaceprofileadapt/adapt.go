@@ -6,12 +6,15 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/fail"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/domainkit/outcome"
 )
 
 var errSupervisor = errors.New(`supervisor: a conversation id ("" for none), without spaces`)
+var errListScopeSlug = errors.New("invalid space slug")
+var errListScopeExcluded = errors.New("space is outside list scope")
 
 // Record is one space profile's configuration data as plain text fields.
 type Record struct {
@@ -109,6 +112,15 @@ func (c *Catalog) OwnerSpaceSlug(cwd string) Record {
 	return owner
 }
 
+// WithDefaultWorkdirRoot returns the caller's track configuration with the shared Space workdir root filled in.
+// Returning the contract value keeps this adapter free of exported primitive results and effect pointers.
+func WithDefaultWorkdirRoot(c assistantwire.TrackKindConfig) assistantwire.TrackKindConfig {
+	if c.WorkDirRoot == "" {
+		c.WorkDirRoot = spaceprofile.WorkdirRootDefault().Wire()
+	}
+	return c
+}
+
 // CheckSupervisorJSON validates the raw JSON value of a track config_override's "supervisor" field: a JSON string that
 // is empty (none) or a conversation id of at most 200 bytes without whitespace.
 func CheckSupervisorJSON(raw string) error {
@@ -139,6 +151,18 @@ func DefaultScope(space string) spaceprofile.ListScope {
 		slug = spaceprofile.SlugMain()
 	}
 	return spaceprofile.DefaultListScope(slug)
+}
+
+// CheckListScope rejects an invalid slug or one outside scope.
+func CheckListScope(scope spaceprofile.ListScope, raw string) error {
+	slug, f := outcome.Unpack(SlugOf(raw))
+	if f != nil {
+		return errListScopeSlug
+	}
+	if !scope.Includes(slug) {
+		return errListScopeExcluded
+	}
+	return nil
 }
 
 // ResolveListScope resolves a list tool's scope and optional explicit space filter for callerSpace.

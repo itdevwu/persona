@@ -26,6 +26,8 @@ type fakeProvider struct {
 	series      []meetingwire.Occurrence // what a series' own occurrences, and a lookup by id, add (beyond the view)
 	calendarErr error
 	seriesErr   error
+	viewErr     error // only a calendar view read fails (a lookup by id still answers)
+	eventErr    error // only a lookup by id fails (a calendar view read still answers)
 	calendarAsk int
 	seriesAsk   int
 	eventAsk    int
@@ -116,6 +118,9 @@ func (p *fakeProvider) Calendar(_ context.Context, account string, from, to time
 	if p.calendarErr != nil {
 		return meetingwire.CalendarRead{}, p.calendarErr
 	}
+	if p.viewErr != nil {
+		return meetingwire.CalendarRead{}, p.viewErr
+	}
 	out := meetingwire.CalendarRead{Access: meetingwire.MeetingCalendarAccessReady}
 	for _, o := range p.calendar {
 		if o.End.After(from) && o.Start.Before(to) {
@@ -134,6 +139,9 @@ func (p *fakeProvider) Event(_ context.Context, account string, id meetingwire.M
 	}
 	if p.calendarErr != nil {
 		return meetingwire.Occurrence{}, "", p.calendarErr
+	}
+	if p.eventErr != nil {
+		return meetingwire.Occurrence{}, "", p.eventErr
 	}
 	for _, o := range append(slices.Clone(p.calendar), p.series...) {
 		if o.Event == id {
@@ -320,6 +328,7 @@ type fakeHost struct {
 	failSeal  bool
 	failReads int
 	readGate  chan struct{} // a read waits for it when set
+	puts      int           // the writes kept
 }
 
 func (h *fakeHost) Providers() []meetingwire.Provider {
@@ -361,7 +370,14 @@ func (h *fakeHost) PutSetting(_ context.Context, key string, v any) error {
 		return err
 	}
 	h.settings[key] = raw
+	h.puts++
 	return nil
+}
+
+func (h *fakeHost) writes() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.puts
 }
 
 func (h *fakeHost) SealSecret(plain string) (string, error) {
@@ -821,6 +837,191 @@ func TestSkipAndCancel(t *testing.T) {
 	}
 }
 
+type blockingJoinProvider struct {
+	*fakeProvider
+	inJoin      chan struct{}
+	releaseJoin chan struct{}
+	once        sync.Once
+}
+
+func (p *blockingJoinProvider) Join(ctx context.Context, order meetingwire.JoinOrder) (meetingwire.MeetingJoin, error) {
+	p.once.Do(func() {
+		close(p.inJoin)
+		<-p.releaseJoin
+	})
+	return p.fakeProvider.Join(ctx, order)
+}
+
+func TestSkipSeriesOccurrenceWhileHoldPending(t *testing.T) {
+	d1 := base.Add(2 * time.Hour)
+	week := 7 * 24 * time.Hour
+
+	t.Run("transient error then skip releases pending hold without retrying join", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) {
+			p.joinState = meetingwire.MeetingJoinStateWaiting
+			p.joinErr = errors.New("temporary provider outage")
+		})
+		r.setCalendar(
+			occ("k_1", "k_0", "Sync", d1, time.Hour, "888888888"),
+			occ("k_2", "k_0", "Sync", d1.Add(week), time.Hour, "888888888"),
+		)
+		b := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "k_1"}))
+
+		// Hand-over starts and fails transiently, leaving a pending hold with RetryAt.
+		r.at(d1.Add(-4 * time.Minute))
+		if h := r.svc.kept().holder; h == nil || h.State != holdPending || h.Inst.Event != "k_1" {
+			t.Fatalf("holder after transient join error = %+v, want holdPending for k_1", h)
+		}
+		if len(r.p.joined()) != 0 {
+			t.Fatalf("joins before skip = %d, want 0", len(r.p.joined()))
+		}
+
+		// Owner skips the occurrence shown while its hand-over is pending.
+		if _, err := r.svc.Skip(t.Context(), b.ID, ""); err != nil {
+			t.Fatalf("Skip: %v", err)
+		}
+		r.p.set(func(p *fakeProvider) { p.joinErr = nil })
+
+		// Even before RetryAt elapses, the next sweep releases the skipped hold instead of blocking.
+		r.at(d1.Add(-3*time.Minute - 30*time.Second))
+		if h := r.svc.kept().holder; h != nil {
+			t.Errorf("holder after skip before RetryAt = %+v, want nil", h)
+		}
+		if joins := r.p.joined(); len(joins) != 0 {
+			t.Errorf("retried join for skipped occurrence before RetryAt: %+v", joins)
+		}
+
+		// After RetryAt passes, the skipped occurrence must still never be joined.
+		r.at(d1.Add(-2 * time.Minute))
+		if joins := r.p.joined(); len(joins) != 0 {
+			t.Fatalf("joined skipped occurrence k_1 after RetryAt: %+v", joins)
+		}
+		if list := r.bookings(t); len(list) != 1 || list[0].Next == nil || list[0].Next.EventID != "k_2" {
+			t.Fatalf("bookings after skip = %+v, want next k_2", list)
+		}
+
+		// The following week's occurrence still joins normally.
+		r.at(d1.Add(week - 4*time.Minute))
+		if joins := r.p.joined(); len(joins) != 1 || joins[0].Event != "k_2" {
+			t.Fatalf("joins at k_2 = %+v, want single join for k_2", joins)
+		}
+	})
+
+	t.Run("skip while provider already accepted wait stops wait and releases hold", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) {
+			p.joinState = meetingwire.MeetingJoinStateWaiting
+			p.joinErr = errors.New("reply cut off")
+			p.joinTaken = true
+			p.slowStops = 1
+		})
+		r.setCalendar(
+			occ("k_1", "k_0", "Sync", d1, time.Hour, "888888888"),
+			occ("k_2", "k_0", "Sync", d1.Add(week), time.Hour, "888888888"),
+		)
+		b := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "k_1"}))
+
+		r.at(d1.Add(-4 * time.Minute))
+		h := r.svc.kept().holder
+		if h == nil || h.State != holdPending {
+			t.Fatalf("holder = %+v, want holdPending", h)
+		}
+		joinID := h.Join
+
+		if _, err := r.svc.Skip(t.Context(), b.ID, "k_1"); err != nil {
+			t.Fatalf("Skip: %v", err)
+		}
+		r.p.set(func(p *fakeProvider) { p.joinErr = nil })
+
+		// Next sweep stops the lingering wait and releases the pending hold without re-asking Join.
+		r.at(d1.Add(-2 * time.Minute))
+		if got := r.p.Holds(t.Context(), joinID); got != meetingwire.HoldNone {
+			t.Fatalf("provider hold after sweep = %v, want HoldNone", got)
+		}
+		if got := r.svc.kept().holder; got != nil {
+			t.Fatalf("holder after sweep = %+v, want nil", got)
+		}
+		if joins := r.p.joined(); len(joins) != 1 {
+			t.Fatalf("joins = %d, want 1 (must not re-ask Join)", len(joins))
+		}
+	})
+
+	t.Run("skip racing in-flight askJoin stops waiting join when settle runs", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) { p.joinState = meetingwire.MeetingJoinStateWaiting })
+		bp := &blockingJoinProvider{
+			fakeProvider: r.p,
+			inJoin:       make(chan struct{}),
+			releaseJoin:  make(chan struct{}),
+		}
+		r.host.mu.Lock()
+		r.host.providers = []meetingwire.Provider{bp}
+		r.host.mu.Unlock()
+		r.setCalendar(
+			occ("k_1", "k_0", "Sync", d1, time.Hour, "888888888"),
+			occ("k_2", "k_0", "Sync", d1.Add(week), time.Hour, "888888888"),
+		)
+		b := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "k_1"}))
+
+		r.clock.set(d1.Add(-4 * time.Minute))
+		sweepDone := make(chan struct{})
+		go func() {
+			defer close(sweepDone)
+			r.svc.Sweep(t.Context())
+		}()
+
+		<-bp.inJoin
+		// Skip runs while askJoin is in flight and before the provider registers the join:
+		// Skip's immediate stopNow sees HoldNone and drops the stop entry.
+		if _, err := r.svc.Skip(t.Context(), b.ID, "k_1"); err != nil {
+			t.Fatalf("Skip during in-flight askJoin: %v", err)
+		}
+		close(bp.releaseJoin)
+		<-sweepDone
+
+		joins := r.p.joined()
+		if len(joins) != 1 {
+			t.Fatalf("joins = %d, want 1", len(joins))
+		}
+		if got := r.p.Holds(t.Context(), joins[0].JoinID); got != meetingwire.HoldNone {
+			t.Fatalf("provider hold after racing skip+settle = %v, want HoldNone (skipped wait must be stopped)", got)
+		}
+		r.at(d1.Add(-3 * time.Minute))
+		if got := r.svc.kept().holder; got != nil {
+			t.Fatalf("holder after follow-up sweep = %+v, want nil", got)
+		}
+	})
+
+	t.Run("skip while pending when provider already joined keeps active meeting", func(t *testing.T) {
+		r := newRig(t)
+		r.p.set(func(p *fakeProvider) {
+			p.joinState = meetingwire.MeetingJoinStateJoined
+			p.joinErr = errors.New("reply cut off")
+			p.joinTaken = true
+		})
+		r.setCalendar(
+			occ("k_1", "k_0", "Sync", d1, time.Hour, "888888888"),
+			occ("k_2", "k_0", "Sync", d1.Add(week), time.Hour, "888888888"),
+		)
+		b := r.book(t, series(meetingwire.MeetingBookingRequest{Provider: "fake", EventID: "k_1"}))
+
+		r.at(d1.Add(-4 * time.Minute))
+		if _, err := r.svc.Skip(t.Context(), b.ID, "k_1"); err != nil {
+			t.Fatalf("Skip: %v", err)
+		}
+		r.p.set(func(p *fakeProvider) { p.joinErr = nil })
+
+		r.at(d1.Add(-2 * time.Minute))
+		if h := r.svc.kept().holder; h == nil || h.State != holdJoined {
+			t.Fatalf("holder = %+v, want holdJoined (meeting already in progress stays)", h)
+		}
+		if joins := r.p.joined(); len(joins) != 1 {
+			t.Fatalf("joins = %d, want 1", len(joins))
+		}
+	})
+}
+
 func TestATypedMeetingIsBookedAtItsStart(t *testing.T) {
 	r := newRig(t)
 	start := base.Add(3 * time.Hour)
@@ -935,5 +1136,141 @@ func TestNoProviderMeansOff(t *testing.T) {
 	}
 	if _, err := svc.Book(context.Background(), OwnerBooking(meetingwire.MeetingBookingRequest{Input: "123456789", Start: base})); !errors.Is(err, meetingwire.ErrOff) {
 		t.Fatalf("Book: %v", err)
+	}
+}
+
+func TestUpcomingDetailedIncludesLocationAttendeesAndRedactsPrivateEvents(t *testing.T) {
+	r := newRig(t)
+	inPerson := meetingwire.Occurrence{
+		Event:       "ev_room",
+		Title:       "Coffee 1:1",
+		Start:       base.Add(30 * time.Minute),
+		End:         base.Add(time.Hour),
+		IsOrganizer: true,
+		Location:    "Building 4 Room 202",
+		Attendees:   []string{"Jordan Chen", "Marcus Lin"},
+	}
+	privateEv := meetingwire.Occurrence{
+		Event:         "ev_private",
+		Title:         "SECRETEVENT therapy",
+		Start:         base.Add(2 * time.Hour),
+		End:           base.Add(3 * time.Hour),
+		Meeting:       "111222333",
+		Display:       "111 222 333",
+		OrganizerName: "SECRETORG Example",
+		Location:      "SECRETROOM clinic",
+		Attendees:     []string{"SECRETPERSON Example"},
+		Private:       true,
+	}
+	farFuture := meetingwire.Occurrence{
+		Event:    "ev_far",
+		Title:    "Quarterly Review",
+		Start:    base.Add(20 * 24 * time.Hour),
+		End:      base.Add(20*24*time.Hour + time.Hour),
+		Location: "Main Hall",
+	}
+	r.setCalendar(inPerson, privateEv, farFuture)
+
+	ownerView, err := r.svc.UpcomingDetailed(context.Background(), time.Time{}, 30, false)
+	if err != nil || len(ownerView.Events) != 3 {
+		t.Fatalf("owner UpcomingDetailed = %+v, %v", ownerView, err)
+	}
+	if ownerView.Events[0].Location != "Building 4 Room 202" || !slices.Equal(ownerView.Events[0].Attendees, []string{"Jordan Chen", "Marcus Lin"}) {
+		t.Fatalf("owner event location/attendees = %+v", ownerView.Events[0])
+	}
+	if ownerView.Events[1].Title != "SECRETEVENT therapy" || !ownerView.Events[1].Private {
+		t.Fatalf("owner private event should stay visible to owner: %+v", ownerView.Events[1])
+	}
+
+	// Extension callers holding appointments.read get 7-day busy blocks only (no details, no >7d events).
+	extView, err := r.svc.UpcomingDetailed(context.Background(), time.Time{}, 38, true)
+	if err != nil || len(extView.Events) != 2 {
+		t.Fatalf("extension UpcomingDetailed = %+v, %v", extView, err)
+	}
+	if !extView.Until.Equal(base.Add(7 * 24 * time.Hour)) {
+		t.Fatalf("extension until = %v, want +7d", extView.Until)
+	}
+	for i, ev := range extView.Events {
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ev.Provider != "fake" || ev.Start.IsZero() || ev.End.IsZero() {
+			t.Fatalf("busy block %d missing time/provider: %+v", i, ev)
+		}
+		if strings.Contains(string(raw), "SECRET") || strings.Contains(string(raw), "Coffee") ||
+			strings.Contains(string(raw), "Building 4") || strings.Contains(string(raw), "Jordan") ||
+			ev.EventID != "" || ev.Title != "" || ev.Location != "" || ev.OrganizerName != "" ||
+			ev.MeetingDisplay != "" || len(ev.Attendees) != 0 || ev.Private {
+			t.Fatalf("busy block %d leaked details: %s", i, raw)
+		}
+	}
+	// Passing from beyond +7d also returns no events for busyOnly callers.
+	farExt, err := r.svc.UpcomingDetailed(context.Background(), base.Add(15*24*time.Hour), 7, true)
+	if err != nil || len(farExt.Events) != 0 {
+		t.Fatalf("extension future from = %+v, %v, want 0 events", farExt, err)
+	}
+}
+
+func TestExtensionBusyOnlyReadDoesNotShrinkOwnerCalendarCache(t *testing.T) {
+	r := newRig(t)
+	nearEv := meetingwire.Occurrence{
+		Event:   "ev_near",
+		Title:   "Standup",
+		Start:   base.Add(2 * 24 * time.Hour),
+		End:     base.Add(2*24*time.Hour + 30*time.Minute),
+		Meeting: "111222333",
+		Display: "111 222 333",
+	}
+	midEv := meetingwire.Occurrence{
+		Event:   "ev_mid",
+		Title:   "Mid-Month Sync",
+		Start:   base.Add(12 * 24 * time.Hour),
+		End:     base.Add(12*24*time.Hour + time.Hour),
+		Meeting: "444555666",
+		Display: "444 555 666",
+	}
+	farEv := meetingwire.Occurrence{
+		Event:   "ev_far",
+		Title:   "Monthly Review",
+		Start:   base.Add(25 * 24 * time.Hour),
+		End:     base.Add(25*24*time.Hour + time.Hour),
+		Meeting: "777888999",
+		Display: "777 888 999",
+	}
+	r.setCalendar(nearEv, midEv, farEv)
+
+	ownerBefore, err := r.svc.UpcomingDetailed(context.Background(), time.Time{}, 30, false)
+	if err != nil || len(ownerBefore.Events) != 3 || !ownerBefore.Until.Equal(base.Add(30*24*time.Hour)) {
+		t.Fatalf("owner UpcomingDetailed before = %+v, %v", ownerBefore, err)
+	}
+	// Extension busy-only read (capped at 7 days) must not replace the owner's 30-day cache.
+	extView, err := r.svc.UpcomingDetailed(context.Background(), time.Time{}, 38, true)
+	if err != nil || len(extView.Events) != 1 || !extView.Until.Equal(base.Add(7*24*time.Hour)) {
+		t.Fatalf("extension UpcomingDetailed = %+v, %v", extView, err)
+	}
+	k := calKey{r.p.ID(), r.p.owner}
+	if _, ok := r.svc.cached(k, midEv.Event); !ok {
+		t.Fatalf("extension busy-only read evicted %s from owner calendar cache", midEv.Event)
+	}
+	if _, ok := r.svc.cached(k, farEv.Event); !ok {
+		t.Fatalf("extension busy-only read evicted %s from owner calendar cache", farEv.Event)
+	}
+	// Booking midEv uses the preserved owner cache without an extra provider Event() lookup.
+	_ = r.book(t, meetingwire.MeetingBookingRequest{
+		Provider: r.p.ID(),
+		EventID:  midEv.Event,
+		Repeat:   meetingwire.MeetingBookingRepeatOnce,
+	})
+	r.p.mu.Lock()
+	eventAsks := r.p.eventAsk
+	r.p.mu.Unlock()
+	if eventAsks != 0 {
+		t.Fatalf("provider Event() calls after extension read = %d, want 0 (cache preserved)", eventAsks)
+	}
+	// Owner read after extension read still returns the full 30-day horizon and all 3 events.
+	ownerAfter, err := r.svc.UpcomingDetailed(context.Background(), time.Time{}, 30, false)
+	if err != nil || len(ownerAfter.Events) != 3 || !ownerAfter.Until.Equal(ownerBefore.Until) {
+		t.Fatalf("owner UpcomingDetailed after = %+v, %v; want 3 events until %v", ownerAfter, err, ownerBefore.Until)
 	}
 }

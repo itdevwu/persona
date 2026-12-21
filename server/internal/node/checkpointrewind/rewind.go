@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -60,6 +61,20 @@ func fail(code, format string, args ...any) error {
 	return &rpc.Error{Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
+// notGit is the refusal for a folder outside a Git repository: typed (proto.CodeNotGit), so the caller can tell "this
+// session has no checkpoints" from a failure (#35821).
+func notGit() error { return &rpc.Error{Code: proto.CodeNotGit, Message: "not a Git repository"} }
+
+// noFolder is the refusal for a session whose folder is not there (a removed worktree) or not known: like notGit, it
+// tells the caller the session has no checkpoint (proto.CodeNoFolder, #36558).
+func noFolder(message string) error { return &rpc.Error{Code: proto.CodeNoFolder, Message: message} }
+
+// unreadable is the refusal for a Git command that could not read the checkpoints, with its reason
+// (proto.CodeCheckpointsUnreadable, #36558): a failure the apps can name, not an empty list.
+func unreadable(err error) error {
+	return &rpc.Error{Code: proto.CodeCheckpointsUnreadable, Message: "could not read the checkpoints: " + err.Error()}
+}
+
 // List reads the turn refs of a session, oldest first. A ref whose object is missing is left out rather than listed
 // as restorable.
 func List(ctx context.Context, p Port, session, cwd string) ([]map[string]any, error) {
@@ -70,7 +85,7 @@ func List(ctx context.Context, p Port, session, cwd string) ([]map[string]any, e
 		cwd = p.SessionCwd(session)
 	}
 	if cwd == "" {
-		return nil, errors.New("the session has no known folder")
+		return nil, noFolder("the session has no known folder")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -82,7 +97,7 @@ func List(ctx context.Context, p Port, session, cwd string) ([]map[string]any, e
 	defer unlock()
 	refs, err := refsOf(ctx, p.Git, root, session)
 	if err != nil {
-		return nil, err
+		return nil, unreadable(err)
 	}
 	out := make([]map[string]any, 0, len(refs))
 	for _, r := range refs {
@@ -122,7 +137,7 @@ func RestoreTurn(ctx context.Context, p Port, session string, turn int64, cwd st
 		cwd = p.SessionCwd(session)
 	}
 	if cwd == "" {
-		return nil, errors.New("the session has no known folder")
+		return nil, noFolder("the session has no known folder")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
@@ -134,7 +149,7 @@ func RestoreTurn(ctx context.Context, p Port, session string, turn int64, cwd st
 	defer unlock()
 	refs, err := refsOf(ctx, p.Git, root, session)
 	if err != nil {
-		return nil, err
+		return nil, unreadable(err)
 	}
 	var target *ref
 	for i := range refs {
@@ -169,31 +184,33 @@ func RestoreTurn(ctx context.Context, p Port, session string, turn int64, cwd st
 		"restored": restored, "removed": removed, "files": files, "at": time.Now().UTC()}, nil
 }
 
+// repository finds the Git repository of cwd. Its refusals are typed: a folder that is not there is noFolder, one
+// outside Git notGit, and a Git command that failed or ran out of time unreadable.
 func repository(ctx context.Context, p Port, cwd string) (root, gitDir, commonDir string, err error) {
 	dir, err := p.GitDir(cwd)
 	if err != nil {
-		return "", "", "", err
+		return "", "", "", unreadable(err)
 	}
 	if _, err := os.Stat(dir); err != nil {
-		return "", "", "", errors.New("folder is not there")
+		return "", "", "", noFolder("folder is not there")
 	}
 	out, err := p.Git(ctx, dir, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", "", "", errors.New("timed out")
+			return "", "", "", unreadable(errors.New("timed out"))
 		}
-		return "", "", "", errors.New("not a Git repository")
+		return "", "", "", notGit()
 	}
 	root = strings.TrimSpace(out)
 	if root == "" {
-		return "", "", "", errors.New("not a Git repository")
+		return "", "", "", notGit()
 	}
 	if gitDir, err = p.Git(ctx, root, nil, "rev-parse", "--absolute-git-dir"); err != nil {
-		return "", "", "", err
+		return "", "", "", unreadable(err)
 	}
 	gitDir = strings.TrimSpace(gitDir)
 	if commonDir, err = p.Git(ctx, root, nil, "rev-parse", "--git-common-dir"); err != nil {
-		return "", "", "", err
+		return "", "", "", unreadable(err)
 	}
 	commonDir = strings.TrimSpace(commonDir)
 	if !filepath.IsAbs(commonDir) {

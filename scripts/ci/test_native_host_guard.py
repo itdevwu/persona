@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from ui_governance import discovery, native_host_guard as guard, parity, slots
+from ui_governance import discovery, loom, native_host_guard as guard, parity, slots
 
 
 CATALOG = slots.local()
@@ -120,6 +120,35 @@ class NativeHosts(unittest.TestCase):
         reformatted = 'HStack { Button("New title") { app.openWeb("/settings") }.padding(8) }'
         atomic = 'Button("Send") { emit("send") } Button(title) { app.copy(value) }'
         self.assertEqual(guard.compare({path: button}, {path: reformatted + atomic}), [])
+
+    def test_registered_loom_shell_uses_shell_only_atomic_rule(self):
+        # sidebar.loom is a registered core Loom shell host (catalog.native_paths). A new retry
+        # button/tap must be reported under the narrow rule instead of the broad callback-name
+        # exemption; only close/dismiss stay name-atomic there.
+        sidebar = LOOM + 'sidebar.loom'
+        retry_button = 'Button("Retry") { emit("retry") }'
+        failures = guard.compare({}, {sidebar: retry_button})
+        self.assertTrue(any('retry' in f and sidebar in f for f in failures), failures)
+
+        retry_tap = 'Row(title: title).onTap { emit("retry") }'
+        failures = guard.compare({}, {sidebar: retry_tap})
+        self.assertTrue(any('retry' in f for f in failures), failures)
+
+        for dismiss in ('Button("Close") { emit("close") }', 'Button("Dismiss") { emit("dismiss") }'):
+            self.assertEqual(guard.compare({}, {sidebar: dismiss}), [], dismiss)
+
+        # An unregistered Loom screen keeps the historical broad verb exemption (retry omitted).
+        unregistered = LOOM + 'UnregisteredProbe.loom'
+        self.assertNotIn(unregistered, CATALOG.native_paths)
+        self.assertEqual(guard.compare({}, {unregistered: retry_button}), [])
+        self.assertEqual(guard.compare({}, {LOOM + 'settings.loom': retry_button}), [])
+
+        # The predicate is injectable and defaults to the broad matcher for backward compatibility.
+        source = guard.Source(retry_button, 'loom')
+        self.assertEqual(list(loom.actions(source)), [])
+        self.assertEqual(list(loom.actions(source, is_atomic=discovery.shell_atomic)), [('Button', 'retry')])
+        close_source = guard.Source('Button("Close") { emit("close") }', 'loom')
+        self.assertEqual(list(loom.actions(close_source, is_atomic=discovery.shell_atomic)), [])
 
     def test_all_native_slot_declarations_are_live(self):
         for path, scopes in CATALOG.builders.items():
@@ -599,17 +628,22 @@ class NativeHosts(unittest.TestCase):
         self.blocked(path, filtered, filtered.replace('this.messageMenuIds(message, entry === undefined)', 'ids'),
                      'messageMenuIds')
 
-    def test_secondary_menu_keeps_existing_null_actions_and_accepts_atomic_operations(self):
+    def test_secondary_menu_keeps_existing_null_actions_and_accepts_dismiss_only(self):
         path = TASKS + 'CoreTaskDetailScreen.kt'
         source = read(path)
         anchor = 'val actions = placement.menu(buildList {'
         self.assertIn(anchor, source)
-        for action in ('JAction(label, onClick = onRetry)', 'JAction(title, icon) { onCopy() }',
-                       'JAction(label, onClick = ::cancel)', 'JAction(label, onClick = { sheet.dismiss() })'):
+        # Managed shell hosts keep only the dismiss-only name exemption; a dismiss call that closes
+        # the sheet is still a harmless surface operation.
+        for action in ('JAction(label, onClick = { sheet.dismiss() })',
+                       'JAction(label, onClick = ::close)'):
             after = source.replace(anchor, anchor + ' add(null to ' + action + ')')
             self.assertEqual(guard.compare({path: source}, {path: after}), [])
-        for action in ('JAction(title, icon) { openTerminal() }', 'JAction(label, onClick = onExport)',
-                       'JAction(title, onClick = { export() })', 'JAction(label, onClick = onCopyReport)'):
+        # The broader verb family is rename-washable in a shell and must now be counted as a real action.
+        for action in ('JAction(label, onClick = onRetry)', 'JAction(title, icon) { onCopy() }',
+                       'JAction(label, onClick = ::cancel)', 'JAction(title, icon) { openTerminal() }',
+                       'JAction(label, onClick = onExport)', 'JAction(title, onClick = { export() })',
+                       'JAction(label, onClick = onCopyReport)'):
             self.mutate(path, anchor, ' add(null to ' + action + ')', 'null to JAction')
         before = 'add(null to JAction(label, icon) { openTerminal() })'
         self.blocked(path, before, before.replace('openTerminal', 'openFiles'), 'openFiles')
@@ -664,11 +698,47 @@ class NativeHosts(unittest.TestCase):
         self.blocked(path, new, new.replace('!choice.placed(layout)', 'false'), 'choice.placed')
 
     def test_body_controls_and_essential_paths(self):
-        for operation in ('onConfirm', 'cancel', 'dismiss', 'onRetry', 'onCopy', 'sendMessage', 'onApprove', 'pairDevice'):
+        # Registered shell app bars keep only the dismiss-only name exemption.
+        for operation in ('close', 'dismiss', 'onClose', 'handleDismiss'):
             self.assertFalse(guard.compare({}, {SCREEN: app_bar('Button(onClick = ' + operation + ') {}')}))
+        # The broad verb family used to be exempt; a shell callback named onConfirm/onStop/... is a
+        # rename-washed business action and must be counted as a new controlled entry.
+        for operation in ('onConfirm', 'cancel', 'onCancel', 'onRetry', 'onCopy', 'sendMessage',
+                           'onApprove', 'pairDevice', 'expand', 'onStop'):
+            failures = guard.compare({}, {SCREEN: app_bar('Button(onClick = ' + operation + ') {}')})
+            self.assertTrue(any(operation in failure for failure in failures),
+                            f"{operation} should be blocked in a shell: {failures}")
         self.blocked(CHAT, toolbar('Button { open() }'), toolbar('Button { export() }'), 'export')
         self.blocked(SCREEN, 'if (enabled) { Switch(checked, onCheckedChange = setMode) }',
                      'Switch(checked, onCheckedChange = setMode)', 'Switch')
+
+    def test_shell_rename_alias_cannot_wash_a_business_action(self):
+        # `val expand = onOpen` then `IconButton(onClick = expand)` is the SpacePro-style alias
+        # laundering: the guard must key on the shell-only rule and count `expand` as a real target.
+        alias = ('val expand = onOpen\n'
+                 'TopAppBar(title = { Text(name) }, actions = { '
+                 'IconButton(onClick = expand) { Icon(image) } })')
+        failures = guard.compare({}, {SCREEN: alias})
+        self.assertTrue(any('expand' in f for f in failures), failures)
+        # The same alias inside the registered SpacePro host path is strict too.
+        spacepro = 'android/spacepro/src/main/kotlin/persona/spacepro/ui/SpatialQuickSwitcher.kt'
+        spacepro_snippet = (
+            'fun Probe(onOpen: () -> Unit) {\n'
+            '    val expand = onOpen\n'
+            '    Row { IconButton(onClick = expand) { Icon(image) } }\n'
+            '}')
+        failures = guard.compare({}, {spacepro: spacepro_snippet})
+        self.assertTrue(any('expand' in f for f in failures), failures)
+        # Even a dismiss-shaped alias is not name-atomic unless its final segment is exactly
+        # close/dismiss: `val dismissSheet = ::dismiss` renames the target and is counted as a real
+        # action so the alias cannot launder it either. Only a direct close/dismiss target stays clean.
+        dismiss = ('val dismissSheet = ::dismiss\n'
+                   'TopAppBar(title = { Text(name) }, actions = { '
+                   'IconButton(onClick = dismissSheet) { Icon(image) } })')
+        self.assertTrue(any('dismissSheet' in f for f in guard.compare({}, {SCREEN: dismiss})))
+        direct_dismiss = ('TopAppBar(title = { Text(name) }, actions = { '
+                          'IconButton(onClick = { sheet.dismiss() }) { Icon(image) } })')
+        self.assertEqual(guard.compare({}, {SCREEN: direct_dismiss}), [])
 
     def test_extra_control_camel_case_regex(self):
         # An extra control is an uppercase-leading class name ending in a known
@@ -679,6 +749,68 @@ class NativeHosts(unittest.TestCase):
         for word in ('fooButton', 'NormalView'):
             with self.subTest(word=word):
                 self.assertFalse(guard.extra_control(word))
+
+    def test_display_collection_regex_names_only_ui_id_sets(self):
+        # The exact local `ids` list used by managed message/composer menus and the explicit
+        # UI action/menu/tool/shortcut/placement/slot/tab/button ID suffixes stay protected.
+        for owner in ('ids', 'menuIds', 'actionIds', 'toolIds', 'shortcutIds', 'placementIds',
+                      'slotIds', 'tabIds', 'buttonIds', 'messageMenuIds', 'actions', 'filters',
+                      'tools', 'menuItems', 'shortcuts', 'options', 'buttons', 'tabs',
+                      'interactions'):
+            with self.subTest(owner=owner):
+                self.assertTrue(guard.DISPLAY_COLLECTION_RE.search(owner))
+        # Generic state/transport and content-deduplication ID sets are not UI collections.
+        for owner in ('acceptedClientIds', 'mergedNoticeIds', 'clientIds', 'noticeIds',
+                      'requestIds', 'sessionIds'):
+            with self.subTest(owner=owner):
+                self.assertFalse(guard.DISPLAY_COLLECTION_RE.search(owner))
+
+    def test_display_edges_run_only_for_registered_hosts(self):
+        # A non-host state/transport file is discovered for page_actions but must not be read as
+        # a display/ordering collection (the acceptedClientIds false positive, #34850).
+        state_path = 'android/spacepro/src/main/kotlin/persona/spacepro/state/ProbeCoordinator.kt'
+        self.assertNotIn(state_path, CATALOG.native_paths)
+        state_edge = 'fun probe() { acceptedClientIds.add("client-1") }'
+        state_entries = guard.snapshot({state_path: state_edge}, CATALOG, guard.Source, {state_path})
+        self.assertFalse([entry for entry in state_entries if entry[1] == 'display'])
+        state_before = 'class Coordinator { private val acceptedClientIds = mutableSetOf<String>() }'
+        state_after = state_before + '\nfun track(id: String) { acceptedClientIds.add(id) }'
+        self.assertEqual(guard.compare({state_path: state_before}, {state_path: state_after}), [])
+
+        # The same display-edge machinery still guards a declared host.
+        host_edge = 'fun probe() { menuIds.add("core/menu/probe") }'
+        host_entries = guard.snapshot({SCREEN: host_edge}, CATALOG, guard.Source, set())
+        self.assertTrue([entry for entry in host_entries if entry[1] == 'display'])
+        self.blocked(SCREEN, '',
+                     'fun Probe() { val menuIds = mutableListOf<String>(); menuIds.add("core/menu/probe") }',
+                     'core/menu/probe')
+
+    def test_arkts_type_positions_are_not_rendered_controls(self):
+        type_only = '''
+export interface AgentBrandBadge { readonly icon: Resource }
+export type BrandBadgeAlias = AgentBrandBadge;
+export function agentBrandBadge(x: string): AgentBrandBadge { return {} as AgentBrandBadge }
+class BadgeList implements AgentBrandBadge {}
+class BadgeExt extends AgentBrandBadge {}
+'''
+        self.assertEqual(list(guard.page_actions(guard.Source(type_only, 'ets'), set())), [])
+        # Real invocations stay visible, including a component used as a colon-prefixed value.
+        for call in ('AgentBrandBadge({ brand: "x" })', 'SomeBadge()',
+                     'const box = { badge: AgentBrandBadge({ brand: "x" }) }'):
+            with self.subTest(call=call):
+                self.assertTrue(list(guard.page_actions(guard.Source(call, 'ets'), set())), call)
+        # End-to-end on the reported design file: adding only type declarations is clean, while a
+        # genuine new component mount is still blocked.
+        path = ETS + 'design/AgentBrand.ets'
+        original = read(path)
+        type_addition = (
+            '\nexport interface AgentBrandBadge { icon: Resource; glyph: string }'
+            '\nexport function probeBadge(x: string): AgentBrandBadge { return {} as AgentBrandBadge }\n'
+        )
+        self.assertEqual(guard.compare({path: original}, {path: original + type_addition}), [])
+        self.blocked(path, original,
+                     original + '\n@Builder probeRender() { AgentBrandBadge({ brand: "x" }) }\n',
+                     'AgentBrandBadge')
 
     def _positional_entries(self, source):
         parsed = guard.Source(source, 'kt')
@@ -713,6 +845,63 @@ class NativeHosts(unittest.TestCase):
         pending_bare = 'fun probe() { setOnClickPendingIntent(R.id.refresh, pendingIntent) }'
         self.assertEqual(self._positional_entries(pending_bare),
                          [('probe', 'setOnClickPendingIntent', 'R.id.refresh', 'pendingIntent')])
+
+    def _tap_control_name(self, snippet, strict):
+        source = guard.Source('struct Probe { var body: some View { Color.clear' + snippet + ' } }', 'swift')
+        index = source.words.index('onTapGesture')
+        return guard.control(source, index, strict=strict)[1]
+
+    def test_swiftui_coordinate_tap_is_spatial_picking_outside_core_hosts(self):
+        # A chart/canvas/calendar tap that reads the coordinate point's x/y is spatial
+        # picking, the SwiftUI counterpart of Android pointerInput detectTapGestures,
+        # not a page-level optional control. Ordinary non-host files must pass.
+        chart_path = 'apple/Persona/DesignSystem/DataChart.swift'
+        coordinate_taps = (
+            # Exact shape added by PR #35151 DataChart.swift.
+            '.onTapGesture(coordinateSpace: .local) { point in '
+            'toggle(atX: point.x - plot.minX, width: plot.width) }',
+            # Anonymous $0 shorthand.
+            '.onTapGesture(coordinateSpace: .local) { select($0.x, width: proxy.size.width) }',
+            # Named parameter, multiple statements and a y read.
+            '.onTapGesture(coordinateSpace: .named(Self.space)) { p in '
+            'pickDay(day, UnitPoint(x: p.x / w, y: p.y / h)) }',
+            # Parenthesized named parameter reading y.
+            '.onTapGesture(coordinateSpace: .local) { (point) in toggle(point.y) }',
+        )
+        for snippet in coordinate_taps:
+            with self.subTest(snippet=snippet):
+                source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+                self.assertEqual(guard.compare({chart_path: ''}, {chart_path: source_text}), [])
+                self.assertIsNone(self._tap_control_name(snippet, strict=False))
+
+    def test_swiftui_coordinate_tap_fail_closed_for_discarded_or_unused_point(self):
+        # Without coordinateSpace, with a discarded `_` point, or with a declared point
+        # that never reads x/y, the gesture is an ordinary business tap and stays counted.
+        chart_path = 'apple/Persona/DesignSystem/DataChart.swift'
+        ordinary_taps = (
+            '.onTapGesture { togglePanel() }',
+            '.onTapGesture(coordinateSpace: .local) { _ in openSecretSheet() }',
+            '.onTapGesture(coordinateSpace: .local) { point in openSecretSheet() }',
+            # A coordinate space alone does not make a gesture spatial if $0 is never read.
+            '.onTapGesture(coordinateSpace: .local) { openSecretSheet() }',
+        )
+        for snippet in ordinary_taps:
+            with self.subTest(snippet=snippet):
+                source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+                failures = guard.compare({chart_path: ''}, {chart_path: source_text})
+                self.assertTrue(failures, snippet)
+                self.assertIsNotNone(self._tap_control_name(snippet, strict=False))
+
+    def test_swiftui_coordinate_tap_stays_blocked_in_registered_core_hosts(self):
+        # Registered core shell hosts are strict: the coordinate-pick exemption never
+        # applies there, even when the closure genuinely reads point.x/y.
+        host = CHAT
+        self.assertIn(host, CATALOG.native_paths)
+        snippet = '.onTapGesture(coordinateSpace: .local) { point in toggle(atX: point.x) }'
+        self.assertIsNotNone(self._tap_control_name(snippet, strict=True))
+        source_text = 'struct Probe { var body: some View { Color.clear' + snippet + ' } }'
+        failures = guard.compare({host: ''}, {host: source_text})
+        self.assertTrue(any('onTapGesture' in failure and 'toggle' in failure for failure in failures), failures)
 
     def test_positional_actions_reject_short_and_lookalike_sources(self):
         for source in (

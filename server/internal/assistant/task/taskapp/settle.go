@@ -587,6 +587,19 @@ func AllStoppedBackground(c proto.Session, now time.Time) (latest time.Time, wai
 	return latest, false
 }
 
+// AgentSettled checks the turn and any remaining background work. Only a
+// verified wait can waive the background check independently of a report.
+func AgentSettled(c proto.Session, reportedDone bool, reportAt time.Time, waiting bool) bool {
+	if SessionSettleVeto(c, time.Now()) || SessionPendingWorkVeto(c) || c.Status != proto.StatusDone && c.Status != proto.StatusIdle {
+		return false
+	}
+	if (c.State == proto.StateWorking || todoruntime.BackgroundRunning(c)) &&
+		!BackgroundLeftOver(c, reportedDone, reportAt) && !waiting {
+		return false
+	}
+	return true
+}
+
 // BackgroundLeftOver reports whether a finished turn left only shells that no longer hold up the
 // task (#16418). Daemons never count as leftover shells.
 func BackgroundLeftOver(c proto.Session, reportedDone bool, reportAt time.Time) bool {
@@ -1285,16 +1298,6 @@ func FilterTaskRouteAgents(agents []proto.Session, restricted bool, liveOf func(
 		live = slices.DeleteFunc(live, func(c proto.Session) bool { return c.Capabilities != nil && !c.Capabilities.Send })
 	}
 	return live, last
-}
-
-// HasLivePeer reports whether any session in agents is not a ProvenStoppedRow.
-func HasLivePeer(agents []proto.Session) bool {
-	for _, c := range agents {
-		if !ProvenStoppedRow(c) {
-			return true
-		}
-	}
-	return false
 }
 
 // ReceiptResolution classifies how an interrupted receipt was resolved given its todo state.

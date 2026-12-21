@@ -2,6 +2,7 @@
 // its card is in view, and Close Plan. Read on every render of the chat, so it stays on the first screen; the card and
 // the pill themselves (PlanCard.tsx) load on demand.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useState, type RefObject } from "react";
+import { onDemand } from "../../lib/on-demand";
 import type { Segment } from "../../lib/turns";
 import type { PlanInfo } from "../../lib/types";
 import { hubPlan, hubPlanList, isPlanOfTwo, isTaskStep, stepPlan, type PlanList, type Todo } from "../../lib/work-groups";
@@ -71,6 +72,8 @@ export interface SessionPlanFallbackOptions {
   hasMore?: boolean;
   /** True when the turn is actively working (a live `Session.plan` can arrive before its transcript item). */
   working?: boolean;
+  /** True when the owner has an outgoing/pending send not yet echoed into `segs`. */
+  pendingOwner?: boolean;
 }
 
 function sessionPlanTodos(info: PlanInfo): Todo[] {
@@ -80,8 +83,24 @@ function sessionPlanTodos(info: PlanInfo): Todo[] {
   }));
 }
 
-function activeDuringFollowUp(plan: LatestPlan, working: boolean): LatestPlan {
+function isSupervisionSegment(seg: Segment | undefined): boolean {
+  if (!seg) return false;
+  return Boolean(seg.supervision || seg.user?.source?.kind === "supervision" || seg.user?.injected?.state === "supervise");
+}
+
+function isSourcedLaterRound(seg: Segment): boolean {
+  const u = seg.user;
+  return Boolean(u && !u.from && !u.queued && u.source && u.source.kind !== "notice" && u.injected?.kind !== "task_notice");
+}
+
+function segmentStartMs(seg: Segment): number {
+  const raw = seg.user?.ts ?? seg.start ?? seg.answer?.ts ?? "";
+  return raw ? Date.parse(raw) : NaN;
+}
+
+function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment[], pendingOwner = false): LatestPlan {
   if (!working || !plan.superseded || plan.done >= plan.total) return plan;
+  if (!pendingOwner && segs?.length && isSupervisionSegment(segs[segs.length - 1])) return plan;
   if (plan.todos.some((todo) => todo.status === "in_progress") || plan.done > 0) {
     return { ...plan, superseded: false };
   }
@@ -92,7 +111,7 @@ function activeDuringFollowUp(plan: LatestPlan, working: boolean): LatestPlan {
  *  sent no list (`session`), or where no plan call appears in the loaded tail window while earlier history exists or
  *  the turn is actively working; none when the session has no plan of two or more items or when the loaded segments
  *  explicitly cleared the plan. Its items are the hub's window of at most twelve around the step in progress, so the
- *  step comes from the counts. While a follow-up turn is actively working, an unfinished plan with progress or an
+ *  step comes from the counts. While a user follow-up turn is actively working, an unfinished plan with progress or an
  *  in-progress step stays un-superseded so the floating pill does not disappear mid-task. */
 export function withSessionPlan(
   plan: LatestPlan | undefined,
@@ -100,7 +119,8 @@ export function withSessionPlan(
   opts?: SessionPlanFallbackOptions,
 ): LatestPlan | undefined {
   const working = Boolean(opts?.working);
-  if (plan && !plan.session) return activeDuringFollowUp(plan, working);
+  const pendingOwner = Boolean(opts?.pendingOwner);
+  if (plan && !plan.session) return activeDuringFollowUp(plan, working, opts?.segs, pendingOwner);
   if (!plan) {
     if (!info || !opts || !(opts.hasMore || working)) return undefined;
     if (opts.segs && hasPlanCallInSegments(opts.segs)) return undefined;
@@ -108,15 +128,22 @@ export function withSessionPlan(
     const todos = sessionPlanTodos(info);
     const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
     if (!isPlanOfTwo(list)) return undefined;
-    // If earlier unloaded turns exist and the loaded tail includes a user turn, treat the fallback plan as belonging
-    // to an earlier turn so it stays visible only while actively executing, not when idle/abandoned.
-    const superseded = Boolean(opts.hasMore && opts.segs?.some(startsTurn));
-    return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working);
+    // If earlier unloaded turns exist and the loaded tail shows a user turn, a supervision round, or a non-notice
+    // sourced round strictly past `info.at`, mark the off-window plan superseded while leaving other synthetic rows open.
+    const plannedAt = info.at ? Date.parse(info.at) : NaN;
+    const tailHasLaterRound = Boolean(opts.segs?.some((seg) => {
+      if (startsTurn(seg)) return true;
+      const segMs = segmentStartMs(seg);
+      if (isSupervisionSegment(seg)) return !Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs > plannedAt;
+      return isSourcedLaterRound(seg) && Number.isFinite(plannedAt) && Number.isFinite(segMs) && segMs > plannedAt;
+    }));
+    const superseded = Boolean(opts.hasMore && tailHasLaterRound);
+    return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working, opts.segs, pendingOwner);
   }
   if (!info) return undefined;
   const todos = sessionPlanTodos(info);
   const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
-  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working) : undefined;
+  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working, opts?.segs, pendingOwner) : undefined;
 }
 
 /** A message the user wrote starts a turn of their own; what Persona typed in, another session sent, a supervision round
@@ -126,99 +153,27 @@ function startsTurn(seg: Segment): boolean {
   return !!u && !u.injected && !u.from && !u.source && !u.queued && !seg.supervision;
 }
 
-/** Whether the plan card `id` is out of the scroll view (scrolled past, not reached, or not drawn at all). */
+/** What usePlanOutOfView watches with (PlanCard.tsx watchPlan): it loads with the plan's chip and pill, off the first
+ *  screen. */
+export const planWatch = onDemand(() => import("./PlanCard"));
+
+/** Whether the plan `id`'s chip in its exchange's header (`data-plan-id`, PlanCard.tsx PlanChip) is out of the scroll view
+ *  (scrolled past, not reached, or not drawn at all). Not out while what watches it loads (the pill loads with it). */
 export function usePlanOutOfView(scroller: RefObject<HTMLDivElement | null>, id?: string): boolean {
   const [out, setOut] = useState(false);
   // the chat's scroller can be drawn again in a new element (the page wraps it differently once it knows the agent has a
   // terminal to switch to): watch the one on the page, not the first one seen
   const [sc, setSc] = useState<HTMLDivElement | null>(null);
+  const watch = planWatch.useModule(Boolean(id));
   useLayoutEffect(() => {
     if (scroller.current !== sc) setSc(scroller.current);
   });
   useEffect(() => {
-    // a scroller with nothing in it yet is watched too: its content box comes later (watchBody)
-    if (!sc || !id) return setOut(false);
-    const find = () => sc.querySelector(`[data-plan-id="${CSS.escape(id)}"]`);
-    return typeof IntersectionObserver === "undefined" ? watchByScroll(sc, find, setOut) : watchByIntersection(sc, id, find, setOut);
-  }, [sc, id]);
+    // a scroller with nothing in it yet is watched too: its content box comes later
+    if (!sc || !id || !watch) return setOut(false);
+    return watch.watchPlan(sc, id, setOut);
+  }, [sc, id, watch]);
   return out;
-}
-
-/** Calls `changed` when the chat's content box (the scroller's first child) changes size, or is replaced by a new one,
- *  which is watched from then on. */
-function watchBody(sc: Element, changed: () => void): () => void {
-  let body = sc.firstElementChild;
-  const ro = new ResizeObserver(changed);
-  if (body) ro.observe(body);
-  const mo = typeof MutationObserver === "undefined" ? null : new MutationObserver(() => {
-    if (sc.firstElementChild === body) return;
-    if (body) ro.unobserve(body);
-    body = sc.firstElementChild;
-    if (body) ro.observe(body);
-    changed();
-  });
-  mo?.observe(sc, { childList: true });
-  return () => {
-    ro.disconnect();
-    mo?.disconnect();
-  };
-}
-
-/** The browser says when the card enters or leaves the view, so a scroll or a growing chat queries nothing and reads no
- *  layout (reading the rect of a card in an exchange that content-visibility skips lays that exchange out once the chat's
- *  width changed, #2485). Edge-adjacent counts as intersecting, the same rule as the measuring fallback. The card is
- *  looked for again only once the one watched left the DOM, or while none is drawn: the body's ResizeObserver sees a card
- *  that came or went; a card redrawn at the same size in view sends its last report as it leaves; one redrawn at the same
- *  size out of view sends none (it was not intersecting and still is not), so a scroll checks that the watched card is
- *  still in the DOM, which reads no layout, and looks for the new one at most once. */
-function watchByIntersection(sc: Element, id: string, find: () => Element | null, setOut: (out: boolean) => void): () => void {
-  let el: Element | null = null;
-  const current = () => el?.isConnected && el.getAttribute("data-plan-id") === id;
-  const refind = () => {
-    if (current()) return;
-    if (el) io.unobserve(el);
-    el = find();
-    // not drawn (inside a folded summary, or folded away by the hub with the work around it): the pill is where it shows
-    if (!el) return setOut(true);
-    io.observe(el);
-  };
-  // entries of a card no longer watched may still be queued: only the watched card's latest one counts
-  const io = new IntersectionObserver((entries) => {
-    const last = entries.findLast((e) => e.target === el);
-    if (!last) return;
-    if (current()) setOut(!last.isIntersecting);
-    else refind();
-  }, { root: sc });
-  // while none is drawn, a scroll looks for nothing: a card that comes back changes the body's size
-  const onScroll = () => {
-    if (el && !current()) refind();
-  };
-  refind();
-  sc.addEventListener("scroll", onScroll, { passive: true });
-  const unwatch = watchBody(sc, refind);
-  return () => {
-    sc.removeEventListener("scroll", onScroll);
-    unwatch();
-    io.disconnect();
-  };
-}
-
-/** Without IntersectionObserver (jsdom): measure the card against the view on every scroll and resize. */
-function watchByScroll(sc: Element, find: () => Element | null, setOut: (out: boolean) => void): () => void {
-  const check = () => {
-    const el = find();
-    if (!el) return setOut(true);
-    const r = el.getBoundingClientRect();
-    const v = sc.getBoundingClientRect();
-    setOut(r.bottom < v.top || r.top > v.bottom);
-  };
-  check();
-  sc.addEventListener("scroll", check, { passive: true });
-  const unwatch = watchBody(sc, check);
-  return () => {
-    sc.removeEventListener("scroll", check);
-    unwatch();
-  };
 }
 
 const todoStatus = (s?: string): Todo["status"] => (s === "completed" || s === "in_progress" ? s : "pending");

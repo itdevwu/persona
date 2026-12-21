@@ -11,6 +11,9 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/assistant/launcherlist"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
+	"github.com/nwverse/persona/server/internal/assistant/models/staleread"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -39,7 +42,7 @@ var assistantConfigDirs = []string{assistantConfigDirPrivate, AssistantConfigDir
 type ModelRecord struct {
 	Revision int64                      `json:"revision"`
 	Binding  assistantwire.ModelBinding `json:"binding"`
-	// Candidates: an extension's purpose only, what the user decided about its candidate models (model_candidates.go).
+	// Candidates is the purpose's optional ordered model fallback setting (model_candidates.go).
 	Candidates *CandidateSetting `json:"candidates,omitempty"`
 	// Role holds the supplementary fields of assistant.supervise. Its launch binding is Binding above.
 	Role *supervisionRole `json:"role,omitempty"`
@@ -61,6 +64,7 @@ type ModelProvider struct {
 	Machines        []string                `json:"machines,omitempty"`
 	Hidden          bool                    `json:"hidden,omitempty"`
 	HasKey          bool                    `json:"has_key,omitempty"`
+	Fallbacks       []proto.FallbackTarget  `json:"fallbacks,omitempty"`
 	PermissionModes proto.PermissionModeSet `json:"permission_modes,omitempty"`
 	Models          []proto.ProviderModel   `json:"models,omitempty"`
 	ModelSync       *gatewayModelSync       `json:"model_sync,omitempty"`
@@ -113,8 +117,8 @@ type ModelPurpose struct {
 	Fields               []string                               `json:"fields"`
 	ProviderIDs          []string                               `json:"provider_ids"`
 	ConfigDirs           []string                               `json:"config_dirs,omitempty"` // assistant only: the profiles its new conversations can start in
-	// Candidates (an extension's purpose only, #10398): its candidate models as the extension sends them, and as the
-	// user keeps, switches off or replaces them (model_candidates.go).
+	// Candidates is an API purpose's ordered fallback editor (model_candidates.go). An extension also sees its
+	// recently requested lists; a built-in purpose starts with only its binding.
 	Candidates *modelCandidates `json:"candidates,omitempty"`
 	// Usage is what the purpose's calls of the last 7 days added up to (model_usage.go); the list only, none without calls.
 	Usage *db.ModelUsage `json:"usage,omitempty"`
@@ -176,6 +180,19 @@ func (c *Component) UnlockModels() { c.models.Mu.Unlock() }
 
 // SetModelsSecret is the key the models seal launcher keys and derive channel key fingerprints with (secret.key).
 func (c *Component) SetModelsSecret(k *secretkey.Box) { c.models.secret = k }
+
+// PVactSigningKey derives the Feishu pvact callback HMAC key from the models secret box; nil (fail closed) when
+// the box or the derivation is unavailable. Kept here so the assistant root needs no extra Service field.
+func (c *Component) PVactSigningKey() []byte {
+	if c == nil || c.models.secret == nil {
+		return nil
+	}
+	key, err := c.models.secret.Derive("persona pvact callback v1", 32)
+	if err != nil {
+		return nil
+	}
+	return key
+}
 
 // SettingsView is what the models read of the assistant's settings (the root's Settings, in effect): the root builds it
 // with NewSettingsView (modelSettings). Its fields are the models' own to read.
@@ -438,8 +455,8 @@ func ModelRecordID(p ModelPurpose) string {
 type modelsState struct {
 	Mu sync.Mutex `json:"-"` // one change of the configuration at a time (and the test stores without compare-and-set)
 
-	secret *secretkey.Box // secret.key; a key made for this run only in tests
-	quotas quotaCache     // the launchers' quota, kept a minute (models_quota.go)
+	secret *secretkey.Box              // secret.key; a key made for this run only in tests
+	quotas staleread.Cache[quotaEntry] // the launchers' quota (models_quota.go)
 
 	CacheMu          sync.Mutex                        `json:"-"`
 	CacheAt          map[string]time.Time              `json:"-"`
@@ -464,7 +481,13 @@ type modelsState struct {
 	ZshrcRefreshing   bool                                 `json:"-"` // one background refresh fills the last-seen snapshot at a time
 	ZshrcRefreshAgain bool                                 `json:"-"` // a directory change or reconnect came during the refresh
 	// ZshrcSync: how each machine's list came in the last time they were asked (设置 › 模型供应商's 各台电脑).
-	ZshrcSync map[string]LauncherSync `json:"-"`
+	ZshrcSync           map[string]LauncherSync `json:"-"`
+	zshrcGen            uint64
+	zshrcMissAt         time.Time
+	zshrcMissStore      platform.Store
+	zshrcMissComparable bool
+
+	managedCache managedLaunchersCache
 
 	launcherRecoveryAt  map[[2]string]time.Time // machine and launcher, guarded by ZshrcMu
 	launcherRecoveryNow func() time.Time
@@ -490,8 +513,8 @@ func (c *Component) SaveModelRecord(ctx context.Context, id string, revision int
 	return c.WriteModelRecord(ctx, id, revision, b, nil, false)
 }
 
-// WriteModelRecord is saveModelRecord that also sets an extension purpose's candidate setting when setCandidates
-// (nil: the extension's own list); otherwise the stored setting is kept.
+// WriteModelRecord is saveModelRecord that also sets a purpose's candidate setting when setCandidates (nil: no
+// fallback list, or the extension's own list); otherwise the stored setting is kept.
 func (c *Component) WriteModelRecord(ctx context.Context, id string, revision int64, b assistantwire.ModelBinding, candidates *CandidateSetting, setCandidates bool, pool ...*proto.ExecutionPoolID) error {
 	var poolPatch *proto.ExecutionPoolID
 	if len(pool) > 0 {
@@ -514,7 +537,7 @@ func (c *Component) writeModelRecordSwitch(ctx context.Context, id string, revis
 	if poolPatch != nil {
 		r.Pool = *poolPatch
 	}
-	if id == PurposeSupervise || (!setCandidates && isExtensionPurpose(id)) || (poolPatch == nil && poolPurpose(id)) {
+	if id == PurposeSupervise || !setCandidates || (poolPatch == nil && poolPurpose(id)) {
 		var old ModelRecord
 		if _, err := st.Setting(ctx, ModelRecordKey(id), &old); err != nil {
 			return err
@@ -634,6 +657,9 @@ func catalogPluginPurpose(l i18n.Lang, id, name string) ModelPurpose {
 
 // legacyModelConfig reads the connection from the merged manager config and hello, before any purpose overrides.
 func (s *Component) legacyModelConfig(ctx context.Context, id string) ai.Config {
+	if !fallback.IsKnownLegacyProvider(id) {
+		return ai.Config{}
+	}
 	m := s.host.Hello(ctx).Models
 	c := m.AI
 	switch id {
@@ -724,7 +750,11 @@ func (s *Component) connectionProviders(ctx context.Context, launchers []ZshrcLa
 				FableModel: v.FableModel, SmallModel: v.SmallModel,
 			}})
 		}
-		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: v.HasKey, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
+		hasKey := v.HasKey
+		if kind == proto.KindFallback {
+			apiName, agent, hasKey = "", "", len(v.Fallbacks) > 0
+		}
+		out = append(out, ModelProvider{ID: "launcher." + v.Name, Name: cmp.Or(v.DisplayName, v.Name), Kind: kind, Source: v.Source, Agent: agent, API: apiName, ChatEffort: kind == "api" && apiName == "chat", Effort: v.Effort, Model: v.Model, Machines: v.Machines, Hidden: v.Hidden, HasKey: hasKey, Fallbacks: v.Fallbacks, PermissionModes: v.PermissionModes, Models: v.Models, ModelSync: v.ModelSync, ModelEfforts: ai.KnownConnectionEfforts(v.BaseURL, apiName), ModelAliases: aliases, builtinCompanion: v.builtinCompanion, companionMachines: v.companionMachines, modelRunMachines: v.ModelRunMachines, assistantMachines: v.assistantMachines, assistantCheckedMachines: v.assistantCheckedMachines, inboxMachines: v.inboxMachines, guestMachines: v.guestMachines})
 	}
 	if !slices.ContainsFunc(out, func(p ModelProvider) bool { return p.ID == "launcher.claude" }) {
 		p := ModelProvider{ID: "launcher.claude", Name: Mc(l, "provider_claude_default"), Kind: "launcher", Source: "builtin", Agent: "claude"}

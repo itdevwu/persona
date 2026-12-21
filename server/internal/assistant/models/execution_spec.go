@@ -89,15 +89,20 @@ type ExecDecl struct {
 	channelNotLoggedIn map[string]map[string]bool
 	// unhealthyPairs tracks (machine -> [][2]{runtime, channel}) from the same failing health source as machines_list.
 	// unhealthyPairKinds stores the corresponding LauncherHealth.Kind for each entry in unhealthyPairs[machine].
-	unhealthyPairs       map[string][][2]string
-	unhealthyPairKinds   map[string][]string
-	readonlyUnsupported  map[string][]string
-	modelAliases         map[execModelScope]execModelAliases
-	agyCatalogs          map[execModelScope][]proto.AgentModel
-	noAliasContextMarker map[string]bool
-	machineChannels      map[string]map[string]proto.ChannelSupply
-	unhydratedChannels   map[string]proto.ChannelSupply
-	skippedOwnService    map[execModelScope]bool
+	unhealthyPairs           map[string][][2]string
+	unhealthyPairKinds       map[string][]string
+	readonlyUnsupported      map[string][]string
+	enforcedReadonlyRuntimes map[string][]string
+	modelAliases             map[execModelScope]execModelAliases
+	agyCatalogs              map[execModelScope][]proto.AgentModel
+	failedModelProbes        map[execModelScope]bool
+	noAliasContextMarker     map[string]bool
+	machineChannels          map[string]map[string]proto.ChannelSupply
+	unhydratedChannels       map[string]proto.ChannelSupply
+	skippedOwnService        map[execModelScope]bool
+	// unhealthyPairRoutes holds, for each entry in unhealthyPairs[machine], its record when that fails only on one
+	// model (LauncherHealth.RouteModelOnly), else the zero record: a start asking for another model skips it.
+	unhealthyPairRoutes map[string][]LauncherHealth
 }
 
 func (d ExecDecl) channelOn(channel, machine string) proto.ChannelSupply {
@@ -120,10 +125,17 @@ func (d ExecDecl) Alias(name string) (ExecAlias, bool) {
 }
 
 // launcherFor is the launcher alias that runs runtime on channel, the first by name, for the records and clients
-// that still name launchers; "" when none does. It never decides whether a combination runs.
+// that still name launchers; "" when none does. With no alias on native:<runtime> it is the computer's own launcher
+// named as the runtime, a wrapper on its shell channel (wrapsOwnRuntime). It never decides whether a combination runs.
 func (d ExecDecl) launcherFor(runtime, channel string) string {
 	for _, a := range d.Aliases {
 		if a.Spec.Runtime == runtime && a.Spec.Channel == channel {
+			return a.Name
+		}
+	}
+	if runtime != "" && channel == proto.NativeChannel(runtime) {
+		if a, ok := d.Alias(runtime); ok && a.Spec.Runtime == runtime && a.Spec.Channel == proto.ShellChannel(runtime) &&
+			d.Channels[a.Spec.Channel].Kind == proto.ChannelExternalShell {
 			return a.Name
 		}
 	}

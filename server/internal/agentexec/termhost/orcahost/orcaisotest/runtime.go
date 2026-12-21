@@ -100,7 +100,7 @@ func Start(t *testing.T) *Runtime {
 		if time.Now().After(deadline) {
 			t.Fatal("timed out waiting for the isolated Orca server ready")
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(20 * time.Millisecond) // sleep-ok: bounded poll for the isolated Orca server readiness
 	}
 	// Anything in the test process that looks Orca up by ORCA_USER_DATA_PATH (TestMain points it at nothing) finds the
 	// temporary runtime.

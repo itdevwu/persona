@@ -6,19 +6,22 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/meetings"
 	"github.com/nwverse/persona/server/internal/meetingwire"
 )
 
 // The assistant's online meetings at any provider (docs/protocol/protocol.md "Meetings: joining and booking ahead"):
-// the routes the apps call to list the owner's upcoming meetings, send the assistant into one now, and book one (or a
-// whole repeating series) ahead, and the meetings_join feature that tells the apps they may. The meetings layer
+// the routes the apps call to list the owner's upcoming meetings, send the assistant into one now, book one (or a
+// whole repeating series) ahead, and set the owner's auto-join rules, and the meetings_join feature that tells the apps
+// they may. The meetings layer
 // (internal/meetings) does the work over the providers this build has (meetingProviders: each module's seam); the
 // manager keeps its bookings in its settings, sealed as its other secrets.
 
@@ -104,6 +107,8 @@ func (h *Manager) meetingsRoutes(api *http.ServeMux) {
 	api.HandleFunc("POST /api/v1/meetings/bookings", h.postMeetingsBooking)
 	api.HandleFunc("DELETE /api/v1/meetings/bookings/{id}", h.deleteMeetingsBooking)
 	api.HandleFunc("POST /api/v1/meetings/bookings/{id}/skip", h.postMeetingsBookingSkip)
+	api.HandleFunc("GET /api/v1/meetings/rules", h.getMeetingsRules)
+	api.HandleFunc("PUT /api/v1/meetings/rules", h.putMeetingsRules)
 }
 
 // meetingsCaller lets through only the owner's own signed-in apps (no pairing token, no extension, no answer-only
@@ -152,9 +157,30 @@ func readMeetingsBody(w http.ResponseWriter, r *http.Request, out any) bool {
 	return false
 }
 
+// meetingsUpcomingCaller lets through the owner's own signed-in apps as well as extension tokens on the owner's
+// manager granted appointments.read (which receive 7-day busy blocks only, with provider grant links stripped).
+func (h *Manager) meetingsUpcomingCaller(w http.ResponseWriter, r *http.Request) (isExt bool, ok bool) {
+	p := principalOf(r.Context())
+	switch {
+	case byOwnDevice(r.Context()) && p.Extension == "":
+		isExt = false
+	case p.Role == roleExtension && p.Extension != "" && slices.Contains(p.Scopes, extwire.ScopeAppointmentsRead) && !h.isMember():
+		isExt = true
+	default:
+		writeErrCode(w, http.StatusForbidden, codeMeetingsForbidden, i18n.Err("hub-meetings.forbidden"))
+		return false, false
+	}
+	if !h.meetingsOn() {
+		writeMeetingsErr(w, meetingwire.ErrOff)
+		return false, false
+	}
+	return isExt, true
+}
+
 // getMeetingsUpcoming is GET /api/v1/meetings/upcoming?days=&from=.
 func (h *Manager) getMeetingsUpcoming(w http.ResponseWriter, r *http.Request) {
-	if !h.meetingsCaller(w, r) {
+	isExt, ok := h.meetingsUpcomingCaller(w, r)
+	if !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -178,7 +204,7 @@ func (h *Manager) getMeetingsUpcoming(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), meetingsRequestTimeout)
 	defer cancel()
-	out, err := h.meetings().Upcoming(ctx, from, days)
+	out, err := h.meetings().UpcomingDetailed(ctx, from, days, isExt)
 	if err != nil {
 		if !errors.Is(err, meetingwire.ErrOff) {
 			h.logf("meetings: reading the owner's calendar: %v", err)
@@ -327,5 +353,46 @@ func (h *Manager) postMeetingsBookingSkip(w http.ResponseWriter, r *http.Request
 		writeMeetingsErr(w, err)
 		return
 	}
+	writeJSON(w, out)
+}
+
+// getMeetingsRules is GET /api/v1/meetings/rules: the owner's auto-join rules at each provider that can join now.
+func (h *Manager) getMeetingsRules(w http.ResponseWriter, r *http.Request) {
+	if !h.meetingsCaller(w, r) {
+		return
+	}
+	out, err := h.meetings().Rules(r.Context())
+	if err != nil {
+		writeMeetingsErr(w, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+// putMeetingsRules is PUT /api/v1/meetings/rules: the owner replaces their auto-join rules at a provider.
+func (h *Manager) putMeetingsRules(w http.ResponseWriter, r *http.Request) {
+	if !h.meetingsCaller(w, r) {
+		return
+	}
+	var req meetingwire.MeetingRuleSet
+	if !readMeetingsBody(w, r, &req) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), meetingsRequestTimeout)
+	defer cancel()
+	out, err := h.meetings().SetRules(ctx, req)
+	if err != nil {
+		writeMeetingsErr(w, err)
+		return
+	}
+	var on []string
+	for _, rule := range out.Rules {
+		if rule.On {
+			on = append(on, string(rule.Kind))
+		}
+	}
+	// Never the keywords: they may name a meeting.
+	h.auditBot(r.Context(), botRecord{action: auditMeetingsRules, detail: map[string]any{"provider": string(out.Provider), "on": on,
+		"include_private": out.IncludePrivate, "include_unanswered": out.IncludeUnanswered}})
 	writeJSON(w, out)
 }

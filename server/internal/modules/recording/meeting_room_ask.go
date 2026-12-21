@@ -8,12 +8,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
 	"github.com/nwverse/persona/server/internal/channel"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordingwire"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
 // Asking the room (docs/assistant/meeting-minutes.md "Asking the room"): in a room meeting POST …/ask is answered by
@@ -63,18 +64,22 @@ func (s *Recordings) answerInRoom(ctx context.Context, w *writers.Writers, id st
 // unavailable or over; while it is starting (or about to) it waits. False when ctx ended first.
 func (s *Recordings) roomVia(ctx context.Context, w *writers.Writers, id string) (string, bool) {
 	for {
-		changed := s.room.wait(id)
+		changed, unwait := s.room.wait(id)
 		m, r, err := w.MeetingRead(id)
 		if err != nil || m.Room == nil {
+			unwait()
 			return recordingwire.AskViaMaterial, true
 		}
 		switch m.Room.State {
 		case recordingwire.RoomReady:
+			unwait()
 			return recordingwire.AskViaRoom, true
 		case recordingwire.RoomUnavailable, recordingwire.RoomEnded, recordingwire.RoomDeleted:
+			unwait()
 			return recordingwire.AskViaMaterial, true
 		case "", recordingwire.RoomNone:
 			if !r.Attending() {
+				unwait()
 				return recordingwire.AskViaMaterial, true
 			}
 			s.meetingKick(id) // its room is about to start
@@ -83,11 +88,13 @@ func (s *Recordings) roomVia(ctx context.Context, w *writers.Writers, id string)
 		select {
 		case <-ctx.Done():
 			t.Stop()
+			unwait()
 			return "", false
 		case <-changed:
 		case <-t.C:
 		}
 		t.Stop()
+		unwait()
 	}
 }
 
@@ -151,7 +158,7 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, w *writers.Writers, id 
 		if !s.roomWaitFree(ctx, w, id, machine, session) {
 			return failAsk(a, askInterrupted)
 		}
-		attempt.Base = s.lastSeq(ctx, machine, session)
+		attempt.Base = s.h.LastSeq(ctx, machine, session)
 		text, src, failed := s.roomAskMessage(ctx, w, id, r, &a)
 		if failed != "" {
 			return failAsk(a, failed)
@@ -184,7 +191,7 @@ func (s *Recordings) answerRoomTurn(ctx context.Context, w *writers.Writers, id 
 			// own words for a failed request ("Not logged in · Please run /login") are no answer.
 			if failed := roomTurnError(row, found, attempt.SentAt, reading.Answer); failed != "" {
 				s.logf("recording %s: question %s: its room's turn failed: %s", short(id), a.ID, failed)
-				if te, _ := latestTurnError(row); te != "" && !s.h.TurnErrorTransient(row) {
+				if te, _ := latestTurnError(row); te != "" && !turnerr.TurnErrorTransient(row) {
 					s.roomCannotAnswer(w, id)
 				}
 				return failAsk(a, askModelError)
@@ -329,14 +336,6 @@ func roomAnswered(a recordingwire.LiveAsk, reply string, sources []recordingwire
 	return a
 }
 
-var (
-	mdLink    = lazyre.New(`\[([^\]]*)\]\([^)]*\)`)
-	mdHeading = lazyre.New(`(?m)^\s{0,3}(#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)`)
-)
-
-// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes.
-func stripMarkdown(s string) string {
-	s = mdLink.ReplaceAllString(s, "$1")
-	s = mdHeading.ReplaceAllString(s, "")
-	return s
-}
+// stripMarkdown is a reply without Markdown: links as their text, no headings, list marks or quotes. The rule is
+// livealgo.StripMarkdown (its patterns are precompiled with the standard library).
+func stripMarkdown(s string) string { return livealgo.StripMarkdown(s) }

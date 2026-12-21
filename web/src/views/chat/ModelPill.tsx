@@ -12,7 +12,7 @@
 // (#5033): the same pill over what the assistant's computer can run Persona chats on, its panel saying whether the chat
 // follows the default.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
-import { ComposerLayout } from "./composer-layout/host";
+import { ComposerLayout } from "../shell/chat/composer-layout/host";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
 import { onModelPicker, requestModelPicker, sessionLauncher, type ModelPickerIntent } from "../../lib/model-switch";
@@ -20,7 +20,7 @@ import { effortVariantBase, withoutEffortQualifier } from "../../lib/launcher-mo
 import { effortTitle } from "../../lib/session-actions";
 import { dropPick, launcherOffered, pickServiceTier, usePickedEffort, usePickedLauncher, usePickedModel, usePickedServiceTier, usePickedStartMachine } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
-import { launcherTitle } from "../../lib/provider-names";
+import { launcherTitle } from "../../lib/provider-titles";
 import { executionMachineId } from "../../lib/mesh";
 import { ASSISTANT_MODEL_PICK_FEATURE, ASSISTANT_START_SERVICE_TIER_FEATURE, assistantModelHost, assistantPickKey, assistantPillView, assistantSetup, canonicalLauncher, findAssistantLauncher, isExternalAssistantLauncher, resolveSpaceDispatchDefault, type AssistantChat } from "../../lib/assistant-models";
 import type { TrackDispatchDefaults } from "../../lib/tracks";
@@ -45,7 +45,7 @@ import { UltraMark } from "./Ultracode";
 // the panel (and what it is built from) loads on the pill's first tap, not with every chat's composer
 const SessionModelPanel = lazyOverlay(() => import("./SessionModelPanel").then((m) => m.SessionModelPanel));
 
-function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
+export function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
   if (!model || !effort) return model;
   // Before the catalog arrives, Antigravity can report only the variant ID and its effort: by its id
   // ("gemini-3-pro-high") or by its name for people ("Gemini 3 Pro High", #26534), the effort is said once.

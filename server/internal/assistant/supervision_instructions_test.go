@@ -243,7 +243,7 @@ func TestSupervisionBackgroundStartUsesBackgroundPolicy(t *testing.T) {
 	requireSupervisionOK(t, err)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	failSupervisionIf(t, len(f.sends) == 0, "background first start was not dispatched")
+	failSupervisionIf(t, len(f.sends) == 0 || f.sends[len(f.sends)-1]["follows_setting"] != true, "background first start was not dispatched as a supervisor (follows_setting)")
 	send := f.sends[len(f.sends)-1]
 	if send["session_id"] != "" && send["session_id"] != nil {
 		t.Fatalf("first start unexpectedly resumed %v", send["session_id"])
@@ -286,7 +286,7 @@ func TestRelayAcknowledgementAndSilentSupervisionInstructions(t *testing.T) {
 	setSettings(t, s, func(v *Settings) { v.MainSupervisesOwnTasks = &yes })
 	// #5732 does not start a new background supervisor. Use an existing legacy conversation to test its relay behavior.
 	withBackgroundBG1(t, s, f)
-	const acknowledgement = "`conversation_send` 中继只需确认时，在本对话写一行正文，不调用 `conversation_send` 回传"
+	const acknowledgement = "`conversation_send` 中继只需确认时，在本对话写一行正文，不回传"
 	const relayHeader = "只是确认收到就不要回"
 	const silent = "supervision_finish visibility=\"silent\""
 	for name, id := range map[string]string{"main": "conv1", "background": "bg1"} {

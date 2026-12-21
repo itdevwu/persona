@@ -1185,3 +1185,279 @@ func TestPlacementHealthIsScopedToTheNamedLauncher(t *testing.T) {
 	recheck.Draft = assistantwire.LaunchDraftInput{Machine: "box", Runtime: "claude", Channel: "shell:work"}
 	refused(recheck) // an explicit pair remains pinned
 }
+
+func TestEnforcedReadonlyAgyResolutionAndRefusal(t *testing.T) {
+	t.Run("companion agy with EnforceReadonly=true resolves FailClosedReadonly onto companion", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: true},
+			proto.Launcher{Name: "agy-wrapper", Agent: "agy", Source: "zshrc", EnforceReadonly: false},
+		)
+		h.settings.collaborationRoles = false
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		wire, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if err != nil {
+			t.Fatalf("expected enforced agy companion to resolve readonly, got %v", err)
+		}
+		if wire.Runtime != "agy" || wire.Host != "companion" || wire.Capability != "readonly" {
+			t.Fatalf("unexpected resolved wire: %+v", wire)
+		}
+		params := map[string]any{}
+		c.ApplyResolvedToParams(t.Context(), wire, params)
+		if params["enforce_readonly"] != true || params["host"] != proto.HostAgy {
+			t.Fatalf("unexpected ApplyResolvedToParams output: %v", params)
+		}
+
+		// Shell wrapper agy-wrapper on the same machine lacks EnforceReadonly and must still refuse readonly_unsupported.
+		_, _, errWrapper := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Launcher: "agy-wrapper", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(errWrapper) {
+			t.Fatalf("agy-wrapper without EnforceReadonly must fail closed with readonly_unsupported, got %v", errWrapper)
+		}
+
+		// Explicit terminal host herdr on the same machine must still refuse readonly_unsupported.
+		_, _, errHerdr := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Launcher: "agy", Host: proto.EngineHerdr, Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(errHerdr) {
+			t.Fatalf("agy on terminal host herdr must fail closed with readonly_unsupported, got %v", errHerdr)
+		}
+	})
+
+	t.Run("companion agy without EnforceReadonly refuses FailClosedReadonly", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: false},
+		)
+		h.settings.collaborationRoles = false
+		putRoleLaunchProfile(t, h, map[string]ModelTier{"light": {Launcher: "agy"}})
+
+		_, _, err := c.ResolveLaunch(t.Context(), LaunchResolveReq{
+			Draft:              assistantwire.LaunchDraftInput{Machine: "box", Preset: "light", Capability: "readonly"},
+			DraftFn:            launchadapt.DraftFromAgentStart,
+			EntryPoint:         "agent_start",
+			DescribePreset:     true,
+			FailClosedReadonly: true,
+			Caller:             assistantwire.LaunchCallerInput{Ceiling: "full", Outbound: "allowed"},
+		})
+		if !IsReadonlyRefusal(err) {
+			t.Fatalf("agy companion with EnforceReadonly=false must fail closed with readonly_unsupported, got %v", err)
+		}
+	})
+
+	t.Run("compatibleReadonlyTiers includes agy tier only when EnforceReadonly=true", func(t *testing.T) {
+		c, h := newRoleLaunchComponent(t,
+			proto.Launcher{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: true},
+		)
+		putRoleLaunchProfile(t, h, map[string]ModelTier{
+			"heavy": {Launcher: "claude"},
+			"fast":  {Launcher: "agy"},
+		})
+		tiers := c.compatibleReadonlyTiers(t.Context(), assistantwire.Device{ID: "box", Name: "box", Online: true}, true, "heavy",
+			[]proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: true}}, false, true)
+		if !slices.Contains(tiers, "fast (agy)") {
+			t.Fatalf("compatibleReadonlyTiers = %v, want fast (agy) when EnforceReadonly=true", tiers)
+		}
+
+		tiersNoCap := c.compatibleReadonlyTiers(t.Context(), assistantwire.Device{ID: "box", Name: "box", Online: true}, true, "heavy",
+			[]proto.Launcher{{Name: "agy", Agent: "agy", Source: "agy", EnforceReadonly: false}}, false, true)
+		if slices.Contains(tiersNoCap, "fast (agy)") {
+			t.Fatalf("compatibleReadonlyTiers = %v, must omit fast (agy) when EnforceReadonly=false", tiersNoCap)
+		}
+	})
+}
+
+func TestTaskSuccessorResolvesCurrentRole(t *testing.T) {
+	for _, tc := range []struct {
+		name, preset, source, want string
+		off, readonly              bool
+	}{
+		{"reselect role", "builder", "preset", "current", false, false},
+		{"previous plan supplied a model", "builder", "explicit", "current", false, false},
+		{"disabled", "builder", "preset", "previous", true, false},
+		{"unassigned", "", "preset", "previous", false, false},
+		{"removed", "removed", "preset", "", false, false},
+		{"role tightened", "reader", "preset", "current", false, false},
+		{"read only", "builder", "preset", "current", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			c, h := newRoleLaunchComponent(t)
+			h.settings.collaborationRoles = !tc.off
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "claude", Model: "current", DisplayName: "Builder"}, "reader": {Launcher: "claude", Model: "current", DisplayName: "Reader", Readonly: true}})
+			last := proto.Session{MachineID: "box", SessionID: "stopped", Cwd: "/code/app", Agent: "claude", Launcher: "claude"}
+			prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: tc.preset, Runtime: "claude", LegacyLauncher: "claude", Model: "previous", Sources: assistantwire.LaunchSourcesWire{Model: tc.source}}
+			last.PermissionMode = "bypassPermissions"
+			if tc.readonly {
+				prev.Capability = "readonly"
+
+			}
+			got, _, err := c.ResolveTaskSuccessor(ctx, assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", &prev, "", "", nil)
+			if tc.want == "" {
+				if err == nil {
+					t.Fatal("missing role accepted")
+				}
+				return
+			}
+			if err != nil || got.Model != tc.want || !tc.off && got.Preset != tc.preset {
+				t.Fatalf("successor launch = %+v, %v", got, err)
+			}
+			params := map[string]any{}
+			c.ApplyResolvedToParams(ctx, got, params)
+			if params["model"] != tc.want || params["cwd"] != last.Cwd {
+				t.Fatalf("start = %v", params)
+			}
+			if (tc.readonly || tc.preset == "reader") && (params["enforce_readonly"] != true || got.Capability != "readonly") {
+				t.Fatalf("lost read-only ceiling: %+v", got)
+			}
+		})
+	}
+}
+
+func TestTaskSuccessorPermissionIntent(t *testing.T) {
+	for _, tc := range []struct{ name, ceiling, mode, preset, wantCap, wantMode string }{
+		{"workspace plan", "workspace", "plan", "", "workspace", "plan"},
+		{"full plan", "full", "plan", "", "full", "plan"},
+		{"bare plan", "", "plan", "", "readonly", "plan"},
+		{"writable", "full", "bypassPermissions", "", "full", "bypassPermissions"},
+		{"tighter role", "full", "bypassPermissions", "plan", "readonly", "plan"},
+		{"read-only runtime bypass", "readonly", "bypassPermissions", "", "readonly", "plan"},
+		{"workspace ceiling", "workspace", "bypassPermissions", "", "workspace", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t)
+			h.settings.collaborationRoles = true
+			putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "claude", DisplayName: "Builder", PermissionMode: tc.preset}})
+			last := proto.Session{MachineID: "box", SessionID: "old", Agent: "claude", Launcher: "claude", Cwd: "/code/app", PermissionMode: tc.mode}
+			prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: "builder", Runtime: "claude", Capability: tc.ceiling}
+			r, _, err := c.ResolveTaskSuccessor(t.Context(), assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", &prev, "", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			params := map[string]any{}
+			c.ApplyResolvedToParams(t.Context(), r, params)
+			mode, _ := params["permission_mode"].(string)
+			if r.Capability != tc.wantCap || mode != tc.wantMode || (params["enforce_readonly"] == true) != (tc.wantCap == "readonly") {
+				t.Fatalf("resolved %+v, sent %v", r, params)
+			}
+		})
+	}
+}
+
+func TestTaskSuccessorPreservesReadonlyWithoutRole(t *testing.T) {
+	c, _ := newRoleLaunchComponent(t)
+	last := proto.Session{MachineID: "box", SessionID: "old", Agent: "claude", Launcher: "claude", Cwd: "/code/app", PermissionMode: proto.ModeBypass}
+	prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Runtime: "claude", Capability: "readonly", LegacyMode: proto.ModeBypass}
+	r, _, err := c.ResolveTaskSuccessor(t.Context(), assistantwire.Device{ID: "box", Online: true, Reachable: true}, last, "todo", "", &prev, "", "", nil)
+	params := map[string]any{"permission_mode": last.PermissionMode}
+	c.ApplyResolvedToParams(t.Context(), r, params)
+	if err != nil || r.Capability != "readonly" || params["enforce_readonly"] != true {
+		t.Fatalf("read-only successor: %+v, %v, %v", r, params, err)
+	}
+}
+
+func TestTaskSuccessorConfirmedPlan(t *testing.T) {
+	c, h := newRoleLaunchComponent(t)
+	h.settings.collaborationRoles = true
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "claude", DisplayName: "Builder", PermissionMode: "acceptEdits"}})
+	last := proto.Session{MachineID: "box", SessionID: "old", Cwd: "/code/app", PermissionMode: "plan", Agent: "claude", Launcher: "claude"}
+	target := assistantwire.Device{ID: "box", Online: true, Reachable: true}
+	for _, cap := range []string{"workspace", "full"} {
+		for _, role := range []string{"", "builder"} {
+			prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: role, Runtime: "claude", Capability: cap, LegacyMode: "plan"}
+			var fit StartAgent
+			r, _, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "", &prev, "plan", cap, &fit)
+			if err != nil || r.LegacyMode != "plan" || r.Capability != cap || !fit.SupportsPermissionMode("plan") {
+				t.Errorf("role %q, approved %s, got %+v, %v", role, cap, r, err)
+			}
+		}
+	}
+}
+
+func TestTaskSuccessorPreservesPlanAcrossCandidates(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"})
+	h.settings.collaborationRoles = true
+	putRoleLaunchProfile(t, h, map[string]ModelTier{"builder": {Launcher: "agy", DisplayName: "Builder", CandidatePolicy: CandidatePolicyOrdered, Candidates: []TierCandidate{{Launcher: "agy"}, {Launcher: "claude"}}}})
+	last := proto.Session{MachineID: "box", SessionID: "old", Cwd: "/code/app", PermissionMode: "plan", Agent: "claude", Launcher: "claude"}
+	prev := assistantwire.ResolvedLaunchWire{Machine: "box", Todo: "todo", Preset: "builder", Runtime: "claude", Capability: "workspace"}
+	target := assistantwire.Device{ID: "box", Online: true, Reachable: true}
+	got, pick, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "", &prev, "", "", nil)
+	if err != nil || got.Runtime != "claude" || got.Capability != "workspace" || got.LegacyMode != "plan" || pick == nil || pick.Candidate != 1 {
+		t.Fatalf("fallback: %+v, %+v, %v", got, pick, err)
+	}
+	if _, _, err := c.ResolveTaskSuccessor(t.Context(), target, last, "todo", "agy", &prev, "", "", nil); err == nil {
+		t.Fatal("substituted a different runtime or dropped the plan requirement")
+	}
+}
+
+func TestResolveLaunchProbesFailingAgyCatalogOncePerRequest(t *testing.T) {
+	c, h := newRoleLaunchComponent(t, proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"}, proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"})
+	probes := 0
+	h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+		switch method {
+		case assistantwire.DeviceLaunchersList:
+			return map[string]any{"launchers": c.models.Zshrc[machine]}, nil
+		case assistantwire.DeviceLaunchersModels:
+			if params.(map[string]any)["name"] == "agy" {
+				probes++
+			}
+			return nil, context.DeadlineExceeded
+		}
+		return nil, assistantwire.ErrNoDevice
+	})
+	for i := 1; i <= 2; i++ {
+		req := LaunchResolveReq{Draft: assistantwire.LaunchDraftInput{Machine: "box", Launcher: "agy", Model: "gemini-test"}, DraftFn: launchadapt.DraftFromHTTPSession}
+		wire, _, err := c.ResolveLaunch(t.Context(), req)
+		if err != nil || wire.LegacyLauncher != "agy" {
+			t.Fatalf("unexpected resolution %v, %v", wire, err)
+		}
+		if probes != i {
+			t.Fatalf("after %d starts, got %d catalog probes, want one per start", i, probes)
+		}
+	}
+}
+
+func TestAgentStartParamsSkipsUnrelatedModelDiscovery(t *testing.T) {
+	for _, selected := range []string{"codex", ""} {
+		t.Run("launcher="+selected, func(t *testing.T) {
+			c, h := newRoleLaunchComponent(t,
+				proto.Launcher{Name: "codex", Agent: "codex", Source: "zshrc"},
+				proto.Launcher{Name: "agy", Agent: "agy", Source: "zshrc"},
+				proto.Launcher{Name: "cursor", Agent: "cursor", Source: "zshrc"})
+			asked := map[string]bool{}
+			h.HandleCalls(func(_ context.Context, machine, method string, params any) (any, error) {
+				switch method {
+				case assistantwire.DeviceLaunchersList:
+					return map[string]any{"launchers": c.models.Zshrc[machine]}, nil
+				case assistantwire.DeviceLaunchersModels:
+					asked[params.(map[string]any)["name"].(string)] = true
+					return nil, context.DeadlineExceeded
+				}
+				return nil, assistantwire.ErrNoDevice
+			})
+			p := assistantwire.AgentStartParams{MachineID: "box", Params: map[string]any{"cwd": "/work", "launcher": selected, "model": "gpt-5.4"}}
+			got, _, _, err := c.ResolveHTTPStart(t.Context(), p, i18n.En)
+			if selected != "" && (err != nil || got.LegacyLauncher != "codex" || asked["cursor"] || asked["agy"]) {
+				t.Fatalf("explicit launch: %v %v probes=%v", got, err, asked)
+			}
+			if selected == "" && (!asked["cursor"] || !asked["agy"]) {
+				t.Fatalf("implicit route lost discovery: %v, %v", asked, err)
+			}
+		})
+	}
+}

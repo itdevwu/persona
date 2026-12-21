@@ -35,6 +35,12 @@ func (c *Component) HandleWave0S1(pattern string, fn http.HandlerFunc) {
 	c.handleWave0(assistantwire.Wave0S1TaskTwin, pattern, fn)
 }
 
+// HandleWave0Thread registers fn at the legacy /todos thread pattern and, when the Wave 0 C-class thread map names
+// it, at the /tasks/{id}/thread twin. The root thread registration stays an equal-line replacement (#34278).
+func (c *Component) HandleWave0Thread(pattern string, fn http.HandlerFunc) {
+	c.handleWave0(assistantwire.Wave0ThreadTaskTwin, pattern, fn)
+}
+
 // HandleWave0 consults both Wave 0 twin maps. The shared reconcile registrar emits S2 condition routes and S1
 // reconcile action routes, so one callback covers both batches.
 func (c *Component) HandleWave0(pattern string, fn http.HandlerFunc) {
@@ -181,5 +187,7 @@ func (c *Component) OwnerTaskID(w http.ResponseWriter, r *http.Request) (string,
 // Capabilities are the Core Task contracts the manager advertises to the hub.
 func Capabilities() []string {
 	return []string{assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskReadRoutes,
-		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch}
+		assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskInbox, assistantwire.CapabilityTaskSearch,
+		assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskRounds,
+		assistantwire.CapabilityTaskWriteAckV2}
 }

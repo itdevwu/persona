@@ -1,3 +1,5 @@
+//go:build !node_shard || node_codex
+
 package node
 
 import (
@@ -11,108 +13,19 @@ import (
 	"time"
 )
 
-func TestStripWinExtendedPath(t *testing.T) {
-	for _, tc := range []struct {
-		in   string
-		want string
-	}{
-		{`\\?\C:\Users\dev\.codex\sessions\rollout.jsonl`, `C:\Users\dev\.codex\sessions\rollout.jsonl`},
-		{`\\?\c:\Users\dev\.persona\assistant`, `c:\Users\dev\.persona\assistant`},
-		{`\\?\C:\`, `C:\`},
-		{`\\?\UNC\files\share\.codex\sessions\rollout.jsonl`, `\\files\share\.codex\sessions\rollout.jsonl`},
-		{`\\?\unc\files\share`, `\\files\share`},
-		{`\\?\UNC/files/share/dir/rollout.jsonl`, `\\files\share\dir\rollout.jsonl`},
-		{`//?/C:/Users/dev/.codex/sessions/rollout.jsonl`, `C:/Users/dev/.codex/sessions/rollout.jsonl`},
-		{`//?/UNC/files/share/.codex/sessions/rollout.jsonl`, `//files/share/.codex/sessions/rollout.jsonl`},
-		// Non-DOS verbatim / device / malformed / Unix paths must stay untouched so callers fail closed.
-		{`\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Users\dev`, `\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Users\dev`},
-		{`\\?\GLOBALROOT\Device\HarddiskVolume1\Users\dev`, `\\?\GLOBALROOT\Device\HarddiskVolume1\Users\dev`},
-		{`\\?\C:`, `\\?\C:`},
-		{`\\?\C:relative\foo`, `\\?\C:relative\foo`},
-		{`\\?\UNC\?\C:\Users\dev`, `\\?\UNC\?\C:\Users\dev`},
-		{`\\?\UNC\.\Volume{1234}\foo`, `\\?\UNC\.\Volume{1234}\foo`},
-		{`\\?\UNC\files`, `\\?\UNC\files`},
-		{`\\?\UNC\files\`, `\\?\UNC\files\`},
-		{`\\?\UNC\files\..\other`, `\\?\UNC\files\..\other`},
-		{`\\.\pipe\codex`, `\\.\pipe\codex`},
-		{`/Users/dev/.codex/sessions/rollout.jsonl`, `/Users/dev/.codex/sessions/rollout.jsonl`},
-		{`C:\Users\dev\.codex\sessions\rollout.jsonl`, `C:\Users\dev\.codex\sessions\rollout.jsonl`},
-		{"", ""},
-	} {
-		if got := stripWinExtendedPath(tc.in); got != tc.want {
-			t.Errorf("stripWinExtendedPath(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-}
-
-func TestCodexSameOrCompressedRolloutPathWinExtended(t *testing.T) {
-	const (
-		home      = `C:\Users\dev\.codex`
-		plain     = `C:\Users\dev\.codex\sessions\2026\12\14\rollout-2026-12-14T10-00-00-01961234-5678-7000-8000-000000000001.jsonl`
-		verbatim  = `\\?\` + plain
-		zst       = plain + ".zst"
-		uncHome   = `\\files\share\.codex`
-		uncPlain  = `\\files\share\.codex\sessions\2026\12\14\rollout-2026-12-14T10-00-00-01961234-5678-7000-8000-000000000001.jsonl`
-		uncVerb   = `\\?\UNC\files\share\.codex\sessions\2026\12\14\rollout-2026-12-14T10-00-00-01961234-5678-7000-8000-000000000001.jsonl`
-		guidPath  = `\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\Users\dev\.codex\sessions\rollout.jsonl`
-		plainPath = `Volume{01234567-89ab-cdef-0123-456789abcdef}\Users\dev\.codex\sessions\rollout.jsonl`
-	)
-
-	if !sameOrCompressedRolloutPath(plain, verbatim, home, home) {
-		t.Fatalf("expected verbatim rollout path %q to match registered %q", verbatim, plain)
-	}
-	if !sameOrCompressedRolloutPath(zst, verbatim, home, home) {
-		t.Fatalf("expected verbatim .jsonl %q to match compressed %q", verbatim, zst)
-	}
-	if !sameOrCompressedRolloutPath(verbatim, plain, home, home) {
-		t.Fatalf("expected registered verbatim %q to match plain %q", verbatim, plain)
-	}
-	if !sameOrCompressedRolloutPath(uncPlain, uncVerb, uncHome, uncHome) {
-		t.Fatalf("expected verbatim UNC %q to match %q", uncVerb, uncPlain)
-	}
-	if sameOrCompressedRolloutPath(plainPath, guidPath, home, home) {
-		t.Fatalf("volume GUID verbatim path %q must not be stripped into %q", guidPath, plainPath)
-	}
-}
-
 func TestCodexResolveRolloutPathStripsWinExtended(t *testing.T) {
-	const (
-		plain    = `C:\Users\dev\.codex\sessions\2026\12\14\rollout-2026-12-14T10-00-00-01961234-5678-7000-8000-000000000002.jsonl`
-		verbatim = `\\?\` + plain
-		zst      = plain + ".zst"
-	)
-
-	tmp := filepath.Join(t.TempDir(), "rollout.jsonl")
-	if err := os.WriteFile(tmp, []byte("{}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	info, err := os.Stat(tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	pass := newCodexListPass()
-	pass.statPath = func(p string) (os.FileInfo, error) {
-		if p == plain {
-			return info, nil
+	const plain = `C:\Users\dev\.codex\sessions\rollout-01961234-5678-7000-8000-000000000002.jsonl`
+	for _, want := range []string{plain, plain + ".zst"} {
+		pass := newCodexListPass()
+		pass.statPath = func(p string) (os.FileInfo, error) {
+			if p == want {
+				return os.Stat(".")
+			}
+			return nil, os.ErrNotExist
 		}
-		return nil, os.ErrNotExist
-	}
-	got, err := resolveCodexRolloutPath(verbatim, pass)
-	if err != nil || got != plain {
-		t.Fatalf("resolveCodexRolloutPath(%q) = (%q, %v), want (%q, nil)", verbatim, got, err, plain)
-	}
-
-	zstPass := newCodexListPass()
-	zstPass.statPath = func(p string) (os.FileInfo, error) {
-		if p == zst {
-			return info, nil
+		if got, err := resolveCodexRolloutPath(`\\?\`+plain, pass); err != nil || got != want {
+			t.Fatalf("got %q, %v, want %q", got, err, want)
 		}
-		return nil, os.ErrNotExist
-	}
-	got, err = resolveCodexRolloutPath(verbatim, zstPass)
-	if err != nil || got != zst {
-		t.Fatalf("resolveCodexRolloutPath(%q) compressed = (%q, %v), want (%q, nil)", verbatim, got, err, zst)
 	}
 }
 
@@ -270,7 +183,8 @@ func TestCodexRegisterAppThreadsHealsWinExtendedRegistryEntry(t *testing.T) {
 	)
 
 	n := remoteTestNode(t)
-	home := n.codexHome()
+	// Match the registry's home key on machines where /tmp is a symlink.
+	home := canonicalCodexHome(n.codexHome(), n.home)
 	id := codexSourceID(home, thread, n.codexInventory().LegacyHome)
 
 	// Seed an un-normalized registry entry and a cached SQLite row still holding \\?\...

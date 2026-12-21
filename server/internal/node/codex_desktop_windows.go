@@ -2,17 +2,15 @@ package node
 
 import (
 	"context"
-	"errors"
 	"net"
-	"os"
 	"runtime"
 	"unsafe"
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
 
-	"github.com/nwverse/persona/server/internal/node/codexdesktop"
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 )
 
 // The Codex App's bus on Windows (codex_desktop.go): the App's main process (ChatGPT.exe, package OpenAI.Codex) serves
@@ -22,81 +20,24 @@ import (
 // codexDesktopPipe is the App's bus. A variable for tests: none of them may reach the user's App.
 var codexDesktopPipe = `\\.\pipe\codex-ipc`
 
-// Recent builds expose the native thread queue without the legacy follower pipe.
-// A queue can accept a message, but cannot interrupt a turn on the follower bus.
-func codexDesktopAvailable(home string) bool {
-	return codexDesktopBusAvailable(home) || codexDesktopQueueCLI(home) != ""
+// Bridge the node-owned, test-redirectable pipe vars into the engine seams at call time.
+func init() {
+	cdx.CodexPipeName = func() string { return codexDesktopPipe }
+	cdx.CodexPipeUp = func(name string) bool { return codexPipeUp(name) }
 }
 
-func codexDesktopBusAvailable(home string) bool {
-	return home != "" && codexPipeUp(codexDesktopPipe) && codexGlobalStateExists(home)
-}
+func codexDesktopAvailable(home string) bool    { return cdx.CodexDesktopAvailable(home) }
+func codexDesktopBusAvailable(home string) bool { return cdx.CodexDesktopBusAvailable(home) }
 
-func runningCodexDesktopCLI(home string) string {
-	user, err := os.UserHomeDir()
-	if err != nil || !codexQueueDefaultHome(home, user) || !codexGlobalStateExists(home) {
-		return ""
-	}
-	handler := assocString("codex", assocStrAppID)
-	if handler == "" {
-		return ""
-	}
-	for _, p := range scanCodexProcesses() {
-		if !p.desktop || p.endpoint != "" || (p.home != "" && !codexQueueDefaultHome(p.home, user)) {
-			continue
-		}
-		if exe, err := processExecPath(p.pid); err == nil {
-			if cli := codexdesktop.BundledCLI(handler, uint32(p.pid), exe); cli != "" {
-				return cli
-			}
-		}
-	}
-	return ""
-}
-
-var codexDesktopQueueCLI = func(home string) string {
-	cli := runningCodexDesktopCLI(home)
-	if cli != "" {
-		if _, err := codexQueueHelp(context.Background(), cli, home); err == nil {
-			return cli
-		}
-	}
-	return ""
-}
+// Capture the engine defaults before the node installs its redirectable test seams.
+var codexDesktopQueueCLI = cdx.CodexDesktopQueueCLI
+var openCodexThread = cdx.OpenCodexThread
 
 var codexPipeSeen codexdesktop.PipeProbe
 var codexPipeUp = codexPipeSeen.Up
 
 func dialCodexDesktopBus(ctx context.Context, _ string) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, codexDesktopPipe)
-}
-
-// openCodexThread asks the App to open a thread (it comes to the front, showing it). A variable for tests.
-var openCodexThread = openCodexLink
-
-// openCodexLink opens codex://threads/<id> through the link the App's package registered — only when it did, so
-// nothing else gets the link. ShellExecute opens no console window.
-func openCodexLink(thread string) error {
-	if !codexLinkRegistered() {
-		return errors.New("codex:// is not registered")
-	}
-	return shellOpen("codex://threads/" + thread)
-}
-
-// codexLinkRegistered: codex:// is a URL protocol (HKEY_CLASSES_ROOT\codex has "URL Protocol") with a handler to
-// start. The App's package registers it as a packaged app's protocol: no shell\open\command, but an AppUserModelID
-// the shell activates.
-func codexLinkRegistered() bool {
-	k, err := registry.OpenKey(registry.CLASSES_ROOT, "codex", registry.QUERY_VALUE)
-	if err != nil {
-		return false
-	}
-	_, _, err = k.GetStringValue("URL Protocol")
-	k.Close()
-	if err != nil {
-		return false
-	}
-	return assocString("codex", assocStrAppID) != "" || assocString("codex", assocStrCommand) != ""
 }
 
 const (

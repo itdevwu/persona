@@ -272,6 +272,26 @@ func ReadTokenFileState(path string) (identity string, valid bool, exists bool) 
 	}
 }
 
+// DefaultSignIn answers the default account's sign-in for the profile list: its identity, whether it is signed in, and
+// where the sign-in is kept ("file" or "keychain"). A valid token file answers everywhere, and so does the macOS login
+// keychain. On Linux and Windows agy keeps a sign-in in the system keyring (Secret Service, Credential Manager), which
+// is not read here, so without a valid file the state is unknown, with no storage, rather than signed out with file
+// isolation, as the launcher check treats a missing file there (#19638, #37938). Forced file storage leaves the file as
+// the only place.
+func DefaultSignIn(tokenPath string, env []string, goos string, keychainStamp func() string) (identity string, signedIn proto.OptionalBool, storage string) {
+	identity, valid, _ := ReadTokenFileState(tokenPath)
+	if valid {
+		return identity, proto.BoolTrue, "file"
+	}
+	if keychain, ok := strings.CutPrefix(keychainStamp(), "keychain:"); ok && keychain != "none" && keychain != "" {
+		return keychain, proto.BoolTrue, "keychain"
+	}
+	if goos != "darwin" && FileStorageMode(env) != "force" {
+		return "", proto.BoolUnset, ""
+	}
+	return identity, proto.BoolFalse, "file"
+}
+
 // EffectiveSignInStamp resolves the canonical storage-agnostic sign-in identity for a warm agy worker, matching
 // integrations/antigravity/src/sign-in.ts so moving the same account between antigravity-oauth-token and the macOS
 // login keychain does not invalidate the worker. It uses the package-level GOOS and keychain seams.
@@ -329,16 +349,9 @@ func ParseToken(text string) (identity string, valid bool) {
 	if raw == "" {
 		return "content:" + SignInDigest(""), false
 	}
-	doc := raw
-	if rest, ok := strings.CutPrefix(raw, KeyringPrefix); ok {
-		b, err := base64.StdEncoding.DecodeString(rest)
-		if err != nil {
-			return "content:" + SignInDigest(raw), false
-		}
-		doc = strings.TrimSpace(string(b))
-		if doc == "" {
-			return "content:" + SignInDigest(raw), false
-		}
+	doc, ok := tokenDocument(raw)
+	if !ok {
+		return "content:" + SignInDigest(raw), false
 	}
 	var value struct {
 		Email        *string         `json:"id_token_email"`
@@ -364,6 +377,35 @@ func ParseToken(text string) (identity string, valid bool) {
 		return "content:" + SignInDigest(raw), strings.TrimSpace(at) != ""
 	}
 	return "content:" + SignInDigest(raw), false
+}
+
+// tokenDocument is a stored token's JSON text: raw itself, or its decoded value under the keyring prefix. ok is false
+// when that is empty or does not decode.
+func tokenDocument(raw string) (string, bool) {
+	if rest, ok := strings.CutPrefix(raw, KeyringPrefix); ok {
+		b, err := base64.StdEncoding.DecodeString(rest)
+		if err != nil {
+			return "", false
+		}
+		raw = strings.TrimSpace(string(b))
+	}
+	return raw, raw != ""
+}
+
+// TokenEmail is the email a stored agy token is signed in as (its id_token_email), or "" when it names none. Usage
+// keys an account by it (usagequota.AgyAccountKey) so every sign-in of one account, on any computer, is one account.
+func TokenEmail(text string) string {
+	doc, ok := tokenDocument(strings.TrimSpace(text))
+	if !ok {
+		return ""
+	}
+	var value struct {
+		Email *string `json:"id_token_email"`
+	}
+	if json.Unmarshal([]byte(doc), &value) != nil {
+		return ""
+	}
+	return strings.TrimSpace(Deref(value.Email))
 }
 
 // SignInIdentity is who a stored agy token belongs to: hashes of its email and refresh token (an access-token

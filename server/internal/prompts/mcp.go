@@ -41,6 +41,11 @@ type MCPData struct {
 
 // SOTATool returns the compact Assistant version of a tool with a distinct SOTA surface.
 func SOTATool(name, lang string) MCPTool {
+	return SOTAToolWithRoles(name, lang, false)
+}
+
+// SOTAToolWithRoles returns the compact Assistant version of a tool, enabling collaboration-role fields when roles is true.
+func SOTAToolWithRoles(name, lang string, roles bool) MCPTool {
 	path := map[string]string{
 		"agent_send": "mcp/agents/agent_send", "schedule_followup": "mcp/schedule/schedule_followup",
 		"task_dispatch":    "mcp/agents/task_dispatch",
@@ -57,7 +62,7 @@ func SOTATool(name, lang string) MCPTool {
 	if path == "" {
 		return Tool(name, lang)
 	}
-	tool, err := renderMCPTool(name, path, MCPData{Lang: lang, Sota: true})
+	tool, err := renderMCPTool(name, path, MCPData{Lang: lang, Sota: true, CollaborationRoles: roles})
 	if err != nil {
 		panic(err)
 	}
@@ -67,6 +72,11 @@ func SOTATool(name, lang string) MCPTool {
 // MCPLanguageGuidance is the shared suffix used by localized tool descriptions.
 func MCPLanguageGuidance(lang string) string {
 	return render("shared/mcp_language", MCPData{Lang: lang})
+}
+
+// MCPBrowserGroupGuidance renders the initialize guidance surfacing folded browser tools.
+func MCPBrowserGroupGuidance() string {
+	return render("shared/mcp_browser_group_hint", nil)
 }
 
 func mcpForLanguage(lang string) map[string]MCPTool {
@@ -82,6 +92,7 @@ func mcpForLanguage(lang string) map[string]MCPTool {
 
 var roleTools = map[string]string{
 	"task_plan":        "mcp/agents/task_plan",
+	"task_dispatch":    "mcp/agents/task_dispatch",
 	"agent_start":      "mcp/agents/agent_start",
 	"leader_task_plan": "mcp/leader/leader_task_plan",
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetlive"
+	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -102,16 +103,15 @@ func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interac
 	t.mu.Unlock()
 	cfg := s.settings(ctx)
 	in := assistantwire.TrayInput{Main: wireids.ConversationID(cfg.Main), BackgroundSupervisor: wireids.SessionID(cfg.BackgroundSupervisor), Interactions: ixs, Now: time.Now()}
-	var sessions []*proto.Session
-	for _, a := range slices.Concat(agents, quiet) {
-		sessions = append(sessions, a.Session)
-	}
 	plans := func(ids []string) []byte {
+		if st := s.store(); st != nil { // a plan is decoded again only once its row changed (#34657)
+			return traytell.PlanJSON(ctx, &s.fleet.live.trays, ids, st.TaskPlansByID, planFromRow)
+		}
 		plans, _ := s.taskPlanMap(ctx, ids)
 		b, _ := json.Marshal(plans)
 		return b
 	}
-	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, sessions, zoneOf(cfg.Timezone)) {
+	for _, ev := range s.fleet.live.trays.Round(gen, rows, plans, in, traytell.Sessions(agents, quiet), zoneOf(cfg.Timezone)) {
 		s.conversationEvent(ctx, string(ev.Conversation), assistantwire.ConversationTrayEvent{Type: assistantwire.ConversationTrayChanged, Conversation: ev.Conversation, Tray: ev.Tray})
 	}
 }
@@ -152,8 +152,8 @@ func (t *countsTodos) kept() opt.Option[assistantwire.TodoCounts] {
 // whose counts did not change tells nothing). Counts of to-dos read before the kept ones' last push are older and
 // change nothing.
 func (s *Service) todosCounted(gen uint64, p todoProjection, list []listedTodo) {
-	list = slices.Clone(list)                                          // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
-	rows := func() []byte { raw, _ := json.Marshal(list); return raw } // off the list-read path; the teller calls it only for a new generation
+	list = slices.Clone(list)                                   // the HTTP row pass still annotates its slice after this read; the lazy encode reads this copy
+	rows := traytell.CachedRows(&s.fleet.live.trays, gen, list) // one process-wide snapshot per to-do generation
 	t := &s.fleet.live.counts.todos
 	t.mu.Lock()
 	older := gen < t.gen

@@ -34,12 +34,15 @@ import (
 	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicecontrol"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extmgr/guestdm"
 	"github.com/nwverse/persona/server/internal/extmgr/jobrunner"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/mcpwait"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -118,6 +121,11 @@ type Options struct {
 	// TranscriptionChanged invalidates the assistant's availability cache after an extension registry change.
 	// It must not block or call back into the registry; nil means no observer.
 	TranscriptionChanged func()
+	// TranscriptionBridgeTarget resolves the owner's chosen transcription contribution ref and the installation
+	// identity that choice is pinned to, for the runtime-instance-scoped transcription stream seam (Wave C2c,
+	// Tracking #36339). The bridge verifies the pin against TranscriptionInstall before dialing. Nil makes the seam
+	// fail closed; the composition root wires this to the assistant's current choice.
+	TranscriptionBridgeTarget func(ctx context.Context) (ref, pinnedInstall string, err error)
 	// TracksChanged invalidates the headless track registry after extension contributions change.
 	TracksChanged func()
 	// MCPToolsChanged tells the assistant its extensions' tools may have changed, so running personad mcp processes
@@ -150,16 +158,25 @@ type Options struct {
 	// Lang and Timezone are the user's language and zone ("" when not known).
 	Lang     func() i18n.Lang
 	Timezone func() string
+	// PublicURL is the hub's web address as the hub runs with it now (its hello, #36081). hub.json's public_url as
+	// this process read it at its start is older when the address changed and only the hub was started again; nil,
+	// or "" (an older hub, or one with none): that copy.
+	PublicURL func() string
 	// Pages draws the assistant's pages (Dashboards, #15017) under the reserved extension id PagesExtension
 	// (pages_hook.go); nil: there are none (only the default manager has them).
 	Pages Pages
+	// OnSendFact receives settled send facts asynchronously strictly after DB persistence and outside locks.
+	OnSendFact func(connectorwire.SentAsUser, int64)
+	// DRQuarantine reports whether the manager is in disaster-recovery quarantine safe mode.
+	DRQuarantine func() bool
 	// LegacyUIPlaces filters the existing UI discovery feed at the Manager's export boundary.
 	LegacyUIPlaces func([]UIPlace) []UIPlace
 }
 
 // Manager is the extensions, connectors and bots as the manager runs them.
 type Manager struct {
-	localUsage machineUsageCache
+	connectorOAuth connectorOAuthStore
+	localUsage     machineUsageCache
 	// meetingsL: the meetings the assistant joins and books, at any provider (meetings_api.go).
 	meetingsL meetingsLayer
 	// handoffRulesMu: one change of the hand-off rules at a time (secret_handoff_rules.go).
@@ -171,8 +188,14 @@ type Manager struct {
 	inboxReads sourceReads
 	// errReports: the error reports' pipeline (error_reports.go).
 	errReports errorReports
+	// webSpans: each device's web spans this minute (web_telemetry.go).
+	webSpans webSpanBudget
+	// sdkEnvelopes: each device's Sentry SDK envelopes this minute (sdk_envelope.go).
+	sdkEnvelopes sdkEnvelopeBudget
 	// browserBackends: pluggable BrowserBackend registry for extension browser.machines / browser.run (#12866).
 	browserBackends browserRegistry
+	// cookieSync: ephemeral in-memory AES-256-GCM relay for cross-machine browser cookie sync (browser_cookies_sync.go).
+	cookieSync cookieSyncVault
 	// iphoneTurns: one iphone_do at a time per iPhone, across conversations (iphone.go, iphoneTurn).
 	iphoneTurns sync.Map
 	// iphoneFollowup: bounded follow-up status refreshes while a paired iPhone is "connecting" (iphone.go).
@@ -194,8 +217,11 @@ type Manager struct {
 	// inside the locked transition). Production leaves it nil.
 	mcpToolsKeyHook func(key string)
 
-	opts          Options
-	cfg           *Config
+	opts Options
+	cfg  *Config
+	// larkxPeerUser overrides the direct-chat peer lookup used by the
+	// same-source send guard; nil uses the concrete *db.DB inbox projection.
+	larkxPeerUser func(ctx context.Context, chatID string) (string, bool, error)
 	version       string
 	build         update.Build
 	logger        *log.Logger
@@ -255,21 +281,31 @@ type Manager struct {
 	imessageRestartTrace func(id string)
 	subs                 *subscriptions.Service // source subscriptions (subscriptions.go); nil until Run
 	// subsLive is subs once it runs, for the connectors' events, which start before it (connectorChanged).
-	subsLive         atomic.Pointer[subscriptions.Service]
-	connectorsOff    sync.Map // connector ID -> true for connectors that default to off
-	migrated         sync.Map
-	githubExt        githubExtREST
-	media            mediaCache
-	avatars          *remoteimage.Fetcher // the avatars route's (avatars.go)
-	mapTiles         *mapTiles            // the map tiles routes' (map_tiles.go)
-	recalls          recallLocks
-	jobProbes        jobProbes
-	extensions       *extensions
-	moduleUpdates    sync.Mutex // orders module reconciliation with extension startup
-	moduleSwitch     atomic.Pointer[moduleswitch.Set]
-	hostCLIMu        sync.Mutex
-	hostCLIState     *hostCLIState
-	extTokens        extTokens
+	subsLive      atomic.Pointer[subscriptions.Service]
+	connectorsOff sync.Map // connector ID -> true for connectors that default to off
+	migrated      sync.Map
+	githubExt     githubExtREST
+	media         mediaCache
+	avatars       *remoteimage.Fetcher // the avatars route's (avatars.go)
+	mapTiles      *mapTiles            // the map tiles routes' (map_tiles.go)
+	recalls       recallLocks
+	jobProbes     jobProbes
+	extensions    *extensions
+	moduleUpdates sync.Mutex // orders module reconciliation with extension startup
+	moduleSwitch  atomic.Pointer[moduleswitch.Set]
+	hostCLIMu     sync.Mutex
+	hostCLIState  *hostCLIState
+	extTokens     extTokens
+	// transcriptionBridge is the controlled per-run-instance transcription stream seam (Wave C2c); nil until
+	// StartTranscriptionBridge. It grants the recording extension run a bearer token over a local Unix socket.
+	transcriptionBridge *transcriptionBridge
+	// audioBridge is the Wave C2b in-place PCM range stream seam; nil until StartAudioBridge. Same per-run grant
+	// pattern, backed by the Core kb audio-range primitives.
+	audioBridge *audioBridge
+	// sessionBridge is the Wave C4a-1 meeting-session command/query seam; nil
+	// until StartSessionBridge. It binds the extension to the one resident
+	// meetingsessionapp.Service through its PortAdapter.
+	sessionBridge    *sessionBridge
 	legacyCalls      legacyCalls
 	lastLeaseRenewAt atomic.Int64 // unix nanos of last extensionLeaseLoop round (#18578)
 	uiPages          pageSessions
@@ -312,11 +348,14 @@ type Manager struct {
 	apiMux *http.ServeMux
 
 	// machines, byID: the computers (machines.go); fleetMu guards them.
-	fleetMu     sync.Mutex
-	machines    []*Machine
-	byID        map[string]*Machine
-	isMemberNow atomic.Bool
-	hello       atomic.Pointer[assistantwire.Hello]
+	fleetMu            sync.Mutex
+	machines           []*Machine
+	byID               map[string]*Machine
+	isMemberNow        atomic.Bool
+	drQuarantinedNow   atomic.Bool
+	drLocalQuarantined atomic.Bool
+	roleMemberApplied  atomic.Bool
+	hello              atomic.Pointer[assistantwire.Hello]
 
 	// cuaSessions is what is known of the Cua Driver session labels the computer tools call under (computer_session.go).
 	cuaSessions cuaSessionBook
@@ -418,6 +457,20 @@ func (h *Manager) logf(format string, args ...any) { h.opts.Logf(format, args...
 
 // ---- what the code moved from the hub asks of the hub's parts, here ----
 
+// publicURL is the hub's web address, which its links start with: the one the hub runs with now when it says
+// (Options.PublicURL), else hub.json's public_url as this process read it at its start; "" with neither.
+func (h *Manager) publicURL() string {
+	if h.opts.PublicURL != nil {
+		if u := strings.TrimSpace(h.opts.PublicURL()); u != "" {
+			return u
+		}
+	}
+	if h.cfg == nil {
+		return ""
+	}
+	return h.cfg.PublicURL
+}
+
 // userLang is the user's language (the hub's hello says it).
 func (h *Manager) userLang() i18n.Lang {
 	if h.opts.Lang != nil {
@@ -447,8 +500,48 @@ func (h *Manager) ownerName() string {
 	return ""
 }
 
-// isMember: this hub is a member of a mesh group (its center runs what runs once).
-func (h *Manager) isMember() bool { return h.isMemberNow.Load() }
+// isMember: this hub is a member of a mesh group (its center runs what runs once),
+// or DR quarantine safe mode is active (suppressing autonomous loops/bots until unquarantined).
+func (h *Manager) isMember() bool { return h.isMemberNow.Load() || h.drQuarantined() }
+
+type drQuarantineReader interface {
+	GetManagerDRQuarantine(ctx context.Context) (db.DRQuarantine, error)
+}
+
+func (h *Manager) drQuarantined() bool {
+	if h == nil {
+		return false
+	}
+	if h.opts.DRQuarantine != nil && h.opts.DRQuarantine() {
+		return true
+	}
+	return h.drQuarantinedNow.Load() || h.drLocalQuarantined.Load()
+}
+
+func (h *Manager) refreshLocalDRQuarantine(ctx context.Context) {
+	if h == nil || h.store == nil {
+		return
+	}
+	r, ok := h.store.(drQuarantineReader)
+	if !ok {
+		return
+	}
+	q, err := r.GetManagerDRQuarantine(ctx)
+	if err != nil {
+		// Fail closed on read error.
+		h.drLocalQuarantined.Store(true)
+		h.logf("dr: extmgr fail-closed quarantine: %v", err)
+		return
+	}
+	h.drLocalQuarantined.Store(q.Active)
+}
+
+// SetDRQuarantine overrides the local DR quarantine state (intended for tests).
+func (h *Manager) SetDRQuarantine(active bool) {
+	if h != nil {
+		h.drLocalQuarantined.Store(active)
+	}
+}
 
 func (h *Manager) sealKey(plain string) (string, error) { return h.secret.Seal(plain) }
 
@@ -576,7 +669,13 @@ func (h *Manager) waitInteraction(ctx context.Context, ix proto.Interaction) (pr
 		return proto.Resolution{}, errAssistantOffline
 	}
 	r, err := h.opts.Ask(ctx, ix)
-	if r.Allow != nil && *r.Allow && !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !devicecontrol.SupervisorAllowed(ix, r, time.Now()) && !proto.AutonomousAllowed(ix, r, time.Now()) {
+	autoIx := ix
+	if ix.Kind == proto.IxQuestion {
+		if kind, ok := mcpwait.InteractionKindFrom(ctx, ix.ID); ok && kind == proto.MCPWaitApproval {
+			autoIx.Kind = proto.IxPermission
+		}
+	}
+	if r.Allow != nil && *r.Allow && !r.UserAllowed() && !proto.MaintenanceAllowed(ix, r, time.Now()) && !devicecontrol.SupervisorAllowed(ix, r, time.Now()) && !proto.AutonomousAllowed(autoIx, r, time.Now()) {
 		r.Allow = nil
 	}
 	if proto.InternalMaintenanceApproval(ix) && r.Remembered {
@@ -624,7 +723,7 @@ func (h *Manager) waitPrepared(ctx context.Context, ix proto.Interaction, op app
 		return approval.Outcome{Text: op.Unanswered}, nil
 	}
 	switch {
-	case r.UserAllowed() || proto.AutonomousAllowed(ix, r, time.Now()):
+	case r.UserAllowed() || !op.OwnerOnly && proto.AutonomousAllowed(ix, r, time.Now()): // an OwnerOnly write takes the owner's own answer
 		text, err := op.Apply(ctx, r)
 		return approval.Outcome{Text: text}, err
 	case r.UserDenied():
@@ -721,6 +820,14 @@ func (h *Manager) modules() moduleswitch.Set {
 		}
 	}
 	return moduleswitch.Set{}
+}
+
+// notifySendFact dispatches a settled send fact via the configured non-blocking observer.
+func (h *Manager) notifySendFact(row connectorwire.SentAsUser, settledSeq int64) {
+	if h == nil || h.opts.OnSendFact == nil {
+		return
+	}
+	h.opts.OnSendFact(row, settledSeq)
 }
 
 // SyncModules applies the Assistant's published module choices, in the order of its settings writes.

@@ -1,5 +1,5 @@
-// Package routeownertest checks, through a real Hub fixture owned by the Hub integration tests, that the execution
-// checks naming a computer reach the manager that owns it (#33685).
+// Package routeownertest checks Hub route ownership through fixtures owned by the Hub integration tests: execution
+// checks naming a computer reach its manager (#33685), and declared API method+path routes preserve Core and receipts.
 //
 //persona:layer testkit
 package routeownertest
@@ -72,6 +72,8 @@ func do(t *testing.T, f Fixture, method, path, body, manager string) (int, strin
 		t.Fatal(err)
 	}
 	req.Header.Set("Authorization", "Bearer "+f.Token)
+	req.Header.Set("X-Persona-Client-Protocol", "2")
+	req.Header.Set("X-Persona-Min-Hub-Protocol", "1")
 	req.Header.Set("Content-Type", "application/json")
 	if manager != "" {
 		req.Header.Set(assistantwire.ManagerHeader, manager)

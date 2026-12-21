@@ -35,7 +35,7 @@ func (d *DB) PutConversationDeletionPages(ctx context.Context, machine, session 
 	}
 	row = sanitizedRow
 	var removed []string
-	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+	err = d.fencedWriteTx(ctx, "logical_conversations", func(ctx context.Context, tx pgx.Tx) error {
 		// The pages it kept for the owner go to Recently removed, and its drafts go, in the same transaction
 		// (Dashboards, #15017). First: the pages' lock comes before any setting row's (assistant_pages.go).
 		if machine != "" && session != "" {
@@ -177,4 +177,29 @@ func conversationAvailableTx(ctx context.Context, tx pgx.Tx, machine, session st
 		return ErrConversationDeleted
 	}
 	return nil
+}
+
+// conversationDeletionStatusTx ensures the deletion ledger row exists, takes its shared row lock once for the whole
+// transaction, and reports which of keys are deleted in a single read. SwapSearchStage used to call
+// conversationAvailableTx once per conversation (one round trip and one FOR SHARE query each); this batches the status
+// while holding the same shared lock, so a deletion cannot commit between the status read and the swap's writes.
+func conversationDeletionStatusTx(ctx context.Context, tx pgx.Tx, keys []SearchConversationKey) (map[SearchConversationKey]bool, error) {
+	if _, err := tx.Exec(ctx, `INSERT INTO settings (key,value,updated_at) VALUES ($1,'{}',now()) ON CONFLICT (key) DO NOTHING`, ConversationDeletionsKey); err != nil {
+		return nil, err
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1 FOR SHARE`, ConversationDeletionsKey).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var value map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return nil, err
+	}
+	deleted := make(map[SearchConversationKey]bool, len(keys))
+	for _, k := range keys {
+		if _, ok := value[conversationDeletionKey(k.MachineID, k.SessionID)]; ok {
+			deleted[k] = true
+		}
+	}
+	return deleted, nil
 }

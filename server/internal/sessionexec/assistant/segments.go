@@ -13,14 +13,33 @@ import (
 )
 
 type Sessions struct {
-	execution sessionexec.Directory
+	execution *sessionexec.Directory
+	execOnce  sync.Once
 	life      sessionexec.Queue
 	segments  Segments
 }
 
-func (s *Sessions) Execution() *sessionexec.Directory { return &s.execution }
-func (s *Sessions) Life() *sessionexec.Queue          { return &s.life }
-func (s *Sessions) Segments() *Segments               { return &s.segments }
+// NewSessions bundles the resident execution directory with the assistant's
+// life queue and segment authority. A nil directory gets a standalone one.
+func NewSessions(execution *sessionexec.Directory) Sessions {
+	if execution == nil {
+		execution = sessionexec.NewDirectory()
+	}
+	return Sessions{execution: execution}
+}
+
+// Execution is the shared directory. A zero-value Sessions (a switchShare
+// literal that never went through NewSessions) builds a standalone one once.
+func (s *Sessions) Execution() *sessionexec.Directory {
+	s.execOnce.Do(func() {
+		if s.execution == nil {
+			s.execution = sessionexec.NewDirectory()
+		}
+	})
+	return s.execution
+}
+func (s *Sessions) Life() *sessionexec.Queue { return &s.life }
+func (s *Sessions) Segments() *Segments      { return &s.segments }
 
 // Segments serializes changes to a segment's authority. Restores of an
 // active segment can overlap. A retirement excludes them until committed.

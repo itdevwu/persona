@@ -3,11 +3,10 @@ package node
 import (
 	"context"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
@@ -18,9 +17,6 @@ import (
 
 // agyQueuePollEvery is how often a busy agy pane's screen is read in the background for queued lines. Tests shorten it.
 var agyQueuePollEvery = 2 * time.Second
-
-// agyAttachedImagesBlockRE strips Persona's attached_images block when comparing a TUI preview to the full prompt text.
-var agyAttachedImagesBlockRE = lazyre.New(`(?s)<attached_images>.*?</attached_images>`)
 
 type agyQueuedItem struct {
 	mu    sync.Mutex // guards watch (and serializes watch.took() / watch.lost outside agyQueues.mu)
@@ -67,41 +63,6 @@ func (q *agyQueues) paneQueueLocked(pane, id, conversation string) *agyPaneQueue
 		p.conversation = conversation
 	}
 	return p
-}
-
-func normalizeAgyQueueText(s string) string {
-	s = agyAttachedImagesBlockRE.ReplaceAllString(s, " ")
-	s = agyUserText(s)
-	return strings.Join(strings.Fields(s), " ")
-}
-
-// agyPreviewMatchesText reports whether a TUI queue preview (possibly truncated with "..." or "…") represents fullText.
-func agyPreviewMatchesText(preview, fullText string) bool {
-	p := strings.TrimSpace(preview)
-	p = strings.TrimSuffix(p, "...")
-	p = strings.TrimSuffix(p, "…")
-	p = strings.Join(strings.Fields(p), " ")
-	if p == "" {
-		return false
-	}
-	full := normalizeAgyQueueText(fullText)
-	if full == "" {
-		return false
-	}
-	lp, lf := strings.ToLower(p), strings.ToLower(full)
-	return strings.HasPrefix(lf, lp) || strings.Contains(lf, lp)
-}
-
-func agyScreenShowsQueued(lines []string, text string, beforeCount int) bool {
-	if len(lines) == 0 {
-		return false
-	}
-	for _, line := range lines {
-		if agyPreviewMatchesText(line, text) {
-			return true
-		}
-	}
-	return beforeCount >= 0 && len(lines) > beforeCount
 }
 
 // recordAgyQueued records a prompt accepted into agy's TUI queue while busy.
@@ -163,7 +124,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 	cur := q.byPane[pane]
 	if cur != p {
 		if cur != nil && cur.matchesConversation(conv) {
-			return combineAgyQueued(cur.tracked, cur.screenQueued)
+			return agy.CombineItems(cur.tracked, cur.screenQueued, func(i *agyQueuedItem) string { return i.text })
 		}
 		return nil
 	}
@@ -189,7 +150,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 			if len(p.screenQueued) > 0 {
 				for _, item := range removed {
 					for i, preview := range p.screenQueued {
-						if agyPreviewMatchesText(preview, item.text) {
+						if agy.PreviewMatchesText(preview, item.text) {
 							p.screenQueued = slices.Delete(p.screenQueued, i, i+1)
 							break
 						}
@@ -211,33 +172,7 @@ func (n *Node) agyQueuedFor(id, pane string) []string {
 		gen := p.screenGen
 		go n.pollAgyPaneQueue(pane, p, gen)
 	}
-	return combineAgyQueued(p.tracked, p.screenQueued)
-}
-
-func combineAgyQueued(tracked []*agyQueuedItem, screenQueued []string) []string {
-	if len(tracked) == 0 && len(screenQueued) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(tracked)+len(screenQueued))
-	usedScreen := make([]bool, len(screenQueued))
-	for _, item := range tracked {
-		out = append(out, item.text)
-		for i, preview := range screenQueued {
-			if !usedScreen[i] && agyPreviewMatchesText(preview, item.text) {
-				usedScreen[i] = true
-				break
-			}
-		}
-	}
-	for i, preview := range screenQueued {
-		if !usedScreen[i] {
-			out = append(out, preview)
-		}
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
+	return agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 }
 
 func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {
@@ -256,9 +191,9 @@ func (n *Node) pollAgyPaneQueue(pane string, p *agyPaneQueue, gen uint64) {
 	var nextGen uint64
 	if q.byPane[pane] == p {
 		if err == nil && p.screenGen == gen {
-			before := combineAgyQueued(p.tracked, p.screenQueued)
+			before := agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 			p.screenQueued = lines
-			after := combineAgyQueued(p.tracked, p.screenQueued)
+			after := agy.CombineItems(p.tracked, p.screenQueued, func(i *agyQueuedItem) string { return i.text })
 			changed = !slices.Equal(before, after)
 		}
 		if p.repoll {

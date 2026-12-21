@@ -254,14 +254,23 @@ func (t *branchTree) earlierPromptUnder(parent, excludeUUID string) string {
 }
 
 // manualRootOf is the manual root an abandoned line lies under, "" when it lies under another.
+// The walk stops round a cycle (a corrupt file) with Brent's cycle check, matching goesOnFrom.
 func (t *branchTree) manualRootOf(uuid string) string {
-	for u := uuid; t.hidden[u]; u = t.up[u] {
+	if !t.hidden[uuid] {
+		return ""
+	}
+	if t.manual[uuid] {
+		return uuid
+	}
+	tortoise, power, lam := uuid, 1, 1
+	for u, ok := t.up[uuid]; ok && t.hidden[u] && u != tortoise; u, ok = t.up[u] {
 		if t.manual[u] {
 			return u
 		}
-		if _, ok := t.up[u]; !ok {
-			break
+		if lam == power {
+			tortoise, power, lam = u, power*2, 0
 		}
+		lam++
 	}
 	return ""
 }
@@ -752,7 +761,7 @@ func (t *Tail) Settle(meta *Meta) bool {
 	meta.turnEndedAt, meta.turnEndSeq, meta.turnEndLine = replay.turnEndedAt, replay.turnEndSeq, replay.turnEndLine
 	meta.localTurn, meta.beforeLocal = replay.localTurn, replay.beforeLocal
 	meta.LastTurnWake, meta.ModelFallback = replay.LastTurnWake, replay.ModelFallback
-	meta.turnWorked, meta.turnSucceeded = replay.turnWorked, replay.turnSucceeded
+	meta.turnWorked, meta.turnProgress, meta.turnSucceeded = replay.turnWorked, replay.turnProgress, replay.turnSucceeded
 	meta.turnErrorCounted, meta.upstreamStreakReset = replay.turnErrorCounted, replay.upstreamStreakReset
 	meta.UpstreamErrorStreak, meta.upstreamErrorLines = replay.UpstreamErrorStreak, replay.upstreamErrorLines
 	meta.TurnError, meta.TurnErrorKind, meta.TurnErrorCode = replay.TurnError, replay.TurnErrorKind, replay.TurnErrorCode
@@ -837,7 +846,7 @@ func (f *File) rewoundAt(uuid string) (Span, bool) {
 		f.tree.marked[u] = true
 	}
 	f.items = withoutLines(f.items, setOf(f.tree.hideFrom(uuid)))
-	return Span{f.history(), f.lines, f.lines}, true
+	return Span{History: f.history(), From: f.lines, To: f.lines}, true
 }
 
 // userMessage says an item is one of the user's own messages (isMessage).

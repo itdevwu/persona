@@ -144,7 +144,10 @@ The stage persists one strongly typed `verify_seats` entry per seat:
 When the pipeline advances to the stage it locks the commit the preceding commit-producing stage accepted
 (`last_produced_head`) on every seat, releases the previous stage's Agent, and starts one independent session per
 seat concurrently through the unified `/model-roles` resolution: each seat uses its role's real launcher, runtime,
-channel, model and effort, is forced into read-only plan mode with `enforce_readonly=true`, and receives the English
+channel, model and effort, is forced into `capability=readonly` with `enforce_readonly=true` (wire `permission_mode=plan`
+for older-node compatibility; on Claude the node launches in `default` (ask) mode under its fail-closed default-deny
+`PreToolUse` `readonlyguard` while keeping `PermissionRequest` / hub capability rules as a second gate, and Codex keeps
+its read-only sandbox), and receives the English
 single-source seat prompt naming its own `@role` and the exact commit SHA. Each seat is persisted and linked to the
 to-do as soon as its own start returns, so an early report is supervised while sibling starts are in flight. Before
 the previous stage's Agent is released, its session is recorded in `stage_sessions`, so rework or a later stage can
@@ -184,6 +187,14 @@ addition (default single role); changing the primary role keeps a unique legal s
 full rail, compact rail and direction strip show compact seat state pills only when a stage carries several `verify_seats`, and disable
 hot-swap while the current stage is a parallel group. Everything stays behind the `collaboration_roles` Labs switch.
 
+### Worker replacement
+
+An approved task keeps its selected permission mode and workspace when a writable stage takes over or resumes.
+The manager checks the target again before dispatch. A changed target requires a new decision. Review and
+verification remain read-only. Rework follows the latest producer on the same machine and checkout. A historical
+stage cannot redirect a replacement to an older worktree. The conversation's full access alone does not grant
+a stage full access.
+
 ### In-task role hot-swap
 
 `hot-swap` changes the current stage's role (and optionally its runtime, model or launcher) without opening a session:
@@ -199,6 +210,17 @@ A finished turn's working tree is already captured in a hidden commit under
 Rewind menu loads the session's checkpoints (`GET /api/v1/sessions/{mid}/{sid}/checkpoints`) and offers **Code and
 conversation (checkpoint)** beside **Conversation only**. Choosing it sends `checkpoint_turn` with
 `restore: "code_and_conversation"`.
+
+Opening a chat does not read them (#36533). The web asks once a message menu that can rewind opens, or when the optional
+**Fork from checkpoint** shortcut shows on the message bar, and the open menu updates when they arrive. It reads once per
+chat and again only after a new prompt; a failed read waits for the next prompt (`web/src/lib/rewind-checkpoints.ts`).
+
+The node types its refusals (`server/internal/node/checkpointrewind`). A folder outside Git (`not_git`), and one that is
+not there or that the node does not know for the session (`no_folder`), mean the session has no checkpoint: the list is
+empty and a checkpoint rewind is 409 `checkpoint_not_found`. A Git command that could not read the checkpoints is 409
+`checkpoints_unreadable`, with the reason as its message (#36558). The menu then keeps the plain code choice and says
+**Couldn't read checkpoints** under it, and a rewind that met it says nothing was changed. An older node's untyped
+failure is still a 502.
 
 The hub makes the order safe:
 

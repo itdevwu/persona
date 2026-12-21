@@ -77,12 +77,22 @@ func TestLastAutoFreshSegmentRequiresAcceptedVisibleOperation(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(0, 3, nil, 0)
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 0, 3); err != nil || len(rows) != 0 {
+		t.Fatalf("unconfirmed auto or unrelated switch exposed: %+v %v", rows, err)
+	}
 	if ok, err := d.AcceptIdleConversationSwitch(ctx, machine, session, op.OperationID, 2); err != nil || !ok {
 		t.Fatalf("accept marked operation = %v, %v", ok, err)
 	}
 	check(0, 3, []string{legacy.OperationID}, 3)
 	check(0, 3, nil, 3)
 	check(3, 3, nil, 0)
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 0, 3); err != nil || len(rows) != 1 ||
+		rows[0].Kind != "auto" || rows[0].Ordinal != 3 || rows[0].AfterSeq != 220 {
+		t.Fatalf("unexpected automatic boundary: %+v %v", rows, err)
+	}
+	if rows, err := d.FreshSessionBoundaries(ctx, machine, session, 3, 3); err != nil || len(rows) != 0 {
+		t.Fatalf("old section survived clear: %+v %v", rows, err)
+	}
 }
 
 func TestLogicalConversationActivationCASAcrossDatabaseConnections(t *testing.T) {
@@ -745,6 +755,34 @@ func TestAliasDeletionPreventsAdoptionUnderAnotherDeviceName(t *testing.T) {
 	}
 }
 
+func TestConversationInputReceiptLegacyRouteConflict(t *testing.T) {
+	d, _ := historyDB(t)
+	ctx := t.Context()
+	prepareLogicalSwitch(t, d)
+	legacy := json.RawMessage(`{"method":"assistant.send","params":{"once_id":"same","text":"hello","launcher":"old"}}`)
+	canonical := json.RawMessage(`{"method":"assistant.send","params":{"once_id":"same","text":"hello"}}`)
+	if err := d.EnqueueConversationInput(ctx, "root-machine", "root-chat", "legacy", 1, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "legacy", canonical); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("legacy receipt conflict = %v", err)
+	}
+	enqueue := WithConversationInputIdentity(ctx, canonical)
+	if err := d.EnqueueConversationInput(enqueue, "root-machine", "root-chat", "legacy", 1, legacy); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("concurrent enqueue conflict = %v", err)
+	}
+	if err := d.EnqueueConversationInput(enqueue, "root-machine", "root-chat", "new", 1, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "new", canonical); err != nil || state == "" {
+		t.Fatalf("canonical receipt = %q, %v", state, err)
+	}
+	var stored []byte
+	if err := d.pool.QueryRow(ctx, `SELECT payload FROM conversation_inputs WHERE client_msg_id='new'`).Scan(&stored); err != nil || string(stored) != string(legacy) {
+		t.Fatalf("dispatch payload = %s, %v", stored, err)
+	}
+}
+
 func TestAcceptedInputKeepsOnlyDigestAndCannotReplayAfterPayloadCleanup(t *testing.T) {
 	d, _ := historyDB(t)
 	ctx := t.Context()
@@ -783,8 +821,8 @@ func TestAcceptedInputKeepsOnlyDigestAndCannotReplayAfterPayloadCleanup(t *testi
 	if err := d.EnqueueConversationInput(ctx, "root-machine", "root-chat", "receipt", 2, payload); err != nil {
 		t.Fatalf("same input after cleanup: %v", err)
 	}
-	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "receipt", json.RawMessage(`{"text":"different"}`)); err == nil {
-		t.Fatal("reused identity changed content")
+	if _, err := d.ConversationInputReceipt(ctx, "root-machine", "root-chat", "receipt", json.RawMessage(`{"text":"different"}`)); !errors.Is(err, ErrMessageIdentityReused) {
+		t.Fatalf("reused identity changed content: %v", err)
 	}
 }
 

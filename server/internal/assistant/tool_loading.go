@@ -35,8 +35,8 @@ func (s *Service) loadToolPlan(ctx context.Context, self string, tools []proto.T
 		toolfold.WithCleanRound(cleanRound), toolfold.WithTaskKernel(true),
 	}
 	if folding {
-		opts = append(opts, toolfold.WithFolding(true), toolfold.WithLoadAll(loadAll), toolfold.WithSizes(foldadapt.Sizes(tools)),
-			toolfold.WithSensitivity(s.capabilitySensitivity()), s.fleet.telemetry.PinOption(ctx, scene))
+		opts = append(opts, toolfold.WithFolding(true), toolfold.WithLoadAll(loadAll), toolfold.WithSizes(foldadapt.BudgetSizes(tools, scene, folding, loadAll)),
+			toolfold.WithSensitivity(s.capabilitySensitivity()), s.fleet.telemetry.PinOption(ctx, scene), toolfold.WithSupervising((&supervisionPolicyHost{s}).OwnsOpenSupervision(ctx, self)))
 	}
 	plan := toolfold.Decide(toolfold.NewInput(scene, foldadapt.Names(tools), opts...))
 	return foldadapt.ApplyMarks(tools, plan), plan.Fold()

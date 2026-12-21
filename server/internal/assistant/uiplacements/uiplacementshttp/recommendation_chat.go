@@ -32,6 +32,15 @@ const (
 	messageEdit   assistantwire.UIPlacementID       = "core/message.edit"
 )
 
+// messageBackgroundActivity is the unified non-user background-activity fold toggle (#36137). It is a two-state
+// switch rather than the usual pinned/more/hidden menu: hidden folds background rounds into a compact row (the
+// default, matching assistant.main_background_folded's unset/on default), pinned expands them in full. Its single
+// truth is bridged to assistant.main_background_folded by background_activity_bridge.go.
+const messageBackgroundActivity assistantwire.UIPlacementID = "core/message.background-activity"
+
+// messageProcessBlocks is the region hosting the background-activity fold switch.
+const messageProcessBlocks assistantwire.UIPlacementRegionID = "core/message.process-blocks"
+
 func globalChatBuckets() []assistantwire.UIPlacementBucket {
 	return []assistantwire.UIPlacementBucket{
 		{
@@ -54,6 +63,7 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				// Web places this menu entry alongside its independent terminal switch.
 				hostedPlacement(conversationTerminal, more, "web", "android", "ios", "macos"),
 				web("core/conversation.compact", more),
+				web("core/conversation.new-segment", more),
 				web("core/conversation.clear", more),
 				web("core/conversation.new-main", more),
 				web("core/conversation.pin", more),
@@ -128,7 +138,6 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 				web("core/conversation.goal-bar", pinned),
 				web("core/conversation.running-status-bar", pinned),
 				web("core/conversation.queue-strip", pinned),
-				web("core/conversation.leader-timeline", hidden),
 			},
 		},
 		{
@@ -143,12 +152,21 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			// Detached background-activity drawer controls (#24004): opt-in behind
+			// assistant.main_background_to_notifications and registered hidden by default.
+			Scope: "global", RegionID: "core/conversation.background-drawer",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("core/conversation.background-mark-seen", hidden),
+				web("core/conversation.background-open-routines", hidden),
+			},
+		},
+		{
 			// AGY multi-account picker: selecting an account is the essential model
 			// path, while the shortcut to the machine account-management destination
-			// is an optional entry that defaults hidden.
+			// is an optional entry that defaults hidden on Web and iOS.
 			Scope: "global", RegionID: "core/model.agy-accounts",
 			Entries: []assistantwire.UIPlacementEntry{
-				web("core/model.agy-manage-accounts", hidden),
+				hostedPlacement("core/model.agy-manage-accounts", hidden, "web", "ios"),
 			},
 		},
 		{
@@ -203,8 +221,9 @@ func globalChatBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
-			Scope: "global", RegionID: "core/message.process-blocks",
+			Scope: "global", RegionID: messageProcessBlocks,
 			Entries: []assistantwire.UIPlacementEntry{
+				hostedPlacement(messageBackgroundActivity, hidden, "web", "ios", "macos", "android", "harmony"),
 				hostedPlacement("core/message.thinking-block", pinned, "web", "ios"),
 				hostedPlacement("core/message.work-steps", pinned, "web", "ios"),
 				hostedPlacement("core/message.answer-body", pinned, "web", "ios", "macos"),
@@ -282,6 +301,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 	const composerRegion = "core/composer.actions"
 	rec := assistantwire.UIPlacementRecommendation{
 		Baseline: uiplacementsadapt.ComposerBaseline(public.Baseline), IndentChoices: navigationIndentChoices(),
+		// The preset catalog is owner-level content and survives the negotiated presentation projection; the final
+		// withDigest below covers it.
+		Presets: public.Presets,
 	}
 	menu := []assistantwire.UIPlacementVisibility{pinned, more, hidden}
 	toggle := []assistantwire.UIPlacementVisibility{pinned, hidden}
@@ -334,6 +356,9 @@ func presentationRecommendation(public assistantwire.UIPlacementRecommendation) 
 			Visibilities: menu,
 		})
 	}
+	// The background-activity fold is one global two-state switch (#36137): hidden folds, pinned expands. The global
+	// choice layers onto every host/form-factor scope and is validated on the negotiated PATCH path.
+	rec.EntryChoices = append(rec.EntryChoices, backgroundActivityChoice())
 	return withDigest(rec)
 }
 

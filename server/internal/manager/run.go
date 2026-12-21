@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/managerconf"
 	"github.com/nwverse/persona/server/internal/managerupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
+	"github.com/nwverse/persona/server/internal/telemetry"
 	"github.com/nwverse/persona/server/internal/update"
 )
 
@@ -44,7 +46,7 @@ func cmdRun(ctx context.Context, e *env, build update.Build, args []string) erro
 		return errUsage
 	}
 	d := *dir
-	if *join && (d == "" || !fileExists(filepath.Join(d, assistant.ManagerFile))) {
+	if *join && (d == "" || !fileExists(filepath.Join(d, managerconf.File))) {
 		dbAt := *dbURL
 		if dbAt == "" {
 			dbAt = e.getenv(databaseEnv)
@@ -129,6 +131,10 @@ func (e *env) runManager(ctx context.Context, build update.Build, dir string) er
 }
 
 func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, hostDataDir string, env []string, out io.Writer) error {
+	// OTLP export when the environment (or the host's hub.json) names a Collector, as the hub's own manager does
+	// (managercli.Assistant), from the process that runs the manager, not a development run's supervisor; the
+	// computers' names are added once its extensions know them (extmgr.Manager.Run).
+	defer telemetry.Start("persona-manager", build.Version, telemetry.HubBlock(hostDataDir), nil, log.Printf).Stop()
 	var watch *binaryWatch
 	supervised, worker := shouldWatchBinary(e.getenv), managerupdate.IsUpdateWorker(dir, build)
 	if (runtime.GOOS == "linux" || runtime.GOOS == "darwin") && build.Channel != update.Docker &&
@@ -145,7 +151,7 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		watch.hostDataDir = hostDataDir
 	}
 	for {
-		before, err := assistant.ReadManagerConfig(dir)
+		before, err := managerconf.ReadManagerConfig(dir)
 		if err != nil {
 			return ConfigError{err} // the service needs a valid binding
 		}
@@ -153,6 +159,7 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		var idle atomic.Pointer[assistant.Idle]
 		var pendingFn atomic.Pointer[func(bool)]
 		var pendingState atomic.Bool
+		var handoverFn atomic.Pointer[func(context.Context, func(context.Context, string) error) (bool, bool, error)]
 		setPending := func(v bool) {
 			pendingState.Store(v)
 			if fn := pendingFn.Load(); fn != nil {
@@ -164,14 +171,37 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		if watch != nil {
 			go func() {
 				defer close(watched)
-				if watch.nextWith(run, func() assistant.Idle {
-					if p := idle.Load(); p != nil {
-						return *p
+				for {
+					if !watch.nextWith(run, func() assistant.Idle {
+						if p := idle.Load(); p != nil {
+							return *p
+						}
+						return nil
+					}, setPending) {
+						return
 					}
-					return nil
-				}, setPending) {
+					if assistantwire.HotHandoverEnabled() && !worker && restart != nil {
+						if hfn := handoverFn.Load(); hfn != nil && *hfn != nil {
+							if tookBack, canContinue, herr := (*hfn)(run, func(cctx context.Context, spec string) error {
+								return watch.execHotHandover(cctx, env, spec)
+							}); herr != nil {
+								if tookBack {
+									fmt.Fprintf(out, "manager: hot handover failed (%v); resumed via takeback\n", herr)
+									continue
+								}
+								if canContinue && run.Err() == nil {
+									fmt.Fprintf(out, "manager: hot handover aborted before cutover (%v); continuing\n", herr)
+									continue
+								}
+								fmt.Fprintf(out, "manager: hot handover takeback failed (%v); stopping\n", herr)
+								stop()
+								return
+							}
+						}
+					}
 					renew.Store(true)
 					stop()
+					return
 				}
 			}()
 		} else {
@@ -180,7 +210,7 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 		var acknowledgeStop func() error
 		var stopErr error
 		err = runManagerWith(run, build, dir, assistant.MainHooks{
-			PrepareDatabase: func(ctx context.Context, dir string, c *assistant.ManagerConfig) error {
+			PrepareDatabase: func(ctx context.Context, dir string, c *managerconf.ManagerConfig) error {
 				controlled, err := managerupdate.AdmitManagerStartup(ctx, dir, build, c.DatabaseURL)
 				if err != nil {
 					return err
@@ -198,6 +228,9 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 			Ready:                func(p assistant.Idle) { idle.Store(&p) },
 			HubVersion:           watch.setHubVersion,
 			PreferManagerPackage: watch.setPreferPackage,
+			Handover: func(fn func(context.Context, func(context.Context, string) error) (bool, bool, error)) {
+				handoverFn.Store(&fn)
+			},
 			PendingRestart: func(fn func(bool)) {
 				pendingFn.Store(&fn)
 				if pendingState.Load() {
@@ -225,15 +258,26 @@ func (e *env) runBoundManager(ctx context.Context, build update.Build, dir, host
 			}
 			continue
 		}
-		if !errors.Is(err, bus.ErrRevoked) {
-			return err
-		}
 		id := ""
 		if before != nil {
 			id = before.ID
 		}
-		fmt.Fprint(out, i18n.T(e.l(), "manager-cli.run_token_revoked", i18n.Args{"id": id, "retry": revokedRetry, "directory": shellQuote(dir)}))
-		if err := awaitRestartLang(ctx, e.l(), dir, before, out); err != nil {
+		switch {
+		case errors.Is(err, bus.ErrSuperseded):
+			if err := awaitSupersededStandby(ctx, id, before, managerToken(dir), out); err != nil {
+				return err
+			}
+		case errors.Is(err, bus.ErrRevoked):
+			if before != nil {
+				if cur, rErr := managerconf.ReadManagerConfig(dir); rErr == nil && cur.Token == before.Token {
+					before.Fingerprint, before.FingerprintNext = cur.Fingerprint, cur.FingerprintNext
+				}
+			}
+			fmt.Fprint(out, i18n.T(e.l(), "manager-cli.run_token_revoked", i18n.Args{"id": id, "retry": revokedRetry, "directory": shellQuote(dir)}))
+			if err := awaitRestartLang(ctx, e.l(), dir, before, out); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 		if restart != nil {
@@ -317,6 +361,7 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		var idle atomic.Pointer[assistant.Idle]
 		var pendingFn atomic.Pointer[func(bool)]
 		var pendingState atomic.Bool
+		var handoverFn atomic.Pointer[func(context.Context, func(context.Context, string) error) (bool, bool, error)]
 		setPending := func(v bool) {
 			pendingState.Store(v)
 			if fn := pendingFn.Load(); fn != nil {
@@ -335,14 +380,37 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 			}
 			go func() {
 				defer close(watched)
-				if watch.nextWith(run, func() assistant.Idle {
-					if p := idle.Load(); p != nil {
-						return *p
+				for {
+					if !watch.nextWith(run, func() assistant.Idle {
+						if p := idle.Load(); p != nil {
+							return *p
+						}
+						return nil
+					}, setPending) {
+						return
 					}
-					return nil
-				}, setPending) {
+					if assistantwire.HotHandoverEnabled() && !worker && !drained.Load() && restart != nil {
+						if hfn := handoverFn.Load(); hfn != nil && *hfn != nil {
+							if tookBack, canContinue, herr := (*hfn)(run, func(cctx context.Context, spec string) error {
+								return watch.execHotHandover(cctx, env, spec)
+							}); herr != nil {
+								if tookBack {
+									fmt.Fprintf(out, "assistant: hot handover failed (%v); resumed via takeback\n", herr)
+									continue
+								}
+								if canContinue && run.Err() == nil {
+									fmt.Fprintf(out, "assistant: hot handover aborted before cutover (%v); continuing\n", herr)
+									continue
+								}
+								fmt.Fprintf(out, "assistant: hot handover takeback failed (%v); stopping\n", herr)
+								stop()
+								return
+							}
+						}
+					}
 					renew.Store(true)
 					stop()
+					return
 				}
 			}()
 		} else {
@@ -351,6 +419,9 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		err = runAssistant(run, build, nil, assistant.MainHooks{
 			Ready:      func(p assistant.Idle) { idle.Store(&p) },
 			HubVersion: watch.setHubVersion,
+			Handover: func(fn func(context.Context, func(context.Context, string) error) (bool, bool, error)) {
+				handoverFn.Store(&fn)
+			},
 			PendingRestart: func(fn func(bool)) {
 				pendingFn.Store(&fn)
 				if pendingState.Load() {
@@ -377,14 +448,23 @@ func runBuiltinBound(ctx context.Context, build update.Build, out io.Writer, hom
 		if errors.Is(err, managerconf.ErrNotBound) {
 			return ConfigError{err}
 		}
-		if !errors.Is(err, bus.ErrRevoked) {
-			return err
+		if cur, rErr := managerconf.ReadBinding(home); rErr == nil && cur.Token == before.Token {
+			before.Fingerprint, before.FingerprintNext = cur.Fingerprint, cur.FingerprintNext
 		}
-		fmt.Fprintf(out, "assistant: the hub no longer takes the built-in manager's token (bound again, or the hub "+
-			"starts it itself again): not connecting, trying the same token every %s. To bind it again: persona-hub "+
-			"manager-code on the hub's machine, then persona-manager join --builtin <hub address> <code>\n", revokedRetry)
-		c := &assistant.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint}
-		if err := awaitRestartWithLang(ctx, l, c, builtinToken(home), out); err != nil {
+		c := &managerconf.ManagerConfig{ID: assistantwire.AssistantID, Hub: before.Hub, Token: before.Token, Fingerprint: before.Fingerprint, FingerprintNext: before.FingerprintNext}
+		switch {
+		case errors.Is(err, bus.ErrSuperseded):
+			if err := awaitSupersededStandby(ctx, assistantwire.AssistantID, c, builtinToken(home), out); err != nil {
+				return err
+			}
+		case errors.Is(err, bus.ErrRevoked):
+			fmt.Fprintf(out, "assistant: the hub no longer takes the built-in manager's token (bound again, or the hub "+
+				"starts it itself again): not connecting, trying the same token every %s. To bind it again: persona-hub "+
+				"manager-code on the hub's machine, then persona-manager join --builtin <hub address> <code>\n", revokedRetry)
+			if err := awaitRestartWithLang(ctx, l, c, builtinToken(home), out); err != nil {
+				return err
+			}
+		default:
 			return err
 		}
 		if restart != nil {

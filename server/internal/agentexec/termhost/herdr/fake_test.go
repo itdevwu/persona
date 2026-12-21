@@ -10,7 +10,6 @@ import (
 	"slices"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nwverse/persona/server/internal/herdrcore"
 )
@@ -20,18 +19,17 @@ import (
 type fakeHC struct {
 	sock string
 
-	mu        sync.Mutex
-	log       []herdrCall
-	terms     []map[string]any
-	doc       any
-	docVer    float64
-	ran       int
-	screen    map[string]string
-	on        map[string]func(p map[string]any) any
-	listDelay time.Duration
-	framed    func(net.Conn, *bufio.Reader)
-	subs      []net.Conn
-	subbed    chan struct{}
+	mu     sync.Mutex
+	log    []herdrCall
+	terms  []map[string]any
+	doc    any
+	docVer float64
+	ran    int
+	screen map[string]string
+	on     map[string]func(p map[string]any) any
+	framed func(net.Conn, *bufio.Reader)
+	subs   []net.Conn
+	subbed chan struct{}
 }
 
 type hcFail struct{ Kind string }
@@ -117,7 +115,7 @@ func (f *fakeHC) serveRequest(c net.Conn, r *bufio.Reader) bool {
 	}
 	f.mu.Lock()
 	f.log = append(f.log, herdrCall{Method: req.Method, Params: req.Params})
-	h, delay := f.on[req.Method], f.listDelay
+	h := f.on[req.Method]
 	var result any = map[string]any{}
 	switch req.Method {
 	case "terminal.list":
@@ -176,9 +174,6 @@ func (f *fakeHC) serveRequest(c net.Conn, r *bufio.Reader) bool {
 		result = t
 	}
 	f.mu.Unlock()
-	if req.Method == "terminal.list" && delay > 0 {
-		time.Sleep(delay)
-	}
 	if h != nil {
 		result = h(req.Params)
 	}

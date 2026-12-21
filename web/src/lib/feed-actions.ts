@@ -5,13 +5,28 @@ import { api, ApiError, credentialOwner, enc } from "./api";
 import {
   applyDraftReceipt, cardDismissed, cardFiled, cardSent, clearTaskRoutes, conversationHeaders,
   currentCard, draftHeaders, field, getFeedState, markDraftSent, receiveFeedItems, recordPlanDecision,
-  routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanStartOptions, type PlanTask, type TaskPlan,
+  routeTodoId, setFeedActionBusy, setRoute, type FeedItem, type PlanPermissionPreview, type PlanStartOptions, type PlanTask, type TaskPlan,
 } from "./feed";
-import { getInbox, itemPath, loadRoutedItem } from "./inbox";
-import { itemHeaders, MANAGER_HEADER, sameManager, stampedHeaders } from "./manager-choice";
+import { getInbox, itemPath, loadRoutedItem } from "./inbox-more";
+import { MANAGER_HEADER, managerHeaderFor, sameManager, stampedHeaders } from "./manager-choice";
 import { closePanel, getPanel } from "./panel";
+import { apiTaskTwin } from "./task-twin";
 import { getState, putTodo, refreshTodos } from "./store";
 import { deleteTodo, type TaskResultReport, type Todo } from "./todos";
+
+function planTaskSelection(edits?: Partial<PlanTask>[], options?: PlanStartOptions) {
+  return {
+    tasks: edits,
+    ...(options?.skipIndices?.length ? { skip_indices: options.skipIndices } : {}),
+    ...(options?.allowOverlapIndices?.length ? { allow_overlap_indices: options.allowOverlapIndices } : {}),
+  };
+}
+
+export async function previewPlanPermissions(plan: Pick<TaskPlan, "id" | "conversation" | "manager">, edits: Partial<PlanTask>[] | undefined, options: PlanStartOptions | undefined, signal: AbortSignal): Promise<PlanPermissionPreview> {
+  return api<PlanPermissionPreview>(`/task-plans/${enc(plan.id)}/permission-preview`, {
+    method: "POST", headers: plan.manager ? stampedHeaders(plan.manager) : conversationHeaders(plan.conversation), json: planTaskSelection(edits, options), signal,
+  });
+}
 
 /** Starts an open plan. `scheduleGrant` (#8045): the owner lets the scheduled task whose run planned it start this kind
  *  of task by itself from now on; sent only when ticked, so a hub before it never sees the key. */
@@ -20,18 +35,18 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
   if (getFeedState().busy[plan.id]) return;
   setFeedActionBusy(plan.id, true);
   try {
-    const skipIndices = options?.skipIndices?.length ? options.skipIndices : undefined;
-    const allowOverlapIndices = options?.allowOverlapIndices?.length ? options.allowOverlapIndices : undefined;
     const json = {
-      tasks: edits,
+      ...planTaskSelection(edits, options),
       remember,
       ...(scheduleGrant ? { schedule_grant: true } : {}),
-      ...(skipIndices ? { skip_indices: skipIndices } : {}),
-      ...(allowOverlapIndices ? { allow_overlap_indices: allowOverlapIndices } : {}),
+      ...(options?.permissions ? { permissions: options.permissions } : {}),
+      ...(options?.startReadyOnly ? { start_ready_only: true } : {}),
+      ...(options?.confirmUnverified?.length ? { confirm_unverified: options.confirmUnverified } : {}),
     };
     const path = `/task-plans/${enc(plan.id)}`;
-    const headers = conversationHeaders(plan.conversation);
-    const res = await api<{ plan: TaskPlan; auto_covered?: boolean }>(`${path}/start`, { method: "POST", json, headers }).catch(async (err) => {
+    const headers = plan.manager ? stampedHeaders(plan.manager) : conversationHeaders(plan.conversation);
+    const operation = options?.permissions ? "permission-start" : "start";
+    const res = await api<{ plan: TaskPlan; auto_covered?: boolean }>(`${path}/${operation}`, { method: "POST", json, headers }).catch(async (err) => {
       if (err instanceof ApiError && err.code === "plan_overlap") {
         const bodyPlan = err.body.plan;
         if (bodyPlan && typeof bodyPlan === "object" && typeof (bodyPlan as TaskPlan).id === "string" && Array.isArray((bodyPlan as TaskPlan).tasks)) {
@@ -40,6 +55,7 @@ export async function startPlan(plan: TaskPlan, remember: boolean, edits?: Parti
         }
         throw err;
       }
+      if (options?.permissions) throw err;
       // An older hub can refuse a delayed tap, or the response can be lost after admission.
       const current = await api<{ plan: TaskPlan }>(path, { headers }).catch(() => undefined);
       const settled = current?.plan?.state === "started" || (current?.plan?.state === "dismissed" && current?.plan?.resolution === "covered");
@@ -78,8 +94,11 @@ export async function sendTaskResult(todo: Todo) {
   if (!result?.can_send || getFeedState().busy[key]) return;
   setFeedActionBusy(key, true);
   try {
-    const next = await api<TaskResultReport>(`/todos/${enc(todo.id)}/send-result`, {
-      method: "POST", headers: itemHeaders(todo.manager), json: { result_id: result.id },
+    // Core twin first (#34278); stamp the row's owner explicitly because /tasks writes select the manager by
+    // request only, unlike the legacy /todos owner lookup. Rows that omit manager still resolve the legacy note.
+    const owner = todo.manager ?? managerHeaderFor(`/todos/${enc(todo.id)}`);
+    const next = await apiTaskTwin<TaskResultReport>(`/tasks/${enc(todo.id)}/send-result`, `/todos/${enc(todo.id)}/send-result`, {
+      method: "POST", headers: stampedHeaders(owner), json: { result_id: result.id },
     });
     const current = getState().todos.find((item) => item.id === todo.id && sameManager(item.manager, todo.manager));
     if (current?.result_report?.id === result.id && current.result_report.state === result.state) {
@@ -104,7 +123,15 @@ export async function retryTask(todo: Todo, on?: { launcher: string; model?: str
   if (getFeedState().busy[key]) return;
   setFeedActionBusy(key, true);
   try {
-    const res = await api<{ todo: Todo }>(`/todos/${enc(todo.id)}/retry`, on ? { method: "POST", json: on } : { method: "POST" });
+    const encodedId = enc(todo.id);
+    // The legacy call relied on buildHeaders' path note (/todos/<id>) for owner routing; the /tasks relay selects by
+    // request selector only, so carry the row manager (or the same noted owner) explicitly.
+    const owner = todo.manager ?? managerHeaderFor(`/todos/${encodedId}`);
+    const res = await apiTaskTwin<{ todo: Todo }>(`/tasks/${encodedId}/retry`, `/todos/${encodedId}/retry`, {
+      method: "POST",
+      headers: stampedHeaders(owner),
+      ...(on ? { json: on } : {}),
+    });
     if (res.todo) putTodo(res.todo);
     void refreshTodos();
   } finally {

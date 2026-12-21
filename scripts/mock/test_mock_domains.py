@@ -432,6 +432,58 @@ class RegistryTests(unittest.TestCase):
             self.assertTrue(callable(getattr(importlib.import_module(name), "register", None)), name)
         self.assertEqual(len(set(mock_domains.DOMAINS)), len(mock_domains.DOMAINS))
 
+    def test_swarm_opt_in_paging_and_reset(self):
+        import swarm_mock
+
+        main = '/api/v1/assistant/conversations/main/swarm'
+        worker = '/api/v1/sessions/macbook/widget/swarm'
+        advance = '/mock/swarm/advance'
+        widget = {'machine_id': 'macbook', 'session_id': 'widget'}
+        namespace = {'ASK1': 'main', 'WIDGET': 'widget', 'TESTS': 'tests', 'SESSIONS': [widget]}
+        for env in ({}, {'MOCK_SWARM': '0'}):
+            disabled, domain = registry(namespace)
+            with patch.dict(os.environ, env, clear=True):
+                swarm_mock.register(domain)
+            self.assertTrue(any(line.startswith('MOCK_SWARM=1') for line in disabled.help_lines))
+            for method, path in [('GET', main), ('GET', worker), ('POST', advance)]:
+                self.assertFalse(disabled.http(FakeHandler(path), method, path))
+            disabled.reset()
+            self.assertNotIn('swarm', widget)
+
+        enabled, domain = registry(namespace)
+        with patch.dict(os.environ, {'MOCK_SWARM': '1'}):
+            swarm_mock.register(domain)
+
+        def request(path, method='GET', expected=200):
+            h = FakeHandler(path)
+            self.assertTrue(enabled.http(h, method, path.partition('?')[0]))
+            status, body = h.sent.pop()
+            self.assertEqual(status, expected)
+            return body
+
+        first = request(main + '?machine_id=server')
+        self.assertEqual(first['swarm']['swarm_id'], widget['swarm']['swarm_id'])
+        first['members'].clear()
+        first['messages'][0]['seq'] = -1
+        snapshot = request(worker)
+        self.assertEqual(len(snapshot['members']), 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        self.assertEqual(request(main + '?summary=1')['messages'], [])
+        self.assertEqual(request(main + '?limit=0')['messages'], [])
+        self.assertEqual(request(main + '?limit=1')['messages'], snapshot['messages'][1:])
+        request(main + '?machine_id=other', expected=404)
+        for query in ('limit=-1', 'since_seq=invalid', 'summary=maybe'):
+            request(main + '?' + query, expected=400)
+        for _ in range(2):
+            self.assertEqual(request(advance, 'POST')['latest_seq'], 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        page = request(worker + '?since_seq=1&limit=1')
+        self.assertTrue(page['has_more'])
+        self.assertEqual(page['messages'], snapshot['messages'][1:])
+        self.assertEqual([m['seq'] for m in request(main + '?since_seq=2')['messages']], [3])
+        enabled.reset()
+        self.assertEqual(request(worker), snapshot)
+
     def test_feishu_group_access_mock_modes_conflict_and_reset(self):
         import feishu_group_access_mock
 
@@ -556,6 +608,7 @@ class RegistryTests(unittest.TestCase):
 # goldens): mock_hub.py then has the domain a second time, the module's routes answer first, the old copy's state goes
 # its own way, and nothing fails. A domain that moves out of mock_hub.py lists its names here.
 MOVED = {
+    "math_inline_mock": ("#36131", ("MATH_INLINE", "MATH_INLINE_REPLY", "mock_math_inline", "MOCK_MATH_INLINE")),
     "task_plans_mock": ("#29669", ("TASKPLANS", "mock_task_plans")),  # MOCK_TASK_PLANS
     "machine_resources_mock": ("#29746", ("machine_resources",)),  # MOCK_RESOURCES
     "voice_extension_mock": ("#29133", ("VOICE_EXTENSION", "MOCK_VOICE_EXTENSION", "_VOICE_FORM", "_VOICE_SECRETS",
@@ -616,6 +669,7 @@ MOVED = {
     "answered_via_mock": ("#22663", ()),  # MOCK_ANSWERED_VIA: its records and help line stay out of mock_hub.py
     "model_roles_mock": ("#31065", ("MODEL_ROLES_FIXTURE", "model_roles_catalog")),  # MOCK_MODEL_ROLES
     "sent_ledger_mock": ("#31065", ()),  # MOCK_AUTO_ALLOW card; the MOCK_SENT ledger routes stay in this module too
+    "telemetry_sdk_mock": ("#35954", ("MOCK_TELEMETRY_SDK", "MOCK_TELEMETRY_RUM", "TELEMETRY_ENVELOPES", "telemetry_envelope")),  # its routes too
 }
 
 

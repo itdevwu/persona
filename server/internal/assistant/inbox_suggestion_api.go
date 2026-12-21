@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -57,7 +58,7 @@ var (
 
 func (s *Service) inboxSuggestionRoutes() {
 	s.handle("POST /api/v1/inbox/{id}/suggestion", func(w http.ResponseWriter, r *http.Request) {
-		if !s.inboxUp(w, r) {
+		if !inboxItemUp(s, w, r) {
 			return
 		}
 		var in suggestionReq
@@ -67,6 +68,9 @@ func (s *Service) inboxSuggestionRoutes() {
 		}
 		if key := inboxreconcile.ValidateSuggestionAction(in.Action, in.Text); key != "" {
 			apierr.Write(w, http.StatusBadRequest, i18n.ErrEnglish(key))
+			return
+		}
+		if !inboxcontext.CheckExtensionSuggestionConfirm(w, r, in.Action, suggestConfirm) {
 			return
 		}
 		if in.SelectedSender != "" && !ownFullDevice(r) {
@@ -163,7 +167,7 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 			}
 			checkVisLocked := func(live *InboxItem, vis *assistantwire.InboxVisibilityConfig) (InboxItem, bool) {
 				if live != nil && inboxVisibilityWithMembersExcludedLocked(b, live, vis) {
-					return live.listed(), true
+					return inboxread.Clone(live.listed()), true
 				}
 				return InboxItem{}, false
 			}
@@ -383,7 +387,7 @@ func (s *Service) actOnSuggestion(ctx context.Context, id string, in suggestionR
 		b.setHandling(it, HandlingDone, "", now)
 		b.file(it, now, "user")
 	case g.Kind == SuggestHandoff:
-		delete(b.listMemo.kept, it.ID)
+		b.listMemo.forget(it.ID)
 	default:
 		b.chainAdd(it, confirmedEntry(l, text, edited, now))
 	}
@@ -728,6 +732,7 @@ func clearInboxDebouncesForCfg(ctx context.Context, s *Service, cfg InboxAgentCo
 			return nil, false
 		}
 		w := beginWrite(it)
+		it.timing.Released(it.Last)
 		it.Agent.DebounceUntil = time.Time{}
 		b.settle(w)
 		return w, true

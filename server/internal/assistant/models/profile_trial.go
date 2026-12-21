@@ -4,12 +4,12 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/quotaroute"
 	"github.com/nwverse/persona/server/internal/db"
 )
 
@@ -36,6 +36,7 @@ type ModelProfileCandidatesView struct {
 
 // modelCandidateStatus is one candidate's current quota headroom and 14-day measured efficiency.
 type modelCandidateStatus struct {
+	guardrailNotice
 	Score     *float64               `json:"score,omitempty"`
 	Skip      string                 `json:"skip,omitempty"`
 	WouldPick bool                   `json:"would_pick,omitempty"`
@@ -222,6 +223,7 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		Tiers: make(map[string][]modelCandidateStatus, len(tiersCopy)),
 	}
 	cfg := s.quotaRoutingConfig(ctx)
+	snaps := s.quotaSnapshots(avail.now)
 	for _, tierName := range slices.Sorted(maps.Keys(tiersCopy)) {
 		t := tiersCopy[tierName]
 		list := slices.Clone(t.List())
@@ -229,7 +231,7 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		// would add (routing.auto says which rows they are).
 		auto := map[int]string{}
 		if cfg.Mode() == quotaroute.ModeOn {
-			for _, a := range s.autoQuotaCandidates(ctx, cfg, t.QuotaClassFor(tierName), t.Policy(), machine, list, avail.now) {
+			for _, a := range s.autoQuotaCandidates(ctx, cfg, t.QuotaClassFor(tierName), t.Policy(), machine, quotaroute.WorkloadInteractiveMain, list, avail.now) {
 				auto[len(list)] = a.pool
 				list = append(list, TierCandidate{Launcher: a.launcher})
 			}
@@ -240,8 +242,15 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 			target, here := launcherInSnapshot(seen, machine, c.Launcher)
 			agent := cmp.Or(target.Agent, s.LauncherProvider(ctx, machine, c.Launcher))
 			health, known := s.LauncherHealth(ctx, machine, c.Launcher)
-			bad := known && health.Unusable() && !health.AgyQuota()
-			limited := !s.cachedQuota(ctx, machine, c.Launcher, target.QuotaScope, c.Model, health, avail.now).Reset.IsZero()
+			multiModel := s.IsMultiModelQuotaLauncher(ctx, machine, c.Launcher, agent)
+			effModel := c.Model
+			if effModel == "" && multiModel {
+				effModel = s.DefaultLauncherModel(ctx, machine, c.Launcher)
+			}
+			aliases := s.LauncherModelAliases(ctx, machine, c.Launcher, effModel)
+			obsOpt := s.recoveryOptForHealth(ctx, health, c.Launcher, effModel)
+			bad := known && health.Unusable() && !health.AgyQuota() && !multiModelUsageIgnored(multiModel, health, effModel, aliases) // known=false: a missing record is not a confirmed sign-out
+			limited := !s.cachedQuota(ctx, machine, c.Launcher, target.QuotaScope, effModel, aliases, multiModel, health, obsOpt, avail.now).Reset.IsZero()
 			if health.AgyQuota() {
 				_, limited = s.agyModelQuotaUnavailable(ctx, machine, c.Launcher, c.Model, health)
 			}
@@ -261,7 +270,8 @@ func (s *Component) ModelProfileCandidates(ctx context.Context, id string, machi
 		items := make([]modelCandidateStatus, len(list))
 		for i, line := range choice.Scores {
 			items[i] = modelCandidateStatus{
-				Index: i, Launcher: line.Launcher, Model: line.Model,
+				guardrailNotice: s.previewGuardrail(ctx, snaps, machine, line.Launcher, line.Model, avail.now),
+				Index:           i, Launcher: line.Launcher, Model: line.Model,
 				Headroom: headroomView(line.Headroom), Stats: candidateStatsView(line.Stats),
 				Score: line.Score, Skip: line.Skip, WouldPick: i == choice.Index,
 			}

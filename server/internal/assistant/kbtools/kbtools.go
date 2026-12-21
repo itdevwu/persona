@@ -6,15 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/kbgraph"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/meetingtools"
+	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 // The tools on the knowledge base, which is the assistant's own (kb_*, internal/assistant/knowledge): kb_search,
@@ -29,6 +31,10 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		return "", err
 	}
 	switch name {
+	case "kb_graph":
+		outward := c.host.OutwardReader(ctx)
+		allowEntity := meetingtools.KBEntityAllow(ctx, e, kb.KindProject, outward, knowledge.DocSensitive)
+		return kbgraph.Run(ctx, e, args, outward, allowEntity)
 	case "kb_search":
 		a := struct {
 			Query    string `json:"query"`
@@ -42,8 +48,8 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		messages, limit := a.Messages == nil || *a.Messages, min(a.Limit, 200)
 		var skipPath func(rel string) bool
-		if c.host.OutwardReader(ctx) {
-			skipPath = knowledge.DocSkipPath(e, knowledge.DocSensitive)
+		if c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx) {
+			skipPath = kb.DocSkipPath(e, knowledge.DocSensitive)
 		}
 		if meetingtools.IsRoomScope(ctx) {
 			skipPath = meetingtools.SkipKBPath(e, skipPath)
@@ -51,7 +57,7 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if a.Kind != "" && !knowledge.RPCKind(a.Kind) {
 			return "", fmt.Errorf("kind %q: one of projects, chats, people, docs, meetings, events, recordings, topics", a.Kind)
 		}
-		out, total, ids, truncated := e.SearchCoverageText(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
+		out, total, ids, truncated, aliasExpanded := e.SearchCoverage(a.Query, a.Kind, messages, limit, skipPath, c.profileSkip(ctx)...)
 		if out == "" {
 			l := c.host.Lang(ctx)
 			if strings.TrimSpace(a.Query) == "" {
@@ -60,7 +66,11 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 				out = i18n.T(l, "assistant-kb_tools.search_empty", i18n.Args{"query": a.Query})
 			}
 		}
-		header, err := json.Marshal(map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReady(), "sync_warnings": c.warnings(ctx)})
+		headerFields := map[string]any{"total_candidates": total, "matched_bodyless": ids, "truncated_by_limit": truncated, "index_ready": kb.SearchIndexed && e.Store.SearchIndexReady(), "sync_warnings": c.warnings(ctx)}
+		if aliasExpanded {
+			headerFields["alias_expanded"] = true
+		}
+		header, err := json.Marshal(headerFields)
 		if err != nil {
 			return "", fmt.Errorf("encode search coverage: %w", err)
 		}
@@ -72,16 +82,17 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			IncludeProvenance bool     `json:"include_provenance,omitempty"`
 			BodyState         []string `json:"body_state,omitempty"`
 			IncludeUntitled   bool     `json:"include_untitled,omitempty"`
+			Group             string   `json:"group,omitempty"`
 			Limit             int
 		}
-		if err := json.Unmarshal(args, &a); err != nil || !kbwire.ValidBodyFilter(a.BodyState) {
+		if err := json.Unmarshal(args, &a); err != nil || !kbwire.ValidBodyFilter(a.BodyState) || (a.Group != "" && a.Group != "domain") {
 			return "", fmt.Errorf("invalid kb_list parameters")
 		}
 		if a.Limit <= 0 {
 			a.Limit = 30
 		}
 		items := e.ListForTool(a.Kind, a.Tag, a.IncludeUntitled, a.BodyState, a.IncludeProvenance)
-		if a.Kind == kb.KindDoc && c.host.OutwardReader(ctx) {
+		if c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx) {
 			filtered := items[:0]
 			for _, it := range items {
 				if !knowledge.DocSensitive(it.Sensitive, it.Category) {
@@ -114,18 +125,38 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		var b strings.Builder
 		lang := c.host.Lang(ctx)
-		for _, x := range items {
-			var rank string
-			if (a.Kind != kb.KindTopic && a.Kind != kb.KindPerson) || x.Importance != "" || x.Relevance != 0 {
-				rank = c.host.ListRank(x.Importance, x.Relevance)
+		writeRows := func(rows []kb.Entry) {
+			for _, x := range rows {
+				var rank string
+				if (a.Kind != kb.KindTopic && a.Kind != kb.KindPerson) || x.Importance != "" || x.Relevance != 0 {
+					rank = c.host.ListRank(x.Importance, x.Relevance)
+				}
+				writeListRow(&b, lang, x, rank, recordingInfo[x.ID], a.IncludeProvenance)
 			}
-			writeListRow(&b, lang, x, rank, recordingInfo[x.ID], a.IncludeProvenance)
 		}
+		if a.Group == "domain" && a.Kind == kb.KindTopic {
+			for _, group := range e.GroupTopicsByDomain(items) {
+				title := group.AncestorTitle()
+				switch {
+				case group.IsUncategorized():
+					title = i18n.T(lang, "assistant-kb_tools.domain_uncategorized")
+				case group.HasDomain():
+					title = group.DomainDisplayName(string(lang))
+				}
+				rows := group.Entries()
+				title = textfmt.ClipBytes(listField(title), 270)
+				fmt.Fprintf(&b, "## %s (%d)\n", title, len(rows))
+				writeRows(rows)
+			}
+			return b.String(), nil
+		}
+		writeRows(items)
 		return b.String(), nil
 	case "kb_get":
 		var a struct {
 			Kind        string `json:"kind"`
 			ID          string `json:"id"`
+			Path        string `json:"path"` // not in the schema: a kb_search path the model sent (#36517)
 			Section     string `json:"section"`
 			From        string `json:"from"`
 			To          string `json:"to"`
@@ -134,16 +165,29 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 			MaxBytes    int    `json:"max_bytes"`
 			Offset      int    `json:"offset"`
 		}
-		_ = json.Unmarshal(args, &a)
+		const params = "kind*, id*, section, from, to, recent_chars, limit, max_bytes, offset"
+		if err := knowledge.DecodeParams(name, args, &a); err != nil {
+			return "", fmt.Errorf("%w\nparams: %s", err, params)
+		}
+		if a.Kind, a.ID, a.Section, err = kbGetRef(a.Kind, a.ID, a.Path, a.Section); err != nil {
+			return "", fmt.Errorf("%w\nparams: %s", err, params)
+		}
+		if a.ID == "" {
+			return "", fmt.Errorf("kb_get requires id\nparams: %s", params)
+		}
 		outward := c.host.OutwardReader(ctx) || meetingtools.IsRoomScope(ctx)
 		allowEntity := meetingtools.KBEntityAllow(ctx, e, a.Kind, outward, knowledge.DocSensitive)
+		keyPeople, selfPeople := relationGetPeople(ctx, e, a.Kind, a.ID, outward, allowEntity)
 		return knowledge.RenderKBGetTool(
 			e, a.Kind, a.ID, a.Section, a.From, a.To, a.RecentChars,
 			a.Limit, a.MaxBytes, a.Offset, outward, allowEntity, c.host.Location(ctx), c.host.Lang(ctx),
 			func(id string, m *kb.Minutes) string { return c.host.MinutesActionLines(ctx, id, m) },
 			func(id string, rc *kb.DayRecap) string { return c.host.RecapActionLines(ctx, id, rc) },
 			func(kind, id string) string { return c.recordingsAt(ctx, e, kind, id) },
+			keyPeople, selfPeople,
 		)
+	case "kb_relations":
+		return c.relationTool(ctx, e, args)
 	case "kb_update":
 		if e.Store.ReadOnly() {
 			return "", kb.ErrReadOnly
@@ -165,6 +209,19 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		if err := c.host.CheckWrite(ctx, args); err != nil {
 			return "", err
 		}
+		if inspect := WriteInspectOf(ctx); inspect != nil {
+			if text := UpdateWriteText(args); text != "" {
+				cats, err := inspect(text)
+				if err != nil {
+					return "", err
+				}
+				a.SensitiveCategories = cats
+			}
+		}
+		// A conversation that writes to other people may be steered by what they wrote, and one the root marked is not
+		// the owner's at all (requestrole.NotOwner): neither can ask for a rewrite now, and their merges wait for the rewrite
+		// cooldown (kb.UserUpdate.NotOwner).
+		a.NotOwner = c.host.OutwardReader(ctx) || requestrole.NotOwner(ctx)
 		retireRequested := len(a.RetireMemory) > 0
 		retireReport := ""
 		if retireRequested {
@@ -175,6 +232,12 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		a.RetireMemory = nil // the tombstones are written above; ApplyUser handles entity fields only
 		if retireRequested && !kbUpdateHasOtherFields(args) {
+			if len(a.SensitiveCategories) > 0 {
+				if _, err := e.ApplyUser(a.Kind, a.ID, kb.UserUpdate{SensitiveCategories: a.SensitiveCategories, NotOwner: a.NotOwner}); err != nil {
+					return retireReport, &mixedRetireFieldError{retireReport: retireReport, fieldErr: err}
+				}
+				retireReport += "\nMarked sensitive categories: " + strings.Join(a.SensitiveCategories, ", ") + "."
+			}
 			return retireReport, nil
 		}
 		ignored := kb.UserUnsupported(a.Kind, a.UserUpdate)
@@ -184,12 +247,21 @@ func (c *Component) Tool(ctx context.Context, name string, args json.RawMessage)
 		}
 		id, err := e.ApplyUser(a.Kind, a.ID, a.UserUpdate)
 		if err != nil {
+			// The tombstones are already durable. The root turns a non-nil tool error into the model-visible failure
+			// text from err.Error(), so carry the retire receipt on the error instead of dropping it (S4): the model
+			// still learns exactly which records were retired and can retry only the field update.
+			if retireReport != "" {
+				return retireReport, &mixedRetireFieldError{retireReport: retireReport, fieldErr: err}
+			}
 			return "", err
 		}
 		if a.Unmerge {
 			return "Unmerged " + a.Kind + "/" + id + ".", nil
 		}
 		out := "Saved " + a.Kind + "/" + id + "."
+		if len(a.SensitiveCategories) > 0 {
+			out += "\nMarked sensitive categories: " + strings.Join(a.SensitiveCategories, ", ") + "."
+		}
 		if retireReport != "" {
 			out = retireReport + "\n" + out
 		}
@@ -247,30 +319,53 @@ func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id str
 		return "", err
 	}
 	now := time.Now().UTC()
-	var retired, notRetired []string
+	var retired, already, notRetired []string
 	for _, item := range u.RetireMemory {
 		id := strings.TrimSpace(item.ID)
 		if id == "" {
 			notRetired = append(notRetired, "(empty id): no record named")
 			continue
 		}
-		tomb, err := e.RetireProjectMemory(project.Slug, id, item.Reason, by, now)
+		tomb, status, err := e.RetireProjectMemoryDetailed(project.Slug, id, item.Reason, by, now)
 		if err != nil {
 			notRetired = append(notRetired, fmt.Sprintf("- %s: %v", id, err))
 			continue
 		}
-		line := fmt.Sprintf("- %s -> tombstone %s", id, tomb.ID)
-		if text := clipRetireReceiptText(tomb.Conclusion); text != "" {
-			line += ": " + text
+		switch status {
+		case "created":
+			line := fmt.Sprintf("- %s -> tombstone %s", id, tomb.ID)
+			if text := clipRetireReceiptText(tomb.Conclusion); text != "" {
+				line += ": " + text
+			}
+			retired = append(retired, line)
+		case "already":
+			already = append(already, fmt.Sprintf("- %s: already retired by %s", id, tomb.ID))
+		case "tombstone":
+			already = append(already, fmt.Sprintf("- %s: that id is itself a retirement tombstone", id))
+		case "hidden":
+			already = append(already, fmt.Sprintf("- %s: already hidden by a newer record", id))
 		}
-		retired = append(retired, line)
 	}
+	return buildRetireReport(project.Slug, retired, already, notRetired), nil
+}
+
+// buildRetireReport renders the per-item retire receipt. The headline counts only tombstones this call newly wrote;
+// idempotent no-ops (repeat retire, tombstone id, already-superseded target) are listed separately so they do not
+// inflate the retired count.
+func buildRetireReport(slug string, retired, already, notRetired []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Retired %d project memory record(s) in project %q; they no longer reach snapshots or dispatches.",
-		len(retired), project.Slug)
+		len(retired), slug)
 	for _, line := range retired {
 		b.WriteByte('\n')
 		b.WriteString(line)
+	}
+	if len(already) > 0 {
+		b.WriteString("\nAlready retired or hidden (no new tombstone):")
+		for _, line := range already {
+			b.WriteByte('\n')
+			b.WriteString(line)
+		}
 	}
 	if len(notRetired) > 0 {
 		b.WriteString("\nNot retired:")
@@ -284,8 +379,22 @@ func (c *Component) retireMemory(ctx context.Context, e *kb.Engine, kind, id str
 			}
 		}
 	}
-	return b.String(), nil
+	return b.String()
 }
+
+// mixedRetireFieldError reports that retire tombstones were written but the ordinary entity-field update failed. Its
+// message leads with the itemized retire receipt so the model sees the partial success through the error result;
+// Unwrap preserves the field error for errors.Is/classification.
+type mixedRetireFieldError struct {
+	retireReport string
+	fieldErr     error
+}
+
+func (e *mixedRetireFieldError) Error() string {
+	return e.retireReport + "\n\nThe other update was not saved: " + e.fieldErr.Error()
+}
+
+func (e *mixedRetireFieldError) Unwrap() error { return e.fieldErr }
 
 func clipRetireReceiptText(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
@@ -340,7 +449,7 @@ func (c *Component) recordingLines(ctx context.Context, e *kb.Engine, items []kb
 		if !ok {
 			continue
 		}
-		extra := r.StartedAt.In(loc).Format("2006-01-02 15:04") + " " + strconv.Itoa(int(r.Duration/60)) + "min " + r.Device
+		extra := r.ListTime(loc) + " " + r.Device
 		switch r.MinutesState {
 		case kb.MinutesReady:
 			extra += " minutes"

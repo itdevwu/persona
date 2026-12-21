@@ -182,7 +182,7 @@ export class PromptSession {
 import { setTimeout as delay } from "node:timers/promises";
 import { contextWrapped, findContextBlocks, findLeadingContextBlocks, hasContextKind } from "../../runtime-sdk/lib/compat.js";
 import { inspectImage } from "./media-guard.js";
-import { cleanUserText, isCompactCommand } from "./map.js";
+import { cleanUserText, completedReply, isCompactCommand } from "./map.js";
 import { explicitInput, lastRelevantStep } from "./turn-lifecycle.js";
 import type { TurnStep } from "./turn-lifecycle.js";
 
@@ -194,23 +194,51 @@ interface PromptImage { type: "image"; mimeType: string; data: string }
 type PromptBlock = PromptImage | { type: "text"; text: string } |
   { type: "resource"; resource: { uri: string; mimeType: string; text: string } };
 
+// Only durable user-request and provenance records stay in persona-context:///typed.txt, which agy
+// copies into USER_REQUEST and future checkpoints. Ephemeral per-turn or one-shot context blocks
+// (compaction-recovery, skill-instructions, file-instructions, pinned-shared-skills, transient
+// context/connector envelopes, live snapshots) travel in file:///.persona-snapshot so agy delivers
+// them to the current turn in ADDITIONAL_METADATA without replaying them into every CHECKPOINT.
+const DURABLE_REQUEST_CONTEXT_KINDS = [
+  "forward",
+  "quote",
+  "quoted-message",
+  "message-source",
+  "owner-request",
+  "side-conversation",
+  "engine-switch",
+  "meeting-speech",
+  "selection",
+  "file",
+  "skill",
+  "workspace",
+] as const;
+
 export function buildPromptBlocks({ context, text }: PromptSource, images: readonly ImageInput[]): PromptBlock[] {
   const blocks: PromptBlock[] = [];
   if (typeof context === "string" && context.trim()) {
     const resource = (uri: string, text: string) => blocks.push({ type: "resource", resource: { uri, mimeType: "text/plain", text } });
-    // Keep typed records such as recovery in the request, separate from the live snapshot.
-    let snapshot = context.trim(), start = 0, live = "";
+    // Keep only durable request/provenance records in USER_REQUEST; keep ephemeral typed context
+    // alongside the live snapshot in the virtual whole-file buffer.
+    const remaining: string[] = [];
+    let snapshot = context.trim(), start = 0;
     for (const block of findLeadingContextBlocks(snapshot).blocks) {
-      if (!block.attrs.trim()) continue;
+      if (!block.attrs.trim() || block.name !== block.closeName ||
+          !hasContextKind(block.attrs, DURABLE_REQUEST_CONTEXT_KINDS, true)) continue;
       resource("persona-context:///typed.txt", snapshot.slice(block.start, block.end));
-      live += snapshot.slice(start, block.start);
+      const gap = snapshot.slice(start, block.start).trim();
+      if (gap) remaining.push(gap);
       start = block.end;
     }
-    snapshot = (live + snapshot.slice(start)).trim();
+    const tail = snapshot.slice(start).trim();
+    if (tail) remaining.push(tail);
+    snapshot = remaining.join("\n\n");
     // agy copies non-file resources into USER_REQUEST and then into every checkpoint.
     // A whole-file URI puts the supplied editor buffer in ADDITIONAL_METADATA. No file is written.
-    if (snapshot) resource("file:///.persona-snapshot",
-      contextWrapped(snapshot) ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
+    if (snapshot) {
+      const wrapped = contextWrapped(snapshot) || findLeadingContextBlocks(snapshot).end === snapshot.length;
+      resource("file:///.persona-snapshot", wrapped ? snapshot : `<persona-context>\n${snapshot}\n</persona-context>`);
+    }
   }
   if (text) {
     if (typeof text === "string" && !text.trimStart().startsWith("/")) {
@@ -306,6 +334,33 @@ export function comparablePromptText(text: unknown) {
   return comparableInput(stripCompactionRecovery(cleanUserText(text)));
 }
 
+// Keep only the evidence needed after the prompt returns. A pending export must
+// not retain the live turn, its tools or the previous transcript.
+export function capturePendingInput(turn: RetryTurn & { exportBaseInputs: number; exportBranch: string }, prior: {
+  expiresAt: number;
+  replyText: string;
+}) {
+  if (!turn.priorPending.length || turn.inputCount <= turn.exportBaseInputs + 1) return;
+  const text = comparablePromptText(turn.userText);
+  const startedAt = Date.parse(turn.startedIso);
+  const inputs = turn.priorPending.filter(explicitInput);
+  const priorReplies = new Set(turn.priorPending.filter(completedReply).map(step => step.content.trim()));
+  priorReplies.add(prior.replyText.trim());
+  return {
+    expectedOrdinal: turn.inputCount,
+    branch: turn.exportBranch,
+    exportBaseInputs: turn.exportBaseInputs,
+    exportedBaseMax: turn.exportedBaseMax,
+    repeated: inputs.some(step => comparablePromptText(step.content) === text),
+    priorLastInputMs: Date.parse(inputs.at(-1)?.created_at ?? ""),
+    priorExpiresAt: prior.expiresAt,
+    priorReplies,
+    matches(step: TurnStep, ms: number) {
+      return (Number.isFinite(ms) ? atOrAfter(ms, startedAt) : !!text) && comparablePromptText(step.content) === text;
+    },
+  };
+}
+
 function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: readonly TurnStep[]) {
   return !isCompactCommand(turn.userText) && result?.stopReason === "end_turn" &&
     turn.liveSteps[0]?.type === "USER_INPUT" && !promptWork(turn, steps) && !steps.some(step =>
@@ -314,7 +369,7 @@ function emptyPrompt(turn: RetryTurn, result: PromptResult | undefined, steps: r
 }
 
 export function createPromptRetries(options: {
-  exported: (id: string) => readonly TurnStep[];
+  exported: (id: string, turn: RetryTurn) => readonly TurnStep[];
   signInRequired: RegExp;
   delayMs: number;
   onRetries?: (id: string, markers: readonly RetryMarker[]) => void;
@@ -361,7 +416,7 @@ export function createPromptRetries(options: {
 
   function promptSteps(id: string, turn: RetryTurn) {
     let inputs = 0;
-    return options.exported(id).filter(step => {
+    return options.exported(id, turn).filter(step => {
       if (explicitInput(step)) inputs++;
       return step.step_index! > turn.exportedBaseMax &&
         (turn.priorPending.length ? inputs === turn.inputCount : inputs <= turn.inputCount);

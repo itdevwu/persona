@@ -37,6 +37,11 @@ const (
 	DefaultMinMemoryBytes       = int64(2) * 1024 * 1024 * 1024        // 2 GiB (non-macOS worker)
 	DefaultHubMinMemoryBytes    = int64(2.5 * float64(1024*1024*1024)) // 2.5 GiB (non-macOS hub)
 	DefaultDarwinMinMemoryBytes = int64(4) * 1024 * 1024 * 1024        // 4 GiB (macOS default, #22207)
+	// SessionMemoryLightBytes, SessionMemoryStandardBytes and SessionMemoryHeavyBytes are the workload session
+	// budgets shown on the settings card; loadadmit applies the same values and keeps heavy at least its floor.
+	SessionMemoryLightBytes    int64 = 1 << 30
+	SessionMemoryStandardBytes int64 = 5 * SessionMemoryLightBytes / 2
+	SessionMemoryHeavyBytes    int64 = 6 * SessionMemoryLightBytes
 )
 
 // NormalizeOS returns a lowercase trimmed OS token ("darwin", "linux", "windows", or "").
@@ -122,7 +127,8 @@ func PercentOr(v *float64, def float64) float64 {
 // maxSwap% of the RAM-based swap budget (2/5 of physical RAM, giving 32% of RAM at the default 80%). Both paths require
 // available memory under a quarter of RAM and skip missing or out-of-range swap readings (swapTotal == 0).
 func Swap(os string, available, memTotal, swapUsed, swapTotal int64, maxSwap float64) (string, i18n.Args) {
-	if swapTotal <= 0 || available >= memTotal/SwapFreeShare {
+	os = strings.ToLower(strings.TrimSpace(os))
+	if swapTotal <= 0 || swapUsed < 0 || swapUsed > swapTotal || available >= memTotal/SwapFreeShare {
 		return "", nil
 	}
 	if os == "darwin" {
@@ -254,6 +260,44 @@ func CheckPlatformConstraints(machineLabel, osName, arch string, isHub bool, req
 		}
 	}
 	return "", nil, nil
+}
+
+// ProblemKeys words the machine-health line by the problem's kind.
+var ProblemKeys = map[proto.MachineProblemKind]string{
+	proto.ProblemDisk:      "assistant-tasks.admission_disk_full",
+	proto.ProblemProcesses: "assistant-tasks.admission_out_of_processes",
+	proto.ProblemOpenFiles: "assistant-tasks.admission_out_of_files",
+}
+
+// Message builds a typed message; i18n.Err always returns one for these keys, so the gate keeps its typed reasons and
+// can render them in the request's language without re-looking the key up.
+func Message(key string, args ...i18n.Args) *i18n.Message {
+	return i18n.Err(key, args...).(*i18n.Message)
+}
+
+// DirectionLineClear reports whether the direction line passes for inFlight against limit, matching
+// placementViolationLocked (which refuses whenever running >= limit). A non-positive cap returns false rather than
+// pulling a queued start forward into an immediate refusal; the unlimited queue case is handled before this check.
+func DirectionLineClear(inFlight, limit int) bool {
+	return limit > 0 && inFlight < limit
+}
+
+// SharedLimit reports whether another computer cannot relieve a launcher-group or direction-cap refusal.
+func SharedLimit(violation *i18n.Message) bool {
+	return violation != nil && (violation.Key == "assistant-tasks.admission_launcher_group_full" ||
+		violation.Key == "assistant-tasks.admission_direction_full")
+}
+
+// ResourceRefusal reports whether key is a machine resource line whose reading can change while
+// the task waits, so the queue may re-evaluate it before the normal retry time.
+func ResourceRefusal(key string) bool {
+	switch key {
+	case "assistant-tasks.admission_memory", "assistant-tasks.admission_memory_reserve", "assistant-tasks.admission_host_memory", "assistant-tasks.admission_slots",
+		"assistant-tasks.admission_swap", "assistant-tasks.admission_swap_memory",
+		"assistant-tasks.admission_load", FreeDiskKey, FreeDiskUnknownKey:
+		return true
+	}
+	return false
 }
 
 // NormalizePlatformConstraints validates and normalizes optional OS, workload, and capability tags.

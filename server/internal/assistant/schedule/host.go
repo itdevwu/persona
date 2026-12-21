@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/routinecheck"
+	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistant/spaceprofile"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -160,8 +161,8 @@ type Host interface {
 	SnapshotOld()
 	// SpaceCwd is Service.spaceCwd (4 uses).
 	SpaceCwd(ctx context.Context, d assistantwire.Device, space string) string
-	// SpaceTracked is Service.spaceTracked (1 uses).
-	SpaceTracked(ctx context.Context, space string) bool
+	// CheckSpaceTaskCwd validates a Space task's optional target directory on machine (1 uses).
+	CheckSpaceTaskCwd(ctx context.Context, machine string, space string, cwd string) error
 	// StartTaskConversation is Service.startTaskConversation (1 uses).
 	StartTaskConversation(ctx context.Context, t Task, text string, ex TaskExecution, newSessionID string) (proto.Session, error)
 	// StoreInstalled is Service.storeInstalled (1 uses).
@@ -237,7 +238,7 @@ type Component struct {
 	wakeOns                  wakeOnBook   // schedule_wake_on.go: the chats follow-ups wait on for a reply
 	quietRuns                QuietRunBook // scheduled runs with nothing to report (schedule_quiet.go)
 	// conclusions are the runs whose conclusion the main conversation got (schedule_conclusion_relay.go).
-	conclusions conclusionRelayBook
+	conclusions scheduledrun.ConclusionBook
 	// escalated are the runs whose failure went to the main conversation and the Inbox (schedule_launcher_fallback.go).
 	escalated fallbackBook
 	// retryNow is the clock a due retry checks the task's time against (retryStillDue; nil: time.Now, tests set it).

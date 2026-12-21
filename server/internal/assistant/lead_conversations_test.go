@@ -93,8 +93,8 @@ func TestDirectionTreeListsDirectionsWhoseConversationIsMissing(t *testing.T) {
 	e.leaders("conv_lead_a")
 	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: "conv_lead_b", Assistant: true, Status: proto.StatusIdle})
 	mustDo(t, e.s.deleteConversation(ctx, "server", "conv_lead_b"))
-	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
 	e.leaders("conv_lead_a", "conv_lead_b")
+	e.f.setSessions("server", proto.Session{MachineID: "server", SessionID: treeMain, Assistant: true, Status: proto.StatusIdle})
 	a := e.task("A's task", supervisedBy("conv_lead_a"))
 	b := e.task("B's task", supervisedBy("conv_lead_b"))
 	e.syncLeaders()
@@ -296,7 +296,7 @@ func TestLeadersApprovalComparesTheWholeList(t *testing.T) {
 		}
 		allow := true
 		answer, _ := json.Marshal(proto.Resolution{Allow: &allow})
-		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); err != nil {
+		if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: q.ID, Answer: answer}); !answerEnded(err, map[bool]string{true: "approval_stale"}[owner != nil]) {
 			t.Fatal(err)
 		}
 		select {

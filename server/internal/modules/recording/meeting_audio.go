@@ -38,6 +38,7 @@ const (
 	codeTranscriptionFinal = "transcription_final"
 	codeHubTranscribes     = "hub_transcribes"
 	codeBadAudio           = "bad_audio"
+	codeNoDayAudio         = "no_day_audio"
 	codeHubFailed          = "hub_failed" // the hub's own failure (closed 1011)
 )
 
@@ -164,10 +165,17 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 	pos := int64(math.Round(from * recordingwire.AudioRate))
 	var wrote atomic.Bool
 	stopAcks := make(chan struct{})
-	defer close(stopAcks)
+	ackDone := make(chan struct{})
+	var stopAckOnce sync.Once
+	stopAck := func() {
+		stopAckOnce.Do(func() { close(stopAcks) })
+		<-ackDone
+	}
+	defer stopAck()
 	helpers.Add(1)
 	go func() {
 		defer helpers.Done()
+		defer close(ackDone)
 		t := time.NewTicker(s.tm().audioAckEvery)
 		defer t.Stop()
 		for {
@@ -247,6 +255,7 @@ func (s *Recordings) audioSocket(w http.ResponseWriter, r *http.Request) {
 				at = float64(pos) / recordingwire.AudioRate
 			}
 			ended = true
+			stopAck()
 			s.audioEnd(store.writers, run, p, aw, rid, at)
 			return
 		}
@@ -598,6 +607,45 @@ func (s *Recordings) audioPut(w http.ResponseWriter, r *http.Request) {
 		s.kickFinal() // no gap left: the final pass may start
 	}
 	apierr.WriteJSON(w, map[string]any{"gaps": gaps})
+}
+
+// audioComplete is POST /api/v1/recordings/{id}/audio/complete: an idempotent upload-complete marker for a day
+// recording's staged audio. The held spans and the staging deadline come back with the completion timestamps.
+func (s *Recordings) audioComplete(w http.ResponseWriter, r *http.Request) {
+	if !meetingCaller(w, r) {
+		return
+	}
+	e := s.meetingEngine(w, r)
+	if e == nil {
+		return
+	}
+	id := r.PathValue("id")
+	_, rec, ok := meetingRecording(w, e, id)
+	if !ok {
+		return
+	}
+	if rec.Kind != recordingwire.RecordingDay {
+		writeMeetingError(w, recordingwire.ErrNotHub)
+		return
+	}
+	if !s.meetingWritable(r.Context(), e) {
+		apierr.WriteCode(w, http.StatusForbidden, assistantwire.CodeKBReadOnly, i18n.Err("assistant-kb_routes.read_only"))
+		return
+	}
+	held, staging, err := writersOf(e).SealDayAudio(id)
+	if err != nil {
+		writeMeetingError(w, err)
+		return
+	}
+	if held == nil {
+		held = [][2]float64{}
+	}
+	apierr.WriteJSON(w, map[string]any{
+		"held":                  held,
+		"audio_upload_complete": true,
+		"audio_sealed_at":       staging.SealedAt.UTC().Format(time.RFC3339Nano),
+		"audio_until":           staging.Until.UTC().Format(time.RFC3339Nano),
+	})
 }
 
 // audioAt is PUT …/audio's at: a decimal number of seconds, 0 or more.

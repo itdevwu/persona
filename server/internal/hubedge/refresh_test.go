@@ -63,7 +63,7 @@ func TestRefreshEdgeFailedExecReopensRouteAndControl(t *testing.T) {
 	te.waitFor("v2")
 	requireNoError(t, os.Rename(path+".good", path))
 	for _, when := range []string{"during preflight", "before request"} {
-		if got := getBody(t, te.url+"/refresh"); got != ErrBusy.Error() || attempts.Load() != 0 {
+		if got := getBody(t, te.url+"/refresh"); !strings.HasPrefix(got, ErrBusy.Error()) || !strings.Contains(got, "conversation_turn") || attempts.Load() != 0 {
 			t.Fatalf("busy %s: %q, exec attempts = %d", when, got, attempts.Load())
 		}
 	}
@@ -100,7 +100,7 @@ func TestRefreshEdgeAdmission(t *testing.T) {
 				ExecEdge: func(string, []*os.File) error { t.Fatal("unexpected exec"); return nil },
 				AdmitSwitch: func(request Msg) error {
 					attempts++
-					if request.Kind != KindDeploy || request.Binary != path {
+					if request.Kind != KindDeploy || request.Binary != path || request.AllowClientIncompat {
 						t.Fatalf("wrong preflight: %+v", request)
 					}
 					return invalid

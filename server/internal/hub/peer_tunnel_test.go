@@ -247,7 +247,7 @@ func pairPrimaryToEntry(t *testing.T, primary, entry *realTunnelHub) {
 	})
 	pl := primary.h.peerLinkTo(entry.h.hubID())
 	el := entry.h.peerLinkTo(primary.h.hubID())
-	if pl == nil || el == nil || pl.dialer != primary.h.hubID() || el.dialer != primary.h.hubID() {
+	if pl == nil || el == nil || pl.Dialer != primary.h.hubID() || el.Dialer != primary.h.hubID() {
 		t.Fatalf("mesh link must be dialed outbound by primary: primary=%v entry=%v", pl, el)
 	}
 }
@@ -435,7 +435,7 @@ func TestMeshLinkTunnelConnectTargetRefused(t *testing.T) {
 		if err != nil || status != http.StatusSwitchingProtocols {
 			t.Fatalf("openLinkTunnel with loopback client IP: status=%d err=%v", status, err)
 		}
-		defer pipe.close()
+		defer pipe.Close()
 		inner := tls.Client(&pipeNetConn{pipe: pipe}, &tls.Config{
 			MinVersion:         tls.VersionTLS12,
 			NextProtos:         []string{"http/1.1"},
@@ -777,9 +777,9 @@ func (r *simpleRecorder) Write(p []byte) (int, error) { return r.buf.Write(p) }
 
 type pipeNetConn struct{ pipe *nodePipe }
 
-func (p *pipeNetConn) Read(b []byte) (int, error)       { return p.pipe.r.Read(b) }
-func (p *pipeNetConn) Write(b []byte) (int, error)      { return p.pipe.w.Write(b) }
-func (p *pipeNetConn) Close() error                     { p.pipe.close(); return nil }
+func (p *pipeNetConn) Read(b []byte) (int, error)       { return p.pipe.R.Read(b) }
+func (p *pipeNetConn) Write(b []byte) (int, error)      { return p.pipe.W.Write(b) }
+func (p *pipeNetConn) Close() error                     { p.pipe.Close(); return nil }
 func (p *pipeNetConn) LocalAddr() net.Addr              { return pipeAddr{} }
 func (p *pipeNetConn) RemoteAddr() net.Addr             { return pipeAddr{} }
 func (p *pipeNetConn) SetDeadline(time.Time) error      { return nil }
@@ -851,8 +851,7 @@ func TestMeshLinkTunnelEndToEndSharingAndDeletionPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	setupCodeReq.Header.Set("Authorization", "Bearer "+primary.adminToken)
-	setupCodeReq.Header.Set("Content-Type", "application/json")
+	setupCodeReq.Header = http.Header{"Authorization": {"Bearer " + primary.adminToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	setupCodeResp, err := adminHTTP.Do(setupCodeReq)
 	if err != nil {
 		t.Fatalf("admin setup-code: %v", err)
@@ -974,8 +973,7 @@ func TestMeshLinkTunnelEndToEndSharingAndDeletionPostgres(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+phoneToken)
-		req.Header.Set("Content-Type", "application/json")
+		req.Header = http.Header{"Authorization": {"Bearer " + phoneToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 		req.Header.Set(ManagerHeader, devicesOwner)
 		resp, err := client.Do(req)
 		if err != nil {
@@ -1222,9 +1220,9 @@ func startMeshDevicesManager(t *testing.T, primary *realTunnelHub, store *meshSt
 }
 
 func tunnelSlotCounts(h *Hub) (entryN, entryIPs, primaryTotal int) {
-	h.tunnel.mu.Lock()
-	defer h.tunnel.mu.Unlock()
-	return h.tunnel.entryN, len(h.tunnel.entryByIP), h.tunnel.total
+	h.tunnel.Mu.Lock()
+	defer h.tunnel.Mu.Unlock()
+	return h.tunnel.EntryN, len(h.tunnel.EntryByIP), h.tunnel.Total
 }
 
 func TestAcquireEntryTunnelSlotCaps(t *testing.T) {
@@ -1572,8 +1570,7 @@ func TestMeshLinkTunnelAvailabilityHardening(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			req.Header.Set("Authorization", "Bearer "+primary.adminToken)
-			req.Header.Set("Content-Type", "application/json")
+			req.Header = http.Header{"Authorization": {"Bearer " + primary.adminToken}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 			req.Header.Set(ManagerHeader, devicesOwner)
 			resp, err := apiHTTP.Do(req)
 			if err != nil {
@@ -1752,7 +1749,7 @@ func onlineWithSession(t *testing.T, pg *db.DB, center *realTunnelHub, machineID
 		Role: roleFull}, hashToken(token)))
 	get := func(path string) []byte {
 		req, _ := http.NewRequest(http.MethodGet, "http://"+center.plainAddr+path, nil)
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		req.Header.Set(ManagerHeader, devicesOwner)
 		resp, err := client.Do(req)
 		if err != nil {

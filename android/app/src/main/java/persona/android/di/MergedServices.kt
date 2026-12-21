@@ -242,6 +242,15 @@ internal fun mergedChats(stacks: GroupStacks, storage: ChatLocalStorage): ChatRe
             stacks.use(session) { it.repositories.chats.expandFold(it.names.raw(session), fromSeq, toSeq) }
         override suspend fun loadRange(session: SessionKey, fromSeq: Int, throughSeq: Int) =
             stacks.use(session) { it.repositories.chats.loadRange(it.names.raw(session), fromSeq, throughSeq) }
+        // Forward the background-fold policy and its fold_work=1 page to the owning stack, exactly like expandFold /
+        // loadRange; without these overrides the merged repository kept the interface defaults, so fold_background was
+        // never sent and expanding a server fold threw UnsupportedOperationException (#35946 follow-up).
+        override suspend fun setBackgroundFoldRequest(session: SessionKey, enabled: Boolean) =
+            stacks.use(session) { it.repositories.chats.setBackgroundFoldRequest(it.names.raw(session), enabled) }
+        override suspend fun loadBackgroundFoldPage(session: SessionKey, fromSeq: Int, throughSeq: Int) =
+            stacks.use(session) {
+                it.repositories.chats.loadBackgroundFoldPage(it.names.raw(session), fromSeq, throughSeq)
+            }
         override suspend fun handoffRangePage(session: SessionKey, fromSeq: Int, throughSeq: Int, history: String?) =
             stacks.use(session) { it.repositories.chats.handoffRangePage(it.names.raw(session), fromSeq, throughSeq, history) }
         override suspend fun loadImage(session: SessionKey, itemId: String) =
@@ -574,6 +583,8 @@ internal fun routedChatActions(
     override suspend fun catalogPrices(ids: List<String>): Map<String, ModelPrice?> =
         (catalogTarget() ?: throw HubFailure(HubError.NoNetwork)).catalogPrices(ids)
     override suspend fun fork(session: Session, atItemId: String) = of(session.machineId).fork(session, atItemId)
+    override suspend fun privateOutbox(session: Session, command: OutboxCommand) =
+        of(session.machineId).privateOutbox(session, command)
     override suspend fun rewind(session: Session, target: RewindTarget, restore: RewindRestore) = of(session.machineId).rewind(session, target, restore)
     override suspend fun sendEditedMessage(
         session: Session,

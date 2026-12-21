@@ -1,6 +1,7 @@
 package proto
 
 import (
+	"bytes"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -267,13 +268,13 @@ const ModelPolicyPassthrough ModelPolicyMode = "passthrough"
 // Valid reports whether m is one of the modes.
 func (m ModelPolicyMode) Valid() bool { return m == ModelPolicyFixed || m == ModelPolicyPassthrough }
 
-// ModelDiscover is where the hub reads a channel's models from on explicit refresh or save.
+// ModelDiscover is where the hub reads a channel's models from on request, on save or hourly.
 type ModelDiscover struct {
 	// Path is the upstream's model list path ("/v1/models").
 	Path string `json:"path"`
 	// Protocol is the protocol the list is read over.
 	Protocol WireProtocol `json:"protocol,omitempty"`
-	// Refresh is "save" to discover on save, or "manual" (the default); never polled per turn.
+	// Refresh is "manual" (default), "save" or "hourly" (on save and in the background).
 	Refresh string `json:"refresh,omitempty"`
 	// Include, when set, keeps only the listed models whose id matches one of these patterns ("*" is any run of
 	// characters, "?" one character, case-insensitive, matched against the whole id including a vendor prefix).
@@ -340,13 +341,21 @@ type ChannelEndpoint struct {
 
 // UnmarshalJSON reads an endpoint given as its protocol alone, as channels saved before endpoints had fields were.
 func (e *ChannelEndpoint) UnmarshalJSON(b []byte) error {
+	if bytes.Equal(bytes.TrimSpace(b), []byte("null")) {
+		return nil
+	}
 	var p WireProtocol
 	if err := json.Unmarshal(b, &p); err == nil {
 		*e = ChannelEndpoint{Protocol: p}
 		return nil
 	}
+	cp := *e
 	type plain ChannelEndpoint
-	return json.Unmarshal(b, (*plain)(e))
+	if err := json.Unmarshal(b, (*plain)(&cp)); err != nil {
+		return err
+	}
+	*e = cp
+	return nil
 }
 
 // EndpointProtocols are the protocols of endpoints, in order.
@@ -378,6 +387,8 @@ func ModelFamily(m ChannelModel, id string) string {
 
 // ChannelModel is one model a channel offers, by its canonical id.
 type ChannelModel struct {
+	// OwnedBy is the upstream's reported model owner for display only.
+	OwnedBy string `json:"owned_by,omitempty"`
 	// Canonical is the canonical model id (no effort suffix).
 	Canonical string `json:"canonical"`
 	// Name is how people read it; empty: Canonical.

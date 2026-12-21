@@ -1,8 +1,9 @@
+//go:build !hub_shard || hub_push
+
 package hub
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -15,95 +16,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/db"
 )
-
-func waitUntil(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if cond() {
-			return
-		}
-		runtime.Gosched()
-	}
-	t.Fatalf("timed out waiting for %s", desc)
-}
-
-type pushRevokeRaceStore struct {
-	*meshStore
-	mu           sync.Mutex
-	onUpsert     func(db.Device) error
-	onSetPrefs   func(id, credential string) error
-	onPutSetting func(key string) error
-	onDeleteHook func(id string)
-}
-
-func (s *pushRevokeRaceStore) UpsertDevice(ctx context.Context, d db.Device) error {
-	s.mu.Lock()
-	hook := s.onUpsert
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(d); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.UpsertDevice(ctx, d)
-}
-
-func (s *pushRevokeRaceStore) SetDevicePrefs(ctx context.Context, id, credential string, prefs json.RawMessage) error {
-	s.mu.Lock()
-	hook := s.onSetPrefs
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(id, credential); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.SetDevicePrefs(ctx, id, credential, prefs)
-}
-
-func (s *pushRevokeRaceStore) PutSetting(ctx context.Context, key string, v any) error {
-	s.mu.Lock()
-	hook := s.onPutSetting
-	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(key); err != nil {
-			return err
-		}
-	}
-	return s.meshStore.PutSetting(ctx, key, v)
-}
-
-func (s *pushRevokeRaceStore) DeleteDevice(ctx context.Context, id string) error {
-	s.mu.Lock()
-	hook := s.onDeleteHook
-	s.mu.Unlock()
-	if hook != nil {
-		hook(id)
-	}
-	return s.meshStore.DeleteDevice(ctx, id)
-}
-
-func newPushRevokeTestHub(t *testing.T) (*Hub, *pushRevokeRaceStore) {
-	t.Helper()
-	h := newTestHub(t)
-	store := &pushRevokeRaceStore{meshStore: newMeshStore()}
-	h.store = store
-	h.push.store = store
-	h.push.web.store = store
-	return h, store
-}
-
-func issueTestDeviceToken(t *testing.T, store Store, id, rawTok string) {
-	t.Helper()
-	if err := store.CreateDeviceToken(context.Background(), db.DeviceToken{
-		ID:   id,
-		Name: "Phone " + id,
-		Kind: "phone",
-		Role: roleFull,
-	}, hashToken(rawTok)); err != nil {
-		t.Fatalf("CreateDeviceToken(%s): %v", id, err)
-	}
-}
 
 func storeHasDevice(t *testing.T, store Store, deviceID string) (db.Device, bool) {
 	t.Helper()
@@ -151,7 +63,7 @@ func TestPushRegisterInFlightDuringRevocationDoesNotResurrectDevice(t *testing.T
 	go func() {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", strings.NewReader(body))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+rawTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + rawTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		reqDone <- w.Code
@@ -231,7 +143,7 @@ func TestPushPrefsUpdateInFlightDuringRevocationDoesNotResurrectDevice(t *testin
 	go func() {
 		req := httptest.NewRequest(http.MethodPut, "/api/v1/devices/browser-prefs/prefs", strings.NewReader(`{"input":true}`))
 		req.RemoteAddr = "127.0.0.1:12345"
-		req.Header.Set("Authorization", "Bearer "+rawTok)
+		req.Header = http.Header{"Authorization": {"Bearer " + rawTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, req)
 		reqDone <- w.Code
@@ -307,7 +219,7 @@ func TestPushConflictForRevokedCredentialReturnsUnauthorized(t *testing.T) {
 	mux := h.routes()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/devices", strings.NewReader(`{"device_id":"phone-c","name":"Phone","kind":"phone"}`))
 	req.RemoteAddr = "127.0.0.1:12345"
-	req.Header.Set("Authorization", "Bearer "+rawTok)
+	req.Header = http.Header{"Authorization": {"Bearer " + rawTok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, req)
 	select {
@@ -344,7 +256,7 @@ func TestPushConflictForRevokedCredentialReturnsUnauthorized(t *testing.T) {
 
 	req2 := httptest.NewRequest(http.MethodPut, "/api/v1/devices/phone-c/prefs", strings.NewReader(`{"input":true}`))
 	req2.RemoteAddr = "127.0.0.1:12345"
-	req2.Header.Set("Authorization", "Bearer "+rawTok2)
+	req2.Header = http.Header{"Authorization": {"Bearer " + rawTok2}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	w2 := httptest.NewRecorder()
 	mux.ServeHTTP(w2, req2)
 	select {

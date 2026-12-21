@@ -3,16 +3,18 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/modules/recording/writers"
-	"github.com/nwverse/persona/server/internal/recordingwire"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf8"
 
+	"github.com/nwverse/persona/sdk/go/kbdoc"
+	"github.com/nwverse/persona/server/extensions/recording/livealgo"
+	"github.com/nwverse/persona/server/internal/kbwire"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
@@ -29,9 +31,9 @@ import (
 // deadline. One look at a time per recording.
 
 const (
-	feedBatchEvery = time.Minute // at most one batch a minute per recording (the end batch does not wait for it)
-	feedBatchRunes = 12000       // of live text in a batch: older lines are noted as left out
-	feedEndWait    = 3 * time.Minute
+	feedBatchEvery = time.Minute             // at most one batch a minute per recording (the end batch does not wait for it)
+	feedBatchRunes = livealgo.FeedBatchRunes // of live text in a batch: older lines are noted as left out
+	feedEndWait    = livealgo.FeedEndWait
 	feedBusyPoll   = 20 * time.Second // a session that is busy is looked at again; kicks come no faster either
 	feedRetry      = time.Minute      // a session that cannot take batches, or a failure
 	feedKickDelay  = time.Second      // an upload and its first lines make one look
@@ -39,13 +41,12 @@ const (
 	feedSendWait   = 2 * time.Minute // a stopped Persona chat is resumed first
 	// feedStale: a meeting nothing came of for this long (no upload, its end long past) is not looked at again until
 	// it changes, so a session that never became free is not asked about every minute for the recording's days.
-	feedStale = 12 * time.Hour
+	feedStale = livealgo.FeedStale
 )
 
 // attendState is the Service's part for attended meetings.
 type attendState struct {
-	feed  attendFeeder
-	turns meetingTurnBook // meeting_turns.go
+	feed attendFeeder
 }
 
 type attendFeeder struct {
@@ -64,12 +65,10 @@ type attendTimer struct {
 	stop func() bool
 }
 
-// hostNow is the Host's clock (Host.FeedClock), else the real one.
+// hostNow is the injected clock's now (the core's FeedClock knob), else the real one.
 func (s *Recordings) hostNow() time.Time {
-	if s.h != nil {
-		if now, _ := s.h.FeedClock(); now != nil {
-			return now()
-		}
+	if now, _ := s.knobs.FeedClock(); now != nil {
+		return now()
 	}
 	return time.Now()
 }
@@ -81,8 +80,16 @@ func (s *Recordings) attendNow() time.Time {
 	return s.hostNow()
 }
 
+func canonicalFeedID(id string) string {
+	if canon, ok := recordingwire.RecordingID(id); ok {
+		return canon
+	}
+	return id
+}
+
 // meetingKick: recording id changed in the knowledge base (an upload, new live lines): it is looked at soon.
 func (s *Recordings) meetingKick(id string) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	at := s.attendNow().Add(feedKickDelay)
@@ -121,6 +128,7 @@ func (s *Recordings) AttendResume(p recordingwire.Provider) {
 
 // attendLookAt has recording id looked at at at, unless a look is due as early already.
 func (s *Recordings) attendLookAt(id string, at time.Time) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -134,8 +142,8 @@ func (s *Recordings) attendLookAt(id string, at time.Time) {
 		f.timers = map[string]attendTimer{}
 	}
 	after := f.after
-	if after == nil && s.h != nil {
-		_, after = s.h.FeedClock()
+	if after == nil {
+		_, after = s.knobs.FeedClock()
 	}
 	if after == nil {
 		after = func(d time.Duration, fn func()) func() bool { return time.AfterFunc(d, fn).Stop }
@@ -145,6 +153,7 @@ func (s *Recordings) attendLookAt(id string, at time.Time) {
 
 // attendRun is one look at recording id, and the next one it asks for.
 func (s *Recordings) attendRun(id string) {
+	id = canonicalFeedID(id)
 	f := &s.attend.feed
 	f.mu.Lock()
 	delete(f.timers, id)
@@ -183,13 +192,14 @@ func (s *Recordings) attendRun(id string) {
 // attendLook looks at recording id once: feeds what is due when it can, notes the problem when it cannot; when to look
 // again (zero: when it next changes).
 func (s *Recordings) attendLook(ctx context.Context, id string) time.Time {
+	id = canonicalFeedID(id)
 	now := s.attendNow()
 	if s.hello(ctx).Assistant.Standby { // a mesh member's: the center's knowledge base is the group's
 		return now.Add(feedRetry)
 	}
 	e, err := s.kbGet(ctx)
 	switch {
-	case s.h.KBOff(err):
+	case errors.Is(err, kbwire.ErrKBOff):
 		return time.Time{}
 	case err != nil:
 		return now.Add(feedRetry)
@@ -205,7 +215,16 @@ func (s *Recordings) attendLook(ctx context.Context, id string) time.Time {
 		s.logf("meeting %s: %v", short(id), err)
 		return now.Add(feedRetry)
 	case r.RoomMeeting():
-		store := roomStore{writers: w, photoImage: e.PhotoImage, artifactImage: e.ArtifactImage}
+		kb := e.RecordingCore().KBDoc()
+		store := roomStore{
+			writers: w,
+			photoImage: func(ctx context.Context, id string, n int) (string, []byte, error) {
+				return writers.ReadAssetDoc(ctx, kb, recordingwire.ID(id), kbdoc.AssetID("photo-"+strconv.Itoa(n)))
+			},
+			artifactImage: func(ctx context.Context, id string, n int) (string, []byte, error) {
+				return writers.ReadAssetDoc(ctx, kb, recordingwire.ID(id), kbdoc.AssetID("artifact-"+strconv.Itoa(n)))
+			},
+		}
 		return s.roomLook(ctx, store, id, l, r, now) // its own room attends it (meeting_room.go)
 	case l.EndFed:
 		return time.Time{} // later changes are stored but feed nothing
@@ -352,31 +371,20 @@ func (b feedBatch) empty() bool { return len(b.lines) == 0 && len(b.answers) == 
 
 // feedBatchOf is l's batch: the lines from the last one fed (from the start when fresh, the session not being the
 // one fed before), the latest that fit feedBatchRunes, and the questions answered and not given yet (all of them
-// when fresh). Empty positions are never fed.
+// when fresh). Empty positions are never fed. The pure selection is livealgo.FeedBatchOf; the full recordingwire
+// asks are kept for the render and room paths, selected back by the rule's id set.
 func feedBatchOf(l recordingwire.Live, fresh, end bool) feedBatch {
-	b := feedBatch{upto: len(l.Segments), soFar: fresh, end: end, asks: map[string]bool{}}
-	from := min(l.Fed, b.upto)
-	if fresh {
-		from = 0
+	asks := make([]livealgo.FeedAsk, len(l.Asks))
+	for i, a := range l.Asks {
+		asks[i] = livealgo.FeedAsk{ID: livealgo.AskID(a.ID), State: livealgo.AskState(a.State), Answer: a.Answer, Fed: a.Fed}
 	}
-	runes := 0
-	for i := b.upto - 1; i >= from; i-- { // the latest first; once one does not fit, every older one is left out
-		sg := l.Segments[i]
-		if sg.Text == "" {
-			continue
-		}
-		if n := utf8.RuneCountInString(sg.Text); b.leftOut == 0 && runes+n <= feedBatchRunes {
-			runes += n
-			b.lines = append(b.lines, sg)
-			continue
-		}
-		b.leftOut++
-	}
-	for i, j := 0, len(b.lines)-1; i < j; i, j = i+1, j-1 {
-		b.lines[i], b.lines[j] = b.lines[j], b.lines[i]
+	fb := livealgo.FeedBatchOf(toLiveSegments(l.Segments), asks, l.Fed, fresh, end)
+	b := feedBatch{upto: fb.Upto, leftOut: fb.LeftOut, soFar: fb.SoFar, end: fb.End, asks: map[string]bool{}}
+	for _, sg := range fb.Lines { // nil when none: keep the nil-vs-empty semantics
+		b.lines = append(b.lines, recordingwire.LiveSegment{Start: sg.Start, End: sg.End, Text: sg.Text, Source: sg.Source})
 	}
 	for _, a := range l.Asks {
-		if a.State == feedAskAnswered && a.Answer != "" && (fresh || !a.Fed) {
+		if fb.Asks[livealgo.AskID(a.ID)] {
 			b.answers = append(b.answers, a)
 			b.asks[a.ID] = true
 		}
@@ -392,7 +400,7 @@ func feedMeetingName(r recordingwire.Recording, loc *time.Location) string {
 		name = strings.TrimSpace(r.Calendar.Title)
 	}
 	if name == "" {
-		name = r.StartedAt.In(loc).Format("2006-01-02 15:04")
+		name = r.StartLabel(loc)
 	}
 	return cutRunes(strings.Join(strings.Fields(name), " "), feedTitleRunes)
 }
@@ -453,7 +461,7 @@ func (s *Recordings) feedSend(ctx context.Context, t attendeeTarget, r recording
 	var marked time.Time
 	if !b.room { // a room's every turn is a side exchange already (meeting_turns.go): no mark to lift
 		var err error
-		if marked, err = s.meetingTurnSent(t.ref.MachineID, t.ref.SessionID, string(r.ID), t.persona); err != nil {
+		if marked, err = s.h.SessionTurnSent(ctx, t.ref.MachineID, t.ref.SessionID, string(r.ID), t.persona); err != nil {
 			return time.Time{}, err
 		}
 	}
@@ -465,7 +473,7 @@ func (s *Recordings) feedSend(ctx context.Context, t attendeeTarget, r recording
 	defer cancel()
 	if err := s.call(sctx, t.ref.MachineID, method, params, nil); err != nil {
 		if !b.room && (feedRefused(err) || !errors.Is(err, context.DeadlineExceeded)) {
-			s.meetingTurnUnsent(t.ref.MachineID, t.ref.SessionID, marked) // no turn comes of it (one that timed out may have gone)
+			s.h.SessionTurnUnsent(t.ref.MachineID, t.ref.SessionID, marked) // no turn comes of it (one that timed out may have gone)
 		}
 		return time.Time{}, err
 	}

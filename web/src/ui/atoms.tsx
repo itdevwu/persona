@@ -153,6 +153,11 @@ export function IconButton({
   /** A button that turns a mode on and off (Overview's Arrange cards): whether it is on (aria-pressed, drawn as `active`). */
   pressed?: boolean;
   "aria-haspopup"?: React.AriaAttributes["aria-haspopup"];
+  /**
+   * Registered Core UI placement wire ID. Accepted so call sites can attribute the control to its projection entry;
+   * the governance extractor reads it on the <IconButton> JSX node itself, so it is not forwarded to the DOM here.
+   */
+  "data-ui-placement"?: string;
   /** The button itself (not forwarded through `ref`: these buttons are plain, and a named prop keeps the call sites explicit). */
   buttonRef?: React.Ref<HTMLButtonElement>;
   testId?: string;
@@ -182,6 +187,17 @@ export function IconButton({
 }
 
 type BtnTone = "primary" | "secondary" | "quiet" | "danger" | "accent";
+
+/** Omit default horizontal padding sides explicitly overridden in `className`, since joined Tailwind utilities resolve by stylesheet order. */
+function buttonHorizontalPadding(className: string): string {
+  if (/(?:^|\s)!?px?-/.test(className)) return "";
+  const hasLeft = /(?:^|\s)!?pl-/.test(className);
+  const hasRight = /(?:^|\s)!?pr-/.test(className);
+  if (!hasLeft && !hasRight) return "px-3";
+  if (!hasLeft) return "pl-3";
+  if (!hasRight) return "pr-3";
+  return "";
+}
 
 export function Button({
   children,
@@ -233,7 +249,7 @@ export function Button({
   /** The button, for a page that hands the focus back to it (not the link's: `href` draws an <a>). */
   ref?: React.Ref<HTMLButtonElement>;
 }) {
-  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3 py-1 text-[12.5px] font-medium", size === "sm" ? "min-h-7" : "min-h-8");
+  const base = cx("button-press inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-control py-1 text-[12.5px] font-medium", buttonHorizontalPadding(className), size === "sm" ? "min-h-7" : "min-h-8");
   if (href && !disabled && !busy) {
     // an <a> is never :enabled, so the link has its own hover / press
     const links: Record<BtnTone, string> = {
@@ -336,7 +352,7 @@ export function Pill({ children, tone, animated, wrap, size, className, title, .
  *  that needs its grayed state drawn more clearly); without it the switch is as before. */
 /** The one on/off switch, iOS-style (#3675): a green or grey track and a white knob with a soft shadow and no ring
  *  (`--switch-on`, `--switch-off`, `--shadow-knob`). The `switch` class gives it a pill-shaped ring on keyboard focus only. */
-export function Switch({ on, onChange, disabled, label, className, describedBy, title }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean; label: string; className?: string; describedBy?: string; title?: string }) {
+export function Switch({ on, onChange, disabled, label, className, describedBy, title, "data-ui-placement": dataUiPlacement }: { on: boolean; onChange: (on: boolean) => void; disabled?: boolean; label: string; className?: string; describedBy?: string; title?: string; "data-ui-placement"?: string }) {
   return (
     <button
       type="button"
@@ -346,10 +362,11 @@ export function Switch({ on, onChange, disabled, label, className, describedBy, 
       aria-describedby={describedBy}
       title={title}
       disabled={disabled}
+      {...(dataUiPlacement ? { "data-ui-placement": dataUiPlacement } : {})}
       onClick={() => onChange(!on)}
-      className={cx("switch touch-hit relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-200 disabled:opacity-50", on ? "bg-switch-on" : "bg-switch-off", className)}
+      className={cx("switch touch-hit relative inline-flex h-[22px] w-[38px] shrink-0 items-center rounded-full transition-colors duration-100 disabled:opacity-50", on ? "bg-switch-on" : "bg-switch-off", className)}
     >
-      <span aria-hidden className="absolute left-[2px] size-[18px] rounded-full bg-white shadow-knob transition-transform duration-200" style={{ transform: on ? "translateX(16px)" : "none", transitionTimingFunction: "var(--ease-spring)" }} />
+      <span aria-hidden className="absolute left-[2px] size-[18px] rounded-full bg-white shadow-knob transition-transform duration-100" style={{ transform: on ? "translateX(16px)" : "none", transitionTimingFunction: "var(--ease-out-strong)" }} />
     </button>
   );
 }
@@ -982,7 +999,7 @@ function MenuPanel({
       data-menu={id}
       data-side-panel={inSidePanel ? "" : undefined}
       className={embedded ? "relative" : "fixed z-50 max-h-[calc(100dvh-(--spacing(4)))] overflow-y-auto rounded-card bg-surface p-1 shadow-overlay outline-none"}
-      style={embedded ? undefined : { ...pos, animation: "pop-in 180ms var(--ease-spring) both", transformOrigin: from.origin, ["--pop-dy" as string]: from.dy }}
+      style={embedded ? undefined : { ...pos, animation: "pop-in 110ms var(--ease-out-strong) both", transformOrigin: from.origin, ["--pop-dy" as string]: from.dy }}
       onMouseEnter={onEnter}
       onMouseLeave={onLeave}
       onScroll={measureMore}
@@ -996,7 +1013,7 @@ function MenuPanel({
         <span
           aria-hidden
           className="pointer-events-none absolute inset-x-0 rounded-[10px] bg-hover"
-          style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 200ms ${EASE}, height 200ms ${EASE}, opacity 120ms ease` }}
+          style={{ top: box?.top ?? 0, height: box?.height ?? 0, opacity: box ? 1 : 0, transition: `top 110ms ${EASE}, height 110ms ${EASE}, opacity 80ms ease` }}
         />
         {loading && (
           <div className="relative z-10 flex h-8 items-center gap-2 px-2 text-[12.5px] text-ink-3 pointer-coarse:min-h-11">
@@ -1270,7 +1287,7 @@ export function useExit(open: boolean, ms: number, play: () => (Animation | unde
 }
 
 /** A menu panel's exit (#23823): its entrance played back, toward the edge it grew from (pop-in's `--pop-dy`), as the
- *  all-chats panel leaves (views/assistant/AllChatsPopover.tsx). */
+ *  all-chats panel leaves (views/shell/navigation/AllChatsPopover.tsx). */
 export const MENU_OUT_MS = 140;
 
 /** Plays a closed menu panel's exit on a copy of it. Menus are dropped by their callers the moment they close (about
@@ -1400,8 +1417,8 @@ export function Dialog({
       ref={backdrop}
       data-closing={exit.leaving || undefined}
       inert={exit.leaving || undefined}
-      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[12vh] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
-      style={{ animation: "fade-in 140ms ease-out both" }}
+      className="fixed inset-0 z-40 flex items-start justify-center overflow-y-auto bg-black/25 px-4 pt-[max(12vh,calc(var(--mac-titlebar-inset)+(--spacing(2))))] pb-8 backdrop-blur-[2px] dark:bg-black/45 max-sm:top-(--kb-top) max-sm:bottom-auto max-sm:h-(--kb-h) max-sm:items-end max-sm:overflow-hidden max-sm:p-0"
+      style={{ animation: "fade-in 90ms ease-out both" }}
       onMouseDown={(e) => {
         if (e.target !== e.currentTarget) return;
         // The default mousedown focus change would blur the opener just after closing restores focus.
@@ -1418,7 +1435,7 @@ export function Dialog({
         aria-labelledby={shown.title ? titleId : labelledBy}
         aria-describedby={describedBy}
         tabIndex={-1}
-        className="flex max-h-[calc(88vh-(--spacing(8)))] w-full max-w-(--dialog-w) animate-[slide-up_240ms_var(--ease-spring)_both] flex-col overflow-hidden rounded-[14px] bg-surface shadow-overlay outline-none max-sm:max-h-[calc(var(--kb-h)*0.9)] max-sm:max-w-none max-sm:animate-none max-sm:rounded-b-none max-sm:transition-transform max-sm:duration-300 max-sm:ease-(--ease-out-strong) max-sm:starting:translate-y-full"
+        className="flex max-h-[calc(88vh-(--spacing(8)))] w-full max-w-(--dialog-w) animate-[slide-up_130ms_var(--ease-out-strong)_both] flex-col overflow-hidden rounded-[14px] bg-surface shadow-overlay outline-none max-sm:max-h-[calc(var(--kb-h)*0.9)] max-sm:max-w-none max-sm:animate-none max-sm:rounded-b-none max-sm:transition-transform max-sm:duration-150 max-sm:ease-(--ease-out-strong) max-sm:starting:translate-y-full"
         style={{ "--dialog-w": `${width}px` } as React.CSSProperties}
       >
         {shown.title && (
@@ -1593,7 +1610,7 @@ export function Toasts({ lift: Lift }: { lift?: ComponentType<ToastLiftProps> })
           onFocus={() => setFocused(item.id)}
           onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocused((f) => (f === item.id ? null : f))}
           className="pointer-events-auto flex max-w-md items-center gap-2 rounded-[10px] border border-tooltip-border bg-tooltip-bg px-3 py-2 text-[12.5px] text-tooltip-fg shadow-overlay"
-          style={{ animation: `slide-up 220ms ${EASE} both` }}
+          style={{ animation: `slide-up 140ms ${EASE} both` }}
         >
           {item.tone === "error" && <Icon name="warning" size={13} stroke={2.2} className="shrink-0 text-red" />}
           {item.tone === "ok" && <Icon name="check" size={13} stroke={2.6} className="text-green" />}

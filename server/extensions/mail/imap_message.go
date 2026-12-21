@@ -109,6 +109,7 @@ func MessageFrom(a *MailAccount, mailbox string, m *imapclient.FetchMessageBuffe
 		raw = m.BodySection[0].Bytes
 	}
 	ParseMessage(raw, msg)
+	msg.OpenURL = MessageOpenURL(a, msg.MessageID)
 	msg.HasAttach = len(msg.Attachments) > 0
 	msg.Snippet = TruncateRunes(strings.Join(strings.Fields(msg.Text), " "), SnippetRunes)
 	if msg.Snippet == "" {
@@ -185,7 +186,7 @@ func messageBody(raw []byte) (mailBody, bool) {
 	if e == nil || (err != nil && !gomessage.IsUnknownCharset(err)) {
 		return mailBody{}, true // what gomail.CreateReader gives up on, as the attachment walk does
 	}
-	w := bodyWalk{left: maxBodyBytes, degraded: err != nil}
+	w := bodyWalk{left: maxBodyBytes, scanLeft: maxBodyBytes, degraded: err != nil}
 	body := w.entity(e, 0)
 	if body.text == "" {
 		body.text = w.namedText
@@ -199,6 +200,7 @@ func messageBody(raw []byte) (mailBody, bool) {
 // bodyWalk is one walk of messageBody.
 type bodyWalk struct {
 	degraded             bool
+	scanLeft             int    // shared lookahead for conflicting multipart declarations
 	left                 int    // bytes the body may still take
 	namedText, namedHTML string // the first named inline text/plain and text/html part, the body only when no other is
 }
@@ -206,6 +208,10 @@ type bodyWalk struct {
 // entity returns e's body. A part in an unknown charset counts with its raw body; one in an unknown transfer encoding
 // is skipped, as nextAttachment does.
 func (w *bodyWalk) entity(e *gomessage.Entity, depth int) mailBody {
+	if isFilePart(e.Header) {
+		return mailBody{}
+	}
+	e = recoverMultipart(e, &w.scanLeft, false)
 	if mr := e.MultipartReader(); mr != nil {
 		if depth >= TextFromEntityMaxDepth {
 			w.degraded = true
@@ -240,21 +246,23 @@ func (w *bodyWalk) entity(e *gomessage.Entity, depth int) mailBody {
 			}
 		}
 	}
-	disposition := headerToken(e.Header.Get("Content-Disposition"))
 	header := &gomail.AttachmentHeader{Header: e.Header}
 	mediaType := PartType(header)
 	isText, isHTML := strings.HasPrefix(mediaType, "text/plain"), strings.HasPrefix(mediaType, "text/html")
-	// Only text is body; text marked attachment is a file, as in nextAttachment.
-	if (!isText && !isHTML) || disposition == "attachment" {
+	if !isText && !isHTML {
 		return mailBody{}
 	}
 	var decoded bytes.Buffer
-	_, err := io.CopyN(&decoded, e.Body, int64(max(w.left, 0)))
+	n, err := io.CopyN(&decoded, e.Body, int64(max(w.left, 0)))
 	if err != nil && err != io.EOF {
 		w.degraded = true
+	} else if err == nil {
+		if extra, peekErr := io.CopyN(io.Discard, e.Body, 1); extra > 0 || (peekErr != nil && peekErr != io.EOF) {
+			w.degraded = true
+		}
 	}
 	body := decoded.String()
-	w.left -= len(body)
+	w.left -= int(n)
 	if strings.TrimSpace(body) == "" {
 		return mailBody{} // Apple Mail ends with an empty text part after a file
 	}

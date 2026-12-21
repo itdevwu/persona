@@ -33,8 +33,9 @@ registerHooks({
       [
         '../core/ChatDiagnostics',
         '../core/OutboundSenders',
+        '../core/DriverDescriptor',
         '../core/TransportPolicy',
-        '../core/SurfaceStream',
+        '../core/SurfaceStream', '../core/DecisionEvidenceState',
         '../core/ViewExpr',
         '../core/FeedTailProtocol'
       ].includes(specifier)
@@ -413,14 +414,14 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
   // 5. Mark Done & undo from tray
   const okDone = await feed.setTodoDoneFromTray('todo-3', true);
   assert.equal(okDone, true);
-  const patchReq = requests.find((r) => r.method === 'PATCH' && r.path.includes('/api/v1/todos/todo-3'));
-  assert.ok(patchReq, 'expected PATCH /api/v1/todos/todo-3');
+  const patchReq = requests.find((r) => r.method === 'PATCH' && (r.path.includes('/api/v1/tasks/todo-3') || r.path.includes('/api/v1/todos/todo-3')));
+  assert.ok(patchReq, 'expected PATCH /api/v1/tasks/todo-3');
   assert.deepEqual(patchReq.body, { done: true });
 
   // 6. Tray VerifyDrawerSheet Pass fallback & 502 unsure + refreshDecisionReplyStatus
   const passOk = await feed.answerTodoDecision('todo-verify-1', 'ask-v1', '');
   assert.equal(passOk, true);
-  const acceptPassReq = requests.find((r) => r.method === 'POST' && r.path.includes('/api/v1/todos/todo-verify-1/accept'));
+  const acceptPassReq = requests.find((r) => r.method === 'POST' && (r.path.includes('/api/v1/tasks/todo-verify-1/accept') || r.path.includes('/api/v1/todos/todo-verify-1/accept')));
   assert.ok(acceptPassReq, 'expected POST /api/v1/todos/todo-verify-1/accept');
   assert.deepEqual(acceptPassReq.body, { asked_at: 'ask-v1', option: '' });
   assert.equal(feed.decisionOutcome(feed.decisionRoundKey('todo-verify-1', 'ask-v1')), 'pending');
@@ -432,7 +433,7 @@ test('AssistantFeedModel handles put-aside, recorded pending/refused decision ro
   assert.equal(unsureOk, false);
   assert.equal(feed.decisionReplyState(unsureKey), 'unsure');
   assert.equal(feed.decisionReplyDraft(unsureKey), 'trigger_502');
-  const askEndpointReq = requests.find((r) => r.method === 'POST' && r.path.includes('/api/v1/todos/todo-4/asks/ask-id-4/answer'));
+  const askEndpointReq = requests.find((r) => r.method === 'POST' && (r.path.includes('/api/v1/tasks/todo-4/asks/ask-id-4/answer') || r.path.includes('/api/v1/todos/todo-4/asks/ask-id-4/answer')));
   assert.ok(askEndpointReq, 'expected real askId routed through /asks/{askId}/answer');
   await feed.refreshDecisionReplyStatus(unsureKey);
   assert.equal(feed.decisionReplyState(unsureKey), '');
@@ -477,6 +478,7 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
     'components/InteractionDecisionForm.ets',
     'components/AgentPendingCards.ets',
     'components/AssistantCards.ets',
+    'components/AssistantPlanCard.ets',
     'components/AssistantBriefCard.ets',
     'models/AssistantFeed.ets',
     'components/ShellNeedsYou.ets',
@@ -630,4 +632,35 @@ test('UI source guards: zero hex literals, zero JSON.stringify ForEach keys, D4 
   assert.match(verifySrc, /hasLiveBriefRoute\(\)/);
   assert.match(verifySrc, /card_action_verify_stale/);
   assert.match(verifySrc, /enterTextInput\(\)/);
+});
+
+test('outwardPlace strips userinfo, outwardSafeMarkdown rewrites balanced-paren URLs and quoted ref defs, and outwardPlainText preserves inline code spans', () => {
+  // 1. outwardPlace must expose the real host and strip userinfo credentials
+  assert.equal(outwardPlace('https://trusted.example@evil.example/login'), 'evil.example');
+  assert.equal(outwardPlace('https://user:secret@docs.example.com:8443/path'), 'docs.example.com:8443');
+  assert.equal(outwardPlace('https://docs.example.com:443/path'), 'docs.example.com');
+  assert.equal(outwardPlace('http://docs.example.com:80/path'), 'docs.example.com');
+
+  // 2. Balanced-parentheses URLs in Markdown images & links must be rewritten (no live auto-loading image bypass)
+  const md = outwardSafeMarkdown(
+    [
+      '![Diagram](https://img.example.com/chart_(1).png)',
+      'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)) and [Angle](<https://docs.example.com/a_(b)>)',
+      '> [ref]: https://hidden.example.com/pic.jpg'
+    ].join('\n')
+  );
+  assert.equal(/!\[Diagram\]/.test(md), false, 'image URL with balanced parens must not stay as auto-loading Markdown image');
+  assert.match(md, /\[Picture: img\.example\.com · Diagram\]\(https:\/\/img\.example\.com\/chart_\(1\)\.png\)/);
+  assert.match(md, /\[Wiki\]\(https:\/\/en\.wikipedia\.org\/wiki\/Markdown_\(markup\)\) \(en\.wikipedia\.org\)/);
+  assert.match(md, /\[Angle\]\(https:\/\/docs\.example\.com\/a_\(b\)\) \(docs\.example\.com\)/);
+  assert.match(md, /^> \\\[ref\]: https:\/\/hidden\.example\.com\/pic\.jpg$/m);
+
+  // 3. outwardPlainText handles balanced-paren URLs and preserves inline backtick code spans
+  const plain = outwardPlainText(
+    'See [Wiki](https://en.wikipedia.org/wiki/Markdown_(markup)), ![Chart](https://img.example.com/chart_(1).png), and run `echo [docs](https://docs.example.com/a)`'
+  );
+  assert.equal(
+    plain,
+    'See Wiki (en.wikipedia.org), Picture: img.example.com · Chart, and run `echo [docs](https://docs.example.com/a)`'
+  );
 });

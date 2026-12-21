@@ -81,8 +81,21 @@ const ScopeA2A = "agents.a2a"
 
 const ReadonlyReportsToolSet = "readonly_reports"
 
+// ReadonlyReportToolNames are the internal reporting and read-only task-context tools
+// permitted for read-only workers across MCP, CLI, and restricted sockets.
+var ReadonlyReportToolNames = []string{
+	"a2a_report",
+	"report_to_supervisor",
+	"a2a_get",
+	"a2a_read",
+	"a2a_sessions",
+	"expand_event",
+	"todo_decisions",
+	"todo_repositories_get",
+}
+
 func IsReadonlyReportTool(name string) bool {
-	return name == "a2a_report" || name == "report_to_supervisor"
+	return slices.Contains(ReadonlyReportToolNames, name)
 }
 
 // A2AToolNames are the A2A tools every session in scope gets, whatever its harness: the node binds their caller
@@ -334,10 +347,22 @@ type AgentExternalOriginParams struct {
 	SessionID wireids.SessionID       `json:"session_id"`
 	Role      AgentExternalOriginRole `json:"role"`
 	Extension wireids.ExtensionID     `json:"extension,omitempty"`
+	Origin    string                  `json:"origin,omitempty"`
+	OriginRef string                  `json:"origin_ref,omitempty"`
+	Create    bool                    `json:"create,omitempty"`
+	Resume    bool                    `json:"resume,omitempty"`
+}
+
+// AgentExternalOriginResult carries the authoritative persisted creation provenance for an externally
+// initiated session (empty on older managers or when resuming a pre-existing owner session).
+type AgentExternalOriginResult struct {
+	Origin    string `json:"origin,omitempty"`
+	OriginRef string `json:"origin_ref,omitempty"`
+	OpenedBy  string `json:"opened_by,omitempty"`
 }
 
 // AgentExternalOriginMethod records an externally initiated Agent session with its manager.
-var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, buswire.None]{Name: MethodAgentExternalOrigin}
+var AgentExternalOriginMethod = buswire.Method[AgentExternalOriginParams, AgentExternalOriginResult]{Name: MethodAgentExternalOrigin}
 
 // AgentManualTitleResult carries the user-set title, or an empty string when there is none.
 type AgentManualTitleResult struct {
@@ -498,6 +523,8 @@ var agentRoutes = []string{
 	"POST /api/v1/tabs/autoname",
 	"POST /api/v1/sessions/{mid}/{sid}/review",
 	"GET /api/v1/sessions/{mid}/{sid}/review",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-delivery",
+	"POST /api/v1/sessions/{mid}/{sid}/unread-promote",
 }
 
 func init() { Routes = append(Routes, agentRoutes...) }

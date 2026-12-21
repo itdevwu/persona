@@ -12,7 +12,7 @@ import { ChatActionsContext } from "./chat-actions";
 import { CommentBar, placeCommentBar, placePaneDockedBar, type CommentBarBounds } from "./CommentBar";
 import { preloadCommentBar } from "./CommentBarOverlay";
 import * as sideChat from "../../lib/side-chat";
-import { SidePanel, SidesPanel } from "../side-panel-chunks";
+import { SidePanel, SidesPanel } from "../shell/overlays/side-panel-chunks";
 import { CommentMarks } from "./CommentMarks";
 import { preloadCommentsPopover } from "./CommentCard";
 import { QuoteBars } from "./ComposerQuoteBars";
@@ -247,6 +247,111 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
     act(() => input.blur());
     expect(barButton(t("chat-comments.translate_selection"))).not.toBeNull();
     expect(translationPreview()).toBeNull();
+  });
+
+  it("opens with an empty note that fits without sizing its box or measuring the bar twice (#36422)", () => {
+    // a box with no height set shows one 24px line; a set height reads back as given
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 24; } });
+    let barReads = 0;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-comment-bar")) barReads++;
+      return 320;
+    });
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(1);
+      // the note turning non-empty places the bar again (its quick actions go); a new line sizes the box and places it
+      act(() => setInputValue(input, "a"));
+      expect(input.style.height).toBe("");
+      expect(barReads).toBe(2);
+      act(() => setInputValue(input, "a\nb"));
+      expect(input.style.height).toBe(`${2 * 24}px`);
+      expect(barReads).toBe(3);
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
+
+  it("measures the note box and the bar only when typing can change their size", () => {
+    // jsdom lays nothing out: a line per "\n", 24px each, and the box reads back the height it was given
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 0; } });
+    let barReads = 0;
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-comment-bar")) barReads++;
+      return 320;
+    });
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      act(() => setInputValue(input, "a"));
+      const records: MutationRecord[] = [];
+      const observer = new MutationObserver((list) => records.push(...list));
+      observer.observe(input, { attributes: true, attributeFilter: ["style"], attributeOldValue: true });
+      const collapses = () => {
+        records.push(...observer.takeRecords());
+        return records.filter((r) => r.oldValue?.includes("height: auto")).length;
+      };
+      const reads = barReads;
+      for (const value of ["ab", "abc", "abcd"]) act(() => setInputValue(input, value));
+      expect(collapses()).toBe(0);
+      expect(barReads).toBe(reads);
+      expect(input.style.height).toBe("24px");
+      // the text child (defaultValue) is not rewritten on each key: that DOM change restyles the page through :has()
+      expect(input.textContent).toBe("");
+      expect(input.value).toBe("abcd");
+
+      act(() => setInputValue(input, "abcd\ne"));
+      expect(collapses()).toBe(1);
+      expect(input.style.height).toBe(`${2 * 24}px`);
+      expect(barReads).toBe(reads + 1);
+
+      act(() => setInputValue(input, "abcd"));
+      expect(collapses()).toBe(2);
+      expect(input.style.height).toBe("24px");
+      expect(barReads).toBe(reads + 2);
+      observer.disconnect();
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+    }
+  });
+
+  it("reads no layout on a key while a one-line note still fits, and measures once it may not (#36790)", () => {
+    // jsdom lays nothing out: one 24px line a "\n", a 300px wide box; a canvas gives each character 7px
+    let heightReads = 0;
+    Object.defineProperty(HTMLTextAreaElement.prototype, "scrollHeight", { configurable: true, get(this: HTMLTextAreaElement) { heightReads++; return this.value.split("\n").length * 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientHeight", { configurable: true, get(this: HTMLTextAreaElement) { return parseFloat(this.style.height) || 24; } });
+    Object.defineProperty(HTMLTextAreaElement.prototype, "clientWidth", { configurable: true, get: () => 300 });
+    const computed = window.getComputedStyle;
+    vi.spyOn(window, "getComputedStyle").mockImplementation((el, pseudo) => {
+      if (!(el instanceof HTMLTextAreaElement)) return computed(el, pseudo);
+      return { lineHeight: "24px", fontSize: "14px", paddingTop: "0px", paddingBottom: "0px", paddingLeft: "0px", paddingRight: "0px", letterSpacing: "normal", fontStyle: "normal", fontWeight: "400", fontFamily: "sans-serif" } as CSSStyleDeclaration;
+    });
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ({ font: "", measureText: (s: string) => ({ width: s.length * 7 }) }) as unknown as CanvasRenderingContext2D);
+    try {
+      act(() => root.render(<CommentBar anchor={{ x: 400, top: 390, bottom: 410 }} onSave={() => {}} onCancel={() => {}} />));
+      const input = document.querySelector<HTMLTextAreaElement>("[data-comment-bar] textarea")!;
+      act(() => setInputValue(input, "a"));
+      const reads = heightReads;
+      for (const value of ["ab", "abc", "abcd", "abc"]) act(() => setInputValue(input, value));
+      expect(heightReads).toBe(reads);
+      // 300px less a few for the caret holds 42 characters: the 43rd may wrap, so the box is measured
+      act(() => setInputValue(input, "x".repeat(43)));
+      expect(heightReads).toBeGreaterThan(reads);
+      const after = heightReads;
+      act(() => setInputValue(input, "x".repeat(43) + "\ny"));
+      expect(heightReads).toBeGreaterThan(after);
+      expect(input.style.height).toBe(`${2 * 24}px`);
+    } finally {
+      delete (HTMLTextAreaElement.prototype as { scrollHeight?: number }).scrollHeight;
+      delete (HTMLTextAreaElement.prototype as { clientHeight?: number }).clientHeight;
+      delete (HTMLTextAreaElement.prototype as { clientWidth?: number }).clientWidth;
+    }
   });
 
   it("clamps floating bar position inside the viewport and flips above when near the bottom", () => {

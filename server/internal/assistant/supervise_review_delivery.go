@@ -6,7 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/codereview"
+	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -66,13 +69,6 @@ func (p *reviewDelivery) checkCompletion(row db.TaskBriefRow, raw json.RawMessag
 	return nil
 }
 
-func observedDeliveryPRHeads(t Todo, prs []string) map[string]string {
-	return taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string {
-		f, _ := todoObservedPRState(t, pr)
-		return f.HeadOID
-	})
-}
-
 func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.CompletionMode, revision *int64, prs, issues []string) (*reviewDelivery, error) {
 	profile, ok := s.prefs.profile.Reload(ctx, s.store, withProfileDigest, s.logf)
 	if !ok {
@@ -86,7 +82,7 @@ func (s *Service) deliveryProof(ctx context.Context, t Todo, mode assistantwire.
 		DeliverySnapshot: true,
 		DeliveryPRs:      taskapp.DeliverySnapshotKeys(prs, normalizePRKey),
 		DeliveryIssues:   taskapp.DeliverySnapshotKeys(issues, strings.ToLower),
-		PRHeads:          observedDeliveryPRHeads(t, prs),
+		PRHeads:          taskapp.ObservedDeliveryPRHeads(prs, normalizePRKey, func(pr string) string { f, _ := todoObservedPRState(t, pr); return f.HeadOID }),
 	}, nil
 }
 
@@ -98,10 +94,12 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 		return nil, err
 	}
 	prs := deliveryPRURLs(t, links, excluded)
+	waiverID, waiver := taskapp.OwnerDeliveryWaiver(ctx, s.todoDB(), t.ID, t.CreatedAt, t.ReopenedAt)
 	proof, err := s.deliveryProof(ctx, t, mode, revision, prs, issues)
 	if err != nil {
 		return nil, err
 	}
+	proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
 	gate := proof.Gate
 	if gate == deliveryGateOff && !taskapp.RequiresDeliveryPR(mode) {
 		return proof, nil
@@ -133,8 +131,11 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 			return s.qualifyDelivery(ctx, current)
 		}
 	}
-	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 {
-		return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+	if taskapp.RequiresDeliveryPR(mode) && len(prs) == 0 && !taskapp.DeliveryWaiverAllowsMissingPR(mode, waiver) {
+		if s.codeDelivery(ctx, t) {
+			return nil, fmt.Errorf("task %s requires a delivery PR for %s; bind the actual delivery and retry task_review", t.ID, mode)
+		}
+		s.logf("task %s: %s contract without a delivery PR: no sign of code delivery, so it needs none (#36757)", t.ID, mode)
 	}
 	for _, pr := range prs {
 		if err := s.verifyDeliveryPR(ctx, t.ID, pr, gate, mode); err != nil {
@@ -148,6 +149,10 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 					proof.OwnerAttestation = att
 					continue
 				}
+				if taskapp.DeliveryWaiverLiftsUnverified(mode, state, true, waiver) {
+					proof.OwnerAttestation = taskapp.DecisionWaiverAttestation(waiverID)
+					continue
+				}
 			}
 			if legacy && pr == t.PRURL {
 				if current, cleanupErr := s.tryForgetNonPR(ctx, t, err); cleanupErr != nil {
@@ -156,7 +161,7 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 					return s.qualifyDelivery(ctx, *current)
 				}
 			}
-			return nil, err
+			return nil, s.closedFollowupHint(ctx, t.ID, pr, err)
 		}
 	}
 	if gate != deliveryGateOff {
@@ -174,6 +179,56 @@ func (s *Service) qualifyDelivery(ctx context.Context, t Todo) (*reviewDelivery,
 		return nil, err
 	}
 	return proof, nil
+}
+
+// codeDelivery reports whether task t shows any sign of delivering code (#36757), which keeps an explicit completion
+// contract's PR requirement: a PR its Agents named, a change a reply showed, a code delivery its title, goal or
+// done_when asks for, a repository bound to it, or a change in a worker Agent's directory. Only observed facts count,
+// never a claim that the task has no code; a fact that cannot be read counts as code.
+func (s *Service) codeDelivery(ctx context.Context, t Todo) bool {
+	brief, _ := s.committedBriefOfTodo(t.ID)
+	asked := []string{t.Title, brief.Goal}
+	if t.Supervision != nil {
+		asked = append(asked, t.Supervision.DoneWhen...)
+	}
+	if t.PRURL != "" || len(t.PRs) > 0 || s.todoStages(ctx)[t.ID].Change || taskapp.CodeDeliveryAsked(asked...) {
+		return true
+	}
+	if store, ok := s.store().(todoRepositoryStore); ok {
+		if set, err := store.TodoRepositories(ctx, t.ID); err != nil || len(set.Repositories) > 0 {
+			return true
+		}
+	}
+	return s.agentDirsHoldCode(ctx, t)
+}
+
+// agentDirsHoldCode asks each worker Agent's node, as the automatic code review does, whether its directory holds a
+// change: one outside Git with no repository below it, or a repository without changes, holds none. A session, list
+// or node that cannot be read counts as a change, and so does a task without a worker Agent.
+func (s *Service) agentDirsHoldCode(ctx context.Context, t Todo) bool {
+	workers := 0
+	for _, a := range t.Agents {
+		if a.Source == sourceReview {
+			continue
+		}
+		workers++
+		list, err := s.sessions(ctx, a.MachineID)
+		c, found := findListedSession(list, a.SessionID)
+		dir := cmp.Or(c.WorkspaceCwd, c.Cwd)
+		if err != nil || !found || dir == "" {
+			return true
+		}
+		rev, _, err := s.reviewChange(ctx, a.MachineID, dir)
+		if err == nil && (len(rev.Files) > 0 || rev.Truncated) || err != nil && !codereview.IsNotGitRepoErr(err) {
+			return true
+		}
+		if err != nil {
+			if repo, err := s.resolveAutoReviewRepo(ctx, t, AutoReview{MachineID: a.MachineID, Cwd: dir}, c, list); err != nil || !repo.noRepo && !repo.noChange {
+				return true
+			}
+		}
+	}
+	return workers == 0
 }
 
 type deliveryLookupError struct {
@@ -263,49 +318,15 @@ func (s *Service) verifyDeliveryPR(ctx context.Context, id, pr, gate string, mod
 // withUncheckedPRs records the acceptance-time observation even when the optional
 // closeout report is absent or describes a different result.
 func (p *reviewDelivery) withUncheckedPRs(report *assistantwire.DeliveryVerification, now time.Time) *assistantwire.DeliveryVerification {
-	if p == nil || len(p.uncheckedPRs) == 0 {
+	if p == nil {
 		return report
 	}
-	result := assistantwire.DeliveryVerification{SchemaVersion: assistantwire.DeliveryVerificationSchemaVersion, CheckedAt: now}
-	if report != nil {
-		result = *report
-		result.Checks = slices.Clone(report.Checks)
-	}
-	for _, pr := range p.uncheckedPRs {
-		check := assistantwire.DeliveryCheck{Kind: assistantwire.DeliveryCheckPR, Status: assistantwire.DeliveryUnverified,
-			Reason: repository.PRFollowupReasonHostNotConnected, URL: pr, Subject: pr, ObservedAt: now,
-			Summary: "This code platform was not verified."}
-		index := slices.IndexFunc(result.Checks, func(c assistantwire.DeliveryCheck) bool {
-			return c.Kind == assistantwire.DeliveryCheckPR && normalizePRKey(c.URL) == normalizePRKey(pr)
-		})
-		if index < 0 {
-			result.Checks = append(result.Checks, check)
-		} else {
-			result.Checks[index] = check
-		}
-	}
-	return &result
-}
-
-func uncheckedDeliveryNotice(lang i18n.Lang, report *assistantwire.DeliveryVerification) string {
-	if report == nil {
-		return ""
-	}
-	var notice strings.Builder
-	for _, check := range report.Checks {
-		if check.Kind == assistantwire.DeliveryCheckPR && check.Status == assistantwire.DeliveryUnverified &&
-			check.Reason == repository.PRFollowupReasonHostNotConnected {
-			if host, ok := repository.RemoteHost(check.URL); ok {
-				notice.WriteString(i18n.T(lang, "assistant-reports.delivery_host_not_connected", i18n.Args{"pr": check.URL, "host": host}))
-			}
-		}
-	}
-	return notice.String()
+	return deliveryverify.WithUncheckedPRs(report, p.uncheckedPRs, normalizePRKey, now)
 }
 
 func acceptedDeliveryNotice(lang i18n.Lang, t Todo) string {
 	if review := triageLatestReview(t.Supervision); review != nil && review.Verdict == reviewAccepted {
-		return uncheckedDeliveryNotice(lang, review.DeliveryVerification)
+		return deliveryverify.UncheckedNotice(lang, review.DeliveryVerification)
 	}
 	return ""
 }
@@ -391,14 +412,40 @@ func (s *Service) todoLinkedDeliveryRefs(ctx context.Context, id, pr string) (pr
 	return prs, issues, referencePRs, &set.Revision, nil
 }
 
-// otherReviewLink: link is a review request on a host other than GitHub.
-func otherReviewLink(link string) bool {
-	if link == "" || ciPRURL.MatchString(link) {
-		return false
+// supervisedLinkEditContext marks a supervised task's edit owner-checked and
+// attaches narrow release keys when live reads confirm a closed redundant link
+// beside a merged delivery sibling. Any read gap fails closed.
+func (s *Service) supervisedLinkEditContext(ctx context.Context, id string) context.Context {
+	ctx = repositorystore.WithSupervisedLinkEdit(ctx)
+	if keys := s.releaseKeys(ctx, id); len(keys) > 0 {
+		ctx = repositorystore.WithDeliveryReleaseKeys(ctx, keys)
 	}
-	if prLink.FindString(link) == link {
-		return true
+	return ctx
+}
+
+// deliveryReleaseKeyStore builds live-host release keys for a supervised edit.
+type deliveryReleaseKeyStore interface {
+	DeliveryReleaseKeys(context.Context, string, func(context.Context, string) (repository.ReviewStatus, error)) (map[string]bool, error)
+}
+
+func (s *Service) releaseKeys(ctx context.Context, id string) map[string]bool {
+	st, ok := s.store().(deliveryReleaseKeyStore)
+	if !ok {
+		return nil
 	}
-	_, parsed, err := repository.ParseTaskLink(link)
-	return err == nil && parsed.Kind == "pull_request"
+	keys, _ := st.DeliveryReleaseKeys(ctx, id, s.deliveryReleaseStatus)
+	return keys
+}
+
+// closedFollowupHint appends the self-service demotion hint only for a live-confirmed redundant PR.
+func (s *Service) closedFollowupHint(ctx context.Context, id, pr string, cause error) error {
+	if !s.releaseKeys(ctx, id)[repository.CanonicalPR(pr)] {
+		return cause
+	}
+	return fmt.Errorf("%v\n%s", cause, taskapp.SupersededClosedPRGuidance(id, pr))
+}
+
+// deliveryReleaseStatus reads one delivery link's state for the release rule.
+func (s *Service) deliveryReleaseStatus(ctx context.Context, url string) (repository.ReviewStatus, error) {
+	return deliveryverify.ReleaseStatus(ctx, url, s.deliveryIssueState, s.codeHostFor)
 }

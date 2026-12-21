@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -86,6 +87,7 @@ type PurposeHealthEntry struct {
 	lastFailedAt     time.Time
 	lastAlertAt      time.Time
 	suppressedAlerts int
+	seenObserved     map[string]struct{}
 }
 
 type PurposeHealthBook struct {
@@ -586,11 +588,60 @@ func (b *PurposeHealthBook) Record(key PurposeHealthKey, err error, isProbe bool
 	}
 }
 
-// NoteFallbackRouted records that a tripped primary routed a call to a healthy configured fallback.
+const maxObservedDedupKeys = 64
+
+// RecordObservedFailure records an upstream failure observed outside direct ai.Client calls
+// (for example, an inbox launcher session turn or start failure) into the purpose health book
+// without opening an API circuit breaker. When dedupKey is non-empty, repeated observations
+// of the same turn are ignored so sweeps cannot double-count one failure.
+func (b *PurposeHealthBook) RecordObservedFailure(key PurposeHealthKey, kind assistantwire.PurposeFailureKind, reason, dedupKey string, at time.Time, logf func(string, ...any)) bool {
+	if b == nil || key.Purpose == "" || key.Provider == "" || reason == "" {
+		return false
+	}
+	b.Mu.Lock()
+	now := b.clock()
+	if at.IsZero() {
+		at = now
+	} else {
+		at = at.UTC()
+	}
+	e := b.entryLocked(key, at)
+	if dedupKey != "" {
+		if e.seenObserved == nil {
+			e.seenObserved = map[string]struct{}{}
+		}
+		if _, seen := e.seenObserved[dedupKey]; seen {
+			b.Mu.Unlock()
+			return false
+		}
+		if len(e.seenObserved) >= maxObservedDedupKeys {
+			clear(e.seenObserved)
+		}
+		e.seenObserved[dedupKey] = struct{}{}
+	}
+	e.totalCalls++
+	e.totalFailures++
+	e.push(true)
+	e.lastFailedAt = at
+	e.lastFailure = textfmt.Clip(textfmt.OneLine(reason), 240)
+	e.lastFailureKind = kind
+	b.Mu.Unlock()
+	if logf != nil {
+		logf("purpose_health observed_failure purpose=%q provider=%q model=%q kind=%s error=%q",
+			key.Purpose, key.Provider, key.Model, kind, reason)
+	}
+	return true
+}
+
+// NoteFallbackRouted records that a tripped or held primary routed a call to a healthy configured fallback.
 func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbackLabel string, logf func(string, ...any)) {
 	var shouldLog bool
 	b.Mu.Lock()
-	if e := b.Entries[primary]; e != nil {
+	var e *PurposeHealthEntry
+	if primary.Purpose != "" && primary.Provider != "" {
+		e = b.entryLocked(primary, b.clock())
+	}
+	if e != nil {
 		e.lastUsedAt = b.clock()
 		e.fallbackRoutes++
 		if e.activeFallback != fallbackLabel {
@@ -601,10 +652,12 @@ func (b *PurposeHealthBook) NoteFallbackRouted(primary PurposeHealthKey, fallbac
 			e.fallbackLogged = true
 			shouldLog = true
 		}
-		if n := len(b.alerts); n > 0 {
-			last := &b.alerts[n-1]
-			if last.Purpose == primary.Purpose && last.Provider == primary.Provider && last.Model == primary.Model && last.Fallback == "" {
-				last.Fallback = fallbackLabel
+		if e.State != assistantwire.PurposeCircuitClosed {
+			if n := len(b.alerts); n > 0 {
+				last := &b.alerts[n-1]
+				if last.Purpose == primary.Purpose && last.Provider == primary.Provider && last.Model == primary.Model && last.Fallback == "" {
+					last.Fallback = fallbackLabel
+				}
 			}
 		}
 	}
@@ -620,6 +673,31 @@ func (b *PurposeHealthBook) IsTripped(key PurposeHealthKey) bool {
 	defer b.Mu.Unlock()
 	e := b.Entries[key]
 	return e != nil && (e.State == assistantwire.PurposeCircuitOpen || e.State == assistantwire.PurposeCircuitHalfOpen)
+}
+
+func (b *PurposeHealthBook) hasProviderModelCooling(provider, model string) bool {
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	now := b.clock()
+	for k, e := range b.Entries {
+		if k.Provider != provider {
+			continue
+		}
+		if model != "" && k.Model != "" && k.Model != model {
+			continue
+		}
+		switch e.State {
+		case assistantwire.PurposeCircuitOpen:
+			if now.Before(e.OpenUntil) {
+				return true
+			}
+		case assistantwire.PurposeCircuitHalfOpen:
+			if e.Probing && !e.probeStartedAt.IsZero() && now.Sub(e.probeStartedAt) < b.maxProbeDuration() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // PurposeHealthSnapshots are every API purpose's circuit as it stands (the self-check reads them).
@@ -690,11 +768,55 @@ func (b *PurposeHealthBook) PurposeSnapshot(purpose, provider, model string) *as
 	if worst != nil {
 		return worst
 	}
-	if e := b.Entries[exact]; e != nil && e.totalCalls > 0 {
+	if e := b.Entries[exact]; e != nil && (e.totalCalls > 0 || e.fallbackRoutes > 0) {
 		snap := e.snapshot(exact)
 		return &snap
 	}
 	return nil
+}
+
+// LauncherPurposeSnapshot returns the latest recorded health snapshot for a launcher purpose.
+// When model is non-empty, it delegates to PurposeSnapshot; when model is empty (launcher default),
+// it scans all matching (purpose, provider) entries (including empty-model entries) in one pass,
+// preferring non-closed circuits and then the most recently failed entry.
+func (b *PurposeHealthBook) LauncherPurposeSnapshot(purpose, provider, model string) *assistantwire.PurposeModelHealth {
+	if b == nil || purpose == "" || provider == "" {
+		return nil
+	}
+	if model != "" {
+		return b.PurposeSnapshot(purpose, provider, model)
+	}
+	b.Mu.Lock()
+	defer b.Mu.Unlock()
+	var bestKey PurposeHealthKey
+	var best *PurposeHealthEntry
+	for k, e := range b.Entries {
+		if k.Purpose != purpose || k.Provider != provider || (e.totalCalls == 0 && e.fallbackRoutes == 0) {
+			continue
+		}
+		if best == nil {
+			bestKey, best = k, e
+			continue
+		}
+		curOpen := e.State != assistantwire.PurposeCircuitClosed
+		bestOpen := best.State != assistantwire.PurposeCircuitClosed
+		if curOpen != bestOpen {
+			if curOpen {
+				bestKey, best = k, e
+			}
+			continue
+		}
+		if e.lastFailedAt.After(best.lastFailedAt) ||
+			(e.lastFailedAt.Equal(best.lastFailedAt) && (e.lastUsedAt.After(best.lastUsedAt) ||
+				(e.lastUsedAt.Equal(best.lastUsedAt) && purposeHealthKeyLess(k, bestKey)))) {
+			bestKey, best = k, e
+		}
+	}
+	if best == nil {
+		return nil
+	}
+	snap := best.snapshot(bestKey)
+	return &snap
 }
 
 // ---- configured fallback resolution ----
@@ -767,11 +889,8 @@ func (e *terminalCooldownError) Unwrap() []error {
 func (b *terminalCooldownBook) CooldownError(key terminalCooldownKey) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.disabled {
-		return nil
-	}
 	e := b.entries[key]
-	if e == nil {
+	if e == nil || (b.disabled && !e.canaryOnly) {
 		return nil
 	}
 	now := b.clock()
@@ -830,9 +949,18 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 		// Switched off by the owner (triage_operations.go): nothing is sent, counted or fed to the circuit.
 		return nil, ai.Config{}, purposeDisabledError{}
 	}
-	b, err := s.ResolveModel(ctx, id)
+	b, record, err := s.resolveModelRecord(ctx, id, nil)
 	if err != nil {
 		return nil, ai.Config{}, err
+	}
+	if !isExtensionPurpose(id) && record.Candidates != nil && record.Candidates.Mode == CandidatesCustom && len(record.Candidates.Custom) > 0 {
+		return s.resolvePurposeCandidateClient(ctx, id, operation, b, record.Candidates.Custom, directOnly, failFastOnOpen, requireImages)
+	}
+	if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
+		stored := s.StoredLaunchers(ctx)
+		if slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Name == name && l.Kind == proto.KindFallback }) {
+			return s.resolveFallbackProviderClient(ctx, id, operation, b, stored, name, directOnly, failFastOnOpen, requireImages)
+		}
 	}
 	c, err := s.ApiConfig(ctx, b)
 	if err != nil {
@@ -860,7 +988,7 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 	if termDecision == PurposeRouteProbe {
 		// One half-open probe may run on the primary. A local hold/offline machine cannot probe: defer it until the
 		// hold ends (or a fresh term) and fall through to fallback/fail-fast instead of burning the recovery lease.
-		if pause := ai.Held(c); pause != nil {
+		if pause := ai.HeldActive(c); pause != nil {
 			s.terminalCooldown.DeferProbeUntil(terminalKey, termToken, pause.Until)
 			termDecision = purposeRouteFallback
 		} else if s.viaMachineUnavailable(ctx, c.ViaMachine) {
@@ -895,7 +1023,7 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 		decision, probeToken = s.purposeHealth.Acquire(primaryKey)
 	}
 	if decision == PurposeRouteProbe {
-		if pause := ai.Held(c); pause != nil {
+		if pause := ai.HeldActive(c); pause != nil {
 			s.purposeHealth.deferProbeUntil(primaryKey, probeToken, pause.Until)
 			decision, probeToken = purposeRouteFallback, 0
 		} else if s.viaMachineUnavailable(ctx, c.ViaMachine) {
@@ -936,6 +1064,23 @@ func (s *Component) resolvePurposeClientMode(ctx context.Context, id, operation 
 		}
 		return s.countedClientWithHealth(id, operation, b.Provider, c, primaryKey, false, 0, true, false, 0), c, nil
 	default:
+		// While the primary connection is actively held (e.g. HTTP 429 quota pause or 503 busy backoff), paused calls
+		// are not sent and do not trip the error-rate circuit. Route straight to a healthy configured fallback until
+		// the hold expires, then let normal traffic probe the primary to clear the gate.
+		if pause := ai.HeldActive(c); pause != nil {
+			if fbProvider, fbCfg, fbProbe, fbToken, ok := s.resolveHealthyPurposeFallback(ctx, id, b, c, requireImages); ok {
+				s.purposeHealth.releaseShared(shared)
+				fbModel := cmp.Or(fbCfg.Model, "")
+				fbLabel := fbProvider
+				if fbModel != "" {
+					fbLabel += "/" + fbModel
+				}
+				s.purposeHealth.NoteFallbackRouted(routed, fbLabel, s.host.Logf)
+				fbKey := PurposeHealthKey{Purpose: id, Provider: fbProvider, Model: fbModel}
+				return s.countedClientWithHealth(id, operation, fbProvider, fbCfg, fbKey, fbProbe, fbToken, false, false, 0), fbCfg, nil
+			}
+		}
+		s.purposeHealth.clearActiveFallback(routed)
 		return s.countedClientWithHealth(id, operation, b.Provider, c, primaryKey, false, 0, false, false, 0, shared...), c, nil
 	}
 }
@@ -977,6 +1122,8 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 	}
 
 	hidden := c.HiddenLaunchers(ctx)
+	stored := c.StoredLaunchers(ctx)
+	candidates = fallback.ExpandBindings(managedLaunchersOf(stored), candidates)
 	primaryModel := cmp.Or(primaryCfg.Model, primary.Model)
 	seen := map[PurposeHealthKey]bool{}
 
@@ -988,6 +1135,9 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 		}
 		launcherName, isLauncher := strings.CutPrefix(cand.Provider, "launcher.")
 		if isLauncher && (proto.IsExternalLauncher(launcherName) || slices.Contains(hidden, launcherName)) {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, proto.FallbackTarget{Provider: cand.Provider, Model: cand.Model}, ""); unlisted {
 			continue
 		}
 		cfg, err := c.ApiConfig(ctx, cand)
@@ -1022,7 +1172,7 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 				}
 			}
 		}
-		if ai.Held(cfg) != nil {
+		if ai.HeldActive(cfg) != nil {
 			continue
 		}
 		usable, isProbe, probeToken := c.purposeHealth.AcquireFallback(key)
@@ -1032,6 +1182,194 @@ func (c *Component) resolveHealthyPurposeFallback(ctx context.Context, purpose s
 		return cand.Provider, cfg, isProbe, probeToken, true
 	}
 	return "", ai.Config{}, false, 0, false
+}
+
+func (s *Component) purposeFallbackBindings(ctx context.Context, id string) []assistantwire.ModelBinding {
+	pf := s.purposeFallbacks(ctx)
+	var out []assistantwire.ModelBinding
+	for _, key := range []string{id, ModelCategoryID(id), "*"} {
+		out = append(out, toModelBindings(pf[key])...)
+	}
+	return out
+}
+
+// fallbackChainTarget keeps the configured binding that produced a concrete target. Sorting's shared-circuit check
+// needs that pre-expansion identity, while independent custom and purpose fallbacks keep their own binding.
+type fallbackChainTarget struct {
+	target proto.FallbackTarget
+	source assistantwire.ModelBinding
+}
+
+func expandFallbackChainTargets(stored []StoredLauncher, bindings []assistantwire.ModelBinding) []fallbackChainTarget {
+	providers := managedLaunchersOf(stored)
+	var out []fallbackChainTarget
+	for _, source := range bindings {
+		targets := fallback.ExpandWithExtras(providers, "", "", "", []assistantwire.ModelBinding{source})
+		for _, target := range targets {
+			out = append(out, fallbackChainTarget{target: target, source: source})
+		}
+	}
+	return out
+}
+
+func (s *Component) resolveFallbackProviderClient(ctx context.Context, id, operation string, b assistantwire.ModelBinding, stored []StoredLauncher, name string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	bindings := append([]assistantwire.ModelBinding{b}, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: b.Provider, Model: cmp.Or(b.Model, name)}
+	return s.resolveFallbackChainClient(ctx, id, operation, name, primaryKey, rawTargets, stored, b.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+// resolvePurposeCandidateClient puts the evaluated binding first and its custom fallbacks after it. Shared purposes
+// inherit the owner record through resolveModelRecord; the separately configured purpose fallbacks remain last.
+func (s *Component) resolvePurposeCandidateClient(ctx context.Context, id, operation string, primary assistantwire.ModelBinding, custom []assistantwire.ModelBinding, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	stored := s.StoredLaunchers(ctx)
+	bindings := append([]assistantwire.ModelBinding{primary}, custom...)
+	bindings = append(bindings, s.purposeFallbackBindings(ctx, id)...)
+	rawTargets := expandFallbackChainTargets(stored, bindings)
+	primaryKey := PurposeHealthKey{Purpose: id, Provider: primary.Provider, Model: primary.Model}
+	return s.resolveFallbackChainClient(ctx, id, operation, ModelRecordKey(id), primaryKey, rawTargets, stored, primary.Model, directOnly, failFastOnOpen, requireImages)
+}
+
+func (s *Component) resolveFallbackChainClient(ctx context.Context, id, operation, name string, primaryKey PurposeHealthKey, rawTargets []fallbackChainTarget, stored []StoredLauncher, forcedModel string, directOnly, failFastOnOpen, requireImages bool) (*ai.Client, ai.Config, error) {
+	hidden := s.HiddenLaunchers(ctx)
+	type resolvedTarget struct {
+		target proto.FallbackTarget
+		source assistantwire.ModelBinding
+		cfg    ai.Config
+	}
+	seen := map[PurposeHealthKey]bool{}
+	var ready []resolvedTarget
+	for _, raw := range rawTargets {
+		t := raw.target
+		if t.Provider == "" {
+			continue
+		}
+		if _, unlisted := unlistedFallbackTarget(stored, t, forcedModel); unlisted {
+			continue
+		}
+		if ln, ok := strings.CutPrefix(t.Provider, "launcher."); ok && (proto.IsExternalLauncher(ln) || slices.Contains(hidden, ln)) {
+			continue
+		}
+		cfg, err := s.ApiConfig(ctx, assistantwire.ModelBinding{Provider: t.Provider, Model: t.Model, Effort: t.Effort})
+		if err != nil || cfg.RunLauncher != "" || !cfg.Configured() || (requireImages && cfg.ModelNoImageInput) {
+			continue
+		}
+		model := cmp.Or(cfg.Model, t.Model)
+		k := PurposeHealthKey{Purpose: id, Provider: t.Provider, Model: model}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		t.Model = model
+		ready = append(ready, resolvedTarget{target: t, source: raw.source, cfg: cfg})
+	}
+	if len(ready) == 0 {
+		if directOnly {
+			return nil, ai.Config{}, nil
+		}
+		return nil, ai.Config{}, i18n.Err("assistant-models_launchers.err_fallback_no_target", i18n.Args{"name": name})
+	}
+	s.terminalCooldownDuration(ctx)
+	targets := make([]proto.FallbackTarget, len(ready))
+	for i, rt := range ready {
+		targets[i] = rt.target
+	}
+	firstCfg := ready[0].cfg
+	anyEligible := false
+	for _, rt := range ready {
+		key := PurposeHealthKey{Purpose: id, Provider: rt.target.Provider, Model: rt.target.Model}
+		if s.viaMachineUnavailable(ctx, rt.cfg.ViaMachine) ||
+			ai.HeldActive(rt.cfg) != nil ||
+			s.terminalCooldown.CoolingDown(terminalCooldownKey{Provider: rt.target.Provider, Model: rt.target.Model}) ||
+			s.purposeHealth.isCoolingDown(key) {
+			continue
+		}
+		if sortingKey, shares := s.sortingCircuitKey(ctx, id, rt.source, key); shares && s.purposeHealth.isCoolingDown(sortingKey) {
+			continue
+		}
+		firstCfg = rt.cfg
+		anyEligible = true
+		break
+	}
+	if failFastOnOpen && !anyEligible {
+		return nil, ai.Config{}, ErrPurposeCircuitOpen
+	}
+	if primaryKey.Model == "" {
+		for _, rt := range ready {
+			if rt.target.Provider == primaryKey.Provider {
+				primaryKey.Model = rt.target.Model
+				break
+			}
+		}
+	}
+	client := ai.NewDelegate(firstCfg, func(callCtx context.Context, req ai.Request) (ai.Reply, error) {
+		return fallback.RunChain(callCtx, req, targets, func(callCtx context.Context, idx int, target proto.FallbackTarget, callReq ai.Request) (ai.Reply, error) {
+			cfg := ready[idx].cfg
+			if s.viaMachineUnavailable(callCtx, cfg.ViaMachine) {
+				return ai.Reply{}, fallback.WrapSkip(fmt.Errorf("machine %s is offline", cfg.ViaMachine))
+			}
+			key := PurposeHealthKey{Purpose: id, Provider: target.Provider, Model: target.Model}
+			termKey := terminalCooldownKey{Provider: target.Provider, Model: target.Model}
+			termDecision, termToken := s.terminalCooldown.Acquire(termKey)
+			termProbe := false
+			if termDecision == PurposeRouteProbe {
+				if pause := ai.HeldActive(cfg); pause != nil {
+					s.terminalCooldown.DeferProbeUntil(termKey, termToken, pause.Until)
+					return ai.Reply{}, fallback.WrapSkip(&ai.PausedError{Pause: *pause})
+				}
+				termProbe = true
+			} else if termDecision == purposeRouteFallback {
+				return ai.Reply{}, fallback.WrapSkip(s.terminalCooldown.CooldownError(termKey))
+			}
+			releaseTerm := func(until time.Time) {
+				if termProbe {
+					s.terminalCooldown.DeferProbeUntil(termKey, termToken, until)
+				}
+			}
+			sorting, through, sharesSorting := s.acquireSorting(callCtx, id, ready[idx].source, cfg, key)
+			if sharesSorting && !through {
+				releaseTerm(time.Time{})
+				return ai.Reply{}, fallback.WrapSkip(ErrPurposeCircuitOpen)
+			}
+			var shared []sharedCircuit
+			if sharesSorting {
+				shared = []sharedCircuit{sorting}
+			}
+			circuitProbe, probeToken := false, uint64(0)
+			decision, token := s.purposeHealth.Acquire(key)
+			if decision == PurposeRouteProbe {
+				if pause := ai.HeldActive(cfg); pause != nil {
+					s.purposeHealth.deferProbeUntil(key, token, pause.Until)
+					s.purposeHealth.releaseShared(shared)
+					releaseTerm(pause.Until)
+					return ai.Reply{}, fallback.WrapSkip(&ai.PausedError{Pause: *pause})
+				}
+				circuitProbe, probeToken = true, token
+			} else if decision == purposeRouteFallback {
+				s.purposeHealth.releaseShared(shared)
+				releaseTerm(time.Time{})
+				return ai.Reply{}, fallback.WrapSkip(ErrPurposeCircuitOpen)
+			} else if pause := ai.HeldActive(cfg); pause != nil {
+				s.purposeHealth.releaseShared(shared)
+				releaseTerm(pause.Until)
+				return ai.Reply{}, fallback.WrapSkip(&ai.PausedError{Pause: *pause})
+			}
+			sub := s.countedClientWithHealth(id, operation, target.Provider, cfg, key, circuitProbe, probeToken, false, termProbe, termToken, shared...)
+			reply, err := sub.Chat(callCtx, callReq)
+			if err == nil {
+				if idx > 0 {
+					s.purposeHealth.NoteFallbackRouted(primaryKey, target.Provider+"/"+target.Model, nil)
+				} else {
+					s.purposeHealth.clearActiveFallback(primaryKey)
+				}
+			}
+			return reply, err
+		}, func(from, to proto.FallbackTarget, err error) {
+			s.host.Logf("model fallback %s (%s): %s/%s failed (%s); degrading to %s/%s",
+				name, id, from.Provider, from.Model, ai.LogReason(err), to.Provider, to.Model)
+		})
+	})
+	return client, firstCfg, nil
 }
 
 // ---- HTTP diagnostic & configuration routes ----

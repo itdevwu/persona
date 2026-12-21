@@ -10,6 +10,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 // repoPort runs real Git in one test repository; Backup writes the pre-restore safety ref the way the node does.
@@ -121,6 +124,64 @@ func read(t *testing.T, dir, name string) string {
 		t.Fatal(err)
 	}
 	return string(b)
+}
+
+// A folder outside Git is refused with the typed not_git code, so the caller can answer "no checkpoints" (#35821).
+func TestListOutsideGitIsTypedNotGit(t *testing.T) {
+	_, err := List(context.Background(), repoPort{t: t}, "session-1", t.TempDir())
+	if re, ok := errors.AsType[*rpc.Error](err); !ok || re.Code != proto.CodeNotGit {
+		t.Fatalf("List outside Git = %v, want rpc code %q", err, proto.CodeNotGit)
+	}
+}
+
+// failingGit is repoPort whose Git refuses one subcommand, as a damaged repository or a held lock would.
+type failingGit struct {
+	repoPort
+	fail string
+}
+
+func (p failingGit) Git(ctx context.Context, dir string, env []string, args ...string) (string, error) {
+	if len(args) > 0 && args[0] == p.fail {
+		return "", errors.New(p.fail + " failed")
+	}
+	return p.repoPort.Git(ctx, dir, env, args...)
+}
+
+// A folder that is gone or that the node does not know is no_folder, which the caller also answers as "no
+// checkpoints"; a Git command that cannot read them is checkpoints_unreadable with its reason (#36558).
+func TestListAndRestoreRefusalsAreTyped(t *testing.T) {
+	ctx := context.Background()
+	coded := func(err error, code string) *rpc.Error {
+		t.Helper()
+		re, ok := errors.AsType[*rpc.Error](err)
+		if !ok || re.Code != code {
+			t.Fatalf("refusal = %v, want rpc code %q", err, code)
+		}
+		return re
+	}
+	_, err := List(ctx, repoPort{t: t}, "session-1", "")
+	coded(err, proto.CodeNoFolder)
+	gone := filepath.Join(t.TempDir(), "removed-worktree")
+	_, err = List(ctx, repoPort{t: t}, "session-1", gone)
+	coded(err, proto.CodeNoFolder)
+	_, err = RestoreTurn(ctx, repoPort{t: t}, "session-1", 1, gone)
+	coded(err, proto.CodeNoFolder)
+
+	dir, p := newRepo(t)
+	p.write("a.txt", "one")
+	p.snapshot(1)
+	_, err = List(ctx, failingGit{repoPort: p, fail: "for-each-ref"}, "session-1", dir)
+	if re := coded(err, proto.CodeCheckpointsUnreadable); !strings.Contains(re.Message, "for-each-ref failed") {
+		t.Fatalf("message = %q, want the Git failure named", re.Message)
+	}
+	_, err = RestoreTurn(ctx, failingGit{repoPort: p, fail: "for-each-ref"}, "session-1", 1, dir)
+	coded(err, proto.CodeCheckpointsUnreadable)
+	_, err = List(ctx, failingGit{repoPort: p, fail: "rev-parse"}, "session-1", dir)
+	coded(err, proto.CodeNotGit)
+	points, err := List(ctx, p, "session-1", dir)
+	if err != nil || len(points) != 1 {
+		t.Fatalf("List = %v, %v; want the one checkpoint", points, err)
+	}
 }
 
 func TestListAndRestore(t *testing.T) {

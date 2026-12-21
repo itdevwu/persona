@@ -13,9 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/agentexec/agy/agygeminidir"
+	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/aiwire"
 	"github.com/nwverse/persona/server/internal/modelhttp"
-	"github.com/nwverse/persona/server/internal/node/agygeminidir"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -23,26 +25,12 @@ import (
 	"github.com/pelletier/go-toml/v2"
 )
 
-const modelRunCodexCatalogFixture = `if [ "$*" = "debug models --bundled" ]; then
-  test -z "${OPENAI_API_KEY-}${CODEX_API_KEY-}" && test ! -e "$CODEX_HOME/auth.json" || exit 3
-  printf '%s\n' '{"models":[{"slug":"gpt-6.1-terra","shell_type":"shell_command","apply_patch_tool_type":"freeform","experimental_supported_tools":["clock"]}]}'
-  exit 0
-fi
-`
-
 func checkCodexExecArgs(t *testing.T, args []string) {
 	t.Helper()
 	for _, arg := range args {
 		if strings.HasPrefix(arg, "-c") || strings.HasPrefix(arg, "--config") || arg == "--ignore-user-config" {
 			t.Errorf("unexpected Codex config argument %q", arg)
 		}
-	}
-}
-
-func isolateModelRunCodexEnv(t *testing.T) {
-	t.Helper()
-	for _, key := range []string{"CODEX_HOME", "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL"} {
-		t.Setenv(key, "")
 	}
 }
 
@@ -54,63 +42,12 @@ func runModel(t *testing.T, p proto.ModelRunParams) (any, error) {
 	return n.modelRun(context.Background(), raw)
 }
 
-func runModelWithNode(t *testing.T, n *Node, p proto.ModelRunParams) (any, error) {
-	t.Helper()
-	raw, _ := json.Marshal(p)
-	return n.modelRun(context.Background(), raw)
-}
-
 func runCode(err error) string {
 	var re *rpc.Error
 	if errors.As(err, &re) {
 		return re.Code
 	}
 	return ""
-}
-
-// fakeModelRunCLIHome creates a temporary HOME with a fake executable named bin (and registers it in launcherCache with agent)
-// so model.run executes the script through the real login shell without touching host CLIs or user config.
-func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
-	t.Helper()
-	if _, err := exec.LookPath("zsh"); err != nil {
-		t.Skip("no zsh")
-	}
-	home := t.TempDir()
-	binDir := filepath.Join(home, "bin")
-	if err := os.MkdirAll(binDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	exe := filepath.Join(binDir, bin)
-	if bin == "codex" {
-		isolateModelRunCodexEnv(t)
-		script = modelRunCodexCatalogFixture + script
-	}
-	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("export PATH="+shellQuote(binDir)+":$PATH\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("HOME", home)
-	t.Setenv("SHELL", "/bin/zsh")
-	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
-	agygeminidir.ForgetAll() // fixtures reuse launcher names
-	t.Cleanup(agygeminidir.ForgetAll)
-	withShellLaunchers(t)
-	launcherCache.Lock()
-	launcherCache.list = []proto.Launcher{{Name: bin, Source: "zshrc", Agent: agent}}
-	launcherCache.Unlock()
-	probeCache.Lock()
-	oldAt, oldGot := probeCache.at, probeCache.got
-	probeCache.at = map[string]time.Time{bin: time.Now()}
-	probeCache.got = map[string]proto.LauncherDetail{bin: {Agent: agent}}
-	probeCache.Unlock()
-	t.Cleanup(func() {
-		probeCache.Lock()
-		probeCache.at, probeCache.got = oldAt, oldGot
-		probeCache.Unlock()
-	})
-	return home
 }
 
 // model.run runs claude once, headless, with no tools, MCP servers, hooks or session, the system prompt from a file and
@@ -404,7 +341,7 @@ model_catalog_url = "https://gateway.example.com/models"
 					t.Fatal(err)
 				}
 			}
-			if _, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: launcher}, t.TempDir(), context.DeadlineExceeded); err != nil {
+			if _, err := node.RunCodexModel(t.Context(), proto.ModelRunParams{Launcher: launcher}, t.TempDir(), context.DeadlineExceeded); err != nil {
 				t.Fatal(err)
 			}
 			args, _ := os.ReadFile(filepath.Join(out, "args"))
@@ -441,7 +378,7 @@ if [ "$*" = "debug models --bundled" ]; then echo '{"models":[]}'; else touch `+
 		t.Fatal(err)
 	}
 	node := &Node{dir: t.TempDir(), home: home}
-	_, err := node.modelRunCodex(t.Context(), proto.ModelRunParams{Launcher: "codex"}, t.TempDir(), context.DeadlineExceeded)
+	_, err := node.RunCodexModel(t.Context(), proto.ModelRunParams{Launcher: "codex"}, t.TempDir(), context.DeadlineExceeded)
 	if err == nil || !strings.Contains(err.Error(), "catalog") {
 		t.Fatalf("missing catalog: %v", err)
 	}
@@ -719,6 +656,20 @@ func TestModelRunRejectsUnsupportedAgent(t *testing.T) {
 	}
 }
 
+// A launcher the discovery evidence names as a family outside the closed set is
+// a typed miss: model.run refuses before it starts anything and never silently
+// downgrades the unknown name to the Claude default driver.
+func TestModelRunRejectsUnknownFamilyTyped(t *testing.T) {
+	fakeModelRunCLIHome(t, "grok", "grok", "echo should-not-run\n")
+	_, err := runModel(t, proto.ModelRunParams{Launcher: "grok", Prompt: "ping"})
+	if err == nil || !strings.Contains(err.Error(), "can't answer these requests") {
+		t.Fatalf("expected unknown-family guidance refusal, got: %v", err)
+	}
+	if !errors.Is(err, agentexec.ErrUnknownLauncher) {
+		t.Fatalf("refusal must wrap the typed agentexec.ErrUnknownLauncher, got: %v", err)
+	}
+}
+
 // Regression test (#12043 P2): structured NDJSON stdout events whose model text contains "authentication required" or
 // "waiting for authentication" must never trigger early interactive-auth cancellation; once a complete SUCCESS result
 // has been emitted, it also wins deterministically even if a subsequent non-JSON diagnostic triggers early auth cancel.
@@ -797,7 +748,7 @@ func TestModelRunAgyFirstCancellationDeterminesOutcome(t *testing.T) {
 				cancelParent(context.DeadlineExceeded)
 			}
 			timeout := &rpc.Error{Code: proto.CodeModelRunTimeout}
-			answer, err := runAgyModelCommand(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, timeout)
+			answer, err := runAgyModelCommandIn(ctx, onAuth, cmd, proto.ModelRunParams{Launcher: "agy"}, "", timeout)
 			if context.Cause(parent) != context.DeadlineExceeded || runCode(err) != tc.wantCode ||
 				(tc.wantCode == "" && (err != nil || answer.Text != "ok")) {
 				t.Fatalf("parent=%v answer=%q code=%q (want %q) err=%v", context.Cause(parent), answer.Text, runCode(err), tc.wantCode, err)
@@ -830,7 +781,7 @@ func TestModelRunAgyDeadlineReleasesInheritedOutput(t *testing.T) {
 	cmd.SysProcAttr = osproc.SessionGroupAttr()
 	cmd.Stdin = gate
 	var watchdog *time.Timer
-	out, _ := runWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
+	out, _ := modelpool.RunWithEarlyAuthDetect(ctx, cancel, cmd, func(line string) bool {
 		if line == "holding" && setupGuard.Stop() {
 			// Start the cancellation and the regression guard only once the child owns stdout.
 			timer := time.AfterFunc(20*time.Millisecond, func() { cancel(context.DeadlineExceeded) })
@@ -894,10 +845,10 @@ printf '\n'
 		n, _ := runtimeNode(t)
 		n.home = home
 		const builtinInst = "builtin-agy-test-1"
-		n.runtimeHost.agy.mu.Lock()
-		n.runtimeHost.agy.instance = builtinInst
-		n.runtimeHost.agy.bin = fakeAgyBin
-		n.runtimeHost.agy.mu.Unlock()
+		n.runtimeHost.agy().mu.Lock()
+		n.runtimeHost.agy().instance = builtinInst
+		n.runtimeHost.agy().bin = fakeAgyBin
+		n.runtimeHost.agy().mu.Unlock()
 
 		dialRuntime(t, n, map[string]any{
 			"runtime":  "agy",
@@ -1165,9 +1116,9 @@ printf '\n'
 
 	n, _ := runtimeNode(t)
 	n.home = home
-	n.runtimeHost.agy.mu.Lock()
-	n.runtimeHost.agy.bin = fakeAgyBin
-	n.runtimeHost.agy.mu.Unlock()
+	n.runtimeHost.agy().mu.Lock()
+	n.runtimeHost.agy().bin = fakeAgyBin
+	n.runtimeHost.agy().mu.Unlock()
 
 	reset := func(mode string) {
 		_ = os.Remove(argvLog)
@@ -1288,4 +1239,47 @@ printf '{"event":"result","result":{"conversation_id":"c-upd","status":"SUCCESS"
 	if gotEnv := strings.TrimSpace(string(b)); gotEnv != "true" {
 		t.Fatalf("AGY_CLI_DISABLE_AUTO_UPDATE = %q, want %q", gotEnv, "true")
 	}
+}
+
+func fakeModelRunCLIHome(t *testing.T, bin, agent, script string) string {
+	t.Helper()
+	if _, err := exec.LookPath("zsh"); err != nil {
+		t.Skip("no zsh")
+	}
+	home := t.TempDir()
+	binDir := filepath.Join(home, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exe := filepath.Join(binDir, bin)
+	if bin == "codex" {
+		isolateModelRunCodexEnv(t)
+		script = modelRunCodexCatalogFixture + script
+	}
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".zshrc"), []byte("export PATH="+shellQuote(binDir)+":$PATH\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("SHELL", "/bin/zsh")
+	t.Setenv("PATH", binDir+":"+os.Getenv("PATH"))
+	agygeminidir.ForgetAll() // fixtures reuse launcher names
+	t.Cleanup(agygeminidir.ForgetAll)
+	withShellLaunchers(t)
+	launcherCache.Lock()
+	launcherCache.list = []proto.Launcher{{Name: bin, Source: "zshrc", Agent: agent}}
+	launcherCache.Unlock()
+	probeCache.Lock()
+	oldAt, oldGot := probeCache.at, probeCache.got
+	probeCache.at = map[string]time.Time{bin: time.Now()}
+	probeCache.got = map[string]proto.LauncherDetail{bin: {Agent: agent}}
+	probeCache.Unlock()
+	t.Cleanup(func() {
+		probeCache.Lock()
+		probeCache.at, probeCache.got = oldAt, oldGot
+		probeCache.Unlock()
+	})
+	return home
 }

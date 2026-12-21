@@ -1,5 +1,16 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- An empty Codex start can have a thread ID before it has a rollout. Recording the owner after
+  `assistant.send` returns can add `extension_discover` to the catalog. Check resumability before
+  replacing that live process for a catalog change. Keep its original digest so an idle send after
+  the first turn can still pick up the change. A registry entry alone cannot authorize a cold resume.
+
+- Putting a supervision signal back untold must carry its own wait (#34505). `restoreDigest` restores the
+  last-message time and forgets the told key, so a restored signal with no hold is due at once: the watch raises it
+  again, the timer fires immediately, and the same recheck runs many times a second for as long as the wake or the
+  busy recipient lasts. Hold it (`supervisequeue.Hold`) until its wake or a backoff, release a busy-recipient hold
+  when that turn ends, and log a delivery only after the message actually went in or was queued.
+
 - A runtime can accept a scheduled follow-up as steering for a user's ongoing turn (#34089).
   Recheck the target after preparation and on a restored dispatch. When the initial hold expires,
   keep a still-busy one-off in the durable retry path. Only an unsent occurrence can take this path.
@@ -182,6 +193,13 @@
   panicked dozens of unrelated tests. Read what the constructor needs where the manager starts (`main.go`, next to the
   real store) and pass it in through `Options` (`ModulesOff`, `docs/architecture/core-and-modules.md` "The switch").
 
+- Carry the capability alongside plan mode when replacing a worker (#36723). A bare plan mode requests read-only
+  execution. The same mode with an explicit workspace or full capability starts a plan that can proceed after approval.
+  Test both the node request and the saved capability. Checking only the initial mode misses a silent downgrade.
+- Check the final worker after a task handoff (#36579). The first start can carry the approved mode while a later
+  role dispatch silently starts another worker with its own defaults and an old worktree. Test the final task binding,
+  outgoing permission mode and directory together, including rework after a read-only review.
+
 - Claude Code's permission modes do not come from a runtime's optional capability list (#13233). `proto.Launcher.PermissionModes` is defined for non-Claude agents; applying a partial list to a Claude-compatible custom launcher drops an inherited bypass choice and silently returns the conversation to the profile's settings. Resolve the backend first: Claude accepts `proto.PermissionModes`, while a non-Claude runtime's declared list stays authoritative. Cover the manager's start params and a non-Claude control. Existing nonempty assistant profiles are not reseeded, so their `permissions.defaultMode` and unrelated settings survive node upgrades; pin that boundary with a real temporary profile rather than rewriting it to make a test pass.
 
 - Persist permission-mode provenance, not just the effective value (#13653). The same saved `auto` can be an inherited default or a deliberate choice, and those cannot be distinguished later from `AppMode` or a transcript. Carry the manager default separately from `permission_mode`, mark explicit choices, and test legacy resume, current-default resume, a live process and an explicit choice. Apply the manager default only to Claude Code resumes: another runtime declaring the same mode does not make its saved mode an inherited Claude value. Older peers omit the provenance fields and keep the old behavior.
@@ -248,6 +266,11 @@
   `pubMu`; read an already-open engine and retain the canonical cached project-name fallback rather than calling
   an accessor that may initialize storage. Let direction synchronization refresh project names asynchronously.
   Keep a regression proving that building a snapshot leaves an unopened knowledge base unopened.
+
+- A snapshot must not run a first load that publishes (#35433). The to-dos' load hooks and the work's card recovery
+  write, a write publishes, and `publish` takes `pubMu.build` again on the same goroutine. `publishSnapshot` loads
+  the to-dos and the work before it locks; `snapshot` reads only what is loaded and is partial otherwise, so a
+  failed load is retried by the next publish, outside the lock. Test with a restart whose load moves a to-do.
 
 - Handoff windows are already in tokens (#26447). Use the smallest positive destination limit under the handoff cap, then reserve room for the next prompt and context. Exercise the preset endpoints both with the Labs switch absent and with it explicitly enabled, since a default-off fixture represents an existing installation.
 
@@ -1072,6 +1095,20 @@ only owner, as for Claude. The node words the refusal with the row's background 
 through `session.queue.send_now` with `stop_background` (agy stops its background commands with it); the runtime's
 queue stays. A message already answered `queued` stays queued, and Send now asks before stopping anything.
 
+## A refusal that does not say "not delivered" is retried as if it might have gone in (#36759)
+
+After native Antigravity on a computer switched from OAuth to an API key, every conversation made under OAuth refused
+each message with `channel_required` (#36259), and relays to them were retried every 20 seconds for a day. The runtime
+raised the refusal without `delivered`. The node's send-once ledger (`sessionexec.Deliveries`) turns any error that
+does not say `delivered: "none"` into `delivered: "unknown"` and keeps that answer for the relay's `once_id` for
+30 minutes, so the manager read it as in doubt (`ReplyInDoubt`): it looked for the line three times, sent again, got
+the kept answer back in milliseconds, and started over. In-doubt tries tell nobody, the queue head never left, and the
+messages behind it waited. A runtime refusal raised before anything reached the model must say so
+(`delivered: "none"`), and `retryable: false` when sending again cannot help; such an input also leaves the runtime's
+own queue instead of being parked at its head. The manager then handles it once as a refusal for good: the head leaves
+and its sender is told. Refuse the whole backlog that would fail the same way at once, not one turn setup per input: a
+conversation with 103 queued inputs, worked through one setup each, ran the runtime out of heap three times (#37348).
+
 ## A failed input can leave an idle recipient waiting (#30212)
 
 A prepared segment needs the public conversation's role and launch settings before its first input.
@@ -1287,6 +1324,10 @@ failed, draining it again then (`TestNothingGoesIntoABackgroundSupervisorBeingRe
 
 ## Personal verification is unfinished work (#10047)
 
+Owner Pass must carry the current supervisor's saved acceptance proof through the same investigation handoff
+guard as direct supervisor acceptance (#35683). Reuse only a current accepted review with complete evidence;
+reopened work, changed criteria and unreviewed completion must still fail closed.
+
 A supervisor's accepted review is not the owner's personal verification. Keep an explicit `user_check` task open
 until Pass, so both completed-task and ordinary idle retirement leave its Agent available. Feedback starts a new
 work round even though the task was already open: otherwise its old Pass can verify rework. Test open counts and
@@ -1387,6 +1428,17 @@ slash-only message on its own, leaves the snapshot unsent for the next message, 
 snapshot the conversation has seen (`TestAssistantOnARuntimeSendsASlashCommandOnItsOwn`). The chat bubble showed the
 doubled text because the chat is drawn from the agent's own transcript: when a user bubble looks wrong, compare it with
 the hub's record of what was sent before looking at the client.
+
+## Maintenance in front of a message is the message's wait (#35565)
+
+An Antigravity Assistant conversation at its soft window (`assistant.main_compact_window`) was compacted before the
+next message whenever that message came within the idle sweep's one-minute grace: on one production hub 23 of 25 of
+these compactions, each holding the send 24 to 75 seconds until the checkpoint. Run such maintenance in the pause after
+a turn, let a message that arrives meanwhile reach the runtime's queue, and hold a message only when its turn could
+overflow (close to the model's hard limit). A start that has to happen at a given moment cannot use `TryTake` on the
+session's write lock: a session list being built takes that lock for a moment (`refreshAgyCompactions`), and the
+turn-end start was skipped in one of the first runs of its test. Check that no input is pending, wait for the lock,
+and check again (`sessionexec.Directory.TakeIdle`, used by `compactAgyAtTurnEnd`; `TestAgyAssistantCompactionOffTheSendPath`).
 
 ## Permanent conversation errors outrank silent-turn hints (#10399)
 

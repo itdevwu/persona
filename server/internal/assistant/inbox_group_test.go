@@ -1033,11 +1033,11 @@ func TestInboxGroupWithoutMeta(t *testing.T) {
 // writes from it, new or existing, carries it, so watch rules match those events on the preview.
 func TestInboxGroupComposedEventsDropTheBatchLastText(t *testing.T) {
 	batch := chatBatch()
-	batch.LastText = "Please review https://git.example.com/group/repo/-/merge_requests/1"
+	batch.LastText, batch.Mentioned = "Please review https://git.example.com/group/repo/-/merge_requests/1", true
 	s := &Service{}
 	for _, a := range []connector.GroupAppend{{Messages: []string{"m2"}}, {Event: "examplechat:chat:C1#m1", Messages: []string{"m3"}}} {
-		if got := s.composeEvent("examplechat", *batch, a); got.LastText != "" || got.Preview != batch.Preview {
-			t.Fatalf("event for %v has last_text %q and preview %q; want none and the batch's preview", a.Messages, got.LastText, got.Preview)
+		if got := s.composeEvent("examplechat", *batch, a); got.LastText != "" || got.Mentioned || got.Preview != batch.Preview {
+			t.Fatalf("event for %v has last_text %q, mentioned %v and preview %q; want neither and the batch's preview", a.Messages, got.LastText, got.Mentioned, got.Preview)
 		}
 	}
 }
@@ -1087,30 +1087,6 @@ func TestInboxGroupSwitchedOffWithoutFallback(t *testing.T) {
 	h.pollAndGroup()
 	if it := h.Service.inbox.items["examplechat:chat:C1#m2"]; it == nil || g.fallbacks != 1 || len(model.asked()) != 0 {
 		t.Fatalf("%d fallback call(s), %d model call(s), items %v", g.fallbacks, len(model.asked()), slices.Collect(maps.Keys(h.Service.inbox.items)))
-	}
-}
-
-// What a batch's text gives each event: the lines of its messages (an id as a word of its own: m1 is not m10; id=<id>,
-// else the last id a line names: an answer naming what it answers is still its own), continuation lines with them, the
-// heading with new events; a text naming none is the whole text.
-func TestInboxEventText(t *testing.T) {
-	text := "群：示例\n[1] 甲：一 (m1)\n  接着说\n[2] 乙：二，回 m1 (m10)\n[3] 丙：三 (id=m2, 回复 m10)"
-	all := []string{"m1", "m10", "m2"}
-	for _, c := range []struct {
-		mine []string
-		head bool
-		want string
-	}{
-		{[]string{"m1"}, true, "群：示例\n[1] 甲：一 (m1)\n  接着说"},
-		{[]string{"m10"}, false, "[2] 乙：二，回 m1 (m10)"},
-		{[]string{"m1", "m2"}, false, "[1] 甲：一 (m1)\n  接着说\n[3] 丙：三 (id=m2, 回复 m10)"},
-	} {
-		if got := eventText(text, all, c.mine, c.head); got != c.want {
-			t.Errorf("%v: %q", c.mine, got)
-		}
-	}
-	if got := eventText("没有 id 的文字", all, []string{"m1"}, true); got != "没有 id 的文字" {
-		t.Errorf("no ids: %q", got)
 	}
 }
 

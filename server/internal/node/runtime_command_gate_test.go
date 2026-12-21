@@ -1,3 +1,5 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
@@ -179,7 +181,7 @@ func TestRuntimeHelloAdvertisesAssistantCommandGate(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		t.Cleanup(cancel)
-		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon")
+		go n.runtimeHost.serveConn(ctx, serverConn, "remote-daemon", "")
 
 		peer := rpc.New("t", clientConn)
 		go func() { _ = peer.Serve(ctx, clientConn) }()

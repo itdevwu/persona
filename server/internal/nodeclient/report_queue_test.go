@@ -14,17 +14,33 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
+	oldAlert := deadLetterAlertFunc
+	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
 	for _, when := range []string{"initial", "replay"} {
 		t.Run(when, func(t *testing.T) {
 			t.Setenv("PERSONA_HOME", t.TempDir())
+			alerts := 0
+			deadLetterAlertFunc = func(deadLetterAlert) (string, error) {
+				alerts++
+				return deadLetterNotifySent, nil
+			}
 			req := Request{Name: "report_to_supervisor", CodexThreadID: "thread", Args: json.RawMessage(`{"kind":"done","text":"Complete."}`)}
-			refusal, _ := json.Marshal(proto.TextResult("invalid report", true))
+			rejected := proto.TextResult("invalid report", true)
+			if when == "replay" {
+				rejected.ErrorKind = proto.ToolErrorDeclined
+			}
+			refusal, _ := json.Marshal(rejected)
+			var original Request
 			calls := 0
-			send := func(context.Context, any) ([]byte, error) {
+			send := func(_ context.Context, raw any) ([]byte, error) {
 				calls++
+				if calls == 1 {
+					original = raw.(Request)
+				}
 				if when == "replay" && calls <= 2 {
 					res := proto.TextResult("try later", true)
 					res.ErrorKind = proto.ToolErrorUnavailable
@@ -36,8 +52,16 @@ func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 				return refusal, nil
 			}
 			line, err := DurableReportCall(t.Context(), req, send)
-			if err != nil || when == "initial" && string(line) != string(refusal) {
+			if err != nil {
 				t.Fatalf("initial call: %s, %v", line, err)
+			}
+			if when == "initial" {
+				var result proto.ToolResult
+				if json.Unmarshal(line, &result) != nil || !result.IsError || len(result.Content) == 0 ||
+					!strings.Contains(result.Content[0].Text, "NOT received by your supervisor") ||
+					!strings.Contains(result.Content[0].Text, "invalid report") {
+					t.Fatalf("dead-lettered result must be an explicit not-delivered error: %s", line)
+				}
 			}
 			for range 3 {
 				if err := ReplayReports(t.Context(), send); err != nil {
@@ -60,7 +84,76 @@ func TestDurableReportDeadLettersPermanentRefusal(t *testing.T) {
 			if err != nil || info.Mode().Perm() != 0600 {
 				t.Fatalf("dead-letter file is not private: %v, %v", info, err)
 			}
+			// A late response from another sender must not overwrite the winning reason.
+			path := filepath.Join(ReportQueuePath(), entries[0].Name())
+			if err := deadLetterReport(original, path, proto.TextResult("late refusal", true), false); err != nil || alerts != 1 {
+				t.Fatalf("late refusal: alerts = %d, err = %v", alerts, err)
+			}
+			raw, err := os.ReadFile(filepath.Join(dir, entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored Request
+			if err := json.Unmarshal(raw, &stored); err != nil || !reflect.DeepEqual(stored, original) {
+				t.Fatalf("original request changed: %s, %v", raw, err)
+			}
+			var record struct {
+				Rejection map[string]any `json:"rejection"`
+			}
+			wantRejection := map[string]any{"is_error": true, "reason": "invalid report"}
+			if rejected.ErrorKind != "" {
+				wantRejection["error_kind"] = rejected.ErrorKind
+			}
+			if err := json.Unmarshal(raw, &record); err != nil || !reflect.DeepEqual(record.Rejection, wantRejection) {
+				t.Fatalf("unexpected rejection: %s, %v", raw, err)
+			}
 		})
+	}
+}
+
+func TestReplayReportsRedactsDeadLetterDiagnostics(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	oldAlert := deadLetterAlertFunc
+	deadLetterAlertFunc = func(deadLetterAlert) (string, error) { return deadLetterNotifySent, nil }
+	t.Cleanup(func() { deadLetterAlertFunc = oldAlert })
+	dir := ReportQueuePath()
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// A spooled request from another version may have fields unknown to this node.
+	const legacy = `{"kind":"cli.call","name":"report_to_supervisor","args":{"text":"original"},"extra":9007199254740993}`
+	if err := os.WriteFile(filepath.Join(dir, "old.json"), []byte(legacy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err := ReplayReports(t.Context(), func(context.Context, any) ([]byte, error) {
+		res := proto.ErrorResult(proto.ToolErrorDeclined, "invalid report: https://example.test/?token=hidden-url\n"+
+			"Authorization: Bearer hidden-auth\napi_key=hidden-key\n"+strings.Repeat("\u20ac", 1800), 0)
+		res.SourceDeviceName = "hidden-device"
+		res.Content = append(res.Content, proto.Content{Type: "image", Data: "hidden-data"})
+		return json.Marshal(res)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(dir, "dead-letter", "old.json"), deadLetterLedgerPath()} {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte("invalid report")) || bytes.Contains(raw, []byte("hidden-")) ||
+			bytes.Contains(raw, []byte("example.test")) || bytes.Contains(raw, []byte("http_status")) {
+			t.Fatalf("missing refusal or unsafe metadata in %s", path)
+		}
+		if filepath.Ext(path) == ".json" {
+			var record struct {
+				Extra     int64
+				Rejection struct{ Reason string }
+			}
+			if err := json.Unmarshal(raw, &record); err != nil || record.Extra != 9007199254740993 ||
+				len(record.Rejection.Reason) > 4096 || strings.ContainsRune(record.Rejection.Reason, '\ufffd') {
+				t.Fatalf("bad legacy field or clipped diagnostic: %v", err)
+			}
+		}
 	}
 }
 
@@ -159,6 +252,7 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 		{Name: "agent_send", CodexThreadID: "thread"},
 		{Name: "report_to_supervisor", SessionID: "claimed"},
 		{Name: "report_to_supervisor", Assistant: true, CodexThreadID: "thread"},
+		{Name: "report_to_supervisor", MCPScope: MCPScopeDesktop, Pane: "w0:p1"},
 	} {
 		_, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
 		if !errors.Is(err, ErrNoNode) {
@@ -167,6 +261,29 @@ func TestDurableReportDoesNotQueueOtherToolsOrClaimedSessions(t *testing.T) {
 	}
 	if _, err := os.Stat(ReportQueuePath()); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("unexpected queue: %v", err)
+	}
+}
+
+func TestDurableReportQueuesAgyAgentScope(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:     "mcp.call",
+		Name:     "report_to_supervisor",
+		Pane:     "w0:p1",
+		MCPScope: MCPScopeAgyAgent,
+		Args:     json.RawMessage(`{"kind":"done","text":"Complete."}`),
+	}
+	line, err := DurableReportCall(t.Context(), req, func(context.Context, any) ([]byte, error) { return nil, ErrNoNode })
+	if err != nil {
+		t.Fatalf("DurableReportCall: %v", err)
+	}
+	var queued proto.ToolResult
+	if json.Unmarshal(line, &queued) != nil || queued.IsError {
+		t.Fatalf("expected queued ack for agy-agent scope, got: %s", line)
+	}
+	entries, err := os.ReadDir(ReportQueuePath())
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("queue entries = %v, err = %v", entries, err)
 	}
 }
 
@@ -209,5 +326,52 @@ func TestReadOnlyWorkerReportHandoff(t *testing.T) {
 			!strings.Contains(res.Content[0].Text, outcome) {
 			t.Fatalf("wrong outcome for %v: %s, %v", cause, line, err)
 		}
+	}
+}
+
+func TestReadonlyStopUnsupportedMatchesLegacyManagerErrors(t *testing.T) {
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("expected method_not_found to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Code: "unknown_method"}) {
+		t.Fatal("expected unknown_method to match")
+	}
+	if !ReadonlyStopUnsupported(ReadonlyStopReport, &rpc.Error{Message: "unknown method agent.readonly_stop"}) {
+		t.Fatal("expected unknown method message to match")
+	}
+	if ReadonlyStopUnsupported(BoundReport, &rpc.Error{Code: "method_not_found"}) {
+		t.Fatal("ordinary BoundReport must not match ReadonlyStopUnsupported")
+	}
+}
+
+func TestReplayReportsAdmitsReadonlyStopReport(t *testing.T) {
+	t.Setenv("PERSONA_HOME", t.TempDir())
+	req := Request{
+		Kind:      ReadonlyStopReport,
+		Name:      "report_to_supervisor",
+		SessionID: "sess-1",
+		Args:      json.RawMessage(`{"readonly_tool":"PowerShell","readonly_reason":"write_denied","report_id":"11111111-1111-4111-8111-111111111111","report_todo_id":"todo_1"}`),
+	}
+	// First send fails transiently so the record stays in the outbox.
+	res := DeliverBoundReport(context.Background(), req, func(context.Context, any) ([]byte, error) {
+		return nil, errors.New("temporary offline")
+	})
+	if res.IsError {
+		t.Fatalf("expected queued delivery result, got error %+v", res)
+	}
+	replayed := 0
+	err := ReplayReports(context.Background(), func(_ context.Context, raw any) ([]byte, error) {
+		got := raw.(Request)
+		if got.Kind != ReadonlyStopReport {
+			t.Fatalf("unexpected replayed kind %q", got.Kind)
+		}
+		replayed++
+		return json.Marshal(proto.TextResult("delivered", false))
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if replayed != 1 {
+		t.Fatalf("replayed = %d, want 1", replayed)
 	}
 }

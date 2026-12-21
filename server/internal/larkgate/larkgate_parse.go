@@ -11,7 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/larkgateport"
-	"github.com/nwverse/persona/server/internal/node/readonlyguard"
+	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/shellread"
@@ -685,11 +685,23 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			v.Other, seg.program = true, true
 			// Inline Python that can start nothing holds lark-cli's name as data (#8148); it may write it to a file.
 			inert := InertPythonCode(words)
+			// In bypass/relaxed mode, an inline Python script whose only subprocess calls are statically proven
+			// read-only lark-cli argv lists is classified as verified read-only calls instead of opaque unknown.
+			var pyReadCalls []LarkCall
+			pyReadOnly := false
+			staticSeg := StaticSelfContainedSegment(s.Text, s.Words, words, stdinPrograms[s.Text])
+			if relax && !inert && staticSeg && !larkgateport.ArgsHaveShellExpansion(s.Text, words) {
+				pyReadCalls, pyReadOnly = ReadOnlyLarkCLIPythonCalls(words, gates, risk, dlOpts)
+			}
 			dynamicName := DynamicCommandName(name)
-			if LarkCLIRe.MatchString(s.Text) && !inert || dynamicName {
+			if LarkCLIRe.MatchString(s.Text) && !inert && !pyReadOnly || dynamicName {
 				v.Unknown = true // an interpreter, wrapper or script may invoke the CLI
 			}
 			v.Dynamic = v.Dynamic || dynamicName
+			if pyReadOnly {
+				v.Calls = append(v.Calls, pyReadCalls...)
+				nonCallSegment = false
+			}
 			if inert && LarkCLIRe.MatchString(s.Text) {
 				if files, ok := PythonWrites(words); ok {
 					seg.notes = append(seg.notes, files...)
@@ -699,12 +711,11 @@ func ClassifyLarkAt(cmd string, gates []proto.CommandGate, cwd string, risk Lark
 			}
 			// A program whose code the command does not show may run lark-cli; inline code that runs nothing
 			// else is read by its own words above, provided no shell expansion, glob/brace, xargs, or unsafe env can alter it.
-			staticSeg := StaticSelfContainedSegment(s.Text, s.Words, words, stdinPrograms[s.Text])
-			seg.opaque = (IndirectLarkCommand(name) || SortExecutesProgram(words)) && !(staticSeg && (SelfContainedCode(words) || inert))
+			seg.opaque = (IndirectLarkCommand(name) || SortExecutesProgram(words)) && !(staticSeg && (SelfContainedCode(words) || inert || pyReadOnly))
 			// Code the shell fills in at run time ("$CODE", "${CODE}") is not the code InertPythonCode read.
 			// The splitter's Words have quotes removed, so a character scan would also flag '$'/'`' that are
 			// literal inside a single-quoted Python string; inspect the parsed argument words instead.
-			seg.inline = inert && !larkgateport.ArgsHaveShellExpansion(s.Text, words)
+			seg.inline = (inert || pyReadOnly) && !larkgateport.ArgsHaveShellExpansion(s.Text, words)
 			sequential = sequential && name != "trap" // its code runs later
 		}
 		if nonCallSegment && SegmentMentionsGateOrCLI(gates, s.Text, s.Redirect, s.Words) {
@@ -819,19 +830,11 @@ func LarkSegmentCLI(words []string) bool {
 	return ok && len(words) > 0 && IsLarkCLI(words[0])
 }
 
+// IsAssignment reports a shell variable assignment word. The implementation
+// lives in the shellcmd leaf so command-gate packages can share it without
+// importing larkgate's larger dependency closure.
 func IsAssignment(w string) bool {
-	k, _, ok := strings.Cut(w, "=")
-	if !ok || k == "" {
-		return false
-	}
-	for i := 0; i < len(k); i++ {
-		c := k[i]
-		if c == '_' || 'A' <= c && c <= 'Z' || 'a' <= c && c <= 'z' || i > 0 && '0' <= c && c <= '9' {
-			continue
-		}
-		return false
-	}
-	return true
+	return shellcmd.IsAssignment(w)
 }
 
 // IndirectLarkCommand identifies opaque execution in a command already naming the CLI.
@@ -1881,6 +1884,8 @@ func IsLarkFilter(words []string) bool {
 		return false
 	}
 	switch words[0] {
+	case "nl":
+		return len(words) == 1 // number stdin only, with no file operands
 	case "head":
 		// Gate projections also accept a leading plus in a head count.
 		return shellread.StdinHeadTailArgs(words[1:])
@@ -1900,7 +1905,7 @@ func IsSafeFilterInvocation(base string, args []string) bool {
 		writesFile, runsProgram := InspectSortArgs(args)
 		return !writesFile && !runsProgram
 	case "date":
-		return readonlyguard.SafeDateArgs(args)
+		return secgate.SafeDateArgs(args)
 	case "uniq":
 		return larkgateport.SafeUniqArgs(args)
 	default:

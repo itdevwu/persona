@@ -65,17 +65,19 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import _proc  # noqa: E402
 import sleep_ratchet  # noqa: E402
 import web_font_ratchet  # noqa: E402
 import everyday_copy_ratchet  # noqa: E402
 import docs_english_ratchet  # noqa: E402
 import wire_types_ratchet  # noqa: E402
 import ui_placement_ratchet as placement
-from ui_governance import (discovery, integrity, native_host_guard, pages, policy, registry, slots,
-                           system_surfaces, web_host_guard)
+from ui_governance import (budgets, discovery, gates, integrity, native_host_guard, pages, policy,
+                           registry, slots, system_surfaces, web_host_guard)
 
 GIT_TIMEOUT = 120  # seconds for one git command; a large change lists and reads its files in a few
 LS_TREE_CHUNK = 500  # paths per git ls-tree call, well under any command-line limit
+CAT_FILE_CHUNK = 500  # blobs per git cat-file --batch call, so a large diff never waits on one cold batch
 CONFLICT = object()  # a file the two sides change in ways a merge cannot combine
 # Literal paths, a package subtree and the placement script family. The trusted
 # checker reads this declaration from the proposed version without importing it.
@@ -86,6 +88,7 @@ UI_GUARDS = {
     "scripts/operations/pr_watch_verify.py", "scripts/operations/pr_watch_review.py",
     ".github/workflows/ui-governance.yml", ".claude/skills/pr-review-merge-loop/SKILL.md",
     "spec/ui-governance/slots.json", "spec/ui-governance/page-exemptions.json",
+    "spec/ui-governance/parent-gates.json", "spec/ui-governance/region-budgets.json",
 }
 
 
@@ -184,11 +187,13 @@ class Repository:
         return [name for name in out.decode("utf-8", "surrogateescape").split("\0") if name]
 
     def renames(self, old, new, under=None):
-        """{new path: old path} for the files git's rename detection sees as moved between two commits; with under (a
-        directory), only the paths there, with no limit on how many files git pairs (-l0), as TestDomainLayers reads
-        them."""
-        out = self.run(["diff", "--name-status", "-M", "-z", old, new, "--"] if under is None else
-                       ["diff", "--name-status", "-M", "-l0", "-z", old, new, "--", under])
+        """{new path: old path} for the files git's rename detection sees as moved between two commits. -l0 removes
+        git's rename-pairing limit, so a large diff cannot silently truncate moves (move-smuggling checks and
+        TestDomainLayers read every move); with under (a directory), only paths there are returned."""
+        args = ["diff", "--name-status", "-M", "-l0", "-z", old, new, "--"]
+        if under is not None:
+            args.append(under)
+        out = self.run(args)
         fields = out.decode("utf-8", "surrogateescape").split("\0")
         moved, at = {}, 0
         while at < len(fields) and fields[at]:
@@ -237,24 +242,57 @@ class Repository:
                         found.append(path)
         return found
 
-    def tree_paths(self, rev, prefix):
-        """Every tracked path under a directory prefix ending in "/" at rev; empty when the prefix is absent."""
-        out = self.run(["ls-tree", "-r", "-z", "--name-only", rev, "--", prefix])
-        return [name for name in out.decode("utf-8", "surrogateescape").split("\0") if name]
+    def tree_entries(self, rev, prefix):
+        """Every blob-kind entry under a directory prefix ending in "/" at rev as {path: (mode, oid)}; empty when the
+        prefix is absent. ls-tree reads tree objects only, so a blob:none clone never downloads file contents here."""
+        out = self.run(["ls-tree", "-r", "-z", "--full-tree", rev, "--", prefix])
+        entries = {}
+        for record in out.decode("utf-8", "surrogateescape").split("\0"):
+            if not record:
+                continue
+            meta, path = record.split("\t", 1)
+            mode, kind, oid = meta.split(" ")
+            if kind == "blob":
+                entries[path] = (mode, oid)
+                if mode == "120000":
+                    self.symlinks.add((rev, path))
+        return entries
+
+    def tree_states(self, rev, paths):
+        """{path: (mode, oid)} for the blob-kind entries among paths at rev, in chunks. Metadata only: no cat-file and
+        no blob download, which lets merge survival and symlink mode be decided tree-level."""
+        found = {}
+        wanted = list(paths)
+        for start in range(0, len(wanted), LS_TREE_CHUNK):
+            chunk = wanted[start:start + LS_TREE_CHUNK]
+            out = self.run(["ls-tree", "-r", "-z", "--full-tree", rev, "--"] + chunk)
+            for record in out.decode("utf-8", "surrogateescape").split("\0"):
+                if not record:
+                    continue
+                meta, path = record.split("\t", 1)
+                mode, kind, oid = meta.split(" ")
+                if kind == "blob":
+                    found[path] = (mode, oid)
+                    if mode == "120000":
+                        self.symlinks.add((rev, path))
+        return found
 
     def _cat(self, oids):
-        """{oid: bytes} through one git cat-file --batch."""
+        """{oid: bytes} through git cat-file --batch calls in fixed-size chunks."""
         unique = list(dict.fromkeys(oids))
-        out = self.run(["cat-file", "--batch"], data="".join(oid + "\n" for oid in unique).encode())
-        contents, at = {}, 0
-        for oid in unique:
-            end = out.index(b"\n", at)
-            header = out[at:end].split()
-            if len(header) != 3 or header[1] != b"blob":
-                raise CheckError("changed ratchets: git cat-file could not read blob {0}".format(oid))
-            size = int(header[2])
-            contents[oid] = out[end + 1:end + 1 + size]
-            at = end + 1 + size + 1  # the content, then the newline cat-file adds after it
+        contents = {}
+        for start in range(0, len(unique), CAT_FILE_CHUNK):
+            chunk = unique[start:start + CAT_FILE_CHUNK]
+            out = self.run(["cat-file", "--batch"], data="".join(oid + "\n" for oid in chunk).encode())
+            at = 0
+            for oid in chunk:
+                end = out.index(b"\n", at)
+                header = out[at:end].split()
+                if len(header) != 3 or header[1] != b"blob":
+                    raise CheckError("changed ratchets: git cat-file could not read blob {0}".format(oid))
+                size = int(header[2])
+                contents[oid] = out[end + 1:end + 1 + size]
+                at = end + 1 + size + 1  # the content, then the newline cat-file adds after it
         return contents
 
     def merged(self, path, ancestor, ours, theirs):
@@ -440,17 +478,45 @@ def ui_move_failures(change, moves, owners):
     return failures
 
 
+def tree_merge_status(ancestor, base, head, main_changed):
+    """Survival/conflict of one path in the three-way merge, decided from tree metadata only.
+
+    Entries are ``(mode, oid)`` or None when the path is absent. Blob OIDs identify
+    contents, so comparing them reproduces Repository.merged's early returns without
+    reading a single blob. Returns ``(survives, conflict)``: a conflict means one side
+    deleted while the other changed, or both sides added different contents; the
+    content merge must run and the UI gate reports it.
+    """
+    if not main_changed:
+        return head is not None, False
+
+    def content(entry):
+        return None if entry is None else entry[1]
+
+    if content(base) == content(head) or content(ancestor) == content(head):
+        return base is not None, False
+    if content(ancestor) == content(base):
+        return head is not None, False
+    if ancestor is None or base is None or head is None:
+        return False, True
+    # All three sides exist and differ: git merge-file decides the text merge, and
+    # the path survives either way; its bytes are read only when the gate audits it.
+    return True, False
+
+
 def ui_pages(change, inputs, catalogs, failures):
-    """New audits cover only unchanged files and take effect after merging.
+    """New audits cover only files this change touches or newly brings under exemption.
 
     Both exact ``pages`` records and directory ``page_roots`` are trusted only per file, where the base
     (prior) and the merge (current) resolve the same exemption. A root added or broadened in this PR
     therefore cannot self-exempt the files the PR touches; those stay governed until a later PR.
 
     A root trusted in the base may absorb genuinely new business page files, but an existing source
-    moved into it from outside is rename smuggling and is refused. Enumeration is merge-aware: a file
-    main deleted while the PR was in flight is absent from the merge and must not become a missing-page
-    failure for an unrelated PR.
+    moved into it from outside is rename smuggling and is refused. Enumeration and survival are
+    merge-aware at tree level (ls-tree mode/OID, no blob downloads): a file main deleted while the PR
+    was in flight is absent from the merge and must not become a missing-page failure for an unrelated
+    PR. Trusted, untouched files need no content read -- the tree checks confirm they survive as
+    regular, non-protected files, and the PR that last changed their content already audited it.
     """
     hosts = set().union(*(catalog.source_paths for catalog in catalogs))
     base_text = inputs[pages.PATH] if pages.PATH in inputs else None
@@ -461,24 +527,39 @@ def ui_pages(change, inputs, catalogs, failures):
             failures.append(f"{pages.PATH}: cannot remove the page manifest")
         return set()
     current = pages.parse(data, hosts)
-    # Merge-aware concrete expansion: union the head and base trees because the PR head may predate a
-    # main-side delete or rename. Every eligible source is read through the merge so a path the merge
-    # removes is distinguished from one the PR still accounts for.
+    # Expand the current roots from tree metadata (mode + OID only). ls-tree reads tree objects, never
+    # blob contents, so an unrelated PR does not download the trusted tree's hundreds of page sources
+    # through cat-file in a blob:none partial clone (#34281). The head and base trees are unioned
+    # because the PR head may predate a main-side delete or rename.
     candidates = set(current)
     root_sources = set()
     for root in current.roots:
         suffixes = pages.SUFFIXES.get(root.client, ())
-        paths = set(change.repo.tree_paths(change.head, root.root))
-        paths.update(change.repo.tree_paths(change.base, root.root))
-        for path in paths:
+        head_entries = change.repo.tree_entries(change.head, root.root)
+        base_entries = change.repo.tree_entries(change.base, root.root)
+        for path in set(head_entries) | set(base_entries):
             if not path.endswith(suffixes) or not slots.valid_source(path):
                 continue
             root_sources.add(path)
             if root.covers(path):
                 candidates.add(path)
-    merged = ui_merged(change, sorted(set(current) | root_sources))
+    universe = candidates | root_sources
+    # Tree-level three-way resolution for every candidate and root member: survival and symlink mode
+    # come from OID/mode, with zero blob reads.
+    trees = {rev: change.repo.tree_states(rev, universe)
+             for rev in {change.ancestor, change.base, change.head}}
+    status = {path: tree_merge_status(trees[change.ancestor].get(path), trees[change.base].get(path),
+                                      trees[change.head].get(path), path in change.moved_on)
+              for path in universe}
+    # Read merged contents only for files that need a content audit or a real merge: files this PR
+    # touches in the exemption universe (the PR owns their merge/conflict), and files the current
+    # policy newly covers but the prior one did not. Trusted untouched files are deliberately absent.
+    content_paths = {path for path in universe if path in change.touched}
+    content_paths |= {path for path in candidates if status[path][0] and not prior.covers(path)}
+    content_paths |= {path for path, (_, conflict) in status.items() if conflict}
+    merged = ui_merged(change, sorted(content_paths)) if content_paths else {}
     # Protected names (NavigationBar, index, app, ...) must be explicitly excluded, never auto-covered.
-    surviving = {path for path, source in merged.items() if source is not None}
+    surviving = {path for path in universe if status[path][0]}
     pages.reject_protected_root_members(current.roots, surviving)
     # An existing managed source moved into a root would launder its audit in the same PR. Git rename
     # detection pairs the move; genuinely new files have no old path. Only a destination the trusted
@@ -496,21 +577,33 @@ def ui_pages(change, inputs, catalogs, failures):
             f"{trusted_root.root!r} cannot gain a directory exemption in the same change; land the "
             "root first and move or audit the source in a separate change")
     for path in sorted(candidates):
-        source = merged[path]
-        if (change.head, path) in change.repo.symlinks or (change.base, path) in change.repo.symlinks:
+        survives, _ = status[path]
+        head_entry = trees[change.head].get(path)
+        base_entry = trees[change.base].get(path)
+        is_symlink = ((head_entry is not None and head_entry[0] == "120000")
+                      or (base_entry is not None and base_entry[0] == "120000"))
+        if is_symlink:
             failures.append(f"{pages.PATH}: expected a regular file at {path}")
-        elif source is None and path not in current:
+        elif not survives and path not in current:
             # The merge removed this root-discovered file (a main-side delete/rename the PR did not
             # restore): nothing remains to audit and an untouched PR must not be blamed.
             continue
         elif not prior.covers(path) and path in change.touched:
             failures.append(f"{pages.PATH}: audit {path} separately from source changes")
+        elif survives and prior.covers(path) and path not in change.touched:
+            # Trusted in the base and untouched by this PR: tree-level survival, regular-file mode
+            # and protected-name checks already ran, so its blob is never read again.
+            continue
         else:
-            pages.check_source(path, source)
+            # A surviving audited path has its merged bytes; an exact page record the merge removed
+            # reports the same missing/empty error as reading a None source, without fetching a stale
+            # head blob the merge discards.
+            source = merged.get(path)
+            pages.check_source(path, source if source is not None else b"")
     # The trusted exemption is the intersection of the two policies over concrete files that survive
     # the merge; a path the merge removes has nothing left to exempt.
     return {path for path in candidates
-            if merged.get(path) is not None and prior.covers(path) and current.covers(path)
+            if status[path][0] and prior.covers(path) and current.covers(path)
             and path not in smuggled}
 
 
@@ -533,6 +626,29 @@ def system_surface_failures(change):
         return system_surfaces.failures(before, after)
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         raise CheckError(f"Core UI Governance: cannot verify native system declarations ({error})") from error
+
+
+def shell_rename_map(change, moves, exempt):
+    """Unified old->new move table for path-normalized comparison.
+
+    The trusted slots migrations are authoritative. Git rename detection fills in ordinary core
+    shell files that were pure ``git mv`` moves but are not registered hosts. A git pair is only
+    accepted when both endpoints are governed Web shell sources outside the page-exemption boundary:
+    pairing must never launder a move into (or out of) an exempt page, and the page policy already
+    refuses a shell source moved into a trusted page root.
+    """
+    unified = dict(moves)
+    for new, old in change.repo.renames(change.ancestor, change.head).items():
+        if old in unified or new in unified.values():
+            continue
+        if not (old.startswith("web/src/") and new.startswith("web/src/")):
+            continue
+        if not (old.endswith(web_host_guard.EXTENSIONS) and new.endswith(web_host_guard.EXTENSIONS)):
+            continue
+        if old in exempt or new in exempt:
+            continue
+        unified[old] = new
+    return unified
 
 
 def ui_governance_failures(change):
@@ -585,6 +701,12 @@ def ui_governance_failures(change):
             if untouched:
                 before.update(change.repo.blobs(change.base, sorted(untouched)))
                 changed.update(ui_merged(change, untouched))
+            # A retirement record must prove its owning source is gone in the merge. Fetch every
+            # newly retired path on both sides so losses() can tell deletion (None) from absent input.
+            retired_paths = set(catalogs[-1].retirements_from(catalogs[0]))
+            if retired_paths:
+                before.update(change.repo.blobs(change.base, sorted(retired_paths)))
+                changed.update(ui_merged(change, sorted(retired_paths)))
             failures.extend(catalogs[0].losses(catalogs[1], before=before, after=changed))
             failures.extend(ui_move_failures(change, moves, owners))
             if moves and failures:
@@ -593,6 +715,15 @@ def ui_governance_failures(change):
         # Check both graphs against the same pair of snapshots. A PR cannot
         # erase a boundary or defer enforcement of a new one to the next PR.
         core = clients - moves.keys() - exempt
+        rename_map = shell_rename_map(change, moves, exempt)
+        canon = None
+        if rename_map:
+            # Tree metadata only: the union of the two sides' Web modules lets relative specifiers
+            # resolve to the real destination even when a pass labels content with its alias.
+            known = set()
+            for rev in (change.base, change.head):
+                known.update(change.repo.tree_entries(rev, "web/src/").keys())
+            canon = web_host_guard.PathCanon(rename_map, known)
         for i, catalog in enumerate(catalogs):
             # Compare the same two blobs under each catalog's own spelling of the host.
             moved = {new if i else old: (before[old], live[new]) for old, new in moves.items()}
@@ -611,7 +742,7 @@ def ui_governance_failures(change):
             exact = catalog.web and web_host_guard.relevant(before, changed, catalog.web)
             if scripts or exact:
                 failures.extend(web_host_guard.check(change, catalog.web or {}, scripts, owners, catalog,
-                                                     exact=exact, extended=bool(i), moves=moves))
+                                                     exact=exact, extended=bool(i), moves=moves, canon=canon))
         for path in sorted(core):
             if path.endswith((".html", ".xml", ".json")):
                 source = moved[path][0] if path in moved else before.get(path, b"")
@@ -631,7 +762,7 @@ def ui_parity_failures(change, migrating):
     tree = change.repo.run(["ls-tree", "-r", "--name-only", "-z", change.base, "--", parity.WEB_VIEWS, parity.CATALOG])
     candidates = tree.decode("utf-8", "surrogateescape").split("\0") + change.touched
     bindings = {path for path in candidates if parity.web_binding(path) or parity.catalog_source(path)}
-    paths = parity.SOURCES | bindings
+    paths = parity.SOURCES | bindings | {budgets.PATH}
     merged = ui_merged(change, paths)
     base = change.repo.blobs(change.base, paths)
     missing = parity.SOURCES - base.keys()
@@ -647,7 +778,24 @@ def ui_parity_failures(change, migrating):
 
     before, after = snapshot(base), snapshot(merged)
     problems = Counter(after.problems) - Counter(before.problems)
-    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults)
+    # Region pinned budgets are trusted-base only for the allow/graduation rules; the candidate table is used
+    # solely for completeness/truthfulness of the manifest this change proposes.
+    base_budgets = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+    candidate_budgets = budgets.parse(merged.get(budgets.PATH))
+    # Parent gates: the binding may be the change's own, but whether the gate is off by default is read from the
+    # trusted base features.yaml / opt-in module list (gates.py). A graduation transition is reported separately.
+    gate_context = gates.context_from_change(change)
+    gate_evaluation = gates.evaluate(*gate_context)
+    failures = list(problems.elements()) + policy.failures(before.defaults, after.defaults, gate_evaluation,
+                                                           base_budgets)
+    failures.extend(gate_evaluation.problems)
+    # Graduation is exempt only by a fitting trusted-base pinned budget; the caller passes the base copy.
+    failures.extend(gates.graduation_failures(gate_evaluation.graduations, after.defaults, base_budgets))
+    # The proposed budget manifest must cover every pinned region/scope in the merged tree and never under-count it.
+    failures.extend(budgets.coverage_problems(candidate_budgets, after.defaults))
+    # Its base->head diff must not raise/freeze-high-density or reserve unearned headroom for a new high-density row or
+    # scope; the merged defaults supply the actual pinned count for the zero-free-slot rule.
+    failures.extend(budgets.change_problems(base_budgets, candidate_budgets, after.defaults))
     if migrating:
         for key in sorted(before.defaults.keys() | after.defaults.keys()):
             if before.defaults.get(key) != after.defaults.get(key):
@@ -665,24 +813,36 @@ def ui_placement_failures(change, *, migrating=False):
         path in parity.SOURCES or parity.web_binding(path) or parity.catalog_source(path) for path in change.touched)
     baseline = placement.BASELINE_REL
     legacy = {path for path in change.touched if placement.legacy_source(path)}
-    if not check_parity and not legacy and not guards:
+    # A feature-stage flip, a parent-gate binding edit or an OptInModules() change must run the graduation gate even
+    # when no placement source changed: graduating a gate is itself the exposure decision the gate exists to catch.
+    gate_inputs = {gates.PATH, gates.FEATURES_PATH, gates.MODAPI_PATH} & set(change.touched)
+    if not check_parity and not legacy and not guards and not gate_inputs:
         return [], []
     original = change.repo.blobs(change.base, [baseline])
     if baseline not in original:
         raise CheckError(f"{baseline}: missing base UI placement configuration; restore it and retry")
     config = ui_merged(change, {baseline} | guards)
-    missing = [path for path, data in config.items() if data is None or not data.strip()
+    missing = [path for path, data in config.items()
+               if data is None or not data.strip()
                or (change.head, path) in change.repo.symlinks]
     if missing:
         return [f"{path}: the merge removes UI placement configuration or a guard" for path in missing], []
     try:
         if guards:
             print("Core UI Governance: checking guard edits with trusted rules: " + ", ".join(sorted(guards)))
-        failures = [error for path in sorted(guards) for error in integrity.failures(path, config[path], UI_GUARDS)]
+        if budgets.PATH in guards:
+            # Show the manifest's base->head diff; the objective diff rules (high-density freeze, low cap, and the
+            # zero-headroom check against merged counts) run in ui_parity_failures, which has the merged defaults.
+            base_budget_rows = budgets.parse(change.repo.blobs(change.base, [budgets.PATH]).get(budgets.PATH))
+            candidate_budget_rows = budgets.parse(config[budgets.PATH])
+            for line in budgets.changes(base_budget_rows, candidate_budget_rows):
+                print("Core UI Governance: " + line)
+        failures = [error for path in sorted(guards)
+                    for error in integrity.failures(path, config[path], UI_GUARDS)]
         before = placement.parse_baseline(original[baseline])
         allowed = placement.parse_baseline(config[baseline])
         failures.extend(placement.baseline_raises(before, allowed))
-        if check_parity:
+        if check_parity or gate_inputs:
             failures.extend(ui_parity_failures(change, migrating))
         edited = {p for p in before.keys() | allowed.keys() if before.get(p) != allowed.get(p)}
         paths = sorted(legacy | edited)
@@ -1075,8 +1235,8 @@ def run_domain_carry(server, work):
         raise CheckError("changed ratchets: go is not on PATH, so the records the moves carried in the domain counts "
                          "cannot be counted; run merge-pr.sh where Go is installed")
     try:
-        result = subprocess.run(DOMAIN_CARRY + [work], cwd=server, capture_output=True, encoding="utf-8", errors="replace",
-                                timeout=GO_TIMEOUT)
+        result = _proc.run(DOMAIN_CARRY + [work], cwd=server, capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=GO_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise CheckError("changed ratchets: TestDomainCarry ran over {0} s".format(GO_TIMEOUT))
     except OSError as error:

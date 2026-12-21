@@ -57,7 +57,7 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 		p.Disabled = c.PurposeDisabled(ctx, id)
 	}
 	p.InheritedFrom = inheritedLabel(c.RequestCtxLang(ctx), p, resolution, providers)
-	if isExtensionPurpose(p.ID) && !readOnly {
+	if modelCandidatePurpose(p) && !readOnly {
 		p.Candidates = c.purposeCandidates(ctx, p.ID, r.Candidates, p.Effective)
 	}
 	if p.Kind == "api" && p.ID != PurposeReviewPlan {
@@ -144,6 +144,12 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 			} else if d, ok := c.host.Device(ctx, config.ViaMachine); ok && !d.Online {
 				p.Status = Mc(l, "status_machine_offline")
 			}
+		case effectiveProvider.Kind == proto.KindFallback:
+			if e != nil {
+				p.Status = i18n.Localize(e, l)
+			} else if pause := ai.HeldActive(config); pause != nil {
+				p.Status, p.Limit = pause.Text(), pause
+			}
 		case p.Effective.Model == "":
 			p.Status = Mc(l, "status_no_model")
 		case e != nil:
@@ -189,13 +195,18 @@ func (c *Component) describeModelPurpose(ctx context.Context, p ModelPurpose, pr
 				break
 			}
 		}
-	} else if p.Kind == "launcher" && p.MachineID != "" {
-		if d, ok := c.host.Device(ctx, p.MachineID); ok {
-			if !d.Online {
-				p.Status = Mc(l, "status_machine_offline")
-			} else if d.Version != "" && !d.ModelConfiguration {
-				p.Status = Mc(l, "status_node_outdated")
+	} else if p.Kind == "launcher" {
+		if p.MachineID != "" {
+			if d, ok := c.host.Device(ctx, p.MachineID); ok {
+				if !d.Online {
+					p.Status = Mc(l, "status_machine_offline")
+				} else if d.Version != "" && !d.ModelConfiguration {
+					p.Status = Mc(l, "status_node_outdated")
+				}
 			}
+		}
+		if circuit := c.purposeHealth.LauncherPurposeSnapshot(p.ID, p.Effective.Provider, p.Effective.Model); circuit != nil {
+			p.Circuit = circuit
 		}
 	}
 	if p.Disabled { // switched off (triage_operations.go): nothing runs, so no warning about how it would run
@@ -222,6 +233,12 @@ func providerOffersAPIEffort(p ModelProvider) bool {
 func (c *Component) purposeProviderIDs(p ModelPurpose, providers []ModelProvider, stored []StoredLauncher, roomHere []assistantwire.ConfiguredLauncher) []string {
 	ids := []string{}
 	for _, v := range providers {
+		if v.Kind == proto.KindFallback {
+			if c.fallbackProviderCompatibleWith(p, v, providers, stored, roomHere, false) {
+				ids = append(ids, v.ID)
+			}
+			continue
+		}
 		if p.ID == kb.PurposeMeetingRoom { // Claude Code or opt-in verified GuestIsolation runtime on the assistant's computer.
 			here, ok, isolatedRuntime := onRoomMachine(v, stored, roomHere)
 			if !ok {
@@ -366,6 +383,7 @@ func (c *Component) larkAgentIncompatibleStatus(ctx context.Context, l i18n.Lang
 }
 
 func (c *Component) ModelConfigRoutes() {
+	c.host.Handle("GET /api/v1/model-config/catalog", c.serveExtensionModelCatalog)
 	c.host.Handle("GET /api/v1/model-config", func(w http.ResponseWriter, r *http.Request) {
 		// Every purpose shares the provider list, settings reads and device inventory.
 		ctx := c.host.WithRequestDeviceMemo(r.Context())
@@ -470,6 +488,12 @@ func (c *Component) ModelConfigRoutes() {
 		}()
 		c.models.Mu.Lock()
 		defer c.models.Mu.Unlock()
+		freshCtx, err := c.withFreshManagedSnapshot(ctx)
+		if err != nil {
+			apierr.Write(w, http.StatusInternalServerError, err)
+			return
+		}
+		ctx = freshCtx
 		providers := c.ModelProviders(ctx)
 		p, err := c.ModelPurpose(ctx, id, providers)
 		if err != nil {
@@ -614,6 +638,10 @@ func (c *Component) refuseModelEdit(ctx context.Context, w http.ResponseWriter, 
 		}
 	case b != (assistantwire.ModelBinding{}):
 		if err = c.ValidateModel(ctx, p, effective, providers); err != nil {
+			if errors.Is(err, errOrchestratorOverride) {
+				apierr.WriteCode(w, http.StatusBadRequest, proto.CodeOrchestratorOverrideUnsupported, err)
+				return true
+			}
 			apierr.Write(w, 400, err)
 			return true
 		}

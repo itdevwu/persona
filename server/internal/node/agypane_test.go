@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -17,79 +19,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
-
-const (
-	agyTestID      = "11111111-2222-4333-8444-555555555555"
-	agyOtherTestID = "22222222-3333-4444-8555-666666666666"
-	agyTestPane    = "w1:p1"
-	agyTestRow     = "agy-w1-p1"
-)
-
-func agyTestAgent(pane, cwd, id string) map[string]any {
-	a := agentOf(agyAgent, "", proto.StatusIdle, pane, "w1:t1", "w1", cwd, "agy")
-	if id != "" {
-		a["agent_session"] = map[string]any{"kind": "id", "value": id, "source": "herdr:antigravity_cli", "agent": agyAgent}
-	}
-	return a
-}
-
-func agyTestFile(t *testing.T, root, id, contents string) string {
-	t.Helper()
-	file := filepath.Join(root, "brain", id, agyTranscriptPath)
-	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	agyTestWrite(t, file, contents)
-	return file
-}
-
-func agyTestWrite(t *testing.T, file, contents string) {
-	t.Helper()
-	if err := os.WriteFile(file, []byte(contents), 0o600); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func agyTestAppend(t *testing.T, file, contents string) {
-	t.Helper()
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	if _, err := f.WriteString(contents); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func agyTestCall(t *testing.T, n *Node, method, id string, params map[string]any) any {
-	t.Helper()
-	if params == nil {
-		params = map[string]any{}
-	}
-	params["session_id"] = id
-	raw, err := json.Marshal(params)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := n.handle(i18n.With(context.Background(), i18n.En), method, raw)
-	if err != nil {
-		t.Fatalf("%s: %v", method, err)
-	}
-	return out
-}
-
-func agyTestItems(t *testing.T, n *Node, id string, params map[string]any) ([]proto.Item, map[string]any) {
-	t.Helper()
-	page := agyTestCall(t, n, "session.items", id, params).(map[string]any)
-	return page["items"].([]proto.Item), page
-}
 
 func TestAgyPaneUserImagesAndCheckpoints(t *testing.T) {
 	node, herdr, home := herdrNode(t)
@@ -915,34 +851,34 @@ func TestAgyPaneResumeRejectsAmbiguousReports(t *testing.T) {
 
 func TestAgyPaneKeepsCursorTerminalBehavior(t *testing.T) {
 	n, f, home := herdrNode(t)
-	cursor := agentOf(cursorAgent, agyTestID, proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, "cursor")
-	seedAgents(t, n, f, cursor)
-	const cursorRow = "cursor-w1-p1"
-	items, _ := agyTestItems(t, n, cursorRow, nil)
+	cursorPaneAgent := agentOf(cursorAgent, agyTestID, proto.StatusIdle, agyTestPane, "w1:t1", "w1", home, "cursor")
+	seedAgents(t, n, f, cursorPaneAgent)
+	const cursorPaneRow = "cursor-w1-p1"
+	items, _ := agyTestItems(t, n, cursorPaneRow, nil)
 	if len(items) != 1 || items[0].ID != "cursor#0" || items[0].Kind != "notice" || strings.Contains(items[0].Text, "antigravity-cli") {
 		t.Fatalf("cursor notice: %+v", items)
 	}
-	if _, err := request(t, n, "session.item", map[string]any{"session_id": cursorRow, "item_id": items[0].ID}); err == nil {
+	if _, err := request(t, n, "session.item", map[string]any{"session_id": cursorPaneRow, "item_id": items[0].ID}); err == nil {
 		t.Fatal("Cursor unexpectedly expanded a transcript item")
 	}
-	agyTestCall(t, n, "session.watch", cursorRow, nil)
+	agyTestCall(t, n, "session.watch", cursorPaneRow, nil)
 	n.mu.Lock()
-	w := n.watches[cursorRow]
+	w := n.watches[cursorPaneRow]
 	n.mu.Unlock()
 	if w != nil {
 		t.Fatal("Cursor unexpectedly started a transcript watch")
 	}
-	agyTestCall(t, n, "session.unwatch", cursorRow, nil)
-	agyTestCall(t, n, "session.send", cursorRow, map[string]any{"text": "check the file"})
-	agyTestCall(t, n, "session.interrupt", cursorRow, nil)
+	agyTestCall(t, n, "session.unwatch", cursorPaneRow, nil)
+	agyTestCall(t, n, "session.send", cursorPaneRow, map[string]any{"text": "check the file"})
+	agyTestCall(t, n, "session.interrupt", cursorPaneRow, nil)
 	assertTrace(t, f.trace("agent.prompt", "pane.send_keys", "pane.send_input"), []string{
 		call("agent.prompt", map[string]any{"target": agyTestPane, "text": "check the file"}),
 		sendKeys(agyTestPane, "escape"),
 	})
-	if got := workAgentResume(cursorAgent, "cursor-agent", cursorRow); got != "cursor-agent" {
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursorPaneRow); got != "cursor-agent" {
 		t.Fatalf("unlinked Cursor resume: %s", got)
 	}
-	if got := workAgentResume(cursorAgent, "cursor-agent", cursorIDPrefix+agyTestID); got != "cursor-agent --resume "+agyTestID {
+	if got := workAgentResume(cursorAgent, "cursor-agent", cursor.ECursorIDPrefix+agyTestID); got != "cursor-agent --resume "+agyTestID {
 		t.Fatalf("linked Cursor resume: %s", got)
 	}
 }
@@ -1825,7 +1761,7 @@ func TestAgyPerfOptimizationsPreserveSemantics(t *testing.T) {
 			t.Fatalf("%s warm-up: %v", sc.name, err)
 		}
 		snap, _ := sn.agySnapshots.peek(sKey)
-		if snap.files.sameSettledSidecars(snap.files, time.Now()) || !snap.files.sameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
+		if snap.files.SameSettledSidecars(snap.files, time.Now()) || !snap.files.SameSettledSidecars(snap.files, time.Now().Add(time.Minute)) {
 			t.Fatalf("%s sameSettledSidecars settle check failed", sc.name)
 		}
 		snap.history.SetToken("stale-sidecar-cache")

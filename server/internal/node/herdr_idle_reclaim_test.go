@@ -1,14 +1,17 @@
+//go:build !node_shard || node_host
+
 package node
 
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/agentexec/termhost/hostproc"
 
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
@@ -18,12 +21,6 @@ import (
 // Regression tests for the idle herdr terminal reclaim gaps left after #18179: a background job behind the shell, a
 // transient engine error, a lost persona_tab mark, a session that moved panes, a hub reconnect and a symlinked
 // working directory. Everything runs against the fake herdr socket and an injected process table.
-
-// zshWithShellPID answers pane.process_info with a login zsh in front whose shell PID is pid.
-func zshWithShellPID(f *fakeHerdr, pid int) {
-	f.reply("pane.process_info", map[string]any{"process_info": map[string]any{"shell_pid": pid, "foreground_processes": []any{
-		map[string]any{"pid": pid, "name": "zsh", "argv0": "-zsh"}}}})
-}
 
 // withProcs makes the node's herdr host read procs instead of the machine's own process table.
 func withProcs(t *testing.T, n *Node, procs map[int]proc) {
@@ -215,7 +212,7 @@ func TestFinishedTerminalSessionMovedPanes(t *testing.T) {
 		[]any{shellPane("w1:p1", "w1:t1", "w1", cwd, sidA), claudePane(sidA, "w1:p2", "w1:t2", "w1", cwd)}))
 	f.setScreen("w1:p1", "% ")
 	listSessions(t, n)
-	n.setTermStream(sidA, &termStream{cancel: func() {}})
+	n.setTermStream(sidA, newTestStream(func() {}, nil))
 	got := rounds(t, n, time.Now(), 0, testGrace)
 	if !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)
@@ -245,7 +242,9 @@ func TestBindPaneDropsStaleBinding(t *testing.T) {
 func TestFinishedTerminalsSurviveReconnect(t *testing.T) {
 	old, _ := testNode(t)
 	since := time.Now().Add(-time.Hour)
+	blocked := time.Now().Add(-40 * time.Minute)
 	old.finishedSince = map[string]finishedClock{"w1:p1": {since: since, screen: [32]byte{1}}}
+	old.blockedAt = map[string]time.Time{"w1:p2": blocked}
 	old.agentTerms = map[string]string{"orca:t1": sidA}
 	old.agentRoots = map[string]bool{"w1:p4": true}
 	old.herdrTabMarks = map[string]herdrTabMark{"w1:p5": {server: "7", id: sidB}}
@@ -256,8 +255,11 @@ func TestFinishedTerminalsSurviveReconnect(t *testing.T) {
 	next.finishedSince = map[string]finishedClock{"w1:p9": {since: time.Now()}}
 	next.agentTerms = map[string]string{"orca:t1": sidB}
 	next.adoptFinishedTerminals(carry)
-	if c := next.finishedSince["w1:p1"]; !c.since.Equal(since) || c.screen != [32]byte{1} {
-		t.Fatalf("grace clock not carried: %+v", next.finishedSince)
+	if c := next.finishedSince["w1:p1"]; !c.since.Equal(since) || c.screen != [32]byte{1} || time.Since(c.since) < 30*time.Minute {
+		t.Fatalf("grace clock reset or not carried: %+v", next.finishedSince)
+	}
+	if got := next.blockedAt["w1:p2"]; !got.Equal(blocked) {
+		t.Fatalf("blockedAt clock reset on reconnect: %v want %v", got, blocked)
 	}
 	if _, ok := next.finishedSince["w1:p9"]; !ok {
 		t.Fatal("dropped the new Node's own clock")

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -127,10 +129,6 @@ func TestAgyRemoteCLIListedBesideAgy(t *testing.T) {
 	}
 }
 
-func builtinAgyRemoteRow() proto.Launcher {
-	return proto.Launcher{Name: agyRemoteCLILauncher, Agent: agyAgent, Source: "zshrc", DisplayName: agyRemoteCLIDisplayName, RemoteAgent: true}
-}
-
 func setLauncherList(t *testing.T, list []proto.Launcher) {
 	t.Helper()
 	launcherCache.Lock()
@@ -240,14 +238,14 @@ func TestAgyRemoteLauncherRefusesModelRun(t *testing.T) {
 		if got := n.launcherAgent(t.Context(), name); got != agyAgent {
 			t.Fatalf("launcherAgent(%s) = %q, want agy", name, got)
 		}
-		_, err := n.modelRunAgy(t.Context(), proto.ModelRunParams{Launcher: name}, false, nil)
+		_, err := n.RunAgyModel(t.Context(), proto.ModelRunParams{Launcher: name}, false, nil)
 		if err == nil || !strings.Contains(err.Error(), "remote agents") {
 			t.Fatalf("%s: model run = %v, want a pane-only refusal", name, err)
 		}
 	}
 	// The probe (launcher page, model checks) reads the built-in row as agy, never a Claude it cannot find. Last: a probe
 	// may refresh the launcher list.
-	if d := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
+	if d, _ := n.launcherProbeCached(t.Context(), agyRemoteCLILauncher); d.Agent != agyAgent {
 		t.Fatalf("probe = %+v, want agy", d)
 	}
 }

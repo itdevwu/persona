@@ -361,6 +361,23 @@ func TestModelAliasChannels(t *testing.T) {
 	}
 }
 
+func TestModelAgyAlias(t *testing.T) {
+	cat := sampleCatalog()
+	cat.Aliases = append(cat.Aliases, assistantwire.ChatModelAlias{
+		Name: "agy",
+		Spec: proto.ExecutionSpec{Runtime: "agy", Channel: proto.NativeChannel("agy"), Model: "gemini-4-neon-high"},
+	})
+	for _, text := range []string{"/agy do the task", "/AGY do the task"} {
+		c, ok := modelCommandFor(text, cat)
+		if !ok || c.problem != "" {
+			t.Fatalf("%s: ok=%v problem=%q", text, ok, c.problem)
+		}
+		if c.patch.Runtime != "agy" || c.patch.Model != "gemini-4-neon-high" || c.body != "do the task" {
+			t.Fatalf("%s: %+v", text, c)
+		}
+	}
+}
+
 func TestModelBodyBoundary(t *testing.T) {
 	cat := sampleCatalog()
 	for text, body := range map[string]string{
@@ -441,5 +458,61 @@ func TestModelMediaFailure(t *testing.T) {
 	m.s.chat().feishuMessage(m.ev, m.st, "")
 	if len(m.queries) != 2 || len(m.notes) != 2 || !strings.Contains(m.notes[1], "attachments") || len(m.s.ch().started) != 0 {
 		t.Fatal(m.notes, m.queries)
+	}
+}
+
+func TestSpaceMediaAndModelUseResolvedComputerWithoutPinning(t *testing.T) {
+	m := newModelChat(t)
+	var order []string
+	m.s.ch().resolve = func(target botTarget) (assistantwire.ChatResolved, error) {
+		if target.SessionID != "" {
+			return assistantwire.ChatResolved{Machine: target.MachineID, Session: proto.Session{SessionID: target.SessionID, MachineID: target.MachineID}}, nil
+		}
+		order = append(order, "resolve")
+		return assistantwire.ChatResolved{Machine: "backup", IsNew: true}, nil
+	}
+	f := m.s.hub.(*fakeHub)
+	capture := func(raw json.RawMessage) {
+		var in struct {
+			Machine string `json:"machine_id"`
+		}
+		if err := json.Unmarshal(raw, &in); err != nil {
+			t.Fatal(err)
+		}
+		order = append(order, in.Machine)
+	}
+	f.answerApp(AppFeishu, FeishuResource, func(raw json.RawMessage) (any, error) {
+		capture(raw)
+		return map[string]any{"data": []byte("sample"), "mime": "image/png"}, nil
+	})
+	f.answerApp(AppFeishu, FeishuSave, func(raw json.RawMessage) (any, error) {
+		capture(raw)
+		return map[string]any{"path": "/files/sample.pdf"}, nil
+	})
+	m.send("/opus", true)
+	if !slices.Equal(order, []string{"resolve", "backup"}) || len(m.queries) != 1 || m.queries[0].Target.MachineID != "backup" {
+		t.Fatal(order, m.queries)
+	}
+	m.ev.Message.MessageID = "file"
+	m.ev.Message.MessageType = "file"
+	m.ev.Message.Content = `{"file_key":"sample","file_name":"sample.pdf"}`
+	m.s.chat().feishuMessage(m.ev, m.st, "")
+	runs := m.s.ch().started
+	if !slices.Equal(order, []string{"resolve", "backup", "resolve", "backup"}) || len(runs) != 2 || len(m.notes) != 0 {
+		t.Fatal(order, runs, m.notes)
+	}
+	for _, run := range runs {
+		if run.t.MachineID != "" || run.rt.Machine != "backup" || run.ext["thread"] != testThread {
+			t.Fatal(run)
+		}
+	}
+	if runs[0].start == nil || runs[0].start.Model != "m1" || !strings.Contains(runs[1].text, "/files/sample.pdf") {
+		t.Fatal(runs)
+	}
+	m.s.chat().rememberTopicSession(t.Context(), testChat, testThread, botTarget{Kind: targetPersona, MachineID: "backup", SessionID: "bound"}, "")
+	m.send("follow up", false)
+	runs = m.s.ch().started
+	if len(runs) != 3 || runs[2].rt.Machine != "backup" || runs[2].rt.Session.SessionID != "bound" || runs[2].rt.IsNew {
+		t.Fatal(runs)
 	}
 }

@@ -59,7 +59,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		}
 	}
 
-	add(followAccount, basic, low, "choice:default", "web.fonts.sans", "web.fonts.mono")
+	add(followAccount, basic, low, "choice:default", settings.UIPlacementsKey, "web.fonts.sans", "web.fonts.mono")
 	assistant(experimental, medium, off,
 		"wait_until", "conversation_topics_context", "conversation_topics_auto",
 		"main_auto_compact_turn_end", "prioritize_owner_requests", "main_background_holds_turn",
@@ -85,9 +85,21 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.AgentNotesDispatchBudget(nil))),
 		settings.AgentNotesDispatchBytesKey,
 	)
+	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.ToolStartupBudget(nil))),
+		settings.ToolStartupBudgetBytesKey,
+	)
+	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.ToolDiscoveryBudget(nil))),
+		settings.ToolDiscoveryBudgetBytesKey,
+	)
+	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.PinnedSkillSummaryBudget(nil))),
+		settings.PinnedSkillSummaryBytesKey,
+	)
+	add(account, advanced, medium, assistantwire.SettingDefaultID("int:"+strconv.Itoa(settings.PinnedSkillSummaryItemBudget(nil))),
+		settings.PinnedSkillSummaryItemBytesKey,
+	)
 	assistant(experimental, high, off,
 		"space_local_review_enabled", "approval_plain_explain", "autopull_idle_directions",
-		"autopull_replenish_idle_directions", "claude_interactive", "memory_dreaming", "chat_reply_relay",
+		"autopull_replenish_idle_directions", "claude_interactive", "memory_dreaming", "memory_dreaming_leaders", "chat_reply_relay",
 		"memory_entity_non_main", "memory_applicability", "memory_handoff_standing",
 	)
 	add(account, experimental, high, off, "inbox.todo_forward.enabled")
@@ -110,8 +122,9 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 		"promise_check", "idle_auto_compact", "agy_idle_auto_compact", "kb_topics", "tool_folding",
 		"auto_supervision_messages", "stale_todo_enabled",
 	)
+	assistant(advanced, medium, off, "idle_auto_compact_main_leads_only")
 	assistant(advanced, high, on, "start_requested_tasks")
-	assistant(basic, medium, off, "supervised_tasks_quiet_unread", "fold_routine_relay_replies", "interject_background")
+	assistant(basic, medium, off, "supervised_tasks_quiet_unread", "fold_routine_relay_replies", "main_background_to_notifications", "interject_background")
 	add(account, experimental, medium, "policy:disabled_segment_rotation", settings.AutoFreshSegmentKey)
 	assistant(advanced, medium, "int:30", "idle_auto_compact_minutes")
 	assistant(advanced, medium, "int:300000", "idle_auto_compact_tokens")
@@ -121,6 +134,7 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	assistant(advanced, medium, "int:10", "agy_idle_auto_compact_minutes", "machine_fallback_minutes")
 	assistant(advanced, medium, "int:200000", "agy_idle_auto_compact_tokens")
 	assistant(advanced, medium, "int:20", "idle_release_minutes")
+	assistant(advanced, medium, "int:30", "done_close_minutes")
 	assistant(advanced, high, "choice:sandbox", "readonly_mode")
 	assistant(advanced, high, "choice:guided", "orchestration_policy")
 	add(account, advanced, medium, "empty:overrides", settings.CapabilityPinningKey)
@@ -128,10 +142,12 @@ var catalog = sync.OnceValue(func() assistantwire.SettingsMetadataCatalog {
 	add(account, experimental, medium, "choice:legacy", settings.ToolSurfaceKey)
 	assistant(advanced, medium, "int:2", "max_rework_rounds")
 	add(account, experimental, medium, "empty:object", settings.ReworkEscalationKey)
-	add(account, advanced, medium, "empty:object", settings.TerminalCooldownKey)
+	add(account, advanced, medium, "empty:object", settings.TerminalCooldownKey, settings.KBRewritePacingKey)
+	add(account, advanced, medium, "empty:object", settings.ReportLinesKey)
 	add(account, advanced, medium, "empty:object", settings.QuotaRoutingKey)
 	assistant(advanced, medium, "choice:prefer-existing", "task_workspace_preference")
 	assistant(basic, high, "int:14", "recording_audio_days")
+	add(account, basic, high, off, settings.RecordingDayAudioUploadKey)
 	assistant(basic, high, "int:0", "recording_text_days", "minutes_days")
 	assistant(advanced, high, "int:14", "recording_days")
 	assistant(basic, low, on, "main_background_folded", "todos_v2_fold_children")

@@ -20,6 +20,7 @@
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import { basename, resolve } from 'node:path'
+import { DB_MISSING, DB_READ_ERROR, isDbNotFoundError } from './db.js'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
 import { contextTokens, fromRow, hydrateSessionParts, imageOf, isProcessAlive, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, probeOpencodePtyPipes, promptWithContext, visibleUserText } from './map.js'
@@ -94,11 +95,13 @@ export function createOpencodeHost(deps, options = {}) {
   let catalog = []
   let gateShellRules = []
   let gateShellRulesReady = false
+  let gateShellRulesEpoch = 0
   let primary // the location whose context reads the event stream
   let started = false
   let stopped = false
   let db
   let dbFailedAt = 0
+  let dbMissing = false
   let listCache = { at: 0, rows: [] }
   let modelsAt = 0
 
@@ -107,8 +110,9 @@ export function createOpencodeHost(deps, options = {}) {
   const mcpProxy = createMcpProxy({
     tools: async (binding) => {
       const asst = binding?.assistant === true
+      const epoch = gateShellRulesEpoch
       const list = await rt.tools({ assistant: asst })
-      if (asst) {
+      if (asst && rt.hubConnected && gateShellRulesEpoch === epoch) {
         gateShellRules = extractShellGates(list)
         gateShellRulesReady = true
       }
@@ -167,10 +171,10 @@ export function createOpencodeHost(deps, options = {}) {
     retryMs: options.retryMs,
     pushDelayMs: options.pushDelayMs,
     onHub: (connected) => {
-      if (!connected) {
-        gateShellRulesReady = false
-        return
-      }
+      gateShellRulesEpoch++
+      gateShellRules = []
+      gateShellRulesReady = false
+      if (!connected) return
       if (assistantEnabled) void refreshGateRules()
     },
   })
@@ -182,14 +186,19 @@ export function createOpencodeHost(deps, options = {}) {
   }
 
   async function refreshGateRules({ throwOnError = false } = {}) {
+    const epoch = gateShellRulesEpoch
     try {
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
       const list = await rt.tools({ assistant: true })
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
+      if (gateShellRulesEpoch !== epoch) return
       gateShellRules = extractShellGates(list)
       gateShellRulesReady = true
     } catch (err) {
-      gateShellRulesReady = false
+      if (gateShellRulesEpoch === epoch) {
+        gateShellRules = []
+        gateShellRulesReady = false
+      }
       log(`persona: opencode assistant tools: ${err.message}`)
       if (throwOnError) {
         throw new RpcError(`获取助手工具策略失败：${err.message}`, 'opencode')
@@ -212,8 +221,10 @@ export function createOpencodeHost(deps, options = {}) {
     try {
       db = await deps.openDb()
       dbFailedAt = 0
+      dbMissing = false
     } catch (err) {
       dbFailedAt = now()
+      dbMissing = isDbNotFoundError(err)
       log(`persona: opencode database: ${err.message}`)
     }
     return db ?? null
@@ -268,10 +279,10 @@ export function createOpencodeHost(deps, options = {}) {
     return jobsPresent
   }
 
-  /** Rows of a query; [] when the database is not there or the query failed (logged). */
-  async function rows(sql, ...params) {
+  /** Rows of a query; throws DB_MISSING when there is no database, DB_READ_ERROR when it could not be read (logged). */
+  async function rowsStrict(sql, ...params) {
     const d = await database()
-    if (!d) return []
+    if (!d) throw dbMissing ? DB_MISSING : DB_READ_ERROR
     try {
       return d.all(sql, ...params)
     } catch (err) {
@@ -283,9 +294,12 @@ export function createOpencodeHost(deps, options = {}) {
         jobsFor = undefined
         jobsPresent = false
       }
-      return []
+      throw DB_READ_ERROR
     }
   }
+
+  /** Rows of a query; [] when the database is not there or the query failed. */
+  const rows = (sql, ...params) => rowsStrict(sql, ...params).catch(() => [])
 
   /** The root of a session: a subagent's session answers for the session that started it. */
   async function rootOf(id) {
@@ -359,11 +373,20 @@ export function createOpencodeHost(deps, options = {}) {
     return out
   }
 
-  /** The newest root sessions in the database, kept for LIST_CACHE ms. */
+  /**
+   * The newest root sessions in the database, read at most every LIST_CACHE ms unless the cache was invalidated
+   * (at = 0). A failed read keeps the last rows that were read and waits as long as a good one; a missing database has none.
+   */
   async function recentRoots() {
     if (now() - listCache.at < LIST_CACHE) return listCache.rows
-    const list = await rows(
-      `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    let list = []
+    try {
+      list = await rowsStrict(
+        `select id, title, directory, time_updated, time_idle, ${await busyColumn()} model from session_v2 where parent_id is null and time_archived is null order by time_updated desc limit ?`, ROOTS)
+    } catch (err) {
+      if (err === DB_READ_ERROR) list = listCache.rows
+      else if (err !== DB_MISSING) throw err
+    }
     listCache = { at: now(), rows: list }
     return list
   }
@@ -378,7 +401,7 @@ export function createOpencodeHost(deps, options = {}) {
 
   async function sessionRow(r, bgMap) {
     const [m] = await rows('select max(seq) as seq from session_message where session_id = ?', r.id)
-    const rev = m?.seq ?? 0
+    const rev = m ? m.seq ?? 0 : derived.get(r.id)?.rev ?? 0 // max() always gives a row: none is a failed read
     const d = await derive(r.id, rev)
     const s = sessions.get(r.id)
     const created = createdSessions.get(r.id)
@@ -559,7 +582,7 @@ export function createOpencodeHost(deps, options = {}) {
         jobsPresent = false
       }
       complete = false
-      for (const r of listCache.rows) {
+      for (const r of dbMissing ? [] : listCache.rows) {
         if (!r?.id || seenIds.has(r.id)) continue
         seenIds.add(r.id)
         out.push(historyRowFromRoot(r))
@@ -943,6 +966,7 @@ export function createOpencodeHost(deps, options = {}) {
     onSessionId?.(id)
 
     const s = st(id)
+    if (s.lastSeq === undefined) s.lastSeq = 0
     s.startedByPersona = true
     if (chosenModel) s.model = chosenModel.id
     if (reqEffort) s.effort = reqEffort
@@ -1026,9 +1050,8 @@ export function createOpencodeHost(deps, options = {}) {
     if (isAsst) {
       await ensureGateRules()
       const prev = assistants.get(id) ?? { cwd: await directoryOf(id), mode: 'default', memoryDir: '' }
-      const nextMode = params.mode || params.permission_mode || prev.mode || 'default'
       const nextMemoryDir = typeof params.memory_dir === 'string' && params.memory_dir ? params.memory_dir : prev.memoryDir
-      assistants.set(id, { cwd: prev.cwd, mode: nextMode, memoryDir: nextMemoryDir, activeAt: now() })
+      assistants.set(id, { cwd: prev.cwd, mode: prev.mode || 'default', memoryDir: nextMemoryDir, activeAt: now() })
       if (typeof params.context === 'string' && params.context.trim()) {
         text = promptWithContext(rawText, params.context)
       }
@@ -1207,12 +1230,20 @@ export function createOpencodeHost(deps, options = {}) {
     const rawResources = Array.isArray(data.resources) ? data.resources : []
     const asst = isAssistant(root)
     const mode = s.mode || assistants.get(root)?.mode || 'default'
-    const isShell = action === 'shell' || action === 'bash'
+    const meta = data.metadata && typeof data.metadata === 'object' && !Array.isArray(data.metadata) ? data.metadata : null
+    const metaHasCommand = Boolean(meta && ['command', 'cmd'].some((key) => {
+      if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined || meta[key] === null) return false
+      return typeof meta[key] !== 'string' || Boolean(meta[key].trim())
+    }))
+    const isShell = action === 'shell' || action === 'bash' || action === 'execute' || action === 'terminal' || metaHasCommand
 
     // Assistant safety & mode rules (docs/integrations/runtimes.md "Assistant").
     if (asst) {
       if (isShell) {
-        if (!gateShellRulesReady) await refreshGateRules()
+        if (!gateShellRulesReady) {
+          await refreshGateRules()
+          if (stopped || ac.signal.aborted || !s.blocked.has(data.id)) return
+        }
         const shellCommands = []
         let hasBadResource = false
         for (let i = 0; i < rawResources.length; i++) {
@@ -1222,10 +1253,9 @@ export function createOpencodeHost(deps, options = {}) {
           }
           if (rawResources[i].trim()) shellCommands.push(rawResources[i])
         }
-        const meta = data.metadata
-        if (meta && typeof meta === 'object' && !Array.isArray(meta)) {
+        if (meta) {
           for (const key of ['command', 'cmd']) {
-            if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined) continue
+            if (!Object.prototype.hasOwnProperty.call(meta, key) || meta[key] === undefined || meta[key] === null) continue
             if (typeof meta[key] !== 'string') {
               hasBadResource = true
               continue
@@ -1373,7 +1403,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
     roots.delete(id)
     derived.delete(id)
-    listCache.at = 0
+    listCache = { at: 0, rows: listCache.rows.filter((r) => r.id !== id) } // a failed read keeps the rows: not this one
     rt.streamEnd(id)
     rt.sessionsChanged()
   }

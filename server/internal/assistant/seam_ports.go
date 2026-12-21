@@ -1,11 +1,13 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"runtime/debug"
 
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
 	"github.com/nwverse/persona/server/internal/bgjobwire"
 	"github.com/nwverse/persona/server/internal/domainkit/defect"
@@ -60,7 +62,8 @@ func (s *Service) JobCaller(ctx context.Context) bgjobwire.Caller {
 		return bgjobwire.Caller{}
 	}
 	role := s.supervisionRoleOf(ctx, c.conversation)
-	if role.IsMain() && !s.sameMachine(c.machine, s.settings(ctx).mainRouteMachine()) {
+	cfg := s.settings(ctx)
+	if role.IsMain() && !s.sameMachine(c.machine, cfg.mainRouteMachine()) {
 		return bgjobwire.Caller{}
 	}
 	if role.IsLeader() {
@@ -69,21 +72,36 @@ func (s *Service) JobCaller(ctx context.Context) bgjobwire.Caller {
 			return bgjobwire.Caller{}
 		}
 	}
+	background := role.IsBackground() && s.backgroundReviewerAvailable(ctx, cfg, c.conversation)
+	if role.IsBackground() && (!background || !s.sameMachine(c.machine, cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID))) {
+		return bgjobwire.Caller{}
+	}
 	r := s.callerRestrictions(ctx, s.canonical(c.machine), c.conversation)
-	return bgjobwire.Caller{Session: bgjobwire.SupervisorID(c.conversation), MainSpace: s.agentCallerSpace(ctx, c.machine, c.conversation) == "", Main: role.IsMain(), Leader: role.IsLeader(),
+	return bgjobwire.Caller{Session: bgjobwire.SupervisorID(c.conversation), MainSpace: s.agentCallerSpace(ctx, c.machine, c.conversation) == "", Main: role.IsMain(), Leader: role.IsLeader(), Background: background,
 		Guest: r.guest || r.failed, Tainted: r.tainted || r.external || r.waking, Trusted: s.autonomousCaller(ctx, c.machine, c.conversation).Trusted()}
 }
 func (s *Service) JobRoute(ctx context.Context, id string) (main, parent string, private, toolAllowed bool) {
-	main = s.settings(ctx).Main
+	cfg := s.settings(ctx)
+	main = cfg.Main
 	if id == main {
 		return main, "", false, id != ""
 	}
 	parent = bgjob.Parent(s.supervisionChainAbove(ctx, id))
+	background := id == cfg.BackgroundSupervisor && s.backgroundReviewerAvailable(ctx, cfg, id)
 	seat, known := s.activeSupervisor(ctx, id)
+	known = known || background
 	private = !known || s.privateSeats(ctx, main)[id] || s.privateSupervisor(ctx, seat.Space)
-	return main, parent, private, !private && seat.IsDirection() && seat.Space == "" && s.agentCallerSpace(ctx, seat.MachineID, id) == ""
+	machine := seat.MachineID
+	if background {
+		machine = cmp.Or(cfg.BackgroundSupervisorMachineID, cfg.MachineID)
+	}
+	toolAllowed = !private && (background || seat.IsDirection() && seat.Space == "") && s.agentCallerSpace(ctx, machine, id) == ""
+	return main, parent, private, toolAllowed
 }
 func (s *Service) JobSignal(kind, to string, wake bgjobwire.Wake) bool {
+	if kind == bgjob.Completed {
+		dc.CompleteBackgroundSignal(s.runCtx(), s.store(), wake.JobID, s.logf, s.startAgentWaitSweep)
+	}
 	return s.signalReplacing(nil, superviseSignal{Kind: kind, Key: "bgjob:" + string(wake.JobID), To: to, BgJob: &wake})
 }
 func (s *Service) JobLink(_ context.Context, web, id string) string {

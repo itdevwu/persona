@@ -288,6 +288,26 @@ func Static(line string) bool { _, ok := SplitStatic(line); return ok }
 
 func SplitStatic(line string) ([][]string, bool) { return SplitPipeline(line, StreamFilter) }
 
+// SingleCommandName identifies a literal, bare command in an otherwise denied
+// invocation. It leaves compound or unparseable syntax unattributed.
+func SingleCommandName(line string) string {
+	if len(line) > maxCommandBytes {
+		return ""
+	}
+	file, err := syntax.NewParser().Parse(strings.NewReader(line), "")
+	if err != nil || len(file.Stmts) != 1 {
+		return ""
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return ""
+	}
+	if name, pattern, ok := wordLiteral(call.Args[0], false); ok && pattern == noPattern && BareName(name) {
+		return name
+	}
+	return ""
+}
+
 // SplitPipeline applies the caller's stdin policy to each downstream stage.
 func SplitPipeline(line string, filter func([]string) bool) ([][]string, bool) {
 	return CheckedPipeline(line, filter, nil)
@@ -295,6 +315,12 @@ func SplitPipeline(line string, filter func([]string) bool) ([][]string, bool) {
 
 // CheckedPipeline also validates every fixed loop operand in the caller's workspace.
 func CheckedPipeline(line string, filter func([]string) bool, check func(string) bool) ([][]string, bool) {
+	return CheckedPipelineWithOptions(line, filter, check, nil, false)
+}
+
+// CheckedPipelineWithOptions extends CheckedPipeline with an optional validator for `< file`
+// input redirections and optional allowance for non-leading `*` path globs (e.g. `src/*.go`).
+func CheckedPipelineWithOptions(line string, filter func([]string) bool, check func(string) bool, inputCheck func(string) bool, allowInnerGlob bool) ([][]string, bool) {
 	if len(line) > maxCommandBytes || strings.ContainsAny(line, "\x00\r") || strings.Contains(line, "\\\n") {
 		return nil, false
 	}
@@ -307,9 +333,9 @@ func CheckedPipeline(line string, filter func([]string) bool, check func(string)
 			return fixedLoop(file.Stmts[0], check)
 		}
 	}
-	return splitStatements(file.Stmts, filter)
+	return splitStatements(file.Stmts, filter, inputCheck, allowInnerGlob)
 }
-func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool) ([][]string, bool) {
+func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool, inputCheck func(string) bool, allowInnerGlob bool) ([][]string, bool) {
 	var out [][]string
 	var visit func(*syntax.Stmt) bool
 	visit = func(st *syntax.Stmt) bool {
@@ -325,7 +351,15 @@ func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool) ([][]stri
 				fd = r.N.Value
 			}
 			switch r.Op {
-			case syntax.RdrOut, syntax.RdrAll:
+			case syntax.RdrIn:
+				if inputCheck == nil || (fd != "" && fd != "0") {
+					return false
+				}
+				target, p, ok := wordLiteral(r.Word, false)
+				if !ok || p != noPattern || !inputCheck(target) {
+					return false
+				}
+			case syntax.RdrOut, syntax.AppOut, syntax.ClbOut, syntax.RdrAll, syntax.AppAll:
 				if fd != "" && fd != "1" && fd != "2" {
 					return false
 				}
@@ -369,9 +403,17 @@ func splitStatements(stmts []*syntax.Stmt, filter func([]string) bool) ([][]stri
 			var words []string
 			for _, w := range c.Args {
 				v, p, ok := wordLiteral(w, false)
-				// Git ancestry notation is literal in Bash.
-				if !ok || p != noPattern && !(len(words) > 0 && words[0] == "git" && p == innerPattern && strings.Contains(v, "~") && !strings.ContainsAny(v, "*?[#^")) {
+				if !ok {
 					return false
+				}
+				if p != noPattern {
+					// Git ancestry notation (`HEAD~1`) is literal in Bash.
+					isGitAncestry := len(words) > 0 && words[0] == "git" && p == innerPattern && strings.Contains(v, "~") && !strings.ContainsAny(v, "*?[#^")
+					// Safe non-leading `*` glob (e.g. `src/*.go`) when caller validates expanded paths.
+					isSafeInnerGlob := allowInnerGlob && len(words) > 0 && p == innerPattern && !strings.HasPrefix(v, "-") && !strings.ContainsAny(v, "?[#^~")
+					if !isGitAncestry && !isSafeInnerGlob {
+						return false
+					}
 				}
 				words = append(words, v)
 			}
