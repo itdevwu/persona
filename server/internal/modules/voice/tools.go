@@ -74,13 +74,6 @@ func toolDecls(names []string, meeting bool, language ...string) []toolDecl {
 // runTool runs one of the hub tools (ask_persona is the conversation's: it answers later) and returns what the model
 // is told, in language l.
 func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string) string {
-	out, _ := runToolCoded(ctx, hub, l, name, args)
-	return out
-}
-
-// runToolCoded is runTool with the result's failure code ("" when the tool answered): only the code, never the
-// result, is what the call's route outcomes count (latency.go).
-func runToolCoded(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string) (string, string) {
 	res := prompts.VoiceToolResult{Lang: string(l), Tool: name}
 	var in struct {
 		Query     string `json:"query"`
@@ -92,14 +85,14 @@ func runToolCoded(ctx context.Context, hub *hubClient, l i18n.Lang, name, args s
 	}
 	if strings.TrimSpace(args) != "" && json.Unmarshal([]byte(args), &in) != nil {
 		if slices.Contains([]string{"kb_get", "todo_list", "schedule_list"}, name) {
-			return prompts.RenderVoiceReadResult(prompts.VoiceReadResult{Tool: name, Code: "bad_args"}), "bad_args"
+			return prompts.RenderVoiceReadResult(prompts.VoiceReadResult{Tool: name, Code: "bad_args"})
 		}
 		res.Code = "bad_args"
-		return prompts.RenderVoiceToolResult(res), res.Code
+		return prompts.RenderVoiceToolResult(res)
 	}
 	switch name {
 	case "kb_get", "todo_list", "schedule_list":
-		return readToolCoded(ctx, hub, name, strings.TrimSpace(in.Kind), strings.TrimSpace(in.ID), strings.TrimSpace(in.Query))
+		return readTool(ctx, hub, name, strings.TrimSpace(in.Kind), strings.TrimSpace(in.ID), strings.TrimSpace(in.Query))
 	case "search_knowledge":
 		if strings.TrimSpace(in.Query) == "" {
 			res.Code = "bad_args"
@@ -146,7 +139,7 @@ func runToolCoded(ctx context.Context, hub *hubClient, l i18n.Lang, name, args s
 					Task:   task,
 					Reason: i18n.T(l, "voice-session.outbound_approval_on_screen"),
 					Agent:  true,
-				}), "failed"
+				})
 			}
 		}
 		// As long as a send to the main conversation may take (sendTimeout): an agent that is offline is resumed first.
@@ -157,12 +150,12 @@ func runToolCoded(ctx context.Context, hub *hubClient, l i18n.Lang, name, args s
 		if err != nil {
 			code, reason := sendFailure(maybeSent(err))
 			reason, _ = localizeVoiceHubError(l, reason)
-			return prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(l), Code: code, Task: task, Reason: reason, Agent: true}), code
+			return prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(l), Code: code, Task: task, Reason: reason, Agent: true})
 		}
 	default:
 		res.Code = "unknown_tool"
 	}
-	return prompts.RenderVoiceToolResult(res), res.Code
+	return prompts.RenderVoiceToolResult(res)
 }
 
 // oneLine is s with its runs of white space (newlines too) as one space.
@@ -196,10 +189,9 @@ func searchHit(r kbResult) prompts.VoiceHit {
 	return prompts.VoiceHit{Path: path, Line: clipRunes(oneLine(strings.Join(lines, " / ")), 300)}
 }
 
-// readToolCoded runs one of the quick tools that only read and are answered by voice/read_result (#33179): kb_get (kind,
+// readTool runs one of the quick tools that only read and are answered by voice/read_result (#33179): kb_get (kind,
 // id), todo_list (query: words a title has) and schedule_list.
-// It returns the result's failure code too ("" when it answered).
-func readToolCoded(ctx context.Context, hub *hubClient, name, kind, id, query string) (string, string) {
+func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string) string {
 	res := prompts.VoiceReadResult{Tool: name}
 	switch name {
 	case "kb_get":
@@ -260,7 +252,7 @@ func readToolCoded(ctx context.Context, hub *hubClient, name, kind, id, query st
 			res.Followups = append(res.Followups, prompts.VoiceFollowup{Title: clipRunes(oneLine(f.Title), 120), At: spokenTime(f.At, loc)})
 		}
 	}
-	return prompts.RenderVoiceReadResult(res), res.Code
+	return prompts.RenderVoiceReadResult(res)
 }
 
 // voiceTodos are at most most of todos (open, newest first) whose title has every word of query ("" all), as the
