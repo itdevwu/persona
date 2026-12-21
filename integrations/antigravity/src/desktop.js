@@ -1352,10 +1352,15 @@ async function idleSnapshot(signal) {
 
   // Read every live trajectory without rehydrating it. Reuse the contiguous
   // step and waiting checks from close, with bounded concurrency and one deadline.
-  const read = async (h, cascadeId, stepOffset) => {
+  const read = count => async (h, cascadeId, stepOffset) => {
     if (!unchanged()) return
     const page = await call(h, "GetCascadeTrajectorySteps", { cascadeId, stepOffset, disableRehydration: true }, 1500, signal)
-    if (complete(page) && isArr(page.steps) && last(page)) return page
+    if (!complete(page) || !last(page)) return
+    if (isArr(page.steps)) return page
+    // A bare object can stand for an empty repeated field only at the
+    // independently known end. probeWaiting still checks contiguous steps.
+    if (stepOffset === count && typeof page === "object" &&
+        !isArr(page) && Object.keys(page).length === 0) return page
   }
   seen.clear()
   const tasks = Object.entries(before.trajs)
@@ -1368,7 +1373,7 @@ async function idleSnapshot(signal) {
           hasBadTrajMeta(t) || (counts.has(key) && counts.get(key) !== count) ||
           (t.waitingSteps !== undefined && (!isArr(t.waitingSteps) || t.waitingSteps.length))) return false
       seen.add(key)
-      const proof = await probeWaiting(hub, id, t, { stepCount: count }, true, true, read)
+      const proof = await probeWaiting(hub, id, t, { stepCount: count }, true, true, read(count))
       if (!proof.ok || proof.waiting || proof.running || (count !== undefined && proof.maxStep !== count)) return false
       collect(id, undefined, t.status)
     }

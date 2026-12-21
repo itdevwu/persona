@@ -59,11 +59,8 @@ func (r *replyAudio) add(now time.Time, n, rate int) {
 // speed is the upstream audio's arrival speed relative to real time (1.0 = real time, 4.0 = 4x real time),
 // measured up to the last chunk once the arrival span reaches replyMeasureSpan. Matches iOS VoiceReply.speed.
 func (r *replyAudio) speed() (float64, bool) {
-	if r.chunks < 2 {
-		return 0, false
-	}
 	span := r.lastAt.Sub(r.firstAt)
-	if span < replyMeasureSpan {
+	if r.chunks < 2 || span < replyMeasureSpan {
 		return 0, false
 	}
 	lead := pcmDuration(r.bytes-r.lastBytes, r.rate)
@@ -106,11 +103,7 @@ func (r *replyAudio) logLineFor(source, voice string, cut bool) string {
 	}
 	ttfaPart := ""
 	if !r.startedAt.IsZero() {
-		ttfa := r.firstAt.Sub(r.startedAt)
-		if ttfa < 0 {
-			ttfa = 0
-		}
-		ttfaPart = fmt.Sprintf(", ttfa %dms", durMS(ttfa))
+		ttfaPart = fmt.Sprintf(", ttfa %dms", durMS(r.firstAt.Sub(r.startedAt))) // durMS counts none below 0
 	}
 	outcome := "over"
 	if cut {
@@ -143,7 +136,7 @@ func (c *conversation) openReply(now time.Time) {
 		c.replyFrame(replyEnd)
 	}
 	c.replyAudio.start(now)
-	c.pace.begin()
+	c.pace.begin(now)
 	c.replyOpen = c.version >= 2 && !c.dictation
 	c.replyFrame(replyStart)
 }

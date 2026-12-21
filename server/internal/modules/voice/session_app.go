@@ -67,7 +67,7 @@ func (c *conversation) readApp() {
 			now := time.Now()
 			c.cancelMeetingHoldingLocked()
 			c.dropAudio, c.lastAudio, c.cutAt = true, now, time.Time{}
-			c.pace.playEnd = now // the app drops what it had not played
+			c.pace.drop(now) // the app drops what it had not played
 			c.barge = barge{}
 			if c.tts != nil {
 				c.ttsCutLocked(now, false) // clear and closeReply happen right below
@@ -220,7 +220,7 @@ func (c *conversation) cutIn(now time.Time, voiced bool, n int) {
 	c.cancelMeetingHoldingLocked()
 	c.barge = barge{}
 	c.dropAudio, c.lastAudio, c.cutAt = true, now, now
-	c.pace.playEnd = now // the app drops what it had not played
+	c.pace.drop(now) // the app drops what it had not played
 	c.closeAsst()
 	c.clearApp()
 	c.closeReply(true)
@@ -269,7 +269,7 @@ func (c *conversation) ttsCutIn(now time.Time, why string) {
 	c.logf("the user cut in on the model (%s, %s): TTS speech is dropped", why, into)
 	c.cancelMeetingHoldingLocked()
 	c.barge = barge{}
-	c.pace.playEnd = now // the app drops what it had not played
+	c.pace.drop(now) // the app drops what it had not played
 	c.ttsCutLocked(now, true)
 	c.closeAsst()
 }

@@ -11,7 +11,7 @@ import (
 func TestPlayoutWithoutReportsKeepsTheEstimate(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var p pacing
-	p.begin()
+	p.begin(now)
 	p.played(now, pcmBytes(2*time.Second, 24000), 24000)
 	if want := now.Add(2 * time.Second); !p.playEnd.Equal(want) || !p.est.Equal(want) {
 		t.Fatalf("playEnd %v est %v, want %v", p.playEnd, p.est, want)
@@ -26,7 +26,7 @@ func TestPlayoutWithoutReportsKeepsTheEstimate(t *testing.T) {
 func TestPlayoutReportMovesPlayEnd(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var p pacing
-	p.begin()
+	p.begin(now)
 	id := p.out.id
 	p.played(now, pcmBytes(6*time.Second, 16000), 16000) // arrives at once, 10x faster than it plays
 
@@ -61,10 +61,10 @@ func TestPlayoutReportMovesPlayEnd(t *testing.T) {
 func TestPlayoutReportOfAnotherOrCutReply(t *testing.T) {
 	now := time.Unix(1000, 0)
 	var p pacing
-	p.begin()
+	p.begin(now)
 	old := p.out.id
 	p.played(now, pcmBytes(time.Second, 16000), 16000)
-	p.begin()
+	p.begin(now)
 	id := p.out.id
 	if id != old+1 {
 		t.Fatalf("ids %d then %d", old, id)
@@ -86,7 +86,7 @@ func TestPlayoutReportOfAnotherOrCutReply(t *testing.T) {
 	if !p.playEnd.Equal(now) || !p.out.told || p.out.heard != 700*time.Millisecond {
 		t.Fatalf("cut reply: playEnd %v out %+v", p.playEnd, p.out)
 	}
-	if p.begin(); p.out.cut || p.out.told || p.out.sent != 0 {
+	if p.begin(now); p.out.cut || p.out.told || p.out.sent != 0 {
 		t.Fatalf("begin kept the last reply's state: %+v", p.out)
 	}
 }
@@ -132,4 +132,49 @@ func TestPlayoutReportBeforeInterrupt(t *testing.T) {
 		t.Fatalf("reply frame = %v, want end with id 1", end)
 	}
 	logs.wait("interrupt: reply 1 heard 250ms of 768ms sent")
+}
+
+// A reply that begins while the one before it still plays: the app reports none of the new one heard until the old one
+// has played out, so playEnd keeps what is left of the old one ahead of the new one's audio, not only the new one's.
+func TestPlayoutReportKeepsThePreviousReplyAtRollover(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var p pacing
+	p.begin(now)
+	p.played(now, pcmBytes(4*time.Second, 16000), 16000) // the first reply: 4 s, all in at once
+	next := now.Add(time.Second)
+	p.begin(next) // 3 s of it still to play
+	p.played(next, pcmBytes(2*time.Second, 16000), 16000)
+	at := next.Add(500 * time.Millisecond)
+	p.report(at, p.out.id, 0)
+	if want := at.Add(2500*time.Millisecond + 2*time.Second); !p.playEnd.Equal(want) {
+		t.Fatalf("playEnd = %v, want %v (old reply's 2.5 s left, then the new 2 s)", p.playEnd, want)
+	}
+	// Once any of the new reply was heard, the old one is over: only the new one's rest counts.
+	done := now.Add(4500 * time.Millisecond)
+	p.report(done, p.out.id, 500*time.Millisecond)
+	if want := done.Add(1500 * time.Millisecond); !p.playEnd.Equal(want) {
+		t.Fatalf("playEnd = %v, want %v", p.playEnd, want)
+	}
+}
+
+// Speech the app drops (a cut, a hold, a lost upstream) re-anchors the estimate as well, so a later reply's report is
+// bounded from its own audio, not from the dropped reply's.
+func TestPlayoutDropReanchorsTheEstimate(t *testing.T) {
+	now := time.Unix(1000, 0)
+	var p pacing
+	p.begin(now)
+	p.played(now, pcmBytes(20*time.Second, 16000), 16000) // a long reply, cut a second in
+	cut := now.Add(time.Second)
+	p.drop(cut)
+	if !p.playEnd.Equal(cut) || !p.est.Equal(cut) || !p.out.cut {
+		t.Fatalf("after drop: playEnd %v est %v cut %v", p.playEnd, p.est, p.out.cut)
+	}
+	next := cut.Add(time.Second)
+	p.begin(next)
+	p.played(next, pcmBytes(time.Second, 16000), 16000)
+	p.report(next, p.out.id, 0) // an app that claims it played nothing for long is bounded by this reply's estimate
+	p.report(next.Add(9*time.Second), p.out.id, 0)
+	if want := next.Add(time.Second + playoutSlack); !p.playEnd.Equal(want) {
+		t.Fatalf("bounded playEnd = %v, want %v", p.playEnd, want)
+	}
 }

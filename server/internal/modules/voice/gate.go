@@ -261,27 +261,37 @@ type pacing struct {
 }
 
 // playout: a reply's id (reply{start}), its audio sent to the app, what the app said it played of it (heard; told once
-// it did), and whether it was cut off. playoutSlack: the furthest a report moves playEnd past est (the app holds 3.5 s).
+// it did), whether it was cut off, and what of the reply before it was still to play when it began at (carry: it plays
+// first, so the app reports none of this one heard until it has). playoutSlack: the furthest a report moves playEnd past
+// est (the app holds up to 3.5 s).
 type playout struct {
-	id          int
-	sent, heard time.Duration
-	told, cut   bool
+	id                 int
+	sent, heard, carry time.Duration
+	at                 time.Time
+	told, cut          bool
 }
 
 const playoutSlack = 4 * time.Second
 
-// begin starts the next reply (openReply). report is the app's word at now that it played played of reply id: another
-// reply's says nothing, a cut one's only what was heard; else playEnd is when the rest plays out, at most est+playoutSlack.
-func (p *pacing) begin() { p.out = playout{id: p.out.id + 1} }
+// begin starts the next reply at now (openReply). drop: the app drops what it has not played (a cut, a hold, a lost
+// upstream), so the estimate starts again from now too.
+func (p *pacing) begin(now time.Time) {
+	p.out = playout{id: p.out.id + 1, carry: max(0, p.playEnd.Sub(now)), at: now}
+}
+func (p *pacing) drop(now time.Time) { p.playEnd, p.est, p.out.cut = now, now, true }
 
+// report is the app's word at now that it played played of reply id: another reply's says nothing, a cut one's only
+// what was heard; else playEnd is when the rest (and what of the reply before it is left) plays out, at most est+slack.
 func (p *pacing) report(now time.Time, id int, played time.Duration) {
 	if id == 0 || id != p.out.id || played < 0 {
 		return
 	}
 	p.out.heard, p.out.told = max(p.out.heard, min(played, p.out.sent)), true
-	if most := p.est.Add(playoutSlack); !p.out.cut {
-		p.playEnd = now.Add(p.out.sent - p.out.heard)
-		if p.playEnd.After(most) {
+	if rest, most := p.out.sent-p.out.heard, p.est.Add(playoutSlack); !p.out.cut {
+		if p.out.heard == 0 {
+			rest += max(0, p.out.carry-now.Sub(p.out.at))
+		}
+		if p.playEnd = now.Add(rest); p.playEnd.After(most) {
 			p.playEnd = most
 		}
 	}

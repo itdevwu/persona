@@ -240,7 +240,7 @@ test('Desktop drops in-flight HTTP reads on cancellation or an expired idle dead
     not_fully_idle INTEGER, killed INTEGER, step_count INTEGER, title TEXT, workspace_uris TEXT, last_modified_time TEXT)`)
   db.close()
   const node = await startFakeNode(t)
-  let block, opens = 0, closed = 0
+  let block, opens = 0, closed = 0, emptyBody = false, emptyReplies = 0
   const server = createServer((req, res) => {
     req.resume()
     const method = req.url.split('/').pop()
@@ -250,6 +250,13 @@ test('Desktop drops in-flight HTTP reads on cancellation or an expired idle dead
       return
     }
     res.setHeader('Content-Type', 'application/json')
+    if (emptyBody && method === 'GetCascadeTrajectorySteps') {
+      emptyReplies++
+      return res.end()
+    }
+    if (emptyBody && method === 'GetAllCascadeTrajectories') {
+      return res.end(JSON.stringify({ trajectorySummaries: { [first]: { ...quiet, stepCount: 0 } } }))
+    }
     res.end(JSON.stringify(method === 'ListConversations' ? { conversations: [] } : { trajectorySummaries: {} }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -274,7 +281,45 @@ test('Desktop drops in-flight HTTP reads on cancellation or an expired idle dead
   await until('timed out HTTP request closed', () => closed === 2)
   assert.equal(opens, 2)
   block = undefined
+  emptyBody = true
   for (let round = 0; round < 2; round++) {
     assert.equal((await node.peer.call('runtime.check_idle', {})).idle, true)
+  }
+  assert.equal(emptyReplies, 2)
+})
+
+test('Desktop idle probe accepts bare empty step pages only with zero steps or after a complete scan', async t => {
+  const f = await fixture(t)
+  const done = { stepIndex: 0, type: 'GENERIC', status: 'DONE' }
+  f.steps = () => ({})
+  // This trajectory uses the database's explicit zero. The next uses the RPC's.
+  assert.equal(await f.idle(), true)
+  f.trajectories = () => ({ trajectorySummaries: { [second]: { ...quiet, stepCount: 0 } } })
+  assert.equal(await f.idle(), true)
+  f.trajectories = () => ({ trajectorySummaries: { [second]: quiet } })
+  assert.equal(await f.idle(), false)
+
+  const inventory = n => () => ({ trajectorySummaries: { [second]: { ...quiet, stepCount: n } } })
+  f.trajectories = inventory(1)
+  assert.equal(await f.idle(), false)
+  const offsets = []
+  f.steps = ({ stepOffset }) => {
+    offsets.push(stepOffset)
+    return stepOffset ? {} : { steps: [done] }
+  }
+  assert.equal(await f.idle(), true)
+  assert.deepEqual(offsets, [0, 1])
+  f.trajectories = () => ({ trajectorySummaries: { [second]: quiet } })
+  assert.equal(await f.idle(), false)
+  f.trajectories = inventory(2)
+  assert.equal(await f.idle(), false)
+
+  for (const invalid of [null, [], { steps: null }, { incomplete: true }, { nextPageToken: 'next' }, { other: [] }]) {
+    f.trajectories = inventory(0)
+    f.steps = () => invalid
+    assert.equal(await f.idle(), false)
+    f.trajectories = inventory(1)
+    f.steps = ({ stepOffset }) => stepOffset ? invalid : { steps: [done] }
+    assert.equal(await f.idle(), false)
   }
 })
