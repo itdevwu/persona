@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.longOrNull
@@ -112,9 +113,11 @@ internal fun List<Line>.with(t: VoiceEvent.Transcript): List<Line> {
 }
 
 /**
- * The first frame on the socket; model and voice only when chosen (else the extension's own).
- * When [protocol] >= 2 and [target] is non-null, sends protocol 2 with `target` and optional `avatar` codec offer;
- * otherwise sends the protocol 1 frame unchanged.
+ * The first frame on the socket, and again after every reconnect; model and voice only when chosen (else the
+ * extension's own). When [protocol] >= 2 and [target] is non-null, sends protocol 2 with `target`, optional `avatar`
+ * codec offer and, on a reconnect, the call's captions so far as `history` (at most [HistoryLines]); otherwise the
+ * protocol 1 frame. [echoCancellation] is said only once known (the microphone opens at `ready`, so from the first
+ * reconnect on): absent is "not said" to the extension, never "off".
  */
 internal fun startFrame(
     voice: String?,
@@ -122,6 +125,8 @@ internal fun startFrame(
     protocol: Int = 1,
     target: VoiceTarget? = null,
     avatar: VoiceAvatarOffer? = null,
+    echoCancellation: Boolean? = null,
+    history: List<Line> = emptyList(),
 ): String = buildJsonObject {
     put("type", "start")
     if (protocol >= 2 && target != null) {
@@ -131,9 +136,33 @@ internal fun startFrame(
             put("session_id", target.sessionId)
         })
         if (avatar != null) put("avatar", avatar.toJson())
+        val said = history.filter { it.text.isNotBlank() }.takeLast(HistoryLines)
+        if (said.isNotEmpty()) {
+            put("history", buildJsonArray {
+                said.forEach { line ->
+                    add(buildJsonObject {
+                        put("role", if (line.user) "user" else "assistant")
+                        put("text", line.text)
+                    })
+                }
+            })
+        }
     }
     if (!model.isNullOrEmpty()) put("model", model)
     if (!voice.isNullOrEmpty()) put("voice", voice)
+    if (echoCancellation != null) put("echo_cancellation", echoCancellation)
+}.toString()
+
+/** How many of the call's captions a reconnect hands back (`history`), as the web and Apple clients do. */
+internal const val HistoryLines = 40
+
+/**
+ * Tells the extension (protocol 2) whether the microphone records with echo cancellation, once the audio has started
+ * (docs/assistant/voice.md "audio_capabilities", #33179): with it on the extension cuts in sooner.
+ */
+internal fun audioCapabilitiesFrame(echoCancellation: Boolean): String = buildJsonObject {
+    put("type", "audio_capabilities")
+    put("echo_cancellation", echoCancellation)
 }.toString()
 
 /** Tells the extension whether this device is currently displaying the avatar's video (docs/assistant/voice.md §5.13). */

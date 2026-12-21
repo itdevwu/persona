@@ -143,4 +143,34 @@ class VoiceProtocolTest {
         lines = lines.with(VoiceEvent.Transcript("u1", true, "First option", true, before = "a1"))
         assertEquals(listOf("u1", "a1"), lines.map { it.id })
     }
+
+    @Test fun echoCancellationIsSaidOnlyOnceKnown() {
+        assertEquals("""{"type":"start","voice":"v"}""", startFrame("v"))
+        assertEquals("""{"type":"start","voice":"v","echo_cancellation":true}""", startFrame("v", echoCancellation = true))
+        assertEquals("""{"type":"start","echo_cancellation":false}""", startFrame(null, echoCancellation = false))
+        assertEquals("""{"type":"audio_capabilities","echo_cancellation":true}""", audioCapabilitiesFrame(true))
+        assertEquals("""{"type":"audio_capabilities","echo_cancellation":false}""", audioCapabilitiesFrame(false))
+    }
+
+    @Test fun aReconnectHandsBackTheCallsCaptionsOnProtocol2Only() {
+        val lines = listOf(Line("u1", true, "几点开会", true), Line("a0", false, "", false), Line("a1", false, "三点", false))
+        val target = VoiceTarget("m", "s")
+        assertEquals(
+            """{"type":"start","protocol":2,"target":{"machine_id":"m","session_id":"s"},""" +
+                """"history":[{"role":"user","text":"几点开会"},{"role":"assistant","text":"三点"}],"echo_cancellation":true}""",
+            startFrame(null, protocol = 2, target = target, echoCancellation = true, history = lines),
+        )
+        assertEquals("Protocol 1 has no history", """{"type":"start"}""", startFrame(null, history = lines))
+        val many = (1..50).map { Line("u$it", true, "第${it}句", true) }
+        val frame = startFrame(null, protocol = 2, target = target, history = many)
+        assertTrue("At most the last 40 lines", frame.contains("第11句") && !frame.contains("第10句\""))
+        assertEquals(HistoryLines, Regex("\"role\"").findAll(frame).count())
+    }
+
+    @Test fun theEchoCancellerCountsOnlyWhenItSaysItIsOn() {
+        assertNull("None offered: not known", echoCancellerState(available = false, enabled = null))
+        assertEquals(true, echoCancellerState(available = true, enabled = true))
+        assertEquals(false, echoCancellerState(available = true, enabled = false))
+        assertEquals("Offered but not created or readable", false, echoCancellerState(available = true, enabled = null))
+    }
 }

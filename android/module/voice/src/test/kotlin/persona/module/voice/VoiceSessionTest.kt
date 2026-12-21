@@ -120,20 +120,24 @@ class VoiceSessionTest {
         assertEquals("What ended it stays the reason", "模型服务不可用", state.error)
     }
 
-    @Test fun aExtensionRestartOrADropInTheMiddleSaysSo() {
+    @Test fun aExtensionRestartOrADropInTheMiddleReconnectsInsteadOfEnding() {
         live()
         audio.listener!!.onSpeaking(true)
         extensions.extension.onClosed(1001, "going away")
-        assertEquals(voiceText().restarted, state.error)
-        assertEquals(VoiceState.Phase.Ended, state.phase)
-        assertFalse(state.speaking)
+        assertNull(state.error)
+        assertEquals(VoiceState.Phase.Connecting, state.phase)
+        assertTrue(state.reconnecting)
+        assertEquals(0, audio.stops)
 
         val again = VoiceSession(extensions, "voice", null, null, FakeAudio(), voiceText())
         again.start()
         extensions.extension.onOpen()
         extensions.extension.onText(Ready)
         extensions.extension.onFailure(IOException("Broken pipe"), null)
-        assertEquals(voiceText().restarted, again.state.value.error)
+        assertNull(again.state.value.error)
+        assertTrue(again.state.value.reconnecting)
+        session.stop()
+        again.stop()
     }
 
     @Test fun failingBeforeTheConversationSaysWhy() {

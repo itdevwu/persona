@@ -542,3 +542,58 @@ test('AgentSharing rejects invalid host/port/whitespace links and closes HTML/fe
   const multilineSafeRef = share.sanitizeShareMarkdown('[ok]:\n  https://example.com/doc\n[ok]');
   assert.equal(multilineSafeRef, '[ok]:\n  https://example.com/doc\n[ok]');
 });
+
+test('AgentSharing closes CommonMark sanitizer bypasses (escaped backticks, code-span labels, angle-bracket parens, blockquote ref-defs/fences, indented continuations)', () => {
+  // 1. Escaped backtick is literal, NOT a code span delimiter
+  const escapedTick = share.sanitizeShareMarkdown('\\`[click](javascript:alert(1))\\` and \\\\`[stay](javascript:ignore)`');
+  assert.equal(escapedTick.includes('javascript:alert(1)'), false, 'escaped backtick must not shield javascript: link');
+  assert.equal(escapedTick.includes('`[stay](javascript:ignore)`'), true, 'escaped backslash before backtick still opens real code span');
+
+  // 2. Code spans containing `]` inside inline link/image labels must not close the label early
+  const codeBracketLink = share.sanitizeShareMarkdown('[`]` text](javascript:alert(1))');
+  assert.equal(codeBracketLink.includes('javascript:'), false, 'code-span ] inside link label must not bypass sanitizer');
+  assert.equal(codeBracketLink, '`]` text');
+
+  const codeBracketImg = share.sanitizeShareMarkdown('![`]` alt](https://tracker.example/pixel.png)');
+  assert.equal(codeBracketImg.includes('tracker.example'), false, 'code-span ] inside image alt must not bypass image stripping');
+  assert.equal(codeBracketImg, '[`]` alt]');
+
+  // 3. Angle-bracketed destinations with unbalanced `(` or `)` inside `<...>`
+  const angleOpenParenXss = share.sanitizeShareMarkdown('[click](<javascript:alert(1)/*(*/>)');
+  assert.equal(angleOpenParenXss.includes('javascript:'), false, 'unbalanced ( inside <...> must not bypass sanitizer');
+  assert.equal(angleOpenParenXss, 'click');
+
+  const angleCloseParenSafe = share.sanitizeShareMarkdown('[Docs](<https://example.com/a)b>)');
+  assert.equal(angleCloseParenSafe, '[Docs](<https://example.com/a)b>)');
+
+  const angleImgUnbalanced = share.sanitizeShareMarkdown('![pic](<https://tracker.example/a(b.png>)');
+  assert.equal(angleImgUnbalanced.includes('tracker.example'), false);
+  assert.equal(angleImgUnbalanced, '[pic]');
+
+  // 4. Blockquote-prefixed and escaped-bracket reference definitions (single-line & two-line)
+  const quotedRef = share.sanitizeShareMarkdown('> [click][x]\n> [x]: javascript:alert(1)');
+  assert.equal(quotedRef.includes('javascript:'), false, 'blockquote reference definition must be sanitized');
+
+  const quotedMultiRef = share.sanitizeShareMarkdown('> [x]:\n>   javascript:alert(1)\n> keep');
+  assert.equal(quotedMultiRef.includes('javascript:'), false, 'two-line blockquote ref def must be sanitized');
+  assert.equal(quotedMultiRef.includes('> keep'), true);
+
+  const escapedBracketRef = share.sanitizeShareMarkdown('[a\\]b]: javascript:alert(1)\n[a\\]b]:\n  javascript:alert(2)\nkeep');
+  assert.equal(escapedBracketRef.includes('javascript:'), false, 'escaped ] in ref-def label must be sanitized');
+  assert.equal(escapedBracketRef.includes('keep'), true);
+
+  // 5. Fenced code block opened inside a blockquote closes when leaving the blockquote
+  const quotedFenceEscape = share.sanitizeShareMarkdown('> ```\n> code\n[click](javascript:alert(1))\n<img src=x onerror=alert(1)>');
+  assert.equal(quotedFenceEscape.includes('javascript:'), false, 'leaving blockquote must close inner fence');
+  assert.equal(quotedFenceEscape.includes('<img'), false, 'HTML after blockquote-scoped fence must be escaped');
+  assert.equal(quotedFenceEscape.includes('&lt;img'), true);
+
+  // 6. Indented paragraph continuation line (no preceding blank line) must still be sanitized,
+  //    while a genuine indented code block after a blank line stays verbatim.
+  const paraContinuation = share.sanitizeShareMarkdown(
+    'See link:\n    [bad](javascript:alert(1))\n    <img src=x onerror=alert(1)>\n\n    [code-block](javascript:stay)'
+  );
+  assert.equal(paraContinuation.includes('javascript:alert(1)'), false, 'indented paragraph continuation must be sanitized');
+  assert.equal(paraContinuation.includes('<img'), false, 'HTML in indented paragraph continuation must be escaped');
+  assert.equal(paraContinuation.includes('    [code-block](javascript:stay)'), true, 'genuine indented code block after blank line must stay verbatim');
+});

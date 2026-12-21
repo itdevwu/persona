@@ -40,6 +40,13 @@ internal interface VoiceAudio {
     /** Opens the microphone at [inputRate] and the player at [outputRate]; false when the microphone cannot be opened. */
     fun start(inputRate: Int, outputRate: Int, listener: Listener): Boolean
 
+    /**
+     * Whether the open microphone records with echo cancellation: true when the platform's echo canceller is on for
+     * it, false when it has one that would not turn on, null before [start] or when the device offers none to ask
+     * (a phone may still cancel echo in its audio hardware for a voice call, which an app cannot see).
+     */
+    val echoCancellation: Boolean? get() = null
+
     /** Plays [pcm] (PCM16 mono at the output rate) after what is already queued. */
     fun play(pcm: ByteArray)
 
@@ -73,6 +80,12 @@ private val Headsets = listOf(
  */
 internal fun preferredRoute(types: List<Int>): Int? =
     types.indexOfFirst { it in Headsets }.takeIf { it >= 0 } ?: types.indexOf(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER).takeIf { it >= 0 }
+
+/**
+ * The echo cancellation the app reports from the platform's canceller: none offered is not known (null), one offered
+ * is on only when it says it is ([enabled]; null when it could not be created or read, which counts as off).
+ */
+internal fun echoCancellerState(available: Boolean, enabled: Boolean?): Boolean? = if (!available) null else enabled == true
 
 /**
  * Before API 31 there is no communication device to pick: whether the loudspeaker is on, given the output devices of
@@ -173,6 +186,8 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
     private var startedSco = false
     private var grant: AudioGrant? = null
     private var effects = emptyList<AudioEffect>()
+    @Volatile override var echoCancellation: Boolean? = null
+        private set
     private class AudioChunk(val pcm: ByteArray, val stamp: VoiceMediaStamp? = null, val epoch: Long = 0L)
 
     private var track: AudioTrack? = null
@@ -289,10 +304,13 @@ internal class AndroidVoiceAudio(context: Context, private val focus: AudioFocus
         val input = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, rate, AudioFormat.CHANNEL_IN_MONO,
             AudioFormat.ENCODING_PCM_16BIT, maxOf(minimum, frame * 2 * 4))
         if (input.state != AudioRecord.STATE_INITIALIZED) { input.release(); return null }
+        val canceller = if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(input.audioSessionId) else null
         effects = listOfNotNull(
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(input.audioSessionId) else null,
+            canceller,
             if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(input.audioSessionId) else null,
         ).onEach { effect -> val _ = runCatching { effect.enabled = true } }
+        // Said to the extension (#33179): what the canceller reports once asked to turn on, not that it was asked.
+        echoCancellation = echoCancellerState(AcousticEchoCanceler.isAvailable(), canceller?.let { runCatching { it.enabled }.getOrNull() })
         input.startRecording()
         if (input.recordingState != AudioRecord.RECORDSTATE_RECORDING) { input.release(); return null }
         recorder = input

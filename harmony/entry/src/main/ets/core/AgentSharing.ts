@@ -896,11 +896,46 @@ function extractShareLinkDestination(rawTarget: string): string {
   return (spaceIdx >= 0 ? trimmed.slice(0, spaceIdx) : trimmed).trim();
 }
 
+function isAsciiPunctuation(ch: string): boolean {
+  const code = ch.charCodeAt(0);
+  return (code >= 0x21 && code <= 0x2f) ||
+    (code >= 0x3a && code <= 0x40) ||
+    (code >= 0x5b && code <= 0x60) ||
+    (code >= 0x7b && code <= 0x7e);
+}
+
+function findClosingBacktickRun(text: string, start: number): number {
+  let ticks = 0;
+  while (start + ticks < text.length && text[start + ticks] === '`') ticks++;
+  if (ticks === 0) return -1;
+  let j = start + ticks;
+  while (j < text.length) {
+    if (text[j] === '`') {
+      let closeTicks = 0;
+      while (j + closeTicks < text.length && text[j + closeTicks] === '`') closeTicks++;
+      if (closeTicks === ticks) return j + closeTicks;
+      j += closeTicks;
+    } else {
+      j++;
+    }
+  }
+  return -1;
+}
+
 function parseInlineShareLink(text: string, bracketIndex: number): InlineLinkMatch | null {
   let j = bracketIndex + 1;
   let bracketDepth = 1;
   while (j < text.length) {
     if (text[j] === '\\' && j + 1 < text.length) { j += 2; continue; }
+    if (text[j] === '`') {
+      const codeEnd = findClosingBacktickRun(text, j);
+      if (codeEnd > j) {
+        j = codeEnd;
+        continue;
+      }
+      while (j < text.length && text[j] === '`') j++;
+      continue;
+    }
     if (text[j] === '[') bracketDepth++;
     else if (text[j] === ']') {
       bracketDepth--;
@@ -911,9 +946,20 @@ function parseInlineShareLink(text: string, bracketIndex: number): InlineLinkMat
   if (bracketDepth !== 0 || j + 1 >= text.length || text[j + 1] !== '(') return null;
   const label = text.slice(bracketIndex + 1, j);
   let k = j + 2;
+  while (k < text.length && (text[k] === ' ' || text[k] === '\t')) k++;
+  let inAngle = false;
+  if (k < text.length && text[k] === '<') {
+    inAngle = true;
+    k++;
+  }
   let parenDepth = 1;
   while (k < text.length) {
     if (text[k] === '\\' && k + 1 < text.length) { k += 2; continue; }
+    if (inAngle) {
+      if (text[k] === '>') inAngle = false;
+      k++;
+      continue;
+    }
     if (text[k] === '(') parenDepth++;
     else if (text[k] === ')') {
       parenDepth--;
@@ -938,12 +984,27 @@ function isPotentialAutolink(inner: string): boolean {
   return inner.includes('@') && !inner.startsWith('@') && !inner.endsWith('@');
 }
 
+function findReferenceDefColon(trimmed: string): number {
+  if (!trimmed.startsWith('[')) return -1;
+  let j = 1;
+  while (j < trimmed.length) {
+    if (trimmed[j] === '\\' && j + 1 < trimmed.length) { j += 2; continue; }
+    if (trimmed[j] === '[') return -1;
+    if (trimmed[j] === ']') {
+      if (j > 1 && j + 1 < trimmed.length && trimmed[j + 1] === ':') return j + 1;
+      return -1;
+    }
+    j++;
+  }
+  return -1;
+}
+
 function sanitizeShareReferenceDefinition(line: string): string | null {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[')) return null;
-  const closeBracket = trimmed.indexOf(']');
-  if (closeBracket <= 1 || closeBracket + 1 >= trimmed.length || trimmed[closeBracket + 1] !== ':') return null;
-  const rest = trimmed.slice(closeBracket + 2).trim();
+  const split = stripBlockquotePrefix(line);
+  const trimmed = split.body.trim();
+  const colonIdx = findReferenceDefColon(trimmed);
+  if (colonIdx < 0) return null;
+  const rest = trimmed.slice(colonIdx + 1).trim();
   if (!rest) return null;
   const dest = extractShareLinkDestination(rest);
   if (isSafeShareLink(dest)) return null;
@@ -954,27 +1015,19 @@ function sanitizeShareLine(line: string): string {
   let out = '';
   let i = 0;
   while (i < line.length) {
+    if (line[i] === '\\' && i + 1 < line.length && isAsciiPunctuation(line[i + 1])) {
+      out += line.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
     if (line[i] === '`') {
-      let ticks = 0;
-      while (i + ticks < line.length && line[i + ticks] === '`') ticks++;
-      let j = i + ticks;
-      let closed = false;
-      while (j < line.length) {
-        if (line[j] === '`') {
-          let closeTicks = 0;
-          while (j + closeTicks < line.length && line[j + closeTicks] === '`') closeTicks++;
-          if (closeTicks === ticks) {
-            out += line.slice(i, j + closeTicks);
-            i = j + closeTicks;
-            closed = true;
-            break;
-          }
-          j += closeTicks;
-        } else {
-          j++;
-        }
-      }
-      if (!closed) {
+      const codeEnd = findClosingBacktickRun(line, i);
+      if (codeEnd > i) {
+        out += line.slice(i, codeEnd);
+        i = codeEnd;
+      } else {
+        let ticks = 0;
+        while (i + ticks < line.length && line[i + ticks] === '`') ticks++;
         out += line.slice(i, i + ticks);
         i += ticks;
       }
@@ -1075,11 +1128,25 @@ function stripBlockquotePrefix(line: string): BlockquoteSplit {
   return { prefix: m[1], body: m[2] };
 }
 
-function isReferenceDefLabelOnly(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[')) return false;
-  const closeBracket = trimmed.indexOf(']');
-  return closeBracket > 1 && closeBracket + 1 === trimmed.length - 1 && trimmed[closeBracket + 1] === ':';
+function blockquoteDepth(prefix: string): number {
+  let depth = 0;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] === '>') depth++;
+  }
+  return depth;
+}
+
+function isReferenceDefLabelOnly(body: string): boolean {
+  const trimmed = body.trim();
+  const colonIdx = findReferenceDefColon(trimmed);
+  return colonIdx > 0 && colonIdx === trimmed.length - 1;
+}
+
+function isThematicBreakOrHeading(trimmed: string): boolean {
+  return /^#{1,6}(?:[ \t]|$)/.test(trimmed) ||
+    /^(?:\*[ \t]*){3,}$/.test(trimmed) ||
+    /^(?:-[ \t]*){3,}$/.test(trimmed) ||
+    /^(?:_[ \t]*){3,}$/.test(trimmed);
 }
 
 /**
@@ -1096,18 +1163,31 @@ export function sanitizeShareMarkdown(markdown: string): string {
   const lines = text.split('\n');
   const out: string[] = [];
   let activeFence: string | null = null;
+  let activeFenceQuoteDepth: number = 0;
+  let inParagraph: boolean = false;
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const split = stripBlockquotePrefix(line);
+    const quoteDepth = blockquoteDepth(split.prefix);
     const trimmed = split.body.trim();
     if (activeFence !== null) {
-      if (isFenceClosing(activeFence, trimmed)) activeFence = null;
-      out.push(line);
-      continue;
+      if (quoteDepth < activeFenceQuoteDepth) {
+        activeFence = null;
+        activeFenceQuoteDepth = 0;
+      } else {
+        if (quoteDepth === activeFenceQuoteDepth && isFenceClosing(activeFence, trimmed)) {
+          activeFence = null;
+          activeFenceQuoteDepth = 0;
+        }
+        out.push(line);
+        continue;
+      }
     }
     const opened = parseFenceOpening(trimmed);
     if (opened) {
       activeFence = opened.marker;
+      activeFenceQuoteDepth = quoteDepth;
+      inParagraph = false;
       const lang = opened.info.split(/\s+/, 1)[0].toLowerCase();
       if (PROMOTED_SHARE_FENCES.includes(lang)) {
         const markerIdx = split.body.indexOf(opened.marker);
@@ -1118,13 +1198,20 @@ export function sanitizeShareMarkdown(markdown: string): string {
       }
       continue;
     }
-    if (line.startsWith('    ') || line.startsWith('\t')) {
+    if (!trimmed) {
+      inParagraph = false;
       out.push(line);
       continue;
     }
-    if (isReferenceDefLabelOnly(line) && i + 1 < lines.length) {
-      const nextTrimmed = lines[i + 1].trim();
-      if (nextTrimmed) {
+    if (!inParagraph && quoteDepth === 0 && (line.startsWith('    ') || line.startsWith('\t'))) {
+      out.push(line);
+      continue;
+    }
+    if (isReferenceDefLabelOnly(split.body) && i + 1 < lines.length) {
+      const nextSplit = stripBlockquotePrefix(lines[i + 1]);
+      const nextTrimmed = nextSplit.body.trim();
+      if (nextTrimmed && blockquoteDepth(nextSplit.prefix) === quoteDepth) {
+        inParagraph = false;
         const dest = extractShareLinkDestination(nextTrimmed);
         if (!isSafeShareLink(dest)) {
           out.push('');
@@ -1133,17 +1220,19 @@ export function sanitizeShareMarkdown(markdown: string): string {
         }
         out.push(line);
         const safeNext = sanitizeSafeLinkTarget(nextTrimmed, dest);
-        out.push(safeNext === nextTrimmed ? lines[i + 1] : safeNext);
+        out.push(safeNext === nextTrimmed ? lines[i + 1] : nextSplit.prefix + safeNext);
         i++;
         continue;
       }
     }
     const refNeutralized = sanitizeShareReferenceDefinition(line);
     if (refNeutralized !== null) {
+      inParagraph = false;
       out.push(refNeutralized);
       continue;
     }
     out.push(sanitizeShareLine(line));
+    inParagraph = !isThematicBreakOrHeading(trimmed);
   }
   return out.join('\n');
 }

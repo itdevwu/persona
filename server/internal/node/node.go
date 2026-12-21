@@ -1253,6 +1253,11 @@ func (n *Node) handle(ctx context.Context, method string, params json.RawMessage
 	result, resultErr = n.handleMethod(ctx, method, params)
 	if resultErr == nil {
 		n.markHubServing(method)
+	} else if method == "session.screen" || method == "session.screen.before" || method == "session.keys" {
+		// Classify at the RPC boundary so internal screen readers still see the original host error.
+		if errors.Is(resultErr, host.ErrUnsupported) {
+			resultErr = failure("unsupported", resultErr.Error(), map[string]any{"reason": "terminal_unsupported", "retryable": false})
+		}
 	}
 	return result, resultErr
 }
