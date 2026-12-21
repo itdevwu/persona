@@ -179,25 +179,46 @@ func TestEventToItemsTaskCompleteSurfacesTurnErrors(t *testing.T) {
 		wantID   string
 	}{
 		{
-			name:     "structured object error emits assistant error before turn_end",
+			name:     "structured object error emits API Error prefixed assistant error before turn_end",
 			line:     `{"timestamp":"2026-12-21T10:00:00Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-503","last_agent_message":null,"error":{"message":"service returned 503","codex_error_info":{"http_connection_failed":{"http_status_code":503}}}}}`,
 			wantErr:  true,
-			wantText: "service returned 503",
+			wantText: "API Error: service returned 503",
 			wantID:   "turn:turn-503:error",
 		},
 		{
-			name:     "plain string error emits assistant error",
+			name:     "plain string error emits API Error prefixed assistant error",
 			line:     `{"timestamp":"2026-12-21T10:00:01Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-rl","error":"rate limit exceeded"}}`,
 			wantErr:  true,
-			wantText: "rate limit exceeded",
+			wantText: "API Error: rate limit exceeded",
 			wantID:   "turn:turn-rl:error",
 		},
 		{
-			name:     "object error without message falls back to Turn failed",
+			name:     "object error without message falls back to API Error Turn failed",
 			line:     `{"timestamp":"2026-12-21T10:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-ov","error":{"codex_error_info":"server_overloaded"}}}`,
 			wantErr:  true,
-			wantText: "Turn failed",
+			wantText: "API Error: Turn failed",
 			wantID:   "turn:turn-ov:error",
+		},
+		{
+			name:     "existing API Error prefix is not duplicated",
+			line:     `{"timestamp":"2026-12-21T10:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-pre","error":{"message":"API Error: 429 too many requests"}}}`,
+			wantErr:  true,
+			wantText: "API Error: 429 too many requests",
+			wantID:   "turn:turn-pre:error",
+		},
+		{
+			name:     "existing localized API error prefix is not duplicated",
+			line:     `{"timestamp":"2026-12-21T10:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-zh","error":{"message":"API \u9519\u8bef\uff1a503 unavailable"}}}`,
+			wantErr:  true,
+			wantText: "API \u9519\u8bef\uff1a503 unavailable",
+			wantID:   "turn:turn-zh:error",
+		},
+		{
+			name:     "sealed native compaction message is not prefixed",
+			line:     `{"timestamp":"2026-12-21T10:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-seal","error":{"message":"This conversation was compacted natively by Codex; compaction is sealed to that account."}}}`,
+			wantErr:  true,
+			wantText: "This conversation was compacted natively by Codex; compaction is sealed to that account.",
+			wantID:   "turn:turn-seal:error",
 		},
 		{
 			name:    "null error emits only turn_end",

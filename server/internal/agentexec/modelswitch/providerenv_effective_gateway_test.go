@@ -1,6 +1,4 @@
-//go:build !node_shard || node_launcher
-
-package node
+package modelswitch
 
 import (
 	"testing"
@@ -9,6 +7,7 @@ import (
 )
 
 func TestProviderEnvUsesEffectiveGatewayForRefusalFallback(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, stored, override, want string
 	}{
