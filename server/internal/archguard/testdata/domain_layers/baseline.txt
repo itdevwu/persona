@@ -236,7 +236,6 @@ internal/streams app-named-primitive 1
 internal/subscriptions app-exported-record 42
 internal/subscriptionsui app-exported-record 14
 internal/taskworkspace app-exported-record 6
-internal/teamdocs app-exported-record 2
 internal/terminalmaintenance app-exported-record 7
 internal/textfmt app-exported-record 1
 internal/tmux app-exported-record 2

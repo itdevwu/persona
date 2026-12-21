@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -17,8 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nwverse/persona/server/internal/osproc"
-	"github.com/nwverse/persona/server/internal/teamdocs"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/teamdocs"
 )
 
 const usage = `Usage:
@@ -144,7 +144,7 @@ func run(args []string) error {
 		return memberError(store.Revoke(setup, args[1], args[2]))
 	}
 	cancel()
-	ln, err := osproc.Listen("tcp", listenAddr.String())
+	ln, err := net.Listen("tcp", listenAddr.String())
 	if err != nil {
 		return errors.New("cannot listen on the requested loopback address")
 	}

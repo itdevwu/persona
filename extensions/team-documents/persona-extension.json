@@ -1,0 +1,46 @@
+{
+  "manifest_version": 1,
+  "id": "team-documents",
+  "name": "团队项目文档",
+  "version": "0.1.0",
+  "icon": "assets/icon.png",
+  "description": "浏览团队服务中已批准的文档，预览指定版本，确认后把这个版本和来源作为首条消息发给新 Agent。需要项目成员令牌。",
+  "publisher": "nwverse",
+  "homepage": "https://github.com/nwverse/persona/tree/main/extensions/team-documents",
+  "tags": ["团队", "文档", "审批"],
+  "engines": {"persona": ">=202612010000", "extension_protocol": 1},
+  "runtime": {
+    "command": {
+      "linux-amd64": "bin/team-documents-linux-amd64",
+      "linux-arm64": "bin/team-documents-linux-arm64",
+      "darwin-arm64": "bin/team-documents-darwin-arm64",
+      "darwin-amd64": "bin/team-documents-darwin-amd64"
+    }
+  },
+  "contributes": {
+    "ui": [{"id": "documents", "title": "已批准的文档", "placement": "extension_page"}]
+  },
+  "configuration": {
+    "type": "object",
+    "properties": {
+      "projects": {
+        "type": "array", "title": "团队项目", "maxItems": 16,
+        "description": "先保存项目和服务地址，再为每个项目设置成员令牌。",
+        "x-secret": {"name": "member_token", "title": "项目成员令牌", "required": true},
+        "items": {
+          "type": "object",
+          "properties": {
+            "name": {"type": "string", "title": "项目 ID", "minLength": 1, "maxLength": 100, "pattern": "^[a-zA-Z0-9_-]+$"},
+            "address": {"type": "string", "title": "文档服务 HTTPS 地址", "format": "uri"}
+          },
+          "required": ["name", "address"]
+        }
+      },
+      "machine": {"type": "string", "title": "Agent 电脑", "format": "machine", "x-os": ["linux", "darwin"]},
+      "cwd": {"type": "string", "title": "工作目录", "description": "这台电脑上的绝对路径。留空时只可预览。", "maxLength": 512},
+      "launcher": {"type": "string", "title": "启动器", "format": "launcher", "maxLength": 128},
+      "agent_type": {"type": "string", "title": "启动器对应的 Agent", "oneOf": [{"const": "claude", "title": "Claude Code"}, {"const": "codex", "title": "Codex"}]}
+    }
+  },
+  "permissions": {"network": ["config:projects[].address"], "hub": ["agents.control"]}
+}

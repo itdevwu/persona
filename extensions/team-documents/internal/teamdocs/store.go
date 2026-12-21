@@ -11,13 +11,12 @@ import (
 	"errors"
 	"math"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/documents"
 )
 
 var (
@@ -33,10 +32,8 @@ const (
 	roleWriter       = "writer"
 	roleApprover     = "approver"
 	credentialBytes  = 32
-	maxRevisionBytes = 256 * 1024
+	maxRevisionBytes = documents.MaxBytes
 )
-
-var storeID = lazyre.New(`^[a-zA-Z0-9_-]{1,100}$`)
 
 //go:embed store.sql
 var storeSchema string
@@ -46,16 +43,7 @@ type Store struct {
 	Pool *pgxpool.Pool
 }
 
-type Revision struct {
-	Project    string     `json:"project"`
-	Document   string     `json:"document"`
-	Number     int64      `json:"revision"`
-	Content    string     `json:"content"`
-	SHA256     string     `json:"sha256"`
-	Author     string     `json:"author"`
-	ApprovedBy string     `json:"approved_by,omitempty"`
-	ApprovedAt *time.Time `json:"approved_at,omitempty"`
-}
+type Revision = documents.Revision
 
 func (store *Store) Init(ctx context.Context) error {
 	return pgx.BeginFunc(ctx, store.Pool, func(tx pgx.Tx) error {
@@ -69,7 +57,7 @@ func (store *Store) Init(ctx context.Context) error {
 
 // Grant creates or rotates the credential for one project member.
 func (store *Store) Grant(ctx context.Context, project, member, role string) (string, error) {
-	if !storeID.MatchString(project) || !storeID.MatchString(member) ||
+	if !documents.ValidID(project) || !documents.ValidID(member) ||
 		(role != roleReader && role != roleWriter && role != roleApprover) {
 		return "", ErrInvalid
 	}
@@ -90,7 +78,7 @@ func (store *Store) Grant(ctx context.Context, project, member, role string) (st
 }
 
 func (store *Store) Revoke(ctx context.Context, project, member string) error {
-	if !storeID.MatchString(project) || !storeID.MatchString(member) {
+	if !documents.ValidID(project) || !documents.ValidID(member) {
 		return ErrInvalid
 	}
 	result, err := store.Pool.Exec(ctx, `DELETE FROM teamdocs_members WHERE project = $1 AND member = $2`, project, member)
@@ -126,7 +114,7 @@ func (store *Store) withMember(ctx context.Context, token, project, requiredRole
 }
 
 func (store *Store) Publish(ctx context.Context, token, project, document string, expected int64, content string) (Revision, error) {
-	if !storeID.MatchString(project) || !storeID.MatchString(document) || expected < 0 ||
+	if !documents.ValidID(project) || !documents.ValidID(document) || expected < 0 ||
 		len(content) == 0 || len(content) > maxRevisionBytes || !utf8.ValidString(content) || strings.ContainsRune(content, 0) {
 		return Revision{}, ErrInvalid
 	}
@@ -170,7 +158,7 @@ func (store *Store) Publish(ctx context.Context, token, project, document string
 }
 
 func (store *Store) Approve(ctx context.Context, token, project, document string, number int64) (Revision, error) {
-	if !storeID.MatchString(project) || !storeID.MatchString(document) || number <= 0 {
+	if !documents.ValidID(project) || !documents.ValidID(document) || number <= 0 {
 		return Revision{}, ErrInvalid
 	}
 	var revision Revision
@@ -200,7 +188,7 @@ func (store *Store) Approve(ctx context.Context, token, project, document string
 }
 
 func (store *Store) Read(ctx context.Context, token, project, document string, number int64) (Revision, error) {
-	if !storeID.MatchString(project) || !storeID.MatchString(document) || number < 0 {
+	if !documents.ValidID(project) || !documents.ValidID(document) || number < 0 {
 		return Revision{}, ErrInvalid
 	}
 	var revision Revision

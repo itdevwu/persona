@@ -197,6 +197,22 @@ async function slide(k: string) {
 const start = () => act(() => button("启动").click());
 
 describe("New agent's model panel (#5104)", () => {
+  it("keeps the first message free of project-service controls across launcher changes (#38173)", async () => {
+    state.machines[0] = { ...state.machines[0], engine_hosts: ["herdr"], engine_default: "herdr" };
+    localStorage.setItem("draft:new-agent", "Review the draft");
+    await open();
+    const check = () => {
+      expect(q<HTMLTextAreaElement>("textarea")?.value).toBe("Review the draft");
+      expect(button("使用项目文档")).toBeUndefined();
+      expect(q('input[type="password"]')).toBeNull();
+      expect(asked.some((url) => url.includes("/v1/projects/"))).toBe(false);
+    };
+    check();
+    await pick("model:codex\ndefault");
+    check();
+    await pick("model:claude\nsonnet");
+    check();
+  });
   it.each([false, true])("refreshes the open provider's catalog in place (wide: %s)", async (wide) => {
     wideScreen = wide;
     await open();

@@ -599,7 +599,6 @@ internal/subscriptionsui legacy
 internal/supervise legacy
 internal/sysmon legacy
 internal/taskworkspace legacy
-internal/teamdocs legacy
 internal/telemetry core-capability owner approved a core telemetry package on 2026-12-18; design in issue-34778
 internal/terminalmaintenance legacy
 internal/testhome legacy

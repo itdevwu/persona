@@ -12,33 +12,15 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/nwverse/persona/server/internal/db/dbtest"
-	"github.com/nwverse/persona/server/internal/teamdocs"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/teamdocs"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/testdb"
 )
 
 // Go through the public member commands and the real HTTP handler. Each run owns a
-// separate database so the role and approval checks exercise the PostgreSQL transaction.
+// separate schema so the role and approval checks exercise the PostgreSQL transaction.
 func TestMemberRevisionWorkflow(t *testing.T) {
-	base := os.Getenv(dbtest.Env)
-	if base == "" {
-		t.Skip(dbtest.Env + " not set")
-	}
 	ctx := t.Context()
-	dsn, drop, err := dbtest.Own(ctx, base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(drop)
-	if dsn == base {
-		t.Skip("requires a role that can create a test database")
-	}
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(pool.Close)
-	store := &teamdocs.Store{Pool: pool}
+	store := &teamdocs.Store{Pool: testdb.Pool(t)}
 	if err := store.Init(ctx); err != nil {
 		t.Fatal(err)
 	}

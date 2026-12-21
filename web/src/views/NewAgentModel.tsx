@@ -84,22 +84,13 @@ export interface NewAgentModelProps {
   onHelp: (launcher: string) => void;
   /** "Configure models": the dialog closes, Settings › Model providers opens. */
   onConfigure: () => void;
-  /** Called when the anchored ModelPanel opens or closes so the host modal can avoid mid-interaction layout shifts. */
-  onOpenChange?: (open: boolean) => void;
 }
 
 export function NewAgentModel(props: NewAgentModelProps) {
-  const { mid, host, startHost, launchers, ready, onRetry, choice, runs, configured, fallback, ultracodeOn, onOpenChange } = props;
+  const { mid, host, startHost, launchers, ready, onRetry, choice, runs, configured, fallback, ultracodeOn } = props;
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const button = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => setAnchor(null), []);
-  const panelOpen = Boolean(anchor && ready);
-  useEffect(() => {
-    onOpenChange?.(panelOpen);
-    return () => {
-      if (panelOpen) onOpenChange?.(false);
-    };
-  }, [onOpenChange, panelOpen]);
   // a different computer closes it (its providers are another computer's)
   const opened = useRef(mid);
   useEffect(() => {

@@ -1656,16 +1656,6 @@
       "path_tokens": [],
       "external_refs": []
     },
-    "web/src/views/NewAgent.project-document.test.tsx": {
-      "reason": "Exact regression fixture for legacy context/file markers and URL schemes rewritten by an older hub.",
-      "tokens": [
-        "jarvis",
-        "jarvis-context",
-        "jarvis-file"
-      ],
-      "path_tokens": [],
-      "external_refs": []
-    },
     "web/src/views/SidebarPaging.test.tsx": {
       "reason": "Regression fixture for the historical state directory in a session's working directory.",
       "tokens": [

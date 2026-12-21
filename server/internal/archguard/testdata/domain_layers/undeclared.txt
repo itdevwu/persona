@@ -10,7 +10,6 @@ cmd/persona-hub
 cmd/persona-link
 cmd/persona-manager
 cmd/persona-node
-cmd/persona-projects
 cmd/personad
 internal/acceptloop
 internal/agents
@@ -197,7 +196,6 @@ internal/subscriptionsui
 internal/supervise
 internal/sysmon
 internal/taskworkspace
-internal/teamdocs
 internal/terminalmaintenance
 internal/testhome
 internal/tmux

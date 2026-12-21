@@ -1,0 +1,18 @@
+{
+  "name": "チームのプロジェクト文書",
+  "description": "チームの文書サービスで承認済みの版を選んでプレビューし、確認後にその版と出典を新しい Agent の最初のメッセージとして送信します。プロジェクトのメンバートークンが必要です。",
+  "tags": ["チーム", "文書", "承認"],
+  "ui": {"documents": "承認済みの文書"},
+  "configuration": {
+    "projects": {
+      "title": "チームのプロジェクト",
+      "description": "プロジェクトとサービスのアドレスを保存した後、各プロジェクトのメンバートークンを設定してください。",
+      "properties": {"name": {"title": "プロジェクト ID"}, "address": {"title": "文書サービスの HTTPS URL"}}
+    },
+    "machine": {"title": "Agent のコンピュータ"},
+    "cwd": {"title": "作業フォルダ", "description": "このコンピュータ上の絶対パス。空欄のままにするとプレビューのみ利用できます。"},
+    "launcher": {"title": "ランチャー"},
+    "agent_type": {"title": "このランチャーの Agent"}
+  },
+  "secrets": {"member_token": {"title": "プロジェクトのメンバートークン"}}
+}

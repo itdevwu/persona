@@ -24,11 +24,8 @@ const ready = (overrides: Partial<StartBlockerInput> = {}): StartBlockerInput =>
   directoryBlocked: false,
   waitingForDefaultFolder: false,
   resolvingFolder: false,
-  documentBlocked: false,
-  documentContextCurrent: true,
   needsFirst: false,
   hasPrompt: false,
-  hasProjectDocument: false,
   ...overrides,
 });
 
@@ -97,7 +94,6 @@ describe("firstStartBlocker", () => {
     expect(firstStartBlocker(ready())).toBeNull();
     expect(firstStartBlocker(ready({ cwd: "", directoryBlocked: false, desktopScratch: true }))).toBeNull();
     expect(firstStartBlocker(ready({ needsFirst: true, hasPrompt: true }))).toBeNull();
-    expect(firstStartBlocker(ready({ needsFirst: true, hasProjectDocument: true }))).toBeNull();
   });
 
   it("maps every disabling condition to a concrete reason and marks Advanced fields", () => {
@@ -114,9 +110,7 @@ describe("firstStartBlocker", () => {
     expect(firstStartBlocker(ready({ cwd: "", directoryBlocked: true, waitingForDefaultFolder: false }))).toMatchObject({ code: "folder_missing", advancedField: "folder" });
     expect(firstStartBlocker(ready({ cwd: "~/code", directoryBlocked: true, resolvingFolder: true }))).toMatchObject({ code: "resolving_folder", advancedField: "folder", transient: true });
     expect(firstStartBlocker(ready({ cwd: "sample-project", directoryBlocked: true, resolvingFolder: false }))).toMatchObject({ code: "folder_invalid", advancedField: "folder" });
-    expect(firstStartBlocker(ready({ documentBlocked: true, documentContextCurrent: false }))?.code).toBe("document_changed");
-    expect(firstStartBlocker(ready({ documentBlocked: true, documentContextCurrent: true }))?.code).toBe("document_unsupported");
-    expect(firstStartBlocker(ready({ needsFirst: true, hasPrompt: false, hasProjectDocument: false }))?.code).toBe("prompt_required");
+    expect(firstStartBlocker(ready({ needsFirst: true, hasPrompt: false }))?.code).toBe("prompt_required");
   });
 
   it("prioritizes offline computer and loading models ahead of folder blockers", () => {

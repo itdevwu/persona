@@ -149,7 +149,7 @@ is unclear, list the outbox again before trying an action. See [Messages to an A
 
 ## Team project documents pilot
 
-An operator can run `persona-projects` separately to hand a versioned text document to another project member. Build the pilot from source in the `server` directory with `go build -o persona-projects ./cmd/persona-projects`. Provision a dedicated PostgreSQL database and login that can create tables in it. Set `TEAM_PROJECT_DATABASE_URL` in the operator's environment to that database's connection URL. Use a TLS-verified database connection for a remote database.
+The [Team Documents extension](../../extensions/team-documents/README.md) owns `persona-projects`, a standalone service and member CLI, not a Hub command. Build from `extensions/team-documents` with `go build -o persona-projects ./cmd/persona-projects`. Existing deployments keep their database, tokens and HTTP routes. For a new service, provision a dedicated PostgreSQL database and login that can create tables in it. Set `TEAM_PROJECT_DATABASE_URL` in the operator's environment to that database's connection URL. Use a TLS-verified database connection for a remote database.
 
 Run `./persona-projects serve -listen 127.0.0.1:18082` and keep it running. It accepts local connections. For remote members, put an HTTPS reverse proxy on the same host and give them the HTTPS URL. Configure the proxy to keep authorization headers and document bodies out of its logs.
 
@@ -224,7 +224,7 @@ Members can also discover documents before requesting their text. `GET /v1/proje
 
 Both lists accept `limit` from 1 to 100 (default 25). When more rows are available, pass the response's `next` string as `after` for documents or `before` for revisions. Each request reads the current approvals. Restart the list to see a document or a new revision that sorts before your cursor.
 
-Publishing and approving are separate actions. A reader may retrieve a published, pending revision by number. Members can distinguish approval from authorship using `approved_by`, `approved_at` and `author`. A later draft leaves the previous approved revision current until an approver accepts the new head. Writers editing the same head receive one success and one conflict. A document holds up to 256 KiB of UTF-8 text per revision. The [team project proposal](../design/proposals/team-project-spaces.md) covers the planned Web experience, attachments and opening a revision in a personal agent.
+Publishing and approving are separate actions. A reader may retrieve a published, pending revision by number. Members can distinguish approval from authorship using `approved_by`, `approved_at` and `author`. A later draft leaves the previous approved revision current until an approver accepts the new head. Writers editing the same head receive one success and one conflict. A document holds up to 256 KiB of UTF-8 text per revision. For a confirmed handoff to a personal Agent, use [Team Documents](../../extensions/team-documents/README.md) in the extension's own settings page. Installing, disabling or removing the extension does not start, stop or modify the operator's service.
 
 ## Code
 

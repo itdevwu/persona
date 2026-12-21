@@ -1,4 +1,4 @@
-package main
+package documents
 
 import (
 	"crypto/sha256"
@@ -12,33 +12,31 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/nwverse/persona/server/internal/teamdocs"
 )
 
 func fixtureMemberToken() string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strings.Repeat("x", 32)))
 }
 
-func fixtureMemberRevision(content string) teamdocs.Revision {
+func fixtureMemberRevision(content string) Revision {
 	hash := sha256.Sum256([]byte(content))
-	return teamdocs.Revision{Project: "p", Document: "doc", Number: 1, Author: "writer", Content: content, SHA256: hex.EncodeToString(hash[:])}
+	return Revision{Project: "p", Document: "doc", Number: 1, Author: "writer", Content: content, SHA256: hex.EncodeToString(hash[:])}
 }
 
 func TestProjectMemberDestinations(t *testing.T) {
 	token := fixtureMemberToken()
 	for _, base := range []string{"https://projects.test", "http://127.0.0.1:8080", "http://[::1]:82", "http://localhost/teams"} {
-		if _, err := newMemberClient(base, token); err != nil {
+		if _, err := NewClient(base, token); err != nil {
 			t.Errorf("service URL %q: %v", base, err)
 		}
 	}
 	for _, base := range []string{"http://projects.test", "https://user:pass@projects.test", "https://projects.test?token=private", "https://projects.test#private", "/docs"} {
-		if _, err := newMemberClient(base, token); err == nil {
+		if _, err := NewClient(base, token); err == nil {
 			t.Errorf("accepted service URL %q", base)
 		}
 	}
 	for _, bad := range []string{"", token + "\n", token[:40], token[:42] + "?", token[:42] + "x"} {
-		if _, err := newMemberClient("https://projects.test", bad); err == nil {
+		if _, err := NewClient("https://projects.test", bad); err == nil {
 			t.Error("accepted malformed token")
 		}
 	}
@@ -49,11 +47,11 @@ func TestProjectMemberDestinations(t *testing.T) {
 		http.Redirect(w, r, target.URL+"/private", http.StatusTemporaryRedirect)
 	}))
 	defer redirect.Close()
-	c, err := newMemberClient(redirect.URL, token)
+	c, err := NewClient(redirect.URL, token)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = c.read(t.Context(), "p", "doc", 1); err == nil || followed.Load() {
+	if _, err = c.Read(t.Context(), "p", "doc", 1); err == nil || followed.Load() {
 		t.Fatal("followed redirect or accepted redirect as a revision")
 	}
 }
@@ -63,17 +61,17 @@ func TestProjectMemberChecksPublishReceipt(t *testing.T) {
 	published := fixtureMemberRevision(content)
 	for _, tc := range []struct {
 		name   string
-		change func(*teamdocs.Revision)
+		change func(*Revision)
 	}{
 		{"exact", nil},
-		{"foreign project", func(r *teamdocs.Revision) { r.Project = "other" }},
-		{"foreign document", func(r *teamdocs.Revision) { r.Document = "other" }},
-		{"wrong head", func(r *teamdocs.Revision) { r.Number++ }},
-		{"invalid author", func(r *teamdocs.Revision) { r.Author = "writer/other" }},
-		{"changed bytes", func(r *teamdocs.Revision) { *r = fixtureMemberRevision(strings.TrimSpace(content)) }},
-		{"modified digest", func(r *teamdocs.Revision) { r.SHA256 = strings.Repeat("0", 64) }},
-		{"partial approval", func(r *teamdocs.Revision) { r.ApprovedBy = "lead" }},
-		{"unexpected approval", func(r *teamdocs.Revision) { now := time.Now(); r.ApprovedBy = "lead"; r.ApprovedAt = &now }},
+		{"foreign project", func(r *Revision) { r.Project = "other" }},
+		{"foreign document", func(r *Revision) { r.Document = "other" }},
+		{"wrong head", func(r *Revision) { r.Number++ }},
+		{"invalid author", func(r *Revision) { r.Author = "writer/other" }},
+		{"changed bytes", func(r *Revision) { *r = fixtureMemberRevision(strings.TrimSpace(content)) }},
+		{"modified digest", func(r *Revision) { r.SHA256 = strings.Repeat("0", 64) }},
+		{"partial approval", func(r *Revision) { r.ApprovedBy = "lead" }},
+		{"unexpected approval", func(r *Revision) { now := time.Now(); r.ApprovedBy = "lead"; r.ApprovedAt = &now }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,16 +93,16 @@ func TestProjectMemberChecksPublishReceipt(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(rev)
 			}))
 			defer s.Close()
-			c, err := newMemberClient(s.URL+"/mount", fixtureMemberToken())
+			c, err := NewClient(s.URL+"/mount", fixtureMemberToken())
 			if err != nil {
 				t.Fatal(err)
 			}
-			rev, err := c.publish(t.Context(), "p", "doc", 0, content)
+			rev, err := c.Publish(t.Context(), "p", "doc", 0, content)
 			if tc.change == nil {
 				if err != nil || rev != published {
 					t.Fatalf("unexpected receipt: %v", err)
 				}
-			} else if !errors.Is(err, errMemberReceipt) {
+			} else if !errors.Is(err, ErrReceipt) {
 				t.Fatalf("accepted modified receipt: %v", err)
 			}
 		})
@@ -164,11 +162,11 @@ func TestProjectMemberApprovalRechecksReviewedRevision(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(rev)
 			}))
 			defer s.Close()
-			c, err := newMemberClient(s.URL, fixtureMemberToken())
+			c, err := NewClient(s.URL, fixtureMemberToken())
 			if err != nil {
 				t.Fatal(err)
 			}
-			rev, err := c.approve(t.Context(), "p", "doc", 1, tc.digest)
+			rev, err := c.Approve(t.Context(), "p", "doc", 1, tc.digest)
 			if tc.wantError == "" {
 				if err != nil || rev.ApprovedBy != "lead" || !rev.ApprovedAt.Equal(approvedAt) {
 					t.Fatalf("incorrect approval: %v", err)
@@ -188,13 +186,13 @@ func TestProjectMemberBoundedResponse(t *testing.T) {
 	raw, _ := json.Marshal(rev)
 	for _, reply := range []string{string(raw) + " {}", strings.Replace(string(raw), `"project":"p"`, `"project":"p","project":"p"`, 1), strings.Repeat(" ", memberReplyBytes) + string(raw)} {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(reply)) }))
-		c, err := newMemberClient(s.URL, fixtureMemberToken())
+		c, err := NewClient(s.URL, fixtureMemberToken())
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = c.read(t.Context(), "p", "doc", 1)
+		_, err = c.Read(t.Context(), "p", "doc", 1)
 		s.Close()
-		if !errors.Is(err, errMemberReceipt) {
+		if !errors.Is(err, ErrReceipt) {
 			t.Fatalf("accepted invalid response: %v", err)
 		}
 	}

@@ -276,7 +276,6 @@
   "web/src/views/Login.tsx": 1,
   "web/src/views/NewAgent.tsx": 9,
   "web/src/views/NewAgentDesktop.tsx": 1,
-  "web/src/views/NewAgentProjectDocument.tsx": 1,
   "web/src/views/NewWorktree.tsx": 1,
   "web/src/views/NodeAskDialog.tsx": 1,
   "web/src/views/PasswordLogin.tsx": 1,

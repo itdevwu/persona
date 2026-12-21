@@ -20,8 +20,6 @@ export type StartBlockerCode =
   | "resolving_folder"
   | "folder_missing"
   | "folder_invalid"
-  | "document_changed"
-  | "document_unsupported"
   | "prompt_required";
 
 export type AdvancedBlockerField = "folder" | "workspace" | "worktree";
@@ -54,11 +52,8 @@ export interface StartBlockerInput {
   directoryBlocked: boolean;
   waitingForDefaultFolder: boolean;
   resolvingFolder: boolean;
-  documentBlocked: boolean;
-  documentContextCurrent: boolean;
   needsFirst: boolean;
   hasPrompt: boolean;
-  hasProjectDocument: boolean;
 }
 
 /** Returns the trimmed path when it is a valid absolute directory (POSIX, Windows drive, or UNC), else "". */
@@ -157,12 +152,7 @@ export function firstStartBlocker(input: StartBlockerInput): StartBlocker | null
     }
     return { code: "folder_invalid", key: "newagent.folder_absolute_required", tone: "error", advancedField: "folder" };
   }
-  if (input.documentBlocked) {
-    return input.documentContextCurrent
-      ? { code: "document_unsupported", key: "newagent.start_blocked_document_unsupported", tone: "error" }
-      : { code: "document_changed", key: "newagent.start_blocked_document_changed", tone: "error" };
-  }
-  if (input.needsFirst && !input.hasPrompt && !input.hasProjectDocument) {
+  if (input.needsFirst && !input.hasPrompt) {
     return { code: "prompt_required", key: "newagent.start_blocked_prompt_required", tone: "info" };
   }
   return null;

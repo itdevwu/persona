@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/nwverse/persona/server/internal/teamdocs"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/documents"
 )
 
 type memberOptions struct {
@@ -57,7 +57,7 @@ func parseMemberCommand(args []string) (memberOptions, error) {
 		return o, errors.New(usage)
 	}
 	o.project, o.document = f.Arg(0), f.Arg(1)
-	if !validMemberID(o.project) || !validMemberID(o.document) {
+	if !documents.ValidID(o.project) || !documents.ValidID(o.document) {
 		return o, errors.New("invalid project or document ID")
 	}
 	n, err := strconv.ParseUint(number, 10, 63)
@@ -71,7 +71,7 @@ func parseMemberCommand(args []string) (memberOptions, error) {
 	if args[0] == "publish" && o.file == "" {
 		return o, errors.New("set -file to the document to publish")
 	}
-	if args[0] == "approve" && !validMemberDigest(o.digest) {
+	if args[0] == "approve" && !documents.ValidDigest(o.digest) {
 		return o, errors.New("set -sha256 to the reviewed revision's lowercase SHA-256 digest")
 	}
 	if o.service == "" || o.tokenFile == "" {
@@ -112,30 +112,30 @@ func runMemberCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return errors.New("cannot read the project token file")
 	}
-	client, err := newMemberClient(o.service, strings.TrimSuffix(strings.TrimSuffix(string(token), "\n"), "\r"))
+	client, err := documents.NewClient(o.service, strings.TrimSuffix(strings.TrimSuffix(string(token), "\n"), "\r"))
 	if err != nil {
 		return err
 	}
-	var revision teamdocs.Revision
+	var revision documents.Revision
 	switch args[0] {
 	case "publish":
-		body, err := readMemberFile(o.file, memberDocumentBytes)
+		body, err := readMemberFile(o.file, documents.MaxBytes)
 		if err != nil || !utf8.Valid(body) || bytes.IndexByte(body, 0) >= 0 {
 			return errors.New("provide a nonempty UTF-8 document file of at most 256 KiB without NUL bytes")
 		}
-		revision, err = client.publish(ctx, o.project, o.document, o.number, string(body))
+		revision, err = client.Publish(ctx, o.project, o.document, o.number, string(body))
 		if err != nil {
 			return err
 		}
 	case "read":
-		revision, err = client.read(ctx, o.project, o.document, o.number)
+		revision, err = client.Read(ctx, o.project, o.document, o.number)
 		if err != nil {
 			return err
 		}
 		_, err = io.WriteString(out, revision.Content)
 		return err
 	case "approve":
-		revision, err = client.approve(ctx, o.project, o.document, o.number, o.digest)
+		revision, err = client.Approve(ctx, o.project, o.document, o.number, o.digest)
 		if err != nil {
 			return err
 		}

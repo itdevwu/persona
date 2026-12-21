@@ -4,9 +4,9 @@ import (
 	"context"
 	"math"
 	"strconv"
-	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/documents"
 )
 
 const (
@@ -14,26 +14,13 @@ const (
 	maxPageSize     = 100
 )
 
-// approvedRevision carries the provenance needed to choose and later verify a pinned revision.
-type approvedRevision struct {
-	Project    string    `json:"project"`
-	Document   string    `json:"document"`
-	Number     int64     `json:"revision"`
-	SHA256     string    `json:"sha256"`
-	Author     string    `json:"author"`
-	ApprovedBy string    `json:"approved_by"`
-	ApprovedAt time.Time `json:"approved_at"`
-}
-
-type approvalPage struct {
-	Items []approvedRevision `json:"items"`
-	Next  string             `json:"next,omitempty"`
-}
+type approvedRevision = documents.Approval
+type approvalPage = documents.Page
 
 const approvedColumns = `project, document, revision, sha256, author, approved_by, approved_at`
 
 func (store *Store) approvedDocuments(ctx context.Context, token, project, after string, limit int) (approvalPage, error) {
-	if !storeID.MatchString(project) || after != "" && !storeID.MatchString(after) || limit < 1 || limit > maxPageSize {
+	if !documents.ValidID(project) || after != "" && !documents.ValidID(after) || limit < 1 || limit > maxPageSize {
 		return approvalPage{}, ErrInvalid
 	}
 	// Walk the document index and take the most recent approval from each history.
@@ -59,7 +46,7 @@ func (store *Store) approvedDocuments(ctx context.Context, token, project, after
 }
 
 func (store *Store) approvalHistory(ctx context.Context, token, project, document string, before int64, limit int) (approvalPage, error) {
-	if !storeID.MatchString(project) || !storeID.MatchString(document) || before < 0 || limit < 1 || limit > maxPageSize {
+	if !documents.ValidID(project) || !documents.ValidID(document) || before < 0 || limit < 1 || limit > maxPageSize {
 		return approvalPage{}, ErrInvalid
 	}
 	ceiling := int64(math.MaxInt64)

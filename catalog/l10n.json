@@ -2689,6 +2689,26 @@
       ]
     }
   },
+  "team-documents": {
+    "en": {
+      "name": "Team Documents",
+      "description": "Browse approved documents on your team's service. Preview a revision, then confirm to send it and its source as the first message to a new Agent. Requires a project member token.",
+      "tags": [
+        "Teams",
+        "Documents",
+        "Approvals"
+      ]
+    },
+    "ja": {
+      "name": "チームのプロジェクト文書",
+      "description": "チームの文書サービスで承認済みの版を選んでプレビューし、確認後にその版と出典を新しい Agent の最初のメッセージとして送信します。プロジェクトのメンバートークンが必要です。",
+      "tags": [
+        "チーム",
+        "文書",
+        "承認"
+      ]
+    }
+  },
   "traelitex": {
     "en": {
       "name": "TRAELiteX",

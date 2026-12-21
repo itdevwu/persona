@@ -3,21 +3,17 @@ package teamdocs
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"net"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/nwverse/persona-extensions/extensions/team-documents/internal/testdb"
 )
 
 func TestStoreRevisionLifecycle(t *testing.T) {
@@ -308,52 +304,8 @@ func TestStoreReadWaitsForRevocation(t *testing.T) {
 
 func newStoreTest(t *testing.T) *Store {
 	t.Helper()
-	base := os.Getenv("PERSONA_TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("PERSONA_TEST_DATABASE_URL must point to local PostgreSQL")
-	}
-	config, err := pgxpool.ParseConfig(base)
-	if err != nil {
-		t.Fatal("invalid local test database configuration")
-	}
-	isLocal := func(host string) bool { return filepath.IsAbs(host) || net.ParseIP(host).IsLoopback() }
-	if !isLocal(config.ConnConfig.Host) {
-		t.Fatal("store tests require a loopback address or local Unix socket")
-	}
-	for _, fallback := range config.ConnConfig.Fallbacks {
-		if !isLocal(fallback.Host) {
-			t.Fatal("store tests require every database fallback to be local")
-		}
-	}
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	admin, err := pgx.ConnectConfig(ctx, config.ConnConfig.Copy())
-	if err != nil {
-		t.Fatal("could not connect to local test PostgreSQL")
-	}
-	t.Cleanup(func() { _ = admin.Close(context.Background()) })
-	schema := "teamdocs_test_" + strings.ToLower(rand.Text())
-	quoted := pgx.Identifier{schema}.Sanitize()
-	_, err = admin.Exec(ctx, `CREATE SCHEMA `+quoted)
-	requireStoreError(t, err, nil)
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := admin.Exec(ctx, `DROP SCHEMA `+quoted+` CASCADE`); err != nil {
-			t.Errorf("drop the test-owned schema: %v", err)
-		}
-	})
-	config.ConnConfig.RuntimeParams["search_path"] = quoted
-	config.ConnConfig.RuntimeParams["application_name"] = schema
-	config.MaxConns = 8
-	pool, err := pgxpool.NewWithConfig(ctx, config)
-	if err != nil {
-		t.Fatal("could not create isolated test pool")
-	}
-	t.Cleanup(pool.Close)
-	if err := pool.Ping(ctx); err != nil {
-		t.Fatal("could not connect the isolated test pool")
-	}
+	ctx := t.Context()
+	pool := testdb.Pool(t)
 	store := &Store{Pool: pool}
 	requireStoreError(t, store.Init(ctx), nil)
 	return store
