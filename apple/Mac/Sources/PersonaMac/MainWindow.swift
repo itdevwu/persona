@@ -68,7 +68,6 @@ final class MainWindow: NSObject, NSWindowDelegate {
                     self?.controller.openCompatibilityGuide()
                     return
                 }
-                if name == "search" { self?.focusSearch(); return }
                 if name == "toggleSidebar" { self?.toggleSidebar(); return }
                 guard let target = args.first?.asString else { return }
                 if name == "navigate" { self?.controller.navigate(routeName: target) }
