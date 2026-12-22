@@ -5,7 +5,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/buswire"
 )
 
 // agentRequest answers the hub's calls of the Agents business (assistantwire/agents.go) with s.
@@ -20,6 +19,10 @@ func (b *BusHub) agentRequest(ctx context.Context, s *Service, method string, de
 		params, err := s.AgentStartParams(ctx, p)
 		if err != nil {
 			return nil, err
+		}
+		if p.Plan != nil {
+			p.Params = params
+			return models.StartPlan(p, *note), nil
 		}
 		if *note != "" {
 			return map[string]any{"params": params, "launcher_note": *note}, nil
@@ -40,8 +43,11 @@ func (b *BusHub) agentRequest(ctx context.Context, s *Service, method string, de
 			return assistantwire.AgentManualTitleResult{Title: s.agentNaming().ManualTitle(ctx, p)}, nil
 		})
 	case assistantwire.MethodAgentExternalOrigin:
-		return handleBusRequest(ctx, assistantwire.AgentExternalOriginMethod, decode, func(ctx context.Context, p assistantwire.AgentExternalOriginParams) (buswire.None, error) {
-			return buswire.None{}, s.recordExternalAgentOrigin(ctx, p)
+		return handleBusRequest(ctx, assistantwire.AgentExternalOriginMethod, decode, s.recordExternalAgentOrigin)
+	case assistantwire.MethodAgentForks: // a new session carrying a visitor's session's conversation is none of theirs (session_checkpoints.go)
+		return handleBusRequest(ctx, assistantwire.AgentForksMethod, decode, func(ctx context.Context, p assistantwire.AgentForksParams) (assistantwire.AgentForksResult, error) {
+			_, forks := s.Forks(ctx, p.MachineID, p.SessionID)
+			return assistantwire.AgentForksResult{Forks: larkxComponent(s).OwnerForks(p, forks)}, nil // one it starts: under way (larkxdm/visitor_starts.go)
 		})
 	default: // MethodAgentTabName
 		return handleBusRequest(ctx, assistantwire.AgentTabNameMethod, decode, func(ctx context.Context, p assistantwire.AgentTabNameParams) (assistantwire.AgentTabNameResult, error) {

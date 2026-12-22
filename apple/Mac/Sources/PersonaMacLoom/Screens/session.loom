@@ -74,6 +74,8 @@ func leafName(p) {
 }
 func sessionStatus() = join(filter([leafName(info.cwd ?? ""), contextStatus(info.context_tokens, info.context_window)], s => s != ""), " · ")
 func sessionModel() = (info.launcher ?? "") != "" && (info.model ?? "") != "" ? "\(info.launcher) · \(info.model)" : (info.launcher ?? "") != "" ? info.launcher : (info.model ?? "")
+// The cards this session waits on, kept from the hub's whole list; a follow-up is held while one is open.
+func ownCard(c) = c.session_id == params.sid && c.machine_id == params.mid
 
 on appear() {
     // live items reach hubEvent only for the session this connection watches; leaving the screen stops it
@@ -89,7 +91,7 @@ on appear() {
         working = row?.state == "working"
         items = r[1].items ?? []
         hasMore = r[1].has_more == true
-        cards = r[2].interactions ?? []
+        cards = filter(r[2].interactions ?? [], c => ownCard(c))
         error = ""
         if !shownOnce || (scrollBox.fromBottom ?? 0) < 60 { scroll.to("items", "bottom") }
         shownOnce = true
@@ -150,7 +152,7 @@ exclusive on submit(id, body) {
                 cards = filter(cards, c => c.id != id)
                 resetCard()
             } else {
-                cards = r.interactions ?? []
+                cards = filter(r.interactions ?? [], c => ownCard(c))
             }
             error = ""
         } catch err {
@@ -265,8 +267,11 @@ exclusive on send() {
     let text = trim(draft)
     if text != "" {
         sending = true
+        let steer = hub.followUpSteer(params.mid, params.sid, text, count(cards) > 0)
+        let id = hub.clientID()
+        let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {
-            let r = await hub.post(base() + "/messages", ["text": text, "client_msg_id": hub.clientID()])
+            let r = await hub.post(base() + "/messages", body)
             draft = ""
             emit("appear")
         } catch err {

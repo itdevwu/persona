@@ -9,6 +9,16 @@ export const WIDGET_SNAPSHOT_VERSION: number = 1;
 export const WIDGET_TOP_TITLE_MAX_LEN: number = 120;
 export const WIDGET_TOKENS_MAX_LEN: number = 32;
 
+/** Re-sample the original epoch on every bind; never add a refresh interval to a previous reading. */
+export function countdownMs(targetEpochMs: number, nowMs: number): number {
+  if (!Number.isFinite(targetEpochMs) || !Number.isFinite(nowMs) || targetEpochMs <= 0 || nowMs < 0) return 0;
+  return Math.max(0, Math.floor(targetEpochMs - nowMs));
+}
+
+export function elapsedSinceMs(startedAtEpochMs: number, nowMs: number): number {
+  return startedAtEpochMs > 0 ? countdownMs(nowMs, startedAtEpochMs) : 0;
+}
+
 export interface WidgetSnapshot {
   version: number;
   needsYouCount: number;
@@ -36,7 +46,8 @@ export interface WidgetSnapshotInput {
 const SENSITIVE_VALUE_PATTERNS: RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._\-]{8,}/i,
   /\bsk-[A-Za-z0-9_\-]{8,}/i,
-  /\b(?:token|password|secret|apikey|api_key|cookie)\s*[:=]\s*\S+/i,
+  /\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}/i,
+  /["']?(?:token|password|pwd|passcode|secret|apikey|api_key|access_token|refresh_token|client_secret|cookie)["']?\s*[:=]\s*\S+/i,
   /https?:\/\/[^/\s:@]+:[^/\s@]+@/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i
 ];

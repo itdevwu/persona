@@ -1,109 +1,20 @@
-import { registerSnapshotTaskpool } from './support/session-snapshot-taskpool.mjs';
+import './support/client-model-host.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { registerHooks, stripTypeScriptTypes } from 'node:module';
-import { readFileSync, existsSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { readFileSync } from 'node:fs';
 import { stopClientTimers, testFixture, waitForRequest } from './support/test-resources.mjs';
 import { registerSidebarGroupHost } from './support/sidebar-group-host.mjs';
-import { resolveArkTSImport } from './support/arkts-import.mjs';
 
-registerHooks({
-  resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/PhoneInterfaceStyle')
-      return {url:new URL('../core/PhoneInterfaceStyle.ts',context.parentURL).href,shortCircuit:true};
-    if ((context.parentURL?.endsWith('/Compatibility.ets') || context.parentURL?.endsWith('/ClientModel.ets')) && specifier === '../core/ChatForwardWire')
-      return {url:new URL('../core/ChatForwardWire.ts',context.parentURL).href,shortCircuit:true};
-    if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === '../core/Markdown')
-      return {url:new URL('../core/Markdown.ts',context.parentURL).href,shortCircuit:true};
-    if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
-    if (specifier === '../core/SessionSnapshot' || context.parentURL?.endsWith('/SessionSnapshot.ts') && specifier === './TranscriptCache' || context.parentURL?.endsWith('/BotmuxSettings.ts') && specifier === './BotmuxPresentation' || context.parentURL?.endsWith('/WithdrawnMessages.ts') && specifier === './WireCompatibility') return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
-    if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
-    if (context.parentURL?.endsWith('/ClientModel.ets')) {
-      if (['./Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore', './HubRepository', './MutationStore', './Compatibility', './InteractionDecision', '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan', '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent', '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity', '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention', './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubModules', '../core/HubCompat', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit', '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/CountsView', '../core/NotificationSettings', '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch', '../core/SidebarNavigation', '../core/IntegrationsV2', '../core/LabsSettings', '../core/MultiComputerLaunch', '../core/ClaudeTakeover', '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet', '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue', '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins'].includes(specifier)) {
-        const base = new URL(specifier, context.parentURL);
-        return {url: base.href + (existsSync(new URL(base.href + '.ts')) ? '.ts' : '.ets'), shortCircuit: true};
-      }
-      return {url: 'client-boundary:' + specifier, shortCircuit: true};
-    }
-    if (context.parentURL?.endsWith('/AssistantView.ets')) {
-      if (specifier === '@kit.ArkTS') return {url:'client-boundary:'+specifier,shortCircuit:true};
-      if (specifier.startsWith('.')) { const base=new URL(specifier,context.parentURL); return {url:base.href+(existsSync(new URL(base.href+'.ts'))?'.ts':'.ets'),shortCircuit:true}; }
-    }
-    if (context.parentURL?.endsWith('/DemoRepository.ets') || context.parentURL?.endsWith('/DemoTransport.ets') || context.parentURL?.endsWith('/HubRepository.ets') || context.parentURL?.endsWith('/MutationStore.ets')) {
-      if (['./Wire','./TodoViewWire','./IDsWire','./HubRepository','./InteractionDecision','./MutationStore','./DemoTransport'].includes(specifier)) return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
-      if (specifier==='../core/StorageOwnership' || specifier==='../core/DemoRichMediaFixtures' || specifier==='../core/ClientLocale' || specifier==='../core/SupervisionFleet') return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-      return {url:'client-boundary:'+specifier,shortCircuit:true};
-    }
-    if (context.parentURL?.endsWith('/InboxWorkspace.ets') || context.parentURL?.endsWith('/TodoWorkspace.ets') || context.parentURL?.endsWith('/TodoHubView.ets') || context.parentURL?.endsWith('/TodoViewWire.ets') || context.parentURL?.endsWith('/TodoPhoneSections.ets') || context.parentURL?.endsWith('/PhoneTodoDetailEditor.ets') ||
-      context.parentURL?.endsWith('/MessageImage.ets') || context.parentURL?.endsWith('/RemoteDocument.ets')) {
-      if (specifier === '@kit.ArkTS' || specifier === '../platform/HubTransport') return {url:'client-boundary:'+specifier,shortCircuit:true};
-      if (specifier.startsWith('.')) return resolveArkTSImport(specifier, context.parentURL);
-    }
-    if((context.parentURL?.endsWith('/SessionArchive.ets') || context.parentURL?.endsWith('/SessionRelations.ets')||context.parentURL?.endsWith('/NavigationContext.ets')||context.parentURL?.endsWith('/ChatDraftStore.ets')||context.parentURL?.endsWith('/Compatibility.ets'))&&specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if(context.parentURL?.endsWith('/QuestionWorkspace.ets') && specifier==='./Wire')return {url:new URL('./Wire.ets',context.parentURL).href,shortCircuit:true};
-    if (context.parentURL?.endsWith('.ets') && (specifier === '../core/OutboundSenders' || specifier === '../core/ItemsLoadRecovery' || specifier === '../core/SupervisionFleet')) return {url:new URL(specifier+'.ts',context.parentURL).href,shortCircuit:true};
-    if(context.parentURL?.endsWith('/AgentAttention.ets') || context.parentURL?.endsWith('/AgentViews.ets') || context.parentURL?.endsWith('/InteractionDecision.ets')&&specifier.startsWith('.'))return {url:new URL(specifier+'.ets',context.parentURL).href,shortCircuit:true};
-    return next(specifier, context);
-  },
-  load(url, context, next) {
-    if (url.startsWith('client-boundary:')) return {format: 'module', shortCircuit: true, source: `
-      export const hilog={info(){}};
-      export class HttpFailure extends Error { constructor(status=0,codeOrUnknown=false,unknownOrPending=false,pending=false,userMessage='') { super(typeof codeOrUnknown==='string' && codeOrUnknown ? codeOrUnknown : 'synthetic failure'); this.status=status; this.code=typeof codeOrUnknown==='string' && codeOrUnknown ? codeOrUnknown : 'request_failed'; this.userMessage=userMessage; this.resultUnknown=typeof codeOrUnknown==='string'?unknownOrPending:codeOrUnknown; this.resultPending=typeof codeOrUnknown==='string'?pending:unknownOrPending; } }
-      export class HubTransport {constructor(config){globalThis.clientTestTransports?.push(config);} async request(...args){return globalThis.clientTestRequest(...args);} close(){} } export class EndpointConfig {constructor(baseUrl='',hubId='',token='',pin='',managerId='',alternateUrls=[]){Object.assign(this,{baseUrl,hubId,token,pin,managerId,alternateUrls});}} export class CredentialVault {}
-      export class LocalStore { data=new Map(); revision(){return 0;} accepts(){return true;} async put(k,v) {this.data.set(k,v);} async get(k) { return this.data.get(k)||''; } async remove(k){this.data.delete(k);} allowHub() {} async purgeHub(hub) {for(const key of this.data.keys())if(globalThis.clientIsHubStateKey(key,hub))this.data.delete(key);} }
-      export class HubRepository {} export class TranscriptModel { async open() {} close() {} } export class SessionWorkspace {}
-      export class SshTunnel { initialize(){} stop(){} async bind(client){this.client=client;} async acquire(){if(globalThis.clientSshAcquire)return globalThis.clientSshAcquire(this.client);return undefined;} async forget(){} }
-      export class KnowledgeRecording { static async forgetProfile(){} }
-      export const dictationPreference = {choice:"auto",last:"",load(){},remember(){}};
-      export const deviceLook = {async forgetHub(){}};
-      export class Pairing {
-        static async selectRoutes(candidates, _hubId, _manual, admit) {
-          const primary = candidates[0].url;
-          const url = globalThis.clientPairingAddress ? await globalThis.clientPairingAddress(primary) : primary;
-          if (!admit()) throw new Error('request_updated');
-          return { winner: candidates.find(candidate => candidate.url === url), attempts: [] };
-        }
-      } export class PairingTarget {} export class MutationRecord {} export class MutationStore { static forgetHub() {} }
-      export class ChatAttachments { static allowHub() {} static async forgetHub() {} static suppressStoredSnapshot(...args) {globalThis.clientAttachmentSuppressed?.push(args);} static async commitStoredSnapshot(...args) {globalThis.clientAttachmentCommits?.push(args);if(globalThis.clientAttachmentCommitGate)await globalThis.clientAttachmentCommitGate();} }
-      export function clearImagePreviews() {}
-      export const common = {};
-      export const bundleManager = { BundleFlag: { GET_BUNDLE_INFO_DEFAULT: 0 }, getBundleInfoForSelfSync: () => ({ versionCode: 1000000 }) };
-      export const preferences = { async getPreferences(){ return { getSync:()=>'', putSync(){}, async flush(){} }; } };
-      export const replyTranslationStore = { pauseAll(){}, resumeAll(){}, resetAll(){}, async loadLocalPrefs(){}, toggle(){}, retry(){}, async setDefaultReplyMode(){}, async fetchRemotePrefs(){ return { enabled:false, target:'zh-Hans', mail:true }; }, async saveRemotePrefs(){ return true; } };
-      export class ReplyTranslationOwner { constructor(scopeKey='', callDirect=async()=>({}), deviceId=async()=>'') { this.scopeKey=scopeKey; this.callDirect=callDirect; this.deviceId=deviceId; } }
-      export const url = {URL:{parseURL:value=>new URL(value)}};
-      export const util = {TextEncoder:class {static create(){return new this();}encodeInto(value){return new TextEncoder().encode(value);}},generateRandomUUID:()=> 'synthetic-operation-'+(++globalThis.clientTestUUID)};
-      export const tr = key => key; export const Strings = {refresh(){}}; export const i18n = {getSystemLanguage(){return 'zh-CN';},System:{setAppPreferredLanguage(value){globalThis.clientLanguageChanges?.push(value);}}};
-      export const segment = encodeURIComponent;
-      export const withSourceContext = text => text;
-      export const messageDisplay = text => text;
-      export const nativeNotifications = {async clear(){},features(){return ['elicitation'];}};
-      export const nativeLiveView = {async initialize(){},async receiveFleetEvent(){},async syncFromModel(){},async stopNow(){},setForeground(){}};
-      export function decodeContinuationState(){return undefined;}
-      export async function clearWidgetSnapshot(){}
-      export function scheduleWidgetSnapshotSync(){}
-      export const conversationTopicsStore = { forgetHub(){}, invalidate(){}, reconnect(){} };
-      export function parseReplyTokenUsage(){ return undefined; }
-      export class IndexedArchiveStore { allowHub(){} hubEpoch(){return 0;} scopeFor(h,m,e=0){return JSON.stringify([h,m,e]);} isOpen(){return false;} isScopeCurrent(){return true;} async open(){} async close(){} async purgeHub(){} async clearOnDemo(){} async search(){return [];} async indexConversations(){} async indexMessages(){} async indexKnowledge(){} }
-      export class LocalAiBridge { allowHub(){} async initialize(){} async release(){} async purgeHub(){} async indexImage(){return false;} async searchImages(){return [];} async answerFromArchive(){return {query:'',answer:'',engine:'extractive_fallback',citations:[],promptBytes:0,redactionCount:0,rejectedCrossScopeCount:0,truncated:false};} getDiagnostics(){return {localChatModelSupported:false,ragSupported:false,retrievalSupported:false,visionSearchSupported:false,activeRagEngine:'extractive_fallback',indexedImageCount:0,lastError:''};} }
-      export class ConfidentialVault { probeCapability(){return {capability:'SystemCapability.Security.ConfidentialSpace',capabilitySupported:false,enclaveAppConfigured:false,assetStoreReady:false,mode:'asset_store_fallback',lastProbeError:''};} async remove(){} async redactForLocalInference(_h,t){return {redactedText:t,redactionCount:0,categories:[],mode:'asset_store_fallback',enclaveUsed:false,fallbackReason:''};} }
-      export const nativePushKit = { diagnosticsSnapshot(){return {status:'idle',registered:false,hasToken:false,maskedToken:'',tokenLength:0,tokenFingerprint:'',lastCheckedAtMs:0,messageCount:0};}, async inspectToken(){return {status:'unavailable',registered:false,hasToken:false,maskedToken:'',tokenLength:0,tokenFingerprint:'',lastCheckedAtMs:0,messageCount:0};}, getTokenForCopy(){return '';} };
-    `};
-    if (url.endsWith('.ets')) return {format:'module', shortCircuit:true, source:stripTypeScriptTypes(readFileSync(new URL(url),'utf8').replace(/@ObservedV2\s*/g,'').replace(/@Trace\s+/g,''))};
-    return next(url, context);
-  }
-});
-registerSnapshotTaskpool();
-const {isHubStateKey}=await import('../entry/src/main/ets/core/StorageOwnership.ts');globalThis.clientIsHubStateKey=isHubStateKey;
 const contextReference=JSON.stringify({kind:'todo',id:'source',title:'Source'});
-globalThis.clientTestUUID=0;
 const { ClientModel } = await import('../entry/src/main/ets/models/ClientModel.ets');
 const createClient = testFixture(ClientModel, stopClientTimers);
 const { HubProfile, ResourceRow, Decision, ChatMessage } = await import('../entry/src/main/ets/models/Wire.ets');
 const { HttpFailure } = await import('client-boundary:../platform/HubTransport');
 const { InboxWorkspace } = await import('../entry/src/main/ets/models/InboxWorkspace.ets');
 const createInboxWorkspace = testFixture(InboxWorkspace, workspace => workspace.close());
-const { TodoWorkspace } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const { TodoWorkspace, taskManagerEntries, todoWorkspaceSource } = await import('../entry/src/main/ets/models/TodoWorkspace.ets');
+const { resolveTasksCapability } = await import('../entry/src/main/ets/core/TasksKernel.ts');
 const createTodoWorkspace = testFixture(TodoWorkspace, workspace => workspace.close());
 
 const {clientLocale,setClientLanguage}=await import('../entry/src/main/ets/core/ClientLocale.ts');
@@ -766,6 +677,7 @@ test('opening a transcript starts its history read without waiting for Hub decis
   model.repository.decisions=()=>decisions.promise;
   model.transcriptKey=model.target();
   let reads=0;
+  model.transcriptOwner=()=>true;
   model.transcript={latest(){reads++;return history.promise;},close(){}};
   const loading=model.showConversation(model.selected);
   assert.equal(reads,1);
@@ -793,6 +705,19 @@ test('a cached transcript preview publishes only into the selection that request
   model.selected = first;
   await model.restoreCachedTranscript(first);
   assert.deepEqual(seen, [['Local preview']]);
+});
+
+test('only a locally staged message notifies its composer, before transport starts', async () => {
+  const {model} = fixture();
+  const events = [];
+  const staged = () => { events.push('staged'); throw new Error('view detached'); };
+  model.repository.send = async () => { events.push('transport'); return {ok:true}; };
+  model.prepareMessageText = () => 'x'.repeat(100001);
+  assert.equal(await model.send(undefined, undefined, staged), false);
+  assert.deepEqual(events, []);
+  model.prepareMessageText = text => text;
+  assert.equal(await model.send(undefined, undefined, staged), true);
+  assert.deepEqual(events, ['staged', 'transport']);
 });
 
 test('send feedback belongs to the current input and distinguishes acceptance, transcript echo and actual reply', async () => {
@@ -970,6 +895,7 @@ test('the phone drawer reads current non-quiet open to-dos before opening the li
   const {model} = fixture();
   const reads = [], repo = {todos() { const result = deferred(); reads.push(result); return result.promise; }};
   const row = (id, extra={}) => ResourceRow.from({id,manager:'personal',...extra},'todo');
+  model.repository = repo;
   const refresh = () => model.refreshPhoneList('todo', repo, model.generation, model.scope(), false);
   const first = refresh(), concurrent = refresh();
   assert.equal(reads.length, 1);
@@ -1012,12 +938,14 @@ function heldFixture() {
 
 function heldDeleteView(model, translate = key => key) {
   const source = readFileSync(new URL('../entry/src/main/ets/components/Conversation.ets',import.meta.url),'utf8');
-  assert.match(source,/onClick\(\(\) => this\.confirmHeldDelete\(message\)\)\.id\('chat\.held\.cancel\.'/);
+  const hostSource = readFileSync(new URL('../entry/src/main/ets/components/ConversationInteractionHost.ets',import.meta.url),'utf8');
+  assert.match(source,/onCancelHeld:\s*\(target:\s*ChatMessage\):\s*void\s*=>\s*this\.confirmHeldDelete\(target\)/);
+  assert.match(hostSource,/onClick\(\(\) => this\.onCancelHeld\(this\.message\)\)\s*\.id\('chat\.held\.cancel\.'/);
   const method = source.match(/^  private confirmHeldDelete\(message: ChatMessage\): void \{[\s\S]*?^  \}/m);
   assert.ok(method);
   const View = new Function('tr','return '+stripTypeScriptTypes('class HeldView { '+method[0]+' }'))(translate);
   const view = new View();
-  view.model=model; view.sendCurrent=()=>true; view.revisionVisibilityRevision=1;
+  view.model=model; view.sendCurrent=()=>true; view.messages={revisionVisibilityRevision:1};
   view.getUIContext=()=>({showAlertDialog:dialog=>{view.dialog=dialog;}});
   return view;
 }
@@ -1048,7 +976,7 @@ test('held Agent native delete confirmation rechecks manager state, ownership an
     if(change==='row')update([held('x','failed','Not sent.')]);
     if(change==='removed')update([]);
     if(change==='reconnect')model.generation++;
-    if(change==='hidden-and-shown')view.revisionVisibilityRevision++;
+    if(change==='hidden-and-shown')view.messages.revisionVisibilityRevision++;
     if(change==='route')view.sendCurrent=()=>false;
     if(change==='read-only')update([entry],{read_only:true});
     if(change==='model')view.model=heldFixture().model;
@@ -2106,8 +2034,20 @@ test('demo answer and stop acknowledgements refresh the selected roster and reta
  assert.equal(model.sessions.find(row=>row.id===review.id).data().status,'interrupted');assert.equal(model.draft,'Keep this draft');assert.equal(model.sourceContext,'Keep this source');
 });
 
-test('the demo todo workspace projects its waiting agent and opens the linked plan',async()=>{
- const model=createClient();model.useDemo();const workspace=createTodoWorkspace();await workspace.open(model);
+test('the demo advertises Core Tasks alongside Personal To-dos and serves the waiting task', async () => {
+  const model = createClient();
+  model.useDemo();
+  assert.equal(todoWorkspaceSource(model), 'personal_todos');
+  assert.equal(resolveTasksCapability({ roster: taskManagerEntries(model), targetManager: 'demo' }).canWrite, true);
+  const detail = await model.repo().call('/api/v1/tasks/demo-todo-release');
+  assert.equal(detail.task.phase, 'needs_you');
+  assert.equal(detail.task.agents[0].session_id, 'demo-agent-review');
+});
+
+test('the legacy todo workspace projects its waiting agent and opens the linked plan',async()=>{
+ const model=createClient();model.useDemo();
+ model.managers = [ResourceRow.from({ id: 'demo', online: true }, 'manager')];
+ const workspace=createTodoWorkspace();await workspace.open(model);
  const waiting=workspace.items.find(todo=>todo.id==='demo-todo-release');assert.ok(waiting);assert.equal(workspace.state(waiting),'needs_you');
  await workspace.openRow(waiting);
  const agent=waiting.activeAgents()[0];assert.ok(agent);assert.equal(agent.sessionId,'demo-agent-review');
@@ -3050,6 +2990,42 @@ test('Codex takeover uses a fresh plan, confirms an active turn, and never sends
   }
 });
 
+test('generic takeover stays fail-closed for descriptor driver kind until the driver transport lands', async () => {
+  const {model} = fixture();
+  const row = model.selected;
+  const calls = [];
+  model.repository.call = async (path, method) => { calls.push([path, method]); return {}; };
+
+  // A descriptor-declared generic driver takeover must not be advertised through
+  // the Codex-only takeOverSession() transport (W7-2 adds the driver route).
+  row.raw = JSON.stringify({
+    agent: 'acme/bot',
+    driver: { family: 'acme/bot', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+  assert.equal(model.takeoverCanResume(), false);
+  assert.equal(await model.takeOverSession(false, async () => true, () => true), undefined);
+  assert.deepEqual(calls, []);
+
+  // The wired Codex transport remains advertised and usable.
+  row.raw = JSON.stringify({
+    agent: 'codex', source_kind: 'codex_history',
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), true);
+  assert.equal(model.takeoverCanResume(), true);
+
+  // A descriptor explicitly kinded driver but supported via the codex family is
+  // still not routed through the generic Codex offer unless kind is codex.
+  row.raw = JSON.stringify({
+    agent: 'codex',
+    driver: { family: 'codex', takeover: { supported: true, kind: 'driver' } },
+    capabilities: { read: true, takeover: { running: false, can_resume: true } }
+  });
+  assert.equal(model.takeoverOffered(), false);
+});
+
 test('the Codex start catalog exposes a named default and forwards the exact chosen ID', async () => {
   const {HubRepository} = await import('../entry/src/main/ets/models/HubRepository.ets');
   const {SessionModelCatalog} = await import('../entry/src/main/ets/models/Wire.ets');
@@ -3082,6 +3058,7 @@ test('a cold archived deep link restores its own family, including after the act
   const root={...child,session_id:'root',parent_session_id:''};
   model.selected=ResourceRow.from(child,'session'); model.selected.group=model.profile.id;
   model.features=['agent_session_archives'];
+  model.transcriptOwner=()=>true;
   model.transcript={latest:async()=>{}}; model.transcriptKey=model.target();
   const reads=[];
   model.repository={
@@ -3339,7 +3316,7 @@ test('opening an unseen session marks it seen optimistically via WS seen frame w
   await model.select(unread);
   assert.equal(model.sessions[0].state, 'idle', 'optimistic local update clears unread immediately');
   assert.equal(unread.state, 'unread', 'caller row remains immutable');
-  assert.deepEqual(wsFrames, [{ type: 'seen', machine_id: 'm1', session_id: 's-ws' }]);
+  assert.deepEqual(wsFrames, [{ type: 'seen', machine_id: 'm1', session_id: 's-ws', observed_at: '2026-12-01T00:00:00Z' }]);
   assert.equal(httpCalls.length, 0, 'WS send avoids immediate duplicate HTTP POST');
 
   // When WS send returns false, falls back immediately to POST /api/v1/sessions/{machine}/{session}/seen.
@@ -3358,7 +3335,7 @@ test('opening an unseen session marks it seen optimistically via WS seen frame w
   model.sessions = [jf];
   await model.select(jf);
   assert.equal(model.sessions[0].data().work.just_finished, false, 'optimistic update clears just_finished');
-  assert.deepEqual(httpCalls, [{ path: '/api/v1/sessions/m1/s-http/seen', method: 'POST', body: {} }]);
+  assert.deepEqual(httpCalls, [{ path: '/api/v1/sessions/m1/s-http/seen', method: 'POST', body: { observed_at: '2026-12-01T00:00:00Z' } }]);
   model.clearPendingSeen();
 });
 
@@ -3369,6 +3346,32 @@ test('chat export keeps tool names and arguments for both tool wire shapes', asy
   assert.equal(workExportText({ tool: 'Read', input: { path: 'a.txt' } }, results, 'Work'), 'Read\n{\n  "path": "a.txt"\n}\nok');
   assert.equal(workExportText({ tool_name: 'Grep', tool_input: {}, text: 'pattern' }, [], 'Work'), 'Grep\npattern');
   assert.equal(workExportText({ text: 'raw' }, [], 'Work'), 'Work\nraw');
+});
+
+test('GA assistant snapshots never expose a Core Tasks switch or send a disable request', async () => {
+  const model = createClient();
+  model.connected = true;
+  model.profile.manager = 'work';
+  model.rosterDefaultId = 'work';
+  model.managers = [ResourceRow.from({ id: 'work', online: true, tasks_contracts_v1: true }, 'manager')];
+  const calls = [];
+  model.repository = {
+    async call(path, method, body) {
+      calls.push({ path, method, body });
+      return { manager: 'work', tasks_kernel: true, labs_seen: body.labs_seen || [] };
+    }
+  };
+  const assistant = await model.refreshAssistantSettings();
+  assert.equal(assistant.tasks_kernel, true);
+  assert.equal(typeof model.setTasksKernel, 'undefined');
+  assert.equal(todoWorkspaceSource(model), 'core_tasks');
+  assert.equal(resolveTasksCapability({ roster: taskManagerEntries(model), targetManager: 'work' }).canWrite, false);
+  model.event(JSON.stringify({ type: 'assistant_settings', manager: 'work', settings: { tasks_kernel: false } }));
+  assert.equal(todoWorkspaceSource(model), 'core_tasks');
+  await model.markLabsSeen(['timeline_highlights']);
+  assert.deepEqual(calls.filter(call => call.method !== 'GET'), [
+    { path: '/api/v1/assistant?manager=work', method: 'PUT', body: { labs_seen: ['timeline_highlights'] } }
+  ]);
 });
 
 test('ClientModel saves scoped preferences independently of legacy workspace grouping and handles live updates', async () => {
@@ -3516,5 +3519,261 @@ test('ClientModel.updateHubAddresses and selectProfile support LAN http:// alter
     delete globalThis.clientTestTransports;
     delete globalThis.clientPairingAddress;
     delete globalThis.clientTestRequest;
+  }
+});
+
+test('background refresh preserves selected main conversation group and 5-element key, and openMain sets group on new main chat (#25821)', async () => {
+  const { model } = fixture();
+  model.connected = true;
+  model.profile.id = 'hub-main-25821';
+  model.profile.manager = 'personal';
+  model.features = [];
+
+  const mainRow = ResourceRow.from({ id: 'conv-main', title: 'Persona', machine_id: 'mac-1', session_id: 'conv-main', state: 'working' }, 'conversation');
+  mainRow.group = model.profile.id;
+  mainRow.manager = model.profile.manager;
+  model.selected = mainRow;
+  const initialKey = model.selected.key();
+  assert.deepEqual(JSON.parse(initialKey), ['hub-main-25821', 'conversation', 'personal', 'mac-1', 'conv-main']);
+
+  let snapshotCalls = 0;
+  model.repository.sessions = async () => [];
+  model.repository.machines = async () => [];
+  model.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      snapshotCalls++;
+      return {
+        main: 'conv-main',
+        machine_id: 'mac-1',
+        conversations: [
+          { id: 'conv-main', title: 'Persona', machine_id: 'mac-1', state: 'working' },
+          { id: 'conv-side', title: 'Side chat', machine_id: 'mac-1', state: 'idle' }
+        ]
+      };
+    }
+    return {};
+  };
+
+  await model.refresh();
+  assert.equal(snapshotCalls, 1);
+  assert.equal(model.conversations.length, 2);
+  for (const row of model.conversations) {
+    assert.equal(row.group, 'hub-main-25821', `conversation ${row.id} must carry profile.id as group`);
+  }
+  assert.equal(model.selected.group, 'hub-main-25821');
+  assert.equal(model.selected.key(), initialKey, 'background refresh must preserve the 5-element selected.key()');
+
+  // openMain() creating a brand-new main chat must also stamp row.group = profile.id.
+  const fresh = fixture().model;
+  fresh.connected = true;
+  fresh.profile.id = 'hub-new-25821';
+  fresh.profile.manager = 'personal';
+  fresh.features = [];
+  let created = false;
+  fresh.repository.sessions = async () => [];
+  fresh.repository.machines = async () => [];
+  fresh.repository.newConversation = async () => {
+    created = true;
+    const row = ResourceRow.from({ id: 'conv-fresh', machine_id: 'mac-2', session_id: 'conv-fresh' }, 'conversation');
+    row.manager = 'personal';
+    return row;
+  };
+  fresh.repository.call = async (path) => {
+    if (path === '/api/v1/assistant') {
+      return created
+        ? { main: 'conv-fresh', machine_id: 'mac-2', conversations: [{ id: 'conv-fresh', machine_id: 'mac-2', state: 'idle' }] }
+        : { main: '', machine_id: 'mac-2', conversations: [] };
+    }
+    return {};
+  };
+  fresh.select = async (row) => { fresh.selected = row; };
+  const opened = await fresh.openMain();
+  assert.equal(opened.group, 'hub-new-25821');
+  assert.deepEqual(JSON.parse(opened.key()), ['hub-new-25821', 'conversation', 'personal', 'mac-2', 'conv-fresh']);
+});
+
+test('W1b operationBlocked matches an unresolved /todos journal record against the /tasks action', () => {
+  const model = createClient();
+  model.unresolvedWrites = [
+    { id: 'j-accept', path: '/api/v1/todos/t1/accept?manager=work', method: 'POST', state: 'unknown' },
+    { id: 'j-handoff', path: '/api/v1/todos/t3/handoff', method: 'POST', state: 'pending' },
+    { id: 'j-patch', path: '/api/v1/todos/t4', method: 'PATCH', state: 'unknown' },
+    { id: 'j-session', path: '/api/v1/sessions/m/s/messages', method: 'POST', state: 'pending' }
+  ];
+  assert.equal(model.operationBlocked('/api/v1/tasks/t1/accept?manager=work'), true);
+  assert.equal(model.operationBlocked('/api/v1/tasks/t3/handoffs'), true);
+  assert.equal(model.operationBlocked('/api/v1/tasks/t4'), true);
+  // Canonical /tasks journal blocks the legacy spelling too.
+  model.unresolvedWrites = [{ id: 'j-retry', path: '/api/v1/tasks/t7/retry', method: 'POST', state: 'pending' }];
+  assert.equal(model.operationBlocked('/api/v1/todos/t7/retry'), true);
+  // Unrelated task / non-migrated path is not blocked.
+  assert.equal(model.operationBlocked('/api/v1/tasks/t99/accept'), false);
+  assert.equal(model.operationBlocked('/api/v1/sessions/m/s/other'), false);
+  assert.equal(model.operationBlocked('/api/v1/todos'), false);
+});
+
+test('Wave 63 R2: quiet PUT mutual lock, missing-field ack rollback, and 404 cache invalidation', async () => {
+  const model = createClient();
+  const cache = new Map();
+  model.profile = new HubProfile('w63-hub');
+  model.profile.hubId = 'local';
+  model.profile.manager = 'work';
+  model.connected = true;
+  model.demo = false;
+  model.generation = 1;
+  model.local = {
+    get: async (k) => cache.get(k) || '',
+    put: async (k, v) => { cache.set(k, v); },
+    remove: async (k) => { cache.delete(k); }
+  };
+  let resolveQuiet;
+  let putCalls = 0;
+  let nextResp = new Promise((r) => { resolveQuiet = r; });
+  model.repository = {
+    transport: { send: () => false },
+    call: async (path, method) => {
+      if (path === '/api/v1/agents/display-settings' && method === 'PUT') {
+        putCalls++;
+        return nextResp;
+      }
+      if (path === '/api/v1/agents/display-settings') {
+        throw new HttpFailure(404, 'not_found');
+      }
+      return {};
+    }
+  };
+  model.refresh = async () => {};
+
+  // Mutual exclusion: broad-hide PUT is rejected while quiet PUT is in flight; busy flag releases cleanly.
+  const quietP = model.setHideBackgroundUnread(true);
+  assert.equal(model.unreadQuietSaving, true);
+  assert.equal(await model.setHideAgentIntroducedUnread(true), false);
+  assert.equal(putCalls, 1);
+
+  // Older Hub returns 200 OK omitting hide_background_unread -> rolls back, marks unsupported, returns false.
+  resolveQuiet({});
+  assert.equal(await quietP, false);
+  assert.equal(model.unreadQuietSaving, false);
+  assert.equal(model.hideBackgroundUnread, false);
+  assert.equal(model.hideBackgroundUnreadSupported, false);
+
+  // Supported state -> refreshAgentsDisplay 404 overwrites persisted cache with '{}'.
+  const displayKey = model.agentsDisplayKey('w63-hub');
+  model.hideBackgroundUnreadSupported = true;
+  model.hideBackgroundUnread = true;
+  await model.persistAgentsDisplayCache('w63-hub');
+  assert.ok(cache.get(displayKey)?.includes('hide_background_unread'));
+  await model.refreshAgentsDisplay(model.repository, model.connectionGeneration(), model.scope());
+  assert.equal(model.hideBackgroundUnreadSupported, false);
+  assert.equal(cache.get(displayKey), '{}');
+
+  // R3 (Astra R2-P2-05) & R4 (Astra R3-P2-02): raw wire ack rejects lossy normalized echoes & verifies cache.
+  nextResp = { unread_quiet_prefixes: [] };
+  assert.equal(await model.setUnreadQuietPrefixes(['Build:']), false);
+  assert.deepEqual(model.unreadQuietPrefixes, []);
+  assert.equal(model.unreadQuietPrefixesSupported, true);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_prefixes, []);
+
+  nextResp = { unread_quiet_prefixes: ['Build:', 123] };
+  assert.equal(await model.setUnreadQuietPrefixes(['Build:']), false);
+  assert.deepEqual(model.unreadQuietPrefixes, ['Build:']);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_prefixes, ['Build:']);
+
+  nextResp = { unread_settle_hours: 24.4 };
+  assert.equal(await model.setUnreadSettleHours(24), false);
+  assert.equal(model.unreadSettleHours, 24);
+  assert.equal(JSON.parse(cache.get(displayKey)).unread_settle_hours, 24);
+
+  nextResp = { unread_settle_hours: -1 };
+  assert.equal(await model.setUnreadSettleHours(0), false);
+  assert.equal(model.unreadSettleHours, 0);
+  assert.equal(JSON.parse(cache.get(displayKey)).unread_settle_hours, 0);
+
+  nextResp = { unread_quiet_origins: ['unknown_origin'] };
+  assert.equal(await model.setUnreadQuietOrigins([]), false);
+  assert.deepEqual(model.unreadQuietOrigins, []);
+  assert.deepEqual(JSON.parse(cache.get(displayKey)).unread_quiet_origins, []);
+
+  nextResp = { hide_background_unread: false };
+  assert.equal(await model.setHideBackgroundUnread(true), false);
+  assert.equal(model.hideBackgroundUnread, false);
+  assert.equal(JSON.parse(cache.get(displayKey)).hide_background_unread, false);
+
+  // Unknown origin is rejected without issuing a PUT.
+  const callsBeforeOrigin = putCalls;
+  assert.equal(await model.setUnreadQuietOrigins(['unknown_origin']), false);
+  assert.equal(putCalls, callsBeforeOrigin);
+
+  // markSessionSeenOnOpen: individually tracked fake timers assert exact 4000ms delay, cancellation, and T2 skip.
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  const fakeTimers = [];
+  let nextTimerId = 1;
+  let httpSeenCalls = 0;
+  let refreshed = 0;
+  let resolveRefreshDone;
+  let refreshDone = new Promise((r) => { resolveRefreshDone = r; });
+  globalThis.setTimeout = (fn, delay) => {
+    const id = nextTimerId++;
+    fakeTimers.push({ id, fn, delay, cleared: false });
+    return id;
+  };
+  globalThis.clearTimeout = (id) => {
+    const entry = fakeTimers.find((t) => t.id === id);
+    if (entry) entry.cleared = true;
+  };
+  try {
+    model.repository.transport = { send: () => true };
+    model.repository.call = async (path, method) => {
+      if (path.endsWith('/seen') && method === 'POST') {
+        httpSeenCalls++;
+        return { ok: true, recorded: false };
+      }
+      return {};
+    };
+    model.refresh = async () => { refreshed++; resolveRefreshDone(); };
+    const t1Row = new ResourceRow();
+    t1Row.kind = 'session';
+    t1Row.machine = 'm1';
+    t1Row.session = 's1';
+    t1Row.id = 's1';
+    t1Row.state = 'unread';
+    t1Row.raw = JSON.stringify({ machine_id: 'm1', session_id: 's1', state: 'unread', updated_at: '2026-12-19T06:00:00Z' });
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    const firstTimer = fakeTimers[0];
+    assert.equal(firstTimer.delay, 4000);
+
+    // Replacing open cancels prior timer.
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    assert.equal(firstTimer.cleared, true);
+    const secondTimer = fakeTimers[1];
+    assert.equal(secondTimer.delay, 4000);
+
+    const t2Row = new ResourceRow();
+    t2Row.kind = 'session';
+    t2Row.machine = 'm1';
+    t2Row.session = 's1';
+    t2Row.id = 's1';
+    t2Row.state = 'unread';
+    t2Row.raw = JSON.stringify({ machine_id: 'm1', session_id: 's1', state: 'unread', updated_at: '2026-12-19T06:05:00Z' });
+    model.sessions = [t2Row];
+    secondTimer.fn();
+    assert.equal(httpSeenCalls, 0, 'stale T1 HTTP fallback must be skipped after T2 arrives');
+
+    // When no T2 arrived and HTTP /seen returns recorded: false, client refreshes deterministically.
+    refreshDone = new Promise((r) => { resolveRefreshDone = r; });
+    model.sessions = [t1Row];
+    model.markSessionSeenOnOpen(t1Row);
+    const thirdTimer = fakeTimers[2];
+    assert.equal(thirdTimer.delay, 4000);
+    thirdTimer.fn();
+    await refreshDone;
+    assert.equal(httpSeenCalls, 1);
+    assert.equal(refreshed, 1);
+  } finally {
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
   }
 });

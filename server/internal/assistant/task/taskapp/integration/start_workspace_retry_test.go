@@ -52,6 +52,14 @@ func newWorkspaceStartHub(home, repoRoot string) *workspaceStartHub {
 }
 
 func (h *workspaceStartHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (json.RawMessage, error) {
+	if p.Method == w.DeviceSessionItems {
+		var in struct {
+			SessionID string `json:"session_id"`
+		}
+		if json.Unmarshal(p.Params, &in) == nil && in.SessionID == "conv1" {
+			return json.RawMessage(`{"items":[{"role":"user","kind":"text","text":"Proceed"}]}`), nil
+		}
+	}
 	if p.Method == w.DeviceAssistantSend || p.Method == w.DeviceSessionSend || p.Method == w.DeviceSessionSendOnce {
 		var m map[string]any
 		_ = json.Unmarshal(p.Params, &m)
@@ -291,6 +299,7 @@ func TestWorkspaceBaseDirOccupancyWarningAndSupervisionDetail(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    t.Logf,
 	})
+	defer s.Close()
 
 	// 1. Dispatch Task A directly in <home>/workspace: verify advisory warning.
 	planOutA, err := runToolJSON(t, s, "conv1", "task_plan", map[string]any{
@@ -569,6 +578,7 @@ func TestFailedStartRetryNeverAttachesClosedTodoSession(t *testing.T) {
 		Modules: []modapi.Module{},
 		Logf:    t.Logf,
 	})
+	defer s.Close()
 
 	// Retry 1: start fails -> must leave 0 agents on Todo B (never attach closedSessID).
 	code, body := resumeHTTPJSON(t, s, http.MethodPost, "/api/v1/todos/"+todoBID+"/retry", map[string]any{})

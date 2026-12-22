@@ -49,6 +49,24 @@ func TestCgroupMemoryLimit(t *testing.T) {
 			"/cg/memory.max": "max", "/cg/a/memory.max": "1073741824", "/cg/a/b/memory.max": "max\n",
 		}, 1 << 30, true},
 		{"v2 child tighter than parent", "0::/a/b", cgroupTree{"/cg/a/memory.max": "1073741824", "/cg/a/b/memory.max": "536870912"}, 512 << 20, true},
+		{"v2 parent tighter than finite child", "0::/a/b", cgroupTree{
+			"/cg/memory.max": "max", "/cg/a/memory.max": "512", "/cg/a/b/memory.max": "1024",
+		}, 512, true},
+		{"v2 finite child under unlimited root", "0::/a", cgroupTree{
+			"/cg/memory.max": "max", "/cg/a/memory.max": "4096",
+		}, 4096, true},
+		{"v2 skip missing zero and sentinel limits", "0::/a/b/c", cgroupTree{
+			"/cg/memory.max": "1024", "/cg/a/memory.max": "0", "/cg/a/b/memory.max": "1152921504606846976",
+		}, 1024, true},
+		{"v2 all files missing", "0::/a/b", nil, 0, false},
+		{"v1 nested parent tighter than child", "4:memory:/a/b", cgroupTree{
+			"/cg/memory/a/memory.limit_in_bytes": "1024", "/cg/memory/a/b/memory.limit_in_bytes": "2048",
+		}, 1024, true},
+		{"hybrid prefers v1 even when v2 is tighter", "0::/a\n4:memory:/b", cgroupTree{
+			"/cg/a/memory.max": "512", "/cg/memory/b/memory.limit_in_bytes": "1024",
+		}, 1024, true},
+		{"reject parent traversal", "0::/a/../b", cgroupTree{"/cg/b/memory.max": "512", "/cg/memory.max": "1024"}, 0, false},
+		{"reject v1 escape", "4:memory:/../../a", cgroupTree{"/cg/memory/memory.limit_in_bytes": "1024"}, 0, false},
 		{"v2 no limit anywhere", "0::/a", cgroupTree{"/cg/a/memory.max": "max", "/cg/memory.max": "max"}, 0, false},
 		{"v1 memory controller", "5:cpu,cpuacct:/x\n4:memory:/docker/abc\n0::/", cgroupTree{
 			"/cg/memory/memory.limit_in_bytes":            "805306368",
@@ -61,7 +79,7 @@ func TestCgroupMemoryLimit(t *testing.T) {
 		{"relative path", "0::a", cgroupTree{"/cg/memory.max": "1073741824"}, 0, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, found := cgroupMemoryLimit("/cg", []byte(c.self), c.files.read)
+			got, found := CgroupMemoryLimit("/cg", []byte(c.self), c.files.read)
 			if got != c.want || found != c.found {
 				t.Fatalf("got %d %v, want %d %v", got, found, c.want, c.found)
 			}
@@ -240,6 +258,31 @@ func TestSnapshotStem(t *testing.T) {
 	} {
 		if stem, ok := snapshotStem(name); ok != want || ok && stem != "20261205T100000Z-assistant-7" {
 			t.Errorf("%s: %q %v, want %v", name, stem, ok, want)
+		}
+	}
+}
+
+func TestSharedContainerBudget(t *testing.T) {
+	const size = 4000 * mib
+	for _, tc := range []struct {
+		e       env
+		percent int64
+		gc      int
+	}{
+		{env{EnvSharedExtensions: "1"}, 60, 0},
+		{env{EnvSharedExtensions: "2"}, 50, 50},
+		{env{EnvSharedExtensions: "3"}, 40, 50},
+		{env{EnvSharedExtensions: "3", "GOGC": "off"}, 40, 0},
+		{env{EnvSharedExtensions: "3", "GOGC": "80"}, 40, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryPercent: "55"}, 55, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryMB: "1000"}, 25, 0},
+		{env{EnvSharedExtensions: "3", EnvMemoryMB: "0"}, 0, 0},
+		{env{EnvSharedExtensions: "3", "GOMEMLIMIT": "1GiB"}, 0, 0},
+		{env{EnvSharedExtensions: "invalid"}, 60, 0},
+	} {
+		limit, policy := softLimit(tc.e.lookup, size, t.Logf)
+		if limit != size/100*tc.percent || sharedGC(tc.e.lookup, policy) != tc.gc {
+			t.Errorf("%v: limit=%d policy=%q", tc.e, limit, policy)
 		}
 	}
 }

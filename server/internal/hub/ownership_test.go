@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,10 +27,11 @@ import (
 // fakeManager is a manager on the bus that answers every http.request with who it is and a list of one item of its
 // own under each list key, and every devices.call with who it is.
 type fakeManager struct {
-	id    string
-	bus   *rawBus
-	got   chan string // "METHOD path" of each http.request
-	hello assistantwire.Hello
+	id      string
+	bus     *rawBus
+	got     chan string // "METHOD path" of each http.request
+	accepts atomic.Int32
+	hello   assistantwire.Hello
 }
 
 func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, capabilities ...string) *fakeManager {
@@ -46,6 +48,7 @@ func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, c
 	f.bus = dialRawBusWith(t, srv, token, func(ctx context.Context, method string, params json.RawMessage) (any, error) {
 		switch method {
 		case extwire.MethodAccept:
+			f.accepts.Add(1)
 			out, _, err := x.Request(ctx, method, params)
 			return out, err
 		case assistantwire.MethodHTTP:
@@ -87,8 +90,7 @@ func (f *fakeManager) report(t *testing.T, mids ...string) {
 func ownershipGet(t *testing.T, h *Hub, srv *httptest.Server, method, path string, header map[string]string) (int, map[string]any) {
 	t.Helper()
 	req, _ := http.NewRequest(method, srv.URL+path, strings.NewReader("{}"))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
@@ -131,8 +133,7 @@ func TestModelOverrideWritesRelayToTheExplicitCapableManager(t *testing.T) {
 			t.Run(path+"/"+tc.name, func(t *testing.T) {
 				req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, srv.URL+path+tc.query, strings.NewReader(`{}`))
 				requireNoError(t, err)
-				req.Header.Set("Authorization", "Bearer "+tc.token)
-				req.Header.Set("Content-Type", "application/json")
+				req.Header = http.Header{"Authorization": {"Bearer " + tc.token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 				req.Header.Set(ManagerHeader, tc.manager)
 				req.Header.Set(assistantwire.RoleHeader, roleFull) // caller-supplied metadata does not elevate the watch
 				resp, err := srv.Client().Do(req)
@@ -257,7 +258,7 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	// Choosing also follows the card's manager, even if the request names another.
 	rev := askRev(proto.Question{Question: "Which option?", Options: []proto.QuestionOption{{Label: "First"}}})
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/interactions/ix-b/choose", strings.NewReader(`{"option":0,"rev":"`+rev+`"}`))
-	req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	req.Header.Set(ManagerHeader, assistantwire.AssistantID)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {

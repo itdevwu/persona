@@ -51,7 +51,7 @@ func checkModelProfile(p *ModelProfile, tierCount int, stored []StoredLauncher, 
 			return err
 		}
 		if !slices.Contains(ModelCategoryIDs, id) {
-			return i18n.Err("assistant-model_profiles.err_purpose", i18n.Args{"purpose": id, "purposes": strings.Join(ModelCategoryIDs, ", ")})
+			return i18n.Err("assistant-model_profiles.err_purpose", i18n.Args{"purpose": strconv.Quote(id), "purposes": strings.Join(ModelCategoryIDs, ", ")})
 		}
 		if b.ConfigDir != "" {
 			return i18n.Err("assistant-model_profiles.err_config_dir")
@@ -234,8 +234,14 @@ func checkModelTiers(tiers map[string]ModelTier, tierCount int, stored []StoredL
 		if _, ok := assistantwire.CanonicalCandidatePolicy(t.CandidatePolicy); !ok {
 			return i18n.Err("assistant-model_profiles.err_tier_candidate_policy", i18n.Args{"tier": name, "policy": t.CandidatePolicy})
 		}
+		if _, ok := assistantwire.CanonicalQuotaClass(t.QuotaClass); !ok {
+			return i18n.Err("assistant-model_profiles.err_tier_quota_class", i18n.Args{"tier": name, "class": t.QuotaClass})
+		}
 		if _, ok := assistantwire.CanonicalDelegationMode(t.DelegationMode); !ok {
 			return i18n.Err("assistant-model_profiles.err_role_delegation_mode", i18n.Args{"tier": name, "mode": t.DelegationMode})
+		}
+		if t.PipelineKind != "" && !t.PipelineKind.Valid() {
+			return i18n.Err("assistant-model_profiles.err_role_pipeline_kind", i18n.Args{"tier": name, "kind": string(t.PipelineKind)})
 		}
 		if name == assistantwire.SuperviseRole && (t.Readonly || t.Delegation() == assistantwire.DelegationModeAlways) {
 			return i18n.Err("assistant-model_profiles.err_role_system_constraint", i18n.Args{"tier": name})

@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/collabwire"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -40,6 +41,7 @@ type Recording interface {
 }
 
 type Assistant interface {
+	DispatchCollabTurn(context.Context, collabwire.TurnDispatchRequest, func(context.Context) error) (collabwire.TurnDispatchOutput, error)
 	Cards
 	SecretFill
 	Recording
@@ -49,6 +51,14 @@ type Peers struct {
 	host       atomic.Pointer[generation]
 	report     func(error)
 	runDevices func(context.Context) error
+	startGate  <-chan struct{}
+}
+
+// SetStartGate delays launching devices and extension hosts until ready closes (Stage-B post-Confirm).
+func (peers *Peers) SetStartGate(ready <-chan struct{}) {
+	if peers != nil {
+		peers.startGate = ready
+	}
 }
 
 type generation struct {
@@ -66,6 +76,7 @@ func New(opts devices.Options, report func(error)) (*Peers, *devices.Devices) {
 func (peers *Peers) NewExtensions(opts extmgr.Options, bus LocalBus, assistant Assistant) *extmgr.Manager {
 	defer peers.contain()
 	opts.Assistant, opts.AssistantEvent, opts.Connected = bus.Answer, bus.TellLocal, bus.Connected
+	opts.DispatchCollabTurn = assistant.DispatchCollabTurn
 	opts.Ask, opts.AskPrepared = assistant.AskCard, assistant.AskPreparedCard
 	opts.SecretFillReady, opts.ApproveSecretFill = assistant.SecretFillReady, assistant.ApproveSecretFill
 	opts.AssistantSocket, opts.RecordingCapture = assistant.ServeSocket, assistant.RecordingCapture
@@ -88,17 +99,32 @@ func (peers *Peers) Run(ctx context.Context, stop context.CancelFunc, assistant 
 		cancel()
 		joined.Wait()
 	}()
-	joined.Go(func() { _ = peers.runDevices(lifetime) })
-	if current := peers.host.Load(); current != nil {
-		joined.Go(func() {
-			defer peers.contain()
-			defer peers.host.CompareAndSwap(current, nil)
-			err := current.run(lifetime)
-			if lifetime.Err() == nil {
-				if err == nil {
-					err = errors.New("extension host exited unexpectedly")
+	startPeers := func() {
+		joined.Go(func() { _ = peers.runDevices(lifetime) })
+		if current := peers.host.Load(); current != nil {
+			joined.Go(func() {
+				defer peers.contain()
+				defer peers.host.CompareAndSwap(current, nil)
+				err := current.run(lifetime)
+				if lifetime.Err() == nil {
+					if err == nil {
+						err = errors.New("extension host exited unexpectedly")
+					}
+					peers.report(err)
 				}
-				peers.report(err)
+			})
+		}
+	}
+	if peers.startGate == nil {
+		startPeers()
+	} else {
+		joined.Go(func() {
+			select {
+			case <-peers.startGate:
+				if lifetime.Err() == nil {
+					startPeers()
+				}
+			case <-lifetime.Done():
 			}
 		})
 	}

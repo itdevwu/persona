@@ -47,9 +47,10 @@ const (
 // liveBook is what was told the hub last, and the needs-you arrays LinkCovers and the root's tests reuse (Loop
 // keeps its own). Whether the hub has the counts view is the root's (counts_view.go).
 type liveBook struct {
-	mu     sync.Mutex
-	sent   string
-	signal chan struct{}
+	mu       sync.Mutex
+	sent     string
+	forceGen uint64
+	signal   chan struct{}
 
 	roundMu sync.Mutex
 	round   fleetRound
@@ -73,6 +74,7 @@ func (c *Component) LiveChanged(force bool) {
 	if force {
 		c.book.mu.Lock()
 		c.book.sent = ""
+		c.book.forceGen++
 		c.book.mu.Unlock()
 		c.host.ForgetCountsTold()
 	}
@@ -100,7 +102,13 @@ func (c *Component) Loop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-sig:
-			time.Sleep(100 * time.Millisecond)
+			debounce := time.NewTimer(100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				debounce.Stop()
+				return
+			case <-debounce.C:
+			}
 			if lists == nil {
 				lists = map[string][]proto.Session{}
 			}
@@ -126,13 +134,16 @@ func (c *Component) tellLive(st assistantwire.FleetState) {
 	l := &c.book
 	l.mu.Lock()
 	same := l.sent == string(b)
+	gen := l.forceGen
 	l.mu.Unlock()
 	if same {
 		return
 	}
 	if c.host.Hub().Tell(assistantwire.EventFleetLive, rpc.Marshaled(b)) == nil { // json.Marshal's bytes: into the line as they are
 		l.mu.Lock()
-		l.sent = string(b)
+		if l.forceGen == gen {
+			l.sent = string(b)
+		}
 		l.mu.Unlock()
 	}
 }
@@ -158,14 +169,15 @@ func (c *Component) fleetInputsInto(kept map[string][]proto.Session) ([]Input, [
 // outside agents preserves the Live Activity's side folds and the Agents badge's keys and held rows.
 func (c *Component) fleetInputsForRound(kept map[string][]proto.Session, quiet *[]Input) ([]Input, []proto.Interaction, map[string]bool) {
 	machines := c.host.FleetMachines()
+	read := c.host.ReadRound()
 	lists := make([][]proto.Session, len(machines))
 	n := 0
 	for i, m := range machines {
 		// A machine listed twice would decorate into the same array twice: only its first list is kept.
 		if kept == nil || slices.ContainsFunc(machines[:i], func(o Machine) bool { return o.id == m.id }) {
-			lists[i] = c.host.DecoratedInto(m.id, nil)
+			lists[i] = read.DecoratedInto(m.id, nil)
 		} else {
-			lists[i] = c.host.DecoratedInto(m.id, kept[m.id])
+			lists[i] = read.DecoratedInto(m.id, kept[m.id])
 			keepList(kept, m.id, lists[i])
 		}
 		n += len(lists[i])
@@ -196,7 +208,7 @@ func (c *Component) fleetInputsForRound(kept map[string][]proto.Session, quiet *
 			})
 		}
 	}
-	ixs, told := c.host.VisiblePendingCards()
+	ixs, told := read.VisiblePendingCards()
 	return agents, ixs, told
 }
 
@@ -604,7 +616,7 @@ func backgroundDetail(l i18n.Lang, sess *proto.Session) string {
 		counts := fmt.Sprintf(" · %d/%d", w.AgentsDone, w.AgentsStarted)
 		return textfmt.Clip(strings.Join(parts, " · "), max(fleetDetailMax-utf8.RuneCountInString(counts), 0)) + counts
 	}
-	n := len(sess.Background)
+	n := sess.BlockingBackgroundCount()
 	for _, a := range sess.Subagents {
 		if a.Running {
 			n++

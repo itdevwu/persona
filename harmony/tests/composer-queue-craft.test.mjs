@@ -74,8 +74,13 @@ test('extractComposerQueue aligns with Hub queued_relayed, capabilities.queue_se
       items: [],
       ownCount: 0,
       relayedCount: 0,
+      unconfirmedCount: 0,
+      sendableOwnCount: 0,
+      awaitingProjectionCount: 0,
       preview: '',
-      steersQueue: false
+      steersQueue: false,
+      editableQueue: true,
+      reordersQueue: false
     });
   }
 
@@ -255,7 +260,7 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(strip.includes("id('composer.queue.strip')"));
   assert.ok(strip.includes("id('composer.queue.toggle')"));
   assert.ok(strip.includes("id('composer.queue.send_now')"));
-  assert.ok(strip.includes('this.queue.steersQueue && this.queue.ownCount > 0'));
+  assert.ok(strip.includes('canSendQueueNow(this.queue)'));
   assert.ok(strip.includes("id('composer.queue.list')"));
   assert.ok(strip.includes('Colors.divider'));
   assert.ok(strip.includes('Motion.state'));
@@ -268,13 +273,14 @@ test('ComposerTopStrip, Conversation, MarkdownText, WorkStepsCard, and localized
   assert.ok(syncFeedMatch);
   assert.doesNotMatch(syncFeedMatch[0], /this\.model\.demo/);
   assert.ok(conversation.includes('ComposerTopStrip'));
-  assert.ok(conversation.includes('extractComposerQueue'));
+  assert.ok(read('models/ConversationDecisionDockModel.ets').includes('extractComposerQueue'));
   assert.ok(conversation.includes('this.model.conversations'));
   assert.ok(conversation.includes('this.model.sessions'));
+  const convBundle = conversation + '\n' + read('components/ConversationControllers.ets');
   assert.ok(conversation.includes('queueSendNowTarget'));
-  assert.ok(conversation.includes('/queue/send-now'));
-  assert.ok(conversation.includes('owner.reportError(error as Error)'));
-  assert.ok(conversation.includes('toastCenter.error(tr('));
+  assert.ok(convBundle.includes('/queue/send-now'));
+  assert.ok(convBundle.includes('owner.reportError(error as Error)'));
+  assert.ok(convBundle.includes('toastCenter.error(tr('));
 
   // MarkdownText: async pasteboard + disposed guard + wrappedCodeKeys cleanup/pruning
   assert.ok(markdown.includes('wrappedCodeKeys'));
@@ -534,4 +540,126 @@ test('the delivery button stays on one line and the waiting count stays with its
     const copy = JSON.parse(readFileSync(file, 'utf8')).string.find(row => row.name === 'relay_waiting');
     assert.ok(!copy.value.endsWith('{count}'));
   }
+});
+
+test('DemoRepository new-segment replay preserves nextEpoch, validates machine_id, and isolates op kind', async () => {
+  const repo = new DemoRepository();
+  const roster = repo.roster();
+  const target = roster.conversations.find((c) => c.id !== 'demo-main') || roster.conversations[0];
+  assert.ok(target);
+  const cid = target.session || target.id;
+  const machine = target.machine || 'demo-mac';
+  await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/segments?manager=demo&machine_id=${encodeURIComponent(machine)}`, 'GET');
+  await repo.call('/api/v1/assistant/segments?manager=demo', 'PUT', { enabled: true });
+
+  // Wrong machine_id rejected with 400
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: 'wrong-machine', operation_id: 'seg-op-bad', expected_epoch: 1, carry: 'summary'
+    }),
+    (err) => err.status === 400 && err.code === 'invalid_machine_id'
+  );
+
+  const first = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'summary'
+  });
+  assert.equal(first.phase, 'active');
+  assert.equal(first.epoch, 2);
+
+  // Idempotent replay returns resulting epoch 2 (not stale expected_epoch 1)
+  const replay = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'summary'
+  });
+  assert.equal(replay.phase, 'active');
+  assert.equal(replay.epoch, 2);
+
+  // Mismatched carry on same opId rejected with 409 operation_conflict
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'seg-op-1', expected_epoch: 1, carry: 'none'
+    }),
+    (err) => err.status === 409 && err.code === 'operation_conflict'
+  );
+
+  // Next independent segment succeeds using recovered epoch 2
+  const second = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+    machine_id: machine, operation_id: 'seg-op-2', expected_epoch: 2, carry: 'none'
+  });
+  assert.equal(second.epoch, 3);
+
+  // Stale epoch on a fresh operation ID rejected with 409
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'seg-op-stale', expected_epoch: 2, carry: 'summary'
+    }),
+    (err) => err.status === 409
+  );
+
+  // Model-switch operation ID cannot replay as a new-segment operation (op_kind isolation)
+  const swOp = await repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/switch`, 'POST', {
+    machine_id: machine, operation_id: 'switch-op-iso', expected_epoch: 3, launcher: 'claude-team'
+  });
+  assert.ok(swOp.operation_id);
+  await assert.rejects(
+    () => repo.call(`/api/v1/assistant/conversations/${encodeURIComponent(cid)}/new-segment`, 'POST', {
+      machine_id: machine, operation_id: 'switch-op-iso', expected_epoch: 3, carry: 'summary'
+    }),
+    (err) => err.status === 409 && err.code === 'operation_conflict'
+  );
+});
+
+test('extractComposerQueue disables queue mutations on read_only/identity_conflict/archived/deleted sessions and preserves surrogate pairs in preview', () => {
+  // 1. read_only: true disables steering/editing/reordering even when capabilities.send or legacy pane flags are present
+  const readOnlyLegacy = extractComposerQueue({
+    queued: ['Queued note'],
+    read_only: true,
+    pane_id: 'pane-1',
+    agent: 'claude'
+  });
+  assert.equal(readOnlyLegacy.steersQueue, false, 'read_only session must not steer queue');
+  assert.equal(readOnlyLegacy.editableQueue, false, 'read_only session must not allow editing queue');
+  assert.equal(readOnlyLegacy.reordersQueue, false, 'read_only session must not allow reordering queue');
+
+  // 2. source_kind === identity_conflict overrides capabilities.send/queue_edit/queue_send_now (Domain.ts parity)
+  const conflict = extractComposerQueue({
+    queued: ['Queued note'],
+    source_kind: 'identity_conflict',
+    capabilities: { send: true, queue_edit: true, queue_send_now: true }
+  });
+  assert.equal(conflict.steersQueue, false);
+  assert.equal(conflict.editableQueue, false);
+  assert.equal(conflict.reordersQueue, false);
+
+  // 3. archived and deleted sessions cannot mutate queue
+  for (const flag of [{ archived: true }, { deleted: true }]) {
+    const state = extractComposerQueue({
+      queued: ['Queued note'],
+      assistant: true,
+      capabilities: { send: true, queue_edit: true, queue_send_now: true },
+      ...flag
+    });
+    assert.equal(state.steersQueue, false);
+    assert.equal(state.editableQueue, false);
+    assert.equal(state.reordersQueue, false);
+  }
+
+  // 4. Explanatory read_only_reason alone (with read_only: false) must NOT disable writable sessions
+  const writableWithNotice = extractComposerQueue({
+    queued: ['Queued note'],
+    source_kind: 'codex_app_server',
+    read_only: false,
+    read_only_reason: 'external_origin_notice',
+    capabilities: { send: true, queue_edit: true, queue_send_now: true }
+  });
+  assert.equal(writableWithNotice.steersQueue, true);
+  assert.equal(writableWithNotice.editableQueue, true);
+  assert.equal(writableWithNotice.reordersQueue, true);
+
+  // 5. Preview truncation must not split a UTF-16 surrogate pair at maxLength - 1 (139)
+  const emojiBoundary = 'a'.repeat(138) + '😀' + 'z';
+  const truncated = extractComposerQueue({ queued: [emojiBoundary] });
+  assert.equal(truncated.preview.endsWith('…'), true);
+  const beforeEllipsis = truncated.preview.charCodeAt(truncated.preview.length - 2);
+  assert.equal(beforeEllipsis >= 0xd800 && beforeEllipsis <= 0xdbff, false, 'preview must not end with an unpaired high surrogate before ellipsis');
+  assert.equal(truncated.preview, 'a'.repeat(138) + '…');
 });

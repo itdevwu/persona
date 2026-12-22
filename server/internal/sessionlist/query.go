@@ -74,6 +74,12 @@ func (i *Index) Query(options Options) (Page, error) {
 		if o.Summary {
 			value = e.value.item.Summary
 		}
+		if fold := e.value.item.Fold; o.ProjectUnread && fold != nil && fold.UnreadDisplay != nil {
+			value = fold.UnreadDisplay.full
+			if o.Summary {
+				value = fold.UnreadDisplay.summary
+			}
+		}
 		p.Sessions = append(p.Sessions, clone(value))
 		if e.added {
 			p.Added = append(p.Added, e.id)
@@ -188,6 +194,13 @@ func (o Options) MatchesExact(item Item, owner string) bool {
 	return valid.filters().matches(&record{item: item, search: normalizeQ(item.SearchText), owner: owner})
 }
 
+func (f filters) introduced(v *Item) bool {
+	if f.ProjectUnread && v.Fold != nil && (v.Fold.UnreadDisplay != nil || v.Fold.BackgroundUnreadSet) {
+		return v.Fold.BackgroundUnread
+	}
+	return v.AgentIntroduced
+}
+
 func (f filters) matches(r *record) bool {
 	if r == nil {
 		return false
@@ -196,7 +209,7 @@ func (f filters) matches(r *record) bool {
 	todo := v.todo()
 	paneSource := f.paneSource(v)
 	return (f.ID != "" || f.IncludeHidden || !v.HiddenByDirectory) && (f.ID == "" || f.ID == v.ID) && (!f.NoPrivate || !v.Private) &&
-		(!f.AgentsOnly || (!v.Assistant && !v.Private)) &&
+		(!f.AgentsOnly || ((!v.Assistant || v.listedInAgents()) && !v.Private)) &&
 		(!f.Roots || !v.hiddenByRoots(f.CrossMachineHierarchy)) &&
 		(f.Under == "" || v.matchesUnder(f.UnderMachine, f.Under)) &&
 		(f.State == "" || f.State == stateOf(v, f.Roots, f.CrossMachineHierarchy)) &&
@@ -211,7 +224,8 @@ func (f filters) matches(r *record) bool {
 		(f.ExcludePaneSource == "" || f.ExcludePaneSource != paneSource) &&
 		(f.Waiting == "" || (f.Waiting == "1") == waitingOf(v, f.Roots, f.CrossMachineHierarchy)) &&
 		(f.JustFinished == "" || (f.JustFinished == "1") == justFinishedOf(v, f.Roots, f.CrossMachineHierarchy)) &&
-		(f.AgentIntroduced == "" || (f.AgentIntroduced == "1") == v.AgentIntroduced) &&
+		(f.BackgroundUnread == "" || (f.BackgroundUnread == "1") == v.backgroundUnread()) &&
+		(f.AgentIntroduced == "" || (f.AgentIntroduced == "1") == f.introduced(&v)) &&
 		(f.Manager == "" || f.Manager == r.owner) &&
 		(f.Provider == "" || f.Provider == v.Provider) &&
 		(f.Providers == "" || inProviders(f.Providers, v.Provider)) &&
@@ -307,7 +321,7 @@ func (f filters) paneSource(v Item) string {
 func addCount(c *Counts, v Item, f filters, delta int) {
 	c.Total += delta
 	state := stateOf(v, f.Roots, f.CrossMachineHierarchy)
-	if f.Roots && !v.Assistant && state != "offline" {
+	if f.Roots && (!v.Assistant || v.listedInAgents()) && state != "offline" {
 		c.ActiveAgentsByMachine[v.Machine] += delta
 		if c.ActiveAgentsByMachine[v.Machine] == 0 {
 			delete(c.ActiveAgentsByMachine, v.Machine)
@@ -325,7 +339,10 @@ func addCount(c *Counts, v Item, f filters, delta int) {
 	if justFinishedOf(v, f.Roots, f.CrossMachineHierarchy) {
 		c.JustFinished += delta
 	}
-	if state == "unread" && v.AgentIntroduced {
+	if state == "unread" && v.backgroundUnread() {
+		c.BackgroundUnread += delta
+	}
+	if state == "unread" && f.introduced(&v) {
 		c.AgentIntroducedUnread += delta
 	}
 	for _, pair := range []struct {

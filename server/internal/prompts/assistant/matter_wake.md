@@ -1,0 +1,1 @@
+{{if .Escalated}}{{.Count}} open tasks still have no next step after 30 minutes. Check with their supervisors.{{else}}This task has no active next step. Check progress and arrange a continuation.{{end}} Use {{outputLanguage .Language}} for owner-facing text.

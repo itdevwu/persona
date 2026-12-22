@@ -61,6 +61,38 @@ state todoRows = []
 state tray = ""
 state showPlanned = false
 
+state collaborationRoles = false
+state todos = []
+state pipelineOpen = false
+state selectedPipelineId = ""
+state swapRoles = []
+state swapping = false
+
+// Role-orchestration pipeline helpers (Labs: collaboration_roles).
+func isMainChat() = selected.is_main == true || (selected.session_id != "" && selected.session_id == first(chats)?.session_id)
+func pipeActive(t) = t.role_pipeline != nil && t.role_pipeline?.state != "completed" && t.role_pipeline?.state != "cancelled"
+func pipeMatchesManager(t) = (t.manager ?? "") == "" || (selected.manager ?? "") == "" || t.manager == selected.manager
+func pipeMatchesChat(t) = isMainChat() || t.effective_direction_id == selected.session_id || t.direction_id == selected.session_id || t.supervision?.supervisor == selected.session_id || t.origin == selected.session_id
+func scopedPipes() = collaborationRoles ? filter(todos, t => pipeActive(t) && pipeMatchesManager(t) && pipeMatchesChat(t)) : []
+func urgentPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "needs_user")
+func reworkPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "rework")
+func runningPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "running")
+func readyPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "ready")
+func reviewPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "pending_review")
+func firstPipe() = first(urgentPipes()) ?? first(reworkPipes()) ?? first(runningPipes()) ?? first(readyPipes()) ?? first(reviewPipes()) ?? first(scopedPipes())
+func activeSinglePipe() = count(scopedPipes()) == 1 ? firstPipe() : first(filter(scopedPipes(), t => t.id == selectedPipelineId))
+func stageKindLabel(kind) = kind == "investigate" ? l10n("Pipeline.Kind.investigate") : kind == "design" ? l10n("Pipeline.Kind.design") : kind == "implement" ? l10n("Pipeline.Kind.implement") : kind == "verify" ? l10n("Pipeline.Kind.verify") : kind == "review" ? l10n("Pipeline.Kind.review") : kind == "custom" ? l10n("Pipeline.Kind.custom") : l10n("Pipeline.Stage")
+func pipeStateLabel(st) = st == "needs_user" ? l10n("Pipeline.NeedsYou") : st == "rework" ? l10n("Pipeline.Rework") : st == "running" ? l10n("Pipeline.Running") : st == "ready" ? l10n("Pipeline.Queued") : st == "pending_review" ? l10n("Pipeline.PendingReview") : st == "completed" ? l10n("Pipeline.Completed") : l10n("Pipeline.Stage")
+func pipeStateTone(st) = st == "needs_user" ? "red" : st == "rework" ? "orange" : (st == "completed" || st == "pending_review") ? "green" : st == "ready" ? "secondary" : "accent"
+func seatStateLabel(st) = st == "passed" ? l10n("Pipeline.Seat.passed") : st == "changes" ? l10n("Pipeline.Seat.changes") : st == "failed" ? l10n("Pipeline.Seat.failed") : st == "running" ? l10n("Pipeline.Seat.running") : l10n("Pipeline.Seat.pending")
+func seatStateTone(st) = st == "passed" ? "green" : st == "changes" ? "orange" : st == "failed" ? "red" : st == "running" ? "accent" : "secondary"
+func currentStageOf(rp) = first(filter(rp.stages ?? [], s => s.current == true)) ?? first(slice(rp.stages ?? [], rp.current ?? 0, (rp.current ?? 0) + 1))
+func pipeStepText(rp) = "\((rp.current ?? 0) + 1)/\(rp.total ?? count(rp.stages ?? []))"
+func pipeCapsuleText() = count(scopedPipes()) == 1 ? pipeSingleCapsule(firstPipe().role_pipeline) : count(urgentPipes()) > 0 ? l10n("Pipeline.CountNeedsYou", count(scopedPipes()), count(urgentPipes())) : count(reworkPipes()) > 0 ? l10n("Pipeline.CountRework", count(scopedPipes()), count(reworkPipes())) : l10n("Pipeline.Count", count(scopedPipes()))
+func pipeSingleCapsule(rp) = rp.state == "completed" ? "\(l10n("Pipeline.Completed")) · \(rp.total ?? 1)/\(rp.total ?? 1)" : rp.state == "pending_review" ? "\(l10n("Pipeline.PendingReview")) · \(rp.total ?? 1)/\(rp.total ?? 1)" : rp.state == "needs_user" ? "\(l10n("Pipeline.NeedsYou")) · \(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))" : rp.state == "rework" ? "\(l10n("Pipeline.Rework")) · \(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))" : rp.state == "ready" ? "\(l10n("Pipeline.Queued")) · \(pipeStepText(rp))" : "\(stageKindLabel(currentStageOf(rp)?.kind ?? "")) \(pipeStepText(rp))"
+func roleTag(slug) = slug == "" ? "" : "@\(replace(slug, "@", ""))"
+func currentRoleOf(rp) = currentStageOf(rp)?.role ?? ""
+
 // The chat's transcript is the session's items (proto.Item), drawn as the web's chat draws them (Shared/chat.loom): the
 // user's words in bubbles, a turn's work folded into one row that opens to its steps, the final answer as Markdown.
 func rows() = chatRows(items, selected.state == "working", "", hasMore)
@@ -229,6 +261,8 @@ on selectChat(chat) {
         emit("resetCard")
     }
     selected = chat
+    pipelineOpen = false
+    selectedPipelineId = ""
     app.selectPromptConversation(chat.machine_id, chat.session_id, chat.manager ?? "")
     emit("loadItems")
 }
@@ -249,8 +283,75 @@ on appear() {
             chats.append(requestedChat)
             emit("selectChat", requestedChat)
         }
+        emit("loadPipelines")
     } catch err {
         error = str(err)
+    }
+}
+
+on loadPipelines() {
+    try {
+        let cfg = await hub.get("/api/v1/assistant")
+        let enabled = cfg?.collaboration_roles == true
+        collaborationRoles = enabled
+        if enabled {
+            let list = await hub.get("/api/v1/todos")
+            todos = list?.todos ?? []
+        } else {
+            todos = []
+            pipelineOpen = false
+            selectedPipelineId = ""
+        }
+    } catch _ {
+        collaborationRoles = false
+        todos = []
+    }
+}
+
+on togglePipelineDock() {
+    pipelineOpen = !pipelineOpen
+    if pipelineOpen && count(scopedPipes()) == 1 {
+        selectedPipelineId = firstPipe().id
+    }
+    if pipelineOpen && count(swapRoles) == 0 {
+        emit("loadSwapRoles")
+    }
+}
+
+on collapsePipelineDock() {
+    pipelineOpen = false
+}
+
+on openPipelineDetails(id) {
+    app.openWeb("/todos/\(seg(id))")
+}
+
+on selectPipeline(id) {
+    selectedPipelineId = id
+    if id != "" && count(swapRoles) == 0 { emit("loadSwapRoles") }
+}
+
+on loadSwapRoles() {
+    if collaborationRoles {
+        try {
+            let r = await hub.get("/api/v1/assistant/collaboration-roles")
+            swapRoles = r?.roles ?? []
+        } catch _ {
+            swapRoles = []
+        }
+    }
+}
+
+exclusive on swapPipelineRole(todoId, role) {
+    if todoId != "" && role != "" {
+        swapping = true
+        try {
+            let r = await hub.post("/api/v1/todos/\(seg(todoId))/pipeline/hot-swap", ["role": roleTag(role)])
+            emit("loadPipelines")
+        } catch err {
+            error = str(err)
+        }
+        swapping = false
     }
 }
 
@@ -299,6 +400,7 @@ on hubEvent(type, event) {
     if type == "todos" || type == "directions" { emit("loadTasks") }
     if (type == "items" && event.machine_id == selected.machine_id && event.session_id == selected.session_id)
         || type == "interaction" || type == "interaction_resolved" { emit("loadItems") }
+    if collaborationRoles && (type == "todos" || type == "todo" || type == "todo_changed") { emit("loadPipelines") }
 }
 
 // Opening a work group reads the steps of each folded stretch in it once (the items API's from_seq / through_seq).
@@ -467,8 +569,11 @@ exclusive on send() {
         let key = draftKey(selected)
         let submitted = draft
         sending = true
+        let steer = hub.followUpSteer(selected.machine_id, selected.session_id, text, count(ownCards()) > 0)
+        let id = hub.clientID()
+        let body = steer == nil ? ["text": text, "client_msg_id": id] : ["text": text, "client_msg_id": id, "steer": steer]
         try {
-            let sent = await hub.post("/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/messages", ["text": text, "client_msg_id": hub.clientID()])
+            let sent = await hub.post("/api/v1/sessions/\(seg(selected.machine_id))/\(seg(selected.session_id))/messages", body)
             if key == draftKey(selected) {
                 if draft == submitted { draft = "" }
             } else {
@@ -533,6 +638,20 @@ HStack(spacing: 0) {
                 Spacer()
             }.padding(h: 12).background(cCanvas()).id("tray-chips")
         }
+        RolePipelineDock(
+            collaborationRoles: collaborationRoles,
+            pipes: scopedPipes(),
+            urgentPipes: urgentPipes(),
+            reworkPipes: reworkPipes(),
+            runningPipes: runningPipes(),
+            readyPipes: readyPipes(),
+            reviewPipes: reviewPipes(),
+            singlePipe: activeSinglePipe(),
+            pipelineOpen: pipelineOpen,
+            swapRoles: swapRoles,
+            swapping: swapping,
+            capsuleText: pipeCapsuleText()
+        )
         SavedPromptStrip(choices: savedPromptChoices, draft: draft)
         Composer(placeholder: l10n("Persona.Composer"), draft: $draft, enabled: trim(draft) != "" && !sending && selected.session_id != "", attachLabel: l10n("Composer.AttachOnWeb")).padding(12)
     }.grow().background(cCanvas())
