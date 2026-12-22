@@ -284,6 +284,8 @@ public enum ConversationSidebar {
         } else {
             path = identity
         }
+        // The tree gives an Agent no last activity, so its row shows no time: `at` is when a session was opened or filed
+        // here, which the web never shows as activity.
         let row = Value.record([
             "id": .string(identity), "path": .string(path), "title": .string(nonblank(fields["title"]) ?? ""),
             "state": .string(fields["state"]?.asString ?? ""), "depth": .int(depth), "updated": .int(unixSeconds(fields)),

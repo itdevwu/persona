@@ -99,6 +99,19 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(rows(recent.last?["tasks"]).first?["state"], .string("needs_you"))
     }
 
+    func testAgentRowsDoNotTakeThePlacementTimeForActivity() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true,
+            "tasks":[{"id":"t","state":"review","agents":[{"machine_id":"m","session_id":"worker","title":"Worker","agent":"claude","state":"unread"}]}],
+            "sessions":[{"machine_id":"m","session_id":"placed","title":"Placed","source":"leader","state":"working","at":"2026-01-02T10:00:00Z"}]}]}
+        """#)
+        let main = fields(fields(project(expanded: tree, enabled: true))["main"])
+        XCTAssertEqual(rows(main["agents"]).map { $0["updated"] }, [.int(0)])
+        let worker = try XCTUnwrap(rows(rows(main["tasks"]).first?["agents"]).first)
+        XCTAssertEqual(worker["updated"], .int(0))
+        XCTAssertEqual(worker["state"], .string("unread"))
+    }
+
     func testManagerRosterKeepsOlderRunningChatAbsentFromTheMachineList() throws {
         let tree = try value(#"{"directions":[{"id":"main","secretary":true}],"conversations":[{"id":"older","name":"Old title","running":true,"tasks":[{"id":"work"}]},{"id":"archived","running":true},{"id":"scheduled","running":true}]}"#)
         let newer = (1...6).map { day in

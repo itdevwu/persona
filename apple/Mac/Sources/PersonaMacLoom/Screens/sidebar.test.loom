@@ -96,6 +96,22 @@ test "the Agents filter keeps the work in one state" {
     expect(element("task-chat-main-t1").exists)
 }
 
+test "the unread filter finds to-dos through their Agents, sub-agents included, and counts what it lists" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 0,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [
+            ["id": "t1", "title": "One", "path": "/todos/t1", "state": "review", "agents": [
+                ["id": "/s/m/a1", "path": "/s/m/a1", "title": "Lead", "state": "unread", "depth": 0, "updated": 0],
+                ["id": "/s/m/a2", "path": "/s/m/a2", "title": "Helper", "state": "unread", "depth": 1, "updated": 0]]],
+            ["id": "t2", "title": "Two", "path": "/todos/t2", "state": "waiting", "agents": [
+                ["id": "/s/m/a3", "path": "/s/m/a3", "title": "Lead", "state": "idle", "depth": 0, "updated": 0],
+                ["id": "/s/m/a4", "path": "/s/m/a4", "title": "Helper", "state": "unread", "depth": 1, "updated": 0]]],
+            ["id": "t3", "title": "Three", "path": "/todos/t3", "state": "planned", "agents": []]]],
+        "directions": [], "pinned": [], "recent": []])
+    expect(element("filter-unread-count").text == "2" && element("filter-needs_you-count").text == "0")
+    tap("filter-unread")
+    expect(element("task-chat-main-t1").exists && element("task-chat-main-t2").exists && !element("task-chat-main-t3").exists)
+}
+
 test "directions and ordinary pinned conversations render in separate sections" {
     set(conversations: [
         "main": nil,

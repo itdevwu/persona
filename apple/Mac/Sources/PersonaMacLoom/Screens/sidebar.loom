@@ -51,10 +51,13 @@ func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task 
 func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
 func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent]))
 func workState(task) = task.state ?? ""
-func countState(state) = count(filter(work(), w => workState(w.task) == state)) + count(filter(looseAgents(), a => (a.agent.state ?? "") == state))
+// A to-do is in a state when it or an Agent under it is: the hub never calls a to-do unread, only its Agents. The chips
+// count to-dos and loose Agents, each once, and the filter lists the same ones.
+func hasState(task, state) = workState(task) == state || count(filter(task.agents ?? [], agent => (agent.state ?? "") == state)) > 0
+func countState(state) = count(filter(work(), w => hasState(w.task, state))) + count(filter(looseAgents(), a => (a.agent.state ?? "") == state))
 func passes(state) = agentFilter == "all" || state == agentFilter
 func stateLabel(state) = state == "working" ? l10n("State.Working") : state == "needs_you" ? l10n("State.NeedsYou") : state == "unread" ? l10n("Sidebar.Unread") : ""
-func stateInk(state) = state == "working" ? "#9c4700|#f0a66c" : state == "needs_you" ? "#0057a2|#63adff" : "#5a5a63|#92929b"
+func stateInk(state) = state == "working" ? cOrange : state == "needs_you" ? cBadge : cInk3
 func dotColor(state) = state == "working" ? "#9c4700|#f0a66c" : state == "needs_you" ? "#007aff|#0a84ff" : state == "unread" ? "#30a46c|#30a46c" : "#5a5a63|#92929b"
 func ago(t) = t > 0 && now > 0 ? relativeDate(t, now) : ""
 func linkText() = link == "live" ? l10n("Link.Online") : link == "connecting" ? l10n("Link.Connecting") : link == "app_too_old" ? l10n("Link.AppTooOld") : link == "hub_too_old" ? l10n("Link.HubTooOld") : l10n("Link.Retrying")
@@ -169,7 +172,7 @@ component FilterChip(value, n = 0) {
         else {
             if value == "needs_you" { Circle().border(dotColor(value), width: 1.5).frame(width: 8, height: 8) }
             else { StateDot(state: value) }
-            Text("\(n)").font(size: 11.5).color(cInk3)
+            Text("\(n)").font(size: 11.5).color(cInk3).id("filter-\(value)-count")
         }
     }.padding(h: 8).frame(height: 24).background(agentFilter == value ? cSurface : "clear").cornerRadius(12)
         .onTap { agentFilter = agentFilter == value ? "all" : value }.accessibilitySelected(agentFilter == value).id("filter-\(value)")
@@ -288,7 +291,7 @@ VStack(spacing: 0, alignment: .leading) {
                         FilterChip(value: "unread", n: countState("unread"))
                         FilterChip(value: "working", n: countState("working"))
                     }.padding(2).background("#11111312|#f5f5f712").cornerRadius(14).margin(leading: 4, top: 6, bottom: 5)
-                    for w in slice(sortBy(filter(work(), w => passes(workState(w.task))), w => attentionRank(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
+                    for w in slice(sortBy(filter(work(), w => agentFilter == "all" || hasState(w.task, agentFilter)), w => attentionRank(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
                     for a in slice(sortBy(filter(looseAgents(), a => passes(a.agent.state ?? "")), a => attentionRank(a.agent.state ?? "")), 0, 30) key a.key { AgentRow(agent: a.agent, key: a.key) }
                     HStack(spacing: 8) {
                         Image("waveform.path.ecg").frame(width: 14, height: 14).color(cNav)
