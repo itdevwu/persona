@@ -2,6 +2,7 @@ package livecalls
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -26,7 +27,9 @@ import (
 // extension's next report (at most 20 s later) brings each voice call back.
 //
 //   - A voice call is the voice extension's to report with the hub's own token (PUT …/live-calls/{id} when it starts
-//     and every 20 s, DELETE when it ends); one not reported for liveVoiceStale is over. An urgent call answered on a phone is a voice call.
+//     and every 20 s, DELETE when it ends), or with its extension token holding agents.control when its
+//     manager runs as a service of its own; one not reported for liveVoiceStale is over. An urgent call answered on a
+//     phone is a voice call.
 //   - A review meeting's call (#19127) is spoken on the device, with no voice socket: its answered report registers
 //     it and its end removes it, or liveReviewMost after it was answered at the latest.
 //   - The apps are told the list changed (live_calls) only when it does, never on a heartbeat: the hub's event log
@@ -50,9 +53,22 @@ type liveCall struct {
 
 // Calls is the registry; its zero value is empty. The root's Service keeps one (its calls), which New is handed.
 type Calls struct {
-	mu    sync.Mutex
-	calls map[assistantwire.LiveCallID]*liveCall
-	sweep *time.Timer // fires at the earliest until
+	mu       sync.Mutex
+	calls    map[assistantwire.LiveCallID]*liveCall
+	sweep    *time.Timer // fires at the earliest until
+	sweepGen uint64      // monotonic token fencing stale sweep callbacks
+	d3Admit  func() bool // optional D3 handover admission predicate for new live calls
+}
+
+// SetD3Admit installs an optional admission check consulted before admitting a new live call
+// (heartbeat refreshes for already-active calls remain allowed).
+func (l *Calls) SetD3Admit(fn func() bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	l.d3Admit = fn
+	l.mu.Unlock()
 }
 
 // list is the calls going on at now, the oldest first, and whether any was over (taken out).
@@ -98,6 +114,11 @@ func (l *Calls) known(id assistantwire.LiveCallID, now time.Time) (known, ending
 // put registers c, or refreshes it: until is when it is over unless put again. changed: the apps' list changed (a
 // new call, or the conversation it talks in); ending: another device asked to end it; full: there was no room.
 func (l *Calls) put(c assistantwire.LiveCall, until, now time.Time) (changed, ending, full bool) {
+	changed, ending, full, _ = l.putChecked(c, until, now)
+	return changed, ending, full
+}
+
+func (l *Calls) putChecked(c assistantwire.LiveCall, until, now time.Time) (changed, ending, full, d3Closed bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	changed = l.dropOverLocked(now)
@@ -109,14 +130,17 @@ func (l *Calls) put(c assistantwire.LiveCall, until, now time.Time) (changed, en
 			was.call.MachineID, was.call.SessionID, changed = c.MachineID, c.SessionID, true
 		}
 		was.until = until
-		return changed, was.call.Ending, false
+		return changed, was.call.Ending, false, false
+	}
+	if l.d3Admit != nil && !l.d3Admit() {
+		return changed, false, false, true
 	}
 	if len(l.calls) >= liveCallsMost {
-		return changed, false, true
+		return changed, false, true, false
 	}
 	c.Ending = false
 	l.calls[c.ID] = &liveCall{call: c, until: until}
-	return true, false, false
+	return true, false, false, false
 }
 
 // remove takes id out; false when it was not there.
@@ -140,10 +164,25 @@ func (l *Calls) end(id assistantwire.LiveCallID, now time.Time) bool {
 	return true
 }
 
+// ActiveCount returns the number of live voice or review calls active at now.
+func (l *Calls) ActiveCount(now time.Time) int {
+	if l == nil {
+		return 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.dropOverLocked(now)
+	return len(l.calls)
+}
+
 // nextOver is the earliest until; zero with no call.
 func (l *Calls) nextOver() time.Time {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.nextOverLocked()
+}
+
+func (l *Calls) nextOverLocked() time.Time {
 	var at time.Time
 	for _, c := range l.calls {
 		if at.IsZero() || c.until.Before(at) {
@@ -162,22 +201,33 @@ func (c *Component) liveCallsChanged(ctx context.Context, end ...assistantwire.L
 // armLiveSweep has the registry looked at when its earliest call is over, so the apps hear of a call that stopped
 // being reported without anyone reading the list.
 func (c *Component) armLiveSweep() {
-	at := c.calls.nextOver()
 	c.calls.mu.Lock()
 	defer c.calls.mu.Unlock()
+	c.armLiveSweepLocked()
+}
+
+func (c *Component) armLiveSweepLocked() {
 	if c.calls.sweep != nil {
 		c.calls.sweep.Stop()
 		c.calls.sweep = nil
 	}
+	c.calls.sweepGen++
+	at := c.calls.nextOverLocked()
 	if at.IsZero() {
 		return
 	}
+	gen := c.calls.sweepGen
 	c.calls.sweep = time.AfterFunc(time.Until(at)+time.Second, func() {
 		if _, dropped := c.calls.list(time.Now()); dropped {
 			c.liveCallsChanged(context.Background())
 			return
 		}
-		c.armLiveSweep()
+		c.calls.mu.Lock()
+		defer c.calls.mu.Unlock()
+		if c.calls.sweepGen != gen {
+			return
+		}
+		c.armLiveSweepLocked()
 	})
 }
 
@@ -238,11 +288,24 @@ func liveErr(w http.ResponseWriter, status int, code string) {
 	apierr.WriteCode(w, status, "live_call_"+code, i18n.Err("assistant-live_calls."+code))
 }
 
-// callReporter: r comes with the hub's own token, as the built-in voice extension on the hub's manager calls. No
-// extension token reaches these routes (none opens them: extwire.RouteScopes), so a relayed manager's voice extension,
-// whose token is its own, reports nothing and its calls are not listed; no device reports a call either.
+// errOtherManager: an extension's live-call report names a machine or session that is not its manager's
+// (docs/assistant/managers.md "Ownership"); answered 403 other_manager.
+var errOtherManager = errors.New("this extension's manager does not own it")
+
+// extensionReporter: r comes with an extension's token (not the hub's own token or a device's).
+func extensionReporter(r *http.Request) bool {
+	return r.Header.Get(assistantwire.RoleHeader) == roleExtension && r.Header.Get(assistantwire.ExtensionHeader) != ""
+}
+
+// callReporter: r comes with the hub's own token (the built-in voice extension on the hub's manager), or with an
+// extension's token that holds agents.control (extwire.RouteScopes; the hub relays an extension's request
+// here only for the routes its granted scopes open), as the built-in voice extension does when its manager runs as a
+// service of its own. No device reports a call.
 func callReporter(r *http.Request) bool {
-	return requestrole.Full(r) && r.Header.Get(extwire.HeaderDevice) == ""
+	if r.Header.Get(extwire.HeaderDevice) != "" {
+		return false
+	}
+	return requestrole.Full(r) || extensionReporter(r)
 }
 
 // ownSignedInDevice: r came from one of the owner's own signed-in apps (a full device credential, not a pairing one,
@@ -282,6 +345,16 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 		liveErr(w, http.StatusBadRequest, "invalid")
 		return
 	}
+	if extensionReporter(r) {
+		if _, ok := c.host.Device(r.Context(), string(body.MachineID)); !ok {
+			apierr.WriteCode(w, http.StatusForbidden, "other_manager", errOtherManager)
+			return
+		}
+		if _, ok := c.host.Session(r.Context(), string(body.MachineID), string(body.SessionID)); !ok {
+			apierr.WriteCode(w, http.StatusForbidden, "other_manager", errOtherManager)
+			return
+		}
+	}
 	call := assistantwire.LiveCall{ID: assistantwire.LiveCallID(id), Kind: assistantwire.LiveCallKindVoice, Device: assistantwire.OwnerDevice{ID: body.DeviceID},
 		MachineID: body.MachineID, SessionID: body.SessionID, StartedAt: body.StartedAt}
 	if body.StartedAt.After(now) {
@@ -290,13 +363,18 @@ func (c *Component) putLiveCall(w http.ResponseWriter, r *http.Request) {
 	if known, _ := c.calls.known(call.ID, now); !known {
 		call.Device = c.describeDevice(r.Context(), body.DeviceID) // once, when it starts: the heartbeat asks nothing
 	}
-	changed, ending, full := c.calls.put(call, now.Add(liveVoiceStale), now)
+	changed, ending, full, d3Closed := c.calls.putChecked(call, now.Add(liveVoiceStale), now)
+	if changed {
+		c.liveCallsChanged(r.Context())
+	}
+	if d3Closed {
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "manager handover in progress", http.StatusServiceUnavailable)
+		return
+	}
 	if full {
 		liveErr(w, http.StatusServiceUnavailable, "full")
 		return
-	}
-	if changed {
-		c.liveCallsChanged(r.Context())
 	}
 	apierr.WriteJSON(w, assistantwire.LiveCallReported{Ending: ending})
 }

@@ -612,18 +612,6 @@ func TestStartDefaultsAgyModeNotStoredAndRetryBehavior(t *testing.T) {
 	}
 }
 
-type failingAgyMetaStore struct {
-	*profileTaskStore
-	failKey string
-}
-
-func (st *failingAgyMetaStore) Setting(ctx context.Context, key string, out any) (bool, error) {
-	if key == st.failKey {
-		return false, errors.New("simulated store outage")
-	}
-	return st.profileTaskStore.Setting(ctx, key, out)
-}
-
 // Negative security guardrails:
 // 1. origin:inbox conversations NEVER get agy_mode (neither via start_defaults nor explicit task_plan/startPlan/startTaskAgent/agent_start/sendParamsOwn).
 // 2. Guest conversations NEVER get agy_mode.
@@ -793,10 +781,7 @@ func TestAgyModeSecurityGuardrails(t *testing.T) {
 				f.zshrc = map[string][]proto.Launcher{
 					"box": {{Name: "agy", Source: proto.HostAgy, Agent: "agy", BuiltinCompanion: true}},
 				}
-				st := &failingAgyMetaStore{
-					profileTaskStore: &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}},
-					failKey:          failKey,
-				}
+				st := &profileTaskStore{memStore: &memStore{}, plans: map[string]db.TaskPlanRow{}, failKey: failKey}
 				s := newServiceOn(t, f, st)
 				stubStartDefaults(s, func(StartFacts) (StartDefaults, bool) {
 					return StartDefaults{AgyMode: "boost", By: "Policy"}, true
@@ -804,11 +789,14 @@ func TestAgyModeSecurityGuardrails(t *testing.T) {
 				putTodo(s, Todo{ID: "todo_outage", Origin: "conv_any"})
 				task := agyDefaultsTask()
 				task.TodoID = "todo_outage"
-				if _, _, err := s.startTaskAgent(ctx, &task, false); err != nil {
-					t.Fatal(err)
+				// While the origins or the guests cannot be read, whose tree the to-do is in cannot be told, and an agy
+				// start (which picks its own session id) is refused with nothing started (larkxdm.Service.KeepStart).
+				_, _, err := s.startTaskAgent(ctx, &task, false)
+				if unreadable := failKey != inboxMutesKey; unreadable != (err != nil) || unreadable && len(startsOf(f)) > 0 {
+					t.Fatalf("store outage on %s: start err=%v, starts %d", failKey, err, len(startsOf(f)))
 				}
-				if got, _ := startsOf(f)[0]["prompt"].(string); strings.HasPrefix(got, "/boost") {
-					t.Fatalf("store outage on %s did not fail closed: %q", failKey, got)
+				if starts := startsOf(f); len(starts) > 0 && strings.HasPrefix(starts[0]["prompt"].(string), "/boost") {
+					t.Fatalf("store outage on %s did not fail closed: %q", failKey, starts[0]["prompt"])
 				}
 			})
 		}

@@ -111,6 +111,18 @@ test("elementPath builds a short DevTools tree path with id or first class", () 
   assert.equal(A.elementPath(null), "");
 });
 
+test("cssSelectorFor computes :nth-of-type() from same-tag siblings rather than all children", () => {
+  const h2 = tree("h2");
+  const p1 = tree("p");
+  const span = tree("span");
+  const p2 = tree("p");
+  const div = tree("div", { id: "card" }, [h2, p1, span, p2]);
+  void div;
+  assert.equal(A.cssSelectorFor(h2), "div#card > h2");
+  assert.equal(A.cssSelectorFor(p1), "div#card > p:nth-of-type(1)");
+  assert.equal(A.cssSelectorFor(p2), "div#card > p:nth-of-type(2)");
+});
+
 test("elementBadge shows tag/id and rounded dimensions", () => {
   const el = tree("div", { id: "box", class: "a b" });
   assert.equal(A.elementBadge(el, { width: 320.4, height: 43.6 }), "div#box · 320×44");
@@ -206,8 +218,8 @@ test("annotationGate stays allowed when only the text-selection button is off (i
   // the popup CTA silently did nothing because the picker was wrongly coupled
   // to that separate switch. The pure gate has no showSelectionButton input.
   assert.deepEqual(A.annotationGate({ annotateEnabled: true, urlAllowed: true }), { allowed: true, reason: null });
-  // Defaults are permissive.
-  assert.deepEqual(A.annotationGate(), { allowed: true, reason: null });
+  assert.deepEqual(A.annotationGate(), { allowed: false, reason: "disabled" });
+  assert.equal(A.annotationGate({ annotateEnabled: true }).allowed, false);
 });
 
 test("annotationGate blocks only on its own switch or URL rules, with a reason", () => {

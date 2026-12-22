@@ -15,6 +15,7 @@ internal class VoiceText(private val resources: Resources) {
 
     val title get() = get(R.string.voice_title)
     val connecting get() = get(R.string.voice_connecting)
+    val reconnecting get() = get(R.string.voice_reconnecting)
     val listening get() = get(R.string.voice_listening)
     val speaking get() = get(R.string.voice_speaking)
     val muted get() = get(R.string.voice_muted)
@@ -36,6 +37,22 @@ internal class VoiceText(private val resources: Resources) {
     val noVoices get() = get(R.string.voice_no_voices)
     /** An error frame without words. */
     val error get() = get(R.string.voice_error)
+    val avatarLabel get() = get(R.string.voice_avatar_label)
+    val avatarModeLabel get() = get(R.string.voice_avatar_mode)
+    val avatarModeFull get() = get(R.string.voice_avatar_mode_full)
+    val avatarModeSide get() = get(R.string.voice_avatar_mode_side)
+    val avatarModeVoice get() = get(R.string.voice_avatar_mode_voice)
+    val avatarShow get() = get(R.string.voice_avatar_show)
+    val avatarStateLive get() = get(R.string.voice_avatar_a11y_live)
+    val avatarStatePoster get() = get(R.string.voice_avatar_a11y_poster)
+    val avatarStateStarting get() = get(R.string.voice_avatar_a11y_starting)
+    val avatarStateOff get() = get(R.string.voice_avatar_a11y_off)
+
+    fun avatarModeName(mode: VoiceAvatarMode): String = when (mode) {
+        VoiceAvatarMode.Full -> avatarModeFull
+        VoiceAvatarMode.Side -> avatarModeSide
+        VoiceAvatarMode.Voice -> avatarModeVoice
+    }
 
     fun unreachable(reason: String) = get(R.string.voice_unreachable, reason)
     fun tool(label: String) = get(R.string.voice_tool, label)
@@ -63,15 +80,19 @@ internal data class VoiceState(
     /** Streaming speech on this version of the call can be interrupted with the button. */
     val mustTapToInterrupt: Boolean = false,
     val muted: Boolean = false,
+    /** The call was live and its connection dropped: it is connecting again by itself (#33179). */
+    val reconnecting: Boolean = false,
     /** What went wrong, under the status; a fatal one also ended the conversation. */
     val error: String? = null,
+    /** Live talking-head avatar state when negotiated on protocol 2 (docs/assistant/voice.md §5.13). */
+    val avatar: VoiceAvatarSnapshot = VoiceAvatarSnapshot(),
 ) {
     enum class Phase { Connecting, Live, Ended }
 }
 
 /** The status line under the orb. A tool in use is said over speaking: it is why Persona is quiet or still going. */
 internal fun statusText(state: VoiceState, text: VoiceText): String = when {
-    state.phase == VoiceState.Phase.Connecting -> text.connecting
+    state.phase == VoiceState.Phase.Connecting -> if (state.reconnecting) text.reconnecting else text.connecting
     state.phase == VoiceState.Phase.Ended -> text.ended
     state.tool != null -> text.tool(state.tool)
     state.speaking -> text.speaking

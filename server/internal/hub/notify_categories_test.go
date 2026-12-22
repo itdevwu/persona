@@ -118,7 +118,7 @@ func categoryTestServer(t *testing.T) (h *Hub, srv *httptest.Server, post func(t
 	post = func(token, body string) (int, map[string]any) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/notify", strings.NewReader(body))
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -306,14 +306,9 @@ func TestNotifyCategoriesAPI(t *testing.T) {
 func TestNotifyCategoriesPriorityDefault(t *testing.T) {
 	h, _, post, next, _ := categoryTestServer(t)
 	// categoryTestServer disables grading; re-enable the in-memory default switch explicitly.
-	v := true
-	h.push.gradingMu.Lock()
-	h.push.gradingCached = &v
-	h.push.gradingExplicit = true
-	h.push.gradingCachedAt = h.push.now()
-	h.push.gradingVersion++
-	h.push.gradingMu.Unlock()
-	h.push.effectiveCache().invalidate()
+	sw, cache := h.push.gradingRuntimes()
+	sw.Override(true, true)
+	cache.invalidate()
 
 	ext := extTokensOf(t, h)
 	tok := ext.issue("prio-ext", "Prio Extension", []string{extension.ScopeNotify})

@@ -267,11 +267,14 @@ struct TurnUsageTests {
     @Test func aModelIsPricedPerMillionAndOnlyWhenEveryKindHasAPrice() {
         let price = ModelPrice(input: 4, output: 20, cacheRead: 0.2, cacheWrite: 5, cacheWrite1h: 8)
         let row = tokens(input: 1_000_000, output: 1_000_000, cacheRead: 1_000_000, cacheWrite: 3_000_000, cacheWrite1h: 1_000_000)
-        let full: Double = 4.0 + 20 + 0.2 + 2 * 5 + 8
+        // The products typed first: Xcode 26.0's Swift spends seconds on literal chains that mix * into + (#34374). Same operations in the same order.
+        let fiveMinuteWrites: Double = 2 * 5
+        let full: Double = 4.0 + 20 + 0.2 + fiveMinuteWrites + 8
         #expect(modelCost(row, price) == full)
         var without = price
         without.cacheWrite1h = nil
-        let fallback: Double = 4.0 + 20 + 0.2 + 3 * 5
+        let allFiveMinuteWrites: Double = 3 * 5
+        let fallback: Double = 4.0 + 20 + 0.2 + allFiveMinuteWrites
         #expect(modelCost(row, without) == fallback)
         #expect(modelCost(tokens(input: 10, cacheWrite: 5), ModelPrice(input: 4, output: 20, cacheRead: 0.2)) == nil)
         #expect(modelCost(tokens(input: 10), ModelPrice(input: 4, output: 20)) == 4 * 10 / 1e6)
@@ -404,6 +407,32 @@ struct TurnUsageTests {
         #expect(calls == [[opusID], [sonnetID]])
         #expect(book.priceOf(opusID)?.input == 4)
         #expect(book.priceOf(sonnetID)?.input == 4)
+    }
+
+    /// A chat page made again while its prices are out (#36584): it gets the hub's same book, asks nothing more, and
+    /// the first page's task going away does not cancel the ask.
+    @Test func aChatPageMadeAgainTakesTheHubsPricesInFlight() async throws {
+        let gate = Gate()
+        let asked = Asked()
+        let group = "test-\(UUID().uuidString)"
+        ReplyPriceBooks.use(group, ask: { ids in
+            await asked.add(ids)
+            await gate.wait()
+            return [self.opusID: ModelPrice(input: 4, output: 20)]
+        })
+        let first = ReplyPriceBooks.book(group)
+        first.request([opusID])
+        let page = Task { try await first.drain() }
+        while await asked.calls.isEmpty { await Task.yield() }
+        page.cancel()
+        let again = ReplyPriceBooks.book(group)
+        #expect(again === first)
+        again.request([opusID])
+        async let second: Void = again.drain()
+        await gate.open()
+        try await second
+        #expect(await asked.calls == [[opusID]])
+        #expect(again.priceOf(opusID)?.input == 4)
     }
 
     /// URLSession reports a replaced task as URLError.cancelled. That is not a failure, so a retry inside a minute asks again.

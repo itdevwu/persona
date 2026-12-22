@@ -38,7 +38,7 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 	profiles := assistantwire.AgyProfiles{}
 	for _, id := range []proto.AgyProfileID{"work", "home", "spare"} {
 		profiles.Profiles = append(profiles.Profiles, assistantwire.AgyProfileView{
-			ID: id, Launcher: "agy@" + string(id), Enabled: new(true), SignedIn: new(true),
+			ID: id, Launcher: "agy@" + string(id), Enabled: proto.BoolTrue, SignedIn: proto.BoolTrue,
 		})
 	}
 	node.call = func(method string, _ json.RawMessage) (any, error) {
@@ -49,6 +49,9 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 	}
 	current := ConversationExecution{Machine: "l4", Launcher: "agy@work"}
 	configured := []string{"claude", "agy@spare", "codex", "agy@home"}
+	allowedNow := func(name string, row proto.Session) (bool, bool) {
+		return component.LimitFallbackStillAllowed(t.Context(), current, ConversationExecution{Machine: current.Machine, Launcher: name}, row)
+	}
 	for _, test := range []struct {
 		mode     assistantwire.AgyPoolMode
 		kind     string
@@ -66,11 +69,17 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 		if !slices.Equal(got, test.expected) {
 			t.Errorf("%s %s: order %v, want %v", test.mode, test.kind, got, test.expected)
 		}
-		allowed, known := component.AgyFallbackStillAllowed(t.Context(), current.Machine, "agy@home", row)
+		allowed, known := allowedNow("agy@home", row)
 		if allowed != test.allowed || known != (test.mode != "") {
 			t.Errorf("%s %s: allowed %t, known %t", test.mode, test.kind, allowed, known)
 		}
 	}
+	profiles.PoolMode = assistantwire.AgyPoolAutoFallback
+	profiles.Profiles[1].SignedIn = proto.BoolFalse
+	if allowed, known := allowedNow("agy@home", proto.Session{Launcher: current.Launcher, TurnError: "failed", TurnErrorKind: proto.TurnErrorUsageLimit}); !known || allowed {
+		t.Fatal("a signed-out account remained eligible")
+	}
+	profiles.Profiles[1].SignedIn = proto.BoolTrue
 	for _, mode := range []assistantwire.AgyPoolMode{assistantwire.AgyPoolAutoFallback, assistantwire.AgyPoolPooled} {
 		profiles.PoolMode = mode
 		for _, kind := range []string{proto.TurnErrorModelRoute, proto.TurnErrorTransient} {
@@ -82,7 +91,7 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 					t.Errorf("%s %s: order %v, want %v", mode, kind, got, saved)
 				}
 				for _, target := range []string{"agy@home", "agy@spare"} {
-					allowed, known := component.AgyFallbackStillAllowed(t.Context(), current.Machine, target, row)
+					allowed, known := allowedNow(target, row)
 					if !known || allowed != slices.Contains(saved, target) {
 						t.Errorf("%s %s: %s allowed=%t known=%t with %v", mode, kind, target, allowed, known, saved)
 					}
@@ -188,5 +197,64 @@ func TestAgyScheduleUsesHeadroomThenConcurrencyThenPriority(t *testing.T) {
 	}
 	if !slices.Equal(names, []string{"agy@first", "agy@later", "agy@busy", "agy@low", "agy@unknown"}) {
 		t.Fatalf("dispatch order: %v", names)
+	}
+}
+
+func TestLimitFallbackStillAllowedSameLauncherOtherModel(t *testing.T) {
+	component, _ := launcherHealthHub(t)
+	ctx := t.Context()
+	current := ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-a"}
+	row := proto.Session{Launcher: "claude", TurnErrorKind: proto.TurnErrorUsageLimit}
+	chain := StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+		Name: "mchain", Kind: proto.KindFallback,
+		Fallbacks: []proto.FallbackTarget{
+			{Provider: "launcher.claude", Model: "model-a"},
+			{Provider: "launcher.claude", Model: "model-b"},
+		},
+	}}
+	ctxWithChain := WithManagedSnapshot(ctx, []StoredLauncher{chain})
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		saved []string
+		from  ConversationExecution
+		to    ConversationExecution
+		want  bool
+	}{
+		{"explicit same launcher other model", ctx, []string{"claude"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, true},
+		{"explicit same launcher same model", ctx, []string{"claude"}, current, current, false},
+		{"other launcher configured", ctx, []string{"codex"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, false},
+		{"chain forward same launcher", ctxWithChain, []string{"mchain"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, true},
+		{"chain backward same launcher", ctxWithChain, []string{"mchain"}, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-b"}, current, false},
+		{"chain unlisted model", ctxWithChain, []string{"mchain"}, current, ConversationExecution{Machine: "server", Launcher: "claude", Model: "model-c"}, false},
+	} {
+		setSettings(t, component, func(s *rootSettings) { s.LimitFallbacks = tc.saved })
+		allowed, known := component.LimitFallbackStillAllowed(tc.ctx, tc.from, tc.to, row)
+		if !known || allowed != tc.want {
+			t.Errorf("%s: got (%v, %v), want (%v, true)", tc.name, allowed, known, tc.want)
+		}
+	}
+}
+
+func TestStoredLaunchersNilAndUninitialized(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name string
+		c    *Component
+	}{
+		{"nil receiver", nil},
+		{"zero component", &Component{}},
+		{"nil host", New(nil)},
+	} {
+		if got := tc.c.StoredLaunchers(ctx); len(got) != 0 {
+			t.Errorf("%s: StoredLaunchers = %v, want empty", tc.name, got)
+		}
+		if got, known := tc.c.StoredLaunchersKnown(ctx); len(got) != 0 || !known {
+			t.Errorf("%s: StoredLaunchersKnown = (%v, %v), want (nil, true)", tc.name, got, known)
+		}
+	}
+	snap := []StoredLauncher{{ManagedLauncher: proto.ManagedLauncher{Name: "snap"}}}
+	if got, known := (*Component)(nil).StoredLaunchersKnown(WithManagedSnapshot(ctx, snap)); !known || len(got) != 1 || got[0].Name != "snap" {
+		t.Errorf("nil receiver with snapshot = (%v, %v), want snap", got, known)
 	}
 }

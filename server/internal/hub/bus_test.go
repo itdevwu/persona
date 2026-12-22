@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -21,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/upgradetest"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -223,8 +223,8 @@ func TestBusHello(t *testing.T) {
 	reply.Devices = nil
 	want := busHelloReply{Name: "助手", Role: bus.RoleManager,
 		Managers:           []busManagerBrief{{ID: "assistant", Name: "助手", Role: bus.RoleManager, Online: true}, {ID: "desk", Name: "工作", Role: bus.RoleManager}},
-		ManagerStatusHello: assistantwire.ManagerStatusHello{LiveManagerStatus: true},
-		Hello: assistantwire.Hello{DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
+		ManagerStatusHello: assistantwire.ManagerStatusHello{LiveManagerStatus: true}, BusEpochHello: assistantwire.BusEpochHello{BusEpoch: 1},
+		Hello: assistantwire.Hello{UIPlacementsOwner: h.publicUIPlacementOwner(), DoneDelayMS: taskSettleDelay(h.cfg.Notify).Milliseconds(), Locale: "zh-Hans", // the user's language
 			Mutes: &assistantwire.Mutes{Spaces: []string{}, Sessions: []string{}}, // the hub's mutes (none)
 			Pins:  &assistantwire.Pins{Spaces: []string{}, Sessions: []string{}},  // the hub's pins (none)
 			// the hub's session deletion notes of this manager's machines (none): an empty set, not nil, which is an older hub's (#21216)
@@ -244,6 +244,8 @@ func TestBusHello(t *testing.T) {
 		}}
 	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.
 	want.Hello.QuietPush, want.Hello.PushGradingCards, want.Hello.PushGrading = h.pushGradingForHello(t.Context(), assistantwire.AssistantID)
+	// The hub's public_url as it runs now, for the managers' task and conversation links (#36118).
+	want.Hello.PublicURL = strings.TrimRight(strings.TrimSpace(h.cfg.PublicURL), "/")
 	requireThat(t, want.Hello.QuietPush && want.Hello.PushGradingCards != nil, "a hub that never saved the switch should say push grading is on: %+v", want.Hello)
 	requireThat(t, jsonEqual(reply, want), "hello answer %+v, want %+v", reply, want)
 	roster := h.busRoster()
@@ -305,7 +307,7 @@ func TestBusRejectsTokens(t *testing.T) {
 	}
 	tok := busToken(t, h, "assistant", "")
 	req, _ := http.NewRequest("GET", srv.URL+"/api/v1/machines", nil)
-	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header = http.Header{"Authorization": {"Bearer " + tok}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	if resp, err := http.DefaultClient.Do(req); err != nil || resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("a bus token on the apps' API: %v %v", resp, err)
 	}
@@ -562,28 +564,11 @@ func receiveWithin[T any](t *testing.T, ch <-chan T, limit time.Duration, what s
 }
 
 func wantDialError(t *testing.T, ctx context.Context, address, token string, want error) {
-	t.Helper()
-	conn, err := bus.Dial(ctx, address, token, nil)
-	if conn != nil {
-		defer conn.CloseNow()
-	}
-	requireThat(t, errors.Is(err, want), "bus dial: %v, want %v", err, want)
+	upgradetest.WantDialError(t, ctx, address, token, want)
 }
 
 func testRPCPair(t *testing.T, onHub, onRemote rpc.Handler, remoteEvent rpc.EventHandler) (*rpc.Peer, *rpc.Peer) {
-	t.Helper()
-	near, far := net.Pipe()
-	hub, remote := rpc.New("h", near), rpc.New("r", far)
-	hub.OnRequest, remote.OnRequest, remote.OnEvent = onHub, onRemote, remoteEvent
-	var workers sync.WaitGroup
-	workers.Go(func() { _ = hub.Serve(t.Context(), near) })
-	workers.Go(func() { _ = remote.Serve(t.Context(), far) })
-	t.Cleanup(func() {
-		near.Close()
-		far.Close()
-		workers.Wait()
-	})
-	return hub, remote
+	return upgradetest.TestRPCPair(t, onHub, onRemote, remoteEvent)
 }
 
 // resultError discards a return value when a test checks only the operation's failure.
@@ -594,4 +579,20 @@ func requireErrorIs(t *testing.T, err, target error) {
 	if !errors.Is(err, target) {
 		t.Fatalf("got %v, want %v", err, target)
 	}
+}
+
+func TestBusEpochAcceptScenarios(t *testing.T) {
+	upgradetest.RunBusEpochAcceptScenarios(t, func(t *testing.T) (*upgradetest.FakeBusEpochStore, upgradetest.BusEpochHarness) {
+		h, st := newTestHub(t), &upgradetest.FakeBusEpochStore{}
+		h.bus.idents = st
+		return st, upgradetest.BusEpochHarness{
+			NewConn: func(id, role, tag string) upgradetest.BusEpochConn {
+				c := &busConn{ctx: t.Context(), ident: db.BusIdentity{ID: id, Role: role, Name: id}, instanceTag: tag, helloed: make(chan struct{})}
+				return upgradetest.BusEpochConn{Hello: func(ctx context.Context, raw []byte) error { _, err := h.busRequest(ctx, c, busHello, raw); return err },
+					Replaced: func() bool { h.bus.mu.Lock(); defer h.bus.mu.Unlock(); return c.replaced }, Revoked: c.tokenRevoked.Load, Current: func() bool { return h.busCurrent(c) }, Epoch: c.busEpoch.Load}
+			},
+			PrefixOwner: func(p string) string { h.bus.mu.Lock(); defer h.bus.mu.Unlock(); return h.bus.componentPrefixes[p] },
+			PauseWrites: func() { _ = h.quiesce.pause(t.Context()) }, ResumeWrites: h.resumeDevelopmentWriters, WaitWorkers: h.nodeWorkers.Wait, Stats: h.bus.epochs.Stats,
+		}
+	})
 }

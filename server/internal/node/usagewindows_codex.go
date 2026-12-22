@@ -2,17 +2,14 @@ package node
 
 import (
 	"context"
-	"encoding/base64"
-	"encoding/json"
-	"io"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"golang.org/x/sync/errgroup"
 
+	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -21,19 +18,26 @@ const (
 	codexUsagePollTimeout  = 5 * time.Second // each home, including app-server startup
 )
 
-// Usage covers standalone Codex homes as well as Desktop homes. Prefer the machine's CLI, falling back to the
-// Desktop bundle when it is the only install. Desktop's own feature calls keep using its bundled CLI first.
-var codexUsageCLI = func() (string, error) {
+// SystemCodexUsageCLI prefers the machine's Codex CLI and falls back to the Desktop bundle.
+func SystemCodexUsageCLI() (string, error) {
 	if cli, err := agentExecutable("codex"); err == nil {
 		return cli, nil
 	}
 	return codexAppCLI()
 }
 
+// WithCodexUsageCLI sets the lookup before Codex app-server reads. Nil disables probes; nodecmd enables the system lookup.
+func WithCodexUsageCLI(lookup func() (string, error)) NodeOption {
+	return func(n *Node) { n.usageWin.codexCLI = lookup }
+}
+
 // collectCodexAppUsage prefers an official snapshot over the corresponding rollout. Each home has its own deadline,
 // so an unavailable app-server cannot consume the other homes' time. Keep the number of short-lived processes bounded.
-func collectCodexAppUsage(ctx context.Context, homes []string, found map[string]proto.UsageNodeAccount) {
-	cli, err := codexUsageCLI()
+func collectCodexAppUsage(ctx context.Context, lookup func() (string, error), homes []string, found map[string]proto.UsageNodeAccount) {
+	if lookup == nil {
+		return
+	}
+	cli, err := lookup()
 	if err != nil {
 		return
 	}
@@ -70,12 +74,8 @@ func codexUsageProxyEnv(ctx context.Context) []string {
 	return withShellProxyEnv(ctx, withSystemProxyEnv(ctx, nil))
 }
 
-// readCodexAppUsage asks only for usage metadata. The CLI manages its own login. In particular, the account ID comes
-// from the very same response as the windows, so changing the signed-in account never relabels a historical rollout.
-func readCodexAppUsage(ctx context.Context, cli, home string) proto.UsageNodeAccount {
-	return readCodexAppUsageWithEnv(ctx, cli, home, codexUsageProxyEnv(ctx))
-}
-
+// readCodexAppUsageWithEnv asks only for usage metadata. The CLI manages its own login. In particular, the account
+// ID comes from the very same response as the windows, so changing the signed-in account never relabels a rollout.
 func readCodexAppUsageWithEnv(ctx context.Context, cli, home string, proxyEnv []string) proto.UsageNodeAccount {
 	app, err := startCodexStdioWithEnv(ctx, cli, home, os.TempDir(), proxyEnv)
 	if err != nil {
@@ -142,48 +142,5 @@ func readCodexAppUsageWithEnv(ctx context.Context, cli, home string, proxyEnv []
 
 // Only label a current snapshot whose account matches the local login; never relabel historical rollouts.
 func codexUsageAccountLabel(home, accountID string) string {
-	if accountID == "" {
-		return ""
-	}
-	f, err := os.Open(filepath.Join(home, "auth.json"))
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, 64*1024+1))
-	if err != nil || len(data) > 64*1024 {
-		return ""
-	}
-	var auth struct {
-		Tokens struct {
-			AccountID string `json:"account_id"`
-			IDToken   string `json:"id_token"`
-		} `json:"tokens"`
-	}
-	if json.Unmarshal(data, &auth) != nil || auth.Tokens.AccountID != accountID {
-		return ""
-	}
-	parts := strings.Split(auth.Tokens.IDToken, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
-	var claims struct {
-		Email string `json:"email"`
-		Name  string `json:"name"`
-		Auth  struct {
-			AccountID string `json:"chatgpt_account_id"`
-		} `json:"https://api.openai.com/auth"`
-	}
-	// Claims are unverified display metadata, never authorization or deduplication evidence.
-	if json.Unmarshal(payload, &claims) != nil || (claims.Auth.AccountID != "" && claims.Auth.AccountID != accountID) {
-		return ""
-	}
-	if label := cleanAgyText(claims.Email, 128); label != "" {
-		return label
-	}
-	return cleanAgyText(claims.Name, 128)
+	return orchestrator.CodexUsageAccountLabel(home, accountID)
 }

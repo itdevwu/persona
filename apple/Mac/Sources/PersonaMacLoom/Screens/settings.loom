@@ -11,6 +11,10 @@ state placements = ["status": "loading", "visibility": "pinned", "hasOverride": 
 state secondaryLayout = []
 state openLayoutRegion = ""
 state savedPromptLayout = ["status": "loading", "assistant": "", "generation": 0, "prompts": []]
+state recommendation = ["available": false, "summary": "", "reviewing": false, "regions": [], "selected": 0,
+                        "reassurance": "", "customSettings": "", "applyTitle": "", "title": "", "status": "",
+                        "busy": false, "undoAvailable": false, "undoTitle": "", "undoHint": "", "undoButton": "",
+                        "undoBusy": false, "undoDisabled": true]
 let placementChoices = ["pinned", "more", "hidden"]
 let dictationKeys = ["rightOption", "rightCommand", "function"]
 let dictationLanguages = ["auto", "en-US", "zh-CN", "ja-JP"]
@@ -86,6 +90,14 @@ func savedPromptStatus() = savedPromptLayout.status == "ready" ? savedPromptLayo
 exclusive on editSavedPrompt(id, choice, generation) {
     let result = await app.editSavedPromptPlacement(id, choice, generation)
 }
+
+exclusive on expand() { app.openRecommendationReview() }
+exclusive on close() { app.closeRecommendationReview() }
+exclusive on approve(id) { app.approveRecommendationChange(id) }
+exclusive on cancel(id) { app.cancelRecommendationChange(id) }
+exclusive on dismiss() { app.ignoreRecommendation() }
+exclusive on confirm() { let applied = await app.applyRecommendationSelection() }
+exclusive on restore() { let result = await app.undoProtectedChange() }
 
 exclusive on signOut() {
     try {
@@ -187,6 +199,26 @@ component ConversationTreePreview(expanded, selected) {
         .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
 }
 
+component DirectionBadgePreview(shown, selected) {
+    VStack(spacing: 4, alignment: .leading) {
+        HStack(spacing: 6) {
+            Text(shown ? l10n("Layout.Shown") : l10n("Layout.hidden")).font(.caption).bold().grow()
+            if selected { Image("checkmark").frame(width: 10, height: 10).color(.accent) }
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "pin").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewPinned")).font(.caption).lineLimit(1).grow()
+        }
+        HStack(spacing: 6) {
+            Image(shown ? "arrow.triangle.turn.up.right.diamond" : "bubble.left").frame(width: 12, height: 12).color(.secondary)
+            Text(l10n("Layout.DirectionBadgePreviewRecent")).font(.caption).lineLimit(1).grow()
+        }
+        Spacer()
+    }.padding(8).fillWidth().frame(minHeight: 74).background(.surface).border(selected ? .accent : .clear, width: 1)
+        .cornerRadius(7).accessibilityValue(selected ? l10n("Appearance.Selected") : "")
+        .id(shown ? "direction-badge-preview-shown" : "direction-badge-preview-hidden")
+}
+
 ZStack {
     SettingsFrame {
         HStack(spacing: 0, alignment: .top) {
@@ -270,6 +302,33 @@ ZStack {
                             }.padding(h: 14, bottom: 10)
                         }
                         SetTitle(text: l10n("Layout.Title")).id("sec-layout")
+                        if recommendation.available == true || recommendation.undoAvailable == true || (recommendation.status ?? "") != "" {
+                            SetCard {
+                                if recommendation.available == true {
+                                    HStack(spacing: 10) {
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            Text(l10n("Layout.Recommendation.Title")).font(.body).bold()
+                                            Text(recommendation.summary ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                        Button(l10n("Layout.Recommendation.Review")) { emit("expand") }.id("recommendation-review")
+                                        Button(l10n("Layout.Recommendation.Ignore")) { emit("dismiss") }.id("recommendation-ignore")
+                                    }.padding(h: 14, v: 10)
+                                }
+                                if recommendation.undoAvailable == true {
+                                    HStack(spacing: 10) {
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            Text(recommendation.undoTitle ?? "").font(.body)
+                                            Text(recommendation.undoHint ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                        Button(recommendation.undoButton ?? "") { emit("restore") }
+                                            .disabled(recommendation.undoBusy == true || recommendation.undoDisabled == true).id("protected-undo")
+                                    }.padding(h: 14, v: 10)
+                                }
+                                if (recommendation.status ?? "") != "" {
+                                    SetRow(title: l10n(recommendation.status ?? "")).id("recommendation-status")
+                                }
+                            }
+                        }
                         SetCard {
                             SetRow(title: l10n("Layout.Header"))
 
@@ -300,7 +359,7 @@ ZStack {
                             SetRow(title: l10n("Layout.MessageBlocks"))
                             SetRow(title: l10n("Layout.AssistantReply"), subtitle: l10n("Layout.AlwaysShown")).id("message-block-answer")
                         }
-                        for region in slice(secondaryLayout, 0, 2) key region.id {
+                        for region in slice(secondaryLayout, 0, 3) key region.id {
                             Card {
                                 HStack(spacing: 10) {
                                     Text(l10n(region.title)).grow()
@@ -310,17 +369,30 @@ ZStack {
                                 }.padding(h: 14, v: 10)
                                 if openLayoutRegion == region.id {
                                     for action in slice(region.actions, 0, 2) key action.id {
+                                        let actionUnavailable = action.available == false
                                         HStack(spacing: 10) {
                                             Text(l10n("Layout.Secondary.\(action.id)")).grow()
                                             if action.visibility == "default" {
                                                 Text(l10n("Layout.Default")).font(.caption).color(.secondary)
                                             }
-                                            Segments(titles: [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")],
-                                                     selected: indexOf(placementChoices, action.visibility))
-                                                .onChange { emit("editSecondaryPlacement", region.id, action.id, placementChoices[newValue]) }
-                                                .disabled(action.status != "ready").accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
+                                            let choices = action.allowsMore == false ? ["pinned", "hidden"] : placementChoices
+                                            let titles = action.allowsMore == false ? [l10n("Layout.ShowPrompt"), l10n("Layout.Hide")]
+                                                : [l10n("Layout.ShowPrompt"), l10n("Layout.MoveToMore"), l10n("Layout.Hide")]
+                                            Segments(titles: titles, selected: indexOf(choices, action.visibility))
+                                                .onChange { emit("editSecondaryPlacement", region.id, action.id, choices[newValue]) }
+                                                .disabled(action.status != "ready" || actionUnavailable).accessibilityLabel(l10n("Layout.Secondary.\(action.id)"))
                                                 .frame(width: 300).id("placement-\(action.id)")
                                         }.padding(h: 14, v: 8)
+                                        if actionUnavailable && (action.unavailableReason ?? "") != "" {
+                                            Text(l10n(action.unavailableReason)).font(.caption).color(.secondary)
+                                                .padding(h: 14, bottom: 8).id("placement-unavailable-\(action.id)")
+                                        }
+                                        if action.id == "core/navigation.conversation-row-direction-badge" {
+                                            HStack(spacing: 10) {
+                                                DirectionBadgePreview(shown: false, selected: !actionUnavailable && action.visibility != "pinned")
+                                                DirectionBadgePreview(shown: true, selected: !actionUnavailable && action.visibility == "pinned")
+                                            }.padding(h: 14, bottom: 10).id("direction-badge-preview")
+                                        }
                                     }
                                     if (region.status == "ready" ? region.feedback : region.status) != "" {
                                         SetRow(title: l10n("Layout.\(region.status == "ready" ? region.feedback : region.status)")).id("secondary-layout-status")
@@ -331,7 +403,7 @@ ZStack {
                                             SecondaryButton(title: l10n("Layout.Retry")).onTap { emit("editSecondaryPlacement", region.id, "", "retry") }
                                         }
                                         SecondaryButton(title: l10n("Layout.RestoreAll")).onTap { emit("editSecondaryPlacement", region.id, "", "restore") }
-                                            .disabled(region.status != "ready" || !region.hasOverride).id("restore-\(region.id)")
+                                            .disabled(region.status != "ready" || !region.hasOverride || region.available == false).id("restore-\(region.id)")
                                     }.padding(h: 14, v: 8)
                                 }
                             }
@@ -410,5 +482,69 @@ ZStack {
                 }
             }.padding(20).frame(width: 360).background(.card).cornerRadius(12)
         }.aboveNatives().id("sign-out-dialog")
+    }
+    if recommendation.reviewing == true {
+        ZStack {
+            Rect().fill(.overlay).fillWidth().fillHeight().onTap { emit("close") }
+            VStack(spacing: 12, alignment: .leading) {
+                Text(recommendation.title ?? "").font(.headline).id("recommendation-sheet-title")
+                Text(recommendation.reassurance ?? "").font(.caption).color(.secondary)
+                if (recommendation.status ?? "") != "" {
+                    Text(l10n(recommendation.status ?? "")).font(.caption).color(.orange).id("recommendation-dialog-status")
+                }
+                ScrollView {
+                    VStack(spacing: 10, alignment: .leading) {
+                        for region in recommendation.regions key region.id {
+                            Text(region.title ?? "").font(.caption).bold().color(.secondary)
+                            for change in region.changes key change.id {
+                                if change.selected == true {
+                                    HStack(spacing: 8) {
+                                        Text("✓").font(.body).bold().color(.accent)
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            HStack(spacing: 6) {
+                                                Text(change.title ?? "").font(.body).lineLimit(1)
+                                                if change.custom == true {
+                                                    Pill(text: change.customLabel ?? "", tone: "orange")
+                                                }
+                                            }
+                                            Text(change.diff ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                    }.padding(h: 8, v: 6).background(.surface).cornerRadius(8).fillWidth()
+                                        .onTap { emit("cancel", change.id) }
+                                        .accessibilityLabel(change.title ?? "")
+                                        .accessibilityValue(change.diff ?? "")
+                                        .id("recommendation-change-\(change.id)")
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Text("○").font(.body).bold().color(.secondary)
+                                        VStack(spacing: 2, alignment: .leading) {
+                                            HStack(spacing: 6) {
+                                                Text(change.title ?? "").font(.body).lineLimit(1)
+                                                if change.custom == true {
+                                                    Pill(text: change.customLabel ?? "", tone: "orange")
+                                                }
+                                            }
+                                            Text(change.diff ?? "").font(.caption).color(.secondary)
+                                        }.grow()
+                                    }.padding(h: 8, v: 6).background(.surface).cornerRadius(8).fillWidth()
+                                        .onTap { emit("approve", change.id) }
+                                        .accessibilityLabel(change.title ?? "")
+                                        .accessibilityValue(change.diff ?? "")
+                                        .id("recommendation-change-\(change.id)")
+                                }
+                            }
+                        }
+                    }.padding(8)
+                }.frame(height: 260).id("recommendation-changes")
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button(l10n("Common.Cancel")) { emit("close") }.id("cancel-recommendation")
+                    Button(recommendation.applyTitle ?? "") { emit("confirm") }
+                        .background(.accent).color(.white)
+                        .disabled((recommendation.selected ?? 0) == 0 || recommendation.busy == true)
+                        .id("apply-recommendation")
+                }
+            }.padding(20).frame(width: 520).background(.card).cornerRadius(12)
+        }.aboveNatives().id("recommendation-dialog")
     }
 }

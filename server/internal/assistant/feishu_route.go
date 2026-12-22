@@ -5,8 +5,11 @@ import (
 	"maps"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/taskconversation"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -14,9 +17,14 @@ import (
 // target_resolve.go.
 
 // startBotRun sends text (with its pictures) for the owner's message messageID into the target's conversation, or
-// starts one, and starts the run that answers it. ext are the run's channel values besides the reaction.
-func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarget, messageID, text string, images []proto.Image, probe, reaction string, ext map[string]string) error {
-	run := &channel.Run{ID: "fb_" + messageID, Channel: channel.Feishu, ReplyTo: messageID, Started: time.Now().UTC(), Label: rt.label,
+// starts one, and starts the run that answers it. ext are the run's channel values besides the reaction. replyTo is
+// the Feishu message the answer threads under; it defaults to messageID. Card button replies carry a stable synthetic
+// messageID (idempotent client identity) while threading the answer under the real card message via replyTo.
+func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarget, messageID, replyTo, text string, images []proto.Image, probe, reaction string, ext map[string]string, start *proto.ExecutionSpec) error {
+	if replyTo == "" {
+		replyTo = messageID
+	}
+	run := &channel.Run{ID: "fb_" + messageID, Channel: channel.Feishu, ReplyTo: replyTo, Started: time.Now().UTC(), Label: rt.label,
 		Probe: probe, Ext: ext}
 	if run.Ext == nil {
 		run.Ext = map[string]string{}
@@ -41,12 +49,29 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		}()
 	}
 	if rt.isNew {
-		sess, err := s.Start(ctx, StartParams{Text: text, Images: images, Main: rt.main, Space: t.Space, Origin: OriginChannel, OriginRef: channel.Feishu})
+		p := StartParams{Task: t.Task, TaskText: t.TaskText, Text: text, Images: images, Main: rt.main, Space: t.Space, Origin: OriginChannel, OriginRef: channel.Feishu}
+		p, err := s.spaceRoute(s.settings(ctx)).Bind(ctx, t, rt.machine, p, start, s.spaceConversationDispatch(ctx, t.Space), s.models())
 		if err != nil {
 			return err
 		}
-		run.MachineID, run.SessionID, run.TargetKind, run.Probe = sess.MachineID, sess.SessionID, targetPersona, ""
-		if t.Kind == targetPersona {
+		sess, err := s.Start(ctx, p)
+		if t.Task && sess.SessionID != "" {
+			if task, exists := s.todoNow(taskconversation.ID(sess)); exists {
+				s.larkModule().SetTarget(botTarget{Kind: targetMain})
+				s.larkModule().RememberThread(messageID, botTarget{Kind: targetPersona, MachineID: sess.MachineID, SessionID: sess.SessionID}, task.Title)
+				if err != nil {
+					return botcard.WrapUserError("task_conversation_retained", i18n.T(s.lang(ctx), "assistant-task_conversation.resume_location", i18n.Args{"task": task.ID, "session": sess.SessionID}))
+				}
+			}
+		}
+		if err != nil {
+			return err
+		}
+		run.MachineID, run.SessionID, run.TargetKind, run.Probe = s.turnResumeComponent().AdoptFeishuStart(sess.MachineID, sess.SessionID, messageID, text, targetPersona)
+		if t.Task {
+			run.MsgIDs, run.Probe = []string{taskconversation.MessageID(sess)}, ""
+		}
+		if t.Kind == targetPersona && !t.Task {
 			bound := botTarget{Kind: targetPersona, MachineID: sess.MachineID, SessionID: sess.SessionID}
 			if run.Ext["chat"] != "" && run.Ext["thread"] != "" {
 				s.larkModule().RememberTopicSession(ctx, run.Ext["chat"], run.Ext["thread"], bound, "")
@@ -70,7 +95,7 @@ func (s *Service) startBotRun(ctx context.Context, rt resolvedTarget, t botTarge
 		if !t.Agent() {
 			s.UserSpoke(ctx, SessionRef{MachineID: rt.machine, SessionID: sid})
 			var err error
-			if p, err = s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p}); err != nil {
+			if p, err = s.SendParams(ctx, SendParams{MachineID: rt.machine, SessionID: sid, Params: p, ChannelOwner: true}); err != nil {
 				return err
 			}
 		}
@@ -137,6 +162,12 @@ func (h larkHost) ThreadRouteCandidates(ctx context.Context, todoID string) []bo
 	if !ok {
 		t = Todo{ID: todoID}
 	}
+	if binding, isolated := taskConversationBinding(t); isolated {
+		if binding.SessionID == "" {
+			return nil
+		}
+		return []botTarget{{Kind: targetPersona, MachineID: binding.MachineID, SessionID: binding.SessionID}}
+	}
 	var candidates []botTarget
 	var running []proto.Session
 	for _, a := range s.taskAgents(ctx, t) {
@@ -151,7 +182,7 @@ func (h larkHost) ThreadRouteCandidates(ctx context.Context, todoID string) []bo
 	if t.Origin != "" {
 		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: t.Origin})
 	} else if a, ok := s.askTodoOf(ctx, t.ID); ok {
-		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: a.SessionID})
+		candidates = append(candidates, botTarget{Kind: targetPersona, SessionID: string(a.SessionID)})
 	}
 	return candidates
 }

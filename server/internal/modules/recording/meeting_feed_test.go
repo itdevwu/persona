@@ -3,14 +3,13 @@ package recording
 import (
 	"context"
 	"errors"
-	"github.com/nwverse/persona/server/internal/kbwire"
-	"github.com/nwverse/persona/server/internal/recordingwire"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/kbwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -28,7 +27,7 @@ func newFeedTest(t *testing.T) *feedTest {
 	ft.start = ft.now.Add(-10 * time.Minute)
 	ft.s = newCore(t, f)
 	ft.s.attend.feed.now = func() time.Time { return ft.now }
-	ft.s.attend.turns.now = ft.s.attend.feed.now
+	recClock(ft.s, func() time.Time { return ft.now })
 	ft.s.attend.feed.after = func(d time.Duration, _ func()) func() bool {
 		ft.timed = append(ft.timed, d)
 		return func() bool { return true }
@@ -64,7 +63,7 @@ func TestMeetingFeedSchedules(t *testing.T) {
 	ft.s.attend.feed.mu.Lock()
 	ft.s.attend.feed.timers = nil
 	ft.s.attend.feed.mu.Unlock()
-	ft.s.attendResume(ft.e)
+	ft.s.AttendResume(ft.e.RecordingProvider())
 	if len(ft.timed) != 1 || ft.timed[0] != feedKickDelay {
 		t.Fatalf("timers %v", ft.timed)
 	}
@@ -81,6 +80,81 @@ func TestMeetingFeedSchedules(t *testing.T) {
 	}
 }
 
+// New lines during a send request one follow-up. More lines before the
+// busy poll must not bring it forward or start a second timer.
+func TestMeetingFeedUpdatesDuringSend(t *testing.T) {
+	ft := newFeedTest(t)
+	ft.upload(recordingwire.AttendanceListener, nil, false, false)
+	ft.say(0, "First line.")
+	ft.f.beforeAssistantSend = func() { ft.say(1, "During send.") }
+	ft.timed = nil
+	ft.s.attendRun(feedRec)
+	ft.say(2, "After send.")
+	if len(ft.timed) != 1 || ft.timed[0] != feedBusyPoll {
+		t.Fatalf("follow-up timers %v, want one after %v", ft.timed, feedBusyPoll)
+	}
+	if live := ft.live(); live.Fed != 1 || len(live.Segments) != 3 {
+		t.Fatalf("expected just the first of three lines to be fed: %+v", live)
+	}
+}
+
+// Uppercase and lowercase forms of the same recording UUID must share feeder timers, floor throttling,
+// in-flight follow-up coalescing, and the per-recording single-flight attendRun guard.
+func TestMeetingFeedCanonicalizesRecordingID(t *testing.T) {
+	upper := strings.ToUpper(feedRec)
+	if upper == feedRec {
+		t.Fatalf("feedRec %q has no case-sensitive hex digits", feedRec)
+	}
+
+	t.Run("deduplicates timers across UUID case", func(t *testing.T) {
+		ft := newFeedTest(t)
+		ft.upload(recordingwire.AttendanceListener, nil, false, false)
+		ft.timed = nil
+		ft.s.attend.feed.mu.Lock()
+		ft.s.attend.feed.timers = nil
+		ft.s.attend.feed.floor = nil
+		ft.s.attend.feed.mu.Unlock()
+		ft.s.meetingKick(feedRec)
+		ft.s.meetingKick(upper)
+		if len(ft.timed) != 1 {
+			t.Fatalf("uppercase kick created duplicate timer: %v", ft.timed)
+		}
+		ft.s.attend.feed.mu.Lock()
+		timerCount := len(ft.s.attend.feed.timers)
+		ft.s.attend.feed.mu.Unlock()
+		if timerCount != 1 {
+			t.Fatalf("timer map entries = %d, want 1", timerCount)
+		}
+	})
+
+	t.Run("enforces single-flight attendRun, in-flight coalescing, and floor across UUID case", func(t *testing.T) {
+		ft := newFeedTest(t)
+		ft.upload(recordingwire.AttendanceListener, nil, false, false)
+		ft.say(0, "First line.")
+		ft.timed = nil
+		inFlight := false
+		ft.f.beforeAssistantSend = func() {
+			if inFlight {
+				return
+			}
+			inFlight = true
+			ft.s.meetingKick(upper)
+			ft.s.attendRun(upper)
+		}
+		ft.s.attendRun(feedRec)
+		if chats, _ := ft.sent(); len(chats) != 1 {
+			t.Fatalf("concurrent uppercase attendRun bypassed single-flight guard: sent %d batches, want 1", len(chats))
+		}
+		if len(ft.timed) != 1 || ft.timed[0] != feedBusyPoll {
+			t.Fatalf("timers after in-flight uppercase kick = %v, want single follow-up [%v]", ft.timed, feedBusyPoll)
+		}
+		ft.s.meetingKick(upper)
+		if len(ft.timed) != 1 {
+			t.Fatalf("uppercase kick ignored canonical floor: timers = %v, want [%v]", ft.timed, feedBusyPoll)
+		}
+	})
+}
+
 const feedRec = "a0000000-0000-4000-8000-0000000000a1"
 
 // feedTest is an assistant with a knowledge base whose main chat main1 (on "server") attends recordings, a clock the
@@ -89,7 +163,7 @@ type feedTest struct {
 	t     *testing.T
 	s     *Service
 	f     *fakeHub
-	e     *kb.Engine
+	e     recordingwire.UploadStore
 	now   time.Time
 	start time.Time
 	rev   int64
@@ -141,8 +215,8 @@ func (ft *feedTest) sent() (chats, agents []map[string]any) {
 
 // turnDone plays the batch's turn in session running and ending, as the session lists would show it.
 func (ft *feedTest) turnDone(session string) {
-	ft.s.meetingTurnStarted("server", session, false)
-	ft.s.meetingTurnEnded("server", session)
+	ft.s.session.markTurnStarted("server", session)
+	ft.s.session.markTurnEnded("server", session)
 }
 
 func (ft *feedTest) setSession(id string, fn func(*proto.Session)) {
@@ -183,7 +257,7 @@ func TestMeetingFeedBatches(t *testing.T) {
 	if l.Fed != 2 || l.FedTo == nil || *l.FedTo != (recordingwire.SessionRef{MachineID: "server", SessionID: "main1"}) || !l.FedAt.Equal(ft.now) || l.Problem != "" {
 		t.Fatalf("live log after the first batch %+v", l)
 	}
-	if on, _ := ft.s.meetingTurnRunning(context.Background(), "server", "main1"); !on {
+	if on, _ := ft.s.session.SessionTurnRunning(context.Background(), "server", "main1"); !on {
 		t.Fatal("the batch's turn is not marked a meeting turn")
 	}
 
@@ -254,7 +328,7 @@ func TestMeetingFeedProblems(t *testing.T) {
 	if next := ft.look(); !next.Equal(ft.now.Add(feedBusyPoll)) || ft.live().Problem != "" || ft.live().Fed != 0 {
 		t.Fatalf("a draft: next %v, %+v", next, ft.live())
 	}
-	if on, _ := ft.s.meetingTurnRunning(context.Background(), "server", "agent1"); on {
+	if on, _ := ft.s.session.SessionTurnRunning(context.Background(), "server", "agent1"); on {
 		t.Fatal("a refused batch marked a meeting turn")
 	}
 	ft.f.mu.Lock()

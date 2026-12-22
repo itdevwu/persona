@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -23,27 +24,47 @@ func IsTodoManageTool(tool string) bool {
 	return false
 }
 
-// TodoGuard tells, for one to-do id, whether its space keeps changes behind the owner (private) and whether it still
-// has a live Agent or an active external run (active). A to-do the caller cannot find must answer true for both.
-type TodoGuard func(id string) (private, active bool)
+// TodoGuard tells, for one to-do id, whether its space keeps changes behind the owner (private), whether it still
+// has a live Agent (active), and whether it has an active external run (externalRun). A missing to-do answers true for all.
+type TodoGuard func(id string) (private, active, externalRun bool)
+
+// plainReopen excludes combined requests that also start or send to an Agent.
+// Both flows share the same card tool name.
+func plainReopen(ix proto.Interaction) bool {
+	if canonicalInnerTool(ix.ToolName) != "todo_reopen" || ix.OutwardWrite || connector.HasRepeatedField(ix.ToolInput) {
+		return false
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(ix.ToolInput, &fields) != nil || len(fields["id"]) == 0 {
+		return false
+	}
+	for key, v := range fields {
+		if key != "id" && !(key == "resume" && string(v) == "false") {
+			return false
+		}
+	}
+	return true
+}
 
 // EvaluateTodoManage decides whether a to-do management card (confirmTodoCard: todo_delete, todo_reopen,
 // todo_complete) may run without the phone card under autonomous mode.
 //
 // It never takes a card off the phone for an untrusted caller (EvaluateCaller), a physical-secret or form card, a
 // privacy-space boundary (the caller's conversation or any target to-do's space), a card with no to-do it can name,
-// or a todo_complete / todo_delete whose to-do still has a live Agent or external run: closing those stays the
-// owner's decision. privacySpaceOutbound is asked only once the checks before it pass.
+// or a todo_delete with active work or todo_complete with a running external run: deleting active work and detaching
+// an active external run stay the owner's decision, while reversible todo_complete (with only live Agents) and todo_reopen
+// may run cardless under autonomous mode. privacySpaceOutbound is asked only once the checks before it pass.
 func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID string, privacySpaceOutbound func() bool, guard TodoGuard) GateDecision {
-	if !caller.Allowed() {
+	tool := strings.ToLower(canonicalInnerTool(ix.ToolName))
+	if !IsTodoManageTool(tool) {
+		return denyGate("not_todo_manage_tool")
+	}
+	taintedReversibleTodo := caller.AllowedForInternalLowRisk() && !caller.Allowed() && (tool == "todo_complete" || tool == "todo_reopen") && !ix.OutwardWrite
+	if !caller.Allowed() && !(caller.CanAudit() && plainReopen(ix)) && !taintedReversibleTodo {
 		return denyGate(caller.Reason())
 	}
 	if ix.Kind != proto.IxPermission {
 		return denyGate("not_permission_card")
-	}
-	tool := strings.ToLower(canonicalInnerTool(ix.ToolName))
-	if !IsTodoManageTool(tool) {
-		return denyGate("not_todo_manage_tool")
 	}
 	if isPhysicalSecretOrForm(ix) {
 		return denyGate("physical_secret_or_form")
@@ -62,11 +83,11 @@ func EvaluateTodoManage(caller TrustDecision, ix proto.Interaction, todoID strin
 		return denyGate("privacy_space_outbound_protected")
 	}
 	for _, id := range ids {
-		private, active := guard(id)
+		private, active, externalRun := guard(id)
 		if private {
 			return denyGate("privacy_space_outbound_protected")
 		}
-		if active && tool != "todo_reopen" {
+		if (active && tool == "todo_delete") || (externalRun && tool != "todo_reopen") {
 			return denyGate("todo_active_work_protected")
 		}
 	}
