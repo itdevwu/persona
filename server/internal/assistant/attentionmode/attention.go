@@ -17,15 +17,15 @@ import (
 // Attention modes (#13503, docs/server/server.md "Attention modes"): the user sets a mode for a while (fragment,
 // immersive, quiet), and it reinterprets the push levels until it ends by itself and is normal again. This manager
 // keeps the mode (assistant.attention) and reports it to the hub in its profile (assistantwire.Profile.Attention); the
-// hub's push filter reads it there (hub/push_attention.go, assistantwire.DecideAttention). In the root package, a mode
-// other than normal counts as the low-distraction switch being on (push_quiet.go quietModeOn), immersive mode takes
-// every question an agent reports to its supervisor as one that can wait (agent_control.go). A track's push_cap is
-// not the mode's business: the root's track_attention.go holds every push to it, once, in pushResult and deliver. The
-// mode never touches hub.ln_mode, so when it ends the switch is what it was.
+// hub's push filter reads it there (hub/push_attention.go, assistantwire.DecideAttention). A mode other than normal
+// counts as the low-distraction switch being on (notifygate's QuietModeOn), and in the root package immersive mode
+// takes every question an agent reports to its supervisor as one that can wait (agent_control.go). A track's push_cap
+// is not the mode's business: notifygate's CapPush holds every push to it, once, in the root's pushResult and deliver.
+// The mode never touches hub.ln_mode, so when it ends the switch is what it was.
 
 const attentionSettingsKey = "assistant.attention"
 
-// attentionCacheTTL bounds how often the mode is read from the database while something keeps asking (quietModeOn
+// attentionCacheTTL bounds how often the mode is read from the database while something keeps asking (QuietModeOn
 // runs on every card's tick); a change made here refreshes it at once.
 const attentionCacheTTL = 15 * time.Second
 
@@ -35,15 +35,22 @@ const attentionIdle = time.Hour
 // Clock is the mode as last read, and what wakes Loop: the state the root keeps in its Service (service.go's attention
 // field) and hands to New, so every Component made on it reads one cache. Its zero value is ready.
 type Clock struct {
+	// write makes a write one step (#37745): the store's write and the cache's refresh (gen, cached) happen under
+	// it, so the cache ends on what the store ends on, and Loop's end of a mode reads the store again under it. It
+	// is held across the store's I/O and taken before mu, never inside it: mu stays a leaf, and a reader, which
+	// takes mu alone, never waits for a writer.
+	write    sync.Mutex
 	mu       sync.Mutex
 	cached   *assistantwire.Attention
 	cachedAt time.Time
-	// gen counts putAttention's writes: a read that began before one does not cache what it read (it may be older
+	// gen counts the writes (storeAttention): a read that began before one does not cache what it read (it may be older
 	// than the write).
 	gen  uint64
 	wake chan struct{}
 	// now replaces time.Now (tests).
 	now func() time.Time
+	// decayConfig is the manager.json the decay settings live in (tests); "" is the built-in assistant's.
+	decayConfig string
 }
 
 func (s *Component) attentionTime() time.Time {
@@ -78,26 +85,36 @@ func (s *Component) attentionStored(ctx context.Context) assistantwire.Attention
 		c.mu.Unlock()
 		return a
 	}
+	c.mu.Unlock()
+	a, _ := s.attentionRead(ctx)
+	return a
+}
+
+// attentionRead is the mode read from the store, past the cache, and cached: normal before the user ever set one
+// (or for a mode this build does not know), and normal with the error when there is no store or it cannot be read.
+func (s *Component) attentionRead(ctx context.Context) (assistantwire.Attention, error) {
+	c := s.clock
+	c.mu.Lock()
 	gen := c.gen
 	c.mu.Unlock()
 	a := assistantwire.Attention{Mode: assistantwire.AttentionNormal}
 	st := s.host.Store()
 	if st == nil {
-		return a
+		return a, errAttentionStore
 	}
 	var stored assistantwire.Attention
 	found, err := st.Setting(ctx, attentionSettingsKey, &stored)
 	if err != nil {
-		return a
+		return a, err
 	}
 	if found && assistantwire.KnownAttentionMode(stored.Mode) {
 		a = stored
 	}
 	c.remember(gen, a)
-	return a
+	return a, nil
 }
 
-// remember caches a, read from the store when the write count was gen, unless putAttention wrote since: then what
+// remember caches a, read from the store when the write count was gen, unless a write was made since: then what
 // was read may be older than the cache, which the write already refreshed.
 func (c *Clock) remember(gen uint64, a assistantwire.Attention) {
 	c.mu.Lock()
@@ -200,11 +217,28 @@ func newAttention(set assistantwire.AttentionSet, by string, now time.Time, know
 }
 
 // putAttention stores a, refreshes the cache, wakes Loop to end it on time, and reports the new profile to the hub.
+// Writers take their turns (Clock.write), so of two at once the later one's mode is both stored and cached.
 func (s *Component) putAttention(ctx context.Context, a assistantwire.Attention) error {
 	if s.host.Store() == nil {
 		return errAttentionStore
 	}
-	if err := s.host.Store().PutSetting(ctx, attentionSettingsKey, a); err != nil {
+	s.clock.write.Lock()
+	err := s.storeAttention(ctx, a)
+	s.clock.write.Unlock()
+	if err != nil {
+		return err
+	}
+	s.attentionChanged()
+	return nil
+}
+
+// storeAttention stores a and refreshes the cache. The caller holds Clock.write.
+func (s *Component) storeAttention(ctx context.Context, a assistantwire.Attention) error {
+	st := s.host.Store()
+	if st == nil {
+		return errAttentionStore
+	}
+	if err := st.PutSetting(ctx, attentionSettingsKey, a); err != nil {
 		return err
 	}
 	c := s.clock
@@ -212,12 +246,17 @@ func (s *Component) putAttention(ctx context.Context, a assistantwire.Attention)
 	c.gen++
 	c.cached, c.cachedAt = &a, time.Now()
 	c.mu.Unlock()
+	return nil
+}
+
+// attentionChanged wakes Loop to end the mode just stored on time and reports the new profile to the hub. It is
+// called once Clock.write is released: the report reads the mode back and takes the root's own locks.
+func (s *Component) attentionChanged() {
 	select {
 	case s.attentionWake() <- struct{}{}:
 	default:
 	}
 	s.host.PublishSoon() // the hub's push filter reads the mode in the profile
-	return nil
 }
 
 var errAttentionStore = i18n.Err("assistant-attention.store")
@@ -250,15 +289,39 @@ func (c *Component) attentionDue(ctx context.Context) time.Time {
 	if stored.Mode == assistantwire.AttentionNormal || stored.Mode == "" {
 		return time.Time{}
 	}
-	now := c.attentionTime()
-	if stored.Effective(now).Active() {
+	if stored.Effective(c.attentionTime()).Active() {
 		return stored.Until
 	}
-	if err := c.putAttention(ctx, assistantwire.Attention{Mode: assistantwire.AttentionNormal, SetBy: assistantwire.AttentionBySystem,
-		SetAt: now.UTC()}); err != nil {
+	next, ended, err := c.endAttention(ctx)
+	if err != nil {
 		c.host.Logf("assistant: attention: back to normal: %v", err)
 	}
-	return time.Time{}
+	if ended {
+		c.attentionChanged()
+	}
+	return next
+}
+
+// endAttention stores normal (set by the system) when the stored mode's time is still over once this is the only
+// writer, and says whether it did. The mode attentionDue found over may have been replaced since it was read (the
+// user's PUT at the moment the old one ends): then nothing is written, and next is when the mode in force now ends
+// (zero: none in force). It reads the store itself, not the cache: under Clock.write that is exactly what the write
+// would replace, where the cache may be up to attentionCacheTTL behind a write made outside this Clock, and a
+// failed read is an error here, not a normal mode.
+func (s *Component) endAttention(ctx context.Context) (next time.Time, ended bool, err error) {
+	s.clock.write.Lock()
+	defer s.clock.write.Unlock()
+	stored, err := s.attentionRead(ctx)
+	if err != nil || stored.Mode == assistantwire.AttentionNormal {
+		return time.Time{}, false, err
+	}
+	now := s.attentionTime()
+	if stored.Effective(now).Active() {
+		return stored.Until, false, nil
+	}
+	err = s.storeAttention(ctx, assistantwire.Attention{Mode: assistantwire.AttentionNormal, SetBy: assistantwire.AttentionBySystem,
+		SetAt: now.UTC()})
+	return time.Time{}, err == nil, err
 }
 
 // ---- the apps' routes ----
@@ -273,38 +336,66 @@ func attentionErr(w http.ResponseWriter, status int, code string) {
 	apierr.WriteCode(w, status, "attention_"+code, i18n.Err("assistant-attention."+code))
 }
 
-// writeAttention answers the mode in force, the modes there are, and whether this client may change it.
-func writeAttention(w http.ResponseWriter, r *http.Request, a assistantwire.Attention) {
+// writeAttention answers the mode in force, the modes there are, whether this client may change it, and the decay
+// policy's switch and current categories.
+func writeAttention(w http.ResponseWriter, r *http.Request, a assistantwire.Attention, decay decayState) {
 	if !requestrole.Full(r) {
 		a.Focus = nil // which conversation the user is deep in is theirs: another client reads the mode only
 	}
 	apierr.WriteJSON(w, map[string]any{"attention": a, "modes": assistantwire.AttentionModes, "can_write": requestrole.Full(r),
-		"max_minutes": int(assistantwire.AttentionMaxDuration / time.Minute)})
+		"max_minutes": int(assistantwire.AttentionMaxDuration / time.Minute), "decay": decay})
 }
 
 func (c *Component) getAttention(w http.ResponseWriter, r *http.Request) {
-	writeAttention(w, r, c.Now(r.Context()))
+	ctx := r.Context()
+	now := c.attentionTime()
+	writeAttention(w, r, c.Now(ctx), c.decayNow(ctx, now))
 }
 
-// putAttentionRoute sets the mode: only the user, in an app (a full-access client).
+// attentionSetRequest is PUT's body: the attention mode as before, and an optional decay part. A body with only
+// decay leaves the mode as it is.
+type attentionSetRequest struct {
+	assistantwire.AttentionSet
+	Decay *decayUpdate `json:"decay,omitempty"`
+}
+
+// putAttentionRoute sets the mode and, when the body carries it, the decay policy's switch: only the user, in an app
+// (a full-access client).
 func (c *Component) putAttentionRoute(w http.ResponseWriter, r *http.Request) {
 	if !userOnly(w, r) {
 		return
 	}
-	var set assistantwire.AttentionSet
+	var set attentionSetRequest
 	if err := reqbody.Decode(w, r, &set, 4<<10); err != nil {
 		reqbody.WriteErr(w, err, err)
 		return
 	}
-	ctx := r.Context()
-	a, ok := newAttention(set, assistantwire.AttentionByUser, c.attentionTime(), func(slug string) bool { return c.host.TrackKnown(ctx, slug) })
-	if !ok {
+	if set.Mode == "" && set.Decay == nil {
 		attentionErr(w, http.StatusBadRequest, "invalid")
 		return
 	}
-	if err := c.putAttention(ctx, a); err != nil {
-		attentionErr(w, http.StatusServiceUnavailable, "store")
-		return
+	ctx := r.Context()
+	now := c.attentionTime()
+	a := c.Now(ctx)
+	if set.Mode != "" {
+		next, ok := newAttention(set.AttentionSet, assistantwire.AttentionByUser, now, func(slug string) bool { return c.host.TrackKnown(ctx, slug) })
+		if !ok {
+			attentionErr(w, http.StatusBadRequest, "invalid")
+			return
+		}
+		a = next
 	}
-	writeAttention(w, r, a.Effective(c.attentionTime()))
+	if set.Decay != nil {
+		if err := c.updateDecay(ctx, *set.Decay, now); err != nil {
+			writeDecayError(w, err)
+			return
+		}
+	}
+	if set.Mode != "" {
+		if err := c.putAttention(ctx, a); err != nil {
+			attentionErr(w, http.StatusServiceUnavailable, "store")
+			return
+		}
+	}
+	writeAttention(w, r, a.Effective(now), c.decayNow(ctx, now))
 }

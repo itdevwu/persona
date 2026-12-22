@@ -1,3 +1,5 @@
+//go:build !node_shard || node_agy
+
 package node
 
 import (
@@ -13,26 +15,6 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-func agyCompanionHello() map[string]any {
-	return map[string]any{
-		"runtime":  agyAgent,
-		"name":     "Antigravity",
-		"agent":    agyAgent,
-		"launcher": agyAgent,
-		"caps": map[string]any{
-			"start":     true,
-			"send":      true,
-			"interrupt": true,
-			"modes":     true,
-			"readonly":  true,
-			"assistant": true,
-		},
-		"launchers": []map[string]any{
-			{"name": agyAgent, "agent": agyAgent, "models": []proto.AgentModel{{ID: "companion-model"}}},
-		},
-	}
-}
 
 // After a node restart (in-memory n.launches cleared), backfillResume must rebuild an agy pane's resume_argv
 // with the persisted AppMode (e.g. --dangerously-skip-permissions for bypassPermissions, --mode accept-edits /
@@ -106,7 +88,6 @@ func TestAgyBackfillResumePreservesPermissionMode(t *testing.T) {
 		})
 	}
 }
-
 func TestAgyBackfillResumeDoesNotAffectOtherAgents(t *testing.T) {
 	for _, kind := range []string{"", "claude", "codex", piAgent, cursorAgent, traexAgent, ompAgent} {
 		if got := agyBackfillMode(kind, proto.ModeBypass); got != "" {
@@ -337,7 +318,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 			// empty in-memory sessionModes and reports whatever local settings.json says.
 			_ = first.conn.Close()
 			waitFor(t, "first companion disconnected", func() bool { return runtimeGone(n, agyAgent) })
-
 			restarted := dialRuntime(t, n, agyCompanionHello())
 			restarted.mu.Lock()
 			restarted.answer = func(method string, _ json.RawMessage) (any, error) {
@@ -389,7 +369,6 @@ func TestAgyCompanionPreservesPermissionModeAcrossRestart(t *testing.T) {
 		})
 	}
 }
-
 func TestAgyCompanionSessionModesUpdatesPersistedModeAndSkipsExternalAndOtherRuntimes(t *testing.T) {
 	n, _ := runtimeNode(t)
 	const (
@@ -397,7 +376,6 @@ func TestAgyCompanionSessionModesUpdatesPersistedModeAndSkipsExternalAndOtherRun
 		externalSID = "agy-44444444-5555-4666-8777-888888888882"
 		paseoSID    = "paseo-other-1"
 	)
-
 	first := dialRuntime(t, n, agyCompanionHello())
 	first.mu.Lock()
 	first.answer = func(method string, _ json.RawMessage) (any, error) {
@@ -409,7 +387,6 @@ func TestAgyCompanionSessionModesUpdatesPersistedModeAndSkipsExternalAndOtherRun
 		return map[string]any{"ok": true}, nil
 	}
 	first.mu.Unlock()
-
 	if _, err := nodeCall(t, n, "session.start", map[string]any{
 		"cwd": n.home, "launcher": agyAgent, "host": agyAgent, "permission_mode": proto.ModeBypass,
 	}); err != nil {
@@ -499,7 +476,6 @@ func TestAgyCompanionSessionModesUpdatesPersistedModeAndSkipsExternalAndOtherRun
 		t.Fatalf("non-agy runtime send unexpectedly included mode: %v", sentPaseo)
 	}
 }
-
 func TestAgyAssistantModeOfSurvivesNodeRestart(t *testing.T) {
 	n, hub := runtimeNode(t)
 	assistantHub(hub)
@@ -525,7 +501,6 @@ func TestAgyAssistantModeOfSurvivesNodeRestart(t *testing.T) {
 	n.mu.Lock()
 	n.modes = map[string]sessionModes{}
 	n.mu.Unlock()
-
 	if got := n.assistantModeOf(sid); got != proto.ModeBypass {
 		t.Fatalf("assistantModeOf after restart = %q, want %q", got, proto.ModeBypass)
 	}
@@ -551,7 +526,6 @@ func TestAgyAssistantModeOfSurvivesNodeRestart(t *testing.T) {
 		t.Fatalf("follow-up assistant send mode = %v, want %q", second["mode"], proto.ModeBypass)
 	}
 }
-
 func TestTakeOverInRuntimeFillsPermissionModeIndependentlyOfEffort(t *testing.T) {
 	n, _ := runtimeNode(t)
 	if err := n.useEngine(context.Background(), proto.EnginePaseo); err != nil {
@@ -597,39 +571,6 @@ func TestTakeOverInRuntimeFillsPermissionModeIndependentlyOfEffort(t *testing.T)
 	}
 }
 
-func TestAgyCompanionModeHelpersFallbackAware(t *testing.T) {
-	for _, tc := range []struct {
-		name      string
-		rowMode   string
-		savedMode string
-		wantShown string
-		wantSend  string
-	}{
-		{"live auto-to-bypass fallback omits send mode", proto.ModeBypass, "auto", proto.ModeBypass, ""},
-		{"normal auto with auto row replays auto", "auto", "auto", "auto", "auto"},
-		{"normal auto survives empty row after restart", "", "auto", "auto", "auto"},
-		{"normal auto survives default row after restart", proto.ModeDefault, "auto", "auto", "auto"},
-		{"normal auto survives acceptEdits row after restart", "acceptEdits", "auto", "auto", "auto"},
-		{"normal auto survives plan row after restart", "plan", "auto", "auto", "auto"},
-		{"saved bypassPermissions always replays", "", proto.ModeBypass, proto.ModeBypass, proto.ModeBypass},
-		{"saved bypassPermissions with bypass row replays", proto.ModeBypass, proto.ModeBypass, proto.ModeBypass, proto.ModeBypass},
-		{"saved acceptEdits never escalated by bypass row", proto.ModeBypass, "acceptEdits", "acceptEdits", "acceptEdits"},
-		{"saved plan never escalated by bypass row", proto.ModeBypass, "plan", "plan", "plan"},
-		{"saved default never escalated by bypass row", proto.ModeBypass, proto.ModeDefault, proto.ModeDefault, proto.ModeDefault},
-		{"unset saved mode omits send mode", proto.ModeBypass, "", proto.ModeBypass, ""},
-		{"unset saved mode with empty row", "", "", "", ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := agyShownMode(tc.rowMode, tc.savedMode); got != tc.wantShown {
-				t.Errorf("agyShownMode(%q, %q) = %q, want %q", tc.rowMode, tc.savedMode, got, tc.wantShown)
-			}
-			if got := agySendMode(tc.rowMode, tc.savedMode); got != tc.wantSend {
-				t.Errorf("agySendMode(%q, %q) = %q, want %q", tc.rowMode, tc.savedMode, got, tc.wantSend)
-			}
-		})
-	}
-}
-
 // Replaying saved "auto" on session.send while the companion row already reports bypassPermissions would
 // re-trigger the companion's auto-to-bypass fallback on every turn. Omit mode in that live fallback state
 // while continuing to replay "auto" for normal auto sessions and continuing to replay non-auto modes even
@@ -654,7 +595,6 @@ func TestAgyCompanionSendOmitsModeOnLiveAutoBypassFallback(t *testing.T) {
 		return map[string]any{"ok": true}, nil
 	}
 	companion.mu.Unlock()
-
 	if _, err := nodeCall(t, n, "session.start", map[string]any{
 		"cwd": n.home, "launcher": agyAgent, "host": agyAgent, "permission_mode": "auto",
 	}); err != nil {
@@ -752,5 +692,14 @@ func TestAgyCompanionSendOmitsModeOnLiveAutoBypassFallback(t *testing.T) {
 	sentModesFallback := sendAndGetLast("m-modes-auto-fallback")
 	if _, has := sentModesFallback["mode"]; has {
 		t.Fatalf("session.send after session.modes(auto) fallback unexpectedly replayed mode: %v", sentModesFallback)
+	}
+}
+
+// A zero Node has no state store: mirror/StateView must answer "no row", not panic on nil *stateFile (follow-up #35969; Refs #33387).
+func TestNoteAgyConversationModeNilStateGuard(t *testing.T) {
+	n := &Node{}
+	n.noteAgyConversationMode("pane-1", "conv-1", "plan")
+	if _, ok := (resumeBuildDeps{n: n}).StateView("pane-1"); ok {
+		t.Fatal("StateView on a Node without a state store must return ok=false")
 	}
 }

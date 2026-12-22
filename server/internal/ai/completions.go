@@ -38,14 +38,17 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 	if r.MaxTokens > 0 {
 		body["max_tokens"] = r.MaxTokens
 	}
-	effort := ConnectionReasoningEffort(c.cfg.BaseURL, "chat", c.cfg.Model, effortForRequest(c.cfg.ReasoningEffort, r))
-	if c.cfg.ModelNoEffort {
+	effort := ConnectionReasoningEffort(c.cfg.BaseURL, "chat", c.cfg.Model, effortForRequest(c.cfg, r))
+	if c.cfg.ModelNoEffort && !r.thoughtThrough {
 		effort = ""
 	}
 	droppedEffort := OmitChatEffort(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, effort)
 	var effective string
 	if !droppedEffort {
 		effective = encodeReasoningEffort(body, "chat", c.cfg.Model, effort)
+	}
+	if temp, ok := validTemperatureInRange(r.Temperature, 0.0, 2.0); ok && (effective == "" || ChatNoThinking(effective)) && !(droppedEffort && effort != "") {
+		body["temperature"] = temp
 	}
 	if r.Schema.set() {
 		body["response_format"] = r.Schema.chatFormat()
@@ -82,11 +85,13 @@ func (c *Client) chatCompletionsWithBreakdown(ctx context.Context, hc *http.Clie
 			// Arbitrary 400s, non-off effort values, policy ceilings and started streams must never be replayed.
 			fieldRejected := ChatRejectsReasoningEffort(raw)
 			offValueRejected := !fieldRejected && ChatNoThinking(effort) && ChatRejectsNoEffortValue(raw)
-			if !droppedEffort && effort != "" && resp.StatusCode == http.StatusBadRequest && (fieldRejected || offValueRejected) {
+			if !droppedEffort && effort != "" && (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) &&
+				(fieldRejected || offValueRejected) {
 				RememberChatEffortRejection(c.cfg.BaseURL, key, c.cfg.Model, c.cfg.ViaMachine, offValueRejected)
 				droppedEffort = true
 				effective = ""
 				delete(body, "reasoning_effort")
+				delete(body, "temperature")
 				logf("ai: chat/completions: gateway rejected reasoning_effort; retrying once without it")
 				continue
 			}
@@ -148,7 +153,7 @@ type chatEffortCache struct {
 var processChatEffortCache chatEffortCache
 
 func chatEffortCacheKey(baseURL, key, model, viaMachine string) string {
-	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + model
+	return gateKeyFor("chat", baseURL, key) + "\x00" + viaMachine + "\x00" + normalizeGateModel(model)
 }
 
 // omitChatEffort says whether this connection/model already rejected the requested form of effort recently.
@@ -361,10 +366,29 @@ func chatNoEffortValueMessage(message, param string) bool {
 	for _, valueError := range []string{"unsupported value", "invalid value", "supported values", "unsupported reasoning_effort", "invalid reasoning_effort",
 		"input should be", "not one of", "must be one of", "not a valid enum", "not a valid enumeration"} {
 		if strings.Contains(message, valueError) {
-			return param == "reasoning_effort" || strings.Contains(message, "reasoning_effort") && strings.Contains(message, "none")
+			if param == "reasoning_effort" || strings.Contains(message, "reasoning_effort") && strings.Contains(message, "none") {
+				return true
+			}
+			// A relay can drop both the parameter and its name ("Unsupported value: 'none' is not supported with the
+			// model. Supported values are: 'low', ..."): a refused none next to a level it would take is the same answer.
+			return param == "" && namesNoneAndLevel(message)
 		}
 	}
 	return false
+}
+
+// namesNoneAndLevel reports whether lower names none and at least one concrete reasoning level as words of their own.
+func namesNoneAndLevel(lower string) bool {
+	none, level := false, false
+	for _, tok := range splitLowerCompoundTokens(lower) {
+		switch strings.Trim(tok, ".:") {
+		case "none":
+			none = true
+		case "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+			level = true
+		}
+	}
+	return none && level
 }
 
 // chatReasoningFieldError matches only the error's own message and parameter, never an echoed request in its details.

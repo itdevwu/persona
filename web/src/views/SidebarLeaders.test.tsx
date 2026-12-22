@@ -21,7 +21,7 @@ import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation
 import { setRecentCount } from "../lib/sidebar-recent";
 import { connect, refresh, reset, upsertSession } from "../lib/store";
 import type { Session } from "../lib/types";
-import { Sidebar } from "./Sidebar";
+import { Sidebar } from "./shell/navigation/Sidebar";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -626,7 +626,7 @@ describe("the leader conversations in the sidebar", () => {
     });
   });
 
-  it("have New chat as the compose icon on the section's title, not a row of its own", async () => {
+  it("have New chat as the + icon on the section's title, not a row of its own", async () => {
     await renderSidebar();
     const link = newChat();
     expect(link).not.toBeNull();

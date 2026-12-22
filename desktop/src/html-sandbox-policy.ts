@@ -8,6 +8,7 @@ import type {
 } from "../../spec/desktop-bridge.js";
 import { allowPinnedSessionRequest } from "./tls-pin.js";
 import type { HubPin } from "./tls-pin.js";
+import { parseDeepLink } from "./urls.js";
 
 /** Mode advertised over DesktopBridge.htmlSandbox when Electron Tier 1 guards are active. */
 export const HTML_SANDBOX_MODE = "electron-webrequest" as const;
@@ -48,6 +49,7 @@ const DETACHED_CSP_META = `<meta http-equiv="Content-Security-Policy" content="$
 
 const INLINE_DATA_IMAGE = /^data:image\/(?:png|gif|jpeg|jpg|webp|avif);base64,[A-Za-z0-9+/=\s]+$/i;
 const INLINE_DATA_FONT = /^data:font\/(?:woff2|woff|ttf|otf);base64,[A-Za-z0-9+/=\s]+$/i;
+const OPAQUE_MODULE_BLOB = /^blob:null\/[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 export const VALID_HTML_SANDBOX_VIEW_ID = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** Structural subset of Electron's `WebFrameMain` for pure policy tests. */
@@ -131,7 +133,7 @@ export function isSandboxedFrame(
     }
     current = current.parent;
   }
-  return false;
+  return Boolean(current && current.parent !== null);
 }
 
 /**
@@ -183,9 +185,8 @@ export function isSandboxedSessionRequest(
 /**
  * Unified `webRequest.onBeforeRequest` verdict for the hub session (`hubPartition`).
  *
- * Sandboxed subframes are restricted to an allowlist (`about:srcdoc` subframe load and safe inline raster/font
- * `data:` subresources), unconditionally cancelling all network and local-file egress (`http:`, `https:`, `ws:`,
- * `wss:`, `file:`, `ftp:`, `blob:`, etc.). Non-sandboxed hub requests preserve existing SPKI pin restrictions.
+ * Sandboxed subframes may load `about:srcdoc` and inline raster/font data. Only the direct opaque Web bundle
+ * frame may also load local `blob:null` module scripts. Non-sandboxed hub requests keep their SPKI pin restrictions.
  */
 export function allowHubSessionRequest(
   details: BeforeRequestLike,
@@ -194,6 +195,11 @@ export function allowHubSessionRequest(
 ): boolean {
   if (isSandboxedSessionRequest(details, trackedIds)) {
     if (details.resourceType === "subFrame" && isAboutSrcdocURL(details.url)) return true;
+    if (details.resourceType === "script") {
+      const { frame } = details;
+      return frame?.parent?.parent === null && frame.origin === "null" && isAboutSrcdocURL(frame.url)
+        && frame.name === `${HTML_SANDBOX_FRAME_MARKER}web-bundle` && OPAQUE_MODULE_BLOB.test(details.url);
+    }
     return isAllowedInlineDataSubresource(details.url, details.resourceType);
   }
   return allowPinnedSessionRequest(details.url, pin);
@@ -283,7 +289,10 @@ function matchOpenTagEnd(html: string, start: number, tagName: string): number {
     } else if (state === "name") {
       if (ch === 0x3e) return i + 1;
       if (ch === 0x3d) state = "before_value";
-      else if (isHtmlWhitespace(ch) || ch === 0x2f) state = "after_name";
+      else if (isHtmlWhitespace(ch)) state = "after_name";
+      // HTML5 §13.2.5.33 -> §13.2.5.40: '/' enters self-closing start tag state, so any
+      // following non-'>' character (including '=') reconsumes in before_attribute_name.
+      else if (ch === 0x2f) state = "before_name";
     } else if (state === "after_name") {
       if (isHtmlWhitespace(ch)) continue;
       if (ch === 0x3d) state = "before_value";
@@ -348,7 +357,9 @@ export function isAllowedBridgeOpenURL(raw: string): boolean {
     return false;
   }
   if (parsed.username || parsed.password) return false;
-  return parsed.protocol === "https:" || parsed.protocol === "persona:";
+  if (parsed.protocol === "https:") return true;
+  if (parsed.protocol === "persona:") return parseDeepLink(raw)?.kind === "open";
+  return false;
 }
 
 function parseBounds(value: unknown): DesktopHtmlSandboxBounds | undefined {
