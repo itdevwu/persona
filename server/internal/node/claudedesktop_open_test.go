@@ -1,4 +1,4 @@
-//go:build !windows
+//go:build !windows && (!node_shard || node_claude)
 
 package node
 
@@ -49,15 +49,6 @@ func waitSend(t *testing.T, done <-chan error) error {
 		t.Fatal("the send did not end")
 		return nil
 	}
-}
-
-func herdrAsked(f *fakeHerdr) string {
-	for _, c := range f.trace() {
-		if strings.Contains(c, "workspace") || strings.Contains(c, "tab.create") || strings.Contains(c, "pane.") {
-			return c
-		}
-	}
-	return ""
 }
 
 func shortDesktopWaits(t *testing.T, open, grace time.Duration) {
@@ -174,17 +165,18 @@ func TestADesktopClaudeThatNamesItsInboxLateIsWaitedFor(t *testing.T) {
 	}
 }
 
-// Another claude has the session open (a terminal's without an inbox, a program's): refused as before, the app not
-// asked to start a second one.
+// Another claude has the session open (a terminal's without an inbox, a program's, a terminal's spare, #37657): refused
+// as before, the app not asked to start a second one.
 func TestADesktopSessionAnotherClaudeHasIsNotOpened(t *testing.T) {
-	for _, entrypoint := range []string{"cli", "sdk-ts"} {
+	for _, entrypoint := range []string{"cli", "sdk-ts", "cli spare"} {
 		t.Run(entrypoint, func(t *testing.T) {
+			entrypoint, spare := strings.CutSuffix(entrypoint, " spare")
 			n, f, home := herdrNode(t)
 			noPaneEnv(t)
 			first, _ := useDesktopDirs(t)
 			bgTranscript(t, home, home, sidA, "plan")
 			writeDesktopEntry(t, first, desktopLocal, sidA, false, nil, "")
-			writeOutsideClaude(t, home, sidA, entrypoint, "idle", nil, nil)
+			writeOutsideClaude(t, home, sidA, entrypoint, "idle", nil, map[string]any{"spare": spare})
 			links := recordDesktopLinks(t, nil, nil)
 			f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 			err := waitSend(t, sendWithin(context.Background(), n, sidA, "go on"))
@@ -284,7 +276,7 @@ func TestWithoutABackgroundOpenTheIndexIsForTheListAlone(t *testing.T) {
 	shellLaunchers(t)
 	bgTranscript(t, home, home, sidA, "plan")
 	writeDesktopEntry(t, first, desktopLocal, sidA, false, nil, "")
-	if readClaudeDesktopIndex(home).about[sidA].local == "" {
+	if readClaudeDesktopIndex(home).About[sidA].Local == "" {
 		t.Fatal("the index was not read")
 	}
 	links := recordDesktopLinks(t, nil, nil)
@@ -311,10 +303,10 @@ func TestTheIndexKeepsTheAppsOwnID(t *testing.T) {
 	writeDesktopEntry(t, first, desktopLocal, sidA, false, nil, "")
 	writeDesktopEntry(t, third, "ffffffff-0000-4000-8000-000000000002", sidB, false, nil, `,"sessionId":"local_x y"`)
 	x := readClaudeDesktopIndex(home)
-	if got := x.about[sidA].local; got != "local_"+desktopLocal {
+	if got := x.About[sidA].Local; got != "local_"+desktopLocal {
 		t.Errorf("local id %q", got)
 	}
-	if got := x.about[sidB].local; got != "" {
+	if got := x.About[sidB].Local; got != "" {
 		t.Errorf("a malformed id kept: %q", got)
 	}
 }

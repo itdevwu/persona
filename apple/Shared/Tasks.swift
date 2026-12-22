@@ -40,6 +40,10 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
     var model: String?
     var effort: String?
     var permission: String?
+    /// Read-only permission deferral metadata returned when a batch plan partially starts.
+    var permissionDeferred: Bool? = nil
+    var permissionConfirmation: TaskPermissionPreview? = nil
+    var nativePermission: String? = nil
     /// Claude Code's ultracode for this task (#12): the assistant's choice; on start, true / false replaces it and left
     /// out keeps it (PlanUltracode.swift).
     var ultracode: Bool?
@@ -105,20 +109,59 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         }
     }
 
+    /// Read-only role pipeline spec proposed by the assistant (#35771).
+    nonisolated struct RolePipelineSpec: Decodable, Hashable, Sendable {
+        nonisolated struct Stage: Decodable, Hashable, Sendable {
+            var kind: RolePipelineStageKind?
+            var role: CollaborationRoleSlug?
+        }
+        var enabled: Bool
+        var stages: [Stage]?
+
+        var summaryText: String {
+            guard enabled else { return "" }
+            if let stages, !stages.isEmpty {
+                let parts = stages.compactMap { stage -> String? in
+                    if let kind = stage.kind {
+                        if case .unknown(let raw) = kind {
+                            let role = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                            if !role.isEmpty { return role }
+                            let fallback = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                            return fallback.isEmpty ? nil : fallback
+                        }
+                        return kind.displayName
+                    }
+                    let r = stage.role?.rawValue.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    return r.isEmpty ? nil : r
+                }
+                if !parts.isEmpty { return parts.joined(separator: " › ") }
+            }
+            return [
+                RolePipelineStageKind.investigate.displayName,
+                RolePipelineStageKind.implement.displayName,
+                RolePipelineStageKind.review.displayName,
+            ].joined(separator: " › ")
+        }
+    }
+
     var dispatch: Dispatch?
     var resolved: ResolvedLaunch?
+    var rolePipeline: RolePipelineSpec?
 
     enum CodingKeys: String, CodingKey {
         case title, prompt, machine, cwd, launcher, model, effort, permission, ultracode, readonly, why, error, queue, brief, schedule, dispatch, skipped
         case after, prerequisites, resolved
         case todoID = "todo_id", todoWriteSeq = "todo_write_seq", scheduleTitle = "schedule_title", tier, continues, errorCode = "error_code", errorArgs = "error_args", retryWith = "retry_with", coveredBy = "covered_by"
+        case permissionDeferred = "permission_deferred", permissionConfirmation = "permission_confirmation", nativePermission = "native_permission"
+        case rolePipeline = "role_pipeline"
     }
 
     init(title: String, prompt: String, machine: String, cwd: String, launcher: String? = nil, model: String? = nil,
          permission: String? = nil, ultracode: Bool? = nil, readonly: Bool? = nil, why: String? = nil, todoID: String? = nil,
          error: String? = nil, errorCode: String? = nil, errorArgs: [String: String]? = nil, retryWith: [String]? = nil,
          brief: TaskBrief? = nil, schedule: String? = nil, scheduleTitle: String? = nil, tier: String? = nil,
-         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil, todoWriteSeq: UInt64? = nil) {
+         effort: String? = nil, skipped: Bool? = nil, coveredBy: PlanTaskCoveredBy? = nil, todoWriteSeq: UInt64? = nil,
+         permissionDeferred: Bool? = nil, permissionConfirmation: TaskPermissionPreview? = nil, nativePermission: String? = nil) {
         self.title = title
         self.prompt = prompt
         self.machine = machine
@@ -127,6 +170,9 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         self.model = model
         self.effort = effort
         self.permission = permission
+        self.permissionDeferred = permissionDeferred
+        self.permissionConfirmation = permissionConfirmation
+        self.nativePermission = nativePermission
         self.ultracode = ultracode
         self.readonly = readonly
         self.why = why
@@ -154,6 +200,9 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         model = try c.decodeIfPresent(String.self, forKey: .model)
         effort = try c.decodeIfPresent(String.self, forKey: .effort)
         permission = try c.decodeIfPresent(String.self, forKey: .permission)
+        permissionDeferred = (try? c.decodeIfPresent(Bool.self, forKey: .permissionDeferred)) ?? nil
+        permissionConfirmation = (try? c.decodeIfPresent(TaskPermissionPreview.self, forKey: .permissionConfirmation)) ?? nil
+        nativePermission = (try? c.decodeIfPresent(String.self, forKey: .nativePermission)) ?? nil
         ultracode = try c.decodeIfPresent(Bool.self, forKey: .ultracode)
         readonly = try c.decodeIfPresent(Bool.self, forKey: .readonly)
         why = try c.decodeIfPresent(String.self, forKey: .why)
@@ -175,6 +224,7 @@ nonisolated struct PlanTask: Codable, Hashable, Sendable {
         coveredBy = (try? c.decodeIfPresent(PlanTaskCoveredBy.self, forKey: .coveredBy)) ?? nil
         dispatch = try? c.decodeIfPresent(Dispatch.self, forKey: .dispatch)
         resolved = try? c.decodeIfPresent(ResolvedLaunch.self, forKey: .resolved)
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSpec.self, forKey: .rolePipeline)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -255,6 +305,12 @@ nonisolated struct TaskPlan: Codable, Hashable, Identifiable, Sendable {
 
     /// A refreshed plan's withdrawn offer also withdraws an older local tick before Start sends it.
     func rememberStart(_ selected: Bool) -> Bool { selected && startRememberOffered }
+
+    static let permissionPreviewFeature = "permissions.task-plan-preview"
+
+    var hasDeferredTasks: Bool { state == .started && tasks.contains { $0.permissionDeferred == true } }
+    var isPendingStart: Bool { state == .open || hasDeferredTasks }
+    var pendingTaskCount: Int { hasDeferredTasks ? tasks.filter { $0.permissionDeferred == true }.count : tasks.count }
 
     /// The plan with no rule suggested on it: once the suggestion was answered or is gone.
     var withoutSuggestion: TaskPlan {
@@ -982,12 +1038,18 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     var wait: TodoWait?
     /// Read-only goal review for tasks without formal `done_when` criteria (`goal_review`); nil on older hubs.
     var goalReview: TodoGoalReview?
+    /// Compact summary of the task's role-orchestration pipeline (`role_pipeline`); nil when absent or on older hubs.
+    var rolePipeline: RolePipelineSummary?
+    /// Owning direction conversation (`direction_id`) and effective direction (`effective_direction_id`); nil when unset.
+    var directionID: String?
+    var effectiveDirectionID: String?
 
     enum CodingKeys: String, CodingKey {
         case id, title, notes, origin, kind, agents, spaces, quiet, stage, supervision, priority, ask, delivery, lineage, manager, orphaned, project, check, after, wait
         case prerequisites
         case audience, brief
         case decisionReview = "decision_review", itemType = "item_type", goalReview = "goal_review"
+        case rolePipeline = "role_pipeline", directionID = "direction_id", effectiveDirectionID = "effective_direction_id"
         case doneAt = "done_at", createdAt = "created_at", updatedAt = "updated_at", reopenedAt = "reopened_at", seenAt = "seen_at", planID = "plan_id", startError = "start_error",
              doneBy = "done_by", doneReason = "done_reason", cancelledAt = "cancelled_at", cancelledReason = "cancelled_reason", prURL = "pr_url", dueAt = "due_at", dueDate = "due_date",
              prStatus = "pr_status", otherPRs = "other_prs", remindAt = "remind_at", remindedAt = "reminded_at", partOf = "part_of", restoredAt = "restored_at",
@@ -1004,7 +1066,8 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
          delivery: TodoDelivery? = nil, lineage: [TodoLineageStep]? = nil, manager: String? = nil, seenAt: Date? = nil,
          decisionReview: DecisionReview? = nil, orphaned: TodoOrphaned? = nil, project: String? = nil, kind: String? = nil, check: TodoCheck? = nil,
          partOf: String? = nil, after: [String]? = nil, restoredAt: Date? = nil, somedayUntil: Date? = nil,
-         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil) {
+         stageKind: String? = nil, stageDone: Bool = false, wait: TodoWait? = nil, goalReview: TodoGoalReview? = nil,
+         rolePipeline: RolePipelineSummary? = nil, directionID: String? = nil, effectiveDirectionID: String? = nil) {
         self.id = id
         self.title = title
         self.notes = notes
@@ -1050,6 +1113,9 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         self.stageDone = stageDone
         self.wait = wait
         self.goalReview = goalReview
+        self.rolePipeline = rolePipeline
+        self.directionID = directionID
+        self.effectiveDirectionID = effectiveDirectionID
     }
 
     init(from decoder: Decoder) throws {
@@ -1117,6 +1183,10 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         // New (#16168): server-computed waiting reason; absent on non-waiting rows and older hubs.
         wait = (try? c.decodeIfPresent(TodoWait.self, forKey: .wait)) ?? nil
         goalReview = (try? c.decodeIfPresent(TodoGoalReview.self, forKey: .goalReview)) ?? nil
+        // Role-orchestration pipeline summary and direction scope; lenient so older hubs and malformed payloads decode safely.
+        rolePipeline = (try? c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)) ?? nil
+        directionID = ((try? c.decodeIfPresent(String.self, forKey: .directionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
+        effectiveDirectionID = ((try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// An ended task cannot keep an old decision card alive.
@@ -1164,6 +1234,22 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         if check.verdict == "done" || check.verdict == "unsure" { return nil }
         if let reopenedAt, !((check.at ?? .distantPast) >= reopenedAt) { return nil }
         return (check.reason ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+/// Plain-language display names for role-pipeline stages, shared across plan cards, launch receipts, trays, and dock.
+nonisolated extension RolePipelineStageKind {
+    var displayName: String {
+        switch self {
+        case .investigate: String(localized: "Investigate")
+        case .design: String(localized: "Design")
+        case .implement: String(localized: "Implement")
+        case .verify: String(localized: "Verify")
+        case .review: String(localized: "Review")
+        case .custom: String(localized: "Custom")
+        case .unknown(let raw):
+            raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? String(localized: "Stage") : raw
+        }
     }
 }
 
@@ -1771,18 +1857,52 @@ nonisolated extension APIClient {
         return .changed(answer.header ?? answer.etag ?? (try? JSON.decoder.decode(Revision.self, from: data))?.revision)
     }
 
-    /// Starts an open plan; `edits` replace the fields the user changed (by index), `remember` lets this kind start
-    /// without asking next time. `scheduleGrant` (#8045) lets the scheduled task whose run planned it start this kind by
-    /// itself from now on: sent only when set, so a hub before it never sees the key.
-    func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false) async throws -> TaskPlan {
+    /// Previews resolved launch permissions for each task before any task, worktree, or session is created.
+    func previewPlanPermissions(_ id: String, edits: [PlanTask]? = nil, skipIndices: [Int]? = nil,
+                                allowOverlapIndices: [Int]? = nil) async throws -> PlanPermissionReview {
+        struct Body: Encodable {
+            var tasks: [PlanTask]?
+            var skipIndices: [Int]?
+            var allowOverlapIndices: [Int]?
+            enum CodingKeys: String, CodingKey {
+                case tasks
+                case skipIndices = "skip_indices"
+                case allowOverlapIndices = "allow_overlap_indices"
+            }
+        }
+        let body = Body(tasks: edits,
+                        skipIndices: skipIndices?.isEmpty == false ? skipIndices : nil,
+                        allowOverlapIndices: allowOverlapIndices?.isEmpty == false ? allowOverlapIndices : nil)
+        return try await post("/api/v1/task-plans/\(id)/permission-preview", body: body, as: PlanPermissionReview.self)
+    }
+
+    /// Starts an open plan (or resumes deferred tasks); `edits` replace the fields the user changed (by index),
+    /// `remember` lets this kind start without asking next time. `scheduleGrant` (#8045) lets the scheduled task whose
+    /// run planned it start this kind by itself from now on: sent only when set, so a hub before it never sees the key.
+    /// When `permissions` is provided, posts to `/permission-start` with the reviewed snapshot.
+    func startPlan(_ id: String, edits: [PlanTask]? = nil, remember: Bool = false, scheduleGrant: Bool = false,
+                   permissions: [TaskPermissionPreview]? = nil, startReadyOnly: Bool = false,
+                   confirmUnverified: [Int] = []) async throws -> TaskPlan {
         struct Body: Encodable {
             var tasks: [PlanTask]?
             var remember: Bool
             var scheduleGrant: Bool?
-            enum CodingKeys: String, CodingKey { case tasks, remember, scheduleGrant = "schedule_grant" }
+            var permissions: [TaskPermissionPreview]?
+            var startReadyOnly: Bool?
+            /// Rows the owner starts on their own confirmation although their permission is unverified (owner_confirmable).
+            var confirmUnverified: [Int]?
+            enum CodingKeys: String, CodingKey {
+                case tasks, remember, permissions
+                case scheduleGrant = "schedule_grant"
+                case startReadyOnly = "start_ready_only"
+                case confirmUnverified = "confirm_unverified"
+            }
         }
-        let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil)
-        return try await post("/api/v1/task-plans/\(id)/start", body: body, as: PlanResponse.self).plan
+        let body = Body(tasks: edits, remember: remember, scheduleGrant: scheduleGrant ? true : nil,
+                        permissions: permissions, startReadyOnly: startReadyOnly ? true : nil,
+                        confirmUnverified: confirmUnverified.isEmpty ? nil : confirmUnverified)
+        let operation = permissions != nil ? "permission-start" : "start"
+        return try await post("/api/v1/task-plans/\(id)/\(operation)", body: body, as: PlanResponse.self).plan
     }
 
     func dismissPlan(_ id: String) async throws -> TaskPlan {
@@ -1796,14 +1916,19 @@ nonisolated extension APIClient {
     /// for the plain accept, so an older hub sees the body it always did.
     /// The answer says what the task's Agent still runs once a plain accept closed it (#25811); nil otherwise.
     @discardableResult
-    func acceptTodo(_ id: String, askedAt: String, option: String? = nil, response: String? = nil) async throws -> StillRunningWork? {
+    func acceptTodo(_ id: String, askedAt: String, option: String? = nil, response: String? = nil,
+                    executionMode: String? = nil, executionRevision: String? = nil) async throws -> StillRunningWork? {
         struct Body: Encodable {
             var askedAt: String
             var option: String?
             var response: String?
+            var executionMode: String?
+            var executionRevision: String?
             enum CodingKeys: String, CodingKey {
                 case option, response
                 case askedAt = "asked_at"
+                case executionMode = "execution_mode"
+                case executionRevision = "execution_revision"
             }
         }
         struct Reply: Decodable {
@@ -1813,9 +1938,13 @@ nonisolated extension APIClient {
         // An older hub's plain acceptance (`acceptTryFromApp`) can block up to 45 s on `confirmOwnerTaskClose` while
         // waiting for the owner to confirm closing active Agent work, so wait past the server's confirmation window; a hub
         // since #25875 closes it at once and says what still runs.
-        let data = try await request("POST", "/api/v1/todos/\(Self.pathPart(id))/accept",
-                                     body: Body(askedAt: askedAt, option: option, response: response),
-                                     timeout: Self.todoCloseConfirmWait)
+        let body = Body(askedAt: askedAt, option: option, response: response,
+                        executionMode: executionMode, executionRevision: executionRevision)
+        let data = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await request("POST", "/api/v1/tasks/\(Self.pathPart(id))/accept", body: body, timeout: Self.todoCloseConfirmWait)
+        } legacy: {
+            try await request("POST", "/api/v1/todos/\(Self.pathPart(id))/accept", body: body, timeout: Self.todoCloseConfirmWait)
+        }
         return (try? JSON.decoder.decode(Reply.self, from: data))?.stillRunning.flatMap { $0.isSaid ? $0 : nil }
     }
 
@@ -1825,9 +1954,16 @@ nonisolated extension APIClient {
             let conversation: String
             let items: [AcceptVerificationItem]
         }
-        return try await manager(managerID ?? shownManager).post(
-            "/api/v1/todos/accept-verifications", body: Body(conversation: conversation, items: items),
-            timeout: Self.todoCloseConfirmWait, as: AcceptVerificationsReply.self)
+        let body = Body(conversation: conversation, items: items)
+        let client = manager(managerID ?? shownManager)
+        func send(_ path: String) async throws -> AcceptVerificationsReply {
+            try await client.post(path, body: body, timeout: Self.todoCloseConfirmWait, as: AcceptVerificationsReply.self)
+        }
+        return try await TaskRouteFallback.twinWrite(canonical: client.taskWriteRoutes) {
+            try await send("/api/v1/tasks/accept-verifications")
+        } legacy: {
+            try await send("/api/v1/todos/accept-verifications")
+        }
     }
 
     /// Don't handle on a decision row (`decision_review`, docs/protocol/protocol.md): the round `reviewAt` stays hidden from
@@ -1838,7 +1974,12 @@ nonisolated extension APIClient {
             var reviewAt: String
             enum CodingKeys: String, CodingKey { case reviewAt = "review_at" }
         }
-        return try await post("/api/v1/todos/\(Self.pathPart(id))/decision-dismiss", body: Body(reviewAt: reviewAt), as: DecisionReview.self)
+        let body = Body(reviewAt: reviewAt)
+        return try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await post("/api/v1/tasks/\(Self.pathPart(id))/decision-dismiss", body: body, as: DecisionReview.self)
+        } legacy: {
+            try await post("/api/v1/todos/\(Self.pathPart(id))/decision-dismiss", body: body, as: DecisionReview.self)
+        }
     }
 
     /// Undo of Don't handle: only the dismissal this receipt names.
@@ -1848,7 +1989,12 @@ nonisolated extension APIClient {
             var dismissalID: String
             enum CodingKeys: String, CodingKey { case reviewAt = "review_at", dismissalID = "dismissal_id" }
         }
-        _ = try await post("/api/v1/todos/\(Self.pathPart(id))/decision-undo-dismiss", body: Body(reviewAt: reviewAt, dismissalID: receipt))
+        let body = Body(reviewAt: reviewAt, dismissalID: receipt)
+        _ = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await post("/api/v1/tasks/\(Self.pathPart(id))/decision-undo-dismiss", body: body)
+        } legacy: {
+            try await post("/api/v1/todos/\(Self.pathPart(id))/decision-undo-dismiss", body: body)
+        }
     }
 
     /// Retry on a task whose agent did not start, Continue on one a model error cut off (`POST /api/v1/todos/{id}/retry`): the
@@ -1857,25 +2003,40 @@ nonisolated extension APIClient {
     func retryTodo(_ id: String, launcher: String? = nil) async throws -> TodoItem {
         struct Body: Encodable { var launcher: String }
         struct Response: Decodable { var todo: TodoItem }
-        let path = "/api/v1/todos/\(Self.pathPart(id))/retry"
-        if let launcher {
-            return try await post(path, body: Body(launcher: launcher), as: Response.self).todo
+        func send(_ path: String) async throws -> TodoItem {
+            if let launcher {
+                return try await post(path, body: Body(launcher: launcher), as: Response.self).todo
+            }
+            // Ordinary Retry stays genuinely bodyless, including on a hub that also takes launcher overrides. `post`
+            // would turn a nil body into `{}`, so this branch goes through `request` directly.
+            return try JSON.decoder.decode(Response.self, from: await request("POST", path)).todo
         }
-        // Ordinary Retry stays genuinely bodyless, including on a hub that also takes launcher overrides. `post` would
-        // turn a nil body into `{}`, so this branch goes through `request` directly.
-        return try JSON.decoder.decode(Response.self, from: await request("POST", path)).todo
+        return try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await send("/api/v1/tasks/\(Self.pathPart(id))/retry")
+        } legacy: {
+            try await send("/api/v1/todos/\(Self.pathPart(id))/retry")
+        }
     }
 
     /// Answers a planned task's shell startup question; the hub restarts that task in the kept terminal tab.
     func answerTaskStart(_ id: String, choice: String) async throws -> TodoItem? {
         struct Body: Encodable { var choice: String }
         struct Response: Decodable { var todo: TodoItem? }
-        return try await post("/api/v1/todos/\(Self.pathPart(id))/start/answer", body: Body(choice: choice), as: Response.self).todo
+        let body = Body(choice: choice)
+        return try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+            try await post("/api/v1/tasks/\(Self.pathPart(id))/start/answer", body: body, as: Response.self).todo
+        } legacy: {
+            try await post("/api/v1/todos/\(Self.pathPart(id))/start/answer", body: body, as: Response.self).todo
+        }
     }
 
     func todoHandoffRecords(_ todoID: String) async throws -> [TodoContextHandoff] {
         struct Reply: Decodable, Sendable { var handoffs: [TodoContextHandoff]? }
-        return try await getDecodedOffMain("/api/v1/todos/\(Self.pathPart(todoID))/handoffs", as: Reply.self).handoffs ?? []
+        return try await TaskRouteFallback.read(canonical: taskWriteRoutes) {
+            try await getDecodedOffMain("/api/v1/tasks/\(Self.pathPart(todoID))/handoffs", as: Reply.self).handoffs ?? []
+        } legacy: {
+            try await getDecodedOffMain("/api/v1/todos/\(Self.pathPart(todoID))/handoffs", as: Reply.self).handoffs ?? []
+        }
     }
 
     func submitTodoHandoff(_ todoID: String, _ body: TodoHandoffRequest) async throws -> TodoContextHandoff? {
@@ -1886,7 +2047,11 @@ nonisolated extension APIClient {
             }.value
         }
         do {
-            let data = try await request("POST", "/api/v1/todos/\(Self.pathPart(todoID))/handoff", body: body, timeout: 90)
+            let data = try await TaskRouteFallback.write(canonical: taskWriteRoutes) {
+                try await request("POST", "/api/v1/tasks/\(Self.pathPart(todoID))/handoffs", body: body, timeout: 90)
+            } legacy: {
+                try await request("POST", "/api/v1/todos/\(Self.pathPart(todoID))/handoff", body: body, timeout: 90)
+            }
             return try await decode(data)
         } catch let error as APIError {
             // A refused launch can already have a persisted handoff with a rejected delivery receipt.

@@ -3,6 +3,7 @@
 // themselves are read and written in frames.ts, which only a call loads (#3461).
 import { replaceContextBlocks } from "../../lib/compatibility";
 import type { Item } from "../../lib/types";
+import type { OutboundCallContextPacket } from "../../lib/voice-request";
 import type { VoiceAvatarOffer, VoiceAvatarReady, VoiceAvatarStatus } from "./avatar-wire";
 
 export { AVATAR_FEATURE } from "./avatar-wire";
@@ -145,6 +146,9 @@ export interface VoiceFailure {
  *  `start` takes `speech_gate` (#5904, docs/assistant/voice.md 3.1). */
 export const SPEECH_GATE_FEATURE = "speech_gate";
 
+/** `reply` frames carry an id and the app reports what it played of each reply (`playout`, #33179, docs/assistant/voice.md 3.2). */
+export const PLAYOUT_FEATURE = "playout";
+
 /** The `ready` frame: the extension is connected upstream and the rates are known. */
 export interface VoiceReady {
   /** 1 when the frame does not say (an extension from before protocol 2). */
@@ -179,7 +183,8 @@ export type VoiceFrame =
   | { type: "run"; run: VoiceRun }
   | { type: "ask"; ask: VoiceAsk }
   | { type: "link"; state: VoiceLink }
-  | { type: "reply"; state: VoiceReplyState }
+  /** `id` with the `playout` feature: what the app's `playout` reports name (#33179). */
+  | { type: "reply"; state: VoiceReplyState; id?: number }
   | { type: "avatar"; avatar: VoiceAvatarStatus }
   | { type: "error"; failure: VoiceFailure }
   | { type: "other"; name: string };
@@ -201,6 +206,10 @@ export interface VoiceStart {
   speechGate?: boolean;
   /** Offered only when this browser can decode both H.264 Annex-B and Opus via WebCodecs (docs/assistant/voice.md 5.13). */
   avatar?: VoiceAvatarOffer;
+  /** Outbound proactive call mode (`mode: "call"` with `call_id` and reusable `context_packet`). */
+  mode?: "call";
+  callID?: string;
+  contextPacket?: OutboundCallContextPacket;
 }
 
 /** Extension ids are a-z, 0-9, `_` and `-` (docs/extensions/extensions.md): anything else must not become a path. */

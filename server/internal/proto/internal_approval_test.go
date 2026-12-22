@@ -10,7 +10,14 @@ func TestAutonomousApprovalEligible(t *testing.T) {
 		name string
 		ix   Interaction
 	}{
-		{"message_send", Interaction{Kind: IxPermission, ToolName: "message_send"}},
+		{"message_send_enabled_bot_sender", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot},
+				{Key: "plugone:user", Identity: OutboundIdentityUser},
+			},
+			DefaultSender: "larkcli:bot",
+		}},
 		{"mail_send", Interaction{Kind: IxPermission, ToolName: "mail_send"}},
 		{"feishu_send", Interaction{Kind: IxPermission, ToolName: "mcp__feishu__send_message"}},
 		{"computer_run", Interaction{Kind: IxPermission, ToolName: "computer_run"}},
@@ -51,6 +58,73 @@ func TestAutonomousApprovalEligible(t *testing.T) {
 		{"ask_user", Interaction{Kind: IxPermission, ToolName: "ask_user"}},
 		{"ui_confirm", Interaction{Kind: IxPermission, ToolName: "ui_confirm"}},
 		{"urgent_call", Interaction{Kind: IxPermission, ToolName: "urgent_call"}},
+		{"sender_options_empty_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{{Key: "plugone:user", Identity: OutboundIdentityUser}},
+		}},
+		{"sender_options_disabled_bot_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot, Disabled: true},
+				{Key: "plugone:user", Identity: OutboundIdentityUser},
+			},
+			DefaultSender: "larkcli:bot",
+		}},
+		{"sender_options_unmatched_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{{Key: "larkcli:bot", Identity: OutboundIdentityBot}},
+			DefaultSender: "other:bot",
+		}},
+		{"sender_options_user_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{{Key: "larkcli:user", Identity: OutboundIdentityUser}},
+			DefaultSender: "larkcli:user",
+		}},
+		{"sender_options_unknown_identity", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{{Key: "custom:x"}},
+			DefaultSender: "custom:x",
+		}},
+		{"message_send_empty_sender_options", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+		}},
+		{"message_send_mcp_empty_sender_options", Interaction{
+			Kind: IxPermission, ToolName: "mcp__persona__message_send",
+		}},
+		{"message_send_dot_upper_empty_sender_options", Interaction{
+			Kind: IxPermission, ToolName: "Persona.Message_Send",
+		}},
+		{"sender_options_duplicate_key_disabled_and_enabled_bot", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot, Disabled: true},
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "larkcli:bot",
+		}},
+		{"sender_options_duplicate_key_user_and_enabled_bot", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityUser},
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "larkcli:bot",
+		}},
+		{"sender_options_enabled_bot_invite_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "larkcli:bot", Identity: OutboundIdentityBot, Disabled: true},
+				{Key: "larkcli:bot_invite", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "larkcli:bot_invite",
+		}},
+		{"sender_options_bare_bot_invite_default", Interaction{
+			Kind: IxPermission, ToolName: "message_send",
+			SenderOptions: []SenderOption{
+				{Key: "bot_invite", Identity: OutboundIdentityBot},
+			},
+			DefaultSender: "bot_invite",
+		}},
 	}
 	for _, tc := range denied {
 		t.Run("deny_"+tc.name, func(t *testing.T) {
@@ -107,6 +181,7 @@ func TestAutonomousAllowed(t *testing.T) {
 		"dismissed":       {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Dismiss: true},
 		"late":            {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Late: true},
 		"remembered":      {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", Remembered: true},
+		"bot_invite_sel":  {Allow: &yes, AnsweredBy: AnsweredByAssistant, Reason: "autonomous", SelectedSender: "larkcli:bot_invite"},
 	} {
 		t.Run("bad_resolution_"+name, func(t *testing.T) {
 			if AutonomousAllowed(ix, r, now) {
@@ -121,11 +196,33 @@ func TestAutonomousAllowed(t *testing.T) {
 		"secret":             {Kind: IxPermission, ToolName: "mail_send", Secret: true, ExpiresAt: now.Add(time.Minute)},
 		"decision_in_person": {Kind: IxPermission, ToolName: "computer_run", DecisionClass: DecisionInPerson, ExpiresAt: now.Add(time.Minute)},
 		"owner_proposal":     {Kind: IxPermission, ToolName: "confirm_outbound", OwnerProposal: true, ExpiresAt: now.Add(time.Minute)},
+		"bot_invite_default": {
+			Kind: IxPermission, ToolName: "message_send", ExpiresAt: now.Add(time.Minute),
+			SenderOptions: []SenderOption{{Key: "larkcli:bot_invite", Identity: OutboundIdentityBot}},
+			DefaultSender: "larkcli:bot_invite",
+		},
 	} {
 		t.Run("bad_ix_"+name, func(t *testing.T) {
 			if AutonomousAllowed(badIx, validRes, now) {
 				t.Fatalf("expected AutonomousAllowed=false for %s", name)
 			}
 		})
+	}
+
+	for _, tc := range []struct {
+		key  SenderKey
+		want bool
+	}{
+		{"larkcli:bot_invite", true},
+		{"LARKCLI:BOT_INVITE", true},
+		{"bot_invite", true},
+		{"larkcli:bot_invite:extra", true},
+		{"larkcli:bot", false},
+		{"larkcli:user", false},
+		{"", false},
+	} {
+		if got := IsBotInviteSenderKey(tc.key); got != tc.want {
+			t.Errorf("IsBotInviteSenderKey(%q) = %v, want %v", tc.key, got, tc.want)
+		}
 	}
 }

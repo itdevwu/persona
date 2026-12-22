@@ -166,6 +166,35 @@ class ShellHubLinksTest {
         assertEquals(link, listOf(route), opened)
     }
 
+    @Test fun taskReportCardAndColdStartLinksShareOneNativeRoute() {
+        val expected = TaskReportRoute("t1", "r1", "work")
+        assertOpens("$hub/report/t1/r1?manager=work", expected)
+        assertOpens("persona://open/report/t1/r1?manager=work", expected)
+        assertOpens("persona://open?route=%2Freport%2Ft1%2Fr1%3Fmanager%3Dwork", expected)
+
+        val cold = Router(hubLink = { link -> resolveHubRoute(link, listOf(hub), null, emptyList(), assistant) })
+            .parse(RouteInput.DeepLink("persona://open/report/t1/r1?manager=work"))
+        assertEquals(AppTab.Agents, cold?.tab)
+        assertEquals(expected, cold?.key)
+        assertNull(cold?.parent)
+    }
+
+    @Test fun taskReportExplicitHubKeepsManagerOutOfGroupNamespaces() {
+        val groups = listOf(
+            HubGroupInfo("group-a", "A", null, true, ConnectionState.Online,
+                listOf(HubMemberInfo("hub-a", "A", paired = true))),
+            HubGroupInfo("group-b", "B", "gb000001", false, ConnectionState.Online,
+                listOf(HubMemberInfo("hub-b", "B", paired = true))),
+        )
+        val route = resolveHubRoute(
+            "persona://open/report/t1/r1?manager=mgr-work&hub=hub-b",
+            listOf(hub), null, emptyList(), assistant, groups = groups,
+        )
+        assertEquals("group-b", route?.hubGroupId)
+        assertEquals(TaskReportRoute("t1", "r1", "mgr-work"), route?.key)
+        assertNull(route?.parent)
+    }
+
     @Test fun otherLinksAreLeftToTheSheet() {
         assertFalse(open("https://other.example.com/s/m1/abc-1"))
         assertFalse(open("$hub/kb/spells/x"))
@@ -200,5 +229,13 @@ class ShellHubLinksTest {
         val terminal = resolveHubRoute("$hub/terminal/m1/pane%3Ap-1", listOf(hub), "gcafe00a1", emptyList(), assistant)
         assertEquals(AppTab.Agents, terminal?.tab)
         assertEquals(TerminalRoute("m1~gcafe00a1", "pane:p-1"), terminal?.key)
+
+        val fileRoute = resolveHubRoute("$hub/file?machine=m1&path=report.pdf&cwd=%2Frepo", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, fileRoute?.tab)
+        assertEquals(HubFileRoute(machineId = "m1~gcafe00a1", path = "report.pdf", cwd = "/repo"), fileRoute?.key)
+
+        val targetFileRoute = resolveHubRoute("$hub/file?target=%2Fapi%2Fv1%2Fsessions%2Fs1%2Fimage%3Fname%3Da.png", listOf(hub), "gcafe00a1", emptyList(), assistant)
+        assertEquals(AppTab.Persona, targetFileRoute?.tab)
+        assertEquals(HubFileRoute(targetApiPath = "/api/v1/sessions/s1/image?name=a.png"), targetFileRoute?.key)
     }
 }

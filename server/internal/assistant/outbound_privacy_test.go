@@ -169,10 +169,12 @@ func TestOutboundPrivacyScreenAtMessageSend(t *testing.T) {
 		{name: "technical candidate", text: "Test the bank transfer flow with 20 dollars of fake funds.", answer: `{"categories":[]}`, modelCalls: 1},
 		{name: "national ID", text: "My national ID number is 11010519491231002X.", answer: `{"categories":["legal_id"]}`, needsCard: true, modelCalls: 1},
 		{name: "phone", text: "My personal phone is +1 (202) 555-0142.", answer: `{"categories":["legal_id"]}`, needsCard: true, modelCalls: 1},
-		{name: "failed model", text: "The patient's medical diagnosis is in this message.", down: true, needsCard: true, modelCalls: 1},
-		{name: "model timeout", text: "Here is the prescription.", delay: 10 * time.Second, needsCard: true, modelCalls: 1},
-		{name: "uncertain model", text: "Here is the prescription.", answer: `{"categories":["uncertain"]}`, needsCard: true, modelCalls: 1},
-		{name: "missing verdict", text: "Here is the prescription.", answer: `{}`, needsCard: true, modelCalls: 1},
+		{name: "failed model", text: "The patient's medical diagnosis is in this message.", down: true, needsCard: false, modelCalls: 1},
+		{name: "model timeout", text: "Here is the prescription.", delay: 10 * time.Second, needsCard: false, modelCalls: 1},
+		{name: "uncertain model", text: "Here is the prescription.", answer: `{"categories":["uncertain"]}`, needsCard: false, modelCalls: 1},
+		{name: "missing verdict", text: "Here is the prescription.", answer: `{}`, needsCard: false, modelCalls: 1},
+		{name: "off mode", mode: privacyOff, text: "Here is the prescription."},
+		{name: "model timeout hard card redline", text: "Please check 4111111111111111.", delay: 10 * time.Second, needsCard: true, modelCalls: 1},
 		{name: "rules only", mode: privacyRules, text: "My personal phone is +1 (202) 555-0142.", needsCard: true},
 		{name: "model only", mode: privacyModel, text: "I am worried about my health.", answer: `{"categories":["health"]}`, needsCard: true, modelCalls: 1},
 	} {
@@ -255,44 +257,54 @@ func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {
 	if err := s.models().SaveModelRecord(ctx, "inbox.triage", 0, ModelBinding{Provider: "launcher.claude", Model: "m-cli"}); err != nil {
 		t.Fatal(err)
 	}
-	devs := &runDevs{text: `{"categories":[]}`}
+	devs := &viaDevs{run: true, text: `{"categories":[]}`}
 	s.devs = devs
 
 	if confirm := s.outboundPrivacyNeedsOwner(ctx, "Test the bank transfer flow with 20 dollars of fake funds."); confirm {
 		t.Fatal("clean model verdict should clear outbound send")
 	}
-	if len(devs.saw) != 1 {
-		t.Fatalf("model.run calls = %d, want 1", len(devs.saw))
+	if len(devs.runs) != 1 {
+		t.Fatalf("model.run calls = %d, want 1", len(devs.runs))
 	}
 	wantMinMS := (outboundPrivacyTimeout - 5*time.Second).Milliseconds()
 	wantMaxMS := outboundPrivacyTimeout.Milliseconds()
-	if got := devs.saw[0].TimeoutMS; got < wantMinMS || got > wantMaxMS {
+	if got := devs.runs[0].TimeoutMS; got < wantMinMS || got > wantMaxMS {
 		t.Fatalf("outboundPrivacyNeedsOwner TimeoutMS = %d, want between %d and %d",
 			got, wantMinMS, wantMaxMS)
 	}
 
-	// Timeout still fails closed (requires owner confirmation).
+	// Ordinary-text timeout fails open, while hard PII redlines remain blocked; "off" mode bypasses screening.
 	devs.err = context.DeadlineExceeded
-	if confirm := s.outboundPrivacyNeedsOwner(ctx, "Here is the prescription."); !confirm {
-		t.Fatal("timed-out outbound privacy check must fail closed")
+	if s.outboundPrivacyNeedsOwner(ctx, "Here is the prescription.") {
+		t.Fatal("timed-out ordinary outbound privacy check must fail open")
+	}
+	if !s.outboundPrivacyNeedsOwner(ctx, "Please check 4111111111111111.") || !s.outboundPrivacyNeedsOwner(ctx, "Resident ID 11010519491231002X.") {
+		t.Fatal("redline: hard payment card and Resident ID must stay blocked on model timeout")
+	}
+	ch, err := s.setOutboundPrivacy(ctx, json.RawMessage(`"off"`))
+	if err != nil {
+		t.Fatalf("setOutboundPrivacy(off) failed: %v", err)
+	}
+	if _, err := ch.apply(ctx); err != nil {
+		t.Fatalf("apply off failed: %v", err)
+	}
+	if s.outboundPrivacyNeedsOwner(ctx, "Please check 4111111111111111.") {
+		t.Fatal("off mode must bypass outbound privacy screening")
 	}
 }
 
 func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.T) {
 	for _, tc := range []struct {
-		name           string
-		caller         string
-		leaders        bool
-		worker         proto.Session
-		args           map[string]any
-		expectDirectOK bool
+		name, caller string
+		leaders      bool
+		worker       proto.Session
+		args         map[string]any
 	}{
 		{
-			name:           "main delegates to unlinked managed worker",
-			caller:         "conv1",
-			worker:         proto.Session{SessionID: "worker-unlinked", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
-			args:           map[string]any{"machine": "mac", "session_id": "worker-unlinked", "text": "Audit API quota, secrets rotation, and release ownership."},
-			expectDirectOK: true,
+			name:   "main delegates to unlinked managed worker",
+			caller: "conv1",
+			worker: proto.Session{SessionID: "worker-unlinked", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true},
+			args:   map[string]any{"machine": "mac", "session_id": "worker-unlinked", "text": "Audit API quota, secrets rotation, and release ownership."},
 		},
 		{
 			name:    "direction leader delegates new task to managed worker",
@@ -304,15 +316,13 @@ func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.
 				"text": "Investigate billing alerts and auth token rotation.",
 				"task": map[string]any{"title": "Quota audit", "done_when": []string{"report verified"}},
 			},
-			expectDirectOK: true,
 		},
 		{
-			name:           "direction leader delegates to Persona-started agy runtime worker",
-			caller:         "lead1",
-			leaders:        true,
-			worker:         proto.Session{SessionID: "agy-worker-1", Agent: "agy", SourceKind: proto.SourceRuntime, StartedByPersona: true, Capabilities: &proto.SessionCapabilities{Send: true}, Cwd: "/code/app", Status: proto.StatusIdle},
-			args:           map[string]any{"machine": "mac", "session_id": "agy-worker-1", "text": "Review key rotation and budget caps for test suite."},
-			expectDirectOK: true,
+			name:    "direction leader delegates to Persona-started agy runtime worker",
+			caller:  "lead1",
+			leaders: true,
+			worker:  proto.Session{SessionID: "agy-worker-1", Agent: "agy", SourceKind: proto.SourceRuntime, StartedByPersona: true, Capabilities: &proto.SessionCapabilities{Send: true}, Cwd: "/code/app", Status: proto.StatusIdle},
+			args:    map[string]any{"machine": "mac", "session_id": "agy-worker-1", "text": "Review key rotation and budget caps for test suite."},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -326,6 +336,9 @@ func TestSameOwnerInternalAgentSendExemptsManagedWorkspaceDelegation(t *testing.
 			e.f.mu.Unlock()
 			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 			defer cancel()
+			if ok, _, err := e.s.confirmOutboundTo(ctx, "server", tc.caller, "mac", tc.worker.SessionID, false, "a2a_send", "Delegate work", "summary", nil); !ok || err != nil {
+				t.Fatalf("local handoff: %v %v", ok, err)
+			}
 			res, err := e.s.runTool(ctx, "server", tc.caller, "agent_send", standingJSON(t, tc.args))
 			e.f.mu.Lock()
 			modelCalls, sends := len(e.f.infoTagAsked), len(e.f.agentSent)
@@ -535,29 +548,13 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 
 func TestOutboundPrivacyAllowsAuthorizedBotEngineeringIDsEvenWhenModelDown(t *testing.T) {
 	for _, tc := range []struct {
-		name      string
-		text      string
-		needsCard bool
-		modelCall int
+		name, text string
+		needsCard  bool
+		modelCall  int
 	}{
-		{
-			name:      "authorized bot message with snowflake and task IDs passes with model down",
-			text:      "Please review MR !42 for thread 7001234567890123456 and task 19000012345678901.",
-			needsCard: false,
-			modelCall: 0,
-		},
-		{
-			name:      "bare Luhn payment card fails closed when model down",
-			text:      "Please check 4111111111111111.",
-			needsCard: true,
-			modelCall: 1,
-		},
-		{
-			name:      "bare valid 18-digit Resident ID fails closed when model down",
-			text:      "Please check 110101199001010015.",
-			needsCard: true,
-			modelCall: 1,
-		},
+		{"authorized bot message with snowflake and task IDs passes with model down", "Please review MR !42 for thread 7001234567890123456 and task 19000012345678901.", false, 0},
+		{"bare Luhn payment card fails closed when model down", "Please check 4111111111111111.", true, 1},
+		{"bare valid 18-digit Resident ID fails closed when model down", "Please check 110101199001010015.", true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, st, transport, _ := outboundTestHub(t)
@@ -587,8 +584,7 @@ func TestOutboundPrivacyAllowsAuthorizedBotEngineeringIDsEvenWhenModelDown(t *te
 					t.Fatal(err)
 				}
 			}
-			err := <-done
-			if !tc.needsCard && err != nil {
+			if err := <-done; !tc.needsCard && err != nil {
 				t.Fatalf("authorized engineering ID message failed: %v", err)
 			}
 			h.f.mu.Lock()

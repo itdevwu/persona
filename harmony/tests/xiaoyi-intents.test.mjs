@@ -14,7 +14,7 @@ const MAIN_DIR = resolve(new URL('../entry/src/main', import.meta.url).pathname)
 
 test('all catalog intents match API 26 InsightIntent naming, versioning, and file-export contracts', () => {
   const seenNames = new Set();
-  assert.equal(XIAOYI_INTENT_CATALOG.length, 12);
+  assert.equal(XIAOYI_INTENT_CATALOG.length, 16);
 
   for (const desc of XIAOYI_INTENT_CATALOG) {
     assert.match(desc.intentName, INTENT_NAME_PATTERN, desc.intentName);
@@ -61,10 +61,11 @@ test('ApproveFirstPending intent enforces fail-closed lock-screen gating through
 
 test('StartPersonaRecording, AssistantSkill, and Index deep-link enforce fail-closed recording-module guard (#15985)', () => {
   const startRecSrc = readFileSync(resolve(MAIN_DIR, 'ets/xiaoyi/intents/StartPersonaRecordingIntent.ets'), 'utf8');
-  assert.ok(startRecSrc.includes('assertRecordingModuleAllowed()'));
+  assert.ok(startRecSrc.includes('assertRecordingModuleAllowed(route.profile)'));
   assert.ok(startRecSrc.includes('xiaoyi_recording_module_off'));
 
-  const indexSrc = readFileSync(resolve(MAIN_DIR, 'ets/pages/Index.ets'), 'utf8');
+  const indexSrc = readFileSync(resolve(MAIN_DIR, 'ets/pages/Index.ets'), 'utf8') + '\n' +
+    readFileSync(resolve(MAIN_DIR, 'ets/pages/IndexRouteHelpers.ets'), 'utf8');
   assert.ok(indexSrc.includes('isRecordingModuleAllowed()'));
   assert.ok(indexSrc.includes("tr('xiaoyi_recording_module_off')"));
 

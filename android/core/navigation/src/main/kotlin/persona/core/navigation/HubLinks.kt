@@ -45,6 +45,21 @@ object HubLinks {
     private val PERSONAL_TODO_VIEWS = setOf("list", "board", "calendar")
     private val CALENDAR_MODES = setOf("default", "day", "week", "month", "year")
     private val ISO_DATE = Regex("""^\d{4}-\d{2}-\d{2}$""")
+    private val ALLOWED_FILE_TARGET_DIR_PREFIXES = listOf(
+        "/api/v1/machines/",
+        "/api/v1/sessions/",
+        "/api/v1/mail/",
+        "/api/v1/lark/",
+        "/api/v1/connectors/",
+        "/api/v1/messaging/",
+        "/api/v1/review-shares/",
+        "/api/v1/extensions/",
+        "/api/v1/agents/",
+        "/api/v1/avatars/",
+        "/api/v1/personas/",
+    )
+    private const val REMOTE_IMAGE_PATH = "/api/v1/remote-image"
+    private val MACHINE_FILE_DOWNLOAD_PATH = Regex("""^/api/v1/machines/([^/?#]+)/file/download$""")
 
     data class Hub(val id: String, val addresses: List<String>)
 
@@ -91,6 +106,7 @@ object HubLinks {
                     HubPage.Screen(ExtensionRoute(parts[1])) else null
             }
             "extension" -> if (parts.size == 2) extension(parts[0], parts[1], query) else null
+            "terminal" -> if (parts.size == 1) HubPage.Screen(MachineDetailRoute(parts[0], subview = "terminal")) else null
             else -> null
         } ?: return rejected(Reason.NotAPage)
         if (requestedHub != null && hubs.none { it.id == requestedHub }) return rejected(Reason.External)
@@ -117,16 +133,17 @@ object HubLinks {
             .filter { (_, base) -> path == base.path || path.startsWith("${base.path}/") }
             .maxByOrNull { (_, base) -> base.path.length } ?: return rejected(Reason.External)
         val (hub, base) = match
-        val parts = segments(path.removePrefix(base.path)) ?: return rejected(Reason.NotAPage)
+        val routePath = path.removePrefix(base.path)
+        val parts = segments(routePath) ?: return rejected(Reason.NotAPage)
         val query = query(link.rawQuery) ?: return rejected(Reason.NotAPage)
-        val page = route(parts, query) ?: return rejected(Reason.NotAPage)
+        val page = route(parts, query, routePath) ?: return rejected(Reason.NotAPage)
         return Result.Page(page, hub.id)
     }
 
     /** The three forms behind `persona://open`: a path, the desktop's route=, and the Live Activity's typed ids. */
     private fun openPage(link: URI, parts: List<String>, query: Query): HubPage? {
         if (link.rawPath.orEmpty().startsWith("//") || parts.any { it == "." || it == ".." }) return null
-        if (parts.isNotEmpty()) return route(parts, query)
+        if (parts.isNotEmpty()) return route(parts, query, link.rawPath)
         if (!link.rawPath.isNullOrEmpty()) return null
         query.value("route")?.let { return routePage(it) }
         val machine = query.value("machine")
@@ -149,10 +166,10 @@ object HubLinks {
         val parts = segments(link.rawPath) ?: return null
         if (parts.any { it == "." || it == ".." || it.unsafeSegment() }) return null
         val query = query(link.rawQuery) ?: return null
-        return route(parts, query)
+        return route(parts, query, link.rawPath)
     }
 
-    private fun route(p: List<String>, query: Query): HubPage? {
+    private fun route(p: List<String>, query: Query, rawPath: String?): HubPage? {
         if (p.any { it.isBlank() }) return null
         return when (ProtocolCompatibility.canonicalAssistantPath(p.firstOrNull())) {
             null -> HubPage.Conversation(null)
@@ -172,11 +189,21 @@ object HubLinks {
             "starred" -> if (p.size == 1) HubPage.Screen(StarredMessagesRoute) else null
             "workspace-board" -> if (p.size == 1) HubPage.Screen(WorkspaceBoardRoute) else null
             "routines" -> if (p.size == 1) HubPage.Screen(SidebarScheduleRoute) else null
+            "published" -> if (p.size == 1) HubPage.Screen(PublishedPagesRoute) else null
             "agents", "a" -> if (p.size == 1) HubPage.Screen(AgentsRoute) else null
             "compare" -> if (p.size == 2) HubPage.Screen(CompareRunsRoute(p[1])) else null
             "inbox" -> when (p.size) {
-                1 -> HubPage.Screen(InboxRoute)
+                1 -> if (query.value("view").equals("history", ignoreCase = true)) {
+                    HubPage.Screen(InboxHistoryRoute(focus = query.value("focus")))
+                } else {
+                    HubPage.Screen(InboxRoute)
+                }
                 2 -> HubPage.Screen(InboxItemRoute(p[1], manager = query.value("manager")))
+                else -> null
+            }
+            "notifications" -> when (p.size) {
+                1 -> HubPage.Screen(InboxHistoryRoute(focus = query.value("focus")))
+                2 -> HubPage.Screen(InboxHistoryRoute(focus = query.value("focus") ?: p[1]))
                 else -> null
             }
             "todos" -> when {
@@ -185,6 +212,7 @@ object HubLinks {
                     ?: if (query.value("view") == "calendar") HubPage.Screen(PersonalTodosRoute) else HubPage.Screen(TodosRoute)
                 else -> null
             }
+            "report" -> taskReport(p, query, rawPath)
             "personal-todos" -> personalTodos(p, query)
             "tasks" -> when {
                 p.size == 2 -> query.value("manager")?.let { HubPage.Screen(CoreTaskDetailRoute(it, p[1])) }
@@ -207,9 +235,21 @@ object HubLinks {
                 3 -> HubPage.Screen(TerminalRoute(p[1], p[2]))
                 else -> null
             }
-            "machines" -> when (p.size) {
-                1 -> HubPage.Screen(MachinesRoute)
-                2 -> HubPage.Screen(MachineDetailRoute(p[1], range = query.value("range")))
+            "shell" -> when (p.size) {
+                1 -> HubPage.Screen(HomeTerminalRoute())
+                2 -> HubPage.Screen(HomeTerminalRoute(machineId = p[1]))
+                3 -> HubPage.Screen(HomeTerminalRoute(machineId = p[1], terminal = p[2]))
+                else -> null
+            }
+            "machines" -> when {
+                p.size == 1 -> HubPage.Screen(MachinesRoute)
+                p.size == 2 -> HubPage.Screen(MachineDetailRoute(p[1], range = query.value("range")))
+                p.size == 3 && p[2] == "terminal" -> HubPage.Screen(MachineDetailRoute(p[1], subview = "terminal"))
+                else -> null
+            }
+            "reviews" -> when (p.size) {
+                1 -> HubPage.Screen(WeeklyReviewSettingsRoute(manager = query.value("manager")))
+                2 -> HubPage.Screen(WeeklyReviewRoute(p[1], manager = query.value("manager")))
                 else -> null
             }
             "subscriptions" -> if (p.size == 1) {
@@ -225,6 +265,7 @@ object HubLinks {
                 else -> null
             }
             "extension", "plugin" -> if (p.size == 3) extension(p[1], p[2], query) else null
+            "file" -> if (p.size == 1) fileOpen(query) else null
             else -> null
         }
     }
@@ -244,6 +285,102 @@ object HubLinks {
 
     private fun extension(extension: String, ui: String, query: Query) =
         HubPage.Screen(ExtensionUiRoute(extension, ui, "", state = query.value("state")))
+
+    /** Exact `/report/<todo>/<report>` segments; unlike a knowledge id, neither id may contain an escaped slash. */
+    private fun taskReport(p: List<String>, query: Query, rawPath: String?): HubPage? {
+        val raw = rawPath?.split('/') ?: return null
+        if (p.size != 3 || raw.size != 4 || raw[0].isNotEmpty() || raw[1] != "report" ||
+            raw[2].isEmpty() || raw[3].isEmpty() || !p[1].safeReportId() || !p[2].safeReportId()) return null
+        val managerValue = query.value("manager")
+        if (managerValue?.any { it.isISOControl() } == true) return null
+        val manager = managerValue?.trim()?.takeIf { it.isNotEmpty() }
+        return HubPage.Screen(TaskReportRoute(p[1], p[2], manager))
+    }
+
+    private fun String.safeReportId(): Boolean = isNotEmpty() && this == trim() && this != "." && this != ".." &&
+        none { it == '/' || it == '\\' || it.isISOControl() }
+
+    /**
+     * Parses tokenless `/file?...` links copied from web conversations (`web/src/views/FileOpenPage.tsx`),
+     * supporting both `?machine=<mid>&path=<path>[&cwd=...]`, and `?target=/api/v1/...` (including machine
+     * file download targets) without ever expecting `?token=` in the URL.
+     */
+    private fun fileOpen(query: Query): HubPage? {
+        val download = query.value("download") == "1"
+        val inline = query.value("inline") == "1"
+        val fileName = query.value("name")?.takeUnless { it.unsafeSegment() }
+        val machine = query.value("machine")?.takeUnless { it.unsafeSegment() || '/' in it }
+        val path = query.value("path")?.takeUnless { it.unsafeSegment() }
+        if (machine != null && path != null) {
+            val cwd = query.value("cwd")?.takeUnless { it.unsafeSegment() }
+            return HubPage.Screen(
+                HubFileRoute(
+                    machineId = machine,
+                    path = path,
+                    cwd = cwd,
+                    download = download,
+                    inline = inline && !download,
+                    fileName = fileName,
+                ),
+            )
+        }
+        val rawTarget = query.value("target")?.trim() ?: return null
+        val safeTarget = safeFileTarget(rawTarget) ?: return null
+        val targetUri = uri(safeTarget) ?: return null
+        val targetQuery = query(targetUri.rawQuery) ?: return null
+        val match = MACHINE_FILE_DOWNLOAD_PATH.matchEntire(targetUri.rawPath.orEmpty())
+        if (match != null) {
+            val mid = runCatching { URLDecoder.decode(match.groupValues[1].replace("+", "%2B"), "UTF-8") }
+                .getOrNull()?.takeIf { it.isNotBlank() && !it.unsafeSegment() && '/' !in it }
+            val targetPath = targetQuery.value("path")?.takeUnless { it.unsafeSegment() }
+            if (mid != null && targetPath != null) {
+                val targetCwd = targetQuery.value("cwd")?.takeUnless { it.unsafeSegment() }
+                val targetInline = !download && (inline || targetQuery.value("inline") == "1")
+                return HubPage.Screen(
+                    HubFileRoute(
+                        machineId = mid,
+                        path = targetPath,
+                        cwd = targetCwd,
+                        targetApiPath = safeTarget,
+                        download = download,
+                        inline = targetInline,
+                        fileName = fileName,
+                    ),
+                )
+            }
+        }
+        return HubPage.Screen(
+            HubFileRoute(
+                targetApiPath = safeTarget,
+                download = download,
+                inline = !download && (inline || targetQuery.value("inline") == "1"),
+                fileName = fileName,
+            ),
+        )
+    }
+
+    private fun safeFileTarget(raw: String): String? {
+        if (!raw.safeRoute() || raw.length > 4096 || '#' in raw) return null
+        val parsed = uri(raw) ?: return null
+        if (parsed.scheme != null || parsed.rawAuthority != null || parsed.rawFragment != null) return null
+        val rawPath = parsed.rawPath ?: return null
+        val allowedPath = ALLOWED_FILE_TARGET_DIR_PREFIXES.any { rawPath.startsWith(it) } ||
+            rawPath == REMOTE_IMAGE_PATH || rawPath.startsWith("$REMOTE_IMAGE_PATH/")
+        if (!allowedPath) return null
+        val lowerRawPath = rawPath.lowercase()
+        if ("//" in rawPath || "%2f" in lowerRawPath || "%5c" in lowerRawPath) return null
+        val pathSegments = segments(rawPath) ?: return null
+        if (pathSegments.any { it == "." || it == ".." || it.unsafeSegment() }) return null
+        val rawQuery = parsed.rawQuery
+        if (rawQuery != null) {
+            for (part in rawQuery.split('&')) {
+                if (part.isEmpty()) continue
+                val key = runCatching { decode(part.substringBefore('=')) }.getOrNull()?.lowercase() ?: return null
+                if (key == "token" || key == "sig") return null
+            }
+        }
+        return raw
+    }
 
     private fun settings(query: Query): HubPage {
         val manager = query.value("manager")
@@ -278,6 +415,7 @@ object HubLinks {
             "devices" -> HubPage.Screen(SettingsPageRoute(SettingsPage.Devices))
             "managers" -> HubPage.Screen(SettingsPageRoute(SettingsPage.Managers))
             "knowledge" -> HubPage.Screen(SettingsPageRoute(SettingsPage.KnowledgeSelection))
+            "weekly-review" -> HubPage.Screen(WeeklyReviewSettingsRoute(manager = manager))
             else -> HubPage.Screen(SettingsRoute)
         }
     }
@@ -347,6 +485,7 @@ object HubLinks {
                     "imessage" -> HubPage.Screen(ConnectorRoute("imessage", builtinOwner ?: queryManager))
                     "github" -> HubPage.Screen(ConnectorRoute("github", builtinOwner ?: queryManager))
                     "phone" -> HubPage.Screen(SettingsPageRoute(SettingsPage.PhoneData))
+                    "weekly-review" -> HubPage.Screen(WeeklyReviewSettingsRoute(manager = builtinOwner ?: queryManager))
                     else -> HubPage.Screen(SettingsPageRoute(SettingsPage.Integrations))
                 }
             }

@@ -84,12 +84,27 @@ func TestPrepareReviewChecksPreservesDeployEvidence(t *testing.T) {
 	deploy := []assistantwire.CriterionArtifact{{Kind: assistantwire.CriterionArtifactKindDeploy, Build: "local-build"}}
 	returned := []db.TodoCriterion{{Criterion: "Keep deployment", State: "met", Evidence: "old proof", Artifacts: deploy}}
 	clean := func(artifacts []assistantwire.CriterionArtifact) ([]assistantwire.CriterionArtifact, error) {
-		return CleanCriterionArtifacts(artifacts, nil, nil)
+		return CleanCriterionArtifacts(artifacts, "", nil, nil)
 	}
 	checks := []assistantwire.ReviewCheck{{Criterion: "Keep deployment"}, {Criterion: " ", Artifacts: deploy}}
 	checks = append(checks, assistantwire.ReviewCheck{Criterion: "Verify deployment", Artifacts: deploy})
 	got, err := PrepareReviewChecks(checks, returned, clean)
 	if err != nil || len(got) != 2 || !got[0].Met || got[0].Evidence != "old proof" || len(got[0].Artifacts) != 1 || len(got[1].Artifacts) != 1 {
 		t.Fatalf("retained and fresh evidence: %+v, err=%v", got, err)
+	}
+}
+
+func TestCodeDeliveryAskedReadsCodeWordsOnly(t *testing.T) {
+	for _, text := range []string{"Open a PR for the fix", "PR 合并到 master", "Merged into main", "Push the branch",
+		"Commit the change", "Update the repository", "修改代码", "合入上游", "コードを修正する", "Review the merge request"} {
+		if !CodeDeliveryAsked("Retire the standby instance", text) {
+			t.Errorf("%q was not read as a code delivery", text)
+		}
+	}
+	for _, text := range []string{"Remove the standby service", "Check the data disk and the cold backup", "核查数据盘和冷备",
+		"Mr. Example approves the numbers", "Merge the two spreadsheets", "下线备用实例", "Report the status code"} {
+		if CodeDeliveryAsked(text) {
+			t.Errorf("%q was read as a code delivery", text)
+		}
 	}
 }

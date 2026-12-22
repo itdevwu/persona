@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/botcard"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 	"github.com/nwverse/persona/server/internal/modules/lark/larkauth"
@@ -678,5 +679,410 @@ func TestLarkSyncReauthorizationReconfiguresMissingScopesWithSameRedirect(t *tes
 	}
 	if !slices.Equal(w.ua.authorized[0].Scopes, larksyncwire.ScopesFor(larksyncwire.TierFull)) {
 		t.Fatal("reauthorization did not request the expanded full scope pack")
+	}
+}
+
+// Exercise the real OAuth adapter on a binding created before it was installed.
+// A shared refresh must rotate that same sealed grant, and a refusal must retire it.
+func TestLarkSyncOAuthInheritsAndRevokesGrant(t *testing.T) {
+	w := newServiceWorld(t)
+	w.clock = time.Now()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_a", "old-access", "old-refresh", -time.Minute)
+	var requests atomic.Int32
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /open-apis/authen/v2/oauth/token", func(rw http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body["grant_type"] != "refresh_token" || body["client_id"] != "cli_primary" {
+			t.Error("refresh used the wrong binding")
+		}
+		switch requests.Add(1) {
+		case 1:
+			if body["refresh_token"] != "old-refresh" {
+				t.Error("lost the saved refresh token")
+			}
+			_, _ = rw.Write([]byte(`{"access_token":"rotated-access","refresh_token":"rotated-refresh","expires_in":7200}`))
+		case 2:
+			if body["refresh_token"] != "rotated-refresh" {
+				t.Error("reused a spent refresh token")
+			}
+			_, _ = rw.Write([]byte(`{"code":20064,"msg":"revoked rotated-refresh"}`))
+		default:
+			t.Error("retried a revoked grant")
+		}
+	})
+	mux.HandleFunc("GET /open-apis/authen/v1/user_info", func(rw http.ResponseWriter, r *http.Request) {
+		_, _ = rw.Write([]byte(`{"data":{"open_id":"ou_a","tenant_key":"t1"}}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
+	ctx := t.Context()
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Go(func() {
+			if got, err := w.svc.accessToken(ctx, key, ""); err != nil || got != "rotated-access" {
+				t.Errorf("shared refresh failed: %v", err)
+			}
+		})
+	}
+	wg.Wait()
+	if requests.Load() != 1 {
+		t.Fatalf("refresh requests = %d, want 1", requests.Load())
+	}
+	for _, refused := range []string{"rotated-access", ""} {
+		if got, err := w.svc.accessToken(ctx, key, refused); got != "" || errorKindOf(err) != larksyncwire.ErrKindInvalidGrant {
+			t.Fatalf("revoked grant remained usable: %v", err)
+		}
+	}
+	if requests.Load() != 2 || w.binding(t, key).Health != larksyncwire.HealthNeedsReauth {
+		t.Fatal("revocation did not stop refreshes")
+	}
+	noSecretIn(t, "saved binding", w.store.raw(bindingsKey), "old-access", "old-refresh", "rotated-access", "rotated-refresh")
+}
+
+// A mid-flight parent cancellation plus a transient settings write timeout must not strand or lose
+// a newly rotated refresh token: both ua.Refresh and saveToken detach via context.WithoutCancel and
+// saveToken retries before falling back to rt.unsaved.
+func TestLarkSyncRefreshPersistsRotatedTokenOnParentCancelAndTransientWrite(t *testing.T) {
+	w := newServiceWorld(t)
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_durable", "acc-old", "ref-old", 5*time.Minute)
+
+	runCtx, cancelRun := context.WithCancel(t.Context())
+	w.ua.refreshCtx = func(rctx context.Context, _ larksyncwire.App, refreshToken string) (larksyncwire.Token, error) {
+		if refreshToken != "ref-old" {
+			t.Errorf("refresh token = %q, want ref-old", refreshToken)
+		}
+		cancelRun()
+		if rctx.Err() != nil {
+			return larksyncwire.Token{}, rctx.Err()
+		}
+		if _, ok := rctx.Deadline(); !ok {
+			return larksyncwire.Token{}, errors.New("detached refresh context missing deadline")
+		}
+		return larksyncwire.Token{
+			AccessToken:  "acc-rotated",
+			RefreshToken: "ref-rotated",
+			ExpiresAt:    w.now().Add(2 * time.Hour),
+		}, nil
+	}
+
+	w.store.mu.Lock()
+	w.store.checkCtx = true
+	w.store.failPutRemaining = 1
+	w.store.putAttempts = 0
+	w.store.mu.Unlock()
+
+	gotAccess, err := w.svc.accessToken(runCtx, key, "")
+	if err != nil || gotAccess != "acc-rotated" {
+		t.Fatalf("accessToken = (%q, %v), want (acc-rotated, nil)", gotAccess, err)
+	}
+	w.store.mu.Lock()
+	attempts := w.store.putAttempts
+	w.store.checkCtx = false
+	w.store.mu.Unlock()
+	if attempts != 2 {
+		t.Fatalf("PutSetting attempts = %d, want 2 (1 transient failure + 1 retry success)", attempts)
+	}
+	b := w.binding(t, key)
+	savedAccess, err := w.svc.open(b.AccessTokenEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedRefresh, err := w.svc.open(b.RefreshTokenEnc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if savedAccess != "acc-rotated" || savedRefresh != "ref-rotated" {
+		t.Fatalf("persisted tokens = (%q, %q), want (acc-rotated, ref-rotated)", savedAccess, savedRefresh)
+	}
+	if rt := w.svc.runtime(key); rt.unsaved != nil {
+		t.Fatalf("rt.unsaved = %+v, want nil after durable persistence", rt.unsaved)
+	}
+	noSecretIn(t, "saved binding", w.store.raw(bindingsKey), "acc-old", "ref-old", "acc-rotated", "ref-rotated")
+}
+
+// When all saveToken retries fail, the rotated pair stays in rt.unsaved with a redacted warning log
+// and is flushed on the next call without re-invoking ua.Refresh.
+func TestLarkSyncRefreshSaveExhaustionFallsBackToUnsavedWithRedactedLog(t *testing.T) {
+	w := newServiceWorld(t)
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_exhaust", "acc-old-secret", "ref-old-secret", 5*time.Minute)
+	w.ua.refresh = func(larksyncwire.App, string) (larksyncwire.Token, error) {
+		return larksyncwire.Token{
+			AccessToken:  "acc-rotated-secret",
+			RefreshToken: "ref-rotated-secret",
+			ExpiresAt:    w.now().Add(2 * time.Hour),
+		}, nil
+	}
+
+	w.store.mu.Lock()
+	w.store.failPutRemaining = 10
+	w.store.putAttempts = 0
+	w.store.mu.Unlock()
+
+	if _, err := w.svc.accessToken(t.Context(), key, ""); err == nil {
+		t.Fatal("expected error when all persistence retries fail")
+	}
+	w.store.mu.Lock()
+	attempts := w.store.putAttempts
+	w.store.failPutRemaining = 0
+	w.store.checkCtx = true
+	w.store.mu.Unlock()
+	if attempts != 3 {
+		t.Fatalf("PutSetting attempts = %d, want 3", attempts)
+	}
+	if rt := w.svc.runtime(key); rt.unsaved == nil || rt.unsaved.RefreshToken != "ref-rotated-secret" {
+		t.Fatalf("rt.unsaved = %+v, want rotated pair kept in memory", rt.unsaved)
+	}
+	joinedLogs := strings.Join(w.host.logged(), "\n")
+	if !strings.Contains(joinedLogs, "persist rotated token failed") {
+		t.Fatalf("missing redacted persistence failure warning in logs: %q", joinedLogs)
+	}
+	for _, secret := range []string{"acc-old-secret", "ref-old-secret", "acc-rotated-secret", "ref-rotated-secret", "primary-secret"} {
+		if strings.Contains(joinedLogs, secret) {
+			t.Fatalf("logs leaked secret %q: %q", secret, joinedLogs)
+		}
+	}
+
+	// Once storage recovers, even a canceled caller flushes rt.unsaved without calling ua.Refresh again.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, _ = w.svc.accessToken(canceledCtx, key, "")
+	w.store.mu.Lock()
+	w.store.checkCtx = false
+	w.store.mu.Unlock()
+	if w.ua.refreshes.Load() != 1 {
+		t.Fatalf("refreshes = %d, want 1 (must not refresh again while flushing unsaved pair)", w.ua.refreshes.Load())
+	}
+	if rt := w.svc.runtime(key); rt.unsaved != nil {
+		t.Fatalf("rt.unsaved not cleared after recovery flush: %+v", rt.unsaved)
+	}
+	b := w.binding(t, key)
+	if got, _ := w.svc.open(b.RefreshTokenEnc); got != "ref-rotated-secret" {
+		t.Fatalf("flushed refresh token = %q, want ref-rotated-secret", got)
+	}
+}
+
+// When accessToken refresh fails with invalid_grant, the numeric Feishu error code is preserved in
+// LastError and logs (strictly redacted) and FullSync.LastAttemptAt is not falsely advanced.
+func TestLarkSyncInvalidGrantPreservesNumericCodeWithoutAdvancingFullSyncAttempt(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := t.Context()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_code", "acc-1", "ref-secret-1", -time.Minute)
+
+	prevAttempt := w.now().Add(-6 * time.Hour)
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.LastRunAt = prevAttempt
+		b.FullSync = b.FullSync.Observe(prevAttempt, 0, "")
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /open-apis/authen/v2/oauth/token", func(rw http.ResponseWriter, r *http.Request) {
+		rw.WriteHeader(http.StatusBadRequest)
+		_, _ = rw.Write([]byte(`{"code":20073,"error":"invalid_grant","error_description":"already used ref-secret-1 ou_code"}`))
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
+
+	_, err := w.svc.accessToken(ctx, key, "")
+	var le *larksyncwire.Error
+	if !errors.As(err, &le) || le.Kind != larksyncwire.ErrKindInvalidGrant || le.Code != 20073 {
+		t.Fatalf("accessToken err = %v, want invalid_grant with code 20073", err)
+	}
+	b := w.binding(t, key)
+	if b.Health != larksyncwire.HealthNeedsReauth {
+		t.Fatalf("health = %q, want %q", b.Health, larksyncwire.HealthNeedsReauth)
+	}
+	if !strings.Contains(b.LastError, "code 20073") || !strings.Contains(b.LastError, "invalid_grant") {
+		t.Fatalf("LastError = %q, want invalid_grant with code 20073", b.LastError)
+	}
+	if !b.FullSync.LastAttemptAt.Equal(prevAttempt) {
+		t.Fatalf("FullSync.LastAttemptAt = %v, want unchanged %v", b.FullSync.LastAttemptAt, prevAttempt)
+	}
+	joinedLogs := strings.Join(w.host.logged(), "\n")
+	if !strings.Contains(joinedLogs, "code 20073") {
+		t.Fatalf("logs missing numeric code 20073: %q", joinedLogs)
+	}
+	for _, secret := range []string{"ref-secret-1", "ou_code", "primary-secret"} {
+		if strings.Contains(b.LastError, secret) || strings.Contains(joinedLogs, secret) {
+			t.Fatalf("leaked %q in LastError=%q or logs=%q", secret, b.LastError, joinedLogs)
+		}
+	}
+	// Connector incidents still project a reconnect outage via HealthNeedsReauth without touching FullSync.LastAttemptAt.
+	incidents, err := syncConnector{w.svc}.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incidents) == 0 || incidents[0].Health.State != connectorwire.SyncReconnect || incidents[0].Health.Code != connectorwire.SyncReadLoginRefused {
+		t.Fatalf("incidents = %+v, want reconnect / login_refused", incidents)
+	}
+}
+
+// When accessToken transitions a binding to HealthNeedsReauth outside a full run (e.g. OwnerToken
+// or ArchiveMedia) after an earlier P1 notice was recorded after LastRunAt, AuthFailedAt anchors
+// FailureSince/OutageSince to the new auth failure so SyncNotices emits a P1 reconnect notice instead
+// of suppressing it; re-authorizing clears AuthFailedAt.
+func TestLarkSyncAuthFailedAtTriggersP1NoticeWhenLastP1AfterLastRun(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := t.Context()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_p1", "acc-1", "ref-1", -time.Minute)
+
+	t1 := w.now()
+	t2 := t1.Add(2 * time.Hour)
+	t3 := t2.Add(14 * time.Hour)
+	t4 := t3.Add(2 * time.Hour)
+	if _, err := w.svc.change(ctx, func(st *syncState) error {
+		b := st.binding(key)
+		b.LastRunAt = t1
+		b.FullSync = b.FullSync.Observe(t1, 0, "")
+		b.FullSync.LastP1At = t2
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	w.advance(t3.Sub(t1))
+
+	w.ua.refresh = func(larksyncwire.App, string) (larksyncwire.Token, error) {
+		return larksyncwire.Token{}, &larksyncwire.Error{Kind: larksyncwire.ErrKindInvalidGrant, Op: "refresh", Code: 20073, Msg: "invalid_grant (code 20073)"}
+	}
+	if _, err := w.svc.accessToken(ctx, key, ""); errorKindOf(err) != larksyncwire.ErrKindInvalidGrant {
+		t.Fatalf("accessToken err = %v, want invalid_grant", err)
+	}
+	b := w.binding(t, key)
+	if !b.AuthFailedAt.Equal(t3) {
+		t.Fatalf("AuthFailedAt = %v, want %v", b.AuthFailedAt, t3)
+	}
+	if !b.FullSync.LastAttemptAt.Equal(t1) {
+		t.Fatalf("FullSync.LastAttemptAt = %v, want unchanged %v", b.FullSync.LastAttemptAt, t1)
+	}
+	if !b.OutageSince.Equal(t3) {
+		t.Fatalf("OutageSince = %v, want %v", b.OutageSince, t3)
+	}
+
+	incidents, err := syncConnector{w.svc}.SourceSyncIncidents(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(incidents) != 1 || !incidents[0].Health.FailureSince.Equal(t3) {
+		t.Fatalf("incidents = %+v, want 1 incident with FailureSince=%v", incidents, t3)
+	}
+	notices := connectorwire.SyncNotices(incidents, t4, true)
+	if len(notices) != 1 || notices[0].Level != connectorwire.SyncNoticeImportant {
+		t.Fatalf("SyncNotices = %+v, want 1 P1 important reconnect notice", notices)
+	}
+
+	// Re-authorizing clears AuthFailedAt back to zero.
+	w.ua.refresh = nil
+	w.adopt(t, larksyncwire.PrimaryBot, "ou_p1", "acc-2", "ref-2", 2*time.Hour)
+	if got := w.binding(t, key).AuthFailedAt; !got.IsZero() {
+		t.Fatalf("AuthFailedAt after reauth = %v, want zero", got)
+	}
+}
+
+// End-to-end through larksync.Service: when the caller context is already canceled before refresh,
+// accessToken makes zero refresh calls and leaves rt.unsaved nil.
+func TestLarkSyncAccessTokenPreCanceledSkipsRefreshAndUnsaved(t *testing.T) {
+	w := newServiceWorld(t)
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_precancel", "acc-old", "ref-old", -time.Minute)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err := w.svc.accessToken(ctx, key, "")
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("accessToken err = %v, want context.Canceled", err)
+	}
+	if w.ua.refreshes.Load() != 0 {
+		t.Fatalf("ua.Refresh calls = %d, want 0", w.ua.refreshes.Load())
+	}
+	if rt := w.svc.runtime(key); rt.unsaved != nil {
+		t.Fatalf("rt.unsaved = %+v, want nil", rt.unsaved)
+	}
+}
+
+// End-to-end through larksync.Service: if a binding is deleted while ua.Refresh is in flight,
+// saveToken halts on the first errNoBinding attempt without retrying and without caching rt.unsaved.
+func TestLarkSyncRefreshBindingRemovedHaltsSaveOnFirstAttempt(t *testing.T) {
+	w := newServiceWorld(t)
+	ctx := t.Context()
+	key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_removed", "acc-old", "ref-old", -time.Minute)
+
+	var readsBeforeSave int
+	w.ua.refreshCtx = func(_ context.Context, _ larksyncwire.App, _ string) (larksyncwire.Token, error) {
+		if _, err := w.svc.change(ctx, func(st *syncState) error {
+			st.bindings = nil
+			return nil
+		}); err != nil {
+			t.Errorf("remove binding mid-refresh: %v", err)
+		}
+		w.store.mu.Lock()
+		readsBeforeSave = w.store.bindingsReads
+		w.store.putAttempts = 0
+		w.store.mu.Unlock()
+		return larksyncwire.Token{
+			AccessToken:      "acc-rotated",
+			RefreshToken:     "ref-rotated",
+			ExpiresAt:        w.now().Add(time.Hour),
+			RefreshExpiresAt: w.now().Add(30 * 24 * time.Hour),
+		}, nil
+	}
+
+	_, err := w.svc.accessToken(ctx, key, "")
+	if !errors.Is(err, errNoBinding) {
+		t.Fatalf("accessToken err = %v, want errNoBinding", err)
+	}
+	w.store.mu.Lock()
+	saveReads := w.store.bindingsReads - readsBeforeSave
+	putAttempts := w.store.putAttempts
+	w.store.mu.Unlock()
+	if saveReads != 1 {
+		t.Fatalf("saveToken binding reads = %d, want 1 (must halt on first errNoBinding without retrying)", saveReads)
+	}
+	if putAttempts != 0 {
+		t.Fatalf("PutSetting attempts = %d, want 0", putAttempts)
+	}
+	if rt := w.svc.runtime(key); rt.unsaved != nil {
+		t.Fatalf("rt.unsaved = %+v, want nil when binding was removed", rt.unsaved)
+	}
+}
+
+// When a binding is already in HealthNeedsReauth with a numeric Feishu error code and finishRun
+// records a context cancellation error, the prior reauth diagnostic is preserved instead of being
+// overwritten with "context canceled".
+func TestLarkSyncFinishRunPreservesReauthCodeOnContextCancellation(t *testing.T) {
+	for _, cancelErr := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cancelErr.Error(), func(t *testing.T) {
+			w := newServiceWorld(t)
+			ctx := t.Context()
+			key, _ := w.adopt(t, larksyncwire.PrimaryBot, "ou_fin", "acc-1", "ref-1", -time.Minute)
+			authAt := w.binding(t, key).AuthorizedAt
+
+			const wantErr = "invalid_grant: invalid_grant (code 20073)"
+			w.ua.refresh = func(larksyncwire.App, string) (larksyncwire.Token, error) {
+				return larksyncwire.Token{}, &larksyncwire.Error{Kind: larksyncwire.ErrKindInvalidGrant, Op: "refresh", Code: 20073, Msg: "invalid_grant (code 20073)"}
+			}
+			if _, err := w.svc.accessToken(ctx, key, ""); errorKindOf(err) != larksyncwire.ErrKindInvalidGrant {
+				t.Fatalf("accessToken err = %v, want invalid_grant", err)
+			}
+
+			gone := w.svc.finishRun(ctx, key, larksyncwire.ModeFull, larksyncwire.Result{}, cancelErr, nil, false, 0, 0, authAt, namesRound{})
+			if gone {
+				t.Fatal("finishRun reported binding gone")
+			}
+			b := w.binding(t, key)
+			if b.Health != larksyncwire.HealthNeedsReauth {
+				t.Fatalf("Health = %q, want %q", b.Health, larksyncwire.HealthNeedsReauth)
+			}
+			if b.LastError != wantErr {
+				t.Fatalf("LastError = %q, want preserved %q", b.LastError, wantErr)
+			}
+		})
 	}
 }

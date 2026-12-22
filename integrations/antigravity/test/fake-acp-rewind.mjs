@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createInterface } from 'node:readline'
@@ -7,7 +8,7 @@ if (process.argv.includes('models')) {
   const dir = process.argv[2]
   let catalog
   try { catalog = JSON.parse(readFileSync(`${dir}/trajectory.json`, 'utf8')).models } catch {}
-  if (Array.isArray(catalog) && catalog.length) {
+  if (Array.isArray(catalog)) {
     for (const m of catalog) console.log(`${m.modelId}\t${m.name}`)
   } else {
     console.log('test-model\tTest Model')
@@ -189,6 +190,13 @@ input.on('line', (line) => {
     send({ id: req.id, error: { code: -32000, message: `Unknown model ID: ${req.params.modelId}` } })
     return
   }
+  if (req.method === 'session/set_model' && snapshot.holdModels?.[req.params?.modelId]) {
+    // a model change that takes until the test lets it finish (holdModels: { modelId: file })
+    const file = `${directory}/${snapshot.holdModels[req.params.modelId]}`
+    const wait = () => existsSync(file) ? send({ id: req.id, result: {} }) : setTimeout(wait, 20)
+    setTimeout(wait, 20)
+    return
+  }
   if (req.method === 'session/set_mode' && snapshot.rejectAutoMode && req.params?.modeId === 'auto') {
     send({ id: req.id, error: { code: -32602, message: 'Auto mode is not available' } })
     return
@@ -224,7 +232,7 @@ input.on('line', (line) => {
     if (snapshot.confirmFirstMcp && !loaded.has(req.params.sessionId)) {
       const args = req.params.mcpServers?.[0]?.args ?? []
       // Stand in for the initial proxy. Later resumes intentionally leave their receipt empty.
-      if (args[1] === '--receipt') writeFileSync(args[2], `${process.pid}\n`)
+      if (args[1] === '--receipt') writeFileSync(join(process.env.PERSONA_AGY_RECEIPT_DIR, args[2]), `${process.pid}\n`)
     }
     loaded.add(req.params.sessionId)
     if (snapshot.resumeDefaults) {
@@ -307,7 +315,7 @@ input.on('line', (line) => {
           if (plan.reply && plan.truncateReply) {
             const { head, tail } = plan.truncateReply
             const omitted = Buffer.byteLength(plan.reply) - Buffer.byteLength(head) - Buffer.byteLength(tail)
-            content = `${head}<truncated ${omitted} bytes>${tail}`
+            content = `${head}\n<truncated ${omitted} bytes>\n${tail}`
             extra.truncated_fields = ['content']
           }
           append('PLANNER_RESPONSE', { content, thinking: plan.thinking, tool_calls: plan.calls, ...extra })
@@ -320,7 +328,20 @@ input.on('line', (line) => {
     if (plan.error && !plan.export) return send({ id: req.id, error: { code: -32000, message: plan.error } })
     const finish = () => send({ id: req.id, result: { stopReason: plan.stopReason || 'end_turn' } })
     if (plan.holdForCancel) heldPrompt = finish
-    else finish()
+    else if (plan.holdUntil) {
+      // a reply that runs until the test lets it end (or cancels it)
+      heldPrompt = finish
+      const wait = () => {
+        if (heldPrompt !== finish) return
+        if (existsSync(`${directory}/${plan.holdUntil}`)) {
+          heldPrompt = undefined
+          finish()
+          return
+        }
+        setTimeout(wait, 20)
+      }
+      setTimeout(wait, 20)
+    } else finish()
     return
   }
   if (req.method === 'session/prompt' && snapshot.promptError) {

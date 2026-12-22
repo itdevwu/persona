@@ -3,7 +3,6 @@ package assistant
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
 const (
@@ -25,8 +25,10 @@ const (
 	eventSupervisionBytes = 8 << 10
 	eventActionBytes      = 16 << 10
 	eventPageBytes        = 4 << 10
+	eventExcerptBytes     = textfmt.EventExcerptBytes
 	expandEventTool       = assistantwire.ExpandEventTool
-	eventIDPrefix         = "event_"
+	eventIDPrefix         = textfmt.EventIDPrefix
+	eventIDLen            = len(eventIDPrefix) + 32
 )
 
 type systemEventStore interface {
@@ -48,18 +50,14 @@ type systemEvent struct {
 	budget                           int
 	key, title, source, status, link string
 	payload, excerpt                 string
+	excerptBytes                     int // the excerpt's JSON-encoded size limit; 0 is eventExcerptBytes
 }
 
-type expandEventInput struct {
-	ID     string `json:"id"`
-	Offset int    `json:"offset,omitempty"`
-}
+type expandEventInput = assistantwire.ExpandEventInput
 
 type verifiedEventCallerKey struct{}
 
-// budgetSystemEvent only handles Manager-provided payloads. Callers keep
-// transport markers and any owner-authored or actionable fields outside it.
-// A failed write leaves the original delivery available for its existing retry.
+// budgetSystemEvent retains Manager payloads without transport markers; a failed write leaves the original delivery retryable.
 func (s *Service) budgetSystemEvent(ctx context.Context, machine, session string, event systemEvent) (string, error) {
 	if len(event.payload) <= event.budget {
 		return event.payload, nil
@@ -69,7 +67,7 @@ func (s *Service) budgetSystemEvent(ctx context.Context, machine, session string
 	if !ok || machine == "" || session == "" {
 		return "", errors.New("cannot retain system event for this conversation")
 	}
-	id, summary := summarizeSystemEvent(machine, session, event)
+	id, summary := textfmt.SummarizeSystemEvent(machine, session, textfmt.NewSystemEvent(event.key, event.title, event.source, event.status, event.link, event.payload, event.excerpt, event.excerptBytes))
 	if err := st.PutSystemEventPayload(ctx, machine, session, id, []byte(event.payload)); err != nil {
 		s.logf("store system event %s: %v", id, err)
 		return "", errors.New("system event could not be retained")
@@ -77,39 +75,7 @@ func (s *Service) budgetSystemEvent(ctx context.Context, machine, session string
 	return summary, nil
 }
 
-func summarizeSystemEvent(machine, session string, event systemEvent) (string, string) {
-	// Bind retries to the same content without overwriting a previously
-	// delivered ID if a queued event is refreshed before a subsequent send.
-	digest := sha256.New()
-	for _, part := range []string{machine, session, event.key} {
-		_, _ = io.WriteString(digest, part)
-		_, _ = io.WriteString(digest, "\x00")
-	}
-	_, _ = io.WriteString(digest, event.payload)
-	id := eventIDPrefix + hex.EncodeToString(digest.Sum(nil)[:16])
-
-	excerpt := event.excerpt
-	if excerpt == "" {
-		excerpt = event.payload
-	}
-	summary, _ := json.Marshal(struct {
-		Title       string           `json:"title"`
-		Source      string           `json:"source"`
-		Status      string           `json:"status"`
-		Excerpt     string           `json:"excerpt"`
-		URL         string           `json:"url,omitempty"`
-		EventID     string           `json:"event_id"`
-		ExpandEvent expandEventInput `json:"expand_event"`
-	}{
-		Title: eventSummaryField(event.title, 192), Source: eventSummaryField(event.source, 96),
-		Status: eventSummaryField(event.status, 96), Excerpt: eventSummaryField(excerpt, 512),
-		URL: event.link, EventID: id, ExpandEvent: expandEventInput{ID: id},
-	})
-	return id, string(summary)
-}
-
-// startSystemEvent keeps a launch spill sealed until a trusted start reply
-// supplies the recipient, including runtimes that choose their own session ID.
+// startSystemEvent seals a launch spill until a trusted start reply identifies its recipient.
 func (s *Service) startSystemEvent(ctx context.Context, machine string, event systemEvent, start func(machine, body string) (proto.Session, error)) (proto.Session, error) {
 	if len(event.payload) <= event.budget {
 		return start(machine, event.payload)
@@ -123,7 +89,7 @@ func (s *Service) startSystemEvent(ctx context.Context, machine string, event sy
 		return proto.Session{}, errors.New("cannot retain system event for the new conversation")
 	}
 	event.key += "\x00" + randomHex(16)
-	id, summary := summarizeSystemEvent(machine, "", event)
+	id, summary := textfmt.SummarizeSystemEvent(machine, "", textfmt.NewSystemEvent(event.key, event.title, event.source, event.status, event.link, event.payload, event.excerpt, event.excerptBytes))
 	if err := store.ReserveSystemEventLaunch(ctx, machine, id, []byte(event.payload)); err != nil {
 		s.logf("reserve system event launch %s: %v", id, err)
 		return proto.Session{}, errors.New("system event could not be retained")
@@ -154,30 +120,6 @@ func (s *Service) startSystemEvent(ctx context.Context, machine string, event sy
 	return session, err
 }
 
-func eventUTF8Prefix(text string, limit int) string {
-	if len(text) <= limit {
-		return text
-	}
-	for limit > 0 && !utf8.RuneStart(text[limit]) {
-		limit--
-	}
-	return text[:limit]
-}
-
-// Bound the JSON representation as well as the source bytes. In particular,
-// quotes, control bytes and angle brackets cannot expand the preview past the budget.
-func eventSummaryField(text string, limit int) string {
-	text = eventUTF8Prefix(strings.TrimSpace(text), limit)
-	for {
-		encoded, _ := json.Marshal(text)
-		size := len(encoded) - 2
-		if size <= limit {
-			return text
-		}
-		text = eventUTF8Prefix(text, len(text)*limit/size)
-	}
-}
-
 func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, args json.RawMessage) (string, error) {
 	var in expandEventInput
 	dec := json.NewDecoder(bytes.NewReader(args))
@@ -185,7 +127,7 @@ func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, 
 	if err := dec.Decode(&in); err != nil || dec.Decode(new(json.RawMessage)) != io.EOF || in.Offset < 0 {
 		return "", errors.New("expand_event requires an event id and an optional non-negative byte offset")
 	}
-	id, prefixed := strings.CutPrefix(in.ID, eventIDPrefix)
+	id, prefixed := strings.CutPrefix(string(in.ID), eventIDPrefix)
 	if !prefixed || len(id) != 32 {
 		return "", errors.New("expand_event requires a complete event id")
 	}
@@ -198,8 +140,8 @@ func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, 
 	if !ok || machine == "" || session == "" {
 		return "", unavailable
 	}
-	starting, _ := s.eventLaunches.Load(in.ID)
-	body, err := st.SystemEventPayloadPage(ctx, machine, session, in.ID, in.Offset, eventPageBytes+1)
+	starting, _ := s.eventLaunches.Load(string(in.ID))
+	body, err := st.SystemEventPayloadPage(ctx, machine, session, string(in.ID), in.Offset, eventPageBytes+1)
 	if launch, ok := starting.(systemEventLaunchWait); ok && launch.machine == machine && len(body) == 0 && err == nil {
 		// A runtime can ask for its first turn's event before assistant.send
 		// replies. Wait for its receipt, then repeat the same scoped read.
@@ -209,7 +151,7 @@ func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, 
 		case <-ctx.Done():
 		case <-timer.C:
 		case <-launch.done:
-			body, err = st.SystemEventPayloadPage(ctx, machine, session, in.ID, in.Offset, eventPageBytes+1)
+			body, err = st.SystemEventPayloadPage(ctx, machine, session, string(in.ID), in.Offset, eventPageBytes+1)
 		}
 	}
 	if err != nil {
@@ -222,7 +164,7 @@ func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, 
 	if !utf8.RuneStart(body[0]) {
 		return "", errors.New("use the next_offset returned by expand_event")
 	}
-	text := eventUTF8Prefix(string(body), eventPageBytes)
+	text := textfmt.CutBytes(string(body), eventPageBytes)
 	var next int
 	if len(text) < len(body) {
 		next = in.Offset + len(text)
@@ -231,7 +173,7 @@ func (s *Service) toolExpandEvent(ctx context.Context, machine, session string, 
 		EventID    string `json:"event_id"`
 		Text       string `json:"text"`
 		NextOffset int    `json:"next_offset,omitempty"`
-	}{in.ID, text, next})
+	}{string(in.ID), text, next})
 	return string(raw), nil
 }
 
