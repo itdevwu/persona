@@ -7,7 +7,6 @@ import (
 	"sync/atomic"
 
 	"github.com/nwverse/persona/server/internal/assistant/aside"
-	"github.com/nwverse/persona/server/internal/assistant/asidepolicy"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -89,16 +88,16 @@ func (s *Service) isAside(ctx context.Context, id string) bool {
 }
 
 // asideAuthority uses only the manager's recorded source, never a parent supplied by the model. Unregistered sides
-// and unreadable origins wait for recovery instead of acting as independent assistants (asidepolicy.Resolve).
+// and unreadable origins wait for recovery instead of acting as independent assistants (aside.NewPolicySource).
 func (s *Service) asideAuthority(ctx context.Context, machine, session, originHint string) (string, bool, error) {
 	parent, side, known, recorded := s.asideParent(ctx, machine, session)
-	startParent, startKnown := s.startingAssistants.Aside(s.canonicalMachine(machine), recorded)
+	startParent, startKnown := s.startingAssistants.Aside(s.canonical(machine), recorded)
 	check := firstNonEmpty(parent, startParent)
 	var parentAside, parentReadable bool
 	if check != "" {
 		_, parentAside, parentReadable, _ = s.asideParent(ctx, machine, check)
 	}
-	return asidepolicy.New(session, parent, side, known, recorded, parentAside, parentReadable, startParent, startKnown).
+	return aside.NewPolicySource(session, parent, side, known, recorded, parentAside, parentReadable, startParent, startKnown).
 		Resolve(originHint == OriginAside || toolSetOf(ctx) == "aside", i18n.Err("assistant-aside.source_unverified"),
 			func(p string) error { return s.conversationAvailable(ctx, machine, p) })
 }
@@ -167,8 +166,9 @@ func (h asideHost) AsideParent(ctx context.Context, machine, id string) (string,
 func (h asideHost) DirectionMachine(ctx context.Context, id string) string {
 	return h.s.directionMachine(ctx, h.s.settings(ctx), id)
 }
-func (h asideHost) GuestOf(ctx context.Context, machine, session string) ([]string, bool, error) {
-	return h.s.guestOf(ctx, machine, session)
+func (h asideHost) GuestOrVisitor(ctx context.Context, machine, id string) (bool, error) {
+	_, guest, err := h.s.guestOf(ctx, machine, id)
+	return guest || h.s.visitor(ctx, machine, id) != "", err
 }
 func (h asideHost) IsBackground(ctx context.Context, id string) bool {
 	return h.s.isBackground(ctx, id)
@@ -198,7 +198,7 @@ func (h asideHost) PromoteAsideOrigin(ctx context.Context, machine, id string) e
 // NodeAnnounced asks the physical devices, as every optional capability is asked
 // (logical_devices_capabilities_test.go).
 func (h asideHost) NodeAnnounced(machine string) bool {
-	nodes, ok := h.s.physicalDevices().(nodeAnnouncer)
+	nodes, ok := h.s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
 	return ok && nodes.NodeAnnounced(machine, nodeproto.AssistantAside)
 }
 func (h asideHost) Start(ctx context.Context, p StartParams) (proto.Session, error) {

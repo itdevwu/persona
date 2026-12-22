@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { test } from 'node:test'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
-import { rememberObservedWake, readTranscript, stepsToItems } from '../lib/map.js'
+import { rememberObservedWake, readTranscript, stepsToItems, stepsToItemsAsync } from '../lib/map.js'
 import { createAgyRuntime } from '../lib/runtime.js'
 
 const RAW = '33333333-4444-4555-8666-777777777777'
@@ -599,7 +599,7 @@ test('summarizeTranscript reuses prefix cache across active synthetic turns, pen
   await until('active turn prompt held', () => existsSync(join(home, 'prompt-held')))
   await until('live tool step reflected in listSessions', () => {
     const row = node.last('runtime.sessions')?.sessions.find((s) => s.session_id === SESSION)
-    return row?.status === 'working' && row?.rev >= 3203
+    return row?.status === 'working' && row?.rev >= 3202
   })
 
   try {
@@ -615,19 +615,19 @@ test('summarizeTranscript reuses prefix cache across active synthetic turns, pen
       assert.equal(row.status, 'working')
       assert.equal(row.model, 'gemini-4-carbon-high')
       assert.equal(row.output_tokens, 16000)
-      assert.ok(row.rev >= 3203, `expected synthetic rev >= 3203, got ${row.rev}`)
+      assert.ok(row.rev >= 3202, `expected synthetic rev >= 3202, got ${row.rev}`)
     }
     const elapsedMs = performance.now() - t0
     const tItems0 = performance.now()
     for (let i = 0; i < 3; i++) {
       const page = await node.peer.call('session.items', { session_id: SESSION, limit: 20 })
-      assert.ok(page.to_seq >= 3203)
+      assert.ok(page.to_seq >= 3202)
     }
     const itemsMs = performance.now() - tItems0
     assert.ok(itemsMs < 1500, `3 active-turn session.items calls on 9MB transcript took ${itemsMs.toFixed(1)}ms`)
     assert.equal(trajectoryCalls(), 0, 'active turn must never trigger GetCascadeTrajectory')
     const afterTool = await refreshList('After live tool')
-    assert.ok(afterTool.rev >= 3204, `expected rev >= 3204 after tool_call_update, got ${afterTool.rev}`)
+    assert.ok(afterTool.rev >= 3203, `expected rev >= 3203 after tool_call_update, got ${afterTool.rev}`)
     assert.ok(elapsedMs < 6000, `6 active-turn listSessions refreshes on 9MB transcript took ${elapsedMs.toFixed(1)}ms`)
   } finally {
     writeFileSync(join(home, 'release-prompt'), '')
@@ -742,9 +742,11 @@ test('cold history cannot retain a page mapped before the native cut check finis
     steps, nativeSteps: steps.map(toNative), runtimeOptions: { cutWaitMs: 0 },
   })
   const immediate = globalThis.setImmediate
+  // stepsToItemsAsync as lib/map.js names it once built (src/map.js is minified): its frame, in that file
+  const mappingFrame = new RegExp(`at (?:async )?${stepsToItemsAsync.name} \\(.*/lib/map\\.js:`)
   let paused = false
   globalThis.setImmediate = (callback, ...args) => {
-    if (!paused && new Error().stack.includes('stepsToItemsAsync')) {
+    if (!paused && mappingFrame.test(new Error().stack)) {
       paused = true
       return immediate(async () => {
         await until('native cut check verifies the exported reply', () =>

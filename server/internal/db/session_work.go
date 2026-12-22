@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -23,13 +26,19 @@ type SessionWork struct {
 	RateLimitLauncher string
 	InteractionID     string
 	UpdatedAt         time.Time
+	// SettledTurnAt is the node turn timestamp (Session.UpdatedAt) bound when a
+	// to-do is closed/cancelled. It is written only by the close path, so later
+	// UserStopped/exit/recovery retirements cannot rewrite the close identity.
+	// Manager-only JSON inside the existing work jsonb: no migration, no wire change.
+	SettledTurnAt time.Time
 }
 
 // sessionWorkJSON keeps manager-only retry metadata beside the existing flat work state.
 type sessionWorkJSON struct {
 	proto.WorkState
-	RateLimitRetries  int    `json:"rate_limit_retries,omitempty"`
-	RateLimitLauncher string `json:"rate_limit_launcher,omitempty"`
+	RateLimitRetries  int       `json:"rate_limit_retries,omitempty"`
+	RateLimitLauncher string    `json:"rate_limit_launcher,omitempty"`
+	SettledTurnAt     time.Time `json:"settled_turn_at,omitempty"`
 }
 
 // UnmarshalJSON decodes both the embedded WorkState and the manager-only retry metadata.
@@ -42,17 +51,20 @@ func (s *sessionWorkJSON) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	extra := struct {
-		RateLimitRetries  int    `json:"rate_limit_retries,omitempty"`
-		RateLimitLauncher string `json:"rate_limit_launcher,omitempty"`
+		RateLimitRetries  int       `json:"rate_limit_retries,omitempty"`
+		RateLimitLauncher string    `json:"rate_limit_launcher,omitempty"`
+		SettledTurnAt     time.Time `json:"settled_turn_at,omitempty"`
 	}{
 		RateLimitRetries:  s.RateLimitRetries,
 		RateLimitLauncher: s.RateLimitLauncher,
+		SettledTurnAt:     s.SettledTurnAt,
 	}
 	if err := json.Unmarshal(data, &extra); err != nil {
 		return err
 	}
 	s.RateLimitRetries = extra.RateLimitRetries
 	s.RateLimitLauncher = extra.RateLimitLauncher
+	s.SettledTurnAt = extra.SettledTurnAt
 	return nil
 }
 
@@ -60,6 +72,7 @@ func (s *sessionWorkJSON) UnmarshalJSON(data []byte) error {
 func (d *DB) PutSessionWork(ctx context.Context, w SessionWork) error {
 	b, err := json.Marshal(sessionWorkJSON{
 		WorkState: w.Work, RateLimitRetries: w.RateLimitRetries, RateLimitLauncher: w.RateLimitLauncher,
+		SettledTurnAt: w.SettledTurnAt,
 	})
 	if err != nil {
 		return err
@@ -71,6 +84,29 @@ func (d *DB) PutSessionWork(ctx context.Context, w SessionWork) error {
 			interaction_id = $8, updated_at = $9`,
 		w.MachineID, w.SessionID, w.TurnAt, b, w.WakeAt, w.Retries, w.Wakes, w.InteractionID, w.UpdatedAt)
 	return err
+}
+
+// PutSessionWorkIfWakeDue updates a session's work state only while the same
+// turn still has a pending, active (non-deferred, non-retired) wake. A losing
+// retry attempt cannot re-arm a wake another manager or goroutine already settled.
+func (d *DB) PutSessionWorkIfWakeDue(ctx context.Context, w SessionWork) (bool, error) {
+	b, err := json.Marshal(sessionWorkJSON{
+		WorkState: w.Work, RateLimitRetries: w.RateLimitRetries, RateLimitLauncher: w.RateLimitLauncher,
+		SettledTurnAt: w.SettledTurnAt,
+	})
+	if err != nil {
+		return false, err
+	}
+	tag, err := d.pool.Exec(ctx, `UPDATE session_work
+		SET work = $4, wake_at = $5, retries = $6, wakes = $7, interaction_id = $8, updated_at = $9
+		WHERE machine_id = $1 AND session_id = $2 AND turn_at = $3 AND wake_at IS NOT NULL
+			AND NOT COALESCE((work->>'deferred')::boolean, false)
+			AND COALESCE(work->>'retired_at', '') = ''`,
+		w.MachineID, w.SessionID, w.TurnAt, b, w.WakeAt, w.Retries, w.Wakes, w.InteractionID, w.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // SessionWorks are recent states, all pending wakes, and recently retired turns.
@@ -96,6 +132,7 @@ func (d *DB) SessionWorks(ctx context.Context, since time.Time) ([]SessionWork, 
 			continue
 		}
 		w.Work, w.RateLimitRetries, w.RateLimitLauncher = stored.WorkState, stored.RateLimitRetries, stored.RateLimitLauncher
+		w.SettledTurnAt = stored.SettledTurnAt
 		out = append(out, w)
 	}
 	return out, rows.Err()
@@ -151,4 +188,41 @@ func (d *DB) WorkEvents(ctx context.Context, since time.Time) ([]WorkEvent, erro
 		out = append(out, e)
 	}
 	return out, rows.Err()
+}
+
+// AddDispatchBinding serializes replays on the same todo, then rechecks the
+// run, opt-in and active membership in the transaction that records the fact.
+func (d *DB) AddDispatchBinding(ctx context.Context, todo string, run TodoRun, e WorkEvent, key string, build func(TodoAgentRow) map[string]any) error {
+	if key == "" || e.Kind != "dispatch_binding" {
+		return nil
+	}
+	return d.Transaction(ctx, func(tx pgx.Tx) error {
+		var linked time.Time
+		err := tx.QueryRow(ctx, `SELECT a.linked_at FROM todos t JOIN todo_agents a ON a.todo_id=t.id
+   JOIN settings s ON s.key='assistant' AND s.value->'usage_task_outcomes'='true'::jsonb
+   WHERE t.id=$1 AND t.done_at IS NULL AND t.reopen_epoch=$2 AND t.run_epoch=$3
+   AND a.machine_id=$4 AND a.session_id=$5 AND a.released_at IS NULL AND a.dismissed_at IS NULL AND a.start_error=''
+   FOR UPDATE OF t,a FOR SHARE OF s`, todo, run.ReopenEpoch, run.RunEpoch, e.MachineID, e.SessionID).Scan(&linked)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := checkDispatchWriter(ctx, tx, todo, e.MachineID, e.SessionID); err != nil {
+			return err
+		}
+		e.Detail = build(TodoAgentRow{TodoID: todo, MachineID: e.MachineID, SessionID: e.SessionID, LinkedAt: linked})
+		if e.Detail == nil || e.Detail["action_key"] != key {
+			return nil
+		}
+		body, err := json.Marshal(e.Detail)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO session_work_events(at,machine_id,session_id,kind,detail)
+   SELECT now(),$1,$2,'dispatch_binding',$3::jsonb WHERE NOT EXISTS (
+   SELECT 1 FROM session_work_events WHERE kind='dispatch_binding' AND detail->>'action_key'=$4)`, e.MachineID, e.SessionID, body, key)
+		return err
+	})
 }

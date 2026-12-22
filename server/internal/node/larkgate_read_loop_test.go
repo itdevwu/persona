@@ -1,3 +1,5 @@
+//go:build !node_shard || node_larkgate
+
 package node
 
 import (
@@ -7,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	larkgate "github.com/nwverse/persona/server/internal/node/larkgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -38,12 +41,12 @@ func TestLarkGateATSReadLoops(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cwd := t.TempDir()
 			v := classifyLark(tc.command, cfg.Gates, cwd, nil)
-			_, write, _ := gateWriteDepth(cfg.Gates, tc.command, 0)
-			if v.deny != "" || v.unknown || v.unparsed || v.unsure || !wholeCommandReads(cfg.Gates, v, write) {
+			_, write, _ := larkgate.GateWriteDepth(cfg.Gates, tc.command, 0)
+			if v.Deny != "" || v.Unknown || v.Unparsed || v.Unsure || !larkgate.WholeCommandReads(cfg.Gates, v, write) {
 				t.Errorf("verdict = %+v, write fallback = %t; want a classified read", v, write)
 			}
 			var paths []string
-			for _, c := range v.calls {
+			for _, c := range v.Calls {
 				if c.Method != http.MethodGet || larkDecision(cfg, c) != "allow" {
 					t.Errorf("call = %+v; want an allowed GET", c)
 				}

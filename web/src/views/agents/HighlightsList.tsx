@@ -34,8 +34,8 @@ import { lazyDialog } from "../LazyOverlay";
 import { LinkTodoDialog } from "../LinkTodoDialog";
 
 const MoveToDirectionDialog = lazyDialog(() => import("../MoveToDirectionDialog").then((m) => m.MoveToDirectionDialog));
-import { type GoFn, GroupCount, type RegFn, type RowMenuFn, Section, SidebarGroup } from "../SidebarParts";
-import { SessionRow } from "../SidebarRows";
+import { type GoFn, GroupCount, type RegFn, rowKey, type RowMenuFn, Section, SidebarGroup } from "../SidebarParts";
+import { useSidebarRows } from "../sidebar-rows-surface";
 import { NeedsCount, ShowMoreRow } from "../SidebarSection";
 import { ListLoading } from "../../ui/ListError";
 import { spaceLabel } from "../../lib/space-name";
@@ -80,6 +80,7 @@ function HighlightsSection({
   go: GoFn;
   onRowMenu: RowMenuFn;
 }) {
+  const { SessionRow } = useSidebarRows();
   const holds = group.items.some((it) => `s:${it.machine_id}/${it.session_id}` === activeKey);
   const [folded, toggleFolded] = useFolded(`highlights:${group.id}`, group.default_folded, { follow: true, holds });
   const [expandedAll, setExpandedAll] = useState(false);
@@ -102,7 +103,7 @@ function HighlightsSection({
 
   const renderItem = (it: HighlightsItem) => {
     const s = resolveHighlightSession(it, liveByMachine, summaries);
-    const k = `s:${s.machine_id}/${s.session_id}`;
+    const k = rowKey(s);
     const where = [
       machines.length > 1 ? machineWithHub(s.machine_id, [...machines]) : "",
       spaceLabel(s) || baseName(s.cwd),

@@ -1,3 +1,5 @@
+//go:build !node_shard || node_session
+
 package node
 
 import (
@@ -5,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,7 +34,7 @@ func TestInboxNativeChildMCPInheritsParentOrigin(t *testing.T) {
 	ask := mcpRelay(t, n, hub)
 	self := &exec.Cmd{Process: &os.Process{Pid: os.Getpid()}}
 	n.mu.Lock()
-	n.procs["parent-session"] = &assistantProc{id: "parent-session", origin: originInbox, cmd: self}
+	n.processes.Register("parent-session", "", &assistantProc{id: "parent-session", origin: originInbox, cmd: self})
 	n.mu.Unlock()
 	call := mcpCall(true, "child-supplied-session")
 	got := ask(call)
@@ -50,7 +53,7 @@ func TestInboxCodexStartupKeyKeepsOrigin(t *testing.T) {
 	n, _ := testNode(t)
 	p := &assistantProc{id: "thread-session", origin: originInbox, cx: &codexConn{key: "proc-inbox"}}
 	n.mu.Lock()
-	n.akeys = map[string]*assistantProc{"proc-inbox": p}
+	n.processes.Register("", "proc-inbox", p)
 	n.mu.Unlock()
 	for _, id := range []string{"proc-inbox", "thread-session"} {
 		if got := n.assistantOrigin(id); got != originInbox {
@@ -436,25 +439,6 @@ func TestInboxClaudeSecretReadDenyOverridesBareAllow(t *testing.T) {
 	}
 }
 
-// ownAssistantDir makes and returns n's own assistant directory, in its state directory (PERSONA_HOME for the test),
-// with links resolved so the fake CLI's $PWD matches it. Since #22244 a cold send or recovery resumes a Claude
-// conversation only from a directory the node owns (ownedCodexAssistantDir): a ".persona/assistant" anywhere else is no
-// longer this node's assistant, and session.send refuses it as a stopped Agent.
-func ownAssistantDir(t *testing.T, n *Node) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(n.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	n.dir = dir
-	t.Setenv("PERSONA_HOME", dir)
-	cwd := filepath.Join(dir, "assistant")
-	if err := os.MkdirAll(cwd, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	return cwd
-}
-
 func inboxResumeTranscript(t *testing.T, n *Node, id string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), id+".jsonl")
@@ -728,13 +712,12 @@ func TestLegacyManagerSendRequiresExplicitOriginDecision(t *testing.T) {
 				f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, AppMode: "default"})
 				inboxResumeTranscript(t, f.n, id)
 				params := map[string]any{"session_id": id, "text": "Continue"}
-				for k, v := range tc.params {
-					params[k] = v
-				}
+				maps.Copy(params, tc.params)
 				_, err := nodeCallWithoutAttestation(t, f.n, method, params)
 				if !tc.wantStart {
-					if !errors.Is(err, errAssistantOriginUnknown) {
-						t.Fatalf("legacy send error=%v, want errAssistantOriginUnknown", err)
+					if !errors.Is(err, errAssistantOriginUnknown) || rpcCode(err) != "assistant_start_failed" ||
+						refusalData(t, err) != `{"delivered":"none","reason":"origin_attestation_unavailable"}` {
+						t.Fatalf("legacy send did not return the origin refusal: %+v", err)
 					}
 					st, _ := f.n.state.get(id)
 					if st.OriginKnown || f.proc(id) != nil || f.file("cli-argv") != "" {
@@ -1146,8 +1129,8 @@ func TestInboxLarkOutboundDeniedOrdinaryBypassPreserved(t *testing.T) {
 			cfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
 			n.larkRisks = map[string]string{"\x00docs +fetch": "read", "\x00docs +create": "write"}
 			n.mu.Lock()
-			n.larkCfg, n.larkCfgAt = cfg, time.Now().Add(time.Hour)
-			n.procs[sid] = &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})}
+			n.setPolicy(cfg, time.Now().Add(time.Hour))
+			n.processes.Register(sid, "", &assistantProc{id: sid, agent: "claude", origin: tc.origin, exited: make(chan struct{})})
 			n.mu.Unlock()
 			n.persistModes(sid, proto.ModeBypass, "")
 			decision, reason, err := n.larkCheck(context.Background(), sid, t.TempDir(), tc.command,

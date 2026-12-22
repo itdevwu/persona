@@ -99,12 +99,15 @@ func (b Borrow) Args(ctx context.Context, tools []proto.Tool) []proto.Tool {
 }
 
 type readArgs struct {
+	Segment      string `json:"segment"`
+	Query        string `json:"query"`
 	Space        string `json:"borrow_space"`
 	ID           string `json:"id"`
 	Turns        int    `json:"turns"`
 	Mode         string `json:"mode"`
 	IncludeTools bool   `json:"include_tools"`
 	MaxBytes     int    `json:"max_bytes"`
+	Offset       *int   `json:"offset"`
 }
 
 // Read answers conversation_read when its arguments borrow from a space. handled is false when this is no borrow this
@@ -116,6 +119,9 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 		return "", false, nil
 	}
 	space := strings.ToLower(strings.TrimSpace(a.Space))
+	if space != "" && (a.Segment != "" || a.Query != "") {
+		return "", true, errors.New("borrow_space only supports recent turns, without segment or query")
+	}
 	if space == "" || !spaceRe.MatchString(space) || !b.host.Enabled(ctx) {
 		return "", false, nil
 	}
@@ -150,7 +156,7 @@ func (b Borrow) Read(ctx context.Context, self string, args json.RawMessage) (te
 		return "", true, errors.New("that space's conversation could not be read: nothing was read")
 	}
 	head := conversationTitle(c) + " " + c.SessionID
-	body := textfmt.FormatTranscriptRead(head, res.Items, a.IncludeTools, a.MaxBytes, a.Mode, nil, nil)
+	body := textfmt.FormatTranscriptRead(head, res.Items, a.IncludeTools, a.MaxBytes, textfmt.TranscriptOffset(a.Offset), a.Mode, nil, nil)
 	ref := newID()
 	book.add(record{id: ref, session: self, machine: machine, space: space, start: start.Seq, at: b.now()})
 	return Envelope(ref, space, turns, body), true, nil

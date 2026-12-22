@@ -4,6 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, enc, pastHub } from "./api";
 import { isExecutionProviderId } from "./execution-id";
+import { isAgyAccount } from "./agy-account-group";
 import type { LauncherQuotaAnswer, QuotaPoolSummary } from "./quota";
 import { useStore } from "./store";
 import { canonicalUsageProvider, liveAccounts, remainingPercent, tightestRemaining, useUsageWindows, type UsageAccount, type UsageWindow } from "./usage-windows";
@@ -139,17 +140,13 @@ function localPoolSummaries(windows: readonly UsageWindow[]): QuotaPoolSummary[]
   return summaries.length > 1 ? summaries : undefined;
 }
 
-/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude" | "antigravity") on
- *  `machineName` into a `LauncherQuotaAnswer` for the model panel rail. When `options` supplies `(machineId, launcherName)`
- *  and accounts advertise server-owned `machine_launchers` bindings, prefers an unambiguous launcher binding before
- *  falling back to the single-account rule. For Antigravity per-model pools, matches `options.model` when provided
- *  and falls back to the healthiest pool for unknowns. Never guesses when multiple local accounts match. */
-export function localSubscriptionQuota(
+/** Bind to a single live account, preferring the hub's machine and launcher mapping. */
+export function localSubscriptionAccount(
   accounts: readonly UsageAccount[],
   provider: string,
   machineName?: string,
-  options?: { machineId?: string; launcherName?: string; model?: string },
-): LauncherQuotaAnswer | undefined {
+  options?: { machineId?: string; launcherName?: string },
+): UsageAccount | undefined {
   const canonical = canonicalLocalProvider(provider);
   if (canonical !== "codex" && canonical !== "claude" && canonical !== "antigravity") return undefined;
   const live = accounts.filter((a) => a.local && !a.stale && canonicalUsageProvider(a.provider) === canonical);
@@ -164,7 +161,23 @@ export function localSubscriptionQuota(
     ? bound
     : live.filter((a) => !machineName || !a.machines?.length || a.machines.includes(machineName));
   if (matched.length !== 1) return undefined;
-  const acct = matched[0];
+  return matched[0];
+}
+
+/** Converts an unambiguous live local subscription account for `provider` ("codex" | "claude" | "antigravity") on
+ *  `machineName` into a `LauncherQuotaAnswer` for the model panel rail. When `options` supplies `(machineId, launcherName)`
+ *  and accounts advertise server-owned `machine_launchers` bindings, prefers an unambiguous launcher binding before
+ *  falling back to the single-account rule. For Antigravity per-model pools, matches `options.model` when provided
+ *  and falls back to the healthiest pool for unknowns. Never guesses when multiple local accounts match. */
+export function localSubscriptionQuota(
+  accounts: readonly UsageAccount[],
+  provider: string,
+  machineName?: string,
+  options?: { machineId?: string; launcherName?: string; model?: string },
+): LauncherQuotaAnswer | undefined {
+  const acct = localSubscriptionAccount(accounts, provider, machineName, options);
+  if (!acct) return undefined;
+  const canonical = canonicalLocalProvider(provider);
   const selected = selectLocalWindows(acct.windows, canonical === "antigravity" ? options?.model : undefined);
   const budget = selected.map((w) => ({
     label: w.label,
@@ -229,7 +242,7 @@ export function usePanelQuotas(
     setFetched({});
     for (const name of JSON.parse(providerIDs) as string[]) {
       const launcher = launchersRef.current?.find((x) => x.name === name);
-      if (quotaFetchSkipped(name, launcher)) continue; // unsupported source: the local subscription fallback draws the rail
+      if (isAgyAccount(name) || quotaFetchSkipped(name, launcher)) continue;
       // No refresh=1: the hub's one-minute answer is the cheap read; unsupported gateways simply draw no bar.
       api<LauncherQuotaAnswer>(`/launchers/${enc(name)}/quota?machine=${enc(mid)}`, { timeout: pastHub(45_000) })
         .then((answer) => {
@@ -256,7 +269,7 @@ export function usePanelQuotas(
     const out: Record<string, LauncherQuotaAnswer> = { ...fetched };
     for (const p of providers) {
       const { id } = p;
-      if (!id || isExecutionProviderId(id) || out[id]?.quota) continue;
+      if (!id || isAgyAccount(id) || isExecutionProviderId(id) || out[id]?.quota) continue;
       const l = launchers?.find((x) => x.name === id);
       if (l?.base_url) continue;
       const model = activeModelForProvider(p, targets);

@@ -45,7 +45,7 @@ func UserRuleNow() time.Time { return userRuleNow() }
 // ChatRuleFor says so with a reason.
 
 // githubConnector and githubComment are the GitHub connector's id and its action that comments on an issue or a pull
-// request (modules/github).
+// request (server/extensions/github).
 const (
 	githubConnector = "github"
 	githubComment   = "github_comment"
@@ -265,8 +265,10 @@ func (u UserRule) Validate() error {
 	if !u.At.IsZero() && !u.ExpiresAt.IsZero() && !u.ExpiresAt.After(u.At) {
 		return errors.New("expires_at must be after at")
 	}
-	if err := ValidateRules([]Rule{u.Rule}); err != nil {
-		return fmt.Errorf("the gate cannot use it: %s", strings.TrimPrefix(err.Error(), "connector_gate[0]: "))
+	if !u.AutoAllow() {
+		if err := ValidateRules([]Rule{u.Rule}); err != nil {
+			return fmt.Errorf("the gate cannot use it: %s", strings.TrimPrefix(err.Error(), "connector_gate[0]: "))
+		}
 	}
 	return nil
 }

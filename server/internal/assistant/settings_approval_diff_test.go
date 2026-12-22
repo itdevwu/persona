@@ -95,8 +95,7 @@ func TestSettingsNotesRejectsConcurrentChangePast120Chars(t *testing.T) {
 	})
 
 	allow := true
-	resRaw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: resRaw}); err != nil {
+	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); !answerEnded(err, "approval_stale") {
 		t.Fatal(err)
 	}
 	select {
@@ -157,8 +156,7 @@ func TestSettingsProposalDigestRejectsIdenticalClippedSummary(t *testing.T) {
 	// Mutate past 120 chars so clipped cardText remains identical while exact digest changes.
 	current = prefix + "before-concurrent"
 	allow := true
-	resRaw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: resRaw}); err != nil {
+	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); !answerEnded(err, "approval_stale") {
 		t.Fatal(err)
 	}
 	select {
@@ -239,7 +237,7 @@ func TestSettingsSensitiveKeysStrictlyRedacted(t *testing.T) {
 	s := newTestService(t, newFakeHub().withMachine())
 
 	// Every registered non-sensitive setting in assistant must not be falsely flagged as sensitive.
-	for _, st := range append(s.allOwnSettings(), s.modelGroupOwnSettings()...) {
+	for _, st := range append(s.allOwnSettings(ctx), s.modelGroupOwnSettings()...) {
 		if isSensitiveSettingKey(st.Key) {
 			t.Errorf("registered non-sensitive setting %q falsely classified as sensitive", st.Key)
 		}
@@ -312,8 +310,7 @@ func TestSettingsSensitiveKeysStrictlyRedacted(t *testing.T) {
 	// Mutate secret concurrently and verify stale rejection still works despite redacted display.
 	currentSecret = "example-concurrent-secret-7777"
 	allow := true
-	resRaw, _ := json.Marshal(proto.Resolution{Allow: &allow})
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: resRaw}); err != nil {
+	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: &allow})}); !answerEnded(err, "approval_stale") {
 		t.Fatal(err)
 	}
 	select {
@@ -396,8 +393,7 @@ func TestModelTiersSettingRejectsStaleApproval(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := json.Marshal(proto.Resolution{Allow: new(true)})
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: raw}); err != nil {
+	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: standingJSON(t, proto.Resolution{Allow: new(true)})}); !answerEnded(err, "approval_stale") {
 		t.Fatal(err)
 	}
 	result := <-done

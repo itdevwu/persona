@@ -56,6 +56,16 @@ var highlightDecisionTools = map[string]bool{
 	"ask_user":        true,
 }
 
+// HighlightToolNames includes dispatchers whose nested calls can affect a turn.
+// A durable reader can prefilter by suffix before resolving namespaces and arguments.
+func HighlightToolNames() []string {
+	names := append(slices.Clone(supervisionTools), compat.FoldCallTool, compat.FoldCallAlias)
+	for name := range highlightDecisionTools {
+		names = append(names, name)
+	}
+	return names
+}
+
 // UserInputPositionsWithHighlights classifies turns from full items with deterministic marks
 // (needs_you, starred, substantive decision cards) and non-user origins.
 // pendingToolUseIDs and starredItemIDs are supplied per request so caches remain stateless.
@@ -624,7 +634,7 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 			hasDecision = true
 		}
 		switch use.supervisionTool {
-		case "notify_user", "ask_user":
+		case "notify_user", "ask_user", "urgent_call":
 			promoted = true
 		case "supervision_finish":
 			switch res.supervisionFinishVis {
@@ -635,7 +645,7 @@ func evaluateTurnHighlights(turn []highlightEvent, origin string, pendingSet, st
 			}
 		case "task_review":
 			internalAccepted := use.taskReviewVerdict == "accepted" && !use.taskReviewUserCheck && res.taskReviewBackground
-			if !internalAccepted && use.taskReviewVerdict == "needs_user" {
+			if !internalAccepted && (use.taskReviewVerdict == "accepted" || use.taskReviewVerdict == "needs_user") {
 				promoted = true
 			}
 		}
