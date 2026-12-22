@@ -455,10 +455,13 @@ func (w *visitorWorld) overBus() *rpc.Peer {
 		}
 		_ = peer.Serve(r.Context(), conn)
 	}))
-	devices := busDevices{stale410Devices{menuDevices{&fleetTestDevices{hub: w.hub.fleetTestHub}}}, w.hub}
+	var devices assistant.Devices = busDevices{stale410Devices{menuDevices{&fleetTestDevices{hub: w.hub.fleetTestHub}}}, w.hub}
+	if w.nodes != nil {
+		devices = w.nodes(devices)
+	}
 	bh := assistant.NewBusHub(assistant.BusOptions{ID: "assistant", Hub: srv.URL, Token: "test-token", Devices: devices, Logf: safeBatchLogf(w.t)})
 	w.bus, w.devices = bh, func() assistant.Devices { return devices }
-	w.restart(w.db)
+	w.restart(cmp.Or(w.store, assistant.Store(w.db)))
 	ctx, cancel := context.WithCancel(w.t.Context())
 	served := make(chan struct{})
 	go func() {

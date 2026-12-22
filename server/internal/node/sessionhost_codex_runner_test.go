@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhost"
@@ -148,7 +149,7 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	fhA.mu.Unlock()
 	t.Cleanup(func() { a.gates().close() })
 
-	execution := modelExecution{StartupContext: ctx, Strict: true}
+	execution := modelExecution{StartupContext: nodekit.WithGuestToolSession(nodekit.WithNewID(ctx, "registered-1")), Strict: true}
 	execution.Source.Role, execution.Source.Routine = "routine", "job"
 	p, err := a.spawnAssistantAppServer("codex", "", t.TempDir(), "codex", false, false, "readonly", execution)
 	if err != nil {
@@ -160,8 +161,7 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	if p.runner == nil || p.runner.runtime != runnerRuntimeCodex {
 		t.Fatalf("not runner-hosted: %+v", p.runner)
 	}
-	c := p.cx
-	key := c.key
+	c, key := p.cx, p.cx.key
 	t.Cleanup(func() { _, _ = noderunner.Reclaim(context.Background(), dir, key) }) // whatever is left of the runner
 	if p.id != codexHandoverTestThread || p.runner.conv != key {
 		t.Fatalf("session %q in runner %q, want %q in %q", p.id, p.runner.conv, codexHandoverTestThread, key)
@@ -260,8 +260,8 @@ func TestCodexRunnerHandoverAcrossNodes(t *testing.T) {
 	if got := q.snapshot(0, nil).ParentTextAt; got.IsZero() || !got.Equal(h.Proc.ParentTextAt) {
 		t.Fatalf("adopted parent text time %v, handed over %v", got, h.Proc.ParentTextAt)
 	}
-	if q.codexRoutine != "job" || !q.needsRestartFor("workspace") || q.needsRestartFor("readonly") {
-		t.Fatal("lost read-only routine scope during Codex handover")
+	if q.codexRoutine != "job" || !q.needsRestartFor("workspace") || q.needsRestartFor("readonly") || q.guestToolSession != "registered-1" {
+		t.Fatal("lost read-only routine scope or the registered guest during Codex handover")
 	}
 	if q.startupCatalog() != "launch" || q.id != codexHandoverTestThread || q.cx.key != key || q.runner.conv != key {
 		t.Fatalf("restored session %q key %q runner %q", q.id, q.cx.key, q.runner.conv)

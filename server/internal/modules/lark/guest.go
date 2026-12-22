@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +35,7 @@ const (
 	guestTurnRunningFor = 10 * time.Minute
 	guestReplyMax       = 1800
 	guestCotStepsMax    = 20
+	guestRetiredKeep    = 50
 )
 
 // guestConvRecord is one guest conversation, keyed by the chat and the thread (or root, or message) it answers.
@@ -46,6 +48,24 @@ type guestConvRecord struct {
 	StartedAt time.Time        `json:"started_at"`
 	LastAt    time.Time        `json:"last_at"`
 	Turn      *guestTurnRecord `json:"turn,omitempty"`
+	// Retired are the last sessions it no longer runs in. They post nothing and call no tool, also after a restart and
+	// while the next one is starting.
+	Retired []string `json:"retired,omitempty"`
+}
+
+// answers says whether session is the one the conversation runs in, or may be, while its start has not answered.
+func (r *guestConvRecord) answers(session string) bool {
+	return session == r.Session || r.Session == "" && !slices.Contains(r.Retired, session)
+}
+
+// retire ends the conversation's session, if it has one.
+func (r *guestConvRecord) retire(session string) {
+	if session != "" && !slices.Contains(r.Retired, session) {
+		r.Retired = append(r.Retired[max(0, len(r.Retired)-guestRetiredKeep+1):], session)
+	}
+	if session == r.Session {
+		r.Machine, r.Session, r.Config = "", "", ""
+	}
 }
 
 // guestTurnRecord is the question the conversation answers now.
@@ -67,22 +87,9 @@ type guestBook struct {
 	now     func() time.Time // nil is time.Now; tests set it so they need no sleep
 	// cot serializes one conversation's agent-message calls, so mu is never held across a call to Lark.
 	cot map[string]*sync.Mutex
-	// retired holds detached or superseded session IDs so a late reply from an old session cannot post
-	// under a newer turn while its replacement session is starting.
-	retired map[string]time.Time
 	// posting holds the turn ID whose bot_group_reply call is currently in flight per conversation key,
 	// so concurrent replies cannot double-post and GuestTick/guestBegin cannot race with an active post.
 	posting map[string]string
-}
-
-func (b *guestBook) retireLocked(session string, now time.Time) {
-	if session == "" {
-		return
-	}
-	if b.retired == nil {
-		b.retired = map[string]time.Time{}
-	}
-	b.retired[session] = now
 }
 
 // cotLock takes key's agent-message lock and returns its unlock. b.mu must not be held.
@@ -172,8 +179,7 @@ func (s core) guestBegin(ctx context.Context, key, chat, id string) (bool, error
 		}
 		// The prior turn timed out before GuestTick swept it: detach and retire its session so a late reply
 		// cannot post under the new turn and runGuest starts a fresh session.
-		b.retireLocked(r.Session, now)
-		r.Machine, r.Session, r.Config = "", "", ""
+		r.retire(r.Session)
 	}
 	if r == nil {
 		r = &guestConvRecord{Key: key, ChatID: chat, StartedAt: now}
@@ -341,11 +347,6 @@ func (s core) guestTrim(now time.Time) {
 		}
 		delete(b.records, oldest)
 	}
-	for session, at := range b.retired {
-		if now.Sub(at) > guestConvKeepFor {
-			delete(b.retired, session)
-		}
-	}
 }
 
 func (s core) guestGet(key string) *guestConvRecord {
@@ -371,18 +372,13 @@ func (s core) guestClaimPost(key, session, text string) (string, string) {
 		return "", "this request is closed; end your turn"
 	}
 	r := b.records[key]
-	retired := false
-	if session != "" {
-		_, retired = b.retired[session]
-	}
 	now := b.clock()
 	switch {
 	case r == nil || r.Turn == nil || r.Turn.State != guestStateAccepted || now.Sub(r.Turn.At) > guestTurnRunningFor,
 		b.posting[key] != "",
 		// Only the session the conversation is bound to answers its turn: a session left behind by an unanswered turn
 		// or a changed configuration must not post under a newer question.
-		r.Session != "" && session != r.Session,
-		r.Session == "" && retired:
+		!r.answers(session):
 		return "", "this request is closed; end your turn"
 	case text == "":
 		return "", "bot_group_reply needs a text"
@@ -444,8 +440,7 @@ func (s core) guestCloseTurn(key, turnID, outcome string, fromPost bool) (guestC
 	if outcome == "no_reply" {
 		// The session may still be busy with this question: detach and retire it atomically with closing
 		// the turn so the next question gets a fresh session and a late answer cannot land under it.
-		b.retireLocked(r.Session, b.clock())
-		r.Machine, r.Session, r.Config = "", "", ""
+		r.retire(r.Session)
 	}
 	_ = s.guestSave(context.Background())
 	return cot, true
@@ -460,10 +455,6 @@ func guestCopy(r *guestConvRecord) *guestConvRecord {
 	return &cp
 }
 
-func (s core) guestBind(key, machine, session, config string) {
-	s.guestBindTurn(key, "", machine, session, config)
-}
-
 func (s core) guestDetachTurn(key, turnID string) {
 	s.guestBindTurn(key, turnID, "", "", "")
 }
@@ -474,31 +465,20 @@ func (s core) guestBindTurn(key, turnID, machine, session, config string) {
 	defer b.mu.Unlock()
 	r := b.records[key]
 	if r == nil || (turnID != "" && (r.Turn == nil || r.Turn.ID != turnID || r.Turn.State == guestStateClosed)) {
-		if turnID != "" && session != "" {
-			b.retireLocked(session, b.clock())
+		if r != nil && session != r.Session {
+			r.retire(session)
+			_ = s.guestSave(context.Background())
 		}
 		return
 	}
-	now := b.clock()
-	if r.Session != "" && r.Session != session {
-		b.retireLocked(r.Session, now)
+	if r.Session != session {
+		r.retire(r.Session)
 	}
 	r.Machine, r.Session, r.Config = machine, session, config
 	if session != "" {
-		delete(b.retired, session)
-		r.StartedAt = now
+		r.StartedAt = b.clock()
 	}
 	_ = s.guestSave(context.Background())
-}
-
-func (s core) guestSetState(key, state string) {
-	b := s.t.guests()
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if r := b.records[key]; r != nil && r.Turn != nil {
-		r.Turn.State = state
-		_ = s.guestSave(context.Background())
-	}
 }
 
 // guestDue are the conversations whose turn has been accepted for longer than guestTurnRunningFor

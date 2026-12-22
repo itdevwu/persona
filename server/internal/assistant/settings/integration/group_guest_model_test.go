@@ -1,6 +1,7 @@
 package integration_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/larkhost"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -40,6 +42,24 @@ type groupGuestWorld struct {
 	ends []string // feishu.guest_end's params
 	sent []string // the sessions a later question went into
 	turn int
+	// thread is the one asked in last ("" om_1).
+	thread string
+}
+
+// announcedDevices are computers whose nodes announce these capabilities.
+type announcedDevices struct {
+	assistant.Devices
+	caps []string
+}
+
+func (d announcedDevices) NodeAnnounced(_, capability string) bool {
+	return slices.Contains(d.caps, capability)
+}
+
+// announcing starts the assistant over the bus with computers that announce caps.
+func (w *groupGuestWorld) announcing(caps ...string) {
+	w.nodes = func(d assistant.Devices) assistant.Devices { return announcedDevices{d, caps} }
+	w.peer = w.overBus()
 }
 
 func newGroupGuestWorld(t *testing.T) *groupGuestWorld {
@@ -73,7 +93,7 @@ func newGroupGuestWorld(t *testing.T) *groupGuestWorld {
 	})
 	w.hub.recovery = map[string]assistantwire.LauncherRecovery{"server": {WaitSeconds: 1}}
 	w.s = w.service(w.db)
-	w.peer = w.overBus()
+	w.announcing(nodeproto.StartSessionID, nodeproto.GuestToolSession)
 	return w
 }
 
@@ -93,6 +113,7 @@ func (w *groupGuestWorld) ask(fields string) map[string]any {
 	over := map[string]any{}
 	must(w.t, json.Unmarshal([]byte(fields), &over))
 	maps.Copy(turn, over)
+	w.thread, _ = turn["conversation"].(string)
 	before, was, done := len(w.started()), w.conversation(), w.outcomes()
 	ctx, cancel := context.WithTimeout(w.t.Context(), 30*time.Second)
 	defer cancel()
@@ -170,7 +191,7 @@ func (w *groupGuestWorld) conversation() string {
 	}
 	_, err := w.db.Setting(w.t.Context(), groupBook, &book)
 	must(w.t, err)
-	return book["oc_a/om_1"].Session
+	return book["oc_a/"+cmp.Or(w.thread, "om_1")].Session
 }
 
 func (w *groupGuestWorld) started() []map[string]any {
@@ -335,6 +356,128 @@ func TestGroupGuestWithoutIsolationTakesNoKnownSession(t *testing.T) {
 	}
 	if got := w.logged(noIsolation); got != 0 || len(w.ended()) != 1 {
 		t.Errorf("warned %d times, ended %v", got, w.ended())
+	}
+}
+
+// stopped are the sessions the computers were asked to stop.
+func (w *groupGuestWorld) stopped() []string {
+	w.hub.vmu.Lock()
+	defer w.hub.vmu.Unlock()
+	return slices.Clone(w.hub.stopped)
+}
+
+// A computer whose node does not say it keeps Persona's tools to the registered guest's, or that cannot say, starts no
+// unisolated visitor: its first tool list would be the owner's. The group gets the fixed sentence.
+func TestGroupGuestWithoutIsolationNeedsTheNodesWord(t *testing.T) {
+	for _, silent := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cannot say=%v", silent), func(t *testing.T) {
+			w := newGroupGuestWorld(t)
+			if w.announcing(nodeproto.StartSessionID); silent {
+				w.nodes = nil
+				w.peer = w.overBus()
+			}
+			if a := w.ask(`{"launcher":"codex"}`); a != nil {
+				t.Errorf("started %v", a)
+			}
+			if ends := w.ended(); len(ends) != 1 || ends[0] != `{"guest":"bg_1","outcome":"unavailable"}` {
+				t.Errorf("the turn ended with %v", ends)
+			}
+			if a := w.ask(`{}`); a == nil || a["guest"] == nil {
+				t.Errorf("an isolated guest did not start there: %v", a)
+			}
+		})
+	}
+}
+
+// A session the start made but that cannot be told of, or kept as the visitor's, is stopped: it would go on with the
+// visitor's words and the runtime's own tools. One that was there before is left alone.
+func TestGroupGuestStopsASessionItCannotKeep(t *testing.T) {
+	refused := func(t *testing.T, w *groupGuestWorld, id string, stop bool) {
+		t.Helper()
+		w.pick(id)
+		if a := w.ask(`{"launcher":"codex","conversation":"om_2"}`); a == nil || a["launcher"] != "codex" {
+			t.Fatalf("did not start on Codex: %v", a)
+		}
+		if ends := w.ended(); len(ends) != 1 || !strings.Contains(ends[0], `"outcome":"unavailable"`) {
+			t.Errorf("ended %v", ends)
+		}
+		if got := w.stopped(); slices.Contains(got, id) != stop || len(got) > 1 {
+			t.Errorf("stopped %v, want %s stopped: %v", got, id, stop)
+		}
+	}
+	t.Run("cannot be told of", func(t *testing.T) {
+		w := newGroupGuestWorld(t)
+		w.hub.list("server", proto.Session{SessionID: "owner-switching", MachineID: "server", Assistant: true, Agent: "claude", Launcher: "claude",
+			Status: proto.StatusIdle, SessionPending: &proto.SessionPending{PendingSwitch: &proto.PendingSwitch{Agent: "codex"}}})
+		refused(t, w, "codex-untold", true)
+	})
+	t.Run("cannot be kept", func(t *testing.T) {
+		w := newGroupGuestWorld(t)
+		store := &platformtest.FailingSettings{DB: w.db}
+		w.store = store
+		w.announcing(nodeproto.GuestToolSession)
+		w.hub.on(func(string, string) { store.Unwritable = []string{"assistant.guests"} }, nil)
+		refused(t, w, "codex-unkept", true)
+	})
+	t.Run("the owner's", func(t *testing.T) {
+		w := newGroupGuestWorld(t)
+		w.hub.list("server", proto.Session{SessionID: "owner-1", MachineID: "server", Assistant: true, Agent: "codex", Launcher: "codex", Status: proto.StatusIdle})
+		refused(t, w, "owner-1", false)
+	})
+	t.Run("another visitor's", func(t *testing.T) {
+		w := newGroupGuestWorld(t)
+		w.pick("codex-first")
+		if w.ask(`{"launcher":"codex"}`); w.conversation() != "codex-first" {
+			t.Fatalf("the first thread runs in %q", w.conversation())
+		}
+		refused(t, w, "codex-first", false)
+	})
+}
+
+// A conversation a change retired does nothing more in the group: its tools may have been taken back, and the steps of
+// its calls would show under the next question. That holds after a restart too.
+func TestGroupGuestRetiredSessionCallsNoTool(t *testing.T) {
+	w := newGroupGuestWorld(t)
+	var steps int
+	w.hub.app(assistant.AppFeishu, assistant.FeishuStatusGet, func(json.RawMessage) (any, error) {
+		return assistant.FeishuStatus{Ready: true, Features: assistant.FeishuFeatures{TopicCot: true}}, nil
+	})
+	w.hub.app(assistant.AppFeishu, assistantwire.FeishuCotCreate, func(json.RawMessage) (any, error) {
+		return map[string]any{"cot_id": "cot_1", "message_id": "om_cot"}, nil
+	})
+	w.hub.app(assistant.AppFeishu, assistantwire.FeishuCotAppend, func(json.RawMessage) (any, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		steps++
+		return map[string]any{}, nil
+	})
+	shown := func() int {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		return steps
+	}
+	w.announcing(nodeproto.GuestToolSession) // reads the status above
+	w.ask(`{"tools":["lark_chats"]}`)
+	first := w.conversation()
+	if out, refused := w.mcp("mcp.call", first, "lark_chats"); refused || shown() == 0 {
+		t.Fatalf("the tool it was given: %s, %d steps", out, shown())
+	}
+	w.answered()
+	w.ask(`{"tools":[],"model":"claude-haiku-4-5"}`)
+	if second := w.conversation(); second == "" || second == first {
+		t.Fatalf("the thread runs in %q after the change", second)
+	}
+	for _, restarted := range []bool{false, true} {
+		if restarted {
+			w.restart(w.db)
+		}
+		before := shown()
+		if out, refused := w.mcp("mcp.call", first, "lark_chats"); !refused {
+			t.Errorf("restarted=%v: the retired session called the tool: %s", restarted, out)
+		}
+		if got := shown(); got != before {
+			t.Errorf("restarted=%v: the retired session wrote %d steps under the next question", restarted, got-before)
+		}
 	}
 }
 

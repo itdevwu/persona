@@ -60,6 +60,9 @@ func pickedBinding(base assistantwire.ModelBinding, pick assistantwire.FeishuMod
 	if pick.Model != "" && !strings.EqualFold(pick.Model, strings.TrimSpace(base.Model)) {
 		base.Effort = ""
 	}
+	if pick.Model != "" && !proto.IsOrchestratorModelID(pick.Model) {
+		base.Orchestrator = proto.OrchestratorConfig{}
+	}
 	base.Model, base.Effort = cmp.Or(pick.Model, base.Model), cmp.Or(pick.Effort, base.Effort)
 	return base
 }

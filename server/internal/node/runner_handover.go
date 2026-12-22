@@ -119,6 +119,8 @@ type runnerRecord struct {
 	CacheBase       string                        `json:"cache_base,omitempty"`
 	Gate            bool                          `json:"gate,omitempty"`
 	Leases          []runnerGateLease             `json:"leases,omitempty"`
+
+	GuestToolSession string `json:"guest_tool_session,omitempty"` // sessionState.GuestToolSession
 }
 
 // runnerRecords serializes record writes and removals in this process, and remembers what was last written.

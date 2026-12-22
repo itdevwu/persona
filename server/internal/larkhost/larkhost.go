@@ -211,7 +211,8 @@ type Guests interface {
 	// GuestToolCall runs the guest's reply tool. own is false for any other tool, which the caller runs itself.
 	GuestToolCall(ctx context.Context, key, session, name string, args json.RawMessage) (proto.ToolResult, bool)
 	// GuestToolStep records one sanitized step of an owner-listed tool. The returned func finishes the step.
-	GuestToolStep(ctx context.Context, key, name string) func(failed bool)
+	// ok is false for a session the conversation no longer runs in, whose call must not be made.
+	GuestToolStep(ctx context.Context, key, session, name string) (done func(failed bool), ok bool)
 	// GuestTick ends turns nobody answered. The core's minute sweep calls it, as HandoffTick.
 	GuestTick(ctx context.Context)
 }
@@ -615,8 +616,8 @@ func (None) Guest(context.Context, assistantwire.FeishuGuestTurn) error { return
 func (None) GuestToolCall(context.Context, string, string, string, json.RawMessage) (proto.ToolResult, bool) {
 	return proto.ToolResult{}, false
 }
-func (None) GuestToolStep(context.Context, string, string) func(bool) {
-	return func(bool) {}
+func (None) GuestToolStep(context.Context, string, string, string) (func(bool), bool) {
+	return nil, false
 }
 func (None) GuestTick(context.Context) {}
 

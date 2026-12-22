@@ -1351,7 +1351,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		preStateWritten = true
 	} else if id == "" && nodekit.NewIDFrom(ctx) != "" && agent == "claude" {
 		id = nodekit.NewIDFrom(ctx) // never the spare either: it has an id of its own
-	} else if id == "" {
+	} else if id == "" && nodekit.GuestToolSessionFrom(ctx) == "" {
 		// The spare was started without --permission-mode, and bypassPermissions can't be switched to later.
 		if p = n.adoptSpareFor(cwd, launcher, mode, execution); p != nil {
 			id, launcher, cwd = p.id, p.launcher, p.cwd

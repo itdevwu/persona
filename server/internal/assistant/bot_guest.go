@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 
-	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -56,21 +55,19 @@ func (s *Service) StartGroupGuest(ctx context.Context, group, text string, turn 
 	return sess.MachineID, sess.SessionID, nil
 }
 
-// openGroupGuest is larkxdm.OpenGuest for p's start on launcher used, nil when it is no group visitor's or is isolated.
+// openGroupGuest is larkxdm's OpenGuest for p's start on launcher used, nil when it is no group visitor's or is isolated.
 func (s *Service) openGroupGuest(ctx context.Context, machine, used string, p StartParams, params map[string]any) (func(string) error, error) {
 	if p.GuestGroup == "" || s.models().GuestIsolated(ctx, machine, used) {
 		return nil, nil
 	}
 	nodes, tells := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
-	return larkxdm.OpenGuest(params, p.NewSessionID, cmp.Or(s.models().LauncherAgent(ctx, machine, used), used),
-		!tells || nodes.NodeAnnounced(machine, nodeproto.GuestToolSession),
-		func() (func(string) (bool, error), error) { return s.knownBefore(ctx, machine) },
-		func() (string, error) { return s.prepareSpace(ctx, machine, "") }, s.logf)
+	runtime, announced := cmp.Or(s.models().LauncherAgent(ctx, machine, used), used), tells && nodes.NodeAnnounced(machine, nodeproto.GuestToolSession)
+	return larkxComponent(s).OpenGuest(ctx, machine, p.NewSessionID, runtime, params, announced, func() (func(string) (bool, error), error) { return s.knownBefore(ctx, machine) },
+		func() (string, error) { return s.prepareSpace(ctx, machine, "") }, func(session string) error { return s.guestAdoptRuntime(ctx, machine, p.NewSessionID, session) })
 }
 
-// SendGroupGuest sends turn's question into the conversation that already answers its chat and thread. A session the
-// node does not have, or whose model has run out of quota, returns larkhost.ErrGuestGone, so the caller starts a fresh
-// one, which runs on a configured backup or is refused.
+// SendGroupGuest sends turn's question into the conversation that answers its chat and thread. One that is gone, or whose
+// model has run out of quota, is larkhost.ErrGuestGone: a fresh one runs on a configured backup or is refused.
 func (s *Service) SendGroupGuest(ctx context.Context, machine, session, turn, text string) error {
 	if c, ok := s.session(ctx, machine, session); ok && s.models().SessionQuotaSpent(ctx, machine, c) {
 		return larkhost.ErrGuestGone

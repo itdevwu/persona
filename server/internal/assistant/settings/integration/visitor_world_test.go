@@ -272,6 +272,9 @@ type visitorWorld struct {
 	devices func() assistant.Devices
 	bus     assistant.Hub
 	log     func(line string) // is told each line of the assistant's log (nil: none)
+	// store is what overBus's assistant keeps its settings in (nil: db), and nodes the computers it reaches (nil: as they are).
+	store assistant.Store
+	nodes func(assistant.Devices) assistant.Devices
 }
 
 func newVisitorWorld(t *testing.T) *visitorWorld {

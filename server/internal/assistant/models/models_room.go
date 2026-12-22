@@ -143,6 +143,7 @@ func (c *Component) GuestIsolated(ctx context.Context, machine, name string) boo
 	if name == ClaudeDesktopLauncher || proto.IsExternalLauncher(name) {
 		return false
 	}
+	ctx = WithUnhidden(ctx, name)
 	if l, ok := c.TargetMachineLauncher(ctx, machine, name); ok {
 		return guestIsolatedLauncher(l.Launcher) || cmp.Or(l.AgentType, l.Agent, "claude") == "claude" && !RuntimeSource(l.Source)
 	}

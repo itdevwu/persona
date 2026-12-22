@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
 )
@@ -16,6 +17,9 @@ import (
 const assistantSpareMaxAge = 10 * time.Minute
 
 func (n *Node) adoptSpareFor(cwd, launcher, mode string, options ...modelExecution) *assistantProc {
+	if nodekit.GuestToolSessionFrom(executionOption(options).StartupContext) != "" {
+		return nil // a group visitor's: the spare has listed the owner's tools already
+	}
 	if mode == proto.ModeBypass { // a Codex spare is fine: its policy goes with each turn
 		n.mu.Lock()
 		sp := n.spare

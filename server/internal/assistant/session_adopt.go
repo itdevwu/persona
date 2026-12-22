@@ -81,7 +81,8 @@ func (s *Service) knownBefore(ctx context.Context, machine string) (func(id stri
 		}
 		rows, read, whole := nodeSessionsSnapshot(s, m, nil, false) // as listed now
 		carried, untold := larkxComponent(s).Carries(rows, read && whole)(id)
-		return id == "" || known[id] || todos[id] || n || s.isRoom(id) || before || carried, cmp.Or(err, untold, switching)
+		guest, unread := s.meetingSession().GuestExists(ctx, id) // a room's, another visitor's
+		return id == "" || known[id] || todos[id] || n || guest || before || carried, cmp.Or(err, untold, switching, unread)
 	}, nil
 }
 

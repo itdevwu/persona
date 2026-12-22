@@ -649,7 +649,10 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				if res, own := lark.GuestToolCall(ctx, key, session, p.Name(), p.Args()); own {
 					return res
 				}
-				done := lark.GuestToolStep(ctx, key, p.Name())
+				done, ok := lark.GuestToolStep(ctx, key, session, p.Name())
+				if !ok { // retired: its tools may have been taken back since
+					return proto.TextResult("this request is closed; end your turn", true)
+				}
 				res := s.mcpCallWithOrigin(ctx, machine, session, p.Name(), p.Args(), false, p.Origin())
 				done(res.IsError)
 				return res

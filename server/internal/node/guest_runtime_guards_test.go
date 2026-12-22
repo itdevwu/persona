@@ -851,10 +851,10 @@ func TestGuestRuntimeGuardsRound5Regressions(t *testing.T) {
 	// P1-3: stateFile.put latches empty non-nil Guest, GuestKind, GuestRoomID independently;
 	// guestSessionInfoLookup inspects fallbackCwd/row.Cwd even when st.Cwd is non-guest and detects room even with bogus GuestKind.
 	latchID := "44444444-5555-6666-7777-888888888888"
-	n.state.put(latchID, sessionState{Guest: []string{}, GuestKind: guestMeeting, GuestRoomID: roomUUID, Cwd: roomDir})
+	n.state.put(latchID, sessionState{Guest: []string{}, GuestKind: guestMeeting, GuestRoomID: roomUUID, GuestToolSession: "registered-1", Cwd: roomDir})
 	n.state.put(latchID, sessionState{Cwd: "/tmp/other"})
 	latched, _ := n.state.get(latchID)
-	if latched.Guest == nil || latched.GuestKind != guestMeeting || latched.GuestRoomID != roomUUID {
+	if latched.Guest == nil || latched.GuestKind != guestMeeting || latched.GuestRoomID != roomUUID || n.guestToolSession(latchID) != "registered-1" {
 		t.Fatalf("stateFile.put dropped latched guest fields: %+v", latched)
 	}
 	corruptRoomID := "55555555-6666-7777-8888-999999999999"
@@ -931,16 +931,16 @@ func TestGuestRuntimeGuardsRound6Regressions(t *testing.T) {
 			Guest:       []string{"kb_search"},
 			GuestKind:   guestMeeting,
 			GuestRoomID: roomUUID,
-			RemoteAgent: true,
+			RemoteAgent: true, GuestToolSession: "registered-1",
 		},
 	})
 	mergedSt, ok := n.state.get(mergeID)
-	if !ok || !slices.Equal(mergedSt.Guest, []string{"kb_search"}) || mergedSt.GuestKind != guestMeeting || mergedSt.GuestRoomID != roomUUID || !mergedSt.RemoteAgent {
+	if !ok || !slices.Equal(mergedSt.Guest, []string{"kb_search"}) || mergedSt.GuestKind != guestMeeting || mergedSt.GuestRoomID != roomUUID || !mergedSt.RemoteAgent || mergedSt.GuestToolSession != "registered-1" {
 		t.Fatalf("stateFile.merge dropped latched guest/remote fields: %+v", mergedSt)
 	}
-	n.state.put(mergeID, sessionState{Guest: []string{"other_tool"}, GuestKind: "other_kind", GuestRoomID: "other-room"})
+	n.state.put(mergeID, sessionState{Guest: []string{"other_tool"}, GuestKind: "other_kind", GuestRoomID: "other-room", GuestToolSession: "other"})
 	afterPut, _ := n.state.get(mergeID)
-	if !slices.Equal(afterPut.Guest, []string{"kb_search"}) || afterPut.GuestKind != guestMeeting || afterPut.GuestRoomID != roomUUID {
+	if !slices.Equal(afterPut.Guest, []string{"kb_search"}) || afterPut.GuestKind != guestMeeting || afterPut.GuestRoomID != roomUUID || afterPut.GuestToolSession != "registered-1" {
 		t.Fatalf("stateFile.put overwrote latched guest fields: %+v", afterPut)
 	}
 

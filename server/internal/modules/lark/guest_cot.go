@@ -18,23 +18,23 @@ import (
 // logged and never returned: it must not fail the tool call or the reply.
 
 // GuestToolStep records one sanitized step and returns the func that finishes it. The func is a no-op when the step
-// was not shown (COT off, the turn closed, too many steps, or the agent message could not be made).
-func (l *Layer) GuestToolStep(ctx context.Context, key, name string) func(bool) {
-	none := func(bool) {}
-	st, err := l.Status(ctx)
-	if err != nil || !st.Features.TopicCot {
-		return none
-	}
-	s := l.chat()
+// was not shown (COT off, the turn closed, too many steps, or the agent message could not be made). ok is false for a
+// session the conversation no longer runs in: the call must not be made, and nothing is shown.
+func (l *Layer) GuestToolStep(ctx context.Context, key, session, name string) (done func(bool), ok bool) {
+	none, s := func(bool) {}, l.chat()
 	r := s.guestGet(key)
-	if r == nil || r.Turn == nil || r.Turn.State != guestStateAccepted || r.Turn.CotOff || r.Turn.Steps >= guestCotStepsMax {
-		return none
+	if r == nil || !r.answers(session) {
+		return none, false
 	}
-	turnID, step := s.guestCotStep(ctx, key, name)
+	st, err := l.Status(ctx)
+	if err != nil || !st.Features.TopicCot || r.Turn == nil || r.Turn.State != guestStateAccepted || r.Turn.CotOff || r.Turn.Steps >= guestCotStepsMax {
+		return none, true
+	}
+	step := s.guestCotStep(ctx, key, r.Turn.ID, name)
 	if step == "" {
-		return none
+		return none, true
 	}
-	return func(failed bool) { s.guestCotResult(key, turnID, step, failed) }
+	return func(failed bool) { s.guestCotResult(key, r.Turn.ID, step, failed) }, true
 }
 
 // guestCotCallFor bounds one agent-message call: a slow Lark must not hold a guest's tool call or reply.
@@ -82,11 +82,11 @@ func (s core) guestCotCall(ctx context.Context, method string, params map[string
 
 // guestCotStep opens the agent message on the first step and appends one tool call. "" when nothing was shown. Calls
 // for one conversation are serialized by its own lock; the book's lock is taken only to read and write the record.
-func (s core) guestCotStep(ctx context.Context, key, name string) (string, string) {
+func (s core) guestCotStep(ctx context.Context, key, turnID, name string) string {
 	defer s.t.guests().cotLock(key)()
 	t, ok := s.guestCotSnap(key)
-	if !ok || t.state != guestStateAccepted || t.off {
-		return "", ""
+	if !ok || t.id != turnID || t.state != guestStateAccepted || t.off {
+		return ""
 	}
 	l := s.botLang(ctx)
 	safe := botcard.GuestSafeToolName(name)
@@ -98,17 +98,17 @@ func (s core) guestCotStep(ctx context.Context, key, name string) (string, strin
 		if err := s.guestCotCall(ctx, assistantwire.FeishuCotCreate, map[string]any{"guest": t.id}, &created); err != nil || created.CotID == "" {
 			s.logf("lark: guest %s: cot: %v", t.id, err)
 			s.guestCotUpdate(key, t.id, func(r *guestTurnRecord) { r.CotOff = true })
-			return "", ""
+			return ""
 		}
 		t.cot, t.msg = created.CotID, created.MessageID
 		if !s.guestCotUpdate(key, t.id, func(r *guestTurnRecord) { r.CotID, r.CotMsg = t.cot, t.msg }) {
 			s.guestCotClose(ctx, t) // the turn ended while the message was being made
-			return "", ""
+			return ""
 		}
 		if err := s.guestCotCall(ctx, assistantwire.FeishuCotAppend, map[string]any{"cot_id": t.cot, "message_id": t.msg,
 			"events": botcard.CotStart(guestHash(key), t.id, "p0")}, nil); err != nil {
 			s.guestCotOff(ctx, key, t)
-			return "", ""
+			return ""
 		}
 	}
 	n := 0
@@ -118,16 +118,16 @@ func (s core) guestCotStep(ctx context.Context, key, name string) (string, strin
 			n = r.Steps
 		}
 	}) || n == 0 {
-		return "", ""
+		return ""
 	}
 	step := fmt.Sprintf("s%d", n)
 	title := i18n.T(l, "assistant-feishu.guest_cot_step", i18n.Args{"tool": safe})
 	if err := s.guestCotCall(ctx, assistantwire.FeishuCotAppend, map[string]any{"cot_id": t.cot, "message_id": t.msg,
 		"events": botcard.CotToolCall(step, "p0", safe, title, "default")}, nil); err != nil {
 		s.guestCotOff(ctx, key, t)
-		return "", ""
+		return ""
 	}
-	return t.id, step
+	return step
 }
 
 // guestCotResult appends the fixed result line of one step.

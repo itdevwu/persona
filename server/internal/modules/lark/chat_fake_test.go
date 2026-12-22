@@ -705,3 +705,19 @@ func (s *Service) SendGroupGuest(_ context.Context, machine, session, turn, _ st
 	}
 	return nil
 }
+
+// guestBind has the conversation run in session, as a start that answered does.
+func (s core) guestBind(key, machine, session, config string) {
+	s.guestBindTurn(key, "", machine, session, config)
+}
+
+// guestSetState puts the conversation's turn in state.
+func (s core) guestSetState(key, state string) {
+	b := s.t.guests()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if r := b.records[key]; r != nil && r.Turn != nil {
+		r.Turn.State = state
+		_ = s.guestSave(context.Background())
+	}
+}

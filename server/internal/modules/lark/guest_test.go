@@ -274,7 +274,7 @@ func TestGuestCotShowsOnlySafeSteps(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_secret/om_1", "oc_secret", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	done := s.layer.GuestToolStep(ctx, "oc_secret/om_1", "wiki_search")
+	done, _ := s.layer.GuestToolStep(ctx, "oc_secret/om_1", "s1", "wiki_search")
 	done(false)
 	if len(*posts) < 3 {
 		t.Fatalf("posts: %v", *posts)
@@ -678,7 +678,7 @@ func TestGuestStaleRunFailureDoesNotClobberNewerTurn(t *testing.T) {
 		runtime.Gosched()
 	}
 
-	done2 := s.layer.GuestToolStep(ctx, "oc_a/om_1", "wiki_search")
+	done2, _ := s.layer.GuestToolStep(ctx, "oc_a/om_1", guestRecord(t, s, "oc_a/om_1").Session, "wiki_search")
 	done2(false)
 
 	close(releaseBg1)
@@ -711,7 +711,7 @@ func TestGuestStaleCotFinishFinishesOwnBubble(t *testing.T) {
 	}
 	s.chat().guestBind("oc_a/om_1", "m1", "s1", "")
 
-	done1 := s.layer.GuestToolStep(ctx, "oc_a/om_1", "wiki_search")
+	done1, _ := s.layer.GuestToolStep(ctx, "oc_a/om_1", "s1", "wiki_search")
 
 	inResult := make(chan struct{})
 	releaseResult := make(chan struct{})
@@ -772,5 +772,34 @@ func TestGuestStaleCotFinishFinishesOwnBubble(t *testing.T) {
 	}
 	if !finishedBg1 {
 		t.Fatalf("bg_1 COT bubble cot_1 was not finished after bg_2 started; appends=%+v", f.appParams(AppFeishu, assistantwire.FeishuCotAppend))
+	}
+}
+
+// A retired session stays retired when the hub restarts while its replacement is starting: it calls no tool and posts
+// nothing under the new question, which the session being started may.
+func TestGuestRetiredSessionStaysRetiredAcrossARestart(t *testing.T) {
+	s, posts := guestReady(t)
+	ctx := context.Background()
+	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
+		t.Fatal(err)
+	}
+	s.chat().guestBind("oc_a/om_1", "m1", "s_old", "")
+	s.chat().guestSetState("oc_a/om_1", guestStatePosted)
+	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_2"); err != nil {
+		t.Fatal(err)
+	}
+	s.chat().guestDetachTurn("oc_a/om_1", "bg_2")
+	b := s.chat().t.guests()
+	b.mu.Lock()
+	b.loaded, b.records = false, nil
+	b.mu.Unlock()
+	if _, ok := s.layer.GuestToolStep(ctx, "oc_a/om_1", "s_old", "wiki_search"); ok {
+		t.Error("the retired session may call a tool")
+	}
+	if res, _ := s.layer.GuestToolCall(ctx, "oc_a/om_1", "s_old", botGroupReplyTool, json.RawMessage(`{"text":"late"}`)); !res.IsError || len(*posts) != 0 {
+		t.Errorf("the retired session posted: %+v %v", res, *posts)
+	}
+	if _, ok := s.layer.GuestToolStep(ctx, "oc_a/om_1", "s_new", "wiki_search"); !ok {
+		t.Error("the session being started may not call a tool")
 	}
 }

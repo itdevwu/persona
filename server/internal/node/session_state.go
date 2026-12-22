@@ -375,6 +375,7 @@ func (s *stateFile) merge(m map[string]sessionState) {
 				cur.RevokedGuestRoomID = cmp.Or(cur.RevokedGuestRoomID, v.RevokedGuestRoomID)
 			}
 			cur.RemoteAgent = cur.RemoteAgent || v.RemoteAgent
+			cur.GuestToolSession = cmp.Or(cur.GuestToolSession, v.GuestToolSession)
 			if s.pendingTaint.Reconcile(id, &cur.ContentTaint, &cur.contentTaintCleared) {
 				overrides = append(overrides, pendingWrite{id: id, v: cur})
 			}
@@ -1046,6 +1047,7 @@ func (v *sessionState) mergeExisting(old sessionState) {
 	if v.StartOpID == "" && old.StartOpID != "" {
 		v.StartOpID = old.StartOpID
 	}
+	v.GuestToolSession = cmp.Or(old.GuestToolSession, v.GuestToolSession) // latch-only: a visitor's tools never become the owner's
 	if old.RemoteAgent {
 		v.RemoteAgent = true // latch-only security posture: never cleared by later writes
 	}
