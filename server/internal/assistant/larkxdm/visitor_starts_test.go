@@ -476,7 +476,7 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	// names it.
 	fork := func(start assistantwire.StartKey, forks bool) bool {
 		return s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: "owner-agent"},
-			Start: start}, forks)
+			Start: start}, map[bool]string{false: "full"}[forks])
 	}
 	if !fork("", true) || fork("refused", false) {
 		t.Error("agents.forks was not answered as asked")
@@ -505,9 +505,10 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	// none either. A clear or a switch's message from the row makes a session of its own: it is noted, begun row or not,
 	// and its end marks no row begun.
 	waiting := func(string, string) (proto.Session, bool) { return proto.Session{AwaitingFirstMessage: true}, true }
+	nobodys := func(string) string { return "" }
 	from := func(row string, start assistantwire.StartKey, first bool) {
 		s.OwnerForks(assistantwire.AgentForksParams{SessionRef: assistantwire.SessionRef{MachineID: "mac", SessionID: row}, Start: start,
-			FirstMessage: first}, true)
+			FirstMessage: first}, "")
 	}
 	reported := func(start assistantwire.StartKey, id string) {
 		s.OwnerStartEnded(assistantwire.StartEnded{MachineID: "mac", OK: true, Start: start, Result: &assistantwire.AgentStartResult{SessionID: wireids.SessionID(id)}})
@@ -531,7 +532,7 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	from("c0de-row", "second", true)
 	sent := 0
 	send := func(row, answer string) {
-		_, _ = s.FirstMessage("mac", assistantwire.DeviceSessionSendOnce, map[string]any{"session_id": row}, waiting, func() (json.RawMessage, error) {
+		_, _ = s.FirstMessage("mac", assistantwire.DeviceSessionSendOnce, map[string]any{"session_id": row}, waiting, nobodys, func() (json.RawMessage, error) {
 			sent++
 			return json.RawMessage(answer), nil
 		})
@@ -547,7 +548,7 @@ func TestOwnersStartsUnderWay(t *testing.T) {
 	// An A2A delivery to a waiting row (session.a2a.send, which its node sends as session.send) is its first message too;
 	// a wake (session.a2a.wake) begins none.
 	a2a := func(method, row string) (under int) {
-		_, _ = s.FirstMessage("mac", method, map[string]any{"session_id": row}, waiting, func() (json.RawMessage, error) {
+		_, _ = s.FirstMessage("mac", method, map[string]any{"session_id": row}, waiting, nobodys, func() (json.RawMessage, error) {
 			under = len(s.starts.Owners)
 			return json.RawMessage(`{"ok":true,"session":{"session_id":"` + row + `-thread"}}`), nil
 		})

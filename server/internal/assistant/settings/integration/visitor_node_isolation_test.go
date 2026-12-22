@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -307,8 +309,8 @@ func TestVisitorRefusedOnNodeWithoutVisitorIsolationCapability(t *testing.T) {
 		t.Fatalf("visitor conversation_new on node without %s must be refused: refused=%v starts=%d out=%s",
 			nodeproto.VisitorIsolation, refusedConv, convStarts.Load(), outConv)
 	}
-	// A fresh Feishu DM visitor full-session turn targeting the old node must be refused fail-closed with
-	// node_outdated and 0 node calls (without calling channels.send directly before handover succeeds).
+	// A fresh Feishu DM visitor full-session turn targeting the old node must be refused fail-closed with the reason its
+	// visitor is told and 0 node calls (without calling channels.send directly before handover succeeds).
 	oldPeer := overBusWithDevices(w, noVisitorIsolationBusDevices{busDevices: busDevices{stale410Devices{menuDevices{&fleetTestDevices{hub: w.hub.fleetTestHub}}}, w.hub}, old: "server"})
 	var turnOut map[string]any
 	turnErr := oldPeer.Call(t.Context(), assistantwire.MethodLarkxDMGuest, assistantwire.LarkxDMGuestTurn{
@@ -318,8 +320,9 @@ func TestVisitorRefusedOnNodeWithoutVisitorIsolationCapability(t *testing.T) {
 		FullSession: true, MaxAnswer: 500, IdleHours: 24,
 		ExpiresAt: time.Now().Add(time.Hour),
 	}, &turnOut)
-	if turnErr == nil || !strings.Contains(turnErr.Error(), "needs an update to run visitor sessions") {
-		t.Fatalf("old-node visitor DM turn err = %v, want update guidance", turnErr)
+	var told *rpc.Error
+	if !errors.As(turnErr, &told) || told.Code != assistantwire.CodeGuestStartRefused || told.Message != i18n.T("en", "assistant-feishu.larkx_dm_start_refused_outdated") {
+		t.Fatalf("old-node visitor DM turn err = %v, want update guidance for the visitor", turnErr)
 	}
 	if convStarts.Load() != 0 {
 		t.Fatalf("old-node visitor DM turn sent %d assistant.send calls, want 0", convStarts.Load())

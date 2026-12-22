@@ -130,6 +130,7 @@ type MCPToolsQuery struct {
 	SessionID       wireids.SessionID `json:"session_id"`
 	Assistant       bool              `json:"assistant"`
 	Guest           bool              `json:"guest"`
+	Visitor         bool              `json:"visitor,omitempty"` // the node keeps the caller's session as a private-chat visitor's
 	CallerCwd       string            `json:"caller_cwd,omitempty"`
 	Revision        string            `json:"revision,omitempty"`
 	ToolSet         string            `json:"tool_set,omitempty"`

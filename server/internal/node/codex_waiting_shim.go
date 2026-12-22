@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -168,7 +169,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	if p := clearingSession(ctx); p != nil {
 		w.excluded = p.id
 	}
-	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier}
+	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier, Visitor: nodekit.VisitorStartOf(ctx) != ""}
 	st.OrcaBackendWorkspace = localws.LaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if mode == proto.ModeBypass { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode

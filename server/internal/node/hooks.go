@@ -790,7 +790,7 @@ func (n *Node) paneCaller(pane string) string {
 	if pane == "" {
 		return ""
 	}
-	if id := n.sessionOfPane(pane); id != "" {
+	if id := cmp.Or(n.starts.visitorPanes.Of(pane), n.sessionOfPane(pane)); id != "" { // a visitor's start under way: as it
 		return id
 	}
 	n.mu.Lock()

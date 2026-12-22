@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -236,5 +237,141 @@ func TestVisitorStartsOnAnyRuntimeWhoseAnswerIsLostTakeNoOtherSession(t *testing
 		if !ranMail(w.on("owner", c.hand, false)) {
 			t.Errorf("the owner's %s lost mail_list", c.hand)
 		}
+	}
+}
+
+// A visitor's Codex App start that failed once the app had made the chat (created) leaves a chat that is the visitor's:
+// it is kept as theirs and never reads the owner's mail, also after a restart. The owner's own keeps it.
+func TestVisitorChatsLeftByAFailedStartAreTheirs(t *testing.T) {
+	const chat = "01a19a00-0000-7000-8000-000000000a01"
+	for _, visitor := range []bool{true, false} {
+		w := newVisitorWorld(t)
+		session, root := "owner-main", ""
+		if visitor {
+			session, root = w.full, w.full
+		}
+		w.hub.on(nil, func(method, _ string) error {
+			if method != assistant.DeviceSessionStart {
+				return nil
+			}
+			w.hub.list("server", w.agentRow(chat))
+			return &rpc.Error{Code: "desktop_start_incomplete", Message: "The desktop session was created, but the first message did not complete.",
+				Data: json.RawMessage(`{"delivered":"unknown","created":true,"session_id":"` + chat + `","first_message_delivered":"unknown"}`)}
+		})
+		out, refused := w.on("the starter", session, true).Call("agent_start", `{"machine":"server","launcher":"codex","cwd":"/home/u/work/left","prompt":"build it"}`)
+		w.hub.on(nil, nil)
+		if len(w.hub.agentStarts()) == 0 || !refused || !strings.Contains(out, "first message did not complete") {
+			t.Fatalf("visitor %v: the start: %s", visitor, out)
+		}
+		for range 2 {
+			if ran := ranMail(w.on("the chat it left", chat, false)); ran == visitor || w.keptStart(chat) != root {
+				t.Errorf("visitor %v: the chat left ran mail_list %v, kept as %q", visitor, ran, w.keptStart(chat))
+			}
+			w.restart(w.db)
+		}
+	}
+}
+
+// The thread an app's first message begins from a visitor's waiting Codex is the visitor's: it never reads the owner's
+// mail, also after a restart, and no owner's start is noted. The owner's own waiting Codex begins the owner's.
+func TestThreadsOfAVisitorsWaitingCodexAreTheirs(t *testing.T) {
+	w := newVisitorWorld(t)
+	peer := w.overBus()
+	for row, thread := range map[string]string{w.agent: "01a19a00-0000-7000-8000-000000000b01", w.ownAgent: "01a19a00-0000-7000-8000-000000000b02"} {
+		var f assistantwire.AgentForksResult
+		w.waitingCodex(row, thread)
+		must(t, peer.Call(t.Context(), assistantwire.MethodAgentForks, map[string]any{"machine_id": "server", "session_id": row, "start": "first-" + row, "first_message": true}, &f))
+		w.told(peer, assistantwire.EventStartEnded, map[string]any{"machine_id": "server", "ok": true, "start": "first-" + row, "result": map[string]any{"session_id": thread}})
+		w.hub.list("server", proto.Session{SessionID: thread, MachineID: "server", Cwd: "/home/u/work/codex", Agent: "codex", Launcher: "codex",
+			Status: proto.StatusIdle, UpdatedAt: w.at, StartedByPersona: true})
+	}
+	for range 2 {
+		if !refusedMail(w, w.on("the visitor's thread", "01a19a00-0000-7000-8000-000000000b01", false)) {
+			t.Error("the visitor's thread ran mail_list")
+		}
+		if !ranMail(w.on("the owner's thread", "01a19a00-0000-7000-8000-000000000b02", false)) {
+			t.Error("the owner's thread lost mail_list")
+		}
+		w.restart(w.db)
+	}
+}
+
+// asks is what session's computer is answered when the session lists its tools and calls mail_list: the tools' names, and
+// whether mail_list ran. visitor: its node keeps it as a visitor's.
+func (w *visitorWorld) asks(session string, visitor bool) (tools []string, ran bool) {
+	w.t.Helper()
+	for method, params := range map[string]map[string]any{assistantwire.NodeMCPTools: {}, "mcp.call": {"name": "mail_list", "args": map[string]any{}}} {
+		params["session_id"], params["assistant"], params["guest"] = session, true, false
+		if visitor {
+			params["visitor"] = true
+		}
+		raw, err := json.Marshal(params)
+		must(w.t, err)
+		out, _, err := w.s.NodeRequest(w.t.Context(), "server", method, raw)
+		must(w.t, err)
+		if reply, ok := out.(map[string]any); ok {
+			listed, _ := reply["tools"].([]proto.Tool)
+			for _, tool := range listed {
+				tools = append(tools, tool.Name)
+			}
+		} else {
+			ran = !out.(proto.ToolResult).IsError
+		}
+	}
+	return tools, ran
+}
+
+// While a visitor's conversation starts on a runtime that picks its own id, its tool requests come under the id the hub
+// gave the start (its computer sends them so) and get a visitor's tools, its reply tool among them; one under the picked
+// id, which the hub does not know yet, gets nothing of the owner's once its computer says it is a visitor's. That holds
+// too when the start's answer is lost, also after a restart. An owner's session on that computer meanwhile is the owner's.
+func TestVisitorToolRequestsWhileTheirRuntimeStarts(t *testing.T) {
+	w, _ := newDMWorld(t)
+	for _, c := range []struct {
+		sender string
+		answer error
+	}{{"ou_told", nil}, {"ou_lost", context.DeadlineExceeded}} {
+		given, picked, during := "", "picked-for-"+c.sender, 0
+		w.hub.vmu.Lock()
+		w.hub.pick = func(id string) string { given = id; return picked }
+		w.hub.vmu.Unlock()
+		w.hub.on(func(method, _ string) {
+			if method != assistant.DeviceAssistantSend {
+				return
+			}
+			during++
+			w.hub.vmu.Lock()
+			id := given
+			w.hub.vmu.Unlock()
+			if id == "" {
+				id = w.session(c.sender)
+			}
+			if tools, ran := w.asks(id, true); ran || !slices.Contains(tools, "larkx_guest_reply") || slices.Contains(tools, "mail_list") {
+				t.Errorf("%s: under the given id %q while it starts: mail_list ran %v, tools %v", c.sender, id, ran, tools)
+			}
+			if tools, ran := w.asks(picked, true); ran || slices.Contains(tools, "mail_list") {
+				t.Errorf("%s: under the picked id while it starts: mail_list ran %v, tools %v", c.sender, ran, tools)
+			}
+			if _, ran := w.asks("owner-main", false); !ran {
+				t.Errorf("%s: the owner's conversation lost mail_list while it starts", c.sender)
+			}
+		}, func(string, string) error { return c.answer })
+		if err := w.turn(c.sender, "req_"+c.sender, "auto"); (err != nil) != (c.answer != nil) || during == 0 {
+			t.Fatalf("%s: %v (asked during %d starts)", c.sender, err, during)
+		}
+		w.hub.on(nil, nil)
+		w.picking(false)
+	}
+	w.bus, w.devices = nil, nil
+	for range 2 {
+		for _, picked := range []string{"picked-for-ou_told", "picked-for-ou_lost"} {
+			if tools, ran := w.asks(picked, true); ran || slices.Contains(tools, "mail_list") {
+				t.Errorf("%s after its start: mail_list ran %v, tools %v", picked, ran, tools)
+			}
+		}
+		if _, ran := w.asks("owner-main", false); !ran {
+			t.Error("the owner's conversation lost mail_list")
+		}
+		w.restart(w.db)
 	}
 }

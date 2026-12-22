@@ -649,7 +649,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				n.putMCPCallerCwd(c, params, auth.sessionID)
 				n.putSourcePermission(c, params, auth.sessionID, req.Name, req.Args)
 				tvOwner := n.captureToolViewOwner(auth.sessionID)
-				if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+				if err := n.callHubTool(ctx, params, &res); err != nil {
 					return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 				}
 				n.stripToolViewsForOwner(tvOwner, req.Name, &res)
@@ -724,7 +724,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				params["origin"] = origin
 			}
 			tvOwner := n.captureToolViewOwner(session)
-			if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+			if err := n.callHubTool(ctx, params, &res); err != nil {
 				return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 			}
 			n.stripToolViewsForOwner(tvOwner, req.Name, &res)
@@ -780,7 +780,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 		params["origin"] = origin
 	}
 	tvOwner := n.captureToolViewOwner(session)
-	if err := n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+	if err := n.callHubTool(ctx, params, &res); err != nil {
 		return proto.ErrorResult(proto.ToolErrorUnavailable, "Persona hub error: "+err.Error(), 0)
 	}
 	n.stripToolViewsForOwner(tvOwner, req.Name, &res)

@@ -120,6 +120,9 @@ type assistantProc struct {
 	guest bool
 	// visitor: started as a visitor-tree session (no built-in file/command tools, no auto-memory, Persona MCP only).
 	visitor bool
+	// startingAs: the id the hub gave a visitor's new conversation whose runtime picks its own, until its start is
+	// answered (hubToolSession; Node.mu).
+	startingAs string
 	// direct: started with the direct prompt profile's launch (directRole in a direct directory, assistant_start.go);
 	// fixed for the process. directSession reads it for the command gate.
 	direct bool
@@ -1451,6 +1454,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", assistantStartupRefusal(err)
 		}
 		id, spawnedHere = p.id, true
+		defer n.startAnswered(p)
 	}
 
 	// One at a time with restoreModel and compactions on this conversation's process (model_restore.go): a restore
@@ -1866,6 +1870,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", assistantStartupRefusal(err)
 		}
 		spawnedHere = true
+		defer n.startAnswered(p)
 		if id == "" {
 			id = p.id
 		}

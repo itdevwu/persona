@@ -228,7 +228,7 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	n.state.put(s.SessionID, initial)
 	if backend != nil {
 		if receiptErr := backend.RecordLaunchSession(s.SessionID); receiptErr != nil {
-			return nil, receiptErr
+			return s, receiptErr
 		}
 	}
 	if err != nil {

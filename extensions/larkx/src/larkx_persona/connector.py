@@ -109,6 +109,9 @@ DIRECT_MEMBERS = 2
 AGENT_RETRY_SECONDS = [2, 5, 15]
 # The hub's error code for a visitor's conversation it could not start; its message is written for the visitor.
 GUEST_START_REFUSED = "guest_start_refused"
+# What a hub that does not say guest_start_refused for it answers (code node_outdated) when the computer is too old for
+# visitors. Only this sentence is posted: another node_outdated may name the owner's computers.
+GUEST_NODE_OUTDATED = "This computer's Persona needs an update to run visitor sessions."
 # Reactions the user's own request gets: "on it" as soon as it is handed to the hub, swapped for "done" once an
 # answer went out under it. Feishu's own reaction keys.
 REACT_ON_IT = "OnIt"
@@ -909,8 +912,9 @@ class Connector:
             except Exception as e:
                 if wait is None:
                     self._log("handing a guest request to the hub failed: %s" % type(e).__name__)
-                    if isinstance(e, RpcError) and e.code == GUEST_START_REFUSED and e.message.strip():
-                        self._send_guest_refusal(m, e.message.strip())
+                    reason = e.message.strip() if isinstance(e, RpcError) else ""
+                    if reason and (e.code == GUEST_START_REFUSED or e.code == "node_outdated" and reason == GUEST_NODE_OUTDATED):
+                        self._send_guest_refusal(m, reason)
                     return
                 time.sleep(wait)
             else:

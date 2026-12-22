@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import (
 	"context"
@@ -9,18 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestMailAttachmentConstantsMatchMail(t *testing.T) {
-	if toolMailSaveAttachment != mailwire.ToolSaveAttachment || proto.MaxMailAttachment != mailwire.MaxSavedAttachment {
-		t.Fatalf("node has %q / %d, mail %q / %d", toolMailSaveAttachment, proto.MaxMailAttachment, mailwire.ToolSaveAttachment, mailwire.MaxSavedAttachment)
-	}
-}
-
-func fetchReturning(name string, data []byte, calls *int) func(context.Context, mailAttachmentArgs) (proto.MailAttachment, error) {
-	return func(_ context.Context, a mailAttachmentArgs) (proto.MailAttachment, error) {
+func fetchReturning(name string, data []byte, calls *int) func(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
+	return func(_ context.Context, a proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 		*calls++
 		if a.AccountID != "acc" || a.UID != 7 || a.AttachmentID != "2-abc" {
 			return proto.MailAttachment{}, errors.New("wrong arguments")
@@ -48,7 +41,7 @@ func TestSaveMailAttachment(t *testing.T) {
 	calls := 0
 	fetch := fetchReturning("statement 2026-10.pdf", []byte("%PDF"), &calls)
 
-	res := saveMailAttachment(context.Background(), root, saveArgs("bills/2026-10"), fetch)
+	res := SaveMailAttachment(context.Background(), root, saveArgs("bills/2026-10"), fetch)
 	saved := resolved(t, root) // the paths it reports are under the resolved root (writeAttachment, #9138)
 	want := filepath.Join(saved, "bills", "2026-10", "statement 2026-10.pdf")
 	if res.IsError || !strings.Contains(resultOf(res), want) {
@@ -62,7 +55,7 @@ func TestSaveMailAttachment(t *testing.T) {
 	}
 
 	for i, name := range []string{"statement 2026-10 (2).pdf", "statement 2026-10 (3).pdf"} {
-		res = saveMailAttachment(context.Background(), root, saveArgs("bills/2026-10/"), fetch)
+		res = SaveMailAttachment(context.Background(), root, saveArgs("bills/2026-10/"), fetch)
 		path := filepath.Join(saved, "bills", "2026-10", name)
 		if res.IsError || !strings.Contains(resultOf(res), path) {
 			t.Fatalf("save %d: %+v", i+2, res)
@@ -80,7 +73,7 @@ func TestSaveMailAttachment(t *testing.T) {
 	if err := os.WriteFile(other, []byte("mine"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	res = saveMailAttachment(context.Background(), root, saveArgs(""), fetchReturning("kept.pdf", []byte("%PDF"), &calls))
+	res = SaveMailAttachment(context.Background(), root, saveArgs(""), fetchReturning("kept.pdf", []byte("%PDF"), &calls))
 	if res.IsError || !strings.Contains(resultOf(res), filepath.Join(saved, "kept (2).pdf")) {
 		t.Fatalf("no dir: %+v", res)
 	}
@@ -95,7 +88,7 @@ func TestSaveMailAttachmentRejectsDirsOutsideRoot(t *testing.T) {
 	fetch := fetchReturning("a.pdf", []byte("x"), &calls)
 	for _, dir := range []string{"/etc", "~/Library", "~", "../x", "..", "a/../../x", "a/..", "a/./b", ".ssh", "a/.hidden", `a\b`, `..\x`,
 		"a//b", "a/ b", "a\x00b", "a\nb", "c:/x", strings.Repeat("a/", 300)} {
-		if res := saveMailAttachment(context.Background(), root, saveArgs(dir), fetch); !res.IsError {
+		if res := SaveMailAttachment(context.Background(), root, saveArgs(dir), fetch); !res.IsError {
 			t.Errorf("dir %q accepted: %+v", dir, res)
 		}
 	}
@@ -118,7 +111,7 @@ func TestSaveMailAttachmentRefusesSymlinkEscape(t *testing.T) {
 	calls := 0
 	fetch := fetchReturning("a.pdf", []byte("x"), &calls)
 	for _, dir := range []string{"link", "link/deeper/still"} {
-		if res := saveMailAttachment(context.Background(), root, saveArgs(dir), fetch); !res.IsError || !strings.Contains(resultOf(res), "outside") {
+		if res := SaveMailAttachment(context.Background(), root, saveArgs(dir), fetch); !res.IsError || !strings.Contains(resultOf(res), "outside") {
 			t.Fatalf("symlink escape %q: %+v", dir, res)
 		}
 	}
@@ -133,7 +126,7 @@ func TestSaveMailAttachmentRefusesSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(filepath.Join(root, "real"), filepath.Join(root, "alias")); err != nil {
 		t.Fatal(err)
 	}
-	if res := saveMailAttachment(context.Background(), root, saveArgs("alias"), fetch); res.IsError {
+	if res := SaveMailAttachment(context.Background(), root, saveArgs("alias"), fetch); res.IsError {
 		t.Fatalf("link inside the root: %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(root, "real", "a.pdf")); err != nil {
@@ -145,7 +138,7 @@ func TestSaveMailAttachmentRefusesSymlinkEscape(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(root, "real", "b.pdf")); err != nil {
 		t.Fatal(err)
 	}
-	res := saveMailAttachment(context.Background(), root, saveArgs("real"), fetchReturning("b.pdf", []byte("x"), &calls))
+	res := SaveMailAttachment(context.Background(), root, saveArgs("real"), fetchReturning("b.pdf", []byte("x"), &calls))
 	if res.IsError || !strings.Contains(resultOf(res), "b (2).pdf") {
 		t.Fatalf("symlink at the name: %+v", res)
 	}
@@ -175,7 +168,7 @@ func TestSaveMailAttachmentCleansSenderFilename(t *testing.T) {
 
 	root := t.TempDir()
 	calls := 0
-	res := saveMailAttachment(context.Background(), root, saveArgs("x"), fetchReturning("../../../escape.sh", []byte("x"), &calls))
+	res := SaveMailAttachment(context.Background(), root, saveArgs("x"), fetchReturning("../../../escape.sh", []byte("x"), &calls))
 	if res.IsError || !strings.Contains(resultOf(res), filepath.Join(resolved(t, root), "x", "escape.sh")) { // #9138
 		t.Fatalf("traversal in the file name: %+v", res)
 	}
@@ -192,17 +185,17 @@ func TestSaveMailAttachmentRefusesOverTheLimit(t *testing.T) {
 		{Filename: "big.zip", Size: int64(len(big)), Data: big},
 		{Filename: "big.zip", Size: int64(len(big))},
 	} {
-		fetch := func(context.Context, mailAttachmentArgs) (proto.MailAttachment, error) { return got, nil }
-		if res := saveMailAttachment(context.Background(), root, saveArgs(""), fetch); !res.IsError || !strings.Contains(resultOf(res), "25 MB") {
+		fetch := func(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) { return got, nil }
+		if res := SaveMailAttachment(context.Background(), root, saveArgs(""), fetch); !res.IsError || !strings.Contains(resultOf(res), "25 MB") {
 			t.Fatalf("over the limit: %+v", res)
 		}
 	}
 	// Exactly the limit is fine.
 	exact := big[:proto.MaxMailAttachment]
-	fetch := func(context.Context, mailAttachmentArgs) (proto.MailAttachment, error) {
+	fetch := func(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 		return proto.MailAttachment{Filename: "edge.zip", Size: int64(len(exact)), Data: exact}, nil
 	}
-	if res := saveMailAttachment(context.Background(), root, saveArgs(""), fetch); res.IsError {
+	if res := SaveMailAttachment(context.Background(), root, saveArgs(""), fetch); res.IsError {
 		t.Fatalf("at the limit: %+v", res)
 	}
 	if entries, _ := os.ReadDir(root); len(entries) != 1 || entries[0].Name() != "edge.zip" {
@@ -214,24 +207,34 @@ func TestSaveMailAttachmentErrors(t *testing.T) {
 	root := t.TempDir()
 	for _, args := range []string{`{`, `{"uid":7,"attachment_id":"2-abc"}`, `{"account_id":"acc","attachment_id":"2-abc"}`, `{"account_id":"acc","uid":7}`} {
 		calls := 0
-		if res := saveMailAttachment(context.Background(), root, json.RawMessage(args), fetchReturning("a", nil, &calls)); !res.IsError || calls != 0 {
+		if res := SaveMailAttachment(context.Background(), root, json.RawMessage(args), fetchReturning("a", nil, &calls)); !res.IsError || calls != 0 {
 			t.Errorf("args %s: %+v", args, res)
 		}
 	}
 	// The manager refuses (not offered to this caller, too large at the source…): said, nothing written.
-	refused := func(context.Context, mailAttachmentArgs) (proto.MailAttachment, error) {
+	refused := func(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 		return proto.MailAttachment{}, errors.New("mail is not available")
 	}
-	if res := saveMailAttachment(context.Background(), root, saveArgs(""), refused); !res.IsError || !strings.Contains(resultOf(res), "not available") {
+	if res := SaveMailAttachment(context.Background(), root, saveArgs(""), refused); !res.IsError || !strings.Contains(resultOf(res), "not available") {
 		t.Fatalf("refused: %+v", res)
 	}
-	short := func(context.Context, mailAttachmentArgs) (proto.MailAttachment, error) {
+	short := func(context.Context, proto.MailAttachmentRequest) (proto.MailAttachment, error) {
 		return proto.MailAttachment{Filename: "a.pdf", Size: 10, Data: []byte("abc")}, nil
 	}
-	if res := saveMailAttachment(context.Background(), root, saveArgs(""), short); !res.IsError {
+	if res := SaveMailAttachment(context.Background(), root, saveArgs(""), short); !res.IsError {
 		t.Fatalf("incomplete data saved: %+v", res)
 	}
 	if entries, _ := os.ReadDir(root); len(entries) != 0 {
 		t.Fatalf("left files behind: %v", entries)
 	}
+}
+
+// resolved is dir with its symlinks resolved.
+func resolved(t *testing.T, dir string) string {
+	t.Helper()
+	r, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
 }

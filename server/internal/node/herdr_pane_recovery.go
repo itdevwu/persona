@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"time"
@@ -8,6 +9,7 @@ import (
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/i18n"
 	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -62,8 +64,17 @@ func herdrDegradedRefusal(ctx context.Context, cause error, recoveryErr error) e
 }
 
 // start wraps startOnce with the #19711 one-shot pane_not_found recovery; every session.start/async/switch entry funnels through n.start, so all agents are covered.
-func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (*proto.Session, error) {
-	s, err := n.startOnce(ctx, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType, options...)
+func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType string, options ...modelExecution) (s *proto.Session, err error) {
+	if given := cmp.Or(resume, newID); executionOption(options).Visitor || n.isVisitorSession(given) {
+		given = cmp.Or(given, "visitor-start") // none given: no session's id, as the hub knows none
+		ctx = nodekit.WithVisitorStart(ctx, given)
+		defer func() {
+			if err == nil {
+				n.starts.visitorPanes.Answered(given)
+			}
+		}()
+	}
+	s, err = n.startOnce(ctx, cwd, launcher, prompt, resume, workspaceID, mode, effort, tabName, newID, agentType, options...)
 	if err == nil || !herdrPaneNotFound(err) {
 		return s, err
 	}

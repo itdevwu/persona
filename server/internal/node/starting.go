@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -48,6 +49,8 @@ type startLog struct {
 	m       map[string]*startRec
 	stopped bool
 	running sync.WaitGroup // the start workers and their initial session-list notifications
+
+	visitorPanes nodekit.VisitorPanes // terminals a visitor's start runs in, its session not known yet
 }
 
 // get returns the live start or recent failure, removing a failure once its display window has elapsed.

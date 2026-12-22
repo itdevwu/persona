@@ -69,6 +69,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 	sent := req // as it came: what the spool keeps of a hook event the connection could not send (hook_outbox.go)
 	req.SessionID = n.resolveAssistantKey(req.SessionID)
 	req.Pane = n.ownPane(req.Pane)
+	if req.CodexThreadID != "" && n.starts.visitorPanes.Of(req.Pane) != "" {
+		if _, known := n.state.get(n.taskCodexCaller(req.CodexThreadID)); !known {
+			req.CodexThreadID = "" // the thread of a visitor's start under way there, no record yet: as its pane's
+		}
+	}
 	// The caller going away (hook killed because the user answered in the terminal) cancels the request.
 	ctx, cancel := context.WithCancel(hooks.WithCall(ctx, sent))
 	defer cancel()
@@ -508,6 +513,10 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				resp = toolVisibilityDenied()
 				break
 			}
+			if req.Name == toolMailSaveAttachment && n.isVisitorSession(viewSession) {
+				resp = toolVisibilityDenied()
+				break
+			}
 			if req.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
 				resp = n.saveMailAttachment(ctx, req.Args, sid, assistant, guest)
 				break
@@ -554,7 +563,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				}
 			}
 			tvOwner := n.captureToolViewOwner(viewSession)
-			if err := n.resident.HandoverHold().CallAfterConnHold(ctx, &n.mgrEpoch, func() error { return n.peer.Call(ctx, "mcp.call", params, &res) }); err != nil {
+			if err := n.resident.HandoverHold().CallAfterConnHold(ctx, &n.mgrEpoch, func() error { return n.callHubTool(ctx, params, &res) }); err != nil {
 				res = proto.TextResult("Persona hub error: "+err.Error(), true)
 			}
 			if res.IsError && res.ErrorKind == toolschema.Outdated {

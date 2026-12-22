@@ -504,7 +504,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		}
 		session := p.SessionID.String()
 		ctx = sessionauth.WithPageRoutineAttestation(ctx, p.ModelSourceKnown, p.ModelSourceRoutine)
-		ctx = withNodeCallerCwd(ctx, machine, session, p.CallerCwd)
+		ctx = larkxComponent(s).Vouched(withNodeCallerCwd(ctx, machine, session, p.CallerCwd), session, p.Visitor)
 		if p.VisibilityOnly {
 			decision := s.toolVisibilityDecision(ctx, machine, session, false)
 			return assistantwire.MCPToolsReply{ToolVisibility: &decision}, true, nil
@@ -585,7 +585,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err != nil {
 			return nil, true, err
 		}
-		ctx = withNodeCallerCwd(ctx, machine, p.SessionID(), p.CallerCwd())
+		ctx = larkxComponent(s).Vouched(withNodeCallerCwd(ctx, machine, p.SessionID(), p.CallerCwd()), p.SessionID(), p.Visitor())
 		ctx = devicewire.WithSourcePermission(ctx, proto.SourcePermission{})
 		if sp := p.SourcePermission(); sp.Matches(p.SessionID(), p.Name(), p.Args()) {
 			ctx = devicewire.WithSourcePermission(ctx, sp)

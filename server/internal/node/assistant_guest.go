@@ -713,6 +713,9 @@ func (n *Node) isVisitorSession(id string) bool {
 			return true
 		}
 	}
+	if n.starts.visitorPanes.Has(id) {
+		return true
+	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if p := n.processes.Session(id); p != nil && p.visitor {
@@ -720,6 +723,45 @@ func (n *Node) isVisitorSession(id string) bool {
 	}
 	p := n.processes.Provisional(id)
 	return p != nil && p.visitor
+}
+
+// hubToolSession is the session the hub is asked for tools as, and whether as a visitor's: id, but for a visitor's
+// conversation whose runtime picks its own id (Codex) the id the hub gave its start, until that start is answered. The
+// hub keeps the given id as theirs from before the start, and hears of the picked one only in the answer.
+func (n *Node) hubToolSession(id string) (wireids.SessionID, bool) {
+	if !n.isVisitorSession(id) {
+		return wireids.SessionID(id), false
+	}
+	own, _, _ := strings.Cut(id, subagentSep)
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, p := range n.processes.Keys() {
+		if p.startingAs != "" && (p.id == own || p.id == "" && p.cx != nil && p.cx.key == own) {
+			return wireids.SessionID(p.startingAs), true
+		}
+	}
+	return wireids.SessionID(id), true
+}
+
+// callHubTool is the hub's mcp.call with params, asked for its session as hubToolSession says: one named only for its
+// tools' visibility (an Agent's in a terminal) too, when it is a visitor's.
+func (n *Node) callHubTool(ctx context.Context, params map[string]any, res any) error {
+	for _, key := range []string{"session_id", "visibility_session_id"} {
+		if id, _ := params[key].(string); id != "" {
+			if session, visitor := n.hubToolSession(id); visitor {
+				params["session_id"], params["visitor"] = session, true
+			}
+			break
+		}
+	}
+	return n.peer.Call(ctx, "mcp.call", params, res)
+}
+
+// startAnswered ends p's time under the id its start was given (hubToolSession).
+func (n *Node) startAnswered(p *assistantProc) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	p.startingAs = ""
 }
 
 // guestOf is conversation id's guest tools (nil: not a guest).
@@ -832,10 +874,23 @@ func (n *Node) isKnownOwnerSession(pending *pendingGuestStart, sid string) bool 
 	return pending.KnownBefore(sid)
 }
 
+// noteUnisolatedVisitorStart keeps s, the session a visitor's start made on a runtime without isolation, as the
+// visitor's, also when the start then failed (err: an app made the session, its first message did not go in), and
+// answers err; ErrVisitorMismatch for one of the owner's.
 func (n *Node) noteUnisolatedVisitorStart(before map[string]bool, visitor bool, s *proto.Session, err error, runtime string) error {
-	if !visitor || err != nil || s == nil || s.SessionID == "" {
+	if !visitor || s == nil || s.SessionID == "" {
 		return err
 	}
+	if mismatch := n.markVisitorStart(before, s); mismatch != nil {
+		return mismatch
+	}
+	n.logVisitorWithoutIsolation(s.SessionID, cmp.Or(runtime, s.Agent, s.Launcher, "unknown"))
+	return err
+}
+
+// markVisitorStart marks s, which a visitor's start made, as the visitor's; ErrVisitorMismatch, and no mark, for one
+// known before the start (before) as none of theirs.
+func (n *Node) markVisitorStart(before map[string]bool, s *proto.Session) error {
 	if n.state != nil {
 		if before[s.SessionID] && !n.isVisitorSession(s.SessionID) {
 			return nodekit.ErrVisitorMismatch
@@ -852,7 +907,6 @@ func (n *Node) noteUnisolatedVisitorStart(before map[string]bool, visitor bool, 
 			return nodekit.ErrVisitorMismatch
 		}
 	}
-	n.logVisitorWithoutIsolation(s.SessionID, cmp.Or(runtime, s.Agent, s.Launcher, "unknown"))
 	return nil
 }
 

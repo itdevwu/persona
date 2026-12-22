@@ -44,13 +44,22 @@ type visitorStarts struct {
 // ownerBook is what this manager knows of starts besides the visitors' book: the ids given to starts or answered by
 // them (Given), the owner's starts sent and not answered yet (Owners, keyed up to Next), the sessions stopped as a
 // visitor's start's answer while an owner's start was under way (Stopped), and the waiting rows whose first message's
-// answer named the thread it began (Began, by machine/row: a message after it begins none, FirstMessage).
+// answer named the thread it began (Began, by machine/row: a message after it begins none, FirstMessage). Firsts are the
+// first messages the hub sends to a waiting row that is not the owner's, by the key it names each by (OwnerForks).
 type ownerBook struct {
 	Given   map[string]time.Time `json:"given,omitempty"`
 	Owners  map[int]ownerStart   `json:"owners,omitempty"`
 	Next    int                  `json:"next,omitempty"`
 	Stopped map[string]time.Time `json:"stopped,omitempty"`
 	Began   map[string]time.Time `json:"began,omitempty"`
+
+	Firsts map[assistantwire.StartKey]visitorFirst `json:"firsts,omitempty"`
+}
+
+// visitorFirst is a first message sent at At to a waiting row of a visitor's tree: the thread it begins is Root's.
+type visitorFirst struct {
+	Root string    `json:"root"`
+	At   time.Time `json:"at"`
 }
 
 // ownerStart is an owner's start sent to Machine at At: one the hub sends for an app (Hub, under the key it names it by:
@@ -98,6 +107,11 @@ func (b *visitorStarts) readOwners(h Host) error {
 			if at.After(made(m[0])[id]) {
 				(*m[0])[id] = at
 			}
+		}
+	}
+	for key, first := range saved.Firsts {
+		if _, noted := b.Firsts[key]; !noted {
+			made(&b.Firsts)[key] = first
 		}
 	}
 	b.read = true
@@ -155,6 +169,24 @@ func (b *visitorStarts) ownerStarting(h Host, o ownerStart) (key int) {
 		return true
 	})
 	return key
+}
+
+// first notes the hub's start key as the first message to a waiting row of root's; firstOf is that root, once ("" none).
+func (b *visitorStarts) first(h Host, key assistantwire.StartKey, root string) {
+	b.owners(h, func(now time.Time) bool {
+		maps.DeleteFunc(made(&b.Firsts), func(_ assistantwire.StartKey, f visitorFirst) bool { return now.Sub(f.At) > ownerStartingFor })
+		b.Firsts[key] = visitorFirst{root, now}
+		return true
+	})
+}
+
+func (b *visitorStarts) firstOf(h Host, key assistantwire.StartKey) (root string) {
+	b.owners(h, func(time.Time) bool {
+		root = b.Firsts[key].Root
+		delete(b.Firsts, key)
+		return root != ""
+	})
+	return root
 }
 
 // begun says whether machine's waiting row began its thread within givenFor (Began); not while the book cannot be read.
@@ -315,7 +347,8 @@ func (s *Service) untold(ctx context.Context, id string, known func(id string) (
 // nothing kept, nothing stopped and no answer (nil) for its caller to read an id from. One no record it read knows,
 // while another cannot be read (known's error, or these books') or an owner's start on that computer has not answered
 // yet (so it may be that one's), was not on its computer before the start: it is stopped, nothing kept, and the start
-// refused; so is one that cannot be kept.
+// refused; so is one that cannot be kept. A start that failed after it made a session (createdBy) names it the same way,
+// and its error goes on to the caller once that session is kept.
 //
 // The answer to an owner's start (root "", known its KeepStart's) names that start from then on: its id is noted as
 // given, and the start is no longer under way. One answered under a session larkx's books keep for a visitor, or one
@@ -350,10 +383,14 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		}
 		return res, err
 	}
-	if err != nil || json.Unmarshal(res, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
+	answer := res
+	if err != nil {
+		answer = createdBy(err)
+	}
+	if json.Unmarshal(answer, &a) != nil || cmp.Or(a.Session.ID, a.ID, given) == given {
 		return res, err
 	}
-	id := cmp.Or(a.Session.ID, a.ID)
+	failed, id := err, cmp.Or(a.Session.ID, a.ID)
 	kept, unread := s.VisitorKept(ctx, id)
 	knew := known == nil
 	if !knew {
@@ -380,7 +417,20 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		return nil, refusedFor(refusedAnswer, "a visitor's start was answered under another session id than the one it was given, which could not be told of "+
 			"or kept as theirs (%v); it was not on its computer before the start, which was asked to stop it", err)
 	}
-	return res, nil
+	return res, failed
+}
+
+// createdBy is what err, a start's, says of the session the start made before it failed (created, session_id: a desktop
+// app made it, then its setup or first message failed), as its answer would name it; nil when it made none.
+func createdBy(err error) json.RawMessage {
+	var re *rpc.Error
+	var made struct {
+		Created bool `json:"created"`
+	}
+	if !errors.As(err, &re) || json.Unmarshal(re.Data, &made) != nil || !made.Created {
+		return nil
+	}
+	return re.Data
 }
 
 // Carries is KeepAnswer's look at a computer's sessions as the hub lists them now (rows; read: whether they could be
@@ -431,9 +481,10 @@ var firstMessageMethods = map[string]bool{assistantwire.DeviceSessionSend: true,
 // begins none: begun), or says nothing went in (sent_before: one sent before under its message id,
 // hub/assistant_channels.go). Else (no thread named, an answer lost, or one that does not say nothing went in) the
 // thread may come still, and it stays under way until ownerStartingFor. A thread named that was stopped as a visitor's
-// start's answer meanwhile is logged: the message went in, so its caller keeps the answer.
+// start's answer meanwhile is logged: the message went in, so its caller keeps the answer. A row in a visitor's tree
+// (visitor: whose tree a session is in) begins no owner's start: its thread is kept as that visitor's (keepBegun).
 func (s *Service) FirstMessage(machine, method string, params any, listed func(machine, id string) (proto.Session, bool),
-	call func() (json.RawMessage, error)) (json.RawMessage, error) {
+	visitor func(id string) string, call func() (json.RawMessage, error)) (json.RawMessage, error) {
 	id := ""
 	if firstMessageMethods[method] {
 		id, _ = s.StartRequest(params, true)["session_id"].(string)
@@ -443,7 +494,10 @@ func (s *Service) FirstMessage(machine, method string, params any, listed func(m
 	} else if row, ok := listed(machine, id); !ok || !row.AwaitingFirstMessage || s.starts.begun(s.host, machine, id) {
 		return call()
 	}
-	k := s.starts.ownerStarting(s.host, ownerStart{Machine: machine, Row: id})
+	root, k := visitor(id), 0
+	if root == "" {
+		k = s.starts.ownerStarting(s.host, ownerStart{Machine: machine, Row: id})
+	}
 	res, err := call()
 	var a struct {
 		SentBefore bool `json:"sent_before"`
@@ -457,10 +511,36 @@ func (s *Service) FirstMessage(machine, method string, params any, listed func(m
 	} else if err == nil && json.Unmarshal(res, &a) == nil && (a.Session.ID != "" || a.SentBefore) {
 		thread = a.Session.ID
 	}
-	if s.starts.ownerAnswered(s.host, func(time.Time) int { return k }, thread) && s.host != nil {
+	if root != "" {
+		if thread != ownerLost {
+			s.keepBegun(machine, begunFrom(root, machine, id), thread)
+		}
+	} else if s.starts.ownerAnswered(s.host, func(time.Time) int { return k }, thread) && s.host != nil {
 		s.host.Logf("larkx dm: a waiting Codex's first message began %s on %s, a visitor's start's answer stopped as theirs; start it again", thread, machine)
 	}
 	return res, err
+}
+
+// begunFrom is what the thread a first message to machine's waiting row begins is kept under: root, the visitor's tree
+// the row is in, or, while that cannot be told (Unsure), the row it came from.
+func begunFrom(root, machine, row string) string {
+	if root == Unsure {
+		return startedFrom + machine + "/" + row
+	}
+	return root
+}
+
+// keepBegun keeps thread ("" none), which a first message to a waiting row of a visitor's tree began on machine, as root's
+// (begunFrom), or has it stopped when it cannot be: nothing else tells it from the owner's.
+func (s *Service) keepBegun(machine, root, thread string) {
+	if thread == "" || s.host == nil {
+		return
+	}
+	if err := s.keepStart(context.Background(), root, thread); err != nil {
+		wh, ok := s.host.(WorkspaceHost)
+		stopped := ok && wh.StopGuestSession(context.Background(), machine, thread)
+		s.host.Logf("larkx dm: thread %s on %s, begun by a message to a visitor's waiting row, could not be kept as theirs (stopped: %v): %v", thread, machine, stopped, err)
+	}
 }
 
 // OwnerStarting notes p, a start the hub is about to send for an app (its params asked of this manager, under the key
@@ -473,15 +553,20 @@ func (s *Service) OwnerStarting(p assistantwire.AgentStartParams) {
 	}
 }
 
-// OwnerForks is forks, this manager's answer to the hub's agents.forks of p: whether a new session may carry p's
-// session's conversation. One it lets the hub make (p.Start: a branch, a side chat, a cleared session, a switch's
-// message, a plain message to a waiting row) is an owner's start under way on its machine until the hub reports that
-// start's end (OwnerStartEnded), as OwnerStarting notes an app's. Only a waiting row's message (p.FirstMessage, as the
-// hub says: none from an older hub) marks the row begun once its end names the thread, and only such a message to a
-// row begun already is no start (it goes on to that thread). Any other start from the row, a clear or a switch's
-// message to it included, makes a session of its own: it is noted, and marks nothing, whatever the row's first did.
-func (s *Service) OwnerForks(p assistantwire.AgentForksParams, forks bool) bool {
-	if forks && p.Start != "" && !(p.FirstMessage && s.starts.begun(s.host, p.MachineID, p.SessionID)) {
+// OwnerForks is this manager's answer to the hub's agents.forks of p: whether a new session may carry p's session's
+// conversation (root, the visitor's tree it is in: ""). A visitor's (or Unsure) waiting row still gets its first
+// message, whose thread is kept as theirs once the hub reports it (OwnerStartEnded). One it lets the hub make
+// (p.Start: a branch, a side chat, a cleared session, a switch's message, a plain message to a waiting row) is an
+// owner's start under way on its machine until the hub reports that start's end (OwnerStartEnded), as OwnerStarting
+// notes an app's. Only a waiting row's message (p.FirstMessage, as the hub says: none from an older hub) marks the row
+// begun once its end names the thread, and only such a message to a row begun already is no start (it goes on to that
+// thread). Any other start from the row, a clear or a switch's message to it included, makes a session of its own: it
+// is noted, and marks nothing, whatever the row's first did.
+func (s *Service) OwnerForks(p assistantwire.AgentForksParams, root string) bool {
+	forks := root == ""
+	if !forks && p.FirstMessage && p.Start != "" {
+		s.starts.first(s.host, p.Start, begunFrom(root, p.MachineID, p.SessionID))
+	} else if forks && p.Start != "" && !(p.FirstMessage && s.starts.begun(s.host, p.MachineID, p.SessionID)) {
 		s.starts.ownerStarting(s.host, ownerStart{Machine: p.MachineID, Hub: true, Ref: p.Start, Row: map[bool]string{true: p.SessionID}[p.FirstMessage]})
 	}
 	return forks
@@ -498,7 +583,9 @@ func (s *Service) OwnerStartEnded(r assistantwire.StartEnded) {
 	} else if r.Started != nil { // Claude's desktop app's
 		id = string(r.Started.SessionID)
 	}
-	if r.SessionID == "" && (id != "" || r.Result != nil || !r.OK) {
+	if root := s.starts.firstOf(s.host, r.Start); root != "" {
+		s.keepBegun(r.MachineID, root, id)
+	} else if r.SessionID == "" && (id != "" || r.Result != nil || !r.OK) {
 		s.hubAnswered(r.MachineID, r.Start, id)
 	}
 }
@@ -724,8 +811,8 @@ func refused(format string, a ...any) error {
 	return &rpc.Error{Code: "bad_request", Message: fmt.Sprintf(format, a...)}
 }
 
-// startedFrom marks a start kept while its tree could not be told, which is refused now (KeepStart; the books hold older
-// ones): the rest is the session it came from.
+// startedFrom marks a session kept while its tree could not be told: the rest is the session it came from. A thread begun
+// then by a message to a waiting row is kept so (begunFrom), and the books hold older starts; a start is refused (KeepStart).
 const startedFrom = "from:"
 
 // VisitorKept is the root of the visitor's tree session is as larkx's books keep it (a full session: itself; one a

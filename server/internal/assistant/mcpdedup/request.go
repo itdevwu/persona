@@ -23,6 +23,7 @@ type Request struct {
 	origin                    string
 	assistant                 bool
 	guest                     bool
+	visitor                   bool
 	waitUpdates               bool
 	callID                    json.RawMessage
 	opID                      string
@@ -51,6 +52,7 @@ func DecodeRequest(params json.RawMessage) (Request, error) {
 		Origin                    string                   `json:"origin"`
 		Assistant                 bool                     `json:"assistant"`
 		Guest                     bool                     `json:"guest"`
+		Visitor                   bool                     `json:"visitor"`
 		WaitUpdates               bool                     `json:"wait_updates"`
 		CallID                    json.RawMessage          `json:"call_id"`
 		OpID                      string                   `json:"op_id"`
@@ -77,6 +79,7 @@ func DecodeRequest(params json.RawMessage) (Request, error) {
 		origin:                    wire.Origin,
 		assistant:                 wire.Assistant,
 		guest:                     wire.Guest,
+		visitor:                   wire.Visitor,
 		waitUpdates:               wire.WaitUpdates,
 		callID:                    wire.CallID,
 		opID:                      wire.OpID,
@@ -113,6 +116,7 @@ func (r Request) CallerCwd() string                        { return r.callerCwd 
 func (r Request) Origin() string                           { return r.origin }
 func (r Request) Assistant() bool                          { return r.assistant }
 func (r Request) Guest() bool                              { return r.guest }
+func (r Request) Visitor() bool                            { return r.visitor }
 func (r Request) WaitUpdates() bool                        { return r.waitUpdates }
 func (r Request) OpID() string                             { return r.opID }
 func (r Request) Via() assistantwire.MCPCallVia            { return r.via }

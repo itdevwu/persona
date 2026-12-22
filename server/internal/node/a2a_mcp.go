@@ -111,7 +111,7 @@ func (n *Node) scopedA2AMCP(ctx context.Context, req sockRequest) any {
 	}
 	var res proto.ToolResult
 	tvOwner := n.captureToolViewOwner(req.SessionID)
-	if err := n.peer.Call(ctx, "mcp.call", meta, &res); err != nil {
+	if err := n.callHubTool(ctx, meta, &res); err != nil {
 		return proto.TextResult("A2A is temporarily unavailable", true)
 	}
 	n.stripToolViewsForOwner(tvOwner, req.Name, &res)

@@ -23,6 +23,7 @@ import (
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -1261,5 +1262,11 @@ func TestWebPublishRequiresVerifiedCallerAcrossHarnesses(t *testing.T) {
 	}
 	if got := n.a2aAgentCallerOf(510, parentOf, sockRequest{Kind: "mcp.call", Name: assistantwire.ArtifactToolName, MCPConversationID: "unowned-conv"}, ""); got != "" {
 		t.Fatalf("Antigravity Desktop unowned conversation = %q, want empty", got)
+	}
+}
+
+func TestMailAttachmentConstantsMatchMail(t *testing.T) {
+	if toolMailSaveAttachment != mailwire.ToolSaveAttachment || proto.MaxMailAttachment != mailwire.MaxSavedAttachment {
+		t.Fatalf("node has %q / %d, mail %q / %d", toolMailSaveAttachment, proto.MaxMailAttachment, mailwire.ToolSaveAttachment, mailwire.MaxSavedAttachment)
 	}
 }

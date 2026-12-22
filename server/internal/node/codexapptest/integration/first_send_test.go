@@ -64,6 +64,16 @@ type catalogHarness struct {
 	mu     sync.Mutex
 	digest string
 	states map[string]json.RawMessage
+	asked  []map[string]any // the mcp.tools (but a digest's) and mcp.call params, "method" says which
+}
+
+// took is asked so far, which is then forgotten.
+func (harness *catalogHarness) took() []map[string]any {
+	harness.mu.Lock()
+	defer harness.mu.Unlock()
+	asked := harness.asked
+	harness.asked = nil
+	return asked
 }
 
 func newCatalogHarness(t *testing.T, launch string, alternate bool) *catalogHarness {
@@ -120,12 +130,18 @@ func newCatalogHarness(t *testing.T, launch string, alternate bool) *catalogHarn
 	nodeDone, hubDone := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(nodeDone)
-		_ = native.Serve(ctx, connection, connection, nil)
+		data := filepath.Join(home, ".persona")
+		_ = node.ServeStandalone(ctx, native, node.LocalConfig{DataDir: data, AttachPath: filepath.Join(data, "attach.sock"),
+			HookPath: filepath.Join(data, "node.sock"), RuntimePath: filepath.Join(data, "runtime.sock")}, connection, connection)
 	}()
 	harness.peer = rpc.New("hub", remote)
 	harness.peer.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
 		harness.mu.Lock()
 		defer harness.mu.Unlock()
+		if p := map[string]any{}; strings.HasPrefix(method, "mcp.") && json.Unmarshal(params, &p) == nil && p["catalog_only"] != true {
+			p["method"] = method
+			harness.asked = append(harness.asked, p)
+		}
 		switch method {
 		case "state.load":
 			return map[string]any{"sessions": harness.states}, nil

@@ -968,6 +968,11 @@ func runFakeAgyCompanion(args []string) int {
 			if mode == "" {
 				mode = proto.ModeDefault
 			}
+			if _, err := os.Stat(logPath + ".compacted"); err == nil { // its turn ends soon, so it can be compacted
+				time.AfterFunc(200*time.Millisecond, func() {
+					_ = peer.Notify("runtime.sessions", map[string]any{"sessions": []any{map[string]any{"session_id": sid, "cwd": cwd, "agent": "agy", "status": "idle"}}})
+				})
+			}
 			return map[string]any{
 				"session": proto.Session{
 					SessionID:      sid,
@@ -999,6 +1004,10 @@ func runFakeAgyCompanion(args []string) int {
 				}, &attRes); err != nil {
 					return nil, err
 				}
+			}
+			text, _ := p["text"].(string)
+			if compacted, err := os.ReadFile(logPath + ".compacted"); err == nil && strings.HasPrefix(text, "/compact") {
+				return map[string]any{"ok": true, "permission_mode": string(compacted)}, nil // the mode a compaction comes back with
 			}
 			return map[string]any{"ok": true, "permission_mode": proto.ModeDefault}, nil
 		case "session.modes":

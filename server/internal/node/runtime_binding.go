@@ -260,7 +260,7 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 			params["origin"] = origin
 		}
 	}
-	err := n.resident.HandoverHold().CallAfterConnHold(ctx, &n.mgrEpoch, func() error { return n.peer.Call(ctx, "mcp.call", params, &res) })
+	err := n.resident.HandoverHold().CallAfterConnHold(ctx, &n.mgrEpoch, func() error { return n.callHubTool(ctx, params, &res) })
 	if err == nil {
 		tvKey, serial, gen := "", 0, uint64(0)
 		if owned && reg.ownsAtGen(h, p.SessionID, mcpGen) {

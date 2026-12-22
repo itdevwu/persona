@@ -17,7 +17,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_agent import ChannelHub
 from test_connector import ME, Backend, message
 
-from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, Connector, HOOK_KEY
+from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, Connector, GUEST_NODE_OUTDATED, HOOK_KEY
 from larkx_persona.store import Store
 from larkx_persona.wire import RpcError
 
@@ -301,8 +301,12 @@ class GuestDMTest(unittest.TestCase):
         self.assertEqual([(s["chat"], s["text"], s["root"]) for s in self.backend.sent_calls],
                          [(CHAT, "Not now.\n\n" + AGENT_SUFFIX, "topic_root")])
 
+    def test_a_hub_naming_the_outdated_computer_by_its_code_alone_is_told_too(self):
+        self.hand_over_refused(guest_message(), RpcError(GUEST_NODE_OUTDATED, "node_outdated"))
+        self.assertEqual([s["text"] for s in self.backend.sent_calls], [GUEST_NODE_OUTDATED + "\n\n" + AGENT_SUFFIX])
+
     def test_any_other_failure_stays_out_of_the_visitors_chat(self):
-        for error in (RpcError("the sessions on studio-mac cannot be read", "bad_request"), RpcError("late", "timeout"),
+        for error in (RpcError("Persona on studio-mac is too old", "node_outdated"), RpcError("the sessions on studio-mac cannot be read", "bad_request"), RpcError("late", "timeout"),
                       RpcError(" ", "guest_start_refused"), OSError("hub unavailable")):
             self.hand_over_refused(guest_message(), error)
         self.assertEqual(self.backend.sent_calls, [])

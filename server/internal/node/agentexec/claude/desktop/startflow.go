@@ -501,7 +501,7 @@ func (f *DesktopNewFlow) NewSession(ctx context.Context, p DesktopNewRequest) (*
 	plan := p.PermissionMode() == proto.ModePlan
 	f.port.StatePut(id, NewDesktopNewState(DesktopLauncherName, dir, s.UpdatedAt, plan, f.port.ResolvePlanThen(p.PermissionMode(), p.PlanThen())))
 	if err := f.port.RecordLaunchSession(ctx, id); err != nil {
-		return nil, err
+		return s, err
 	}
 	if path == "" {
 		return s, f.port.CreatedError(s, fmt.Errorf("Claude Code 没有写出会话 %s", id), false)

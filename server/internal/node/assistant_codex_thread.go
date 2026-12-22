@@ -224,6 +224,14 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	c.speedModel = res.Model
 	c.serviceTier = codexServiceTier(res.ServiceTier)
 	c.mu.Unlock()
+	if !resume && c.p.visitor { // before anything takes its process for that session's
+		if st, known := n.state.get(sessionID); known && !st.Visitor {
+			return nodekit.ErrVisitorMismatch
+		}
+		if err := n.markVisitorStart(nil, &proto.Session{SessionID: sessionID, Cwd: c.p.cwd, Launcher: c.p.launcher}); err != nil {
+			return err
+		}
+	}
 	n.mu.Lock()
 	c.p.mu.Lock()
 	c.p.id = sessionID

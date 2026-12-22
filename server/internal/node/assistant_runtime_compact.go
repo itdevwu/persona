@@ -279,6 +279,8 @@ func (n *Node) startRuntimeCompactionLocked(ctx context.Context, host *runtimeCo
 				n.state.revokeGuest(id, guestKind)
 				n.closeUnattestedRuntimeSession(ctx, host, id)
 			}
+		} else if guestEscalated { // a visitor's: closed as after a message, its mark kept
+			n.closeUnattestedRuntimeSession(ctx, host, id)
 		}
 		n.logRuntimeSendErr(host, "session.send", id, err)
 		n.finishRuntimeCompaction(id, compaction, err)

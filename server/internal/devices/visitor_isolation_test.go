@@ -93,6 +93,14 @@ func TestDevicesVisitorIsolationCapabilityGate(t *testing.T) {
 			t.Fatalf("capable node %s(visitor=true) failed: %v", method, err)
 		}
 	}
+	// Reconnected as a node without it, while a visitor's start is being readied: that start is refused, nothing sent.
+	m.mu.Lock()
+	m.info = without
+	m.mu.Unlock()
+	var re *rpc.Error
+	if err := m.callOnce(context.Background(), "assistant.send", map[string]any{"new_session_id": "s2", "visitor": true}, nil, nil); !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated {
+		t.Fatalf("a visitor's start on a node that lost %s: %v", nodeproto.VisitorIsolation, err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(gotMethods) != 4 || gotVisitor[0] || !gotVisitor[1] || !gotVisitor[2] || !gotVisitor[3] {

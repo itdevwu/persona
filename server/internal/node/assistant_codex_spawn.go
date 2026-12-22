@@ -213,6 +213,9 @@ func (n *Node) spawnAssistantAppServer(agent, id, cwd, launcher string, resume, 
 		born:         time.Now(), lastActive: time.Now(), model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: n.processKey(launcher, processExecution),
 		catalogDigest: catalog, instructions: instructions, personaMCPOnly: personaMCPOnly, categories: categories, origin: procOrigin, visitor: processExecution.Visitor || n.isVisitorSession(id),
 		pidStart: assistantPIDStart(cmd), writeLaunchPolicy: writePolicy}
+	if id == "" && p.visitor && execution.StartupContext != nil {
+		p.startingAs = newIDFrom(execution.StartupContext)
+	}
 	proc.Store(p)
 	c := &codexConn{n: n, p: p, key: key, memDir: memDir, pending: map[int64]chan codexReply{}, asks: map[string]context.CancelFunc{}, files: map[string][]string{},
 		nameGates: nameGates, resumeSource: source}

@@ -126,7 +126,7 @@ func (h readonlyReportHost) CallTool(ctx context.Context, name, session string, 
 	var res proto.ToolResult
 	params := map[string]any{"name": name, "args": args, "session_id": session, "assistant": false, "guest": guest}
 	tvOwner := h.n.captureToolViewOwner(session)
-	if err := h.n.peer.Call(ctx, "mcp.call", params, &res); err != nil {
+	if err := h.n.callHubTool(ctx, params, &res); err != nil {
 		return proto.TextResult("Persona hub error: "+err.Error(), true)
 	}
 	h.n.stripToolViewsForOwner(tvOwner, name, &res)

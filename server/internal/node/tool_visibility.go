@@ -192,6 +192,7 @@ func (n *Node) prewarmMCPDiscovery(session string, assistant bool, override ...a
 func (n *Node) discoverMCP(ctx context.Context, params assistantwire.MCPToolsQuery) (assistantwire.MCPToolsReply, error) {
 	params = n.normalizeMCPQuery(params)
 	session := params.SessionID.String()
+	params.SessionID, params.Visitor = n.hubToolSession(session)
 	key, cacheable := localext.CacheKey(params)
 
 	c := &n.toolVisibility

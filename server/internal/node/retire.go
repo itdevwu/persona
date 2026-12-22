@@ -1240,6 +1240,7 @@ func (n *Node) newTab(ctx context.Context, launch host.Launcher, cwd, ws, tabNam
 		return nil, hostFailure(ctx, "terminal_open_failed", err)
 	}
 	n.forgetPane(created.Pane.String()) // a new tab: whatever ran in a pane of its id before, nothing runs in it yet
+	n.starts.visitorPanes.Opened(ctx, created.Pane.String())
 	ts.opened(created.SpaceID)
 	n.markPersonaTab(ctx, launch, created.Pane, id)
 	markTaskTerminal(ctx, launch, created.Pane)
