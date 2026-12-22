@@ -709,48 +709,40 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush();
 
+    const pickScene = async (scene: string) => {
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>('[data-testid="uil-scene-trigger"]')!.click();
+      });
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>(`[data-scene-btn="${scene}"]`)!.click();
+      });
+      await flush();
+    };
+
     // Switch through every scene and form factor + Ghost X-Ray + in-canvas menus
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="files"]')!.click();
-    });
-    await flush();
+    await pickScene("files");
     expect(host.querySelector('[data-testid="uil-real-file-sidepanel"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="uil-preview-sidebar"]')).not.toBeNull();
     expect(host.querySelector('[data-testid="uil-preview-chat-header"]')).not.toBeNull();
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="terminal"]')!.click();
-    });
-    await flush();
+    await pickScene("terminal");
     expect(host.querySelector('[data-testid="uil-preview-terminal"]')).not.toBeNull();
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="inbox"]')!.click();
-    });
-    await flush();
+    await pickScene("inbox");
     expect(host.querySelector('[data-testid="uil-preview-inbox"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/inbox.detail-toolbar"]')).not.toBeNull();
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="overview"]')!.click();
-    });
-    await flush();
+    await pickScene("overview");
     expect(host.querySelector('[data-testid="uil-preview-overview"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/overview.header"]')).not.toBeNull();
     expect(host.querySelectorAll("[data-overview-preview-card]")).toHaveLength(4);
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="tasks"]')!.click();
-    });
-    await flush();
+    await pickScene("tasks");
     expect(host.querySelector('[data-testid="uil-preview-tasks"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/tasks.board-toolbar"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/tasks.detail-toolbar"]')).not.toBeNull();
 
-    await act(async () => {
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="agents"]')!.click();
-    });
-    await flush();
+    await pickScene("agents");
     expect(host.querySelector('[data-testid="uil-preview-agents"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.directory-actions"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.row-menu"]')).not.toBeNull();
@@ -759,8 +751,13 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(host.querySelector('[data-uil-slot="core/agents.workspace-board-toolbar"]')).not.toBeNull();
 
     await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-scope-trigger"]')!.click();
+    });
+    await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-form-btn="compact"]')!.click();
-      host.querySelector<HTMLButtonElement>('[data-scene-btn="chat"]')!.click();
+    });
+    await pickScene("chat");
+    await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-show-hidden-toggle"]')!.click();
     });
     await flush();
@@ -782,7 +779,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     const headerBefore = host.querySelector<HTMLElement>('[data-testid="uil-preview-chat-header"]')!;
     const canvas = host.querySelector<HTMLElement>('[data-testid="uil-canvas"]')!;
-    expect(Number(canvas.dataset.zoom)).toBeLessThanOrEqual(64);
+    expect(Number(canvas.dataset.zoom)).toBeLessThanOrEqual(74);
     const logicalBefore = headerBefore.dataset.logicalWidth;
     const exposedBefore = headerBefore.dataset.headerExposedIds;
     const overflowBefore = headerBefore.dataset.headerOverflowIds;
@@ -829,7 +826,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       },
     ]);
 
-    // 2. Switch preview viewport to Phone -> editingScope stays web:regular until user clicks explicit switch (#28869 Phase 12-4)
+    // 2. Switch preview viewport to Phone via Preview-Only section -> editingScope stays web:regular until user clicks explicit switch (#28869 Phase 12-4)
+    await act(async () => scopeBtn.click());
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-form-btn="compact"]')!.click();
     });
@@ -842,6 +840,8 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush();
     expect(scopeBtn.dataset.activeScope).toBe("web:compact");
+    await act(async () => scopeBtn.click());
+    await flush();
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>(`[data-vis-btn="${CONVERSATION_TASKS}:hidden"]`)!.click();
@@ -874,6 +874,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
 
     // 4. Copy to another scope ("web:compact") opens diff confirmation dialog before firing atomic PATCH (#28869 Phase 12-5)
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click();
+    });
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-copy-scope-trigger"]')!.click();
     });
@@ -919,6 +922,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     const unsupportedBanner = host.querySelector<HTMLElement>('[data-testid="uil-readonly-banner"]');
     expect(unsupportedBanner?.dataset.reason).toBe("unsupported");
     expect(host.querySelector<HTMLButtonElement>(`[data-vis-btn="${CONVERSATION_TASKS}:more"]`)?.disabled).toBe(true);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click();
+    });
     expect(host.querySelector<HTMLButtonElement>('[data-testid="uil-copy-scope-trigger"]')?.disabled).toBe(true);
     expect(
       legacyFetch.mock.calls.filter(([u, init]) => String(u).includes(PLACEMENTS_PATH) || (init?.method && init.method !== "GET")),
@@ -1053,6 +1059,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       { op: "set_visibility", target: { ...region, id }, visibility: "pinned" },
     ]);
     expect(host.querySelector(preview)?.getAttribute("aria-label")).toBe("Chat width");
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-scope-trigger"]')!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[data-form-btn="compact"]')!.click());
     await flush();
     expect(host.querySelector(preview)).toBeNull();
@@ -1727,6 +1734,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
 
     // Copy to scope must NEVER write `core/overview.cards-and-sections` into ui_placements.
     await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click();
+    });
+    await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-copy-scope-trigger"]')!.click();
     });
     await flush();
@@ -1888,6 +1898,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       await act(async () => root.render(<InterfaceLayoutPage />));
       await flush();
       if (region === tabsRegion) {
+        await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-scope-trigger"]')!.click());
         await act(async () => host.querySelector<HTMLButtonElement>('[data-form-btn="compact"]')!.click());
         await flush();
         await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-switch-editing-scope-btn"]')!.click());
@@ -2359,7 +2370,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     // The leader timeline retirement (#35466) leaves 13 default-hidden controls; the
     // task outcomes settings row and core/message.background-activity (default hidden =
     // folded, #36137) each add one, so the merged total is 15.
-    expect(hiddenToggle.textContent).toContain("(15)");
+    expect(hiddenToggle.querySelector('[data-testid="uil-hud-hidden-count"]')?.textContent).toBe("15");
     expect(host.querySelector('[data-vis-btn="core/conversation.new-segment:more"]')?.getAttribute("aria-pressed")).toBe("true");
     // Auto Rename, the row direction badge, the direction view switcher, inbox hand-off images, and Keep in Unread are all opt-in.
     expect(host.querySelector('[data-vis-btn="core/agents.row-promote-unread:hidden"]')?.getAttribute("aria-pressed")).toBe("true");
@@ -2374,6 +2385,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(host.querySelector('[data-default-hidden-badge="core/agents.directory-search"]')).toBeNull();
 
     // Switch preview to Agents scene -> all 5 regions render real controls (11 / 17 / 10 / 5 / 5), zero empty shells!
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-scene-trigger"]')!.click();
+    });
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-scene-btn="agents"]')!.click();
     });
@@ -2734,6 +2748,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush();
 
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     const restoreBtnDefault = host.querySelector<HTMLButtonElement>('[data-testid="uil-restore-all-trigger"]')!;
     expect(restoreBtnDefault).not.toBeNull();
     expect(restoreBtnDefault.disabled).toBe(true);
@@ -2901,6 +2916,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush(12);
 
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     const restoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-restore-all-trigger"]')!;
     expect(restoreBtn.disabled).toBe(false);
 
@@ -2991,6 +3007,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     layoutHistoryStore.captureBeforeAction(scope, { publicOverrides: [] }, "before_restore");
     const entry = layoutHistoryStore.getEntries(scope)[0]!;
     await act(async () => root.render(<InterfaceLayoutPage />));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-history-trigger"]')!.click());
     await act(async () => host.querySelector<HTMLButtonElement>(`[data-history-restore="${entry.id}"]`)!.click());
     await flush();
@@ -3114,6 +3131,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush(8);
 
     await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click();
+    });
+    await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-history-trigger"]')!.click();
     });
     await flush();
@@ -3155,6 +3175,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(layoutHistoryStore.getEntries(scope)).toHaveLength(2);
 
     // Open history popover again and test deleting an entry + clearing history.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click();
+    });
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-history-trigger"]')!.click();
     });
@@ -3921,7 +3944,9 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       root.render(<InterfaceLayoutPage />);
     });
     await flush(10);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     expect(host.querySelector('[data-testid="uil-preset-trigger"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
 
     // 2. Newer Hub with presets: preview diffs, global badge, override warning, 409 refresh, apply, and preset undo!
     const prePreset: PublicPlacements = {
@@ -3995,6 +4020,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     });
     await flush(12);
 
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     const trigger = host.querySelector<HTMLButtonElement>('[data-testid="uil-preset-trigger"]')!;
     expect(trigger).not.toBeNull();
     await act(async () => trigger.click());
@@ -4049,6 +4075,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(undoBanner.querySelector('[data-protected-undo-scope="global"]')).not.toBeNull();
 
     // Re-opening preset dialog while already matched disables Apply and shows already-matched state.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-tools-trigger"]')!.click());
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-preset-trigger"]')!.click());
     await flush(12);
     expect(dialog()!.querySelector('[data-testid="uil-preset-noop"]')).not.toBeNull();

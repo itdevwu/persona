@@ -782,7 +782,6 @@ func New(o Options) *Service {
 	}
 	s.schedule().ScheduleRoutes()
 	s.schedule().ScheduleGrantRoutes()
-	s.overviewDigestRoutes()        // PR-D2: server-owned overview digest (overviewdigest component)
 	reg := s.newRegistry()          // the typed seam the modules register through (seam_ports.go)
 	defer reg.Seal()                // New returns it sealed: registering later is a defect
 	assembly.Register(reg, s.store) // the core components, before optional modules load (kernel/assembly)
@@ -791,6 +790,7 @@ func New(o Options) *Service {
 	reg.Register(s.externalSources().SourceRoutes())
 	reg.Register(s.externalSources().WatchRoutes())
 	reg.Register(integrationsV1Compat{s: s})
+	reg.Register(s.overviewDigestRoutes().WithIDs(promisecheckadapt.IDs)) // the Overview's digest and outline; its extraction (#38708)
 	s.capabilityCatalogRoutes()
 	reg.Register(source.NewModule(ownerWordsHost{s, s}))   // owner_messages (ownerwords/source; its host: owner_agent_words.go)
 	reg.Register(hometerm.NewModule(ownerWordsHost{s, s})) // home_terminal_read (#24424; listed: homeTerminalTools)
