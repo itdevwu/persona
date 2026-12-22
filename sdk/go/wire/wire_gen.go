@@ -6815,6 +6815,19 @@ type ConnectorCallParams struct {
 	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
 	// exclusively by the hub from verified credentials.
 	OriginDeviceID ConnectorOriginDeviceID `json:"origin_device_id,omitempty"`
+	// Domain-neutral, server-verified caller scope key (for example a group conversation scope key for a guest session).
+	// Set exclusively by the hub from the session's server-side binding; never supplied by the model or client.
+	CallerScope string `json:"caller_scope,omitempty"`
+	// tools.call only: server-verified turn identifier for per-turn call budgeting; absent when not scoped to a turn.
+	CallerTurn string `json:"caller_turn,omitempty"`
+	// tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only
+	// connector on this call; absent otherwise.
+	CallerScopePolicy map[string]json.RawMessage `json:"caller_scope_policy,omitempty"`
+	// tools.call only: short-lived server-supplied bearer token attached by the hub exclusively for a scoped read-only
+	// call on the bound connector; never logged or persisted.
+	CallerBearerToken string `json:"caller_bearer_token,omitempty"`
+	// tools.call only: API base URL paired with caller_bearer_token.
+	CallerAPIBase string `json:"caller_api_base,omitempty"`
 }
 
 // ConnectorCallResult: tools.call and actions.do.
@@ -6894,6 +6907,9 @@ type ConnectorDoParams struct {
 	// the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set
 	// exclusively by the hub from verified credentials.
 	OriginDeviceID ConnectorOriginDeviceID `json:"origin_device_id,omitempty"`
+	// Domain-neutral, server-verified caller scope key; set exclusively by the hub from the session's server-side
+	// binding.
+	CallerScope string `json:"caller_scope,omitempty"`
 }
 
 // ConnectorRecallParams: recall: take back a message the connector's program sent in the user's name, which the

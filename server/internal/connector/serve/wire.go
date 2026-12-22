@@ -199,9 +199,13 @@ type (
 		Tools []proto.Tool `json:"tools,omitempty"`
 	}
 	CallParams struct {
-		Name             string          `json:"name"`
-		Args             json.RawMessage `json:"args,omitempty"`
-		ApprovalProtocol string          `json:"approval_protocol,omitempty"`
+		Name              string          `json:"name"`
+		Args              json.RawMessage `json:"args,omitempty"`
+		ApprovalProtocol  string          `json:"approval_protocol,omitempty"`
+		CallerTurn        string          `json:"caller_turn,omitempty"`
+		CallerScopePolicy json.RawMessage `json:"caller_scope_policy,omitempty"`
+		CallerBearerToken string          `json:"caller_bearer_token,omitempty"`
+		CallerAPIBase     string          `json:"caller_api_base,omitempty"`
 		CallFrom
 	}
 	CallResult struct {

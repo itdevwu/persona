@@ -125,6 +125,13 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 			ctx = connector.WithCallContext(ctx, connector.CallContext{ConversationID: by.session})
 		}
 	}
+	// Always strip any upstream scoped-read grant; only the manager attaches one for a verified scoped read-only call.
+	ctx = connector.WithoutScopedReadGrant(ctx)
+	if h.connectors != nil {
+		if owner := h.connectors.Owner(name); h.isReadOnlyDocsConnector(owner) {
+			return h.callScopedFeishuDocs(ctx, by, name, args)
+		}
+	}
 	// Snapshot the authenticated call context before any card waits: Apply may run later under the owner-resolution
 	// or durable-replay context, which carries neither (connector_call_origin.go).
 	origin := snapshotConnectorCallOrigin(ctx)

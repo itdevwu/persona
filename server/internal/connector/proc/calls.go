@@ -152,7 +152,14 @@ func (c *Conn) WorkspaceAccount(ctx context.Context) (string, error) {
 // program that has none, or does not know the fields, answers the text alone.
 func (c *Conn) CallImages(ctx context.Context, name string, args json.RawMessage) (connector.ToolAnswer, error) {
 	var out serve.CallResult
-	err := c.call(ctx, serve.MCall, serve.CallParams{Name: name, Args: args, CallFrom: serve.CallFromContext(ctx)}, &out)
+	params := serve.CallParams{Name: name, Args: args, CallFrom: serve.CallFromContext(ctx)}
+	if turn, policy, bearer, apiBase, ok := connector.ScopedReadGrantOf(ctx); ok {
+		params.CallerTurn = turn
+		params.CallerScopePolicy = policy
+		params.CallerBearerToken = bearer
+		params.CallerAPIBase = apiBase
+	}
+	err := c.call(ctx, serve.MCall, params, &out)
 	return connector.ToolAnswer{Text: out.Text, Images: out.Images, Views: out.Views}, err
 }
 

@@ -272,6 +272,11 @@ type botHub struct {
 	tokenStatus botTokenStatus
 	// tokenCalls replaces the provider calls of that extension (tests); nil: the installed extensions'.
 	tokenCalls larkTokenCalls
+	// docsTurnCalls tracks per-turn read-only doc tool calls (capped at feishuDocsTurnMaxCalls).
+	docsTurnCalls map[string]int
+	docsTurnOrder []string
+	// docsHTTPClient overrides the HTTP client used by owner-only docs validation endpoints in tests.
+	docsHTTPClient *http.Client
 }
 
 func (b *botHub) clock() time.Time {
@@ -885,6 +890,8 @@ func (h *Manager) botRoutes(api *http.ServeMux) {
 	// group-access: who besides the owner may @ the bot in a group (bots_group_access.go).
 	api.HandleFunc("GET /api/v1/bots/feishu/group-access", h.getGroupAccess)
 	api.HandleFunc("PUT /api/v1/bots/feishu/group-access", h.putGroupAccess)
+	api.HandleFunc("GET /api/v1/bots/feishu/group-access/docs/spaces", h.getGroupAccessDocsSpaces)
+	api.HandleFunc("POST /api/v1/bots/feishu/group-access/docs/check", h.postGroupAccessDocsCheck)
 	// meetings/configure: owner-triggered application PATCH + publish to enable meeting permissions on a paired bot.
 	api.HandleFunc("POST /api/v1/bots/feishu/meetings/configure", h.postBotMeetingConfigure)
 	h.larkSyncRoutes(api) // the user sync: /api/v1/bots/feishu/sync…

@@ -29,8 +29,9 @@ const (
 
 // botGroupMember is a user or a chat on one of the four lists.
 type botGroupMember struct {
-	ID   string `json:"id"`
-	Name string `json:"name,omitempty"` // the owner's label, clipped with handoffLabel
+	ID              string                              `json:"id"`
+	Name            string                              `json:"name,omitempty"` // the owner's label, clipped with handoffLabel
+	FeishuDocsScope *assistantwire.FeishuGroupDocsScope `json:"feishu_docs_scope,omitempty"`
 }
 
 type botGroupAccess struct {
@@ -99,10 +100,10 @@ func (g *botGroupAccess) copy() *botGroupAccess {
 		return nil
 	}
 	c := *g
-	c.AllowedUsers = slices.Clone(g.AllowedUsers)
-	c.AllowedChats = slices.Clone(g.AllowedChats)
-	c.BlockedUsers = slices.Clone(g.BlockedUsers)
-	c.BlockedChats = slices.Clone(g.BlockedChats)
+	c.AllowedUsers = cloneGroupMembers(g.AllowedUsers)
+	c.AllowedChats = cloneGroupMembers(g.AllowedChats)
+	c.BlockedUsers = cloneGroupMembers(g.BlockedUsers)
+	c.BlockedChats = cloneGroupMembers(g.BlockedChats)
 	c.GuestTools = slices.Clone(g.GuestTools)
 	return &c
 }
@@ -113,8 +114,8 @@ func groupAccessEqual(a, b *botGroupAccess) bool {
 		return a == nil && b == nil
 	}
 	return a.Mode == b.Mode && a.PerChatHourly == b.PerChatHourly && slices.Equal(a.GuestTools, b.GuestTools) &&
-		slices.Equal(a.AllowedUsers, b.AllowedUsers) && slices.Equal(a.AllowedChats, b.AllowedChats) &&
-		slices.Equal(a.BlockedUsers, b.BlockedUsers) && slices.Equal(a.BlockedChats, b.BlockedChats)
+		groupMembersEqual(a.AllowedUsers, b.AllowedUsers) && groupMembersEqual(a.AllowedChats, b.AllowedChats) &&
+		groupMembersEqual(a.BlockedUsers, b.BlockedUsers) && groupMembersEqual(a.BlockedChats, b.BlockedChats)
 }
 
 // checkGroupMembers is checkHandoffChats' rule for one of the four lists: trimmed ids, no whitespace, no repeats, bounded.
@@ -130,7 +131,15 @@ func checkGroupMembers(list []botGroupMember, field string) ([]botGroupMember, e
 			return nil, groupAccessInvalid(field)
 		}
 		seen[id] = true
-		out = append(out, botGroupMember{ID: id, Name: handoffLabel(m.Name)})
+		member := botGroupMember{ID: id, Name: handoffLabel(m.Name)}
+		if field == "allowed_chats" && m.FeishuDocsScope != nil {
+			scope, err := checkFeishuDocsScope(m.FeishuDocsScope)
+			if err != nil {
+				return nil, err
+			}
+			member.FeishuDocsScope = scope
+		}
+		out = append(out, member)
 	}
 	return out, nil
 }
@@ -258,7 +267,7 @@ func membersOf(list []assistantwire.FeishuGroupUser) []botGroupMember {
 func chatsOf(list []assistantwire.FeishuGroupChat) []botGroupMember {
 	out := make([]botGroupMember, 0, len(list))
 	for _, c := range list {
-		out = append(out, botGroupMember{ID: string(c.ChatID), Name: c.Name})
+		out = append(out, botGroupMember{ID: string(c.ChatID), Name: c.Name, FeishuDocsScope: cloneFeishuDocsScope(c.FeishuDocsScope)})
 	}
 	return out
 }
@@ -341,7 +350,11 @@ func usersView(list []botGroupMember) []assistantwire.FeishuGroupUser {
 func chatsView(list []botGroupMember) []assistantwire.FeishuGroupChat {
 	out := make([]assistantwire.FeishuGroupChat, 0, len(list))
 	for _, m := range list {
-		out = append(out, assistantwire.FeishuGroupChat{ChatID: assistantwire.FeishuChatID(m.ID), Name: m.Name})
+		out = append(out, assistantwire.FeishuGroupChat{
+			ChatID:          assistantwire.FeishuChatID(m.ID),
+			Name:            m.Name,
+			FeishuDocsScope: cloneFeishuDocsScope(m.FeishuDocsScope),
+		})
 	}
 	return out
 }

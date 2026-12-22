@@ -39,10 +39,68 @@ type FeishuGroupUser struct {
 	Name   string       `json:"name,omitempty"`
 }
 
+// FeishuGroupWikiSpace is one Feishu Wiki space whitelisted for read-only guest access in a group, optionally
+// narrowed to specific subtree root node tokens.
+type FeishuGroupWikiSpace struct {
+	SpaceID        string   `json:"space_id"`
+	Name           string   `json:"name,omitempty"`
+	RootNodeTokens []string `json:"root_node_tokens,omitempty"`
+}
+
+// FeishuGroupSingleDoc is one standalone Feishu cloud document whitelisted for read-only guest access in a group.
+type FeishuGroupSingleDoc struct {
+	Token   string `json:"token"`
+	ObjType string `json:"obj_type"` // "docx" | "sheet" | "bitable"
+	Title   string `json:"title,omitempty"`
+}
+
+// FeishuGroupDocsScope is the per-group read-only Feishu Wiki / cloud-docs whitelist (default off; empty = inactive).
+type FeishuGroupDocsScope struct {
+	Enabled    bool                   `json:"enabled"`
+	WikiSpaces []FeishuGroupWikiSpace `json:"wiki_spaces,omitempty"`
+	Docs       []FeishuGroupSingleDoc `json:"docs,omitempty"`
+}
+
+// FeishuDocsSpaceItem is one Wiki space visible to the owner's Feishu authorization.
+type FeishuDocsSpaceItem struct {
+	SpaceID     string `json:"space_id"`
+	Name        string `json:"name,omitempty"`
+	Description string `json:"description,omitempty"`
+}
+
+// FeishuDocsSpacesResponse is the body of GET /api/v1/bots/feishu/group-access/docs/spaces (owner-only).
+type FeishuDocsSpacesResponse struct {
+	Spaces        []FeishuDocsSpaceItem `json:"spaces"`
+	MissingScopes []string              `json:"missing_scopes,omitempty"`
+	AuthReady     bool                  `json:"auth_ready"`
+	Reason        string                `json:"reason,omitempty"`
+}
+
+// FeishuDocsCheckRequest is the body of POST /api/v1/bots/feishu/group-access/docs/check (owner-only).
+type FeishuDocsCheckRequest struct {
+	URL     string `json:"url,omitempty"`
+	Token   string `json:"token,omitempty"`
+	ObjType string `json:"obj_type,omitempty"`
+}
+
+// FeishuDocsCheckResponse is the body of POST /api/v1/bots/feishu/group-access/docs/check (owner-only).
+type FeishuDocsCheckResponse struct {
+	OK            bool     `json:"ok"`
+	Kind          string   `json:"kind,omitempty"`
+	Token         string   `json:"token,omitempty"`
+	ObjType       string   `json:"obj_type,omitempty"`
+	ObjToken      string   `json:"obj_token,omitempty"`
+	SpaceID       string   `json:"space_id,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Reason        string   `json:"reason,omitempty"`
+	MissingScopes []string `json:"missing_scopes,omitempty"`
+}
+
 // FeishuGroupChat is a group on one of the policy's lists.
 type FeishuGroupChat struct {
-	ChatID FeishuChatID `json:"chat_id"`
-	Name   string       `json:"name,omitempty"`
+	ChatID          FeishuChatID          `json:"chat_id"`
+	Name            string                `json:"name,omitempty"`
+	FeishuDocsScope *FeishuGroupDocsScope `json:"feishu_docs_scope,omitempty"`
 }
 
 // FeishuGroupAccessPolicy is who else may @ the bot in a group, and what a guest may use.

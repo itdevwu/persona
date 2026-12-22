@@ -1084,7 +1084,8 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 	if assistant && h.memoryWithheld(name) { // memory_sources.go
 		return memoryWithheldResult(name), true
 	}
-	if h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name)) {
+	_, callerGuest, _ := connector.ToolCallScopeOf(ctx)
+	if h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name) || (callerGuest && h.connectors.ReadOnly(name))) {
 		if !assistant {
 			ctx = connector.WithoutOwnerCaller(ctx)
 			if cc, ok := connector.CallContextOf(ctx); ok && cc.ConversationID != "" {

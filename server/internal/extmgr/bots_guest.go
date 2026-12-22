@@ -123,7 +123,7 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 		return
 	}
 	mode := set.GroupAccess.Mode.Effective()
-	tools := append([]string(nil), set.GroupAccess.GuestTools...)
+	tools := h.guestToolsForChat(set.GroupAccess, msg.ChatID)
 	var launcher string
 	if set.Handoff != nil {
 		launcher = set.Handoff.Launcher

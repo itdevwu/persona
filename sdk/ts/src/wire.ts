@@ -6849,6 +6849,28 @@ export interface ConnectorCallParams {
    * exclusively by the hub from verified credentials.
    */
   origin_device_id?: ConnectorOriginDeviceID;
+  /**
+   * Domain-neutral, server-verified caller scope key (for example a group conversation scope key for a guest
+   * session). Set exclusively by the hub from the session's server-side binding; never supplied by the model or
+   * client.
+   */
+  caller_scope?: string;
+  /**
+   * tools.call only: server-verified turn identifier for per-turn call budgeting; absent when not scoped to a turn.
+   */
+  caller_turn?: string;
+  /**
+   * tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only
+   * connector on this call; absent otherwise.
+   */
+  caller_scope_policy?: Record<string, unknown>;
+  /**
+   * tools.call only: short-lived server-supplied bearer token attached by the hub exclusively for a scoped read-only
+   * call on the bound connector; never logged or persisted.
+   */
+  caller_bearer_token?: string;
+  /** tools.call only: API base URL paired with caller_bearer_token. */
+  caller_api_base?: string;
 }
 
 /**
@@ -6962,6 +6984,11 @@ export interface ConnectorDoParams {
    * exclusively by the hub from verified credentials.
    */
   origin_device_id?: ConnectorOriginDeviceID;
+  /**
+   * Domain-neutral, server-verified caller scope key; set exclusively by the hub from the session's server-side
+   * binding.
+   */
+  caller_scope?: string;
 }
 
 /**

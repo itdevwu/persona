@@ -32,6 +32,8 @@ func TestCallFromCrossesTheWire(t *testing.T) {
 			`{"name":"x_read","track":"main","categories":[],"origin_device_id":"dev_abc123def456"}`},
 		{"origin device only", connector.CallContext{OriginDeviceID: "dev_abc123def456"},
 			`{"name":"x_read","origin_device_id":"dev_abc123def456"}`},
+		{"caller scope only", connector.CallContext{CallerScope: "group:oc_1/omt_2"},
+			`{"name":"x_read","caller_scope":"group:oc_1/omt_2"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := CallParams{Name: "x_read", CallFrom: CallFromContext(connector.WithCallContext(context.Background(), tc.in))}
@@ -44,7 +46,7 @@ func TestCallFromCrossesTheWire(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, ok := connector.CallContextOf(back.context(context.Background()))
-			if !ok || got.Track != tc.in.Track || got.TrackKind != tc.in.TrackKind || got.ConversationID != tc.in.ConversationID || got.OriginDeviceID != tc.in.OriginDeviceID || (got.Categories == nil) != (tc.in.Categories == nil) ||
+			if !ok || got.Track != tc.in.Track || got.TrackKind != tc.in.TrackKind || got.ConversationID != tc.in.ConversationID || got.OriginDeviceID != tc.in.OriginDeviceID || got.CallerScope != tc.in.CallerScope || (got.Categories == nil) != (tc.in.Categories == nil) ||
 				!slices.Equal(got.Categories, tc.in.Categories) {
 				t.Fatalf("connector got %+v (%v), want %+v", got, ok, tc.in)
 			}

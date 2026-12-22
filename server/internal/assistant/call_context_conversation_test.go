@@ -189,10 +189,7 @@ func (e *extToolsBoundaryExt) CallTool(ctx context.Context, _ string, _ string, 
 	return e.guestExt.CallTool(ctx, "", "", name, args, assistant)
 }
 
-// TestExtensionToolsServiceBoundary restores the Service-level coverage the slice requires: sessionMCPTools lists the
-// fake extension tool in a main-track conversation but not in a health-space one; the health call is refused with the
-// exact sentence and never reaches the fake; the main call reaches CallTool with connector.CallContextOf set, the
-// conversation id and args forwarded, and the main-space caller scope the manager enforces atomically.
+// TestExtensionToolsServiceBoundary verifies main-space vs health-space boundary and CallContext forwarding.
 func TestExtensionToolsServiceBoundary(t *testing.T) {
 	f, s, base := guestService(t)
 	ext := &extToolsBoundaryExt{guestExt: base}
@@ -202,46 +199,27 @@ func TestExtensionToolsServiceBoundary(t *testing.T) {
 		proto.Session{SessionID: "ext-health", Assistant: true, Space: SpaceHealth, Status: proto.StatusIdle},
 	)
 	ctx := context.Background()
-
-	mainTools := s.sessionMCPTools(ctx, "server", "ext-main", true, false)
-	if !toolListed(mainTools, "extx_find") {
+	if !toolListed(s.sessionMCPTools(ctx, "server", "ext-main", true, false), "extx_find") {
 		t.Fatal("the main-space list must contain extx_find")
 	}
-	healthTools := s.sessionMCPTools(ctx, "server", "ext-health", true, false)
-	if toolListed(healthTools, "extx_find") {
+	if toolListed(s.sessionMCPTools(ctx, "server", "ext-health", true, false), "extx_find") {
 		t.Fatal("the health-space list must not contain extx_find")
 	}
-
 	refused := s.mcpCall(ctx, "server", "ext-health", "extx_find", json.RawMessage(`{}`), true)
-	if !refused.IsError || resultText(refused) != "extx_find is not offered in this conversation" {
-		t.Fatalf("health-space call = %+v, want the main-space refusal", refused)
+	if !refused.IsError || resultText(refused) != "extx_find is not offered in this conversation" || len(ext.calls) != 0 {
+		t.Fatalf("health-space call = %+v, calls = %+v", refused, ext.calls)
 	}
-	if len(ext.calls) != 0 {
-		t.Fatalf("the refused health call must not reach the extension CallTool: %+v", ext.calls)
-	}
-
 	res := s.mcpCall(ctx, "server", "ext-main", "extx_find", json.RawMessage(`{"q":"notes"}`), true)
-	if res.IsError {
-		t.Fatalf("main-space ext tool call failed: %+v", res)
-	}
-	if len(ext.calls) != 1 {
-		t.Fatalf("the main call must reach CallTool once, got %d calls: %+v", len(ext.calls), ext.calls)
+	if res.IsError || len(ext.calls) != 1 {
+		t.Fatalf("main-space ext tool call failed: res=%+v calls=%+v", res, ext.calls)
 	}
 	call := ext.calls[0]
-	if !call.hasCtx || call.cc.ConversationID != "ext-main" {
-		t.Fatalf("the main call must carry CallContext with ConversationID ext-main: %+v", call)
-	}
-	if string(call.args) != `{"q":"notes"}` || !call.assistant {
-		t.Fatalf("the main call must forward args and the assistant flag: args=%s assistant=%v", call.args, call.assistant)
-	}
-	if !call.hasScope || !call.scopeMain || call.scopeGuest {
-		t.Fatalf("the main call must carry the main-space non-guest scope for the manager gate: hasScope=%v main=%v guest=%v", call.hasScope, call.scopeMain, call.scopeGuest)
+	if !call.hasCtx || call.cc.ConversationID != "ext-main" || string(call.args) != `{"q":"notes"}` || !call.assistant || !call.hasScope || !call.scopeMain || call.scopeGuest {
+		t.Fatalf("unexpected main call context/scope: %+v", call)
 	}
 }
 
-// TestExtensionToolsGuestOwnership authorizes a plain guest's persisted allowlist by CURRENT connector ownership: a
-// granted name that now resolves only to an extension tool (the fake does not own it as a connector) is refused at
-// guestRefuses and dropped from the guest list; a name still offered by a connector passes.
+// TestExtensionToolsGuestOwnership verifies guest allowlist ownership and group-guest CallerScope forwarding.
 func TestExtensionToolsGuestOwnership(t *testing.T) {
 	_, s, base := guestService(t)
 	ext := &extToolsBoundaryExt{guestExt: base}
@@ -254,16 +232,26 @@ func TestExtensionToolsGuestOwnership(t *testing.T) {
 	if res, refused := s.guestRefuses(ctx, "server", "guest-stale", "extx_find", true); !refused || !res.IsError || resultText(res) != "unknown tool extx_find" {
 		t.Fatalf("a stale guest allowlist name now owned by an extension tool must be refused: res=%+v refused=%v", res, refused)
 	}
-	guestTools := s.sessionMCPTools(ctx, "server", "guest-stale", true, false)
-	if toolListed(guestTools, "extx_find") {
+	if toolListed(s.sessionMCPTools(ctx, "server", "guest-stale", true, false), "extx_find") {
 		t.Fatal("the guest list must not include a name no longer currently connector-owned")
 	}
-
 	if err := s.guestSet(ctx, "server", "guest-ok", []string{"lark_agent_reply"}); err != nil {
 		t.Fatal(err)
 	}
 	if res, refused := s.guestRefuses(ctx, "server", "guest-ok", "lark_agent_reply", true); refused {
 		t.Fatalf("a guest-allowed name still offered by a connector must pass: %+v", res)
+	}
+	// Group guests attach server-verified domain-neutral CallerScope and never carry an owner ConversationID.
+	if err := s.guestSetGroup(ctx, "server", "guest-group", "oc_g1/omt_1", []string{"lark_agent_reply"}); err != nil {
+		t.Fatal(err)
+	}
+	_ = s.mcpCall(ctx, "server", "guest-group", "lark_agent_reply", json.RawMessage(`{}`), false)
+	if len(ext.calls) == 0 {
+		t.Fatal("group guest connector call did not reach CallTool")
+	}
+	got := ext.calls[len(ext.calls)-1]
+	if !got.hasCtx || got.cc.CallerScope != "group:oc_g1/omt_1" || got.cc.ConversationID != "" || !got.scopeGuest || got.scopeMain {
+		t.Fatalf("group guest CallContext/scope = %+v", got)
 	}
 }
 

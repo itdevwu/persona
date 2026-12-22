@@ -1,6 +1,14 @@
 {
   "schema_version": 1,
   "sources": {
+    "feishu-docs-readonly-original": {
+      "repository": "https://github.com/nwverse/persona",
+      "revision": "main",
+      "license": "MIT",
+      "license_url": "https://raw.githubusercontent.com/nwverse/persona/main/LICENSE",
+      "license_file": "assets/LICENSE",
+      "attribution": "Original geometric artwork drawn for Feishu Docs Read-Only."
+    },
     "rsi-collect-original": {
       "repository": "https://github.com/nwverse/persona",
       "revision": "main",
@@ -187,6 +195,17 @@
     }
   },
   "icons": {
+    "feishu-docs-readonly": {
+      "path": "assets/icon.svg",
+      "source_id": "feishu-docs-readonly-original",
+      "source_url": "https://github.com/nwverse/persona/blob/main/extensions/feishu-docs-readonly/assets/icon.svg",
+      "sha256": "c52c0c41475dba25c1bc47b32de0239988910a806aeb81c479b59ac5bbd9efbb",
+      "format": "svg",
+      "width": 256,
+      "height": 256,
+      "trademark_owner": "None",
+      "usage": "Original geometric read-only document icon for Feishu Docs Read-Only."
+    },
     "rsi-collect": {
       "path": "assets/icon.svg",
       "source_id": "rsi-collect-original",

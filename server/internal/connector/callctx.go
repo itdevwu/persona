@@ -2,6 +2,7 @@ package connector
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -70,6 +71,10 @@ type CallContext struct {
 	// user turn, or "" when the turn was not initiated by a paired user device (scheduled task, channel, extension,
 	// or legacy master token). Set exclusively by the hub/manager from verified credentials; never client-supplied.
 	OriginDeviceID string
+	// CallerScope is a server-verified, domain-neutral scope identifier for the calling session (for example a group
+	// conversation key when a guest session runs on behalf of a group). Set exclusively by the hub/manager from the
+	// session's server-side binding; never supplied by the model or client.
+	CallerScope string
 }
 
 type callContextKey struct{}
@@ -110,4 +115,41 @@ func WithToolCallScope(ctx context.Context, mainSpace, guest bool) context.Conte
 func ToolCallScopeOf(ctx context.Context) (mainSpace, guest bool, ok bool) {
 	scope, ok := ctx.Value(toolCallScopeKey{}).(toolCallScope)
 	return scope.mainSpace, scope.guest, ok
+}
+
+// scopedReadGrant is an unexported per-call grant attached by the manager exclusively for a verified scoped read-only
+// connector call. Kept unexported with primitive accessors so the shared connector package adds no new exported record
+// and so write/approval paths never snapshot or receive bearer credentials.
+type scopedReadGrant struct {
+	turn        string
+	policy      json.RawMessage
+	bearerToken string
+	apiBase     string
+}
+
+type scopedReadGrantKey struct{}
+
+// WithScopedReadGrant attaches a server-resolved scope policy, turn key, and optional short-lived bearer token/base URL
+// to ctx for a single read-only connector tools.call.
+func WithScopedReadGrant(ctx context.Context, turn string, policy json.RawMessage, bearerToken, apiBase string) context.Context {
+	return context.WithValue(ctx, scopedReadGrantKey{}, scopedReadGrant{
+		turn:        turn,
+		policy:      slices.Clone(policy),
+		bearerToken: bearerToken,
+		apiBase:     apiBase,
+	})
+}
+
+// WithoutScopedReadGrant clears any scoped read grant on ctx.
+func WithoutScopedReadGrant(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopedReadGrantKey{}, nil)
+}
+
+// ScopedReadGrantOf returns the per-call scoped read grant attached by WithScopedReadGrant, if any.
+func ScopedReadGrantOf(ctx context.Context) (turn string, policy json.RawMessage, bearerToken, apiBase string, ok bool) {
+	g, ok := ctx.Value(scopedReadGrantKey{}).(scopedReadGrant)
+	if !ok {
+		return "", nil, "", "", false
+	}
+	return g.turn, slices.Clone(g.policy), g.bearerToken, g.apiBase, true
 }
