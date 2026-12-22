@@ -278,6 +278,16 @@ when joining them, never a display-name match.
   TLS, compression or physical wire-byte measurements. WebSocket ping/pong buckets
   count attempts/replies and the latter's elapsed time; the persisted device-session
   history retains connection duration and observed close reasons.
+- A machine's whole session list (`type=sessions`: a delta app's snapshot on connect,
+  every list an older app gets) also counts as `event=websocket_list action=sessions`
+  with its bytes before compression, and each socket counts once as
+  `event=websocket_compression action=deflate|none`, by whether its upgrade negotiated
+  per-message deflate. Together they say how many whole lists each platform gets, how
+  big, and whether they travel compressed (#38408). A whole list over 512 KiB also logs
+  `warn: oversized websocket frame` with its rows, its biggest row's bytes and session,
+  and that row's biggest field: `largest_field`, a key path at most three plain
+  identifiers deep (`*` for any other key, which may be data; never a value), and
+  `largest_field_bytes`.
 - Push buckets distinguish alert, background categories and Live Activity
   start/update/end, with logical attempt and accepted/failed actions. A successful
   transport retry produces one terminal result for the logical send; do not add

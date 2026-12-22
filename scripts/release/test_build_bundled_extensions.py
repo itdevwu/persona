@@ -20,10 +20,12 @@ import tempfile
 import unittest
 
 REAL = pathlib.Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(REAL / "scripts" / "test"))
-import fake_exe  # noqa: E402
 BUILD = pathlib.Path(__file__).with_name("build_bundled_extensions.py")
 SYNC = REAL / "scripts" / "dev" / "sync-bundled-extensions.sh"
+sys.path.insert(0, str(REAL / "scripts"))
+import host_bash  # noqa: E402
+sys.path.insert(0, str(REAL / "scripts" / "test"))
+import fake_exe  # noqa: E402
 PACKAGING_FILES = ("package.sh", "manifest.py", "catalog.py", "config_form.py", "icons.py")
 PLATFORMS = ("linux-amd64", "linux-arm64", "darwin-amd64", "darwin-arm64")
 HAVE_JSONSCHEMA = (importlib.util.find_spec("jsonschema") is not None
@@ -53,6 +55,7 @@ class BundleFixture(unittest.TestCase):
                          self.root / "scripts" / "extensions" / name)
         shutil.copy2(BUILD, self.root / "scripts" / "release" / BUILD.name)
         shutil.copy2(SYNC, self.root / "scripts" / "dev" / SYNC.name)
+        shutil.copy2(REAL / "scripts" / "host_bash.py", self.root / "scripts" / "host_bash.py")
         shutil.copytree(REAL / "sdk" / "go" / "wire" / "schema",
                         self.root / "sdk" / "go" / "wire" / "schema")
         self.go_log = self.temp / "go-builds.log"
@@ -75,6 +78,7 @@ if [ -n "${FAKE_GO_LOG:-}" ]; then printf '%s-%s %s\\n' "$GOOS" "$GOARCH" "$out"
         self.env.update({
             "PATH": os.pathsep.join((str(fake_bin), python_dir, "/usr/local/bin", "/usr/bin", "/bin")),
             "PYTHON": sys.executable,
+            "PERSONA_BASH": str(host_bash.bash_path()),
             "FAKE_GO_LOG": str(self.go_log),
             "GOPROXY": "off",
             "GOSUMDB": "off",
@@ -167,7 +171,7 @@ if [ -n "${FAKE_GO_LOG:-}" ]; then printf '%s-%s %s\\n' "$GOOS" "$GOARCH" "$out"
 
     def run_sync(self, *arguments, check=True):
         result = subprocess.run(
-            ["bash", str(SYNC), "--root", str(self.root), *map(str, arguments)],
+            [host_bash.bash(), str(SYNC), "--root", str(self.root), *map(str, arguments)],
             cwd=self.temp, env=self.env, capture_output=True, text=True, timeout=180,
         )
         if check:

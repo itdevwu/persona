@@ -16,6 +16,8 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2] / "scripts"))
+import host_bash  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("ci_pkg", ROOT / "scripts" / "ci-pkg.py")
 ci_pkg = importlib.util.module_from_spec(spec)
@@ -371,7 +373,7 @@ class RouterProcessTests(unittest.TestCase):
 
     def invoke(self, *args):
         return run(
-            ["bash", "scripts/ci-pkg.sh", *args],
+            [host_bash.bash(), "scripts/ci-pkg.sh", *args],
             self.repo.root,
             self.env,
             check=False,
@@ -502,7 +504,7 @@ class CiScriptSelectionTests(unittest.TestCase):
         path.chmod(0o755)
 
     def run_ci(self, *args):
-        return run(["bash", "scripts/ci.sh", *args], self.root, self.env, check=False)
+        return run([host_bash.bash(), "scripts/ci.sh", *args], self.root, self.env, check=False)
 
     def lines(self):
         return self.log.read_text(encoding="utf-8").splitlines() if self.log.exists() else []
@@ -564,7 +566,7 @@ class CiScriptSelectionTests(unittest.TestCase):
         run(["git", "commit", "-q", "-m", "guide"], self.root, git_env)
 
         result = run(
-            ["bash", "scripts/ci-pkg.sh", "alpha", "--base", base],
+            [host_bash.bash(), "scripts/ci-pkg.sh", "alpha", "--base", base],
             self.root,
             git_env,
             check=False,

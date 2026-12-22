@@ -1137,6 +1137,9 @@ func (s *Service) takeTodoForTask(ctx context.Context, planID, conversation stri
 	}
 	// The new Agent's work is a new round of its supervision: an earlier round's acceptance is history now (#11553).
 	s.startSupervisionRound(ctx, id)
+	if t, ok := s.todoNow(id); ok {
+		s.syncRolePipelineTaskReview(ctx, t, rolepipeline.TaskReviewTakenOver, "", time.Now().UTC())
+	}
 	t, _ := s.todoNow(id)
 	return formatTodo(t), nil
 }

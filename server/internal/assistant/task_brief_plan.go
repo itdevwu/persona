@@ -47,13 +47,9 @@ func (s *Service) readonlyWriteApproval(ctx context.Context, id string) (time.Ti
 			}
 		}
 	}
-	if readonlyAt.IsZero() {
-		if todo, ok := s.todoNow(id); ok {
-			for _, agent := range todo.Agents {
-				if agent.LinkedAt.After(readonlyAt) {
-					readonlyAt = agent.LinkedAt
-				}
-			}
+	if todo, ok := s.todoNow(id); ok && readonlyAt.IsZero() {
+		for _, agent := range todo.Agents {
+			readonlyAt = taskapp.AdvanceReadonlyFallback(readonlyAt, agent.Source, agent.LinkedAt)
 		}
 	}
 	return taskapp.OwnerReadonlyApproval(rows, readonlyAt)

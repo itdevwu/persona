@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"net/http"
@@ -94,12 +95,9 @@ func (h quietServiceHost) DirectionOutside(ctx context.Context, targetID string)
 	d, known, loaded := h.s.directionSnapshot(ctx, targetID)
 	return known && d.Outside != nil, loaded
 }
-func (h quietServiceHost) SupervisorSeat(ctx context.Context, targetID string) (bool, bool, bool, bool) {
+func (h quietServiceHost) SupervisorSeat(ctx context.Context, targetID string) (bool, bool, bool, string, json.RawMessage) {
 	seat, active := h.s.activeSupervisor(ctx, targetID)
-	if !active {
-		return false, false, false, false
-	}
-	return true, seat.IsDirection() && seat.Space == "", seat.IsSpace() || seat.Space != "", len(seat.Outside) > 0 && string(seat.Outside) != "null"
+	return active, seat.IsDirection(), seat.IsSpace(), seat.Space, seat.Outside
 }
 func (h quietServiceHost) RowSpace(ctx context.Context, c proto.Session) (string, bool) {
 	return h.s.logicalHistory().ConversationRowSpace(ctx, c)
@@ -120,8 +118,8 @@ func (h quietServiceHost) Publish(ctx context.Context) {
 		h.s.publish(ctx)
 	}
 }
-func (h quietServiceHost) DeliverObserved(ctx context.Context, machine, targetID string, c proto.Session, in assistantwire.DaemonAlertMessage) (string, error) {
-	msg := relayMsg{From: in.Source, FromTitle: in.SourceTitle, Tool: assistantwire.DaemonAlertTool, Key: in.Key, Title: in.Title, State: in.Severity, Text: in.Text, At: h.s.relays.clock().UTC()}
+func (h quietServiceHost) DeliverObserved(ctx context.Context, machine, targetID string, c proto.Session, in assistantwire.DaemonAlertMessage, taint *proto.ContentTaint) (string, error) {
+	msg := relayMsg{From: in.Source, FromTitle: in.SourceTitle, Tool: assistantwire.DaemonAlertTool, Key: in.Key, Title: in.Title, State: in.Severity, Text: in.Text, At: h.s.relays.clock().UTC(), ContentTaint: taint}
 	return h.s.deliverObservedEvent(ctx, machine, targetID, c, true, msg, observedEventOptions{
 		method: assistantwire.MethodConversationDaemonAlert, logFrom: "daemon alert " + in.Source,
 		goneCode: assistantwire.CodeConversationNotFound, targeted: true, replace: true, queueMost: daemonalert.QueueMost,

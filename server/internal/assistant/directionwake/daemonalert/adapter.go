@@ -2,7 +2,9 @@ package daemonalert
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -21,9 +23,9 @@ type TargetReader interface {
 	IsBackgroundOrRoom(targetID string) (background bool, room bool)
 	IsZeroTurnPlaceholder(ctx context.Context, machine, targetID string) bool
 	DirectionOutside(ctx context.Context, targetID string) (outside bool, loaded bool)
-	SupervisorSeat(ctx context.Context, targetID string) (active, directionNoSpace, space, outside bool)
+	SupervisorSeat(ctx context.Context, targetID string) (active, isDirection, isSpace bool, space string, outside json.RawMessage)
 	RowSpace(ctx context.Context, c proto.Session) (space string, known bool)
-	DeliverObserved(ctx context.Context, machine, targetID string, c proto.Session, msg assistantwire.DaemonAlertMessage) (string, error)
+	DeliverObserved(ctx context.Context, machine, targetID string, c proto.Session, msg assistantwire.DaemonAlertMessage, taint *proto.ContentTaint) (string, error)
 	QueuedFor(targetID string) int
 }
 
@@ -82,10 +84,10 @@ func (h readerHost) Resolve(ctx context.Context, id string) (assistantwire.Daemo
 	if outside {
 		t.Outside = true
 	}
-	if active, dirNoSpace, seatSpace, seatOutside := h.reader.SupervisorSeat(ctx, id); active {
-		t.DirectionSupervisor = dirNoSpace
-		t.Space = seatSpace
-		if seatOutside {
+	if active, isDir, isSpace, seatSpace, seatOutside := h.reader.SupervisorSeat(ctx, id); active {
+		t.DirectionSupervisor = isDir && seatSpace == ""
+		t.Space = isSpace || seatSpace != ""
+		if len(seatOutside) > 0 && string(seatOutside) != "null" {
 			t.Outside = true
 		}
 	}
@@ -109,7 +111,8 @@ func (h readerHost) Deliver(ctx context.Context, target assistantwire.DaemonAler
 	if !ok || c.IsDeleted() || deleted || c.Archived || archived {
 		return assistantwire.DaemonAlertDelivery{}, Failed("target_not_found", "active conversation not found")
 	}
-	delivery, err := h.reader.DeliverObserved(ctx, targetMachine, targetID, c, in)
+	taint := proto.NewContentTaint(proto.TaintSourceUntrustedData, in.Source, "", 1, false, time.Now().UTC())
+	delivery, err := h.reader.DeliverObserved(ctx, targetMachine, targetID, c, in, taint)
 	if err != nil {
 		return assistantwire.DaemonAlertDelivery{}, DeliveryRejection(err)
 	}

@@ -242,7 +242,13 @@ func (e *Engine) replayUserUpdate(kind, id string, update UserUpdate) (string, e
 		if !receipt.hasReplayBindings(kind, update) {
 			return "", ErrReplayCorruptReceipt
 		}
+		if kind == KindProject && update.Create != nil && !*update.Create && !receipt.ProjectTarget.MustExist {
+			return "", ErrReplayCorruptReceipt
+		}
 	} else {
+		if err := e.pinExistingProject(kind, id, &update); err != nil {
+			return "", err
+		}
 		receipt.Version, receipt.Payload = opReplayVersion, payload
 		if kind == KindProject {
 			receipt.ProjectTarget, updateErr = e.bindReplayProject(id, update)
@@ -257,6 +263,7 @@ func (e *Engine) replayUserUpdate(kind, id string, update UserUpdate) (string, e
 	}
 	var result string
 	if updateErr == nil {
+		recoverLog := exists && kind == KindProject && receipt.ProjectTarget.MustExist && update.projectLogOnly()
 		update.replayReceipt = &receipt
 		update.projectTarget = receipt.ProjectTarget
 		if target := receipt.ProjectTarget; target != nil {
@@ -266,8 +273,24 @@ func (e *Engine) replayUserUpdate(kind, id string, update UserUpdate) (string, e
 			update.Projects, update.RemoveProjects, update.AllowProjects = links.Add, links.Remove, links.Allow
 		}
 		update.replayPrimaryApplied, updateErr = e.Store.primaryReplayApplied(kind, id, update)
+		if recoverLog && updateErr == nil && !update.replayPrimaryApplied {
+			// Merging already copied earlier log entries, including their
+			// operation markers. A missing append belongs on the surviving
+			// timeline. Keep the receipt bound to its original project.
+			target, err := e.Store.liveReplayTarget(receipt.ProjectTarget)
+			if err != nil {
+				return "", err
+			}
+			if target.Slug != receipt.ProjectTarget.Slug {
+				update.projectTarget = target
+				update.replayPrimaryApplied, updateErr = e.Store.primaryReplayApplied(kind, id, update)
+			}
+		}
 		if updateErr == nil {
 			result, updateErr = e.applyUserLocked(kind, id, update)
+			if recoverLog && updateErr == nil {
+				result = receipt.ProjectTarget.Slug
+			}
 		}
 	}
 	if isReplayIOError(updateErr) {
@@ -282,6 +305,37 @@ func (e *Engine) replayUserUpdate(kind, id string, update UserUpdate) (string, e
 		return "", fmt.Errorf("save op_id result: %w", err)
 	}
 	return result, updateErr
+}
+
+// Never redirect edits to project fields or links onto a merge destination.
+func (u UserUpdate) projectLogOnly() bool {
+	if u.createsEntity() || u.Log == "" {
+		return false
+	}
+	u.Log, u.Source, u.OpID = "", "", ""
+	u.Create, u.LockLists, u.SensitiveCategories, u.NotOwner = nil, nil, nil, false
+	return reflect.ValueOf(u).IsZero()
+}
+
+// Follow only stored merge links under applyMu. Looking up a name or alias
+// could select an unrelated project. Leave broken chains pending.
+func (s *Store) liveReplayTarget(original *replayProjectTarget) (*replayProjectTarget, error) {
+	seen := make(map[string]bool)
+	for slug := original.Slug; slug != "" && !seen[slug] && SafeID(slug) == slug; {
+		seen[slug] = true
+		p, found, err := s.ProjectStrict(slug)
+		if err != nil {
+			return nil, err
+		}
+		if !found || p.Slug != slug {
+			return nil, ErrNotFound
+		}
+		if p.Live() {
+			return &replayProjectTarget{Slug: slug, MustExist: true}, nil
+		}
+		slug = p.MergedInto
+	}
+	return nil, ErrNotFound
 }
 
 func isReplayIOError(err error) bool {
@@ -301,9 +355,13 @@ func (e *Engine) bindReplayProject(id string, update UserUpdate) (*replayProject
 	if err := validateEntityInit(KindProject, id, update); err != nil {
 		return nil, err
 	}
-	target, err := e.resolveReplayProject(id, update.Name)
-	if err != nil {
-		return nil, err
+	target := update.projectTarget
+	if target == nil {
+		var err error
+		target, err = e.resolveReplayProject(id, update.Name)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if update.Parent != nil {
 		want := strings.TrimSpace(*update.Parent)

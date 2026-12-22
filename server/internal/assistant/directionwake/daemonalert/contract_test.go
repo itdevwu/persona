@@ -31,10 +31,11 @@ func TestLocalWiringContract(t *testing.T) {
 	if routes := read("../../../node/local_routes.go"); !strings.Contains(routes, `"conversation.daemon_alert"`) {
 		t.Fatal("node.sock owner route does not accept conversation.daemon_alert")
 	}
-	if conversations := read("../../conversations.go"); !strings.Contains(conversations, "assistantwire.DaemonAlertTool}") {
-		t.Fatal("daemon alerts are not in the non-report notice source list")
-	} else if !strings.Contains(conversations, "s.relays.daemonAlerts.MarkDelivered") {
+	if conversations := read("../../conversations.go"); !strings.Contains(conversations, "s.relays.daemonAlerts.MarkDelivered") {
 		t.Fatal("relay delivery does not record the daemon-alert cooldown")
+	}
+	if relayPolicy := read("../../supervisequeue/relay_policy.go"); !strings.Contains(relayPolicy, "case assistantwire.DaemonAlertTool:") {
+		t.Fatal("daemon alerts are not classified as untrusted extension-sourced messages")
 	}
 
 	wireDir := filepath.Join(dir, "..", "..", "..", "assistantwire")

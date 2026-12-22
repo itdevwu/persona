@@ -24,6 +24,10 @@ func TestSwitchChecksBothRostersAndEveryServer(t *testing.T) {
 case "$*" in
  "session list --json")
   [ "$CASE" = failure ] && exit 1
+  if [ "$CASE" = invalid ]; then
+   echo '{"sessions":[{"default":false,"name":"bad:name","running":true,"socket_path":"/test/dev.sock"}]}'
+   exit 0
+  fi
   if [ "$CASE" = empty ] || { [ "$CASE" = changed ] && [ -f "$SEEN" ] ; }; then
    echo '{"sessions":[]}'
   else
@@ -54,7 +58,7 @@ esac
 	}{
 		{"empty", false, true}, {"failure", false, false}, {"uncached", false, false},
 		{"known", true, true}, {"busy", true, false}, {"partial", true, false}, {"changed", true, false},
-		{"different", true, false}, {"removed", true, false}, {"blocked", false, true},
+		{"different", true, false}, {"removed", true, false}, {"blocked", false, true}, {"invalid", false, true}, {"alias", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("CASE", tc.name)
@@ -73,10 +77,14 @@ esac
 			if tc.name == "removed" {
 				t.Setenv("CASE", "empty")
 			}
+			if tc.name == "alias" {
+				own := &herdr.Client{Bin: bin, Socket: filepath.Join(dir, "dev.sock")}
+				s.Own = own
+			}
 			if tc.name == "blocked" {
 				s.SetBlocked([]string{"dev"})
 			}
-			if _, err := NewHost(own, s).SnapshotStrictAll(ctx); (err == nil) != tc.ok {
+			if _, err := NewHost(s.Own, s).SnapshotStrictAll(ctx); (err == nil) != tc.ok {
 				t.Fatalf("switch snapshot returned %v, want success=%t", err, tc.ok)
 			}
 			if tc.name == "known" || tc.name == "partial" || tc.name == "changed" {

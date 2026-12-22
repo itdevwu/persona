@@ -59,6 +59,7 @@ persona.web.build hash
 persona.web.cause enum hidden|offline|other|restart
 persona.web.char_pos int
 persona.web.chunk chunk
+persona.web.close_code int
 persona.web.composer_us int
 persona.web.counts_us int
 persona.web.down_ms int
@@ -72,6 +73,7 @@ persona.web.frame_p50 int
 persona.web.frame_p95 int
 persona.web.frames int
 persona.web.from page
+persona.web.frozen_ms int
 persona.web.has_rules int
 persona.web.hidden_ms int
 persona.web.inbox int
@@ -105,6 +107,7 @@ persona.web.script_ms int
 persona.web.scripts int
 persona.web.sheets int
 persona.web.since_route_s int
+persona.web.slept_ms int
 persona.web.source source
 persona.web.status enum cancelled|failed|hidden|ok|timeout
 persona.web.status_code int

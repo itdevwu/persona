@@ -4,10 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -456,7 +454,7 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 		if again[0].id != c.id {
 			return false
 		}
-		if err := n.saveFinishedTerminalTail(ctx, c.h, n.hosts.Ref(p.PaneID), c.id); err != nil {
+		if err := nodekit.SaveTerminalTail(ctx, c.h, n.hosts.Ref(p.PaneID), c.id, n.dir, writeFileAtomic); err != nil {
 			log.Printf("finished terminal %s: could not save terminal tail: %v", p.PaneID, err)
 			return false
 		}
@@ -488,14 +486,14 @@ func (n *Node) closeFinishedPane(ctx context.Context, c finishedPane, screen [32
 	// Only retire a binding from this node's lifetime. An older shell may
 	// belong to a real restart interruption. The saved tail predates Close.
 	if h, ok := c.h.(*herdrHost); ok && validID(c.id) && st.Pane == p.PaneID && !n.bootAt.IsZero() &&
-		st.StartedAt.After(n.bootAt) && st.StopCause == proto.StopUnknown && st.OrcaTerminal == nil &&
+		(st.StartedAt.After(n.bootAt) || st.paneRun != nil && st.paneRun.Equal(n.bootAt)) && st.StopCause == proto.StopUnknown && st.OrcaTerminal == nil &&
 		!n.startingSession(c.id) && h.ReclaimedPaneGone(ctx, p.PaneID) && n.confirmHerdrPaneGone(ctx, c.id, p.PaneID) == nil && !n.startingSession(c.id) {
 		n.state.persistMu.Lock()
 		n.mu.Lock()
 		saved, persist, _ := n.state.updateRecordLocked(c.id, nil, func(v *sessionState) bool {
 			owner := n.panes[p.PaneID]
 			if _, live := n.agents[c.id]; live || ctx.Err() != nil || !n.hostCurrent(c.h) || (owner != "" && owner != c.id) ||
-				v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
+				v.paneRun != st.paneRun || v.Pane != st.Pane || v.OrcaTerminal != nil || v.Incarnation != st.Incarnation || v.CreationID != st.CreationID ||
 				!v.StartedAt.Equal(st.StartedAt) || v.RanAt != st.RanAt || v.StopCause != st.StopCause || v.StopCauseAt != st.StopCauseAt {
 				return false
 			}
@@ -551,24 +549,4 @@ func (n *Node) queryTerminalReclaim(ctx context.Context, id string, grace, idle 
 	}
 	err := n.peer.Call(check, assistantwire.NodeTerminalReclaim, q, &reply)
 	return err == nil && reply.Allowed && (idle < 0 || idle >= grace || reply.IdleChecked)
-}
-
-func (n *Node) saveFinishedTerminalTail(ctx context.Context, h host.Host, ref host.PaneRef, id string) error {
-	tail, err := h.Read(ctx, ref, host.ReadOpts{Source: "recent", Lines: 24})
-	if err != nil {
-		return err
-	}
-	return n.writeFinishedTerminalTail(id, ref.String(), tail)
-}
-
-func (n *Node) writeFinishedTerminalTail(id, pane, tail string) error {
-	if n.dir == "" {
-		return errors.New("node data directory is unavailable")
-	}
-	key := sha256.Sum256([]byte(id + "\x00" + pane))
-	dir := filepath.Join(n.dir, "finished-terminal-tails")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	return writeFileAtomic(filepath.Join(dir, fmt.Sprintf("%x.txt", key)), []byte(tail))
 }

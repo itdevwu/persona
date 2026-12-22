@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 	"unicode"
@@ -105,4 +107,26 @@ func FinishedCloseTick(grace time.Duration) time.Duration {
 		tick = max(q, 5*time.Second)
 	}
 	return tick
+}
+
+// SaveTerminalTail captures a bounded tail before closing. Its presence does
+// not establish that the terminal was successfully reclaimed.
+func SaveTerminalTail(ctx context.Context, h host.Host, ref host.PaneRef, id, root string, write func(string, []byte) error) error {
+	tail, err := h.Read(ctx, ref, host.ReadOpts{Source: "recent", Lines: 24})
+	if err != nil {
+		return err
+	}
+	return WriteTerminalTail(root, id, ref.String(), tail, write)
+}
+
+func WriteTerminalTail(root, id, pane, tail string, write func(string, []byte) error) error {
+	if root == "" {
+		return errors.New("node data directory is unavailable")
+	}
+	key := sha256.Sum256([]byte(id + "\x00" + pane))
+	dir := filepath.Join(root, "finished-terminal-tails")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	return write(filepath.Join(dir, fmt.Sprintf("%x.txt", key)), []byte(tail))
 }

@@ -114,7 +114,7 @@ func (c *Component) taskModel(ctx context.Context, taskID string, launcher, mode
 	}
 	effective := models.MergeModel(base, b)
 	if b != (assistantwire.ModelBinding{}) {
-		if err := m.ValidateLauncherModel(ctx, p.MachineID, effective); err != nil {
+		if err := m.ValidateLauncherModel(models.WithLauncherPurpose(ctx, "assistant"), p.MachineID, effective); err != nil {
 			return assistantwire.ModelBinding{}, err
 		}
 		if err := m.ValidateModel(ctx, p, effective, providers); err != nil {
@@ -189,7 +189,7 @@ func (c *Component) validateDraftTaskModel(ctx context.Context, machine string, 
 		}
 		b.Provider = base.Provider
 	}
-	return c.host.Models().ValidateLauncherModel(ctx, machine, b)
+	return c.host.Models().ValidateLauncherModel(models.WithLauncherPurpose(ctx, "assistant"), machine, b)
 }
 
 // forgetTaskModel makes a deleted task's override inert, so a later task that happened to get the same id does not

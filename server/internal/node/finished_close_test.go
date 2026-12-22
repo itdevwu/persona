@@ -300,15 +300,15 @@ func TestFinishedTerminalGraceOff(t *testing.T) {
 // starts marked as an Agent's terminal.
 func TestResumeAfterFinishedTerminalClosedOpensNewTab(t *testing.T) {
 	n, f, cwd := keptAgent(t)
-	n.bootAt = time.Now().Add(-2 * time.Hour)
-	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: time.Now().Add(-time.Hour)})
+	n.bootAt = time.Now().Add(-time.Hour)
+	n.state.put(sidA, sessionState{Pane: "w1:p1", Launcher: "claude", Cwd: cwd, StartedAt: n.bootAt.Add(-time.Hour)})
+	n.state.confirmPaneRun(sidA, "w1:p1", n.bootAt)
 	f.after(func(c herdrCall) { // herdr lists the pane no more once it is closed
 		if c.Method == "tab.close" || c.Method == "pane.close" {
 			f.reply("session.snapshot", snapshot([]any{map[string]any{"workspace_id": "w1", "label": "proj", "cwd": cwd}}, nil, []any{}, []any{}))
 		}
 	})
-	t0 := time.Now()
-	if got := rounds(t, n, t0, 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
+	if got := rounds(t, n, time.Now(), 0, testGrace); !slices.Equal(got[1], []string{"w1:p1"}) {
 		t.Fatalf("closed %q", got)
 	}
 	if st, _ := n.state.get(sidA); st.Pane != "" || !st.ReclaimedHerdr || st.StopCause != proto.StopUnknown {

@@ -377,7 +377,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 			// Every engine alike: pi comes back through its runtime (pi.go), agy through its companion (agystopped.go).
 			return nil, refusal("work_agent_resume", i18n.T(i18n.From(ctx), "rpc-errors.work_agent_resume"), nil)
 		}
-		return n.startWorkAgentWithConfig(ctx, launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName, "", execution.Orchestrator)
+		return n.startWorkAgentWithConfig(withAgyModelSource(ctx, execution.Source), launch, cwd, launcher, work, execution.Model, effort, mode, prompt, ws, tabName, "", execution.Orchestrator)
 	}
 	if kind != "claude" { // start_agent.go
 		if mode != "" || effort != "" {
@@ -585,6 +585,7 @@ func (n *Node) startOnce(ctx context.Context, cwd, launcher, prompt, resume, wor
 		return nil, b.CwdMismatch()
 	}
 	n.bindPane(pane, id)
+	n.state.confirmPaneRun(id, pane, n.bootAt)
 	n.starts.recovered(id)
 	_ = launch.NameAgent(ctx, created.Pane, "j-"+id[:6])
 	spec.Mode, spec.PlanThen, spec.DispatchReadonly = resumeMode, planThen, enforceReadonly // it resumes in the mode it started in (claudeResumeArgv, #18250)
@@ -1027,7 +1028,7 @@ func (n *Node) closeWithCauseChecked(ctx context.Context, id string, cause proto
 		}
 	}
 	if ref.Kind == host.Herdr {
-		if err := n.saveFinishedTerminalTail(ctx, n.hosts.Get(host.Herdr), ref, id); err != nil {
+		if err := nodekit.SaveTerminalTail(ctx, n.hosts.Get(host.Herdr), ref, id, n.dir, writeFileAtomic); err != nil {
 			if herdr.IsPaneNotFound(err) {
 				return confirmGone()
 			}

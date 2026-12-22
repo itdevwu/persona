@@ -75,7 +75,7 @@ func (s *Sessions) switchSessions(ctx context.Context) ([]*Session, error) {
 	defer s.Mu.Unlock()
 	count := 0
 	for _, info := range infos {
-		if !info.Running || info.Default || s.blocked[info.Name] || herdr.IsOwnSession(info.Name) {
+		if !s.candidateLocked(info) || !herdr.ValidSessionName(info.Name) {
 			continue
 		}
 		ns := s.Sessions[info.Name]

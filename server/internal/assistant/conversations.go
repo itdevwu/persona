@@ -988,7 +988,7 @@ func (s *Service) queuedRelays() (map[string][]string, bool) {
 				out[id] = append(out[id], msg.FromTitle+"的新消息") // i18n-ignore: the queue's label, as the task notices'
 				continue
 			}
-			if msg.Tool == extensionEventTool { // an extension's event (extension_event.go): who and what
+			if msg.Tool == extensionEventTool || msg.Tool == assistantwire.DaemonAlertTool { // an extension's event (extension_event.go) or daemon alert: who and what
 				out[id] = append(out[id], msg.FromTitle+": "+msg.Title)
 				continue
 			}
@@ -1015,7 +1015,7 @@ func (msg relayMsg) holdsSupervisionTurn() bool {
 }
 
 var relayNoticeSourceTools = []string{
-	prFollowupTool, taskEndTool, relayRefusedTool, relaypriority.RelayAlertTool, keptwatch.Tool, pushDeliveryFailedTool, spawnNoticeTool, chatReplyTool, "compact_audit", "promise_check", assistantwire.DaemonAlertTool}
+	prFollowupTool, taskEndTool, relayRefusedTool, relaypriority.RelayAlertTool, keptwatch.Tool, pushDeliveryFailedTool, spawnNoticeTool, chatReplyTool, "compact_audit", "promise_check"}
 
 func (msg relayMsg) source() *proto.MessageSource {
 	return supervisequeue.RelayMessageSource(msg.Tool, msg.From, msg.FromTitle, msg.State, approvalResultFrom, msg.ApprovalResultMarker, superviseTool, noticeTool, askAnswerTool, extensionEventTool, externalQuietTool, relayNoticeSourceTools, msg.standalonePermission(), msg.Owner, prompts.ParseInjected(msg.Text) == nil,
@@ -1153,7 +1153,7 @@ func relayDeliveryText(msg relayMsg, w quoteWords) string {
 	if msg.ApprovalResultMarker != "" {
 		return msg.ApprovalResultMarker + "\n" + msg.Text
 	}
-	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == extensionEventTool || slices.Contains(relayNoticeSourceTools, msg.Tool) {
+	if msg.CardRetried || msg.standalonePermission() || msg.Tool == noticeTool || msg.Tool == superviseTool || msg.Tool == askAnswerTool || msg.Tool == extensionEventTool || msg.Tool == assistantwire.DaemonAlertTool || slices.Contains(relayNoticeSourceTools, msg.Tool) {
 		return msg.Text
 	}
 	return relayText(msg, w)
@@ -1163,9 +1163,10 @@ func relayDeliveryText(msg relayMsg, w quoteWords) string {
 func (s *Service) relayDelivered(ctx context.Context, to string, msg relayMsg) {
 	s.handoffDelivered(to, msg) // what it hands over is taken now (handoffstats)
 	if msg.Tool == assistantwire.DaemonAlertTool {
-		// Reaching the conversation starts the 10-minute same-key cooldown. The notice-tool branch below returns
-		// without noteReportTurn, so the supervisor's answer gets no automatic phone-push marker from this alert.
+		// Reaching the conversation starts the 10-minute same-key cooldown and returns without noteReportTurn,
+		// so the supervisor's answer gets no automatic phone-push marker from this alert.
 		s.relays.daemonAlerts.MarkDelivered(to, msg.From, msg.Key, msg.State, s.relays.daemonAlerts.Clock())
+		return
 	}
 	if msg.standalonePermission() {
 		if ix, ok := s.pendingStandalonePermission(to, msg, time.Now()); ok {

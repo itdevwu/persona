@@ -661,6 +661,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const landAt = requestedAt || sourceTarget || undefined;
   const embeddedSub = splitSubagentLink(sid);
   const { session: runtimeSession, detail, retry: retryDetail, known: runtimeKnown } = useRuntimeSession(mid, sid, !embeddedSub);
+  // A Persona conversation's `/persona/<id>` link need not name its computer: the page then takes it from the assistant's
+  // conversation list, which can be stale (a conversation made since, on another computer). "Not found"'s Retry reads
+  // that list again first, so the page can find where the conversation runs: a new computer starts a new lookup there,
+  // the same one looks again. Only on the person's click, through the same assistant read the page already makes.
+  const retryNotFound = useCallback(() => {
+    if (!assistant) return retryDetail();
+    void Promise.resolve(refreshAssistant()).catch(() => {}).finally(() => retryDetail());
+  }, [assistant, retryDetail]);
   const heldSubRow = useChildRow(mid, sid);
   const embeddedParent = useStore((s) => (embeddedSub ? (s.sessions[mid] ?? []).find((x) => x.session_id === embeddedSub.parent) : undefined));
   const syntheticEmbedded = useMemo<Session | undefined>(() => {
@@ -5182,7 +5190,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       )}
       {backPage && (cameFrom ? <Suspense fallback={null}><HandoffBack onDismiss={() => setCameFrom(null)} /></Suspense> : cameFrom === undefined ? <Suspense fallback={null}><InboxBack key={`${mid}/${sid}`} mid={mid} sid={sid} session={session} /></Suspense> : null)}
       {/* a known session keeps its chat: a failed background read is retried quietly (runtime-session.ts) */}
-      {archivedHere ? <Suspense><ArchivedNotice session={archivedHere} /></Suspense> : notFound ? <Suspense fallback={null}><LazyNotFoundNotice assistant={Boolean(assistant)} retry={retryDetail} /></Suspense> : noDetails && <SessionDetailNotice error={detail.error} retry={retryDetail} />}
+      {archivedHere ? <Suspense><ArchivedNotice session={archivedHere} /></Suspense> : notFound ? <Suspense fallback={null}><LazyNotFoundNotice assistant={Boolean(assistant)} retry={retryNotFound} /></Suspense> : noDetails && <SessionDetailNotice error={detail.error} retry={retryDetail} />}
       {closedTodo && (
         <Suspense><ClosedTaskNotice todo={closedTodo} writable={canCompose && !stoppedLine} /></Suspense>
       )}

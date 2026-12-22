@@ -62,18 +62,19 @@ type sessionState struct {
 	// RetiredAtEpoch and MinSegmentEpoch are the segment's optional monotonic fence (#18578): the logical epoch its
 	// last retirement named, and the lowest epoch a restore or send may still name once an activation sealed it.
 	// A manager from before sends no segment_epoch and is never refused by them; neither ever goes down.
-	RetiredAtEpoch         int64    `json:"retired_at_epoch,omitempty"`
-	MinSegmentEpoch        int64    `json:"min_segment_epoch,omitempty"`
-	SegmentOperation       string   `json:"segment_operation,omitempty"`
-	SegmentInputs          []string `json:"segment_inputs,omitempty"`
-	TaskInstructions       string   `json:"task_instructions,omitempty"`
-	TaskInstructionFile    string   `json:"task_instruction_file,omitempty"`
-	TaskInstructionChannel string   `json:"task_instruction_channel,omitempty"`
-	CreationID             string   `json:"creation_id,omitempty"`
-	Incarnation            string   `json:"incarnation,omitempty"`
-	TodoCreationID         string   `json:"todo_creation_id,omitempty"`
-	Pane                   string   `json:"pane,omitempty"`
-	ReclaimedHerdr         bool     `json:"reclaimed_herdr,omitempty"` // routing hint only, never a live binding
+	RetiredAtEpoch         int64      `json:"retired_at_epoch,omitempty"`
+	MinSegmentEpoch        int64      `json:"min_segment_epoch,omitempty"`
+	SegmentOperation       string     `json:"segment_operation,omitempty"`
+	SegmentInputs          []string   `json:"segment_inputs,omitempty"`
+	TaskInstructions       string     `json:"task_instructions,omitempty"`
+	TaskInstructionFile    string     `json:"task_instruction_file,omitempty"`
+	TaskInstructionChannel string     `json:"task_instruction_channel,omitempty"`
+	CreationID             string     `json:"creation_id,omitempty"`
+	Incarnation            string     `json:"incarnation,omitempty"`
+	TodoCreationID         string     `json:"todo_creation_id,omitempty"`
+	Pane                   string     `json:"pane,omitempty"`
+	paneRun                *time.Time // local to this node, a distinct identity per confirmed terminal launch
+	ReclaimedHerdr         bool       `json:"reclaimed_herdr,omitempty"` // routing hint only, never a live binding
 	// PersonaTab reports that Pane was opened by Persona itself (not adopted via Run Agent Here), so a herdr restart
 	// that drops pane metadata tokens can safely restore persona_tab while the Agent is live there.
 	PersonaTab        bool   `json:"persona_tab,omitempty"`
@@ -855,7 +856,12 @@ func (s *stateFile) hasGuestRoomID(roomID string) (sessionState, bool) {
 
 // storeLocked writes v as session id's record (mu held), keeping guestRooms right.
 func (s *stateFile) storeLocked(id string, v sessionState) {
-	if s.Sessions[id].GuestRoomID != v.GuestRoomID {
+	old := s.Sessions[id]
+	v.paneRun = nil
+	if v.Pane != "" && old.Pane == v.Pane && old.StartedAt.Equal(v.StartedAt) && old.Incarnation == v.Incarnation {
+		v.paneRun = old.paneRun
+	}
+	if old.GuestRoomID != v.GuestRoomID {
 		s.guestRooms = nil
 	}
 	if !v.contentTaintCleared {
@@ -922,6 +928,17 @@ func (s *stateFile) panes() map[string]string {
 	return out
 }
 
+// confirmPaneRun follows actual readiness. Neither a restored binding nor a
+// provisional start proves that this node ran the session.
+func (s *stateFile) confirmPaneRun(id, pane string, boot time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v, ok := s.Sessions[id]; ok && pane != "" && v.Pane == pane {
+		v.paneRun = &boot
+		s.Sessions[id] = v
+	}
+}
+
 func (s *stateFile) setPane(id, pane string) {
 	s.update(id, func(v *sessionState) bool {
 		if v.Pane == pane {
@@ -948,8 +965,7 @@ func (s *stateFile) forgetPane(pane string) {
 			if v.Pane != pane {
 				return false // bound to another pane since
 			}
-			v.Pane = ""
-			v.OrcaTerminal = nil
+			v.Pane, v.OrcaTerminal = "", nil
 			return true
 		})
 	}

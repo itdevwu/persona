@@ -140,6 +140,61 @@ func TestScheduleCreateKeepsAnExplicitlyListedCrossFamilyModel(t *testing.T) {
 	}
 }
 
+func TestScheduleValidationUsesAssistantCatalog(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		update          bool
+		agentOffers     bool
+		assistantOffers bool
+	}{
+		{name: "create allows an assistant-only model", assistantOffers: true},
+		{name: "create rejects an agent-only model", agentOffers: true},
+		{name: "update allows an assistant-only model", update: true, assistantOffers: true},
+		{name: "update rejects an agent-only model", update: true, agentOffers: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var c *Component
+			var f *hubST
+			if tc.update {
+				old := Task{ID: "job", Title: "Daily", Prompt: "Old prompt", Repeat: RepeatDaily, Time: "09:00", Enabled: true}
+				c, f, _ = newModelCompatibilityFixture(t, old)
+				setModel(t, c, "task.job", assistantwire.ModelBinding{Provider: "launcher.agy"})
+			} else {
+				c, f, _ = newModelCompatibilityFixture(t)
+			}
+			f.answerNode(assistantwire.DeviceLaunchersModels, func(_ string, raw json.RawMessage) (any, error) {
+				var p struct{ Purpose string }
+				_ = json.Unmarshal(raw, &p)
+				offered := tc.agentOffers
+				agent := "agy"
+				if p.Purpose == "assistant" {
+					offered = tc.assistantOffers
+					agent = "claude"
+				}
+				models := []proto.AgentModel{{ID: "gemini-test-pro", Default: true}}
+				if offered {
+					models = append(models, proto.AgentModel{ID: "claude-test-x"})
+				}
+				return proto.LauncherModels{Agent: agent, Models: models}, nil
+			})
+			launcher, model := "agy", "claude-test-x"
+			var err error
+			if tc.update {
+				err = c.validateTaskModel(t.Context(), "job", nil, &model, nil)
+			} else {
+				err = c.validateDraftTaskModel(t.Context(), "server", &launcher, &model)
+			}
+			if !tc.assistantOffers {
+				requireModelMismatch(t, err, "agy", "claude-test-x")
+				return
+			}
+			if err != nil {
+				t.Fatalf("Assistant catalog allows the model, got %v", err)
+			}
+		})
+	}
+}
+
 func TestLegacyMismatchCanBePausedDeletedOrRepaired(t *testing.T) {
 	newLegacy := func(t *testing.T) *Component {
 		c, _, _ := newModelCompatibilityFixture(t, Task{ID: "job", Title: "Daily", Prompt: "Old prompt", Repeat: RepeatDaily, Time: "09:00", Enabled: true})

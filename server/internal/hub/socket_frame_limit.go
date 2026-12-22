@@ -22,14 +22,7 @@ func (c *client) boundedSocketFrame(frame []byte) []byte {
 	}
 	hint := proto.NewSocketRecoveryHint(proto.SocketFrameUnavailable)
 	if err := json.Unmarshal(frame, &meta); err == nil {
-		switch meta.Type {
-		case "items", "item_delta", "delta", "revs":
-			hint.Code = proto.SocketItemsPageRequired
-		case "machines", "sessions", "sessions_delta", "sessions_list", "session":
-			hint.Code = proto.SocketSessionsPageRequired
-		case "hello":
-			hint.Code = proto.SocketHelloTooLarge
-		}
+		hint.Code = proto.SocketRecoveryCodeFor(meta.Type)
 		if meta.MachineID != "" && len(meta.MachineID) <= 1024 {
 			hint.MachineID = meta.MachineID
 			if len(meta.SessionID) <= 4096 {

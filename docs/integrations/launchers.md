@@ -853,9 +853,10 @@ Persona checks the effective Base URL/provider address, never the launcher name.
 | Header | Value |
 | --- | --- |
 | `X-Persona-Role` | `main` for interactive main/side chats; `leader` for direction conversations; `routine` for scheduled runs and their conversations; `task_agent` for work Agents; `background` for sorting, knowledge helpers, supervision and model health probes |
-| `X-Persona-Todo` | Linked to-do ID, when known at process start (an `agent_start` makes its to-do before the start, so its Agent names it) |
-| `X-Persona-Routine` | Scheduled-task ID, when known |
+| `X-Persona-Todo` | Linked to-do ID, when known at process start or resume (including `agent_start`, backend task launches, resumes, and checkpoint forks) |
+| `X-Persona-Routine` | Scheduled-task ID, when known (never overloaded with non-routine purpose labels) |
 | `X-Persona-Session` | Persona session ID, when known at process start/resume |
+| `X-Persona-Purpose` | Orthogonal background/helper purpose identifier (`[a-zA-Z0-9_.-]`, up to 128 bytes), such as `models.discover`, `models.probe`, `quota.check`, `launcher.check`, `extension.<id>`, or an internal helper caller |
 
 Persona's own gateway reads for extensions (quota and usage through the hub or a node) and provider tests and model
 lists are `background`. Only role enums and validated IDs enter these fields. A routine delivered into an interactive conversation has the
@@ -882,20 +883,28 @@ configuration, compact `-c...` / `-p...` options and legacy administrator provid
 Use a Persona-managed or ordinary custom Responses provider on a local CLI when attribution is required. A new Codex session's ID is allocated after startup, so its initial process may omit
 `X-Persona-Session`; a resume with a known ID can include it.
 
-Persona does not add source headers to Antigravity (`agy`) Agent requests. Managed launchers with a Gemini API key
-select `modelProvider: gemini` by default. In agy 1.5.10, both the CLI and ACP ignored `AGY_LLM_GATEWAY_HEADERS`
-when sending generation requests to `GOOGLE_GEMINI_BASE_URL`. To check attribution, inspect a
-`streamGenerateContent` POST in the gateway log. A model catalog GET can carry headers that generation omits.
+Antigravity (`agy`) managed launchers that point `GOOGLE_GEMINI_BASE_URL` at an allowlisted gateway use a fail-closed
+loopback attribution proxy (`server/internal/modelhttp/sourceproxy`) instead of relying on `AGY_LLM_GATEWAY_HEADERS`
+(which `agy` 1.5.10 ignored on `streamGenerateContent` POST requests). When `GOOGLE_GEMINI_BASE_URL` is absent or does
+not match `PERSONA_MODEL_SOURCE_HOSTS` (including native Google sign-in), Persona starts no proxy and leaves the process
+environment and channel spec untouched. When allowlisted, Persona binds a local HTTP reverse proxy on `127.0.0.1:0` with
+an opaque 20-byte random hex path prefix (`/p/<40-hex>`), rewrites `GOOGLE_GEMINI_BASE_URL` to that loopback prefix,
+appends `127.0.0.1,localhost,::1` to `NO_PROXY`/`no_proxy`, streams SSE responses immediately (`FlushInterval: -1`),
+injects the validated `X-Persona-*` headers on upstream requests, and strips them on any cross-origin redirect:
 
-Antigravity's Enterprise Gateway can send operator-configured headers on generation requests. Its headers apply
-to the whole process. Persona's ACP companion shares one process across ordinary work Agents, so setting a task ID
-there would label other Agents' requests with the same ID. For a terminal Agent, an allowlist check would need
-the effective gateway destination because administrator settings can override the URL independently of the headers.
-See Google's [Enterprise Gateway configuration and precedence](https://docs.cloud.google.com/gemini/enterprise/docs/ai-developer-tools/deploy-enterprise-gateway#settings-precedence).
+- **Terminal panes**: `personad launch` receives the node's allowlist (`model_source_hosts`) and the pane's
+  `PERSONA_MODEL_SOURCE`, runs an in-process loopback proxy as the direct parent of `agy` (inheriting stdio, forwarding
+  signals, and closing on child exit), and stays independent of `personad node` restarts.
+- **ACP companion**: the node's shared loopback proxy rewrites the per-session channel spec and attaches an isolated
+  `scope` token so concurrent attributed tasks run in separate companion pool workers without superseding each other.
+- **`model.run` warm pool and cold runs**: warm `agy acp` workers share the node's loopback proxy and reuse leases per
+  `(upstream, source, proxyEnv)`, keeping warm-pool hit rate intact per purpose while isolating distinct purposes; cold
+  runs carry `PERSONA_MODEL_SOURCE` into `personad launch` and rewrite allowlisted base URLs directly.
 
-Direct Messages, Responses and Chat Completions helpers use `background`, including helpers sent through a node.
-Cross-origin redirects strip all source fields, even when the next origin is also allowlisted. A gateway should also
-strip these fields before forwarding a request to its vendor.
+Direct Messages, Responses, Chat Completions and Gemini helpers use `background` with `X-Persona-Purpose` populated from
+the caller context (such as `models.discover`, `models.probe`, `quota.check`, `launcher.check`, or `extension.<id>`),
+including helpers sent through a node (`api_via_node`). Cross-origin redirects strip all source fields, even when the
+next origin is also allowlisted. A gateway should also strip these fields before forwarding a request to its vendor.
 
 After deployment, inspect gateway ingress logs for one interactive main chat, one direction conversation, one scheduled
 run, one work Agent from each supported launcher and one background helper. Check the role and available IDs, without
