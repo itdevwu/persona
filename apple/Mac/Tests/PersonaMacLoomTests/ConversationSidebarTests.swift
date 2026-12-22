@@ -81,6 +81,8 @@ final class ConversationSidebarTests: XCTestCase {
             {"id":"asks-task","running":false,"counts":{"needs_you":1},"tasks":[{"id":"t1","state":"needs_you"}]},
             {"id":"asks-agent","running":false,"counts":{"needs_you":0},"sessions":[
                 {"machine_id":"node","session_id":"lead","state":"","children":[{"machine_id":"node","session_id":"child","state":"needs_you"}]}]},
+            {"id":"checks","running":false,"counts":{"review":2,"user_check":1},"tasks":[{"id":"t3","state":"review"}]},
+            {"id":"reviews","running":false,"counts":{"review":1,"stuck":1},"tasks":[{"id":"t4","state":"review"}]},
             {"id":"quiet","running":false,"counts":{"needs_you":0,"waiting":1},"tasks":[{"id":"t2","state":"waiting"}],
              "sessions":[{"machine_id":"node","session_id":"done","state":""}]}
         ]}
@@ -89,14 +91,16 @@ final class ConversationSidebarTests: XCTestCase {
             Value.record(["session_id": .string("chat-\(day)"), "assistant": .bool(true),
                           "updated_at": .string("2026-01-0\(day)T11:49:02Z")])
         }
-        let older = ["asks-task", "asks-agent", "quiet", "bare"].map { id in
+        let older = ["asks-task", "asks-agent", "checks", "reviews", "quiet", "bare"].map { id in
             Value.record(["session_id": .string(id), "assistant": .bool(true), "state": .string("idle")])
         }
         let recent = rows(fields(project(expanded: tree, enabled: true, sessions: newer + older))["recent"])
         XCTAssertEqual(recent.compactMap { $0["id"]?.asString },
-                       ["chat-6", "chat-5", "chat-4", "chat-3", "chat-2", "asks-agent", "asks-task"])
-        XCTAssertEqual(recent.suffix(2).map { $0["needsYou"] }, [.int(1), .int(1)])
-        XCTAssertEqual(rows(recent.last?["tasks"]).first?["state"], .string("needs_you"))
+                       ["chat-6", "chat-5", "chat-4", "chat-3", "chat-2", "asks-agent", "asks-task", "checks"])
+        XCTAssertEqual(recent.suffix(3).map { $0["needsYou"] }, [.int(1), .int(1), .int(0)])
+        XCTAssertEqual(recent.suffix(3).map { $0["userCheck"] }, [.int(0), .int(0), .int(1)])
+        XCTAssertEqual(recent.last?["review"], .int(1))
+        XCTAssertEqual(rows(recent.suffix(2).first?["tasks"]).first?["state"], .string("needs_you"))
     }
 
     func testAgentRowsDoNotTakeThePlacementTimeForActivity() throws {
@@ -110,6 +114,36 @@ final class ConversationSidebarTests: XCTestCase {
         let worker = try XCTUnwrap(rows(rows(main["tasks"]).first?["agents"]).first)
         XCTAssertEqual(worker["updated"], .int(0))
         XCTAssertEqual(worker["state"], .string("unread"))
+    }
+
+    @MainActor
+    func testChatRowsSpeakAndHintTheirWorkWithItsNumbers() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true,"running":true,"counts":{"needs_you":3}}],
+         "conversations":[{"id":"busy","running":false,"counts":{"needs_you":2,"stuck":1,"review":3,"user_check":1}}]}
+        """#)
+        let chats = ["busy", "calm"].map { Value.record(["session_id": .string($0), "assistant": .bool(true)]) }
+        let profile = try loadBundledProfile()
+        let libraries = profile.libraries()
+        let document = try Document(data: profile.compile("sidebar", libraries: libraries).encoded())
+        let english = DefaultEnvironment(strings: profile.strings(for: ["en"]))
+        let sidebar = LoomRuntime(document: document, environment: english, libraries: libraries, trust: .app)
+        sidebar.set("conversations", project(expanded: tree, enabled: true, sessions: chats))
+        _ = sidebar.flush()
+        var spoken: [String: Value] = [:]
+        var hints: [String: String] = [:]
+        sidebar.root.forEachDescendant { node in
+            guard node.style.id.hasPrefix("chat-") else { return }
+            spoken[node.style.id] = node.style.accessibilityValue
+            hints[node.style.id] = node.style.tooltip
+        }
+        let busy = "2 need you · 1 stuck · 2 in review · 1 to verify"
+        XCTAssertEqual(spoken["chat-main"], .string("Working · 3 need you"))
+        XCTAssertEqual(hints["chat-main"], "Working · 3 need you")
+        XCTAssertEqual(spoken["chat-busy"], .string(busy))
+        XCTAssertEqual(hints["chat-busy"], busy)
+        XCTAssertEqual(hints["chat-calm"], "")
+        withExtendedLifetime(english) {}
     }
 
     func testManagerRosterKeepsOlderRunningChatAbsentFromTheMachineList() throws {

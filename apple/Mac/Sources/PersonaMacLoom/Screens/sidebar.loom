@@ -57,6 +57,14 @@ func hasState(task, state) = workState(task) == state || count(filter(task.agent
 func countState(state) = count(filter(work(), w => hasState(w.task, state))) + count(filter(looseAgents(), a => (a.agent.state ?? "") == state))
 func passes(state) = agentFilter == "all" || state == agentFilter
 func stateLabel(state) = state == "working" ? l10n("State.Working") : state == "needs_you" ? l10n("State.NeedsYou") : state == "unread" ? l10n("Sidebar.Unread") : ""
+// What a chat's row stands for in words, for VoiceOver and the pointer: the row itself draws only a dot and one number.
+func workStatus(row) = join(filter([
+    row.running == true ? l10n("Sidebar.Working") : "",
+    row.needsYou > 0 ? l10n("Sidebar.NeedsYou", row.needsYou) : "",
+    row.stuck > 0 ? l10n("Sidebar.Stuck", row.stuck) : "",
+    row.review > 0 ? l10n("Sidebar.Review", row.review) : "",
+    row.userCheck > 0 ? l10n("Sidebar.UserCheck", row.userCheck) : ""
+], word => word != ""), " · ")
 func stateInk(state) = state == "working" ? cOrange : state == "needs_you" ? cBadge : cInk3
 func dotColor(state) = state == "working" ? "#9c4700|#f0a66c" : state == "needs_you" ? "#007aff|#0a84ff" : state == "unread" ? "#30a46c|#30a46c" : "#5a5a63|#92929b"
 func ago(t) = t > 0 && now > 0 ? relativeDate(t, now) : ""
@@ -105,6 +113,7 @@ component WebItem(key, page, path, title, symbol) {
 
 component ConversationRow(row, symbol = "", badge = false) {
     let title = named(row.title, "Sidebar.UntitledChat")
+    let status = workStatus(row)
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
     let glyph = symbol != "" && !row.running && attention == 0
     HStack(spacing: glyph ? 6 : 11) {
@@ -119,7 +128,7 @@ component ConversationRow(row, symbol = "", badge = false) {
         if attention > 0 { CountBadge(n: attention) }
     }.padding(leading: 16, trailing: 12).frame(height: 33).fillWidth().background(currentChat == row.id ? cHover2 : "clear")
         .cornerRadius(8).hoverColor(cHover).onTap { if row.path != "" { emit("openPath", row.path) } }
-        .accessibilityLabel(title).accessibilitySelected(currentChat == row.id).id("chat-\(row.id)")
+        .accessibilityLabel(title).accessibilityValue(status).accessibilitySelected(currentChat == row.id).tooltip(status).id("chat-\(row.id)")
 }
 
 component AgentRow(agent, key) {
@@ -134,7 +143,7 @@ component AgentRow(agent, key) {
         if (agent.state ?? "") == "needs_you" { CountBadge(n: 1) }
         else if ago(agent.updated ?? 0) != "" { Text(ago(agent.updated ?? 0)).font(size: 11.5).color(cInk3).lineLimit(1) }
     }.padding(leading: 21 + 8 * min(3, agent.depth ?? 0), trailing: 8).frame(height: 33).fillWidth().cornerRadius(7).hoverColor(cHover)
-        .onTap { emit("openPath", agent.path) }.accessibilityLabel(title).accessibilityValue(stateLabel(agent.state ?? "")).id("agent-\(key)")
+        .onTap { emit("openPath", agent.path) }.accessibilityLabel(title).accessibilityValue(stateLabel(agent.state ?? "")).tooltip(stateLabel(agent.state ?? "")).id("agent-\(key)")
 }
 
 component TaskGroup(task, key) {
@@ -143,7 +152,8 @@ component TaskGroup(task, key) {
         HStack(spacing: 6) {
             Button { Image(isOpen(key) ? "chevron.down" : "chevron.right").frame(width: 9, height: 9).color(cInk3) }
                 .onTap { toggleWork(key) }.frame(width: 12, height: 26)
-                .accessibilityLabel(isOpen(key) ? l10n("Sidebar.CollapseWork", title) : l10n("Sidebar.ExpandWork", title)).id("fold-\(key)")
+                .accessibilityLabel(isOpen(key) ? l10n("Sidebar.CollapseWork", title) : l10n("Sidebar.ExpandWork", title))
+                .tooltip(isOpen(key) ? l10n("Sidebar.CollapseWork", title) : l10n("Sidebar.ExpandWork", title)).id("fold-\(key)")
             HStack(spacing: 6) {
                 Image("square").frame(width: 11, height: 11).color(cInk3)
                 Text(title).font(size: 12, weight: .medium).color(cInk).lineLimit(1).grow()
@@ -236,6 +246,7 @@ VStack(spacing: 0, alignment: .leading) {
                     if conversations.main != nil {
                         let main = conversations.main
                         let attention = main.needsYou + main.stuck + main.review + main.userCheck
+                        let status = workStatus(main)
                         let active = current == "persona" && (currentChat == "" || currentChat == main.id)
                         HStack(spacing: 8) {
                             PersonaAvatar(size: 18)
@@ -243,7 +254,7 @@ VStack(spacing: 0, alignment: .leading) {
                             if attention > 0 { CountBadge(n: attention) }
                         }.padding(leading: 8, trailing: 8).frame(height: 32).fillWidth().background(active ? cHover2 : "clear").cornerRadius(7)
                             .hoverColor(cHover).onTap { if main.path != "" { emit("openPath", main.path) } }
-                            .accessibilityLabel(l10n("Sidebar.MainChat")).accessibilitySelected(active).margin(top: 2).id("chat-\(main.id)")
+                            .accessibilityLabel(l10n("Sidebar.MainChat")).accessibilityValue(status).accessibilitySelected(active).tooltip(status).margin(top: 2).id("chat-\(main.id)")
                     } else {
                         NavItem(route: "persona", title: l10n("Nav.Persona"), symbol: "bubble.left.and.bubble.right")
                     }

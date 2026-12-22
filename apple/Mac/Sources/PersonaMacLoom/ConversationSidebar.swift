@@ -153,8 +153,10 @@ public enum ConversationSidebar {
             for (index, item) in recent.enumerated() {
                 let isDirection = orthogonal && directionIDs.contains(item.id)
                 let group = (isDirection ? directionHomeByID[item.id] : nil) ?? groupByID[item.id] ?? ["id": .string(item.id)]
-                // The Agents tree and its counts read these rows, so a chat with work that needs the user stays.
-                let attention = requests(group, agents: isDirection ? [] : sessionAgents(group), isDirection: isDirection) > 0
+                // The Agents tree and its counts read these rows, so a chat with work that needs the user, or that
+                // waits for their check, stays.
+                let attention = userChecks(group) > 0
+                    || requests(group, agents: isDirection ? [] : sessionAgents(group), isDirection: isDirection) > 0
                 if index < 5 || item.id == current || running(group) || attention || item.chat["state"]?.asString == "working" {
                     if let value = row(group, chat: item.chat, kind: .recent, isDirection: isDirection) { recentRows.append(value) }
                 }
@@ -225,7 +227,7 @@ public enum ConversationSidebar {
         // Session metadata exposes only a scalar. Its anonymous requests may already be counted in the tree.
         let needsYou = kind == .main ? max(treeNeedsYou, direct) : treeNeedsYou
         let review = count(counts["review"])
-        let userCheck = count(counts["user_check"])
+        let userCheck = userChecks(home)
         let chatTitle = nonblank(chat?["title"])
         let treeTitle = nonblank(home["name"])
         let title = directionRow ? (treeTitle ?? chatTitle) : ((kind == .recent || kind == .pinned) ? chatTitle ?? treeTitle : treeTitle ?? chatTitle)
@@ -243,6 +245,9 @@ public enum ConversationSidebar {
     private static func sessionAgents(_ home: Fields) -> [Value] {
         (home["sessions"]?.asList ?? []).flatMap { agentRows($0.sidebarFields, depth: 0) }
     }
+
+    /// Work the supervisor accepted that waits for the user's own check; the hub counts it in `review` too.
+    private static func userChecks(_ home: Fields) -> Int { count(home["counts"]?.sidebarFields["user_check"]) }
 
     /// What needs the user in a home: its to-dos, and for a chat also the Agents under it outside any to-do.
     private static func requests(_ home: Fields, agents: [Value], isDirection: Bool) -> Int {
