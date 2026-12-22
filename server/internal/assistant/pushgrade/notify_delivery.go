@@ -87,6 +87,11 @@ func Missed(res assistantwire.NotifyResult) string {
 	return MissedNoDevice
 }
 
+// Delivered reports whether res answers for a notice actually handed to a device route: a positive device
+// count, or an older hub that does not report device counts. Queued, held, muted, cooldown, kept-only,
+// filtered and no-device outcomes did not reach a device and must not count as a pushed card.
+func Delivered(res assistantwire.NotifyResult) bool { return Missed(res) == "" }
+
 // AnswerText is notify_user's result for the model, in the user's language l: dispatched to how many devices
 // (asynchronous delivery not yet confirmed), held by push grading or attention mode (not re-pushed or auto-added to
 // briefings), kept until a device or the hub is back, or received by nothing, and then where its copies to the chat

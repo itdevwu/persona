@@ -1,6 +1,6 @@
 // Package notifygate is the assistant's decision-rights gate for notify_user and phone_notify: which of those calls
 // may ring the phone when push grading is off (an owner decision, an owner-subscribed scheduled or watch task, a
-// one-time owner_quote verified against the owner's own recent words, an uncapped P0), the same gate under push
+// verified scheduled briefing, a one-time owner_quote verified against the owner's own recent words), the same gate under push
 // grading and attention mode for phone_notify, the conversations whose scheduled tasks are internal, the gate
 // arguments the phone's phone_notify schema gains and the answer a held phone_notify gives. It also holds what the
 // gate reads of the owner's quiet: the hub's low-distraction switch (push_quiet.go) and a track's push_cap
@@ -46,6 +46,9 @@ type Host interface {
 	QuoteConsumed(ctx context.Context, token string, now time.Time) bool
 	// Schedule is the assistant's schedule: its tasks, live rounds and run history.
 	Schedule() *schedule.Component
+	// ScheduledBriefingTurn says whether the turn under way in session on machine is a verified scheduled
+	// briefing's own first turn.
+	ScheduledBriefingTurn(ctx context.Context, machine, session string) bool
 	// TaskOrigin is the scheduled task conversation session was opened for, when it was recorded on machine (or
 	// either machine is unknown); "" otherwise and while the origins cannot be read.
 	TaskOrigin(machine, session string) string

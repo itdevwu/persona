@@ -459,13 +459,14 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			})
 			return "Quiet hours are active for this internal autopull turn: non-P0 notifications are suppressed and nothing was sent to the user or chat channels. Finish silently with supervision_finish(visibility=\"silent\", ...) or use a native approval card only if an owner decision is required.", nil
 		}
-		// An explicit call replaces the turn-end push; its track still caps the urgency.
+		// An explicit call replaces the turn-end push; its track still caps the urgency, and the gate's level
+		// (including a downgraded unverified P0) is what reaches the hub.
 		decision := s.classifyNotifyAlert(ctx, machine, self, a.PushLevel, a.OwnerQuote, cardNotifyUser, time.Now())
 		notifID := "ntf_" + randomHex(8)
 		suppressWake := s.inDeliveryFollowupTurn(self)
 		res, err := s.pushResult(withCard(ctx, decision.CardSource), Notification{ID: notifID, Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
-			Asked: true, Level: a.PushLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space, GateClass: decision.GateClass,
-			ScheduledBriefing: s.schedule().ScheduledBriefingTurn(ctx, machine, self)})
+			Asked: true, Level: decision.CappedLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space, GateClass: decision.GateClass,
+			ScheduledBriefing: decision.ScheduledBriefing})
 		if res.Held && decision.HeldReason != "" &&
 			(res.Reason == assistantwire.PushHeldDecisionGate ||
 				decision.HeldReason == assistantwire.PushHeldDecisionGateQuoteUnverified ||
@@ -473,7 +474,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			res.Reason = decision.HeldReason
 		}
 		// Account even when the request or the later promotion fails; on success let channel copies finish first.
-		entry := notificationEntry{id: notifID, pushLevel: a.PushLevel, kind: assistantwire.NotificationKindNotifyUser, source: decision.CardSource,
+		entry := notificationEntry{id: notifID, pushLevel: decision.CappedLevel, kind: assistantwire.NotificationKindNotifyUser, source: decision.CardSource,
 			title: a.Title, body: a.Body, machineID: machine, sessionID: self, space: space, spaceKnown: spaceKnown,
 			held: res.Held, heldReason: res.Reason, deliverySuppressWake: suppressWake}
 		missed := pushgrade.Missed(res)

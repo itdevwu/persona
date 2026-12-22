@@ -306,6 +306,7 @@ func (b *BusHub) handOver(ctx context.Context) error {
 			if err := s.notifyLog().SettleOutbox(ctx, res.Notifications); err != nil {
 				return err
 			}
+			s.settleCardOutbox(ctx, res.Notifications)
 		}
 		if err := o.store.OutboxDone(ctx, append(stale, res.Done...)); err != nil {
 			return err

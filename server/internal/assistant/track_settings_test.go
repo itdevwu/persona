@@ -104,11 +104,11 @@ func TestTrackKindSettingsTakeEffect(t *testing.T) {
 			t.Errorf("push %d: level %q, want %q", i, p[i].Level, want)
 		}
 	}
-	// The main conversation's notify_user keeps its level.
+	// The main conversation's unverified P0 notify_user is also downgraded to P1 and held by the gate.
 	if _, isErr := spaceTool(t, s, "work-0000-0000", "notify_user", `{"title":"qa build","body":"all green","push_level":"P0"}`); isErr {
 		t.Fatal("main notify_user")
 	}
-	if p := f.pushed(); len(p) != 4 || p[3].Level != assistantwire.LevelP0 {
+	if p := f.pushed(); len(p) != 4 || p[3].Level != assistantwire.LevelP1 || p[3].GateClass != assistantwire.PushGateSilent {
 		t.Errorf("the main conversation's push: %+v", p)
 	}
 	// A turn's finished push stays at the P2 the hub derives; a card keeps its level.

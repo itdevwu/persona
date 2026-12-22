@@ -40,6 +40,7 @@ type fakeHost struct {
 	watching      map[string]bool   // session -> running an owner-created external watch's wake
 	taskOrigins   map[string]string // session -> the task it was opened for
 	consumed      map[string]bool   // owner quote tokens used up
+	briefingTurn  bool              // session is a verified scheduled briefing's first turn
 }
 
 var _ Host = (*fakeHost)(nil)
@@ -56,6 +57,8 @@ func newFakeHost(t *testing.T) *fakeHost {
 		consumed:     map[string]bool{},
 	}
 }
+
+func (h *fakeHost) ScheduledBriefingTurn(context.Context, string, string) bool { return h.briefingTurn }
 
 func (h *fakeHost) gate() *Component {
 	return New(h, &h.quiet, testScheduledCard, testOwnerAskedCard, testRunLead)

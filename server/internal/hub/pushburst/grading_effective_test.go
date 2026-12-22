@@ -227,10 +227,11 @@ func TestGradingEffectiveMatchesLegacyDefaults(t *testing.T) {
 		if !evalSub.Allow || evalSub.EffectiveLevel != assistantwire.LevelP0 {
 			t.Fatalf("disabled layer muted subscribed main conversation during fragment mode: %+v", evalSub)
 		}
+		// A self-declared P0 without a verified gate class is downgraded to P1 and held as fragment_batch.
 		explicitP0 := Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, Manager: assistantwire.AssistantID}
 		eval2 := EvaluateGradingDecision(now, effCfg, baseCfg, fragment, nil, explicitP0)
-		if !eval2.Allow || eval2.EffectiveLevel != assistantwire.LevelP0 {
-			t.Fatalf("disabled layer capped explicit P0 during fragment mode: %+v", eval2)
+		if eval2.Allow || eval2.EffectiveLevel != assistantwire.LevelP1 || eval2.Reason != assistantwire.AttentionReasonFragmentBatch {
+			t.Fatalf("unverified P0 during fragment mode: %+v, want held P1 fragment_batch", eval2)
 		}
 	})
 }
@@ -246,6 +247,55 @@ func TestGradingLegacyReasonAdapter(t *testing.T) {
 	for neutral, legacy := range cases {
 		if got := LegacyGradingReason(neutral); got != legacy {
 			t.Errorf("LegacyGradingReason(%q) = %q, want %q", neutral, got, legacy)
+		}
+	}
+}
+
+func TestDecisionGateHeldReasonBlocksUnverifiedNotifyUserP0(t *testing.T) {
+	cases := []struct {
+		name   string
+		policy Policy
+		want   string
+	}{
+		{"asked notify_user P0 without gate class", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true}, assistantwire.PushHeldDecisionGate},
+		{"asked notify_user P0 silent gate", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, GateClass: assistantwire.PushGateSilent}, assistantwire.PushHeldDecisionGate},
+		{"asked notify_user P0 subscribed", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, GateClass: assistantwire.PushGateSubscribed}, ""},
+		{"asked notify_user P0 decision", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, GateClass: assistantwire.PushGateDecision}, ""},
+		{"asked notify_user P0 urgent server source", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, GateClass: assistantwire.PushGateUrgent}, ""},
+		{"system alert", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP2, System: true}, ""},
+		{"decision card P0", Policy{Kind: assistantwire.NotifyInput, Level: assistantwire.LevelP0, GateClass: assistantwire.PushGateDecision}, ""},
+		{"notify_user P1 without gate class", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP1, Asked: true}, assistantwire.PushHeldDecisionGate},
+		{"direct HTTP notify P0 not asked", Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DecisionGateHeldReason(tc.policy); got != tc.want {
+				t.Fatalf("DecisionGateHeldReason = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestGradingDowngradesUnverifiedNotifyUserP0(t *testing.T) {
+	now := time.Date(2026, 1, 2, 10, 0, 0, 0, time.UTC)
+	cfg := gradingEffectiveConfig(t, `{"version":1,"enabled":true}`)
+	off := gradingEffectiveConfig(t, `{"version":1,"enabled":false}`)
+	normal := assistantwire.Attention{Mode: assistantwire.AttentionNormal}
+	unverified := Policy{Kind: assistantwire.NotifyPush, Level: assistantwire.LevelP0, Asked: true, Manager: assistantwire.AssistantID}
+	if got := EvaluateGradingEffective(now, cfg, unverified, nil); got.Allow || got.Level != assistantwire.LevelP1 || got.Reason != OutcomeHeld {
+		t.Fatalf("unverified P0 effective = %+v, want held P1", got)
+	}
+	if got := EvaluateGradingDecision(now, cfg, cfg, normal, nil, unverified); got.Allow || got.EffectiveLevel != assistantwire.LevelP1 || got.LiveReason != LegacyReasonP1 {
+		t.Fatalf("unverified P0 decision = %+v, want held P1", got)
+	}
+	if got := EvaluateGradingDecision(now, off, off, normal, nil, unverified); got.Allow || got.Reason != assistantwire.PushHeldDecisionGate || got.EffectiveLevel != assistantwire.LevelP1 {
+		t.Fatalf("unverified P0 with grading off = %+v, want decision gate hold", got)
+	}
+	for _, gc := range []assistantwire.PushGateClass{assistantwire.PushGateSubscribed, assistantwire.PushGateDecision, assistantwire.PushGateUrgent} {
+		verified := unverified
+		verified.GateClass = gc
+		if got := EvaluateGradingDecision(now, cfg, cfg, normal, nil, verified); !got.Allow || got.EffectiveLevel != assistantwire.LevelP0 {
+			t.Fatalf("verified P0 gate=%s: %+v, want allow P0", gc, got)
 		}
 	}
 }

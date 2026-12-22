@@ -93,11 +93,38 @@ func LevelFor(kind, given string) string {
 	}
 }
 
+// notifyUserP0Unverified reports whether p claims P0 urgency from model self-report rather than a server-verified
+// decision, subscription, urgent source, system alert, or scheduled briefing. Such a claim is downgraded to P1 and
+// held by the gate instead of bypassing the decision-rights gate or push grading.
+func notifyUserP0Unverified(p Policy) bool {
+	if p.Kind != assistantwire.NotifyPush || !p.Asked || p.System || p.ScheduledBriefing || p.Level != assistantwire.LevelP0 {
+		return false
+	}
+	switch p.GateClass {
+	case assistantwire.PushGateDecision, assistantwire.PushGateSubscribed, assistantwire.PushGateUrgent:
+		return false
+	}
+	return true
+}
+
+func policyInputLevel(p Policy) string {
+	level := NormalizeLevel(LevelFor(p.Kind, p.Level))
+	if p.System {
+		level = assistantwire.LevelP0
+	} else if p.Done && p.Level == "" {
+		level = assistantwire.LevelP2
+	}
+	if notifyUserP0Unverified(p) {
+		level = assistantwire.LevelP1
+	}
+	return level
+}
+
 // DecisionGateHeldReason returns the held reason when push grading and owner attention modes are off
 // and the push does not qualify under the default "only ring what needs the owner" gate (owner
-// decisions, owner-subscribed alerts/reminders, or P0).
+// decisions, owner-subscribed alerts/reminders, server-verified urgent sources, or system alerts).
 func DecisionGateHeldReason(p Policy) string {
-	if p.System || p.Level == assistantwire.LevelP0 {
+	if p.System {
 		return ""
 	}
 	switch p.GateClass {
@@ -107,8 +134,8 @@ func DecisionGateHeldReason(p Policy) string {
 		return assistantwire.PushHeldDecisionGate
 	}
 	// Empty GateClass (older manager, extension /api/v1/notify, or direct hub caller): fail closed for
-	// explicit notify_user alerts without P0 while preserving cards, done/water alerts, and HTTP
-	// /api/v1/notify.
+	// explicit notify_user alerts, including a self-declared P0, while preserving cards, done/water
+	// alerts, and HTTP /api/v1/notify.
 	if p.Kind == assistantwire.NotifyPush && p.Asked {
 		return assistantwire.PushHeldDecisionGate
 	}
@@ -124,12 +151,16 @@ func EvaluateGradingEffective(
 	policy Policy,
 	lastAlert map[string]time.Time,
 ) GradingOutcome {
-	level := NormalizeLevel(LevelFor(policy.Kind, policy.Level))
-	if policy.System {
-		level = assistantwire.LevelP0
-	} else if policy.Done && policy.Level == "" {
-		level = assistantwire.LevelP2
-	}
+	return evaluateGradingWithLevel(now, cfg, policy, policyInputLevel(policy), lastAlert)
+}
+
+func evaluateGradingWithLevel(
+	now time.Time,
+	cfg GradingEffective,
+	policy Policy,
+	level string,
+	lastAlert map[string]time.Time,
+) GradingOutcome {
 	outcome := GradingOutcome{Allow: true, Level: level}
 	if policy.System || policy.ScheduledBriefing || !cfg.Enabled {
 		return outcome
@@ -286,12 +317,7 @@ func EvaluateGradingDecision(
 	lastAlert map[string]time.Time,
 	policy Policy,
 ) GradingEvaluation {
-	inputLevel := NormalizeLevel(LevelFor(policy.Kind, policy.Level))
-	if policy.System {
-		inputLevel = assistantwire.LevelP0
-	} else if policy.Done && policy.Level == "" {
-		inputLevel = assistantwire.LevelP2
-	}
+	inputLevel := policyInputLevel(policy)
 
 	// A scheduled briefing's first-turn notify_user or its finished push is the delivery of the
 	// briefing itself: push grading, including active attention modes, must not hold or silence it.
@@ -353,6 +379,9 @@ func EvaluateGradingDecision(
 		if policy.DerivedLevel {
 			explicit = ""
 		}
+		if notifyUserP0Unverified(policy) {
+			explicit = inputLevel
+		}
 		baseLevel = ApplyNotifyUserLevel(baseCfg, attn.Active(), policy.MainConv, explicit, inputLevel, policy.GateClass)
 		effectiveLevel = ApplyNotifyUserLevel(cfg, attn.Active(), policy.MainConv, explicit, inputLevel, policy.GateClass)
 	}
@@ -396,7 +425,7 @@ func EvaluateGradingDecision(
 		if cfg.Enabled {
 			evalPolicy := policy
 			evalPolicy.Level = effectiveLevel
-			outcome := EvaluateGradingEffective(now, cfg, evalPolicy, lastAlert)
+			outcome := evaluateGradingWithLevel(now, cfg, evalPolicy, effectiveLevel, lastAlert)
 			if !outcome.Allow {
 				return GradingEvaluation{
 					Allow:          false,
@@ -437,7 +466,7 @@ func EvaluateGradingDecision(
 
 	evalPolicy := policy
 	evalPolicy.Level = effectiveLevel
-	outcome := EvaluateGradingEffective(now, cfg, evalPolicy, lastAlert)
+	outcome := evaluateGradingWithLevel(now, cfg, evalPolicy, effectiveLevel, lastAlert)
 	if outcome.Allow {
 		return GradingEvaluation{
 			Allow:          true,

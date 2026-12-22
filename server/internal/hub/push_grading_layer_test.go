@@ -653,10 +653,10 @@ func TestPushGradingPreviewMatchesDeliveryAndWritesZeroState(t *testing.T) {
 		t.Fatalf("preview 3 (dedup hit) = %+v", d3)
 	}
 
-	// 4. Previewing a fresh P0 key returns allow=true AND does NOT record it into gradingLastAlert.
+	// 4. Previewing a fresh unverified P0 key is held at P1 AND does NOT record it into gradingLastAlert.
 	d4 := previewGradingHTTP(t, h, extA, `{"notification":{"kind":"assistant","level":"P0","related_key":"pr:never-sent"}}`)
-	if !d4.Allow || d4.EffectiveLevel != assistantwire.LevelP0 {
-		t.Fatalf("preview 4 (fresh P0) = %+v", d4)
+	if d4.Allow || !d4.Held || d4.EffectiveLevel != assistantwire.LevelP1 || d4.LiveReason != interceptReasonP1 {
+		t.Fatalf("preview 4 (fresh unverified P0) = %+v", d4)
 	}
 
 	// 5. Main conversation level-less unrequested notify_user stays P1 (held), while gate_class="subscribed" promotes to P0.

@@ -49,7 +49,7 @@ func TestClassifyRingsOnlyForOwnerSubscribedOrUrgentCalls(t *testing.T) {
 		{"conversation opened for a task", "box", "fresh-chat", "", assistantwire.PushGateSubscribed, testScheduledCard, "", ""},
 		{"live round", "box", "user-chat", "", assistantwire.PushGateSubscribed, testScheduledCard, "", ""},
 		{"external watch", "box", "watch-chat", "", assistantwire.PushGateSubscribed, testScheduledCard, "", ""},
-		{"uncapped P0", "box", "side-chat", assistantwire.LevelP0, assistantwire.PushGateUrgent, "notify_user", assistantwire.LevelP0, ""},
+		{"uncapped P0 without verified source", "box", "side-chat", assistantwire.LevelP0, assistantwire.PushGateSilent, "notify_user", assistantwire.LevelP1, assistantwire.PushHeldDecisionGate},
 		{"P0 under a P1 cap", "box", "quiet-track", assistantwire.LevelP0, assistantwire.PushGateSilent, "notify_user", assistantwire.LevelP1, assistantwire.PushHeldDecisionGate},
 		{"a P2 cap before the task", "box", "silent-track", "", assistantwire.PushGateSilent, "notify_user", assistantwire.LevelP2, assistantwire.PushHeldDecisionGate},
 		{"nothing", "box", "side-chat", "", assistantwire.PushGateSilent, "notify_user", "", assistantwire.PushHeldDecisionGate},
@@ -164,9 +164,9 @@ func TestClassifyVerifiesAnOwnerQuoteOnce(t *testing.T) {
 	if logs := strings.Join(h.Logs(), "\n"); !strings.Contains(logs, "verify notify owner_quote") {
 		t.Errorf("the failed read is not logged: %q", logs)
 	}
-	// An uncapped P0 still rings when its quote fails.
-	if d := g.Classify(ctx, "box", "dot-chat", assistantwire.LevelP0, "deploy to staging", "notify_user", now); d.GateClass != assistantwire.PushGateUrgent {
-		t.Errorf("P0 with an unverified quote: Classify = %+v, want urgent", d)
+	// A P0 with an unverified quote is still held, keeping the quote rejection reason and downgraded to P1.
+	if d := g.Classify(ctx, "box", "dot-chat", assistantwire.LevelP0, "deploy to staging", "notify_user", now); d.GateClass != assistantwire.PushGateSilent || d.CappedLevel != assistantwire.LevelP1 || d.HeldReason != assistantwire.PushHeldDecisionGateQuoteUnverified {
+		t.Errorf("P0 with an unverified quote: Classify = %+v, want silent P1 with quote unverified", d)
 	}
 }
 
@@ -293,4 +293,38 @@ func TestAugmentPhoneNotifyToolsAddsGateArgs(t *testing.T) {
 	}
 	checkPushLevelDesc("phone_notify", got[0].InputSchema)
 	checkPushLevelDesc("notify_user", prompts.Tool("notify_user", "").InputSchema)
+}
+
+// A verified scheduled briefing turn is a category-7 subscribed source and may ring even with an explicit P0;
+// the same P0 from an ordinary turn stays held at P1 with no P0 bypass.
+func TestClassifyStampsVerifiedScheduledBriefingAndHoldsUnreferencedP0(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC()
+	h := newFakeHost(t)
+	h.briefingTurn = true
+	g := h.gate()
+	for _, c := range []struct {
+		name, hidden string
+		level        string
+	}{
+		{"briefing empty level", "", ""},
+		{"briefing explicit P0", assistantwire.LevelP0, ""},
+	} {
+		d := g.Classify(ctx, "box", "briefing-chat", c.level, "", "notify_user", now)
+		if d.GateClass != assistantwire.PushGateSubscribed || d.CardSource != testScheduledCard || d.HeldReason != "" || d.CappedLevel != c.level || !d.ScheduledBriefing {
+			t.Errorf("%s: Classify = %+v, want subscribed scheduled card at level %q with briefing stamp", c.name, d, c.level)
+		}
+	}
+	allow, held, d := g.EvaluatePhoneNotify(ctx, "box", "briefing-chat", "", assistantwire.LevelP0, "", now)
+	if !allow || held != "" || d.CardSource != testScheduledCard || d.CappedLevel != assistantwire.LevelP0 || !d.ScheduledBriefing {
+		t.Fatalf("verified briefing phone_notify: allow=%v held=%q decision=%+v", allow, held, d)
+	}
+
+	h.briefingTurn = false
+	cfg := assistantwire.DefaultPushGradingEffective()
+	h.SetHello(assistantwire.Hello{QuietPush: true, PushGrading: &assistantwire.PushGradingSnapshot{Effective: cfg, Base: cfg}})
+	allow, held, d = g.EvaluatePhoneNotify(ctx, "box", "ordinary-chat", "", assistantwire.LevelP0, "", now)
+	if allow || held == "" || d.GateClass != assistantwire.PushGateSilent || d.CappedLevel != assistantwire.LevelP1 || d.ScheduledBriefing {
+		t.Fatalf("unreferenced P0 phone_notify under push grading: allow=%v held=%q decision=%+v, want held P1 silent", allow, held, d)
+	}
 }

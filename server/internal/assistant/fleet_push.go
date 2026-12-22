@@ -518,7 +518,7 @@ func (s *Service) deliverCardThen(source string, n Notification, after func(ctx 
 			s.logf("assistant: push: %v", err)
 		} else {
 			// Off the caller's way, no lock of theirs is held: the owner may be read from the to-dos.
-			s.noteCardOwnerResult(ctx, source, s.supervisingOwner(ctx, n), res)
+			s.noteCardOwnerResult(ctx, source, s.supervisingOwner(ctx, n), n.ID, res)
 		}
 		if after != nil {
 			after(ctx, res, err)
