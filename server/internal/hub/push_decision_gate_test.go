@@ -599,8 +599,8 @@ func TestMainConversationNotifyUserGateWhenPushGradingOn(t *testing.T) {
 	for _, rec := range notifs {
 		byTitle[rec.Title] = rec
 	}
-	if rec := byTitle["Main progress"]; !rec.Held || rec.HeldReason != interceptReasonP1 {
-		t.Fatalf("Main progress notification = %+v, want Held=true HeldReason=%q", rec, interceptReasonP1)
+	if rec, unverified := byTitle["Main progress"], byTitle["Service down"]; !rec.Held || rec.HeldReason != interceptReasonP1 || !unverified.Held || unverified.HeldReason != assistantwire.PushHeldDecisionGate {
+		t.Fatalf("Main progress = %+v, Service down = %+v, want held ln_p1_held and decision_gate", rec, unverified)
 	}
 	if rec := byTitle["Forged main quote"]; !rec.Held || rec.HeldReason != assistantwire.PushHeldDecisionGateQuoteUnverified {
 		t.Fatalf("Forged main quote notification = %+v, want Held=true HeldReason=%q", rec, assistantwire.PushHeldDecisionGateQuoteUnverified)
@@ -612,9 +612,6 @@ func TestMainConversationNotifyUserGateWhenPushGradingOn(t *testing.T) {
 		if rec := byTitle[rang]; rec.Held {
 			t.Fatalf("ringing notification %q unexpectedly marked Held=true (%q)", rang, rec.HeldReason)
 		}
-	}
-	if rec := byTitle["Service down"]; !rec.Held || rec.HeldReason != assistantwire.PushHeldDecisionGate {
-		t.Fatalf("Service down notification = %+v, want Held=true HeldReason=%q", rec, assistantwire.PushHeldDecisionGate)
 	}
 
 	// 8. Explicit owner hub.push_grading override notify_user.main="P0" takes precedence over built-in P1 default.
