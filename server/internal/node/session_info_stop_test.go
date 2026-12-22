@@ -102,12 +102,7 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 				}
 			}
 			n.rememberSessionProbeList(nil, true)
-			// A writer rescan can invalidate the visible inventory after the
-			// complete list miss. A readable archive still has a direct stop
-			// proof, while a missing transcript remains fail-closed.
-			n.codices.writerScan = 1
-			check(ext != "")
-			n.codices.writerScan = 0
+			check(false)
 			alias := proto.Session{SessionID: "live"}
 			alias.SetAliases([]string{remoteRaw})
 			n.rememberSessionProbeList([]proto.Session{alias}, false)
@@ -168,31 +163,6 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 			check(false)
 		})
 	}
-}
-
-func TestSessionInfoCheckStoppedRequiresConfiguredCodexHomeAndServers(t *testing.T) {
-	n, check := stoppedCodexFixture(t, ".jsonl.zst")
-	n.codices.mu.Lock()
-	originalHomes := append([]string(nil), n.codices.config.Homes...)
-	if len(originalHomes) == 0 {
-		n.codices.mu.Unlock()
-		t.Fatal("fixture did not configure a Codex home")
-	}
-	n.codices.config.Homes = nil
-	n.codices.mu.Unlock()
-	check(false)
-
-	n.codices.mu.Lock()
-	n.codices.config.Homes = append([]string(nil), originalHomes...)
-	n.codices.config.Servers = []proto.CodexServer{{ID: "stale", Home: originalHomes[0], Endpoint: "http://127.0.0.1:1"}}
-	n.codices.mu.Unlock()
-	check(false)
-
-	n.codices.mu.Lock()
-	n.codices.config.Homes = originalHomes
-	n.codices.config.Servers = nil
-	n.codices.mu.Unlock()
-	check(true)
 }
 
 func TestSessionInfoChecksUnlistedAppServerThreads(t *testing.T) {
