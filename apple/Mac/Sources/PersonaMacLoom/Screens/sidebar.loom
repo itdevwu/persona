@@ -13,7 +13,7 @@ state inboxCount = 0
 state todosCount = 0
 state link = "connecting"
 state hubName = ""
-state conversations = ["main": nil, "directions": [], "pinned": [], "recent": []]
+state conversations = ["main": nil, "directions": [], "pinned": [], "recent": [], "chatTotal": nil]
 state directionMarkVisible = false
 state openWork = []
 state sidebarOmitted = []
@@ -23,6 +23,8 @@ state chromeInset = 0
 state now = 0
 state machinesHint = ""
 state moreOpen = false
+// The More page the user folded the section on: it opens by itself again on another one.
+state moreFoldedOn = ""
 state agentFilter = "all"
 
 let morePages = ["machines", "kb", "starred", "routines", "settings"]
@@ -38,7 +40,12 @@ func toggleWork(id) {
 }
 // The machine page belongs to Resources.
 func sel(route) = current == route || (route == "machines" && current == "machine")
-func moreShown() = moreOpen || indexOf(morePages, current) >= 0 || current == "machine"
+func moreShown() = moreOpen || (moreFoldedOn != current && (indexOf(morePages, current) >= 0 || current == "machine"))
+func toggleMore() {
+    let shown = moreShown()
+    moreOpen = !shown
+    moreFoldedOn = shown ? current : ""
+}
 func chats() = filter([conversations.main] + (conversations.directions ?? []) + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
 func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task => ["key": "chat-\(row.id)-\(task.id)", "task": task]))
 func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
@@ -81,13 +88,16 @@ component NavItem(route, title, symbol, badge = 0, indent = 0, hint = "") {
     }
 }
 
-// A page the app has no native screen for: it opens in the browser.
-component WebItem(key, path, title, symbol) {
-    HStack(spacing: 8) {
-        Image(symbol).frame(width: 14, height: 14).color(cNav)
-        Text(title).font(size: 13).color(cNav).lineLimit(1).grow()
-    }.padding(h: 8).frame(height: 32).fillWidth().cornerRadius(7).hoverColor(cHover).margin(leading: 12)
-        .onTap { emit("openPath", path) }.accessibilityLabel(title).id("web-\(key)")
+// A page the app has no native screen for: it opens in the browser. `page` is its key in the hub's navigation
+// preferences, so a page the user hid stays hidden here too.
+component WebItem(key, page, path, title, symbol) {
+    if showsEntry(page) {
+        HStack(spacing: 8) {
+            Image(symbol).frame(width: 14, height: 14).color(cNav)
+            Text(title).font(size: 13).color(cNav).lineLimit(1).grow()
+        }.padding(h: 8).frame(height: 32).fillWidth().cornerRadius(7).hoverColor(cHover).margin(leading: 12)
+            .onTap { emit("openPath", path) }.accessibilityLabel(title).id("web-\(key)")
+    }
 }
 
 component ConversationRow(row, symbol = "", badge = false) {
@@ -198,14 +208,14 @@ VStack(spacing: 0, alignment: .leading) {
                 Image(moreShown() ? "chevron.down" : "chevron.right").frame(width: 11, height: 11).color(cNav)
                 Text(l10n("Sidebar.More")).font(size: 13, weight: .medium).color(cNav).grow()
             }.padding(leading: 11, trailing: 8).frame(height: 32).fillWidth().cornerRadius(7).hoverColor(cHover)
-                .onTap { moreOpen = !moreShown() }.accessibilityLabel(l10n("Sidebar.More")).id("nav-more")
+                .onTap { toggleMore() }.accessibilityLabel(l10n("Sidebar.More")).id("nav-more")
             if moreShown() {
-                WebItem(key: "health", path: "/health", title: l10n("Nav.Health"), symbol: "heart")
-                WebItem(key: "board", path: "/workspace-board", title: l10n("Nav.Board"), symbol: "square.stack.3d.up")
-                WebItem(key: "reviews", path: "/review-center", title: l10n("Nav.Reviews"), symbol: "doc")
+                WebItem(key: "health", page: "health", path: "/health", title: l10n("Nav.Health"), symbol: "heart")
+                WebItem(key: "board", page: "workspace-board", path: "/workspace-board", title: l10n("Nav.Board"), symbol: "square.stack.3d.up")
+                WebItem(key: "reviews", page: "review-center", path: "/review-center", title: l10n("Nav.Reviews"), symbol: "doc")
                 NavItem(route: "routines", title: l10n("Nav.Routines"), symbol: "clock", indent: 12)
                 NavItem(route: "kb", title: l10n("Nav.Knowledge"), symbol: "book.closed", indent: 12)
-                WebItem(key: "meetings", path: "/meetings", title: l10n("Nav.Meetings"), symbol: "person.2")
+                WebItem(key: "meetings", page: "meetings", path: "/meetings", title: l10n("Nav.Meetings"), symbol: "person.2")
                 NavItem(route: "machines", title: l10n("Nav.Machines"), symbol: "display", indent: 12, hint: machinesHint)
                 NavItem(route: "starred", title: l10n("Nav.Starred"), symbol: "star", indent: 12)
                 NavItem(route: "settings", title: l10n("Nav.Settings"), symbol: "gearshape", indent: 12)
@@ -255,8 +265,9 @@ VStack(spacing: 0, alignment: .leading) {
                             Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
                             Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
                             Spacer()
-                            Text("\(count(directions) + count(pinned) + count(recent) + (conversations.main != nil ? 1 : 0))").font(size: 10.5, weight: .medium).color(cInk3)
-                        }.padding(h: 12).frame(height: 32).fillWidth().onTap { emit("navigate", "persona") }.id("all-chats")
+                            // The hub's own total: the rows here are only a window of the chats. Older hubs send none.
+                            if conversations.chatTotal != nil { Text("\(conversations.chatTotal)").font(size: 10.5, weight: .medium).color(cInk3).id("all-chats-total") }
+                        }.padding(h: 12).frame(height: 32).fillWidth().onTap { emit("openPath", "/history") }.id("all-chats")
                     }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 10)
                 }.border(cLine, top: 1).margin(top: 8).fillWidth()
             }

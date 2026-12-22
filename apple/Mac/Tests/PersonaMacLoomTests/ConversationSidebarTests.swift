@@ -66,6 +66,15 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(rows(task["agents"]).map { $0["path"] }, [.string("/s/node/agent%2Fone")])
     }
 
+    func testChatTotalIsTheManagersOwnAndAbsentFromAnOlderHub() throws {
+        let counted = try value(#"{"sidebar":{"unarchived_chat_count":42}}"#)
+        XCTAssertEqual(fields(project(expanded: nil, enabled: true, assistant: counted))["chatTotal"], .int(42))
+        let empty = try value(#"{"sidebar":{"unarchived_chat_count":0}}"#)
+        XCTAssertEqual(fields(project(expanded: nil, enabled: true, assistant: empty))["chatTotal"], .int(0))
+        XCTAssertEqual(fields(project(expanded: nil, enabled: true, assistant: Value.record([:])))["chatTotal"], .null)
+        XCTAssertEqual(fields(project(expanded: nil, enabled: true))["chatTotal"], .null)
+    }
+
     func testManagerRosterKeepsOlderRunningChatAbsentFromTheMachineList() throws {
         let tree = try value(#"{"directions":[{"id":"main","secretary":true}],"conversations":[{"id":"older","name":"Old title","running":true,"tasks":[{"id":"work"}]},{"id":"archived","running":true},{"id":"scheduled","running":true}]}"#)
         let newer = (1...6).map { day in

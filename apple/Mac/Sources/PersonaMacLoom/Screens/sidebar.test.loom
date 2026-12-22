@@ -30,6 +30,34 @@ test "More opens by itself on one of its pages and opens web-only pages in the b
     expectEvent("openPath", args: ["/workspace-board"])
 }
 
+test "More folds on one of its pages and opens again on another" {
+    set(current: "routines")
+    tap("nav-more")
+    expect(!element("nav-routines").exists)
+    tap("nav-more")
+    expect(element("nav-routines").exists)
+    tap("nav-more")
+    set(current: "kb")
+    expect(element("nav-kb").exists)
+}
+
+test "a hidden page leaves More even when it opens in the browser" {
+    tap("nav-more")
+    expect(element("web-health").exists && element("web-board").exists && element("web-reviews").exists && element("web-meetings").exists)
+    set(sidebarOmitted: ["health", "workspace-board", "review-center", "meetings"])
+    expect(!element("web-health").exists && !element("web-board").exists && !element("web-reviews").exists && !element("web-meetings").exists)
+    expect(element("nav-settings").exists)
+}
+
+test "View all chats opens All chats and shows only the hub's total" {
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": []])
+    expect(!element("all-chats-total").exists)
+    tap("all-chats")
+    expectEvent("openPath", args: ["/history"])
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [], "chatTotal": 0])
+    expect(element("all-chats-total").exists)
+}
+
 test "the Overview badge follows the count" {
     set(needsYou: 3)
     expect(element("nav-home").exists)

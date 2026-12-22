@@ -26,6 +26,8 @@ public enum ConversationSidebar {
         fileprivate let manager: String?
         private let interjectBackground: Value?
         fileprivate let leaders: [String]
+        /// Every unarchived chat, counted by the manager (#26180); nil from a hub that does not send it.
+        fileprivate let unarchivedChatCount: Int?
         fileprivate let conversationPinsSupported: Bool
         fileprivate let conversationPinsOrthogonal: Bool
         fileprivate let pinnedConversations: [(id: String, machineID: String?)]
@@ -39,6 +41,7 @@ public enum ConversationSidebar {
             backgroundSupervisor = ConversationSidebar.nonblank(fields["background_supervisor"])
             manager = ConversationSidebar.nonblank(fields["manager"])
             interjectBackground = fields["interject_background"]
+            unarchivedChatCount = fields["sidebar"]?.sidebarFields["unarchived_chat_count"]?.asInt
             var seenLeaders = Set<String>()
             leaders = (fields["leaders"]?.asList ?? []).compactMap { entry in
                 guard let id = ConversationSidebar.nonblank(entry), seenLeaders.insert(id).inserted else { return nil }
@@ -170,6 +173,7 @@ public enum ConversationSidebar {
             "directions": .list(directionRows),
             "pinned": .list(pinnedRows),
             "recent": .list(recentRows),
+            "chatTotal": assistant?.unarchivedChatCount.map { Value.int($0) } ?? .null,
         ])
     }
 
