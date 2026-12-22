@@ -1572,8 +1572,8 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "pane_index":0,   // optional (#2320): this pane's positional index within its tab, from 0, top-left is 0 (the other panes were all split from it; with Agents, it's the group's initiator);
                    // the herdr node computes it from the snapshot's layouts; omitted when the host gives no layout, on old nodes, or when the pane isn't in the layout (0 is still sent; only absence means unknown). See docs/protocol/agent-states.md "Several panes in one tab"
  "agent":"claude","agent_label":"",   // agent_label only on Agents the App doesn't know: the runtime's name for it ("DSH", see "Runtime ↔ node")
- "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app) or "cli" (its command line), read off its record
-                          // (Claude Code's entrypoint, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). The apps badge the command line's mark with </>
+ "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app), "cli" (its command line), or "t3code" (T3 Code), read off its record
+                          // (Claude Code's entrypoint or structured host attachments, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). Unknown values fall back safely to Other; the apps badge the command line's mark with </>
  "launcher":"cc_ds","model":"deepseek/v4.1-flash-chain","started_by_persona":true,"assistant":false,
  "ultracode":false,"ultracode_note":"…","ultracode_pending":true,"ultracode_lost_at":"...", // Optional; see "Claude Code ultracode". Omitted ultracode means unknown
  "pending_switch":{"launcher":"work","model":"opus","effort":"high","agent":"codex","at":"..."}, // Optional (#5035): a switch to another provider waiting for the next message; see "Switching a running Agent to another provider".

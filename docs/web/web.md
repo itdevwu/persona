@@ -156,8 +156,11 @@ the tasks the hub relates to the conversation, in the trays' rows under the Task
 with the conversation's name and **All tasks ›** on to the full list (`pages/related-tasks/RelatedTasksPage.tsx`).
 The tray header, the task dock's **All** capsule and the pipeline panel's **All tasks** all open it; a row opens the task,
 whose Back returns to the page. On a Manager without Core Tasks the same page draws the old To-dos address, read only.
-The hub files each row (its view's phase, section and rank); the page only tallies and orders the rows that read returns,
-because the counts `GET /api/v1/todos` answers cover the manager's whole list, not one conversation.
+The hub files each row: its Core phase, through the Tasks page's own predicates (`isNeedsYouTaskPhase`, so Needs you is
+`needs_you` or `pending_review`), or its To-dos view where it has no Core phase; the page only tallies and orders the rows
+that read returns, because the counts `GET /api/v1/todos` answers cover the manager's whole list, not one conversation.
+The store's narrow Core copies update only the fields a summary carries, so a row keeps the read's view, Agents and
+progress (#38938); an open task the store stops listing was deleted and leaves the page.
 The main chat opens the full Tasks list so items from its other directions remain reachable.
 `python3 web/e2e/assistant-tray-room.py <preview URL> --shots <output directory>` checks synthetic data at wide (1280×900)
 and phone (390×844) widths, in light and dark: half-height dock, separate chat and tray, pinned header, reachable approval
