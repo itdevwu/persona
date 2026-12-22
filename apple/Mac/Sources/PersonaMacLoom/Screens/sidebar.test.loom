@@ -96,6 +96,33 @@ test "hiding Persona or Agents leaves the work that waits for the user" {
     expect(element("chat-main").exists && element("nav-agent-list").exists)
 }
 
+test "the Agents title and each of its buttons do their own thing" {
+    set(current: "inbox")
+    tap("agents-flag")
+    expect(state("agentFilter") == "needs_you" && state("current") == "inbox")
+    expectEvent("navigate", count: 0)
+    tap("agents-new")
+    expectEvent("openPath", args: ["/agents"], count: 1)
+    expectEvent("navigate", count: 0)
+    tap("agents-title")
+    expect(state("current") == "agent-list")
+    expectEvent("navigate", args: ["agent-list"], count: 1)
+}
+
+test "Agents outside every chat are counted, listed and filtered" {
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [], "agents": [
+        ["id": "/s/m/a1", "path": "/s/m/a1", "title": "Compare inns", "state": "needs_you", "depth": 0, "updated": 0],
+        ["id": "/s/m/a2", "path": "/s/m/a2", "title": "Sort photos", "state": "working", "depth": 0, "updated": 0],
+        ["id": "/s/m/a3", "path": "/s/m/a3", "title": "Pick a cover", "state": "unread", "depth": 0, "updated": 0],
+        ["id": "/s/m/a4", "path": "/s/m/a4", "title": "Read the lease", "state": "idle", "depth": 0, "updated": 0]]])
+    expect(element("filter-needs_you-count").text == "1" && element("filter-unread-count").text == "1" && element("filter-working-count").text == "1")
+    expect(element("agent-own-/s/m/a1").exists && element("agent-own-/s/m/a4").exists)
+    tap("filter-unread")
+    expect(element("agent-own-/s/m/a3").exists && !element("agent-own-/s/m/a1").exists)
+    tap("agent-own-/s/m/a3")
+    expectEvent("openPath", args: ["/s/m/a3"])
+}
+
 test "Recent goes on past a dozen chats" {
     set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [
         ["id": "r1", "path": "/persona/r1", "title": "Chat 1", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],

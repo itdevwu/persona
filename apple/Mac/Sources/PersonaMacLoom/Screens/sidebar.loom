@@ -13,7 +13,7 @@ state inboxCount = 0
 state todosCount = 0
 state link = "connecting"
 state hubName = ""
-state conversations = ["main": nil, "directions": [], "pinned": [], "recent": [], "chatTotal": nil]
+state conversations = ["main": nil, "directions": [], "pinned": [], "recent": [], "agents": [], "chatTotal": nil]
 state directionMarkVisible = false
 state openWork = []
 state sidebarOmitted = []
@@ -49,7 +49,9 @@ func toggleMore() {
 func chats() = filter([conversations.main] + (conversations.directions ?? []) + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
 func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task => ["key": "chat-\(row.id)-\(task.id)", "task": task]))
 func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
-func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent]))
+// conversations.agents: the Agents no chat here holds, sent while the chats do not carry their work.
+func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent])) +
+    map(conversations.agents ?? [], agent => ["key": "own-\(agent.id)", "agent": agent])
 func workState(task) = task.state ?? ""
 // A to-do is in a state when it or an Agent under it is: the hub never calls a to-do unread, only its Agents. The chips
 // count to-dos and loose Agents, each once, and the filter lists the same ones.
@@ -65,11 +67,12 @@ func workStatus(row) = join(filter([
     row.review > 0 ? l10n("Sidebar.Review", row.review) : "",
     row.userCheck > 0 ? l10n("Sidebar.UserCheck", row.userCheck) : ""
 ], word => word != ""), " · ")
+func chipName(value) = value == "all" ? l10n("Sidebar.All") : stateLabel(value)
 func stateInk(state) = state == "working" ? cOrange : state == "needs_you" ? cBadge : cInk3
-func dotColor(state) = state == "working" ? "#9c4700|#f0a66c" : state == "needs_you" ? "#007aff|#0a84ff" : state == "unread" ? "#30a46c|#30a46c" : "#5a5a63|#92929b"
+func dotColor(state) = state == "working" ? cOrange : state == "needs_you" ? "#007aff|#0a84ff" : state == "unread" ? "#30a46c|#30a46c" : cInk3
 func ago(t) = t > 0 && now > 0 ? relativeDate(t, now) : ""
 func linkText() = link == "live" ? l10n("Link.Online") : link == "connecting" ? l10n("Link.Connecting") : link == "app_too_old" ? l10n("Link.AppTooOld") : link == "hub_too_old" ? l10n("Link.HubTooOld") : l10n("Link.Retrying")
-func linkColor() = link == "live" ? "#0e6e34|#67d894" : (link == "connecting" || link == "app_too_old" || link == "hub_too_old") ? "#9c4700|#f0a66c" : "#b42b33|#ff929a"
+func linkColor() = link == "live" ? cGreen : (link == "connecting" || link == "app_too_old" || link == "hub_too_old") ? cOrange : cRed
 
 let activityRingPath = "M10 1 C15 1 19 5 19 10 C19 15 15 19 10 19 C5 19 1 15 1 10 C1 5 5 1 10 1 Z"
 
@@ -142,7 +145,9 @@ component AgentRow(agent, key) {
     HStack(spacing: 8) {
         ZStack {
             Rect().fill(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "#d97757|#e08a6c" : contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cInk : cHover2).cornerRadius(5)
-            Image(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "staroflife.fill" : "terminal").frame(width: 11, height: 11).color(.white)
+            Image(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "staroflife.fill" : "terminal").frame(width: 11, height: 11)
+                // Codex's tile is ink, near white in the dark, so its glyph turns with it.
+                .color(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cSurface : .white)
         }.frame(width: 20, height: 20)
         StateDot(state: agent.state ?? "")
         Text(title).font(size: 13, weight: (agent.state ?? "") == "" ? .regular : .medium).color(cInk).lineLimit(1).grow()
@@ -173,11 +178,23 @@ component TaskGroup(task, key) {
     }
 }
 
-component GroupTitle(text, top) {
+component GroupName(text) {
     HStack(spacing: 4) {
         Text(text).font(size: 16, weight: .semibold).color(cInk).lineLimit(1)
         Image("chevron.down").frame(width: 10, height: 10).color(cInk3)
         Spacer()
+    }.frame(height: 28)
+}
+
+// With a route, the name opens it. Only the name is tappable, never the whole line: VoiceOver takes a tappable view for
+// one element, and the actions beside the name would lose their own.
+component GroupTitle(text, top, route = "", name = "") {
+    HStack(spacing: 4) {
+        if route != "" {
+            GroupName(text: text).grow().onTap { current = route; emit("navigate", route) }.accessibilityLabel(text).id(name)
+        } else {
+            GroupName(text: text).grow()
+        }
         slot actions { Spacer().frame(width: 1, height: 1) }
     }.padding(leading: 8, trailing: 4).frame(height: 28).fillWidth().margin(top: top)
 }
@@ -191,7 +208,9 @@ component FilterChip(value, n = 0) {
             Text("\(n)").font(size: 11.5).color(cInk3).id("filter-\(value)-count")
         }
     }.padding(h: 8).frame(height: 24).background(agentFilter == value ? cSurface : "clear").cornerRadius(12)
-        .onTap { agentFilter = agentFilter == value ? "all" : value }.accessibilitySelected(agentFilter == value).id("filter-\(value)")
+        .onTap { agentFilter = agentFilter == value ? "all" : value }
+        .accessibilityLabel(chipName(value)).accessibilityValue(value == "all" ? "" : "\(n)")
+        .tooltip(value == "all" ? "" : "\(chipName(value)) \(n)").accessibilitySelected(agentFilter == value).id("filter-\(value)")
 }
 
 VStack(spacing: 0, alignment: .leading) {
@@ -295,7 +314,7 @@ VStack(spacing: 0, alignment: .leading) {
                 }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 10)
             }.border(cLine, top: 1).margin(top: 8).fillWidth()
             VStack(spacing: 0, alignment: .leading) {
-                GroupTitle(text: l10n("Sidebar.Agents"), top: 17) {
+                GroupTitle(text: l10n("Sidebar.Agents"), top: 17, route: "agent-list", name: "agents-title") {
                     slot actions {
                         HStack(spacing: 0) {
                             IconButton(symbol: "flag", label: l10n("State.NeedsYou")).onTap { agentFilter = "needs_you" }.id("agents-flag")
@@ -303,7 +322,7 @@ VStack(spacing: 0, alignment: .leading) {
                             IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents") }.id("agents-new")
                         }
                     }
-                }.onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
+                }
                 HStack(spacing: 0) {
                     FilterChip(value: "all")
                     FilterChip(value: "needs_you", n: countState("needs_you"))

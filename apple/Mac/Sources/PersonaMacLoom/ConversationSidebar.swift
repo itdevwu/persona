@@ -175,6 +175,7 @@ public enum ConversationSidebar {
             "directions": .list(directionRows),
             "pinned": .list(pinnedRows),
             "recent": .list(recentRows),
+            "agents": .list(unified == nil ? ownAgents(sessions, besides: directionRows + pinnedRows + recentRows) : []),
             "chatTotal": assistant?.unarchivedChatCount.map { Value.int($0) } ?? .null,
         ])
     }
@@ -240,6 +241,27 @@ public enum ConversationSidebar {
             "review": .int(max(0, review - userCheck)), "userCheck": .int(userCheck),
             "tasks": .list(tasks), "agents": .list(agents), "updated": .int(unixSeconds(chat ?? home)),
         ])
+    }
+
+    /// The fleet's Agents outside the rows given, for a sidebar whose chats do not carry their work: as on the web, the
+    /// Agents section never depends on that setting. The same sessions as the Agents page, most urgent and newest first.
+    /// Every Agent in a state the section counts is here; the quiet ones stop at the 30 rows it draws.
+    private static func ownAgents(_ sessions: [Value], besides rows: [Value]) -> [Value] {
+        var seen = Set<String>()
+        for row in rows.map(\.sidebarFields) {
+            let underTasks: [Value] = (row["tasks"]?.asList ?? []).flatMap { $0.sidebarFields["agents"]?.asList ?? [] }
+            for agent in (row["agents"]?.asList ?? []) + underTasks {
+                if let id = agent.sidebarFields["id"]?.asString { seen.insert(id) }
+            }
+        }
+        let ranks = ["needs_you": 0, "working": 1, "unread": 2]
+        var agents: [(rank: Int, date: Date, fields: Fields)] = []
+        for fields in sessions.map(\.sidebarFields) where fields["assistant"] != .bool(true) && fields["deleted"] != .bool(true) {
+            guard seen.insert(agentPath(fields)).inserted else { continue }
+            agents.append((ranks[fields["state"]?.asString ?? ""] ?? 3, activityDate(fields), fields))
+        }
+        agents.sort { $0.rank == $1.rank ? $0.date > $1.date : $0.rank < $1.rank }
+        return agents.enumerated().filter { $0.offset < 30 || $0.element.rank < 3 }.flatMap { agentRows($0.element.fields, depth: 0) }
     }
 
     private static func sessionAgents(_ home: Fields) -> [Value] {

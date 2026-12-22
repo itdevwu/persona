@@ -133,7 +133,7 @@ final class ConversationSidebarTests: XCTestCase {
         var spoken: [String: Value] = [:]
         var hints: [String: String] = [:]
         sidebar.root.forEachDescendant { node in
-            guard node.style.id.hasPrefix("chat-") else { return }
+            guard node.style.id.hasPrefix("chat-") || node.style.id == "filter-needs_you" else { return }
             spoken[node.style.id] = node.style.accessibilityValue
             hints[node.style.id] = node.style.tooltip
         }
@@ -143,7 +143,37 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(spoken["chat-busy"], .string(busy))
         XCTAssertEqual(hints["chat-busy"], busy)
         XCTAssertEqual(hints["chat-calm"], "")
+        XCTAssertEqual(spoken["filter-needs_you"], .string("0"))
+        XCTAssertEqual(hints["filter-needs_you"], "Needs you 0")
         withExtendedLifetime(english) {}
+    }
+
+    func testAgentsAreListedOnceWhetherOrNotTheChatsCarryTheirWork() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true,"tasks":[{"id":"inn","state":"needs_you","agents":[{"machine_id":"m","session_id":"compare","state":"needs_you"}]}]},
+            {"id":"home","name":"Home","tasks":[{"id":"lease","state":"working","agents":[{"machine_id":"m","session_id":"lease","state":"working"}]}]}],
+         "conversations":[]}
+        """#)
+        var sessions = try ["compare": "needs_you", "photos": "working", "cover": "unread", "lease": "working"].map { id, state in
+            try value(#"{"machine_id":"m","session_id":"\#(id)","agent":"codex","state":"\#(state)","updated_at":"2026-01-02T10:00:00Z"}"#)
+        }
+        sessions.append(try value(#"{"machine_id":"m","session_id":"chat","assistant":true,"state":"working"}"#))
+        sessions.append(try value(#"{"machine_id":"m","session_id":"gone","deleted":true,"state":"unread"}"#))
+        let off = fields(project(classic: tree, expanded: nil, enabled: false, sessions: sessions))
+        XCTAssertEqual(off["main"], .null)
+        XCTAssertEqual(rows(off["agents"]).map { $0["id"] }, [.string("/s/m/compare"), .string("/s/m/photos"), .string("/s/m/cover")])
+        XCTAssertEqual(rows(off["agents"]).map { $0["state"] }, [.string("needs_you"), .string("working"), .string("unread")])
+        XCTAssertEqual(rows(off["agents"]).first?["agent"], .string("codex"))
+        let on = fields(project(classic: tree, expanded: tree, enabled: true, sessions: sessions))
+        XCTAssertEqual(rows(on["agents"]), [])
+    }
+
+    func testQuietAgentsStopAtWhatTheSectionDrawsAndUrgentOnesDoNot() throws {
+        let sessions = (0..<80).map { n in
+            Value.record(["machine_id": .string("m"), "session_id": .string("s\(n)"), "state": .string(n < 40 ? "unread" : "idle")])
+        }
+        XCTAssertEqual(rows(fields(project(expanded: nil, enabled: false, sessions: sessions))["agents"]).count, 40)
+        XCTAssertEqual(rows(fields(project(expanded: nil, enabled: false, sessions: Array(sessions[40...])))["agents"]).count, 30)
     }
 
     func testManagerRosterKeepsOlderRunningChatAbsentFromTheMachineList() throws {
