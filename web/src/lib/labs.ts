@@ -126,7 +126,7 @@ export function useSidebarDerivedNav(): boolean {
     const serverDecision = features?.find((f) => f.id === "sidebar_derived_nav");
     if (serverDecision?.source === "override") return serverDecision.effective;
     if (server === undefined && localChoice === false) return false;
-    if (features === undefined && server === false) return false;
+    if (!serverDecision && server === false) return false;
     return true;
   }
   return typeof server === "boolean" ? server : localChoice === true;

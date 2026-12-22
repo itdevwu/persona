@@ -331,6 +331,8 @@ A view that fetches once per id cannot recover when the store puts the same id b
 
 ## A rollout line is told by its own top-level type (#3159)
 
+- Check every explicit input before scanning transcripts. Silently skipping a missing path made partial token
+  totals look complete. Report the argument position so the error can be shared without local paths (#38756).
 - Open UTF-8 exports with `utf-8-sig` so the decoder consumes an optional byte order mark at the start of each file.
   Otherwise the JSON parser rejects the first record, losing version metadata or leaving a line-one fixture empty (#35034).
 - A transcript directory named `[a]` selected its sibling `a` in both diagnostics. Escape each literal root before

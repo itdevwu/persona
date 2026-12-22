@@ -488,7 +488,6 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     kb_topic_tree: form(kbTopicTree),
     code_projects: form(codeProjectsLabsSource(manager), { fieldBadge: badge("code_projects", "enabled") }),
     sidebar_derived_nav: form(sidebarDerivedNavLabsSource(manager), {
-      fieldBadge: badge("sidebar_derived_nav", "derived_nav"),
       fieldExtra: (field, _ctl, state) => field.id === "derived_nav" ? (
         <>
           <SidebarDerivedNavPreview on={(state.fields[field.id]?.pending ?? state.doc?.values[field.id]) === true} />

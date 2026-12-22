@@ -67,7 +67,7 @@ import { onOpenNewAgent, type NewAgentPreset } from "./lib/new-agent-open";
 import { closeHelp, useHelpOpen } from "./lib/shortcut-help";
 import { closePalette, openPalette, usePalette } from "./lib/palette";
 import { revealSidebar, sidebarRail, sidebarShown, useLayout } from "./lib/layout";
-import { useMacChromeMode } from "./lib/mac-chrome";
+import { useShellChromeMode } from "./lib/mac-chrome";
 import { useSidebarTransition, type MacContourDriver, type SidebarMode, preloadSidebarMotion } from "./lib/sidebar-transition";
 import { MacBayTools, MacMainContour } from "./views/shell/overlays/MacChrome";
 import { SIDEBAR_LABEL, useShortcuts } from "./lib/use-shortcuts";
@@ -638,7 +638,7 @@ function Shell({ onSignIn }: { onSignIn: () => void }) {
     if (!on) peekMuted.current = false;
     else if (!peekMuted.current) setPeek(true);
   }, []);
-  const macChrome = useMacChromeMode();
+  const macChrome = useShellChromeMode();
   const macWindowed = macChrome === "windowed" && !narrow;
   const sidebarMode: SidebarMode = rail ? "rail" : sidebarShown(layout) ? "expanded" : "hidden";
   const macBay = macWindowed ? sidebarMode : undefined;

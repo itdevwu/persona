@@ -1700,6 +1700,18 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     });
     expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
 
+    // 3b. Older hub omitting sidebar_derived_nav from features while returning sidebar_derived_nav: false also stays classic single-column.
+    placementsState.assistant = {
+      ...baseAssistant,
+      sidebar_derived_nav: false,
+      features: [],
+    } as never;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
     // 4. Saved non-three-column Workbench variant ("default" / "compact") is preserved and compact wires data-conv-variant="compact" on the live sidebar.
     placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: true };
     for (const savedVariant of ["default", "compact"] as const) {

@@ -11,6 +11,7 @@ import { localSidebarDerivedNavChoice, sidebarDerivedNav, subscribeSidebarDerive
 import { MANAGER_HEADER, sameManager, shownManager } from "./manager-choice";
 import { onHubEvent, patchAssistant } from "./store";
 import type { FeatureDecision } from "./types";
+import { mediaMatches, NARROW, subscribeMedia } from "./viewport";
 
 export { SIDEBAR_DERIVED_NAV_KEY, sidebarDerivedNav, useSidebarDerivedNav } from "./labs";
 export const SIDEBAR_DERIVED_NAV_ID = "sidebar-derived-nav";
@@ -20,7 +21,7 @@ type Settings = { manager?: string; sidebar_derived_nav?: boolean; features?: Fe
 function workbenchThreeColumnActive(): boolean {
   const placements = publicPlacementsSnapshot();
   if (!placements) return false;
-  const scope = webUIPlacementScope(typeof window !== "undefined" && window.innerWidth < 768 ? "compact" : "regular");
+  const scope = webUIPlacementScope(mediaMatches(NARROW) ? "compact" : "regular");
   const region = "core/navigation.sidebar-conversations";
   const override = placements.layout.overrides.find((b) => b.region_id === region && b.scope === scope);
   if (override?.variant === "three-column") return true;
@@ -33,7 +34,7 @@ function document_(on: boolean, serverSynced: boolean, saved = false, serverValu
   return {
     schema_version: CONFIGURATION_VERSION,
     id: SIDEBAR_DERIVED_NAV_ID,
-    revision: String(serverValue),
+    revision: `${serverValue}:${on}`,
     title: t("settings-labs.area_sidebar"),
     groups: [{
       id: "sidebar",
@@ -63,6 +64,7 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
   const headers = manager ? { [MANAGER_HEADER]: manager } : undefined;
   let serverSynced = false;
   let shownValue = false;
+  let lastServerValue = false;
   return {
     key: manager ? `labs:${SIDEBAR_DERIVED_NAV_ID}:${manager}` : `labs:${SIDEBAR_DERIVED_NAV_ID}`,
     read: async (signal) => {
@@ -72,22 +74,26 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
         const localChoice = localSidebarDerivedNavChoice();
         const active = threeColBaseline ? localChoice !== false : localChoice === true;
         shownValue = active;
+        lastServerValue = active;
         return document_(active, false, false, active);
       }
       const state = await api<Settings>("/assistant", { headers, signal });
       if (state?.manager === manager && typeof state.sidebar_derived_nav === "boolean") {
         serverSynced = true;
         const decision = state.features?.find((f) => f.id === "sidebar_derived_nav");
-        const active = threeColBaseline && decision?.source !== "override"
+        const explicitLegacyOff = !decision && state.sidebar_derived_nav === false;
+        const active = threeColBaseline && decision?.source !== "override" && !explicitLegacyOff
           ? true
           : state.sidebar_derived_nav;
         shownValue = active;
-        return document_(active, true, false, state.sidebar_derived_nav);
+        lastServerValue = state.sidebar_derived_nav;
+        return document_(active, true, false, lastServerValue);
       }
       serverSynced = false;
       const localChoice = localSidebarDerivedNavChoice();
       const active = threeColBaseline ? localChoice !== false : localChoice === true;
       shownValue = active;
+      lastServerValue = active;
       return document_(active, false, false, active);
     },
     update: async (u: ConfigurationUpdate, signal) => {
@@ -102,9 +108,10 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
         const nextLocal = localSidebarDerivedNavChoice();
         const nextActive = threeColBaseline ? nextLocal !== false : nextLocal === true;
         shownValue = nextActive;
+        lastServerValue = nextActive;
         return document_(nextActive, false, false, nextActive);
       }
-      const expected = u.revision === "true";
+      const expected = lastServerValue;
       const refused = checkUpdate(document_(shownValue, true, false, expected), u);
       if (refused) throw refused;
       const value = u.reset?.includes(FIELD) ? false : u.changes?.[FIELD] === true;
@@ -124,7 +131,8 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
         }
         if (localSidebarDerivedNavChoice() !== null && sidebarDerivedNav() !== value) writeSidebarDerivedNav(value);
         shownValue = state.sidebar_derived_nav === true;
-        return document_(shownValue, true, true, shownValue);
+        lastServerValue = shownValue;
+        return document_(shownValue, true, true, lastServerValue);
       } catch (e) {
         if (e instanceof ApiError) throw ConfigurationError.fromBody(e.body, e.status);
         throw e;
@@ -133,6 +141,7 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
     subscribe: (changed) => {
       const offLocal = subscribeSidebarDerivedNav(changed);
       const offPlacements = subscribePublicUIPlacements(changed);
+      const offMedia = subscribeMedia(NARROW, changed);
       const offHub = manager
         ? onHubEvent("assistant_settings", (event) => {
           if (event.manager === manager) changed();
@@ -141,6 +150,7 @@ export function sidebarDerivedNavLabsSource(manager = ""): ConfigurationSource {
       return () => {
         offLocal();
         offPlacements();
+        offMedia();
         offHub?.();
       };
     },
