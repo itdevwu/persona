@@ -22,7 +22,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/agentexec/usagequota/orchestrator"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Claude Code subscription usage via the local CLI (#12412, docs/server/usage-windows.md).
@@ -40,7 +42,7 @@ import (
 //      reading `usage_report.rate_limits` first and falling back to `/usage`'s printed text.
 //
 // Each probe's claude signs in the way one started in that directory does: the settings it passes carry that
-// directory's own sign-in vocabulary (`guestSettingsKeys` of its `settings.json`: the `env` a launcher keeps its
+// directory's own sign-in vocabulary (`assistant.GuestSettingsKeys` of its `settings.json`: the `env` a launcher keeps its
 // gateway, proxy and certificates in, its login keys and model), because `--setting-sources ""` leaves them out
 // (#25907). A directory that keeps its routing there otherwise answered no windows and fell back to the default
 // credential store while a live session of that launcher used the same directory.
@@ -267,7 +269,7 @@ func claudeUsageEnv(configDir string) []string {
 }
 
 // claudeUsageSettings is the --settings JSON the probe's claude gets for the config directory dir: hooks off, since a
-// background poll runs none, plus the sign-in vocabulary of that directory's own settings.json (guestSettingsKeys: its
+// background poll runs none, plus the sign-in vocabulary of that directory's own settings.json (assistant.GuestSettingsKeys: its
 // env, login keys and model, env merged by name). `--setting-sources ""` keeps the rest of that file out and always
 // leaves flag settings in, so what a launcher keeps its routing in reaches this claude without its hooks, plugins,
 // permissions or status line reaching the poll (#25907, #3862, docs/lessons/agents.md). A missing or malformed file
@@ -277,7 +279,7 @@ func claudeUsageSettings(dir, home string) []byte {
 	s := map[string]any{"disableAllHooks": true}
 	if dir != "" {
 		if own, err := readLauncherSettings(filepath.Join(dir, "settings.json"), dir, home); err == nil {
-			keepGuestSettings(s, own)
+			nodekit.KeepGuestSettings(s, own, assistant.GuestSettingsKeys)
 		}
 	}
 	b, err := json.Marshal(s)

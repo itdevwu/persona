@@ -347,7 +347,7 @@ func TestGuestReplyFromAnotherSessionIsRefused(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	s.chat().guestBind("oc_a/om_1", "mac", "sess_new", nil)
+	s.chat().guestBind("oc_a/om_1", "mac", "sess_new", "")
 	res, own := s.layer.GuestToolCall(ctx, "oc_a/om_1", "sess_old", botGroupReplyTool, json.RawMessage(`{"text":"late answer"}`))
 	if !own || !res.IsError || len(*posts) != 0 {
 		t.Fatalf("another session's reply was posted: %+v posts %v", res, *posts)
@@ -469,7 +469,7 @@ func TestGuestExpiredTurnTakeoverDetachesAndRetiresOldSession(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	s.chat().guestBind("oc_a/om_1", "m1", "sess_old", []string{"wiki_search"})
+	s.chat().guestBind("oc_a/om_1", "m1", "sess_old", "wiki_search|")
 
 	now = now.Add(guestTurnRunningFor + time.Minute)
 	busy, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_2")
@@ -506,7 +506,7 @@ func TestGuestTickNoReplyRetiresOldSessionDuringNextStart(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	s.chat().guestBind("oc_a/om_1", "m1", "sess_old", nil)
+	s.chat().guestBind("oc_a/om_1", "m1", "sess_old", "")
 
 	now = now.Add(guestTurnRunningFor + time.Minute)
 	s.layer.GuestTick(ctx)
@@ -564,7 +564,7 @@ func TestGuestConcurrentReplyPostsOnce(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	s.chat().guestBind("oc_a/om_1", "m1", "s1", nil)
+	s.chat().guestBind("oc_a/om_1", "m1", "s1", "")
 
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -709,7 +709,7 @@ func TestGuestStaleCotFinishFinishesOwnBubble(t *testing.T) {
 	if _, err := s.chat().guestBegin(ctx, "oc_a/om_1", "oc_a", "bg_1"); err != nil {
 		t.Fatal(err)
 	}
-	s.chat().guestBind("oc_a/om_1", "m1", "s1", nil)
+	s.chat().guestBind("oc_a/om_1", "m1", "s1", "")
 
 	done1 := s.layer.GuestToolStep(ctx, "oc_a/om_1", "wiki_search")
 

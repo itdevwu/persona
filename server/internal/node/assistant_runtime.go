@@ -317,9 +317,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	if h == nil {
 		return "", n.runtimeAway(ctx, launcher)
 	}
-	ctxGuestTools := guestFrom(ctx)
+	ctxGuestTools := nodekit.GuestFrom(ctx)
 	guestTools := canonicalGuestTools(ctxGuestTools)
-	guestKind := strings.TrimSpace(guestKindFrom(ctx))
+	guestKind := strings.TrimSpace(nodekit.GuestKindFrom(ctx))
 	infoGuest, infoRoom, infoKind, infoTools, _ := n.guestSessionInfo(id, rawCwd)
 	isRoom := infoRoom || (guestKind == "" && n.roomCwd(rawCwd))
 	if len(guestTools) == 0 && len(infoTools) > 0 {
@@ -565,7 +565,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		var pendingGuest *pendingGuestStart
 		if isGuest {
 			guestToken := randHex(16)
-			pendingGuest = n.runtimes.beginGuestStart(h, guestToken, guestKind, guestTools, launcher, cwd, newIDFrom(ctx), "")
+			pendingGuest = n.runtimes.beginGuestStart(h, guestToken, guestKind, guestTools, launcher, cwd, nodekit.NewIDFrom(ctx), "")
 			defer n.runtimes.abortGuestStart(pendingGuest)
 			startParams["guest_token"] = guestToken
 			startParams["guest_policy"] = *guestPolicy
@@ -681,8 +681,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 					known = true
 				}
 			}
+			n.keepGuestToolSession(ctx, id)
 			if isGuest && n.state != nil {
-				if roomID := newIDFrom(ctx); roomID != "" {
+				if roomID := nodekit.NewIDFrom(ctx); roomID != "" {
 					st.GuestRoomID = roomID
 					n.state.updateOrCreate(id, sessionState{Cwd: cwd, Launcher: launcher}, func(v *sessionState) bool {
 						v.GuestRoomID = roomID

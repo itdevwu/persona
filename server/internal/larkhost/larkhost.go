@@ -504,14 +504,18 @@ type Host interface {
 	WithdrawHandoffDecision(ctx context.Context, id string)
 	// What a group guest asks of the core (modules/lark/guest.go): start its conversation, and send a later question
 	// into the one it already has. A conversation the node no longer has comes back as ErrGuestGone.
-	StartGroupGuest(ctx context.Context, group, text, launcher string, tools []string) (machine, session string, err error)
+	StartGroupGuest(ctx context.Context, group, text string, turn assistantwire.FeishuGuestTurn) (machine, session string, err error)
+	GroupGuestConfig(ctx context.Context, turn assistantwire.FeishuGuestTurn) (string, error)
 	SendGroupGuest(ctx context.Context, machine, session, turn, text string) error
 }
 
 // The Feishu turns without a channel: nothing is shown and an answer has nowhere to go (a run of the bot kept from a
 // build that had it ends).
-func (None) StartGroupGuest(context.Context, string, string, string, []string) (string, string, error) {
+func (None) StartGroupGuest(context.Context, string, string, assistantwire.FeishuGuestTurn) (string, string, error) {
 	return "", "", ErrNoChannel
+}
+func (None) GroupGuestConfig(context.Context, assistantwire.FeishuGuestTurn) (string, error) {
+	return "", ErrNoChannel
 }
 func (None) SendGroupGuest(context.Context, string, string, string, string) error {
 	return ErrNoChannel

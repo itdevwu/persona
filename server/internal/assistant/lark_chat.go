@@ -654,8 +654,13 @@ func (h larkHost) WithdrawHandoffDecision(ctx context.Context, id string) {
 }
 
 // StartGroupGuest starts the guest that answers one chat and thread (bot_guest.go).
-func (h larkHost) StartGroupGuest(ctx context.Context, group, text, launcher string, tools []string) (string, string, error) {
-	return h.s.StartGroupGuest(ctx, group, text, launcher, tools)
+func (h larkHost) StartGroupGuest(ctx context.Context, group, text string, turn assistantwire.FeishuGuestTurn) (string, string, error) {
+	return h.s.StartGroupGuest(ctx, group, text, turn)
+}
+
+// GroupGuestConfig is a digest of what a group's guest would start with now.
+func (h larkHost) GroupGuestConfig(ctx context.Context, turn assistantwire.FeishuGuestTurn) (string, error) {
+	return h.s.models().GroupGuestConfig(ctx, turn)
 }
 
 // SendGroupGuest sends a later question into the conversation that already answers the group.

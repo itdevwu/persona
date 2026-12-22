@@ -559,7 +559,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 		ctx = context.WithValue(ctx, models.InboxAssistantFitKey{}, true)
 	}
 	if p.Launcher != "" && !p.RequireLauncher {
-		strict := p.Purpose == models.PurposeLarkAgent || p.Origin == OriginLarkAgent || p.Origin == OriginExtension
+		strict := p.Purpose == models.PurposeLarkAgent || p.Purpose == models.PurposeGroupGuest || p.Origin == OriginLarkAgent || p.Origin == OriginExtension
 		if err := s.models().CheckStartLauncher(ctx, machine, p.Launcher, strict); err != nil {
 			return proto.Session{}, false, err
 		}
@@ -595,16 +595,20 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 		implicit = implicit && s.models().WithNewConversationProfile(ctx, machine, params)
 	}
 	used, _ := params["launcher"].(string)
+	ownSession, err := s.openGroupGuest(ctx, machine, used, p, params) // on a launcher without guest isolation (bot_guest.go)
+	if err != nil {
+		return proto.Session{}, false, err
+	}
 	// Settle permission_mode after model resolution so Model Configuration's permission_mode applies before falling
 	// back to the assistant default / bypassPermissions, while preserving Inbox and guest safety boundaries.
 	switch {
 	case p.Origin == OriginInbox:
-		mode, modeErr := s.inboxPermissionMode(ctx, machine, used)
+		mode, modeErr := s.models().InboxPermissionMode(ctx, machine, used)
 		if modeErr != nil {
 			return proto.Session{}, false, modeErr
 		}
 		params["permission_mode"] = mode
-	case p.GuestTools != nil:
+	case p.GuestTools != nil && ownSession == nil:
 		params["permission_mode"] = ""
 	default:
 		mode, _ := params["permission_mode"].(string)
@@ -614,7 +618,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 		}
 		if explicitPermission != "" {
 			params[assistantwire.PermissionModeExplicitParam] = true
-		} else if !s.startPermissionModeSupported(ctx, machine, used, mode) {
+		} else if !s.models().StartPermissionModeSupported(ctx, machine, used, "assistant", mode) {
 			delete(params, "permission_mode")
 		} else {
 			params[assistantwire.DefaultPermissionModeParam] = mode
@@ -626,7 +630,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			delete(params, "config_dir")
 		}
 	}
-	if err := s.models().CheckPickedStartModel(ctx, machine, used, p.Model, params); err != nil {
+	if err := s.models().CheckPickedStartModel(ctx, machine, used, models.AskedStartModel(purpose, p.Model, params), params); err != nil {
 		return proto.Session{}, false, err
 	}
 	if p.TaskExecution {
@@ -686,6 +690,12 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 		}
 		return proto.Session{}, false, err
 	}
+	if ownSession != nil {
+		if err := ownSession(res.SessionID); err != nil {
+			return proto.Session{}, false, err
+		}
+		cwd, _ = params["cwd"].(string)
+	}
 	requestedMode, _ := params["permission_mode"].(string)
 	finalMode := cmp.Or(res.PermissionMode, requestedMode)
 	sess := proto.Session{SessionID: res.SessionID, Cwd: cwd, Status: proto.StatusWorking, Launcher: used, PermissionMode: finalMode,
@@ -720,23 +730,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 			s.agentNaming().NameCodex(sess, mainTitle)
 		}
 	}
-	return sess, res.GuestRuntime, nil
-}
-
-// inboxPermissionMode reads only the AI twin's own record. Plan, unknown values and modes the resolved launcher cannot
-// run return to default: Plan rejects the Persona MCP calls that investigation and inbox_suggest require before their
-// allowlist runs, and an unknown value must be normalized before the node's generic mode validation.
-func (s *Service) inboxPermissionMode(ctx context.Context, machine, used string) (string, error) {
-	record, err := s.models().ModelRecord(ctx, models.PurposeAgent)
-	if err != nil {
-		return "", i18n.Err("assistant-models.err_read_config", i18n.Args{"error": err.Error()})
-	}
-	mode := cmp.Or(record.Binding.PermissionMode, proto.ModeDefault)
-	if mode == proto.ModePlan || !slices.Contains(proto.PermissionModes, mode) ||
-		!s.startPurposePermissionModeSupported(ctx, machine, used, models.PurposeAgent, mode) {
-		mode = proto.ModeDefault
-	}
-	return mode, nil
+	return sess, res.GuestRuntime || ownSession != nil, nil
 }
 
 // putInboxPermissionMode replaces any caller-supplied value with the manager's own AI-twin decision. The separate wire
@@ -752,31 +746,12 @@ func (s *Service) putInboxPermissionMode(ctx context.Context, machine, session s
 			used = c.Launcher
 		}
 	}
-	mode, err := s.inboxPermissionMode(ctx, machine, used)
+	mode, err := s.models().InboxPermissionMode(ctx, machine, used)
 	if err != nil {
 		return err
 	}
 	params[assistantwire.InboxPermissionModeParam] = mode
 	return nil
-}
-
-// startPermissionModeSupported checks an inherited or saved mode against the launcher the start finally runs on.
-// Unknown launchers keep the existing behavior: the node validates the start rather than the manager guessing a type.
-func (s *Service) startPermissionModeSupported(ctx context.Context, machine, used, mode string) bool {
-	return s.startPurposePermissionModeSupported(ctx, machine, used, "assistant", mode)
-}
-
-func (s *Service) startPurposePermissionModeSupported(ctx context.Context, machine, used, purpose, mode string) bool {
-	if used == "" || used == "claude" {
-		return true
-	}
-	if l, ok := s.models().TargetMachineLauncher(ctx, machine, used); ok {
-		return models.PermissionModeSupportedForPurpose(purpose, cmp.Or(l.AgentType, l.Agent), l.PermissionModes, mode)
-	}
-	if agent := s.models().LauncherAgent(models.WithUnhidden(ctx, used), machine, used); agent != "" {
-		return models.PermissionModeSupportedForPurpose(purpose, agent, 0, mode)
-	}
-	return true
 }
 
 // start starts a conversation: on p.MachineID ("" the assistant's machine), or the main conversation.
@@ -1984,7 +1959,7 @@ func (s *Service) sendParamsOwn(ctx context.Context, p SendParams) (map[string]a
 			delete(params, "permission_mode")
 		}
 		mode := cmp.Or(cfg.DefaultPermissionMode, proto.ModeBypass)
-		if s.startPermissionModeSupported(ctx, executionMachine, used, mode) {
+		if s.models().StartPermissionModeSupported(ctx, executionMachine, used, "assistant", mode) {
 			params[assistantwire.DefaultPermissionModeParam] = mode
 		}
 	}()

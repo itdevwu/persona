@@ -473,7 +473,7 @@ func TestInboxAgentAgyPermissionModeGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, used := range []string{"agy", "agy-gw"} {
-		gotMode, err := s.inboxPermissionMode(ctx, "server", used)
+		gotMode, err := s.models().InboxPermissionMode(ctx, "server", used)
 		if err != nil || gotMode != proto.ModeDefault {
 			t.Fatalf("inboxPermissionMode(%q) with stored auto = (%q, %v), want (default, nil)", used, gotMode, err)
 		}

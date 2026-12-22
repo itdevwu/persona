@@ -618,7 +618,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 		return toolVisibilityDenied()
 	}
 	boundAsst, isAsstCaller := n.assistantCaller(c)
-	if !isAsstCaller && n.guestCaller(c) {
+	if !isAsstCaller && n.guestCaller(c) || isAsstCaller && n.guestToolSession(boundAsst) != "" {
 		return toolVisibilityDenied()
 	}
 	if !isAsstCaller && c != nil {

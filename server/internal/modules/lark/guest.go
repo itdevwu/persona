@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +42,7 @@ type guestConvRecord struct {
 	ChatID    string           `json:"chat_id"`
 	Machine   string           `json:"machine,omitempty"`
 	Session   string           `json:"session,omitempty"`
-	Tools     []string         `json:"tools,omitempty"` // owner-listed tools the session started with, sorted
+	Config    string           `json:"config,omitempty"` // GroupGuestConfig when the session started
 	StartedAt time.Time        `json:"started_at"`
 	LastAt    time.Time        `json:"last_at"`
 	Turn      *guestTurnRecord `json:"turn,omitempty"`
@@ -174,7 +173,7 @@ func (s core) guestBegin(ctx context.Context, key, chat, id string) (bool, error
 		// The prior turn timed out before GuestTick swept it: detach and retire its session so a late reply
 		// cannot post under the new turn and runGuest starts a fresh session.
 		b.retireLocked(r.Session, now)
-		r.Machine, r.Session, r.Tools = "", "", nil
+		r.Machine, r.Session, r.Config = "", "", ""
 	}
 	if r == nil {
 		r = &guestConvRecord{Key: key, ChatID: chat, StartedAt: now}
@@ -197,7 +196,12 @@ func (s core) runGuest(p assistantwire.FeishuGuestTurn) {
 	if r == nil || r.Turn == nil || r.Turn.ID != id || r.Turn.State != guestStateAccepted {
 		return
 	}
-	tools := sortedTools(p.Tools)
+	config, err := s.h.GroupGuestConfig(ctx, p)
+	if err != nil {
+		s.logf("lark: guest %s: model configuration: %v", id, err)
+		s.guestFailTurn(key, id, assistantwire.FeishuGuestUnavailable, false)
+		return
+	}
 	render := func(first bool) string {
 		return prompts.RenderBotGuestTurn(prompts.BotGuestTurn{
 			Owner: strings.TrimSpace(hello.Owner), Language: s.h.AnswerLanguage(hello.Locale),
@@ -205,31 +209,25 @@ func (s core) runGuest(p assistantwire.FeishuGuestTurn) {
 			Max: guestReplyMax, First: first, Tools: len(p.Tools) > 0,
 		})
 	}
-	if r.Session != "" && s.guestClock().Sub(r.StartedAt) < guestConvKeepFor && slices.Equal(r.Tools, tools) {
+	if r.Session != "" && s.guestClock().Sub(r.StartedAt) < guestConvKeepFor && r.Config == config {
 		if err := s.h.SendGroupGuest(ctx, r.Machine, r.Session, id, render(false)); err == nil {
 			return
 		} else if err.Error() != guestGone {
 			s.logf("lark: guest %s: send: %v", id, err)
-			s.guestFailTurn(key, id, "failed", false)
+			s.guestFailTurn(key, id, assistantwire.FeishuGuestUnavailable, false)
 			return
 		}
 	}
 	if r.Session != "" {
 		s.guestDetachTurn(key, id)
 	}
-	machine, session, err := s.h.StartGroupGuest(ctx, key, render(true), p.Launcher, p.Tools)
+	machine, session, err := s.h.StartGroupGuest(ctx, key, render(true), p)
 	if err != nil {
 		s.logf("lark: guest %s: start: %v", id, err)
-		s.guestFailTurn(key, id, "failed", false)
+		s.guestFailTurn(key, id, assistantwire.FeishuGuestUnavailable, false)
 		return
 	}
-	s.guestBindTurn(key, id, machine, session, tools)
-}
-
-func sortedTools(tools []string) []string {
-	out := append([]string(nil), tools...)
-	slices.Sort(out)
-	return out
+	s.guestBindTurn(key, id, machine, session, config)
 }
 
 // GuestToolCall runs the guest's reply tool. A call of any other tool is not the module's (own is false), so the
@@ -382,7 +380,7 @@ func (s core) guestClaimPost(key, session, text string) (string, string) {
 	case r == nil || r.Turn == nil || r.Turn.State != guestStateAccepted || now.Sub(r.Turn.At) > guestTurnRunningFor,
 		b.posting[key] != "",
 		// Only the session the conversation is bound to answers its turn: a session left behind by an unanswered turn
-		// or a changed tool list must not post under a newer question.
+		// or a changed configuration must not post under a newer question.
 		r.Session != "" && session != r.Session,
 		r.Session == "" && retired:
 		return "", "this request is closed; end your turn"
@@ -447,7 +445,7 @@ func (s core) guestCloseTurn(key, turnID, outcome string, fromPost bool) (guestC
 		// The session may still be busy with this question: detach and retire it atomically with closing
 		// the turn so the next question gets a fresh session and a late answer cannot land under it.
 		b.retireLocked(r.Session, b.clock())
-		r.Machine, r.Session, r.Tools = "", "", nil
+		r.Machine, r.Session, r.Config = "", "", ""
 	}
 	_ = s.guestSave(context.Background())
 	return cot, true
@@ -455,7 +453,6 @@ func (s core) guestCloseTurn(key, turnID, outcome string, fromPost bool) (guestC
 
 func guestCopy(r *guestConvRecord) *guestConvRecord {
 	cp := *r
-	cp.Tools = slices.Clone(r.Tools)
 	if r.Turn != nil {
 		t := *r.Turn
 		cp.Turn = &t
@@ -463,15 +460,15 @@ func guestCopy(r *guestConvRecord) *guestConvRecord {
 	return &cp
 }
 
-func (s core) guestBind(key, machine, session string, tools []string) {
-	s.guestBindTurn(key, "", machine, session, tools)
+func (s core) guestBind(key, machine, session, config string) {
+	s.guestBindTurn(key, "", machine, session, config)
 }
 
 func (s core) guestDetachTurn(key, turnID string) {
-	s.guestBindTurn(key, turnID, "", "", nil)
+	s.guestBindTurn(key, turnID, "", "", "")
 }
 
-func (s core) guestBindTurn(key, turnID, machine, session string, tools []string) {
+func (s core) guestBindTurn(key, turnID, machine, session, config string) {
 	b := s.t.guests()
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -486,7 +483,7 @@ func (s core) guestBindTurn(key, turnID, machine, session string, tools []string
 	if r.Session != "" && r.Session != session {
 		b.retireLocked(r.Session, now)
 	}
-	r.Machine, r.Session, r.Tools = machine, session, tools
+	r.Machine, r.Session, r.Config = machine, session, config
 	if session != "" {
 		delete(b.retired, session)
 		r.StartedAt = now

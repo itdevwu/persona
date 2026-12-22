@@ -38,6 +38,7 @@ type visitorHub struct {
 	n       int
 	apps    map[[2]string]func(json.RawMessage) (any, error)
 	starts  []map[string]any // the Agents' session.start params
+	talks   []map[string]any // the conversations' assistant.send params
 	stopped []string         // the sessions it was asked to stop
 	sent    int              // answers to the visitor (channels.send)
 	// during is what happens on a computer while a start (method) of session is under way, before it answers;
@@ -47,6 +48,8 @@ type visitorHub struct {
 	pick   func(id string) string
 	// extra are launchers the hub's settings add to server's (Settings › Models).
 	extra []assistantwire.ConfiguredLauncher
+	// recovery is how long server's missing launchers are looked for again (nil: as by default).
+	recovery map[string]assistantwire.LauncherRecovery
 	// nodes answer the nodes' other methods the tests give; unlisted are sessions a start answered under an id of the
 	// node's own (pick), which it lists only once the start has answered (last, listed), unless early: before.
 	nodes    map[string]func(p map[string]any) (any, error)
@@ -120,6 +123,7 @@ func (h *visitorHub) Hello(ctx context.Context) (assistant.Hello, error) {
 	if len(h.extra) > 0 {
 		hello.Models.Launchers = map[string][]assistantwire.ConfiguredLauncher{"server": slices.Clone(h.extra)}
 	}
+	hello.Models.LauncherRecovery = h.recovery
 	h.vmu.Unlock()
 	return hello, err
 }
@@ -181,7 +185,9 @@ func (h *visitorHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) 
 		id = h.pick(id)
 	}
 	conversation, during, answer, early := call.Method == assistant.DeviceAssistantSend, h.during, h.answer, h.early
-	if !conversation {
+	if conversation {
+		h.talks = append(h.talks, p)
+	} else {
 		h.starts = append(h.starts, p)
 	}
 	h.vmu.Unlock()
@@ -265,6 +271,7 @@ type visitorWorld struct {
 	// the hub when the assistant reaches it over the bus (nil: hub).
 	devices func() assistant.Devices
 	bus     assistant.Hub
+	log     func(line string) // is told each line of the assistant's log (nil: none)
 }
 
 func newVisitorWorld(t *testing.T) *visitorWorld {
@@ -356,6 +363,9 @@ func (w *visitorWorld) service(store assistant.Store) *assistant.Service {
 		Devices: devices, Trust: &fleetTestTrust{}, Logf: func(format string, args ...any) {
 			if !ended.Load() {
 				w.t.Logf(format, args...)
+			}
+			if w.log != nil {
+				w.log(fmt.Sprintf(format, args...))
 			}
 		}})
 	s.SetExtensions(w.ext)

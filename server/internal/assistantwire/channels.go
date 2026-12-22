@@ -172,7 +172,7 @@ const (
 	// An assistant that does not know it answers "unknown method", so an older one never treats the payload as one of
 	// the owner's messages.
 	MethodFeishuGuest = "feishu.guest"
-	// FeishuGuestEnd: {guest, outcome} → {}: a guest turn is over without a post (failed, no_reply, expired).
+	// FeishuGuestEnd: {guest, outcome} → {}: a guest turn is over without a post (failed, no_reply, expired, unavailable).
 	FeishuGuestEnd = "feishu.guest_end"
 	// CodeGuestBusy: the conversation still answers its last question.
 	CodeGuestBusy = "guest_busy"

@@ -77,63 +77,46 @@ func guestRuntimeKind(kind string) string {
 	return assistant.GuestRuntimeKind(kind)
 }
 
-type guestKey struct{}
-
-type guestStart struct {
-	tools   []string
-	kind    string
-	webRead *bool
-}
-
-// withGuest marks ctx's assistant.send as starting a guest conversation with tools.
+// What an assistant.send's context says of the guest it starts (nodekit/guest_start.go).
 func withGuest(ctx context.Context, tools []string) context.Context {
 	return withGuestKind(ctx, tools, "")
 }
-
-// withGuestKind is withGuest for a guest of kind.
 func withGuestKind(ctx context.Context, tools []string, kind string) context.Context {
 	return withGuestSpec(ctx, tools, kind, nil)
 }
-
-// withGuestSpec is withGuestKind with an explicit optional web_read setting (honored for guestMeeting only).
 func withGuestSpec(ctx context.Context, tools []string, kind string, webRead *bool) context.Context {
-	var wr *bool
-	if webRead != nil {
-		v := *webRead
-		wr = &v
-	}
-	return context.WithValue(ctx, guestKey{}, guestStart{tools: tools, kind: kind, webRead: wr})
+	return nodekit.WithGuest(ctx, tools, kind, webRead)
 }
-
-func guestFrom(ctx context.Context) []string {
-	g, _ := ctx.Value(guestKey{}).(guestStart)
-	return g.tools
-}
-
-func guestKindFrom(ctx context.Context) string {
-	g, _ := ctx.Value(guestKey{}).(guestStart)
-	return g.kind
-}
-
-func guestWebReadFrom(ctx context.Context) *bool {
-	g, _ := ctx.Value(guestKey{}).(guestStart)
-	return g.webRead
-}
+func withNewID(ctx context.Context, id string) context.Context { return nodekit.WithNewID(ctx, id) }
 
 func meetingWebReadAllowed(kind string, webRead *bool) bool {
 	return assistant.MeetingWebReadAllowed(kind, webRead)
 }
 
-type newIDKey struct{}
-
-// withNewID asks ctx's assistant.send for a new conversation to start it under id (new_session_id).
-func withNewID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, newIDKey{}, id)
+// guestToolSession is the registered guest whose Persona tools conversation id has (nodeproto.GuestToolSession), ""
+// for any other. id is its session's, or its process's key while Codex has not named the thread yet.
+func (n *Node) guestToolSession(id string) string {
+	id, _, _ = strings.Cut(id, subagentSep)
+	n.mu.Lock()
+	p := cmp.Or(n.processes.Provisional(id), n.processes.Session(id))
+	n.mu.Unlock()
+	if p != nil && p.guestToolSession != "" {
+		return p.guestToolSession
+	} else if n.state == nil {
+		return ""
+	}
+	st, _ := n.state.get(id)
+	return st.GuestToolSession
 }
 
-func newIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(newIDKey{}).(string)
-	return id
+// keepGuestToolSession records that ctx's start made conversation id under the hub's registered guest.
+func (n *Node) keepGuestToolSession(ctx context.Context, id string) {
+	if guest := nodekit.GuestToolSessionFrom(ctx); guest != "" && id != "" && n.state != nil {
+		n.state.updateOrCreate(id, sessionState{}, func(st *sessionState) bool {
+			st.GuestToolSession = guest
+			return true
+		})
+	}
 }
 
 // knowsConversation: the node has conversation id already (a process, or its transcript): a start under it is that
@@ -927,37 +910,6 @@ func guestIsolation(s map[string]any, cwd, home, configDir string) {
 	s["env"] = env
 }
 
-// guestSettingsKeys are what a guest's settings keep of the start's (a launcher's own --settings merged with Persona's)
-// and of its profile's own settings.json: the environment, the login and the model. Never the rest of those files:
-// they are user settings files (`claude --settings ~/.claude/settings.work.json`, ~/.claude/settings.json) whose
-// hooks, plugins, output style, status line or permissions would reach the guest, since flag settings load whatever
-// --setting-sources says.
-var guestSettingsKeys = assistant.GuestSettingsKeys
-
-// keepGuestSettings copies from into s the keys of guestSettingsKeys, the environment merged by name as Claude Code
-// ranks a settings file's env under another's. One list, one meaning: what a process that carries none of the user's
-// setup — a guest conversation, the usage probe in a config directory — keeps of a settings file to sign in the way a
-// start there does, since flag settings load whatever --setting-sources says (#3862, #25907).
-func keepGuestSettings(s, from map[string]any) {
-	for _, k := range guestSettingsKeys {
-		v, ok := from[k]
-		if !ok {
-			continue
-		}
-		if env, isEnv := v.(map[string]any); isEnv && k == "env" {
-			merged, _ := s["env"].(map[string]any)
-			if merged == nil {
-				merged = map[string]any{}
-			}
-			for name, value := range env {
-				merged[name] = value
-			}
-			v = merged
-		}
-		s[k] = v
-	}
-}
-
 // meetingRoomProfile is the profile a new room of a node with no session scope signs in with when its start names
 // none: the one the assistant's conversations had before each new one got a private profile (assistant_config_dir.go
 // "legacy"). A private profile is a new config directory with no login in it (no credentials, no settings.json with a
@@ -983,7 +935,7 @@ func (n *Node) guestSettingsFile(id, cwd, configDir, settings string, personaHoo
 	if configDir != "" {
 		// Anything wrong with it: none of it, as Claude Code would start without it too.
 		if user, err := readLauncherSettings(filepath.Join(configDir, "settings.json"), cwd, n.home); err == nil {
-			keepGuestSettings(s, user)
+			nodekit.KeepGuestSettings(s, user, assistant.GuestSettingsKeys)
 		}
 	}
 	if settings != "" {
@@ -991,7 +943,7 @@ func (n *Node) guestSettingsFile(id, cwd, configDir, settings string, personaHoo
 		if err != nil && !os.IsNotExist(err) {
 			return "", err
 		}
-		keepGuestSettings(s, start)
+		nodekit.KeepGuestSettings(s, start, assistant.GuestSettingsKeys)
 	}
 	if personaHooks { // from Persona's own file: the merged one holds the launcher's hooks too
 		if ours, err := readLauncherSettings(filepath.Join(n.dir, "assistant-settings.json"), cwd, n.home); err == nil && ours["hooks"] != nil {
@@ -1032,6 +984,9 @@ func (n *Node) guestOf(id string) []string {
 // created under a deterministic manager new_session_id, that pre-registered room ID is returned so turn-1 MCP calls
 // match before DeviceAssistantSend returns; otherwise id itself.
 func (n *Node) guestMCPSessionID(id string) string {
+	if guest := n.guestToolSession(id); guest != "" {
+		return guest
+	}
 	if id == "" || n.state == nil {
 		return id
 	}

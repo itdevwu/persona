@@ -1034,7 +1034,7 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	putLaunchers(t, s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "shared"}}, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{Name: "supervise-only"}})
 	l := s.models().RequestCtxLang(context.Background())
 	main, own, room, mainOnly := models.PurposeName(l, "assistant"), models.PurposeName(l, models.PurposeSupervise), models.PurposeName(l, purposeMeetingRoom), models.PurposeName(l, models.PurposeMain)
-	lark, guest := models.PurposeName(l, models.PurposeLarkAgent), models.PurposeName(l, models.PurposeLarkxGuest) // Lark /agent and its private-chat guests follow the main chat's defaults too (#25834, #29628)
+	lark, guest, group := models.PurposeName(l, models.PurposeLarkAgent), models.PurposeName(l, models.PurposeLarkxGuest), models.PurposeName(l, models.PurposeGroupGuest) // Lark /agent and its private-chat and group guests follow the main chat's defaults too (#25834, #29628)
 	uses := func(name string) []string {
 		t.Helper()
 		r := request(s, "GET", "/api/v1/launchers/"+name+"/uses", "")
@@ -1053,12 +1053,12 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	if p := purposeOf(t, s, models.PurposeSupervise); p.Override.Provider != "" || p.Effective.Provider != "launcher.shared" {
 		t.Fatalf("it does not follow the main chat: %+v", p)
 	}
-	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, lark, guest, own, room, mainOnly}) || main == own {
-		t.Fatalf("uses while it follows the main chat: %v; want %q, %q, %q, %q, %q and %q", got, main, lark, guest, own, room, mainOnly)
+	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, lark, guest, group, own, room, mainOnly}) || main == own {
+		t.Fatalf("uses while it follows the main chat: %v; want %q, %q, %q, %q, %q, %q and %q", got, main, lark, guest, group, own, room, mainOnly)
 	}
 	r := request(s, "DELETE", "/api/v1/launchers/shared", "")
 	sep := i18n.T(l, "assistant-models_launchers.list_sep")
-	want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": main + sep + lark + sep + guest + sep + own + sep + room + sep + mainOnly})
+	want := i18n.T(l, "assistant-models_launchers.err_in_use", i18n.Args{"uses": main + sep + lark + sep + guest + sep + group + sep + own + sep + room + sep + mainOnly})
 	var refused struct {
 		Error string `json:"error"`
 	}
@@ -1075,8 +1075,8 @@ func TestProviderUsesNameTheBackgroundSupervisor(t *testing.T) {
 	if got := uses("supervise-only"); !reflect.DeepEqual(got, []string{own}) {
 		t.Fatalf("uses of its own provider: %v; want %q", got, own)
 	}
-	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, lark, guest, room, mainOnly}) {
-		t.Fatalf("uses of the main chat's provider once it has its own: %v; want %q, %q, %q, %q and %q", got, main, lark, guest, room, mainOnly)
+	if got := uses("shared"); !reflect.DeepEqual(got, []string{main, lark, guest, group, room, mainOnly}) {
+		t.Fatalf("uses of the main chat's provider once it has its own: %v; want %q, %q, %q, %q, %q and %q", got, main, lark, guest, group, room, mainOnly)
 	}
 }
 func TestGoldenBackgroundSupervisor(t *testing.T) {

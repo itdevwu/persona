@@ -85,7 +85,7 @@ The chain follows a shared purpose's owner record and can combine a purpose's ow
 
 ### Ordered backup model chains on a launcher purpose
 
-An editable `kind: "launcher"` purpose (`assistant`, `agent.new`, `inbox.agent`, `lark.agent`, `larkx.guest`, `meeting.room`, `review.code`, `assistant.main`, `assistant.supervise`, `owner_words.progress`, `task.*`) accepts `"fallbacks": [{"provider": "launcher.<name>", "model": "<id>", "effort": "<level>"}]` through the revision-checked `PUT` / `PATCH /api/v1/model-config/purposes/{id}` route. Up to eight ordered backups may be configured; `null` or `[]` clears the list, and sparse binding saves or profile switches preserve it. When unset, existing single-model behavior is unchanged and the field is omitted on the wire.
+An editable `kind: "launcher"` purpose (`assistant`, `agent.new`, `inbox.agent`, `lark.agent`, `larkx.guest`, `group.guest`, `meeting.room`, `review.code`, `assistant.main`, `assistant.supervise`, `owner_words.progress`, `task.*`) accepts `"fallbacks": [{"provider": "launcher.<name>", "model": "<id>", "effort": "<level>"}]` through the revision-checked `PUT` / `PATCH /api/v1/model-config/purposes/{id}` route. Up to eight ordered backups may be configured; `null` or `[]` clears the list, and sparse binding saves or profile switches preserve it. When unset, existing single-model behavior is unchanged and the field is omitted on the wire.
 
 - **Validation and visibility**: writes fail closed on unknown, unconfigured, wrong-kind, composite-fallback, hidden, or purpose-incompatible launchers, on duplicate `(provider, model, effort)` entries, on entries matching the primary binding, and on non-empty backup chains when an opt-in purpose has no primary. Hidden launchers are omitted from reads and skipped at runtime unless explicitly authorized in context.
 - **Inheritance**: shared read-only `schedule` uses `assistant`'s backup chain. An editable child purpose with its own `fallbacks` uses its own chain; a child that explicitly overrides its primary model binding without setting `fallbacks` stays scoped and does not inherit parent backups; a child with neither a model override nor `fallbacks` inherits its parent's backup chain and filters each backup through the child's own compatibility rules at runtime.
@@ -98,7 +98,7 @@ It is returned by the model-configuration list and detail endpoints, never store
 
 | Purpose | `kind` | `launch` | Execution |
 | --- | --- | --- | --- |
-| `assistant`, `schedule`, `task.*`, `assistant.supervise`, `meeting.room`, `inbox.agent`, `lark.agent` | `launcher` | `headless` | Background process, without a terminal panel (`meeting.room`: always Claude Code's CLI, #7980) |
+| `assistant`, `schedule`, `task.*`, `assistant.supervise`, `meeting.room`, `inbox.agent`, `lark.agent`, `larkx.guest`, `group.guest` | `launcher` | `headless` | Background process, without a terminal panel (`meeting.room`: always Claude Code's CLI, #7980) |
 | `agent.new` | `launcher` | `engine` | Interactive Agent in the target computer's terminal host |
 | `kb`, `inbox.triage`, `agent.delegate`, `meeting.minutes`, other API purposes, `extension.*` | `api` | omitted | HTTP requests sent directly by the assistant; with a Claude Code, Codex, or Antigravity launcher that has no Messages gateway picked, one isolated headless CLI run (`claude -p`, `codex exec`, or `agy -p`) per request on the main chat's computer (#5823, #12027) |
 | `plugin.*` | `plugin` | omitted | The plugin's own model service |
@@ -111,7 +111,8 @@ permission and resume choices are unchanged.
 The web page groups purposes by `(kind, launch)`: **Persona chats · Background process**, **Agents · Interactive**,
 **Background processing · Direct API**, then **Extensions** (only when installed; extensions' own API purposes stay here).
 The background-process group includes the AI twin, Lark /agent, and the In-meeting conversation. The AI twin takes
-its model from Agents. Lark /agent and the In-meeting conversation take their models from Conversation defaults.
+its model from Agents. Lark /agent, Group-chat visitors (`group.guest`, over which a group can have its own model:
+`docs/extensions/bots.md` "Group access for teammates") and the In-meeting conversation take their models from Conversation defaults.
 Meeting minutes follows Information processing in the direct-API group. Each editable purpose shows its current
 source and can return to following its default. Scheduled tasks use Conversation defaults unless they have their
 own model choices.

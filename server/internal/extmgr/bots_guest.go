@@ -124,10 +124,7 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 	}
 	mode := set.GroupAccess.Mode.Effective()
 	tools := append([]string(nil), set.GroupAccess.GuestTools...)
-	var launcher string
-	if set.Handoff != nil {
-		launcher = set.Handoff.Launcher
-	}
+	model, legacy := set.GroupAccess.modelOverride(msg.ChatID), set.handoffLauncher()
 	b.mu.Unlock()
 
 	name := h.guestName(api, sender)
@@ -135,7 +132,8 @@ func (h *Manager) botGuestMessage(api botport.Client, set FeishuBotSettings, ev 
 		"chat_id": msg.ChatID, "guest_id": src.ID, "mode": string(mode), "in_thread": inThread,
 	})
 	turn := assistantwire.FeishuGuestTurn{ID: assistantwire.FeishuGuestID(src.ID), ChatID: assistantwire.FeishuChatID(msg.ChatID),
-		Conversation: conv, SenderName: name, Question: question, Tools: tools, Launcher: launcher, ExpiresAt: now.Add(botGuestReplyFor)}
+		Conversation: conv, SenderName: name, Question: question, Tools: tools, FeishuModelOverride: model,
+		LegacyLauncher: legacy, ExpiresAt: now.Add(botGuestReplyFor)}
 	if err := h.callAssistantWaiting(assistantwire.MethodFeishuGuest, turn, nil, time.Now().Add(inboundWait), 20*time.Second); err != nil {
 		h.finishGuest(src.ID, "failed")
 		h.logf("bots: guest %s: %v", src.ID, err)
@@ -281,15 +279,20 @@ func (h *Manager) guestNote(api botport.Client, chatID, messageID string, inThre
 	}
 	b.guestTold[chatID] = now
 	b.mu.Unlock()
+	h.postGuestNote(api, chatID, messageID, inThread, key)
+	if reason != "" {
+		h.audit(context.Background(), channel.Feishu, auditBotGuestRefused, botChatActor(""), map[string]any{"chat_id": chatID, "reason": reason})
+	}
+}
+
+// postGuestNote posts one fixed sentence under the trigger.
+func (h *Manager) postGuestNote(api botport.Client, chatID, messageID string, inThread bool, key string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	text := i18n.T(h.userLang(), key)
 	if _, _, err := h.replyOrSendOpt(ctx, api, chatID, messageID, botcard.TypeText, botcard.TextContent(text),
 		feishuReplyUUIDIn(messageID, "n", text, inThread), inThread, true); err != nil {
 		h.logf("bots: guest note: %v", err)
-	}
-	if reason != "" {
-		h.audit(context.Background(), channel.Feishu, auditBotGuestRefused, botChatActor(""), map[string]any{"chat_id": chatID, "reason": reason})
 	}
 }
 
@@ -440,13 +443,14 @@ func (h *Manager) guestCotCreate(ctx context.Context, api botport.Client, id str
 // endGuest is feishu.guest_end: a turn over without a post. A second call changes nothing.
 func (h *Manager) endGuest(ctx context.Context, id, outcome string) error {
 	switch outcome {
-	case "failed", "no_reply", "expired":
+	case "failed", "no_reply", "expired", assistantwire.FeishuGuestUnavailable:
 	default:
 		return errBotSourceReply
 	}
 	b := &h.bots
 	b.mu.Lock()
 	var chatID string
+	var src botGuestSource
 	changed := false
 	for i := range b.set.GuestSources {
 		if b.set.GuestSources[i].ID != id {
@@ -456,11 +460,18 @@ func (h *Manager) endGuest(ctx context.Context, id, outcome string) error {
 		if b.set.GuestSources[i].Ended == "" {
 			b.set.GuestSources[i].Ended = outcome
 			h.saveBotSettingsLocked()
-			changed = true
+			changed, src = true, b.set.GuestSources[i]
 		}
 		break
 	}
+	tell := changed && src.Document == nil && (outcome == assistantwire.FeishuGuestUnavailable || outcome == "no_reply") && b.set.guestReplyAllowed(src)
 	b.mu.Unlock()
+	if tell {
+		// Nothing of why: the reason can name a launcher, a model or a computer, and is in the hub's log.
+		if api, _ := h.botAPI(); api != nil {
+			h.postGuestNote(api, src.ChatID, src.MessageID, src.InThread, "hub-bots_chat.guest_unavailable")
+		}
+	}
 	if changed {
 		h.audit(ctx, channel.Feishu, auditBotGuestEnded, botChatActor(""), map[string]any{"chat_id": chatID, "guest_id": id, "outcome": outcome})
 	}

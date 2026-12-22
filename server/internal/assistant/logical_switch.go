@@ -1353,7 +1353,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 		// the current default; non-Claude and external segments keep their legacy generic mode without a resume default.
 		delete(queued.Params, assistantwire.PermissionModeExplicitParam)
 		defaultMode, _ := queued.Params[assistantwire.DefaultPermissionModeParam].(string)
-		useDefault := defaultMode != "" && !proto.IsExternalLauncher(a.Launcher) && s.startPermissionModeSupported(ctx, a.MachineID, a.Launcher, defaultMode)
+		useDefault := defaultMode != "" && !proto.IsExternalLauncher(a.Launcher) && s.models().StartPermissionModeSupported(ctx, a.MachineID, a.Launcher, "assistant", defaultMode)
 		if useDefault && a.Launcher != "" && a.Launcher != "claude" {
 			agent := s.models().LauncherAgent(models.WithUnhidden(ctx, a.Launcher), a.MachineID, a.Launcher)
 			useDefault = agent == "" || agent == "claude"

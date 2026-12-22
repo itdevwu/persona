@@ -122,6 +122,8 @@ type assistantProc struct {
 	guestLaunchDone atomic.Bool
 	// origin is set before the process can make its first model tool call, including while Codex still has a proc-* id.
 	origin string
+	// guestToolSession is sessionState.GuestToolSession, from before this process's conversation has an id.
+	guestToolSession string
 	// stderrDone closes when its stderr ends (watchAssistantStderr has read all of it): what a failed start printed
 	// is complete only then. nil for Codex.
 	stderrDone chan struct{}
@@ -634,7 +636,7 @@ func assistantInputOrigin(st sessionState, requested modelExecution, resume bool
 // assistantSend delivers a user message, starting or restarting the headless claude when needed.
 // id == "" starts a new conversation and returns its id.
 func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string, images []proto.Image, mode, effort string, options ...modelExecution) (_ string, sendErr error) {
-	if webBundleSessionReserved(id, newIDFrom(ctx)) {
+	if webBundleSessionReserved(id, nodekit.NewIDFrom(ctx)) {
 		return "", errWebBundleReviewSession
 	}
 	if text != "" || len(images) != 0 {
@@ -647,7 +649,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if launcher != "" && !validNodeLauncherName(launcher) {
 		return "", fmt.Errorf("invalid launcher %q", launcher)
 	}
-	if id != "" || newIDFrom(ctx) != "" {
+	if id != "" || nodekit.NewIDFrom(ctx) != "" {
 		if err := n.awaitStateLoaded(ctx); err != nil {
 			return "", err
 		}
@@ -663,7 +665,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 	}
 	if proto.IsExternalLauncher(externalLauncher) {
-		key := cmp.Or(id, newIDFrom(ctx))
+		key := cmp.Or(id, nodekit.NewIDFrom(ctx))
 		if key != "" {
 			var finish func()
 			ctx, finish = n.beginExternalStartup(ctx, key)
@@ -766,7 +768,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if proto.IsExternalLauncher(requestedLauncher) || requested.External != nil {
 		bindingID := id
 		if bindingID == "" {
-			bindingID = newIDFrom(ctx)
+			bindingID = nodekit.NewIDFrom(ctx)
 		}
 		if err := n.checkExternalAssistant(ctx, bindingID, requestedLauncher, requested, false); err != nil {
 			return "", err
@@ -818,11 +820,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	guest, guestKind, guestWebRead := st.Guest, st.GuestKind, st.GuestWebRead
 	guestIsRoom := false
 	if !resume {
-		guest, guestKind, guestWebRead = guestFrom(ctx), guestKindFrom(ctx), guestWebReadFrom(ctx)
+		guest, guestKind, guestWebRead = nodekit.GuestFrom(ctx), nodekit.GuestKindFrom(ctx), nodekit.GuestWebReadFrom(ctx)
 		if guest == nil && guestKind == "" {
 			// Refuse starting an unisolated (non-guest) assistant (Claude, Codex, etc.) inside a guest/room directory
 			// or colliding with an existing guest/meeting-room session ID via new_session_id.
-			if newID := newIDFrom(ctx); newID != "" {
+			if newID := nodekit.NewIDFrom(ctx); newID != "" {
 				if isGuest, isRoom, _, _, _ := n.guestSessionInfo(newID, cwd); isGuest {
 					if isRoom {
 						return "", errRoomRecord
@@ -1001,7 +1003,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		execution.IsMain = isMain && guest == nil
 		bindingID := id
 		if bindingID == "" {
-			bindingID = newIDFrom(ctx)
+			bindingID = nodekit.NewIDFrom(ctx)
 		}
 		if err := n.checkExternalAssistant(ctx, bindingID, rl, execution, false); err != nil {
 			return "", err
@@ -1303,11 +1305,11 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if id == "" && guest != nil {
 		// Never the warm spare: it was started with the assistant's tools. Its process reads Guest from the state.
 		// Under the id the hub asked for when it gave one (a meeting's room: made once, also across a restart).
-		id = cmp.Or(newIDFrom(ctx), newUUID())
+		id = cmp.Or(nodekit.NewIDFrom(ctx), newUUID())
 		n.state.put(id, sessionState{Launcher: launcher, Cwd: fileCwd, Model: execution.Model, ModelFingerprint: execution.Fingerprint, ModelEffort: execution.Effort, Guest: guest, GuestKind: guestKind, GuestWebRead: guestWebRead})
 		preStateWritten = true
-	} else if id == "" && newIDFrom(ctx) != "" && agent == "claude" {
-		id = newIDFrom(ctx) // never the spare either: it has an id of its own
+	} else if id == "" && nodekit.NewIDFrom(ctx) != "" && agent == "claude" {
+		id = nodekit.NewIDFrom(ctx) // never the spare either: it has an id of its own
 	} else if id == "" {
 		// The spare was started without --permission-mode, and bypassPermissions can't be switched to later.
 		if p = n.adoptSpareFor(cwd, launcher, mode, execution); p != nil {
@@ -1376,6 +1378,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", assistantStartupRefusal(err)
 		}
 		id, spawnedHere = p.id, true
+		n.keepGuestToolSession(ctx, id)
 	}
 
 	// One at a time with restoreModel and compactions on this conversation's process (model_restore.go): a restore

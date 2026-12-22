@@ -66,8 +66,11 @@ func ClaudeMdExcludeFiles(cwd, home, configDir string, realPath func(string) str
 	return excludes
 }
 
-// GuestSettingsKeys are the settings keys a guest's own settings keep from the
-// launcher/profile: environment, login and model only.
+// GuestSettingsKeys are what a guest's settings keep of the start's (a launcher's own --settings merged with Persona's)
+// and of its profile's own settings.json: the environment, the login and the model. Never the rest of those files:
+// they are user settings files (`claude --settings ~/.claude/settings.work.json`, ~/.claude/settings.json) whose
+// hooks, plugins, output style, status line or permissions would reach the guest, since flag settings load whatever
+// --setting-sources says.
 var GuestSettingsKeys = []string{"env", "model", "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "forceLoginMethod", "forceLoginOrgUUID", "enableArtifact"}
 
 // MergeGuestEnv merges a source settings env into the destination env map by

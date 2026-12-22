@@ -31,8 +31,12 @@ func (h *outboundHost) UpdateCard(_ context.Context, messageID string, card *bot
 	return nil
 }
 
-func (h *outboundHost) StartGroupGuest(context.Context, string, string, string, []string) (string, string, error) {
+func (h *outboundHost) StartGroupGuest(context.Context, string, string, assistantwire.FeishuGuestTurn) (string, string, error) {
 	return "", "", nil
+}
+
+func (h *outboundHost) GroupGuestConfig(context.Context, assistantwire.FeishuGuestTurn) (string, error) {
+	return "", nil
 }
 
 func (h *outboundHost) SendGroupGuest(context.Context, string, string, string, string) error {

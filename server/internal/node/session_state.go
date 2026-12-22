@@ -195,6 +195,9 @@ type sessionState struct {
 	// GuestRoomID records the deterministic new_session_id pre-registered by the manager for a meeting room running
 	// on a guest-isolated runtime under a runtime-owned session ID, so MCP calls resolve the room from turn 1.
 	GuestRoomID string `json:"guest_room_id,omitempty"`
+	// GuestToolSession is the guest the hub registered this ordinary conversation of a group visitor as: Persona's
+	// tools are listed and called under it (nodeproto.GuestToolSession).
+	GuestToolSession string `json:"guest_tool_session,omitempty"`
 	// RevokedGuestRoomID is a restart-persistent tombstone for a revoked/deleted/aborted guest meeting room's
 	// pre-registered GuestRoomID (while GuestRoomID itself is cleared to "" so byGuestRoom stays clear).
 	RevokedGuestRoomID string `json:"revoked_guest_room_id,omitempty"`

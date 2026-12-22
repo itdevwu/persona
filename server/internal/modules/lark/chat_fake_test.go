@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -647,8 +648,10 @@ type guestFake struct {
 	starts   []guestStart
 	sends    []guestSend
 	startErr error
-	onStart  func(group string) (string, string, error)
-	gone     bool
+	// configErr fails GroupGuestConfig: the model configuration cannot be read.
+	configErr error
+	onStart   func(group string) (string, string, error)
+	gone      bool
 }
 
 type guestStart struct {
@@ -667,10 +670,18 @@ func (s *Service) guests() *guestFake {
 	return d.guest
 }
 
-func (s *Service) StartGroupGuest(_ context.Context, group, text, launcher string, tools []string) (string, string, error) {
+// GroupGuestConfig is the core's digest in words: the tools, then the model.
+func (s *Service) GroupGuestConfig(_ context.Context, turn assistantwire.FeishuGuestTurn) (string, error) {
 	f := s.guests()
 	f.mu.Lock()
-	f.starts = append(f.starts, guestStart{group, text, launcher, append([]string(nil), tools...)})
+	defer f.mu.Unlock()
+	return strings.Join(slices.Sorted(slices.Values(turn.Tools)), ",") + "|" + turn.Model, f.configErr
+}
+
+func (s *Service) StartGroupGuest(_ context.Context, group, text string, turn assistantwire.FeishuGuestTurn) (string, string, error) {
+	f := s.guests()
+	f.mu.Lock()
+	f.starts = append(f.starts, guestStart{group, text, turn.Launcher, append([]string(nil), turn.Tools...)})
 	onStart := f.onStart
 	err := f.startErr
 	f.mu.Unlock()

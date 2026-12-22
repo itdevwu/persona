@@ -93,13 +93,13 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 	if isGuest && (!runtimeSessionID(p.SessionID) || !n.runtimeSupportsGuest(h) || checkGuestToolsForKind(guestKind, guestTools) != nil) {
 		return map[string]any{"tools": []proto.Tool{}}, nil
 	}
-	mcpSID := p.SessionID
-	if isGuest {
+	mcpSID, asGuest := p.SessionID, isGuest || n.guestToolSession(p.SessionID) != ""
+	if asGuest {
 		mcpSID = n.guestMCPSessionID(p.SessionID)
 	}
 	query := assistantwire.MCPToolsQuery{
 		SessionID: wireids.SessionID(mcpSID), Assistant: assistant,
-		Guest: isGuest, LeaderOnly: p.LeaderOnly, WithVisibility: true,
+		Guest: asGuest, LeaderOnly: p.LeaderOnly, WithVisibility: true,
 	}
 	if isDesktop {
 		query.ToolSet = assistantwire.ToolSetDesktop
@@ -115,7 +115,7 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 	if isDesktop {
 		filterDesktopMCPTools(&res)
 	}
-	if assistant && !p.LeaderOnly && !isGuest {
+	if assistant && !p.LeaderOnly && !asGuest {
 		visibility := discoveryVisibility(res)
 		res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 		if h.remoteAgent() {
@@ -187,6 +187,7 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 	if isGuest && (!runtimeSessionID(p.SessionID) || !owned || !n.runtimeSupportsGuest(h) || checkGuestToolsForKind(guestKind, guestTools) != nil || !slices.Contains(guestTools, p.Name)) {
 		return toolVisibilityDenied(), nil
 	}
+	isGuest = isGuest || n.guestToolSession(p.SessionID) != "" // the hub runs only the guest's own from here on
 	if !assistant && slices.Contains(callerTools, p.Name) && !owned {
 		return proto.TextResult("Persona Agent tool requires a session owned by this runtime", true), nil
 	}

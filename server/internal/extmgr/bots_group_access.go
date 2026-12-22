@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Group access (docs/extensions/bots.md "Group access for teammates"): who besides the owner may @ the bot in a group.
@@ -25,12 +26,15 @@ const (
 	botGuestPerChatHourDefault = 20
 	botGuestPerChatHourMin     = 1
 	botGuestPerChatHourMax     = 120
+	botGuestEffortMax          = 16
 )
 
 // botGroupMember is a user or a chat on one of the four lists.
 type botGroupMember struct {
 	ID   string `json:"id"`
 	Name string `json:"name,omitempty"` // the owner's label, clipped with handoffLabel
+	// Model is an allowed chat's own launcher, model and effort for its guests; empty fields follow group.guest.
+	Model assistantwire.FeishuModelOverride `json:"model_override,omitzero"`
 }
 
 type botGroupAccess struct {
@@ -130,9 +134,55 @@ func checkGroupMembers(list []botGroupMember, field string) ([]botGroupMember, e
 			return nil, groupAccessInvalid(field)
 		}
 		seen[id] = true
-		out = append(out, botGroupMember{ID: id, Name: handoffLabel(m.Name)})
+		out = append(out, botGroupMember{ID: id, Name: handoffLabel(m.Name), Model: m.Model})
 	}
 	return out, nil
+}
+
+// checkModelOverride is one chat's launcher, model and effort, trimmed. Only their shape is checked here: whether the
+// computer has them is known when a guest starts, which then refuses instead of running on something else.
+func checkModelOverride(o assistantwire.FeishuModelOverride) (assistantwire.FeishuModelOverride, error) {
+	o.Launcher = strings.TrimPrefix(strings.TrimSpace(o.Launcher), "launcher.")
+	o.Model, o.Effort = strings.TrimSpace(o.Model), strings.TrimSpace(o.Effort)
+	if len(o.Launcher) > botHandoffLauncherMax || strings.ContainsFunc(o.Launcher, unicode.IsSpace) ||
+		o.Model != "" && !proto.ValidModelID(o.Model) ||
+		len(o.Effort) > botGuestEffortMax || strings.ContainsFunc(o.Effort, func(r rune) bool { return r < 'a' || r > 'z' }) {
+		return o, groupAccessInvalid("model_override")
+	}
+	return o, nil
+}
+
+// keptModelOverrides gives each of chats the override in was sent with, or, for one sent without the field, the one
+// before has.
+func keptModelOverrides(chats []botGroupMember, in []assistantwire.FeishuGroupChat, before *botGroupAccess) {
+	for i := range chats {
+		if in[i].ModelOverride == nil && before != nil {
+			chats[i].Model = before.modelOverride(chats[i].ID)
+		}
+	}
+}
+
+// modelOverrides are the allowed chats that have one, by chat id.
+func (g *botGroupAccess) modelOverrides() map[string]assistantwire.FeishuModelOverride {
+	out := map[string]assistantwire.FeishuModelOverride{}
+	for _, c := range g.AllowedChats {
+		if c.Model != (assistantwire.FeishuModelOverride{}) {
+			out[c.ID] = c.Model
+		}
+	}
+	return out
+}
+
+// modelOverride is chatID's own launcher, model and effort, empty when it has none.
+func (g *botGroupAccess) modelOverride(chatID string) assistantwire.FeishuModelOverride {
+	if g != nil {
+		for _, c := range g.AllowedChats {
+			if c.ID == chatID {
+				return c.Model
+			}
+		}
+	}
+	return assistantwire.FeishuModelOverride{}
 }
 
 // groupAccessInvalid refuses one field of the policy.
@@ -155,6 +205,11 @@ func (h *Manager) setGroupAccess(ctx context.Context, in assistantwire.FeishuGro
 	if err != nil {
 		return botGroupAccess{}, err
 	}
+	for i := range chats {
+		if chats[i].Model, err = checkModelOverride(chats[i].Model); err != nil {
+			return botGroupAccess{}, err
+		}
+	}
 	blockedUsers, err := checkGroupMembers(membersOf(in.Policy.BlockedUsers), "blocked_users")
 	if err != nil {
 		return botGroupAccess{}, err
@@ -162,6 +217,9 @@ func (h *Manager) setGroupAccess(ctx context.Context, in assistantwire.FeishuGro
 	blockedChats, err := checkGroupMembers(chatsOf(in.Policy.BlockedChats), "blocked_chats")
 	if err != nil {
 		return botGroupAccess{}, err
+	}
+	for i := range blockedChats {
+		blockedChats[i].Model = assistantwire.FeishuModelOverride{} // nobody is answered there
 	}
 	hourly := in.Policy.PerChatHourly
 	switch {
@@ -201,6 +259,7 @@ func (h *Manager) setGroupAccess(ctx context.Context, in assistantwire.FeishuGro
 		return botGroupAccess{}, &groupAccessConflict{}
 	}
 	next.Revision = in.Revision + 1
+	keptModelOverrides(chats, in.Policy.AllowedChats, before) // chats backs next.AllowedChats
 	if groupAccessEqual(before, &next) {
 		next.Revision = before.Revision
 		b.mu.Unlock()
@@ -216,7 +275,7 @@ func (h *Manager) setGroupAccess(ctx context.Context, in assistantwire.FeishuGro
 	h.auditBot(ctx, botRecord{auditBotGroupPolicy, map[string]any{
 		"mode": string(next.Mode), "allowed_users": memberIDs(next.AllowedUsers), "allowed_chats": memberIDs(next.AllowedChats),
 		"blocked_users": memberIDs(next.BlockedUsers), "blocked_chats": memberIDs(next.BlockedChats),
-		"guest_tools": next.GuestTools, "per_chat_hourly": next.PerChatHourly,
+		"guest_tools": next.GuestTools, "per_chat_hourly": next.PerChatHourly, "model_overrides": next.modelOverrides(),
 	}})
 	return next, nil
 }
@@ -258,7 +317,11 @@ func membersOf(list []assistantwire.FeishuGroupUser) []botGroupMember {
 func chatsOf(list []assistantwire.FeishuGroupChat) []botGroupMember {
 	out := make([]botGroupMember, 0, len(list))
 	for _, c := range list {
-		out = append(out, botGroupMember{ID: string(c.ChatID), Name: c.Name})
+		m := botGroupMember{ID: string(c.ChatID), Name: c.Name}
+		if c.ModelOverride != nil {
+			m.Model = *c.ModelOverride
+		}
+		out = append(out, m)
 	}
 	return out
 }
@@ -341,7 +404,11 @@ func usersView(list []botGroupMember) []assistantwire.FeishuGroupUser {
 func chatsView(list []botGroupMember) []assistantwire.FeishuGroupChat {
 	out := make([]assistantwire.FeishuGroupChat, 0, len(list))
 	for _, m := range list {
-		out = append(out, assistantwire.FeishuGroupChat{ChatID: assistantwire.FeishuChatID(m.ID), Name: m.Name})
+		c := assistantwire.FeishuGroupChat{ChatID: assistantwire.FeishuChatID(m.ID), Name: m.Name}
+		if m.Model != (assistantwire.FeishuModelOverride{}) {
+			c.ModelOverride = &m.Model
+		}
+		out = append(out, c)
 	}
 	return out
 }

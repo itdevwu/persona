@@ -27,7 +27,7 @@ func TestGroupGuestListsOnlyItsTools(t *testing.T) {
 	s := ft.s
 	ctx := context.Background()
 
-	machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", "", []string{"lark_chats", "kb_folder_search"})
+	machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", assistantwire.FeishuGuestTurn{Tools: []string{"lark_chats", "kb_folder_search"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,8 +55,7 @@ func TestGroupGuestDropsToolsThatFailTheGuestCheck(t *testing.T) {
 	ft.s.ext = &guestExt{}
 	s := ft.s
 
-	machine, session, err := s.StartGroupGuest(context.Background(), "oc_a/om_1", "answer this", "",
-		[]string{"agent_start", "not_a_connector", "lark_chats"})
+	machine, session, err := s.StartGroupGuest(context.Background(), "oc_a/om_1", "answer this", assistantwire.FeishuGuestTurn{Tools: []string{"agent_start", "not_a_connector", "lark_chats"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +74,7 @@ func TestGroupGuestRefusesEverythingElse(t *testing.T) {
 	s := ft.s
 	ctx := context.Background()
 
-	machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", "", nil)
+	machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", assistantwire.FeishuGuestTurn{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +190,7 @@ func TestGroupGuestDroppedWhenTheStartFails(t *testing.T) {
 	ft.f.sessions["mac"] = nil
 	ft.f.failAssistant = context.DeadlineExceeded
 	s := ft.s
-	if _, _, err := s.StartGroupGuest(context.Background(), "oc_a/om_1", "answer this", "", nil); err == nil {
+	if _, _, err := s.StartGroupGuest(context.Background(), "oc_a/om_1", "answer this", assistantwire.FeishuGuestTurn{}); err == nil {
 		t.Fatal("the start was accepted")
 	}
 	for id, kind := range storedGuestKinds(t, s, context.Background()) {
@@ -211,7 +210,7 @@ func TestGroupGuestGetsNoSnapshotAndAllowsLegacyWorkMachine(t *testing.T) {
 	s := ft.s
 	ctx := context.Background()
 
-	if _, _, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", "", nil); err != nil {
+	if _, _, err := s.StartGroupGuest(ctx, "oc_a/om_1", "answer this", assistantwire.FeishuGuestTurn{}); err != nil {
 		t.Fatal(err)
 	}
 	if len(ft.f.sends) != 1 {
@@ -231,7 +230,7 @@ func TestGroupGuestGetsNoSnapshotAndAllowsLegacyWorkMachine(t *testing.T) {
 	ft.d.add("work", "Work").trust = "work"
 	ft.f.hello.Assistant = assistantwire.Placement{MachineID: "work", Machines: []string{"work"}}
 	ft.f.sessions["work"] = nil
-	if _, _, err := s.StartGroupGuest(ctx, "oc_a/om_2", "answer this", "", nil); err != nil {
+	if _, _, err := s.StartGroupGuest(ctx, "oc_a/om_2", "answer this", assistantwire.FeishuGuestTurn{}); err != nil {
 		t.Fatalf("a legacy work machine did not host the guest: %v", err)
 	}
 	if len(ft.f.sends) != 2 {
@@ -260,7 +259,7 @@ func TestGroupGuestAdoptsGuestRuntimeSessionIDAndMapsFollowUpMCP(t *testing.T) {
 			return map[string]any{"session_id": runtimeSID, "guest_runtime": true}
 		}
 
-		machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "first question", "agy", []string{"lark_chats"})
+		machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_1", "first question", assistantwire.FeishuGuestTurn{Tools: []string{"lark_chats"}, FeishuModelOverride: assistantwire.FeishuModelOverride{Launcher: "agy"}})
 		if err != nil {
 			t.Fatalf("StartGroupGuest failed: %v", err)
 		}
@@ -341,7 +340,7 @@ func TestGroupGuestAdoptsGuestRuntimeSessionIDAndMapsFollowUpMCP(t *testing.T) {
 			placeholderID, _ = a["new_session_id"].(string)
 			return map[string]any{"session_id": oldRuntimeSID, "guest_runtime": true}
 		}
-		machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_superseded", "old question", "agy", nil)
+		machine, session, err := s.StartGroupGuest(ctx, "oc_a/om_superseded", "old question", assistantwire.FeishuGuestTurn{FeishuModelOverride: assistantwire.FeishuModelOverride{Launcher: "agy"}})
 		if err != nil || session != oldRuntimeSID {
 			t.Fatalf("StartGroupGuest = (%q, %q, %v), want %q", machine, session, err, oldRuntimeSID)
 		}
@@ -383,7 +382,7 @@ func TestGroupGuestAdoptsGuestRuntimeSessionIDAndMapsFollowUpMCP(t *testing.T) {
 		ft.f.assistantAnswer = func(map[string]any) map[string]any {
 			return map[string]any{"session_id": "agy-group-unverified"}
 		}
-		if _, _, err := s.StartGroupGuest(context.Background(), "oc_a/om_2", "answer this", "agy", nil); err == nil {
+		if _, _, err := s.StartGroupGuest(context.Background(), "oc_a/om_2", "answer this", assistantwire.FeishuGuestTurn{FeishuModelOverride: assistantwire.FeishuModelOverride{Launcher: "agy"}}); err == nil {
 			t.Fatal("expected StartGroupGuest to refuse mismatched session_id without guest_runtime=true")
 		}
 		if kinds := storedGuestKinds(t, s, context.Background()); len(kinds) != 0 {

@@ -43,6 +43,17 @@ type FeishuGroupUser struct {
 type FeishuGroupChat struct {
 	ChatID FeishuChatID `json:"chat_id"`
 	Name   string       `json:"name,omitempty"`
+	// ModelOverride is what guests in an allowed group run on. In an update, a chat without it keeps the override
+	// it has (a client that does not know the field changes nothing), and an empty one clears it.
+	ModelOverride *FeishuModelOverride `json:"model_override,omitempty"`
+}
+
+// FeishuModelOverride is one group's own launcher, model and effort. An empty field follows the group.guest use of
+// Model configuration.
+type FeishuModelOverride struct {
+	Launcher string `json:"launcher,omitempty"` // a launcher's name, without the "launcher." a provider id has
+	Model    string `json:"model,omitempty"`
+	Effort   string `json:"effort,omitempty"`
 }
 
 // FeishuGroupAccessPolicy is who else may @ the bot in a group, and what a guest may use.
@@ -96,6 +107,10 @@ type FeishuGroupAccessUpdate struct {
 	Policy   FeishuGroupAccessPolicy `json:"policy"`
 }
 
+// FeishuGuestUnavailable is feishu.guest_end's outcome when what the guest runs on (launcher, model, quota, computer)
+// is not available. The group gets one fixed sentence.
+const FeishuGuestUnavailable = "unavailable"
+
 // FeishuGuestTurn is feishu.guest's params. The question and the name are another person's, untrusted, and are
 // never stored with the bot's settings. The assistant is not told the message id: the hub alone decides where the
 // reply lands.
@@ -106,6 +121,13 @@ type FeishuGuestTurn struct {
 	SenderName   string        `json:"sender_name,omitempty"`
 	Question     string        `json:"question"`
 	Tools        []string      `json:"tools"` // owner-listed read-only connector tools
-	Launcher     string        `json:"launcher,omitempty"`
-	ExpiresAt    time.Time     `json:"expires_at"` // At + botGuestReplyFor
+	// FeishuModelOverride is the group's own; what it leaves empty follows the group.guest use.
+	FeishuModelOverride
+	// LegacyLauncher is the proxy replies' launcher, which group guests ran on before group.guest. It counts only
+	// while neither the group nor group.guest sets anything.
+	LegacyLauncher string `json:"legacy_launcher,omitempty"`
+	// ScopeVersion names the version of what else the guest may read (a group's knowledge scope). A new one retires
+	// the conversation, as a changed tool list or model does.
+	ScopeVersion string    `json:"scope_version,omitempty"`
+	ExpiresAt    time.Time `json:"expires_at"` // At + botGuestReplyFor
 }

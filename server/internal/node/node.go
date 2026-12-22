@@ -30,8 +30,6 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/errreport/nodeerrors"
-	"github.com/nwverse/persona/server/internal/node/hooks"
-	"github.com/nwverse/persona/server/internal/node/hooks/hookreceipt"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -45,6 +43,8 @@ import (
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
 	"github.com/nwverse/persona/server/internal/node/execpolicy"
+	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/hooks/hookreceipt"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
@@ -1517,9 +1517,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		Configured       bool                          `json:"configured"`     // launchers.models, .probe, .http, .model.check: hub.json names this launcher
 		Guest            *guestParams                  `json:"guest"`          // assistant.send: a new guest conversation (assistant_guest.go)
 		ModelSource      modelhttp.Source              `json:"model_source"`
-		Origin           string                        `json:"origin"`         // assistant.send: the manager-recorded source of this conversation
-		OriginKnown      bool                          `json:"origin_known"`   // explicit manager decision; false from an older manager
-		NewSessionID     string                        `json:"new_session_id"` // assistant.send: start the new conversation under this id
+		Origin           string                        `json:"origin"`             // assistant.send: the manager-recorded source of this conversation
+		OriginKnown      bool                          `json:"origin_known"`       // explicit manager decision; false from an older manager
+		NewSessionID     string                        `json:"new_session_id"`     // assistant.send: start the new conversation under this id
+		GuestToolSession string                        `json:"guest_tool_session"` // assistant.send: nodeproto.GuestToolSession
 		Raw              json.RawMessage               `json:"-"`
 
 		InboxPermissionMode    string `json:"inbox_permission_mode"`    // manager-only AI-twin choice; absent from an older manager
@@ -3078,6 +3079,12 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return map[string]any{"session_id": p.NewSessionID, "existed": true}, nil
 			}
 			sctx = withNewID(sctx, p.NewSessionID)
+		}
+		if p.GuestToolSession != "" {
+			if p.SessionID != "" || p.Guest != nil || p.GuestToolSession != p.NewSessionID {
+				return nil, errors.New("bad guest_tool_session")
+			}
+			sctx = nodekit.WithGuestToolSession(sctx)
 		}
 		if p.Guest != nil {
 			if p.SessionID != "" {

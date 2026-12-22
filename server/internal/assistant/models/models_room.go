@@ -132,6 +132,24 @@ func (c *Component) roomGuestIsolationAllowed(ctx context.Context, machine, name
 	return ok && guestIsolatedLauncher(l.Launcher)
 }
 
+// GuestIsolated reports whether launcher name on machine can run a guest isolated: Claude Code's CLI, whose built-in
+// tools and owner setup the node takes away, or a runtime that advertises GuestIsolation. One the machine does not list
+// now is told by its agent; an unknown or possibly isolated one counts as isolated, since its node then refuses the
+// guest instead of running it open.
+func (c *Component) GuestIsolated(ctx context.Context, machine, name string) bool {
+	if name == "" || name == "claude" {
+		return true
+	}
+	if name == ClaudeDesktopLauncher || proto.IsExternalLauncher(name) {
+		return false
+	}
+	if l, ok := c.TargetMachineLauncher(ctx, machine, name); ok {
+		return guestIsolatedLauncher(l.Launcher) || cmp.Or(l.AgentType, l.Agent, "claude") == "claude" && !RuntimeSource(l.Source)
+	}
+	agent := c.LauncherAgent(ctx, machine, name)
+	return agent == "" || agent == "claude" || agent == "agy"
+}
+
 // roomLaunchers is machine's launchers as onRoomMachine reads them, hub.json's applied (sessionLaunchers): asked of its
 // node now when live (a save, as the picker asks; name is the launcher picked, listed even while hidden), else as last
 // seen (zshrcLaunchers: what Model settings lists, without asking a node). A list that does not come now is the last

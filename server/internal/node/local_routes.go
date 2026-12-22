@@ -9,8 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
-	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
@@ -330,7 +330,8 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 			callerCwd := n.mcpCallerCwd(c, session)
 			detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(session, callerCwd)
-			guest := req.Guest || detectedGuest
+			openGuest := n.guestToolSession(session) != ""
+			guest := req.Guest || detectedGuest || openGuest
 			if detectedGuest && (!assistant || checkGuestToolsForKind(guestKind, guestTools) != nil || (rt != nil && (!runtimeSessionID(session) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, session)))) {
 				resp = map[string]any{"tools": []proto.Tool{}}
 				break
@@ -340,7 +341,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				break
 			}
 			mcpSID := session
-			if detectedGuest {
+			if detectedGuest || openGuest {
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
@@ -496,7 +497,8 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				viewSession = n.paneCaller(req.Pane)
 			}
 			detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(sid, n.mcpCallerCwd(c, sid))
-			guest := req.Guest || detectedGuest
+			openGuest := n.guestToolSession(sid) != ""
+			guest := req.Guest || detectedGuest || openGuest
 			paneGuestAgent := !assistant && req.SessionID == "" && req.Pane != "" && sid != "" &&
 				sid == n.paneCaller(req.Pane) && slices.Contains(callerTools, req.Name)
 			if detectedGuest && ((!assistant && !paneGuestAgent) || checkGuestToolsForKind(guestKind, guestTools) != nil || !slices.Contains(guestTools, req.Name) || (rt != nil && (!runtimeSessionID(sid) || !n.runtimeSupportsGuest(rt) || n.runtimes == nil || !n.runtimes.owns(rt, sid)))) {
@@ -524,7 +526,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				}
 			}
 			mcpSID := sid
-			if detectedGuest {
+			if detectedGuest || openGuest {
 				mcpSID = n.guestMCPSessionID(sid)
 			}
 			params := req.MCPCallParams(mcpSID, assistant, guest, mcpOpID(req.OpID))
