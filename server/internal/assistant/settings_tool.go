@@ -14,6 +14,7 @@ import (
 	approvalops "github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	dc "github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -325,6 +326,11 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.main_tasks_quiet", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.mainTasksQuiet(ctx)), nil },
 			set: s.setMainTasksQuiet},
+		{Setting: settings.ManagerEntry(daemonalert.SettingKey, getSet),
+			get: func(ctx context.Context) (string, error) {
+				return daemonalert.FormatTargets(s.settings(ctx).DaemonAlertTargets), nil
+			},
+			set: s.setDaemonAlertTargets},
 		{Setting: settings.ManagerEntry("assistant.promise_check", getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.promiseCheckEnabled(ctx)), nil },
 			set: s.setPromiseCheck},
@@ -485,6 +491,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry(settings.DeliveryGateKey, getSet),
 			get: func(ctx context.Context) (string, error) { return s.deliveryGate(ctx), nil },
 			set: s.setDeliveryGate},
+		s.offByDefaultBoolSetting(settings.ExternalDeployVerifiersKey, "assistant-settings_tool.change_external_deploy_verifiers", getSet, func(v *Settings) **bool { return &v.ExternalDeployVerifiers }),
 		{Setting: settings.ManagerEntry(settings.DoneNeedsDeliveryKey, getSet),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.doneNeedsDelivery(ctx)), nil },
 			set: s.setDoneNeedsDelivery},
@@ -1640,6 +1647,31 @@ func (s *Service) setReversibleBoolSetting(ctx context.Context, v json.RawMessag
 			},
 			assign:  func(v *Settings) error { *field(v) = next; return nil },
 			applied: fmt.Sprintf(applied, after),
+		},
+	}, nil
+}
+
+func (s *Service) setDaemonAlertTargets(ctx context.Context, raw json.RawMessage) (*ownChange, error) {
+	change, err := daemonalert.PrepareTargetsSetting(raw, s.settings(ctx).DaemonAlertTargets, s.lang(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if change.Unchanged() {
+		return &ownChange{summary: change.Summary()}, nil
+	}
+	if s.store() == nil {
+		return nil, errors.New("no database on this hub")
+	}
+	targets := change.Targets()
+	assign := func(v *Settings) error { v.DaemonAlertTargets = targets; return nil }
+	return &ownChange{
+		cardText: change.CardText,
+		apply: func(ctx context.Context) (string, error) {
+			if _, err := s.updateSettings(ctx, assign); err != nil {
+				return "", err
+			}
+			s.settingsChanged(ctx)
+			return change.Applied(), nil
 		},
 	}, nil
 }

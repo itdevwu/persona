@@ -277,10 +277,10 @@ func NewBusHub(o BusOptions) *BusHub {
 		assistantwire.CapabilityMeetingAttendance, assistantwire.CapabilityMeetingConversation, assistantwire.CapabilityMeetingPhotos, assistantwire.CapabilityMeetingLiveView,
 		assistantwire.CapabilityMeetingHighlights, assistantwire.CapabilityMeetingNotes, assistantwire.CapabilityMeetingEcho, assistantwire.CapabilityMeetingTranscription, assistantwire.CapabilityMeetingSpeakers,
 		assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks, assistantwire.CapabilityExecutionPoolReserve, assistantwire.CapabilityAgentStartPlan,
-		assistantwire.CapabilityTaskInput, assistantwire.CapabilityRecordingDay, assistantwire.CapabilityAssistantSearch, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthTell, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityDirectionSessions, assistantwire.CapabilityExternalQuietMessages, assistantwire.CapabilityHTTPBodyStream, assistantwire.CapabilityAssistantStartServiceTier, assistantwire.CapabilityAssistantStartOpID,
+		assistantwire.CapabilityTaskInput, assistantwire.CapabilityRecordingDay, assistantwire.CapabilityAssistantSearch, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthTell, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityDirectionSessions, assistantwire.CapabilityExternalQuietMessages, assistantwire.CapabilityHTTPBodyStream, assistantwire.CapabilityAssistantStartServiceTier, assistantwire.CapabilityAssistantStartOpID,
 		assistantwire.CapabilityMCPWait, assistantwire.CapabilitySessionsSideFold, assistantwire.CapabilitySessionsSpaceOrder, assistantwire.CapabilityCountsView, assistantwire.CapabilityRemoteImages, assistantwire.CapabilityTodoView,
 		assistantwire.CapabilityTodoRevision, assistantwire.CapabilityTodoPlaces, assistantwire.CapabilityTodoAsks, assistantwire.CapabilityTodoTimeline, assistantwire.CapabilityTodoImages, devicewire.SharingCapability, devicewire.DevelopmentPackagesCapability, devicewire.PublishedPackagesCapability,
-		assistantwire.CapabilityExtensionInfoAccessScoped, assistantwire.CapabilityConversationTopics, assistantwire.CapabilityConversationOrganize, assistantwire.CapabilityManagerRestart, devicewire.SSHProbeCapability, assistantwire.CapabilityBusLanes, devicewire.ContentSearchCapability}
+		assistantwire.CapabilityExtensionInfoAccessScoped, assistantwire.CapabilityConversationTopics, assistantwire.CapabilityConversationOrganize, assistantwire.CapabilityManagerRestart, devicewire.SSHProbeCapability, assistantwire.CapabilityBusLanes, devicewire.ContentSearchCapability, assistantwire.CapabilityDaemonAlertWake}
 	capabilities = append(append(capabilities, taskCapabilities()...), handoffCapabilities()...)
 	capabilities = append(capabilities, assistantwire.CapabilityTodoDecisionLater, assistantwire.CapabilityTaskDecisionLater, assistantwire.CapabilityPlanPermissionPreview)
 	if reviewEnabled {
@@ -289,7 +289,7 @@ func NewBusHub(o BusOptions) *BusHub {
 	capabilities = append(capabilities, assistantwire.CapabilityIntegrationsProjection, assistantwire.CapabilityCatalogV1, assistantwire.CapabilityFeedTail,
 		assistantwire.CapabilityNavigationTabs, assistantwire.CapabilityTodoListNotes,
 		assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityModelOverrideWrites,
-		assistantwire.CapabilityModelSwitchAll, devicewire.CapabilityTerminalOutput, assistantwire.CapabilityFeatureChannels)
+		assistantwire.CapabilityModelSwitchAll, devicewire.CapabilityTerminalOutput, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityAgentForks)
 	b.status = bus.NewManagerStatusReporter(b.client, func() ([]string, []string) {
 		svc := b.service()
 		caps := withHealth(withRecording(withPools(slices.Clone(capabilities), svc), svc), svc)
@@ -301,7 +301,7 @@ func NewBusHub(o BusOptions) *BusHub {
 		}
 		caps = navprefshttp.WithSidebarVisibility(caps, svc.store())
 		if svc.uiPlacementsStore() != nil {
-			caps = append(caps, assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1)
+			caps = append(caps, assistantwire.CapabilityUIPlacementsV1, assistantwire.CapabilityUIPlacementsEntryPresentationV1, assistantwire.CapabilityUIPlacementsTimelineV1)
 		}
 		return views.WithPages(caps, id, svc.viewsComp()), svc.moduleFeatures()
 	})
@@ -1061,7 +1061,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 			return nil, err
 		}
 		return s.Rename(ctx, p)
-	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName, assistantwire.MethodAgentManualTitle, assistantwire.MethodAgentExternalOrigin:
+	case assistantwire.MethodAgentStartParams, assistantwire.MethodAgentResumeParams, assistantwire.MethodAgentTabName, assistantwire.MethodAgentManualTitle, assistantwire.MethodAgentExternalOrigin, assistantwire.MethodAgentForks:
 		return b.agentRequest(ctx, s, method, decode) // agents_bus.go
 	case assistantwire.MethodExecutionPoolResolve, assistantwire.MethodExecutionPoolReserve, assistantwire.MethodExecutionPoolRelease:
 		return s.handleExecPoolBus(ctx, method, decode)
@@ -1114,7 +1114,7 @@ func (b *BusHub) request(ctx context.Context, method string, params json.RawMess
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return map[string]any{}, startLarkxDMGuest(s, ctx, p)
+		return map[string]any{}, larkxComponent(s).Start(ctx, p) // a manager-admitted private-DM request
 	case assistantwire.MethodLarkxWorkspaceRevoked:
 		var p assistantwire.LarkxWorkspaceRevoke
 		if err := decode(&p); err != nil {
@@ -1440,6 +1440,7 @@ func (b *BusHub) event(ctx context.Context, ev busEvent) error {
 			return err
 		}
 		go s.models().StartEnded(context.WithoutCancel(ctx), p)
+		larkxComponent(s).OwnerStartEnded(p) // an app's start answered: under the id it names (larkxdm/visitor_starts.go)
 	case assistantwire.EventAgentTabNameStarted:
 		var p assistantwire.AgentTabNameStart
 		if err := decode(&p); err != nil {

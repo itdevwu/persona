@@ -355,6 +355,15 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			return quietSendNodeInvalidReply("arguments: " + err.Error()), true, nil
 		}
 		return s.quietMessageNode(ctx, machine, in), true, nil
+	case assistantwire.MethodConversationDaemonAlert:
+		if !s.fleetOn() {
+			return nil, false, nil
+		}
+		var in assistantwire.DaemonAlertRequest
+		if err := json.Unmarshal(params, &in); err != nil {
+			return assistantwire.DaemonAlertReply{Status: assistantwire.DaemonAlertInvalid, Code: "invalid_params", Reason: "arguments: " + err.Error()}, true, nil
+		}
+		return s.daemonAlertNode(ctx, machine, in), true, nil
 	case "direction.file":
 		if !s.fleetOn() {
 			return nil, false, nil

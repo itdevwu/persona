@@ -52,6 +52,7 @@
 | [extension-compose-handoff](#extension-compose-handoff) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [new-agent-pin-default-model](#new-agent-pin-default-model) | `P2` | `sync-fix` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [reply-language-translate-button](#reply-language-translate-button) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
+| [voice-playout-reports](#voice-playout-reports) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `gap` |
 | [main-accept-all-verifications](#main-accept-all-verifications) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
 | [assistant-watches](#assistant-watches) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
 | [file-archive-preview](#file-archive-preview) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `shipped` | `shipped` |
@@ -87,6 +88,7 @@
 | [long-picture-slices](#long-picture-slices) | `P2` | `feature` | `n/a` | `shipped` | `gap` | `shipped` | `gap` |
 | [main-background-to-notifications](#main-background-to-notifications) | `P1` | `feature` | `shipped` | `shipped` | `gap` | `gap` | `gap` |
 | [plan-owner-confirm-unverified](#plan-owner-confirm-unverified) | `P1` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `shipped` |
+| [queued-model-change](#queued-model-change) | `P2` | `feature` | `shipped` | `shipped` | `shipped` | `gap` | `gap` |
 
 ## Item profiles
 
@@ -759,6 +761,26 @@
    - Issues: [#21695](https://github.com/nwverse/persona/issues/21695), [#21713](https://github.com/nwverse/persona/issues/21713)
    - Paths: `server/internal/textlang/textlang.go`, `server/internal/node/text_lang.go`, `web/src/lib/reply-translation.ts`, `apple/Persona/Views/Chat/ReplyUsage.swift`, `android/core/domain/src/main/kotlin/persona/core/domain/translate/ReplyLanguage.kt`, `android/core/domain/src/test/kotlin/persona/core/domain/translate/ReplyLanguageFixtureTest.kt`, `android/feature/chat/src/main/kotlin/persona/feature/chat/ReplyTranslationManager.kt`, `harmony/entry/src/main/ets/core/ReplyTranslation.ts`, `harmony/entry/src/main/ets/components/Conversation.ets`, `harmony/tests/reply-translation-protocol.test.mjs`, `spec/fixtures/reply-language/cases.json`
 
+### voice-playout-reports
+
+**Title:** Voice calls report what the speaker actually played · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - When `ready.features` lists `playout`, send `{"type":"playout","reply_id":N,"played_ms":M}` for the reply whose `reply{start}` carried `id` N (audio received since then, less what is held, queued or still on its way to the speaker), about every 500 ms while it plays, once when it played out, and just before `interrupt` or applying `clear`.
+   - Send none on a call with the avatar, a meeting call, or for a reply without an id.
+2. **Impact**: Without it, the extension times the model's speech from the bytes it sent, so what it says by itself can talk over a reply still in the app's jitter buffer, and it cannot tell how much of a cut reply was heard.
+3. **Rollout**: Additive protocol 2 feature; an app that sends nothing, or an extension that does not list it, keeps the byte estimate.
+4. **Client status**:
+   - **Server** (`shipped`): Built-in voice module: `pacing.report` in `gate.go` moves the play end to the reported position, at most 4 s past the byte estimate; `reply` frames carry `id`; a cut reply records what was heard (#38071).
+   - **Web** (`shipped`): `PlayoutTracker` in `modules/voice/playout.ts`, `BrowserVoiceAudio.pending`, reported from `conversation.ts` (#38071).
+   - **iOS** (`shipped`): `VoicePlayoutReport` and `PhoneVoiceAudio.pending`, reported from `VoiceConversation` (#38071).
+   - **Android** (`shipped`): `VoicePlayoutReport` and `AndroidVoiceAudio.pending`, reported from `VoiceSession` (#38071).
+   - **Harmony** (`gap`): Sends no reports yet; the extension keeps its byte estimate for it.
+5. **Exit bar**: Every client that plays the voice reports playout, verified on a device against the extension's log.
+6. **Evidence**:
+   - Issues: [#33179](https://github.com/nwverse/persona/issues/33179), [#38071](https://github.com/nwverse/persona/issues/38071)
+   - Paths: `server/internal/modules/voice/gate.go`, `server/internal/modules/voice/playout_test.go`, `web/src/modules/voice/playout.ts`, `apple/Persona/Voice/VoicePlayout.swift`, `android/module/voice/src/main/kotlin/persona/module/voice/VoiceProtocol.kt`
+
 ### main-accept-all-verifications
 
 **Title:** Accept all for verification-only tasks in the main conversation · **Priority:** `P2` · **Kind:** `feature`
@@ -1241,7 +1263,7 @@
 5. **Exit bar**: Merge the server+Web PR, deploy the hub, enable the switches, then add native Apple/Android/Harmony rows or record a product decision for shared-settings-only delivery.
 6. **Evidence**:
    - Issues: [#30002](https://github.com/nwverse/persona/issues/30002)
-   - Paths: `server/internal/assistant/acceptlanding/guard.go`, `server/internal/assistant/profile.go`, `server/internal/assistant/settings_tool.go`, `server/internal/assistant/settings/catalog.go`, `server/internal/assistant/supervise_review.go`, `web/src/views/settings-v2/AutomationPage.tsx`, `web/src/views/settings/AssistantSettings.tsx`, `docs/operations/config.md`, `harmony/entry/src/main/ets/core/AutomationGovernanceGuards.ts`
+   - Paths: `server/internal/assistant/profile.go`, `server/internal/assistant/settings_tool.go`, `server/internal/assistant/settings/catalog.go`, `server/internal/assistant/supervise_review.go`, `web/src/views/settings-v2/AutomationPage.tsx`, `web/src/views/settings/AssistantSettings.tsx`, `docs/operations/config.md`, `harmony/entry/src/main/ets/core/AutomationGovernanceGuards.ts`
 
 ### collaboration-role-contract
 
@@ -1488,3 +1510,23 @@
 6. **Evidence**:
    - Issues: [#36342](https://github.com/nwverse/persona/issues/36342), [#36417](https://github.com/nwverse/persona/issues/36417), [#36437](https://github.com/nwverse/persona/issues/36437), [#36719](https://github.com/nwverse/persona/issues/36719), [#37893](https://github.com/nwverse/persona/issues/37893)
    - Paths: `server/internal/assistant/task/permconfirm/owner_confirm.go`, `schema/wire/plan-permissions.schema.json`, `web/src/views/assistant/PlanPermissionPreview.tsx`, `web/src/views/assistant/AssistantPlanCard.tsx`, `apple/Persona/Views/Assistant/Tasks/TaskViews.swift`, `harmony/entry/src/main/ets/components/AssistantPlanCard.ets`, `harmony/entry/src/main/ets/components/AssistantCards.ets`, `harmony/entry/src/main/ets/components/TaskTrayStartActions.ets`, `harmony/entry/src/ohosTest/ets/test/PlanOwnerConfirmE2E.test.ets`, `harmony/tests/wave82-plan-owner-confirm-e2e.test.mjs`, `harmony/tests/wave91-assistant-plan-card-extract.test.mjs`
+
+### queued-model-change
+
+**Title:** A model picked while an Agent works waits for its turn · **Priority:** `P2` · **Kind:** `feature`
+
+1. **Client changes** (`feature`):
+   - On a session with `capabilities.model_queue`, keep the model picker open while the Agent works or asks, and send a pick as `{model, effort?, queue: true}`; picking the model it runs sends `{cancel_queued_model: true}`.
+   - Show `pending_model` (the pick that waits, or its error) until the session's row drops it.
+2. **Impact**: A model picked during a reply is no longer refused; it applies once the turn is over.
+3. **Rollout**: Gated on `capabilities.model_queue` from the node (Claude Code terminals; Antigravity conversations from
+4. **Client status**:
+   - **Server** (`shipped`): The node forwards `model_queue`, `queue` and `cancel_queued_model` for runtime sessions (#38354); the Antigravity runtime keeps the pick for the next turn (#38181, #38360).
+   - **Web** (`shipped`): `session-panel.ts` `pickPlan` queues a pick while the Agent works; the pill and the model panel draw `pending_model` (#38280).
+   - **iOS** (`shipped`): `SessionModes.queuedPick` queues a model picked while the Agent works (an Antigravity effort as its variant); the mode menus show the pick that waits or failed, with Keep Current Model (#38346).
+   - **Android** (`gap`): Does not read `capabilities.model_queue` or `pending_model`.
+   - **Harmony** (`gap`): Does not read `capabilities.model_queue` or `pending_model`.
+5. **Exit bar**: Every client sends a model picked while the Agent works as a queued change and shows the pick that waits.
+6. **Evidence**:
+   - Issues: [#38181](https://github.com/nwverse/persona/issues/38181), [#38215](https://github.com/nwverse/persona/issues/38215), [#38280](https://github.com/nwverse/persona/issues/38280), [#38346](https://github.com/nwverse/persona/issues/38346), [#38360](https://github.com/nwverse/persona/issues/38360), [#38384](https://github.com/nwverse/persona/issues/38384)
+   - Paths: `integrations/antigravity/src/pending-model.ts`, `server/internal/node/runtimes_events.go`, `web/src/lib/session-panel.ts`, `web/src/lib/session-models.ts`, `apple/Persona/Views/Chat/SessionModes.swift`, `apple/Persona/App/AppModel+QueuedModel.swift`

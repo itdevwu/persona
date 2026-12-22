@@ -819,7 +819,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
                   id === NAV_CONVERSATION_DISPLAY ? (
                     <SidebarRowDisplayButton key={id} placementId={id} />
                   ) : (
-                    <SectionAdd key={id} placementId={id} icon="compose" label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} className="[@media(pointer:coarse)]:size-11" />
+                    <SectionAdd key={id} placementId={id} label={t("sidebar.new_chat")} to={{ name: "persona-new" }} go={go} active={activeKey === "j:new"} className="[@media(pointer:coarse)]:size-11" />
                   ),
                 )}
               </div>
@@ -1060,6 +1060,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
           open={allChatsOpen}
           onClose={closeAllChats}
           anchor={allChats?.anchor ?? null}
+          main={mainChat.main}
           chats={listedChats}
           background={background}
           taskChats={taskChats}

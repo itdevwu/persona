@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
@@ -131,18 +132,6 @@ type mergeTrainTurnWake struct {
 	QueuedAt      time.Time `json:"queued_at,omitzero"`
 }
 
-// agentSendWakeTarget is the structured target snapshot persisted on a sigAgentSendReplies wake so
-// restarts, partial reads, in-flight retirement, and tried-queue rechecks can identify targets
-// without parsing rendered Detail text.
-type agentSendWakeTarget struct {
-	MachineID string    `json:"machine_id"`
-	SessionID string    `json:"session_id"`
-	Label     string    `json:"label,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	SentAt    time.Time `json:"sent_at,omitzero"`
-	SettledAt time.Time `json:"settled_at,omitzero"`
-}
-
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
 // the same signal with the same key is told once.
 type superviseSignal struct {
@@ -204,9 +193,11 @@ type superviseSignal struct {
 	failedClaim string
 	Detail, Ask string
 	// AgentSendIncomplete records whether any target settled without a reply.
-	AgentSendIncomplete bool                  `json:"agent_send_incomplete,omitempty"`
-	AgentSendTargets    []agentSendWakeTarget `json:"agent_send_targets,omitempty"`
-	agentSendTracked    bool                  // created by this manager's live reply tracker
+	AgentSendIncomplete        bool                   `json:"agent_send_incomplete,omitempty"`
+	AgentSendTargets           []agentSendWakeTarget  `json:"agent_send_targets,omitempty"`
+	AgentSendReplyWake         agentSendReplyWakeMode `json:"agent_send_reply_wake,omitzero"`
+	AgentSendReplyWakeInterval time.Duration          `json:"agent_send_reply_wake_interval_ns,omitempty"`
+	agentSendTracked           bool                   // created by this manager's live reply tracker
 	// Unlinked identifies the unreadable panes. Candidate conversations are resolved only for the final recipient.
 	Unlinked []unlinkedPane `json:"unlinked,omitempty"`
 	Minutes  int
@@ -647,6 +638,13 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 			}
 		}
 	}
+	legacyWakeKeys := agentwait.MigrateLegacyReplyWakeIDs(r.st.SupervisePending, func(g superviseSignal) (string, string, string) { return g.id(), g.Key, g.AgentSendReplyWake.String() },
+		func(old, current superviseSignal) superviseSignal {
+			return s.mergeAgentSendReplyPoliciesLocked(old, current)
+		})
+	if len(legacyWakeKeys) > 0 {
+		s.saveRelayBestEffortLocked()
+	}
 	before := len(r.st.SupervisePending)
 	ackSupervisePendingLocked(r.st.SupervisePending, queued)
 	if len(r.st.SupervisePending) != before {
@@ -660,6 +658,15 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 		persisted[id] = g
 	}
 	r.mu.Unlock()
+	w := &s.tasks.agentSendWaits
+	w.mu.Lock()
+	for _, g := range slices.Concat(queued, slices.Collect(maps.Values(persisted))) {
+		if g.Kind == sigAgentSendReplies {
+			w.handled.ObserveWakeKey(g.Key)
+		}
+	}
+	w.handled.ObserveWakeKeys(legacyWakeKeys)
+	w.mu.Unlock()
 	b.mu.Lock()
 	b.init()
 	now := time.Now()
@@ -710,7 +717,7 @@ func (s *Service) updateSupervisePending(change func(map[string]superviseSignal)
 // outbox entry. A failed initial write must never turn into a successful send and told receipt before a retry lands it.
 func (s *Service) supervisePendingDurably(list []superviseSignal) bool {
 	for _, g := range list {
-		if !s.agentSendReplyWakeCurrent(g) {
+		if _, valid := s.agentSendReplyStillValid(g, false); !valid {
 			return false
 		}
 	}
@@ -1375,7 +1382,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	b := &s.supervise
 	b.mu.Lock()
 	b.init()
-	if !s.agentSendReplyWakeCurrent(g) {
+	if _, valid := s.agentSendReplyStillValid(g, false); !valid {
 		b.mu.Unlock()
 		return false // a newer send registered before this completed batch reached the gather
 	}
@@ -1388,6 +1395,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	}
 	var absorbedIDs []string
 	if cur, ok := b.pending[g.id()]; ok {
+		g = s.mergeAgentSendReplyPoliciesLocked(cur, g)
 		if g.Kind == sigOutageRecovery && g.Outage != nil {
 			g = joinOutageRecovery(cur, g)
 		} else if g.Kind == sigFailed {

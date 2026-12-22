@@ -29,7 +29,6 @@ import (
 	"github.com/nwverse/persona/server/internal/dialogwire"
 	"github.com/nwverse/persona/server/internal/errreport"
 	"github.com/nwverse/persona/server/internal/errreport/nodeerrors"
-	"github.com/nwverse/persona/server/internal/execpolicy"
 	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/hooks/hookreceipt"
 	"github.com/nwverse/persona/server/internal/host"
@@ -44,10 +43,12 @@ import (
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
 	"github.com/nwverse/persona/server/internal/node/compactbeforeinput"
+	"github.com/nwverse/persona/server/internal/node/execpolicy"
 	"github.com/nwverse/persona/server/internal/node/hubwatch"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	previewlocal "github.com/nwverse/persona/server/internal/node/preview/local"
 	"github.com/nwverse/persona/server/internal/node/resident"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/screenport"
@@ -58,7 +59,6 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/nodeupdate"
 	"github.com/nwverse/persona/server/internal/osproc"
-	previewlocal "github.com/nwverse/persona/server/internal/preview/local"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/quota"
@@ -1711,6 +1711,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		ctx = context.WithValue(ctx, idleCompactionInputKey{}, input)
 		n.noteIdleCompactionInput(p.SessionID, input)
 	}
+	if method == proto.MethodSessionContextDetail {
+		return n.sessionContextDetail(ctx, p.SessionID)
+	}
 	if method == "session.skills" {
 		return n.sessionSkillCatalog(ctx, p.SkillOwner, p.SessionID)
 	}
@@ -1743,13 +1746,16 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				pick.Cancel && (p.Model != "" || p.Effort != "") || !p.Orchestrator.Empty() {
 				return nil, i18n.Err("model-queue.separate_request")
 			}
-			if hasRoute && route.Kind != proto.SessionRouteTerminal {
-				return nil, routeUnavailable(route)
+			// A runtime queues its own (Antigravity, #38181): the request goes on to it below.
+			if _, _, runtime := n.runtimes.belongs(p.SessionID); !runtime {
+				if hasRoute && route.Kind != proto.SessionRouteTerminal {
+					return nil, routeUnavailable(route)
+				}
+				if hasRoute {
+					ctx = withSessionRoute(ctx, route)
+				}
+				return n.queuedModelModes(ctx, p.SessionID, p.Model, p.Effort, pick.Cancel)
 			}
-			if hasRoute {
-				ctx = withSessionRoute(ctx, route)
-			}
-			return n.queuedModelModes(ctx, p.SessionID, p.Model, p.Effort, pick.Cancel)
 		}
 	}
 	// Runtime sessions accept their current launcher and keep their normal mode dispatch. For a terminal session,

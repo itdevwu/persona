@@ -179,7 +179,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				break
 			}
 			resp = n.handleNotify(ctx, req)
-		case "direction.create", "direction.progress", "conversation.quiet_send": // personad create-direction / write-progress / quiet-send
+		case "direction.create", "direction.progress", "conversation.quiet_send", "conversation.daemon_alert": // personad create-direction / write-progress / quiet-send / daemon-alert
 			if !n.localOwner(ctx, c) {
 				resp = map[string]any{"status": "unavailable", "error": asideScriptRefusal}
 				break

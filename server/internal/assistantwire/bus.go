@@ -16,6 +16,9 @@ const AssistantID = "assistant"
 const (
 	// CapabilitySessionHandoff prepares a side conversation from its source on the owning manager.
 	CapabilitySessionHandoff = "session_handoff"
+	// CapabilityAgentForks: the manager answers agents.forks, which the hub asks before it carries a session's
+	// conversation into a new session (a branch, a side chat or its promotion, Continue in new chat).
+	CapabilityAgentForks = "agent_forks"
 	// CapabilityBusLanes: the manager can switch the bus to RPC lanes after the hub confirms it.
 	CapabilityBusLanes = "bus_lanes"
 	// CapabilityConfigOwn: the manager reads its own sections of the configuration from its manager.json (owner,
@@ -113,6 +116,9 @@ const (
 	CapabilityAssistantNewSegment = "assistant_new_segment"
 	// CapabilityAssistantDirectionClear promises the direction clear action and history boundary.
 	CapabilityAssistantDirectionClear = "assistant_direction_clear"
+	// CapabilityAssistantTimelineV1 promises optional, source-authoritative timeline display metadata on negotiated
+	// history, feed, segment and mode-change reads. It does not change legacy responses or layout ownership.
+	CapabilityAssistantTimelineV1 = "assistant_timeline_v1"
 	// CapabilityDirectionSessions: the manager files sessions under a direction and reads one direction
 	// (PUT /api/v1/assistant/sessions/{mid}/{sid}/direction, GET /api/v1/assistant/directions/{id}, and the tree's
 	// additive sessions; #11391). The hub lists direction_sessions only while the default manager names it.

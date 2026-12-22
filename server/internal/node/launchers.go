@@ -473,8 +473,7 @@ func mergeLaunchersWithAgyEnv(out string) (list []proto.Launcher, codex map[stri
 	} {
 		if _, listed := helperRows[bin.name]; strings.TrimSpace(bin.path) != "" && !listed && codex[bin.name] == nil {
 			l := proto.Launcher{Name: bin.name, Agent: bin.agent, Source: "zshrc",
-				DisplayName: bin.displayName, RuntimeFallback: bin.agent == agyAgent && !taken[bin.name],
-				RunHere: bin.agent == agyAgent}
+				DisplayName: bin.displayName, RuntimeFallback: bin.agent == agyAgent && !taken[bin.name], RunHere: bin.agent == agyAgent}
 			if bin.agent == cursorAgent {
 				l.PermissionModes = cursor.ECursorACPPermissionModes
 			}

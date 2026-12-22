@@ -388,8 +388,11 @@ final class BigDownloadUITests: XCTestCase {
         Thread.sleep(forTimeInterval: 6)
         _ = try mock("down=40")
         let down = Date.now
-        let row = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@ OR label CONTAINS %@", "轻点继续", "Tap to resume")).firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 60), "the row did not stay after the tries:\n\(app.debugDescription)")
+        // To VoiceOver the stopped row is one button: the file's name and how far it got (#38252).
+        let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@ AND (label CONTAINS %@ OR label CONTAINS %@)",
+                                                   name, "轻点继续", "Tap to resume")).firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 60), "no stopped row that is a button with its name and status:\n\(app.debugDescription)")
+        XCTAssertTrue(row.label.contains("已下载") || row.label.contains("downloaded"), row.label)
         Thread.sleep(forTimeInterval: 1)
         shot(app, "bigdl-save-stopped")
         Thread.sleep(forTimeInterval: max(0, 41 - Date.now.timeIntervalSince(down)))

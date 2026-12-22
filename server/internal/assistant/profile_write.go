@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/directionwake"
+	"github.com/nwverse/persona/server/internal/assistant/directionwake/daemonalert"
 	"github.com/nwverse/persona/server/internal/assistant/featurechannel"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/instprep"
@@ -118,6 +119,14 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		in.OwnerWordsTriageEnabled = moduleValue(value)
+	}
+	if fields.Has(daemonalert.ProfileField) {
+		targets, targetErr := daemonalert.CheckTargets(in.DaemonAlertTargets)
+		if targetErr != nil {
+			apierr.Write(w, http.StatusBadRequest, targetErr)
+			return
+		}
+		in.DaemonAlertTargets = targets
 	}
 	labsSeen, err := settings.NormalizeLabsSeen(in.LabsSeen)
 	if err != nil {
@@ -629,6 +638,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		v.Notes = cmp.Or(in.Notes, v.Notes)
 		if in.OwnerAliases != nil {
 			v.OwnerAliases = knowledge.OwnerAliases(in.OwnerAliases)
+		}
+		if fields.Has(daemonalert.ProfileField) {
+			v.DaemonAlertTargets = in.DaemonAlertTargets
 		}
 		settings.ApplyOptionalBools(
 			settings.CopyBool(&v.MainTasksQuiet, in.MainTasksQuiet),

@@ -18,6 +18,7 @@ Usage:
   python3 -I scripts/extensions/check-isolation.py [--root <dir>]
   python3 -I scripts/extensions/check-isolation.py --root <dir> --files-from <nul-file>
 """
+from __future__ import annotations
 import argparse
 import ast
 import json

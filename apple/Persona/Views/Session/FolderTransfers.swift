@@ -549,7 +549,8 @@ struct FolderTransfersBar: View {
                 AttachmentRow(symbol: symbol(item), name: item.name, status: item.status,
                               progress: item.asking || item.zipping || item.size <= 0 ? nil : Double(min(item.done, item.size)) / Double(item.size),
                               removeLabel: removeLabel(item)) { transfers.cancel(item.id) }
-                    .modifier(ResumesOnTap(stopped: item.stopped) { transfers.resume(item.id) })
+                    .modifier(ResumesOnTap(stopped: item.stopped, label: "\(item.name), \(item.status)", cancelLabel: removeLabel(item),
+                                           cancel: { transfers.cancel(item.id) }) { transfers.resume(item.id) })
             }
         }
     }
@@ -603,9 +604,14 @@ nonisolated struct PickedLibraryFile: Transferable {
 }
 
 /// A stopped download's row tries again when tapped, going on from the bytes it kept (#37542); its ✕ still gives it up
-/// (the row's own button takes its tap).
+/// (the row's own button takes its tap). To VoiceOver the row is one button (#38252): its name and status, the retry as
+/// its default action, the ✕ as a named one.
 private struct ResumesOnTap: ViewModifier {
     let stopped: Bool
+    /// The file's name and the row's status ("34% downloaded · Tap to resume").
+    let label: String
+    let cancelLabel: String
+    let cancel: () -> Void
     let retry: () -> Void
 
     func body(content: Content) -> some View {
@@ -613,8 +619,12 @@ private struct ResumesOnTap: ViewModifier {
             content
                 .contentShape(.rect)
                 .onTapGesture { retry() }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(label)
+                .accessibilityAddTraits(.isButton)
                 .accessibilityHint(String(localized: "Resume download"))
-                .accessibilityAction(named: Text("Resume download")) { retry() }
+                .accessibilityAction { retry() }
+                .accessibilityAction(named: Text(cancelLabel)) { cancel() }
         } else {
             content
         }

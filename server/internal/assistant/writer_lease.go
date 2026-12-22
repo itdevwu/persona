@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/dbpools"
 	"github.com/nwverse/persona/server/internal/assistant/writerlease"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -36,7 +37,6 @@ type settingRevisionCAS interface {
 func writerLeaseHolderID(managerID string) string {
 	return fmt.Sprintf("%s-%s", cmp.Or(managerID, "assistant"), randomHex(8))
 }
-
 func acquireManagerWriterLease(ctx context.Context, store managerWriterLeaseStore, holder string, ttl, retry time.Duration, logf func(string, ...any)) (*db.ManagerWriterLease, error) {
 	lease, err := dbpools.AcquireWriterLease(db.Control(ctx), store.AcquireManagerWriterLease, holder, cmp.Or(ttl, defaultWriterLeaseTTL), cmp.Or(retry, defaultWriterLeaseRetry), logf)
 	if err == nil {
@@ -44,28 +44,22 @@ func acquireManagerWriterLease(ctx context.Context, store managerWriterLeaseStor
 	}
 	return lease, err
 }
-
 func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore, lease *db.ManagerWriterLease, ttl time.Duration, onLost func(), logf func(string, ...any)) (func(), *dbpools.WriterLeaseFence) {
 	return dbpools.RenewWriterLease(ctx, store.RenewManagerWriterLease, store.ReclaimManagerWriterLease, lease, cmp.Or(ttl, defaultWriterLeaseTTL), onLost, logf)
 }
-
 func releaseManagerWriterLease(store managerWriterLeaseStore, lease *db.ManagerWriterLease, logf func(string, ...any)) {
 	dbpools.ReleaseWriterLease(store, lease, defaultWriterLeaseReleaseTimeout, logf)
 }
-
 func (s *Service) setWriterLeaseLostHandler(fn func()) { s.writerLease.SetOnLost(fn) }
-
 func (s *Service) boundWriterLease() *db.ManagerWriterLease {
 	if store, ok := s.store().(managerWriterLeaseStore); ok {
 		return store.WriterLease()
 	}
 	return nil
 }
-
 func sameWriterLease(a, b *db.ManagerWriterLease) bool {
 	return a != nil && b != nil && a.Holder == b.Holder && a.Token == b.Token && a.Epoch == b.Epoch
 }
-
 func (s *Service) observeStoreWriteErr(err error) {
 	if !errors.Is(err, db.ErrWriterLeaseLost) || s.writerLease.InPlannedHandover() {
 		return
@@ -75,15 +69,12 @@ func (s *Service) observeStoreWriteErr(err error) {
 			s.writerLease.RenewPaused(), s.writerLease.BeginReclaim, s.writerLease.EndReclaim, s.writerLease.LostOnce, s.writerLease.OnLost(), s.logf)
 	}
 }
-
 func (s *Service) shutdownDrainBudget() time.Duration {
 	return cmp.Or(s.shutdownDrain, defaultShutdownDrainTimeout)
 }
-
 func (s *Service) drainInflight(timeout time.Duration) bool {
 	return drainServiceWork(s, timeout, true)
 }
-
 func drainServiceWork(s *Service, timeout time.Duration, stopping bool) bool {
 	if stopping {
 		s.stopping.Store(true)
@@ -129,12 +120,10 @@ func drainServiceWork(s *Service, timeout time.Duration, stopping bool) bool {
 		timeout, s.schedule().InflightCount(), s.relays.inflightCount.Load())
 	return false
 }
-
 func resumeServiceAfterHandover(s *Service) {
 	armRestoredCardReminders(s)
 	s.rescheduleSupervision()
 }
-
 func newServiceHandoverController(store dbpools.HandoverLeaseStore, handoverStore writerlease.HandoverStore, sess *dbpools.WriterLeaseSession, bh *BusHub, svc *Service, devs Devices, holder string, logf func(string, ...any)) *dbpools.HandoverController {
 	drainDevs := func(ctx context.Context) bool {
 		if d, ok := devs.(interface{ DrainQueues(context.Context) bool }); ok {
@@ -221,22 +210,9 @@ func ConfirmHandoverSnapshot(ctx context.Context, s *Service, gen int64) error {
 	return HandoverRegistry(s).ConfirmGeneration(ctx, st, gen)
 }
 
-type handoverAgentTarget struct {
-	SentAt, BaseUpd, SetAt time.Time
-	Input, Label, Outcome  string
-	BaseRev                int64
-	Saw, Set               bool
-}
-type handoverAgentBatch struct {
-	Targets map[string]handoverAgentTarget
-	LastAt  time.Time
-	Epoch   uint64
-	WakeKey string
-}
-type handoverAgentWaits struct {
-	Batches map[string]handoverAgentBatch
-	Handled []byte
-}
+type handoverAgentTarget = agentwait.ReplyWakeHandoverTarget
+type handoverAgentBatch = agentwait.ReplyWakeHandoverBatch
+type handoverAgentWaits = agentwait.ReplyWakeHandover
 type handoverCardReminder struct {
 	Reminded bool
 	RemindAt time.Time
@@ -306,15 +282,21 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		for k, b := range w.batches {
 			ts := make(map[string]handoverAgentTarget, len(b.targets))
 			for r, t := range b.targets {
-				ts[writerlease.PackTuple(r.MachineID, r.SessionID)] = handoverAgentTarget{t.sentAt.UTC(), t.baselineUpdatedAt.UTC(), t.settledAt.UTC(), t.inputID, t.label, t.outcome, t.baselineRev, t.sawWorking, t.settled}
+				ts[writerlease.PackTuple(r.MachineID, r.SessionID)] = agentwait.NewReplyWakeHandoverTarget(t.sentAt.UTC(), t.baselineUpdatedAt.UTC(), t.settledAt.UTC(), t.inputID, t.label, t.outcome, t.baselineRev, t.sawWorking, t.settled, t.wakeKey)
 			}
-			batches[writerlease.PackTuple(k.Supervisor, k.TodoID)] = handoverAgentBatch{ts, b.lastSentAt.UTC(), b.epoch, b.wakeKey}
+			policy, bk := b.replyWake.Policy(), writerlease.PackTuple(k.Supervisor, k.TodoID)
+			next := agentwait.NewReplyWakeHandoverBatch(ts, b.lastSentAt.UTC(), b.epoch, b.wakeKey, k.ReplyWake, policy.Interval(), b.replyWake.Deadline().UTC())
+			if k.ReplyWake == agentwait.ReplyWakeImmediate {
+				batches[bk] = next.WithPolicyBatches(batches[bk].PolicyBatches())
+			} else {
+				batches[bk] = batches[bk].WithPolicyBatch(next)
+			}
 		}
 		w.mu.Unlock()
 		if herr != nil {
 			return 1, nil, herr
 		}
-		raw, err := writerlease.MarshalHandoverJSON(handoverAgentWaits{Batches: writerlease.CapMap(batches, lim), Handled: handledRaw})
+		raw, err := writerlease.MarshalHandoverJSON(agentwait.NewReplyWakeHandover(writerlease.CapMap(batches, lim), handledRaw))
 		return 1, raw, err
 	}, func(_ context.Context, ver int, raw []byte) error {
 		var d handoverAgentWaits
@@ -324,18 +306,39 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		now, w := time.Now(), &s.tasks.agentSendWaits
 		w.mu.Lock()
 		defer w.mu.Unlock()
-		if err := w.handled.HandoverRestore(d.Handled, now, agentSendWaitTTL); err != nil {
+		if err := w.handled.HandoverRestore(d.Handled(), now, agentSendWaitTTL); err != nil {
 			return err
 		}
-		for bk, b := range d.Batches {
-			if p, ok := writerlease.UnpackTuple(bk, 2); ok {
-				nb := &agentSendWaitBatch{targets: map[SessionRef]*agentSendWaitTarget{}, lastSentAt: b.LastAt, epoch: b.Epoch, wakeKey: b.WakeKey}
-				for tk, t := range b.Targets {
+		for bk, b := range d.Batches() {
+			p, ok := writerlease.UnpackTuple(bk, 2)
+			if !ok {
+				p, ok = writerlease.UnpackTuple(bk, 3)
+			}
+			if !ok {
+				continue
+			}
+			legacyMode, legacyKnown := agentwait.ReplyWakeImmediate, true
+			if len(p) == 3 {
+				legacyMode, legacyKnown = agentwait.ParseReplyWakeMode(p[2])
+				if !legacyKnown {
+					continue
+				}
+			}
+			for _, current := range b.AllBatches() {
+				key := agentSendWaitKey{Supervisor: p[0], TodoID: p[1], ReplyWake: current.ReplyWake()}
+				if len(p) == 3 {
+					key.ReplyWake = legacyMode
+				}
+				policy := agentwait.NewReplyWakePolicy(key.ReplyWake, current.ReplyWakeInterval())
+				nb := &agentSendWaitBatch{targets: map[SessionRef]*agentSendWaitTarget{}, lastSentAt: current.LastAt(), epoch: current.Epoch(), wakeKey: current.WakeKey(),
+					replyWake: agentwait.RestoreReplyWakeWindow(policy, current.ReplyWakeDue())}
+				for tk, t := range current.Targets() {
 					if tp, ok := writerlease.UnpackTuple(tk, 2); ok {
-						nb.targets[SessionRef{MachineID: tp[0], SessionID: tp[1]}] = &agentSendWaitTarget{t.SentAt, t.Input, t.BaseRev, t.BaseUpd, t.Label, t.Saw, t.Set, t.SetAt, t.Outcome}
+						nb.targets[SessionRef{MachineID: tp[0], SessionID: tp[1]}] = &agentSendWaitTarget{t.SentAt(), t.Input(), t.BaseRev(), t.BaseUpd(), t.Label(), t.Saw(), t.Set(), t.SetAt(), t.Outcome(), t.WakeKey()}
 					}
 				}
-				writerlease.SetMapEntry(&w.batches, agentSendWaitKey{p[0], p[1]}, nb)
+				w.handled.ObserveWakeKey(current.WakeKey())
+				writerlease.SetMapEntry(&w.batches, key, nb)
 			}
 		}
 		w.prune(now)
@@ -437,6 +440,10 @@ func registerHandoverParticipants(s *Service, reg *writerlease.HandoverRegistry)
 		writerlease.CopyMapInto(&b.told, writerlease.PruneTimeMap(d.Told, cut, lim))
 		writerlease.CopyMapInto(&b.todoTold, writerlease.PruneTimeMap(d.TodoTold, cut, lim))
 		writerlease.CopyMapInto(&b.sent, d.Sent)
+		w := &s.tasks.agentSendWaits
+		w.mu.Lock()
+		w.handled.ObserveWakeKeys(d.Sent)
+		w.mu.Unlock()
 		writerlease.CopyMapInto(&b.asks, d.Asks)
 		for k, hh := range d.EndedHolds {
 			h := supervisionHold{At: hh.At, Machine: hh.Machine, RelayID: hh.Relay, PushReleased: hh.Released, Visible: hh.Visible}
