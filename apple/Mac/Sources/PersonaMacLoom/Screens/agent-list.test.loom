@@ -40,3 +40,15 @@ test "search and filters follow their own placements" {
     set(layout: ["search": "hidden", "filters": "hidden"])
     expect(element("agent-s-2").exists && !element("agents-more").exists)
 }
+
+test "Archived stays in the header whatever the search and filter placements are" {
+    handle("appear")
+    advance(20)
+    set(layout: ["search": "hidden", "filters": "hidden"])
+    expect(element("archived").exists)
+    set(layout: ["search": "pinned", "filters": "more"])
+    tap("agents-more")
+    expect(element("search").exists && element("filter").exists)
+    tap("archived")
+    expectCall("app.open", args: ["/agents/archived"], count: 1)
+}
