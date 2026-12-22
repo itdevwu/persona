@@ -158,7 +158,7 @@ func (s *Service) toolTodoRepositoryLinksAdd(ctx context.Context, machine, self,
 		resolved = resolved || handled
 	}
 	if todo.Supervision != nil {
-		ctx = repositorystore.WithSupervisedLinkEdit(ctx)
+		ctx = s.supervisedLinkEditContext(ctx, in.ID)
 	}
 	if len(in.Links) == 0 && in.Role == "" && !resolved {
 		if err := s.importTodoRepositoryLinks(ctx, in.ID, in.URLs, "explicit"); err != nil {
@@ -344,7 +344,7 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 			if !found || call.TS.IsZero() || call.TS.Before(linkedAt) || call.TS.After(reportAt) {
 				continue
 			}
-			op, cwd := taskRepositoryNativeCommand(call)
+			op, cwd := repository.NativeCommand(call.ToolName, call.ToolInput)
 			switch output := it.Text + "\n" + it.Outcome.Tail; op {
 			case "create":
 				urls := taskRepositoryArtifactLinks([]proto.WorkArtifact{{Kind: "pr", Ref: output}}, false)
@@ -354,8 +354,8 @@ func (s *Service) ownedTaskRepositoryLinkInputs(ctx context.Context, todo Todo, 
 					proven[urls[0]] = true
 				}
 			case "push":
-				for _, match := range repositoryPushResult.FindAllStringSubmatch(output, -1) {
-					pushed[strings.TrimPrefix(match[1], "refs/heads/")] = cwd
+				for _, branch := range repository.PushedBranches(output) {
+					pushed[branch] = cwd
 					if cwd != "" {
 						pushCwd = cwd
 					}

@@ -5,8 +5,6 @@ package node
 
 import (
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/prompts"
-	"github.com/nwverse/persona/server/internal/proto"
 	"io"
 	"log"
 	"os"
@@ -14,6 +12,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/prompts"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 func goldenNode(t *testing.T, name, got string) {
@@ -49,16 +50,17 @@ func TestGoldenRuntimeInstructions(t *testing.T) {
 	n.logger = log.New(io.Discard, "", 0)
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: "example_api", Description: "Run ex."}
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	cwd := filepath.Join(home, ".persona", "assistant")
 	mem := t.TempDir()
 	_ = os.WriteFile(filepath.Join(mem, "MEMORY.md"), []byte("- [习惯](habits.md) — 回复先给结论\n"), 0o600)
 	clean := func(s string) string { return strings.ReplaceAll(s, mem, "<dir>") }
-	goldenNode(t, "runtime_instructions", clean(n.runtimeInstructions(cwd, mem)))
+	goldenNode(t, "runtime_instructions", clean(n.runtimeInstructionsWithTools(cwd, mem, false)))
+	goldenNode(t, "runtime_instructions.standing", prompts.RenderRuntimeInstructions(prompts.RuntimeInstructions{Dir: "<dir>", Standing: true}))
 	script := filepath.Join(cwd, ".agents", "skills", "example", "scripts", "ex.sh")
 	_ = os.MkdirAll(filepath.Dir(script), 0o755)
 	_ = os.WriteFile(script, []byte("#!/bin/bash\n"), 0o755)
-	goldenNode(t, "runtime_instructions.gate", clean(n.runtimeInstructions(cwd, mem)))
+	goldenNode(t, "runtime_instructions.gate", clean(n.runtimeInstructionsWithTools(cwd, mem, false)))
 }
 
 func TestGoldenLostTasksNotice(t *testing.T) {

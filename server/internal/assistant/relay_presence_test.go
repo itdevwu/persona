@@ -250,7 +250,7 @@ func TestScheduledRunWaitsForTheOwner(t *testing.T) {
 		{"into another conversation", schedule.Task{SessionID: "conv9"}, at, 0},
 		{"into a new conversation", schedule.Task{}, at, 0},
 	} {
-		if got := runHold(present, tc.t, tc.due, at); got != tc.want {
+		if got := s.relays.timings().runHold(present, tc.t, tc.due, at); got != tc.want {
 			t.Errorf("%s: held %s, want %s", tc.name, got, tc.want)
 		}
 	}
@@ -330,6 +330,7 @@ func TestPresenceHoldsOnlyTheConversationSpokenIn(t *testing.T) {
 func TestRelayHoldEndsWithOwnerTurn(t *testing.T) {
 	presenceTimes(t, 2*time.Minute, 5*time.Minute)
 	b := &relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
+	bindRelayTimings(t, b)
 	now := time.Now()
 	b.ownerSpokeLocked("conv1", now.Add(-30*time.Second))
 	// While the owner's round is on, the gate holds every rank alike until its safety limit; the owner's own answer
@@ -563,7 +564,7 @@ func TestQueueWaitOfReRankedMessages(t *testing.T) {
 		order [3]int
 	}{
 		{"ranked before aging", [3]time.Duration{3 * time.Minute, 2 * time.Minute, time.Minute}, [3]int{2, 1, 0}},
-		{"oldest first after aging", [3]time.Duration{30 * time.Minute, 20 * time.Minute, 10 * time.Minute}, [3]int{0, 1, 2}},
+		{"owner answer before aged routine", [3]time.Duration{30 * time.Minute, 20 * time.Minute, 10 * time.Minute}, [3]int{2, 0, 1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, f := newQuietService(t)
@@ -681,7 +682,7 @@ func TestRelayRankAgingPreventsAutomaticMessageStarvation(t *testing.T) {
 	b := relayBook{st: relayState{Queue: map[string][]relayMsg{}}}
 	for minute := range 8 {
 		at := now.Add(time.Duration(minute) * time.Minute)
-		urgent := relayMsg{Tool: askAnswerTool, At: at, QueuedAt: at}
+		urgent := relayMsg{Tool: noticeTool, State: "done", At: at, QueuedAt: at}
 		b.st.Queue["conv1"] = []relayMsg{urgent, old}
 		want := 0
 		if minute >= 5 {
@@ -696,7 +697,7 @@ func TestRelayRankAgingPreventsAutomaticMessageStarvation(t *testing.T) {
 	if got, _ := b.pickLocked("conv1", false, now.Add(8*time.Minute), false); got != 1 {
 		t.Fatalf("automatic message overtook the owner's answer: picked %d", got)
 	}
-	b.st.Queue["conv1"] = []relayMsg{{Tool: askAnswerTool, At: now.Add(8 * time.Minute)}, old}
+	b.st.Queue["conv1"] = []relayMsg{{Tool: noticeTool, State: "done", At: now.Add(8 * time.Minute)}, old}
 	b.stuck = map[string]relayMsg{"conv1": old}
 	if got, _ := b.pickLocked("conv1", false, now.Add(8*time.Minute), false); got != 1 {
 		t.Fatalf("previous failure starved aged eligible message: picked %d", got)
@@ -830,5 +831,22 @@ func TestRelayQueueTimeoutAlertOnce(t *testing.T) {
 	}
 	if !sameRelayHeadContent(relayMsg{From: "conv1", Tool: "conversation_send", Text: "x", At: t0}, relayMsg{From: "conv1", Tool: "conversation_send", Text: "x", At: t0, QueueAlerted: true}) {
 		t.Fatal("sameRelayHeadContent must ignore QueueAlerted")
+	}
+}
+
+func TestRelayTimingScopes(t *testing.T) {
+	var a, b, bare relayBook
+	ownerTurnTimes(t, 0, time.Hour)
+	bindRelayTimings(t, &a)
+	t.Run("overlap", func(t *testing.T) {
+		bindRelayTimings(t, &b)
+		presenceTimes(t, 0, 0)
+		ownerTurnTimes(t, 0, 0)
+		if b.timings() != (relayTimings{}) || a.timings() != (relayTimings{2 * time.Minute, 5 * time.Minute, 0, time.Hour}) {
+			t.Fatal("relay overrides crossed fixture boundaries")
+		}
+	})
+	if bare.timings() != (relayTimings{2 * time.Minute, 5 * time.Minute, time.Minute, 30 * time.Minute}) {
+		t.Fatal("production relay timing defaults changed")
 	}
 }

@@ -358,13 +358,15 @@ test('static guards: zero any/unknown, zero hex literals in .ets, OffscreenCanva
   assert.match(attachSrc, /readAttachmentBytes\(/);
   assert.match(attachSrc, /demo-annotations/);
 
-  assert.match(convSrc, /presentCustomDialog\(\s*\(\)\s*=>\s*this\.annotationContent/);
+  const convControllers = readEts('components/ConversationControllers.ets');
+  assert.match(convSrc, /presentConversationAnnotationDialog\([\s\S]*this\.annotationContent/);
+  assert.match(convControllers, /presentCustomDialog\(/);
   assert.match(editorSrc, /uiContext\.runScopedTask\(/, 'doneAction restores ArkUI ContainerScope before invoking onDone');
-  assert.match(convSrc, /closeCustomDialog\(/, 'Conversation closes annotation dialog by dialogId when closing after async work');
+  assert.match(convControllers, /closeCustomDialog\(/, 'ConversationControllers closes annotation dialog by dialogId when closing after async work');
   assert.match(convSrc, /closeAnnotationDialog\(/, 'Conversation routes annotation dialog dismissal through scoped helper');
   assert.doesNotMatch(convSrc, /bindContentCover\(/);
   assert.match(convSrc, /onAnnotate:/);
-  assert.match(convSrc, /onEdit:\s*\(id:\s*string\)\s*=>\s*this\.editAttachmentImage\(id\)/);
+  assert.match(convSrc, /onEdit:\s*\(id:\s*string\): void\s*=>\s*this\.editAttachmentImage\(id\)/);
   const toolsSrc = readEts('components/ConversationComposerTools.ets');
   assert.match(toolsSrc, /if \(model\.demo\) \{[\s\S]*?'demo_annotate'/);
   assert.match(toolsSrc, /chat\.attach\.demo_annotate/);

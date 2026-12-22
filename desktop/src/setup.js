@@ -54,7 +54,8 @@ const usePairedHubLabel = usePairedHubButton.querySelector(".btn-label");
 const pluginToggle = document.querySelector("#claude-plugin");
 const pluginStatus = document.querySelector("#claude-plugin-status");
 const loginToggle = document.querySelector("#launch-at-login");
-const loginStatus = document.querySelector("#launch-at-login-status");
+const desktopOption = loginToggle.closest(".toggle-row");
+const loginStatus = desktopOption.querySelector('[role="status"]');
 
 const hubSection = document.querySelector("#hub-settings");
 const linkSection = document.querySelector("#link-settings");
@@ -83,26 +84,50 @@ function stripQuotes(raw) {
   return s;
 }
 
+function validPort(raw) {
+  const trimmed = raw?.trim() ?? "";
+  if (!/^\d{1,5}$/.test(trimmed)) return "";
+  const n = Number(trimmed);
+  return n >= 1 && n <= 65535 ? String(n) : "";
+}
+
+function validPin(raw) {
+  return /^[A-Za-z0-9_-]{43}$/.test(raw?.trim() ?? "");
+}
+
 function extractLinkInfo(raw) {
   const cleaned = stripQuotes(raw);
-  const match = cleaned.match(/(?:persona|jarvis):\/\/link\?[^\s'"<>]+/i);
+  const match = cleaned.match(/(?:persona|jarvis):\/\/link\/?\?[^\s'"<>]+/i);
   if (!match) return null;
   try {
     const parsed = new URL(match[0]);
-    if (parsed.host !== "link") return null;
+    if (
+      parsed.host !== "link"
+      || (parsed.pathname && parsed.pathname !== "/")
+      || parsed.username || parsed.password || parsed.port || parsed.hash || !parsed.search
+    ) return null;
     const urlParam = parsed.searchParams.get("url")?.trim();
-    const tls = parsed.searchParams.get("tls")?.trim();
+    const tls = validPort(parsed.searchParams.get("tls"));
+    const fp = parsed.searchParams.get("fp")?.trim() ?? "";
     let suggestedHub = "";
     if (urlParam) {
-      const base = new URL(urlParam);
-      if (base.protocol === "https:") {
-        suggestedHub = `${base.origin}${base.pathname.replace(/\/+$/, "")}/`;
-      } else if (tls && /^\d{1,5}$/.test(tls)) {
-        const host = base.hostname.includes(":") && !base.hostname.startsWith("[") ? `[${base.hostname}]` : base.hostname;
-        suggestedHub = `https://${host}:${tls}/`;
-      } else {
-        suggestedHub = `${base.origin}${base.pathname.replace(/\/+$/, "")}/`;
-      }
+      try {
+        const base = new URL(urlParam);
+        if (
+          (base.protocol === "https:" || base.protocol === "http:")
+          && base.hostname && !base.username && !base.password && !base.hash
+        ) {
+          const pathname = `${base.pathname.replace(/\/+$/, "")}/`;
+          if (base.protocol === "https:") {
+            suggestedHub = `${base.origin}${pathname}`;
+          } else if (tls && validPin(fp)) {
+            const host = base.hostname.includes(":") && !base.hostname.startsWith("[") ? `[${base.hostname}]` : base.hostname;
+            suggestedHub = `https://${host}:${tls}${pathname}`;
+          } else {
+            suggestedHub = `${base.origin}${pathname}`;
+          }
+        }
+      } catch { /* ignore invalid suggested hub URL */ }
     }
     return { linkURL: parsed.href, suggestedHub };
   } catch {
@@ -115,11 +140,14 @@ function detectInputKind(raw) {
   if (!cleaned) return { kind: "empty" };
   const linkInfo = extractLinkInfo(cleaned);
   if (linkInfo) return { kind: "link", ...linkInfo };
-  if (/^(?:persona|jarvis):\/\/pair\?/i.test(cleaned)) {
+  if (/^(?:persona|jarvis):\/\/pair\/?\?/i.test(cleaned)) {
     try {
       const u = new URL(cleaned);
+      if ((u.pathname && u.pathname !== "/") || u.username || u.password || u.port || u.hash) {
+        return { kind: "hub" };
+      }
       const hasToken = Boolean(u.searchParams.get("token")?.trim());
-      const hasPin = /^[A-Za-z0-9_-]{43}$/.test(u.searchParams.get("fp")?.trim() ?? "");
+      const hasPin = validPin(u.searchParams.get("fp"));
       if (hasToken) return { kind: "pair", hasPin };
     } catch { /* fall through */ }
   }
@@ -586,7 +614,38 @@ loginToggle.addEventListener("change", async () => {
   }
 });
 
-void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode, platform, locale, strings }) => {
+function renderShortcuts(shortcuts) {
+  const card = document.querySelector("#desktop-shortcuts");
+  for (const { key, title, hint, enabled } of shortcuts) {
+    // Reuse the Desktop option row. Each registered preference owns its own label, ID and change handler.
+    const row = desktopOption.cloneNode(true);
+    const toggle = row.querySelector("input");
+    const error = row.querySelector('[role="status"]');
+    error.setAttribute("role", "alert");
+    const label = row.querySelector(".toggle-title");
+    label.dataset.i18n = title;
+    label.textContent = t(title);
+    row.querySelector(".toggle-hint").textContent = t(hint);
+    toggle.id = `shortcut-${key}`;
+    toggle.checked = enabled;
+    toggle.addEventListener("change", async () => {
+      const next = toggle.checked;
+      toggle.disabled = true;
+      error.textContent = "";
+      try {
+        await window.desktopSetup.setShortcut(key, next);
+      } catch {
+        toggle.checked = !next;
+        error.textContent = t("shortcut_save_failed");
+      } finally {
+        toggle.disabled = false;
+      }
+    });
+    card.append(row);
+  }
+}
+
+void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode, platform, locale, strings, shortcuts }) => {
   field.value = address || "";
   words = strings || {};
   document.documentElement.lang = locale || "en";
@@ -602,6 +661,7 @@ void window.desktopSetup.getHub().then(async ({ address, connectionFailed, mode,
     element.setAttribute("aria-label", t(element.dataset.i18nAriaLabel));
   }
 
+  renderShortcuts(shortcuts);
   if (mode === "settings") {
     currentMode = "settings";
     currentTab = "hub";

@@ -10,6 +10,7 @@ import { BeautifulApprovalCard } from './BeautifulUI';
 import { Disclosure } from './Disclosure';
 import { CardDetailsFormat, CardDetailsSheet } from './CardDetailsSheet';
 import { HeldMessageCard } from './HeldMessageCard';
+import { ActionBatchApprovalCard } from './ActionBatchApprovalCard';
 import { QuestionContextCard } from './QuestionContextCard';
 import { LengthMetrics } from '@kit.ArkUI';
 import { i18n } from '@kit.LocalizationKit';
@@ -31,6 +32,7 @@ import { util } from '@kit.ArkTS';
 import { HttpFailure } from '../platform/HubTransport';
 import type { PermissionDiff } from '../core/PermissionDiff';
 import { extractPermissionDiff } from '../core/PermissionDiff';
+import type { ActionBatchCardView } from '../core/OutboundSenders';
 import type { OutboundSenderState } from '../core/OutboundSenders';
 import {
   isPermissionEditedTextBlank,
@@ -89,7 +91,7 @@ import {
   interactionCanUseOwnerApprovalPhrase, interactionPermissionAnsweredEcho,
   interactionIsSessionReview, interactionSummary, interactionReviewKind, interactionReviewReport,
   interactionReviewCount, interactionBlockingCount, interactionReviewerLauncher, interactionReviewerModel,
-  interactionSessionReviewUid, questionBodyDisclosure
+  interactionSessionReviewUid, interactionActionBatchView, interactionIsActionBatchExpired, questionBodyDisclosure
 } from '../models/InteractionDecision';
 import { Tokens } from '../design/Tokens';
 import { Colors } from '../design/Colors';
@@ -1950,6 +1952,7 @@ export struct InteractionDecisionForm {
           request: this.request,
           readOnly: this.readOnly,
           interactive: this.canRespond(),
+          maxBodyHeight: this.docked && this.heightLimit > 0 ? Math.max(96, Math.min(180, this.dockBodyLimit() - 180)) : 0,
           errorText: this.taskQueue ? this.taskQueue.error : this.model.error,
           onApprove: () => this.submitFromCard('allow'),
           onApproveAlways: () => this.submitFromCard('allow_always'),
@@ -2143,7 +2146,8 @@ export struct InteractionDecisionForm {
           .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.headerEnvironment.dark), radius: Tokens.radiusCard - 2 })
       } else if (this.headerPrompt() &&
         !(this.isSessionReviewCard() && !this.readOnly && this.request.status !== 'resolved') &&
-        !(this.heldMessageData() && !this.readOnly && this.request.status !== 'resolved')) {
+        !(this.heldMessageData() && !this.readOnly && this.request.status !== 'resolved') &&
+        !(this.isSecretCard() && !this.readOnly && this.request.status !== 'resolved')) {
         Text(this.isOutwardApproval() ? this.renderOutwardPlain(this.headerPrompt()) : this.headerPrompt())
           .fontSize(Tokens.typeSize('cardTitle', this.headerEnvironment.isCompactSlab))
           .minFontScale(Tokens.typeMinScale('cardTitle'))
@@ -2624,8 +2628,12 @@ export struct InteractionDecisionForm {
     if (action !== 'deny' && !this.shouldShowEditReasonChips()) this.editReason = '';
     this.submit(action);
   }
+  private actionBatchView(): ActionBatchCardView | undefined {
+    return interactionActionBatchView(this.request);
+  }
   private permissionAllowed():boolean {
     return this.canRespond() &&
+      !interactionIsActionBatchExpired(this.request) &&
       this.permissionHardBlockSatisfied() &&
       this.permissionSenderState().canSend &&
       !this.permissionEditedTextBlank() &&
@@ -2917,8 +2925,15 @@ export struct InteractionDecisionForm {
           .fontWeight(600).fontColor(Colors.ink).id('interaction.permission.tool')
       }.width('100%')
       this.permissionVoiceLintSection()
-      this.permissionPlainExplanationSection()
-      if (this.permissionDiff()) {
+      if (!this.actionBatchView()) {
+        this.permissionPlainExplanationSection()
+      }
+      if (this.actionBatchView()) {
+        ActionBatchApprovalCard({
+          view: this.actionBatchView()!,
+          compact: this.headerEnvironment.isCompactSlab
+        })
+      } else if (this.permissionDiff()) {
         PermissionDiffView({ diff: this.permissionDiff()!, requestKey: this.request.id + ':' + this.request.raw })
       } else {
         if (this.permissionSubject) {
