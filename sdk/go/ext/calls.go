@@ -70,6 +70,11 @@ const ConnectorNamespace = "connector"
 // contribution. A provider answers them with ext.Methods under this namespace.
 const RepositoryNamespace = "repo"
 
+// DeployNamespace is the deployment_verifiers extension point's: the manager asks deploy.check
+// (schema/extension/deployment.schema.json), with the deployment_verifiers item's id as the contribution.
+// A verifier answers it with ext.Methods under this namespace.
+const DeployNamespace = "deploy"
+
 // OffloadNamespace is the disk_offload extension point's: the manager asks offload.inventory, offload.run, offload.job
 // and the optional offload.cancel (schema/extension/offload.schema.json), with the disk_offload item's id as the
 // contribution. A provider answers them with ext.Methods under this namespace.
@@ -330,6 +335,12 @@ func (h *Hub) MachineUsageSnapshot(ctx context.Context, params wire.MachineUsage
 
 func (h *Hub) RunReview(ctx context.Context, params wire.ReviewRunParams) (wire.ReviewRunResult, error) {
 	return callHub[wire.ReviewRunResult](ctx, h, "review.run", params)
+}
+
+// MachinesExec executes one bounded command on a confirmed, online computer after the owner approves it on a
+// confirmation card (permission machines.exec, granted by name only; #16741).
+func (h *Hub) MachinesExec(ctx context.Context, p wire.MachinesExecParams) (wire.MachinesExecResult, error) {
+	return callHub[wire.MachinesExecResult](ctx, h, "machines.exec", p)
 }
 
 // BrowserMachines lists computers that have a browser backend enabled (permission browser.run; #12866).

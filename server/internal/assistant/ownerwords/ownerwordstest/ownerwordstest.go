@@ -23,12 +23,14 @@ import (
 // session_work_events; NoTable: a database from before the queue), and the triage's tables (triage_store.go). Its
 // zero value is an empty database.
 type Store struct {
-	mu      sync.Mutex
-	rows    []db.OwnerUtteranceRow
-	next    int64
-	Lines   []db.SearchHitRow
-	Events  []db.WorkEvent
-	NoTable bool
+	mu         sync.Mutex
+	rows       []db.OwnerUtteranceRow
+	next       int64
+	Lines      []db.SearchHitRow
+	ItemsError error
+	ItemReads  int
+	Events     []db.WorkEvent
+	NoTable    bool
 	// Origins are the conversations' origins by session id (settings assistant.origins); Guests the guest
 	// conversations' kinds by session id (settings assistant.guests).
 	Origins map[string]db.ConversationOrigin
@@ -45,6 +47,9 @@ type Store struct {
 	Later     map[string][]db.SearchItemRow // how a line's conversation went on after its reply, by item (SearchLaterTurns)
 	Busy      bool
 	FailSorts int // the next FailSorts triage writes fail
+	// Execution and Supervision are each task's execution state (todos.execution_state) and supervision state
+	// (todo_supervision.state), by id.
+	Execution, Supervision map[string]string
 	// OnRenew answers a renewal of the background lease (nil: renewed); a test makes it say the lease was lost.
 	OnRenew       func() error
 	tw            *taskWords
@@ -159,6 +164,25 @@ func (s *Store) SearchUserItemsBetween(_ context.Context, from, to time.Time, li
 	return out, nil
 }
 
+// ConversationItemBodies reports every indexed body of item ids the conversation holds. ItemsError simulates a failed read.
+func (s *Store) ConversationItemBodies(_ context.Context, machine, session string, items []string) (map[string][]string, error) {
+	s.ItemReads++
+	if s.ItemsError != nil {
+		return nil, s.ItemsError
+	}
+	wanted := map[string]bool{}
+	for _, item := range items {
+		wanted[item] = true
+	}
+	out := map[string][]string{}
+	for _, l := range s.Lines {
+		if l.MachineID == machine && l.SessionID == session && wanted[l.ItemID] {
+			out[l.ItemID] = append(out[l.ItemID], l.Body)
+		}
+	}
+	return out, nil
+}
+
 // ConversationOrigins are Origins.
 func (s *Store) ConversationOrigins(context.Context) (map[string]db.ConversationOrigin, error) {
 	return s.Origins, nil
@@ -239,4 +263,16 @@ func (h Host) Logf(format string, args ...any) {
 	if h.Log != nil {
 		h.Log(format, args...)
 	}
+}
+
+func (s *Store) RetainedOwnerUtterances(_ context.Context, ids []int64, task string) (map[int64]bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	kept := map[int64]bool{}
+	for _, r := range s.rows {
+		if slices.Contains(ids, r.ID) && (task == "" || s.words().links[r.ID].TaskID == task) {
+			kept[r.ID] = true
+		}
+	}
+	return kept, nil
 }

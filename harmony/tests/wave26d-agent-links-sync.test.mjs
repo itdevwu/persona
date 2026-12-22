@@ -24,14 +24,14 @@ registerHooks({
     if (context.parentURL?.endsWith('/ClientModel.ets')) {
       if ([
         './Wire', './ClientBootstrap', './AssistantView', './DemoRepository', './NavigationContext', './ChatDraftStore',
-        './HubRepository', './MutationStore', './Compatibility', './InteractionDecision',
+        './HubRepository', './MutationStore', './TaskRouteCompat', './Compatibility', './InteractionDecision',
         '../core/RequestSource', '../core/ClientLocale', '../core/Domain', '../core/AgentEvents', '../core/ConversationPlan',
         '../core/ScopePolicy', '../core/StorageOwnership', '../core/MessageContent',
-        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/BackgroundActivity',
-        '../core/ChatSendFeedback', '../core/DictationLanguage', './AgentAttention',
+        '../core/MessageImageGallery', '../core/TranscriptCache', '../core/FeedCacheSync', '../core/BackgroundActivity',
+        '../core/ChatSendFeedback', '../core/DictationLanguage', '../core/HubDictationWire', '../core/UnreadQuietRules', './AgentAttention',
         './SessionArchive', './SessionRelations', '../core/WorkPresentation', '../core/HubCompat',
         '../core/HubModules', '../core/XiaoYiActions', '../core/NextSuggestions', '../core/RewindEdit',
-        '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages',
+        '../core/CardReplyPlace', '../core/SideRequest', '../core/WithdrawnMessages', '../core/InterjectionPlacement',
         '../core/PhoneInterfaceStyle', '../core/ChatForwardWire', '../core/Markdown',
         '../core/SessionSnapshot', '../core/CountsView', '../core/NotificationSettings',
         '../core/TokenUsage', '../core/QuestionReads', '../core/AssistantSearch',
@@ -40,6 +40,7 @@ registerHooks({
         '../core/MeshPairing', '../core/HubRoutePreferences', '../core/AssistantWatches', '../core/SupervisionFleet',
         '../core/OfflineArchiveSearch', '../core/OfflineOutboxQueue',
         '../core/TurnChanges', '../core/BotmuxSettings', '../core/ConversationOrder', '../core/ConversationPins',
+        '../core/FollowUpDelivery', '../core/PendingWriteSummary', '../core/RuntimeMemoryBudget',
         '../platform/NativeFormSync'
       ].includes(specifier)) {
         const base = new URL(specifier, context.parentURL);
@@ -50,6 +51,7 @@ registerHooks({
     if (context.parentURL?.includes('/entry/src/main/ets/') && specifier.startsWith('.')) {
       if (specifier === '../design/Strings') return { url: 'w26d-stub:strings', shortCircuit: true };
       if (specifier === '../platform/Haptics') return { url: 'w26d-stub:haptics', shortCircuit: true };
+      if (specifier === './TaskRouteCompat') return { url: new URL('./TaskRouteCompat.ets', context.parentURL).href, shortCircuit: true };
       if (specifier === './MutationStore') return { url: 'w26d-stub:mutation-store', shortCircuit: true };
       if (['../platform/LocalStore', '../platform/CredentialVault', '../platform/Pairing',
         '../platform/NativeNotifications', '../platform/NativeLiveView', '../platform/DictationPreference',
@@ -933,12 +935,13 @@ test('Track 7a: NativeFormSync hydrates todayTokens from ClientModel /usage/days
 
 test('Track 7b: Conversation.ets Ctrl/Cmd+Enter sends unconditionally in inline & expanded draftPage regardless of returnSends', () => {
   const convSrc = readEts('components/Conversation.ets');
-  const start = convSrc.indexOf('  private returnActive(');
-  const observerEnd = convSrc.indexOf('  @Builder replyGlow(', start);
+  const dockSrc = readEts('models/ConversationDecisionDockModel.ets');
+  const start = dockSrc.indexOf('  private returnActive(');
+  const observerEnd = dockSrc.indexOf('  private syncMentionForDraft(', start);
   assert.ok(start >= 0 && observerEnd > start);
-  assert.match(convSrc, /onKeyPreIme\(\(event:\s*KeyEvent\)\s*=>\s*this\.observeReturnModifiers\(event\)\)/);
+  assert.match(convSrc, /onKeyPreIme\(\(event:\s*KeyEvent\): boolean\s*=>\s*this\.dock\.observeReturnModifiers\(event\)\)/);
 
-  const snippet = convSrc.slice(start, observerEnd);
+  const snippet = dockSrc.slice(start, observerEnd);
   const KeyCode = { KEYCODE_ENTER: 2054, KEYCODE_NUMPAD_ENTER: 2119 };
   const KeyType = { Down: 0, Up: 1 };
   const EnterKeyType = { Send: 4 };
@@ -969,6 +972,7 @@ test('Track 7b: Conversation.ets Ctrl/Cmd+Enter sends unconditionally in inline 
       inlineField: { addText() {} },
       model: { draftLoading: false, connected: true, operationBlocked: () => false },
       sendCurrent: () => true,
+      draftEditorCurrent: () => draftEditorOpen,
       composerAvailable: () => true,
       primaryStop: () => false,
       primaryEnabled: () => true,
@@ -1061,11 +1065,11 @@ test('Review fixes: SettingsDirectory avoids chained .bindSheet(), ExtensionView
 });
 
 test('Review fixes: multi-step Conversation question read scanning marks turn only once final reply enters viewport', () => {
-  const convSrc = readEts('components/Conversation.ets');
-  const start = convSrc.indexOf('  private markVisibleQuestionsInViewport(');
-  const end = convSrc.indexOf('  @Builder taskInstructions(', start);
+  const readingSrc = readEts('models/ConversationTranscriptReading.ets');
+  const start = readingSrc.indexOf('  private markVisibleQuestionsInViewport(');
+  const end = readingSrc.indexOf('\n  }', start);
   assert.ok(start >= 0 && end > start);
-  const method = convSrc.slice(start, end);
+  const method = readingSrc.slice(start, end + 4);
   const Harness = new Function(
     'questionEntryKey', 'isQuestionAnswerUnread',
     'return ' + stripTypeScriptTypes('class Harness {\n' + method + '\n}')
@@ -1119,16 +1123,16 @@ test('extension compose opens only a fresh editable draft and leaves the main dr
   client.updateDraft('Keep writing here');
   await client.persistDraft();
 
-  const source = readEts('pages/Index.ets');
+  const source = readEts('models/ShellRoutes.ets');
   const methods = ['handoffComposeToAssistant', 'newConversation'].map(name => {
-    const start = source.search(new RegExp(`  private (?:async )?${name}\\(`));
+    const start = source.search(new RegExp(`  (?:async )?${name}\\(`));
     assert.notEqual(start, -1);
     return source.slice(start, source.indexOf('\n  }', start) + 4);
   });
   const Shell = new Function('return ' + stripTypeScriptTypes(`class Shell { ${methods.join('\n')} }`))();
   const shell = Object.assign(new Shell(), {
     model: client, detailModel: client, shownName: 'conversation', navigationIntent: 0,
-    creatingConversations: new Map(), stack: { clear() {} }, savePath() {},
+    creatingConversations: new Set(), stack: { clear() {} }, savePath() {},
     pushChat: row => opened.push(row.id)
   });
   await shell.handoffComposeToAssistant(client, 'What happened?');
@@ -1240,7 +1244,7 @@ test('Review fixes: sessions_lookup gate, navStartPendingUpload reset preserve, 
   // 7. AgentStartPicker wraps badge & Index touch targets + loadingLaunchers guard
   assert.match(readEts('components/AgentStartPicker.ets'), /Flex\(\{\s*wrap:\s*FlexWrap\.Wrap/);
   const idxSrc = readEts('pages/Index.ets');
-  assert.match(idxSrc, /@Local private loadingLaunchers: boolean = false;/);
+  assert.match(readEts('models/ShellAgentLaunch.ets'), /@Trace loadingLaunchers: boolean = false;/);
   assert.match(idxSrc, /ButtonStyles\.touchRegion\(18\)/);
   assert.match(idxSrc, /ButtonStyles\.touchRegion\(24\)/);
 });

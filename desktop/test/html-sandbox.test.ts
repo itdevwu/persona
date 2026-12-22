@@ -294,6 +294,49 @@ test("pure inline frame classification identifies srcdoc, marker, opaque origin,
   assert.equal(isSandboxedFrame(normalSub), false);
 });
 
+test("an inline extension Web bundle is isolated from the first navigation through a frame rename", () => {
+  const main: FrameLike = { parent: null, url: "https://hub.example/" };
+  const frame = { parent: main, name: "persona-html-sandbox:web-bundle", url: "about:blank" };
+  assert.equal(isSandboxedFrame(frame), true);
+  assert.equal(shouldBlockFrameNavigation({ isMainFrame: false, frame, initiator: main, url: "about:srcdoc" }), false);
+  assert.equal(allowHubSessionRequest({ frame, resourceType: "subFrame", url: "about:srcdoc" }, undefined), true);
+  assert.equal(isSandboxedWindowOpen({ frameName: frame.name }), true);
+  frame.url = "about:srcdoc";
+  frame.name = "";
+  for (const url of ["https://example.com/", "file:///example", "wss://example.com/"]) {
+    assert.equal(allowHubSessionRequest({ frame, resourceType: "xhr", url }, undefined), false);
+    assert.equal(shouldBlockFrameNavigation({ isMainFrame: false, frame, initiator: frame, url }), true);
+  }
+});
+
+test("only the opaque Web bundle frame can load its local module blobs as scripts", () => {
+  const main = { parent: null, url: "https://hub.example/" };
+  const frame = { parent: main, name: "persona-html-sandbox:web-bundle", url: "about:srcdoc", origin: "null" };
+  const id = "f0d92244-68be-4700-9b0e-ac37dc06d8cc";
+  const request = { frame, resourceType: "script", url: `blob:null/${id}`, initiatorOrigin: "null" };
+  for (const pin of [undefined, VALID_PIN]) {
+    assert.equal(allowHubSessionRequest(request, pin), true);
+    for (const url of [
+      `blob:https://hub.example/${id}`, `blob:http://example.com/${id}`, "blob:null/invalid", `${request.url}?extra`,
+      "data:text/javascript;base64,NDI=", "data:text/html,hello", "https://example.com/", "http://example.com/",
+      "ws://example.com/", "wss://example.com/", "ftp://example.com/", "file:///example",
+    ]) {
+      assert.equal(allowHubSessionRequest({ ...request, url }, pin), false, url);
+    }
+    for (const resourceType of ["xhr", "webSocket", "image", "font", "mainFrame", "subFrame", "other"]) {
+      for (const url of [request.url, "data:text/html,hello", "https://example.com/"]) {
+        assert.equal(allowHubSessionRequest({ ...request, resourceType, url }, pin), false, `${resourceType}: ${url}`);
+      }
+    }
+    for (const other of [null, { ...frame, parent: frame }, { ...frame, name: "persona-html-sandbox:card" },
+      { ...frame, origin: "https://hub.example" }, { ...frame, url: "about:blank" }]) {
+      assert.equal(allowHubSessionRequest({ ...request, frame: other }, pin), false);
+    }
+  }
+  assert.equal(allowDetachedSandboxRequest(request), false);
+  assert.equal(shouldBlockFrameNavigation({ ...request, initiator: frame, isMainFrame: false }), true);
+});
+
 test("will-frame-navigate policy blocks location escape, meta refresh, nested iframes and top navigation from sandboxed frames", () => {
   const main: FrameLike = { parent: null, url: "https://hub.example/", origin: "https://hub.example", frameTreeNodeId: 1 };
   const sandboxed: FrameLike = { parent: main, url: "about:srcdoc", name: `${HTML_SANDBOX_FRAME_MARKER}1`, origin: "null", frameTreeNodeId: 2 };
@@ -742,4 +785,59 @@ test("prepareDetachedHtmlDocument always injects strict CSP into the real head d
     prepareDetachedHtmlDocument(bomDoc).startsWith(`\uFEFF<!DOCTYPE html><html lang="en"><head>${hostCspNeedle}`),
     "leading BOM + DOCTYPE must still inject CSP into real <head>",
   );
+
+  // Per HTML5 attribute tokenization (§13.2.5.33 -> §13.2.5.40), '/' inside an attribute name
+  // switches to self-closing start tag state, so a following '=' begins a new attribute name
+  // rather than an attribute value and cannot open a quoted value that swallows the real '>'.
+  const headSolidusEquals = `<head a/="><script>eval('1')</script></head><body><!--">`;
+  assert.ok(
+    prepareDetachedHtmlDocument(headSolidusEquals).startsWith(`<head a/=">${hostCspNeedle}`),
+    "solidus before '=\"' in <head> must not skip past '>' into <body>",
+  );
+
+  const headSecondAttrSolidus = `<head a="1" b/="><script>eval('1')</script></head><body><!--">`;
+  assert.ok(
+    prepareDetachedHtmlDocument(headSecondAttrSolidus).startsWith(`<head a="1" b/=">${hostCspNeedle}`),
+    "solidus before '=\"' on a later attribute in <head> must close at the real '>'",
+  );
+
+  const htmlSolidusEquals = `<html a/="><body><script>eval('1')</script><!--">`;
+  assert.ok(
+    prepareDetachedHtmlDocument(htmlSolidusEquals).startsWith(`<html a/="><head>${hostCspNeedle}`),
+    "solidus before '=\"' in <html> must not skip past '>' into <body>",
+  );
+
+  // When a second '=' follows '/=' (attribute name '=', then value delimiter '='), HTML5 DOES
+  // enter a quoted attribute value, so '>' inside quotes stays part of the opening tag.
+  const headSolidusDoubleEquals = `<head a/==">"><title>t</title></head>`;
+  assert.ok(
+    prepareDetachedHtmlDocument(headSolidusDoubleEquals).startsWith(`<head a/==">">${hostCspNeedle}`),
+    "double '=' after solidus still opens a quoted attribute value per HTML5",
+  );
+});
+
+test("isSandboxedFrame fails closed beyond 32 nested levels and isAllowedBridgeOpenURL restricts persona: to safe open links", () => {
+  const main: FrameLike = { parent: null, url: "https://hub.example/", origin: "https://hub.example", frameTreeNodeId: 1 };
+  let current: FrameLike = { parent: main, url: "about:srcdoc", name: `${HTML_SANDBOX_FRAME_MARKER}root`, origin: "null", frameTreeNodeId: 2 };
+  for (let i = 0; i < 35; i++) {
+    current = { parent: current, url: "https://hub.example/embed", name: `nest-${i}`, origin: "https://hub.example", frameTreeNodeId: 100 + i };
+  }
+  assert.equal(isSandboxedFrame(current), true, "deeply nested subframe beyond depth 32 must fail closed as sandboxed");
+  assert.equal(
+    shouldBlockFrameNavigation({ url: "https://attacker.invalid/leak", isMainFrame: false, frame: current, initiator: current }),
+    true,
+  );
+  assert.equal(
+    allowHubSessionRequest({ url: "https://attacker.invalid/leak", resourceType: "xhr", frame: current, initiatorOrigin: "https://hub.example" }, undefined),
+    false,
+  );
+
+  // Bridge open() must allow safe persona://open links and reject pairing or malformed persona: URLs.
+  assert.equal(isAllowedBridgeOpenURL("persona://open/s/m1/s1"), true);
+  assert.equal(isAllowedBridgeOpenURL("persona://open?route=%2Fpersona"), true);
+  assert.equal(isAllowedBridgeOpenURL("persona://pair?url=https%3A%2F%2Fevil.example&token=abc"), false);
+  assert.equal(isAllowedBridgeOpenURL("persona://link?url=https%3A%2F%2Fevil.example&code=abc"), false);
+  assert.equal(isAllowedBridgeOpenURL("persona://open//evil.example"), false);
+  assert.equal(isAllowedBridgeOpenURL("persona://open?route=javascript:alert(1)"), false);
+  assert.equal(isAllowedBridgeOpenURL("persona:arbitrary"), false);
 });

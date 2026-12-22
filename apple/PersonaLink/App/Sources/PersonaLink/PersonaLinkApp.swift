@@ -19,13 +19,7 @@ struct PersonaLinkApp: App {
         Window(linkText("Pair or Change Connection"), id: "pair") {
             PairView(model: model)
                 .onOpenURL { url in
-                    let check = PairLink.parseUpdateCheck(url)
-                    if check.isUpdateCheck {
-                        model.checkForUpdates(channel: check.channel, userInitiated: false)
-                        return
-                    }
-                    model.openLink(url)
-                    NSApp.activate(ignoringOtherApps: true)
+                    if model.openLink(url) { NSApp.activate(ignoringOtherApps: true) }
                 }
         }
         .windowResizability(.contentSize)
@@ -38,6 +32,8 @@ struct PersonaLinkApp: App {
         }
         .windowResizability(.contentSize)
         .defaultLaunchBehavior(.suppressed)
+        // Without this, SwiftUI opens this window for any `persona://` URL; AppDelegate routes them all.
+        .handlesExternalEvents(matching: Set<String>())
     }
 }
 
@@ -107,13 +103,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func application(_ application: NSApplication, open urls: [URL]) {
         MainActor.assumeIsolated {
             for url in urls {
-                let check = PairLink.parseUpdateCheck(url)
-                if check.isUpdateCheck {
-                    LinkModel.shared.checkForUpdates(channel: check.channel, userInitiated: false)
-                    continue
-                }
-                LinkModel.shared.openLink(url)
-                LinkModel.shared.requestOpenPairWindow()
+                if LinkModel.shared.openLink(url) { LinkModel.shared.requestOpenPairWindow() }
             }
         }
     }

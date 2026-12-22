@@ -194,6 +194,12 @@ func (s *Service) authorize(ctx context.Context, botID, redirect, tier string) (
 	}
 	now := s.clock()
 	pending := syncBinding{Key: pendingKey(botID), BotID: botID, Tier: tier, AuthStartedAt: now}
+	if mode == modeDevice && app.Tokens != nil {
+		// The device flow authenticates with the app secret; an app whose tokens an extension supplies has none here,
+		// so the owner adds the redirect URL by hand instead.
+		s.host.Logf("lark sync: %s: device flow: not with tokens from an extension", botID)
+		mode = modeManual
+	}
 	if mode == modeDevice {
 		ch, err := ua.DeviceBegin(ctx, app, scopes)
 		if err != nil {
@@ -465,7 +471,7 @@ func (s *Service) adoptAs(ctx context.Context, botID, pending, tier string, app 
 		b.AccessTokenEnc, b.RefreshTokenEnc = access, refresh
 		b.TokenExpiresAt, b.RefreshExpiresAt = tok.ExpiresAt, tok.RefreshExpiresAt
 		b.AuthorizedAt, b.GrantedScopes = now, slices.Clone(tok.Scopes)
-		b.Health, b.LastError, b.Failures, b.RemindedDays, b.SkippedScopes = larksyncwire.HealthOK, "", 0, nil, nil
+		b.Health, b.LastError, b.AuthFailedAt, b.Failures, b.RemindedDays, b.SkippedScopes = larksyncwire.HealthOK, "", time.Time{}, 0, nil, nil
 		// A new grant ends the prior authentication incident. Its first successful read is still due.
 		b.FullSync = b.FullSync.AfterReconnect()
 		b.IncrementalSync = b.IncrementalSync.AfterReconnect()

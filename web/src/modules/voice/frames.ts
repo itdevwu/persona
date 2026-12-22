@@ -127,7 +127,8 @@ export function parseFrame(text: string): VoiceFrame | null {
       return { type, state: str(o.state) ?? "" };
     case "reply": {
       const state = str(o.state);
-      return state === "start" || state === "end" ? { type, state } : { type: "other", name: type };
+      if (state !== "start" && state !== "end") return { type: "other", name: type };
+      return Number.isSafeInteger(o.id) && (o.id as number) > 0 ? { type, state, id: o.id as number } : { type, state };
     }
     case "avatar": {
       const state = nonBlank(o.state);
@@ -161,6 +162,9 @@ export function startFrame(s: VoiceStart): string {
   if (s.echoCancellation !== undefined) frame.echo_cancellation = s.echoCancellation;
   if (s.speechGate !== undefined) frame.speech_gate = s.speechGate;
   if (s.avatar) frame.avatar = { video: [...s.avatar.video], audio: [...s.avatar.audio] };
+  if (s.mode) frame.mode = s.mode;
+  if (s.callID) frame.call_id = s.callID;
+  if (s.contextPacket) frame.context_packet = s.contextPacket;
   return JSON.stringify(frame);
 }
 
@@ -171,6 +175,11 @@ export function avatarViewFrame(on: boolean): string {
 
 /** Stops what the voice is saying (never the agent). */
 export const INTERRUPT_FRAME = JSON.stringify({ type: "interrupt" });
+
+/** What the speaker played of reply `replyID`, in milliseconds (`playout`, docs/assistant/voice.md 3.2). */
+export function playoutFrame(replyID: number, playedMs: number): string {
+  return JSON.stringify({ type: "playout", reply_id: replyID, played_ms: playedMs });
+}
 
 /** Says a sentence by typing it: the same as speaking it. */
 export function textFrame(text: string): string {

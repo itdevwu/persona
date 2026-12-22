@@ -2,16 +2,15 @@ package node
 
 import (
 	"context"
-	"errors"
 	"net"
 	"runtime"
-	"sync"
-	"time"
 	"unsafe"
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
-	"golang.org/x/sys/windows/registry"
+
+	"github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
+	cdx "github.com/nwverse/persona/server/internal/agentexec/codex/codexdesktop"
 )
 
 // The Codex App's bus on Windows (codex_desktop.go): the App's main process (ChatGPT.exe, package OpenAI.Codex) serves
@@ -21,79 +20,24 @@ import (
 // codexDesktopPipe is the App's bus. A variable for tests: none of them may reach the user's App.
 var codexDesktopPipe = `\\.\pipe\codex-ipc`
 
-// codexDesktopAvailable: the App runs in this session (its pipe is there) and keeps its sidebar in home (its
-// .codex-global-state.sqlite or .codex-global-state.json). The pipe is one per session whatever the home, so the
-// state file is what ties it to one.
-func codexDesktopAvailable(home string) bool {
-	if home == "" || !codexPipeUp(codexDesktopPipe) {
-		return false
-	}
-	return codexGlobalStateExists(home)
+// Bridge the node-owned, test-redirectable pipe vars into the engine seams at call time.
+func init() {
+	cdx.CodexPipeName = func() string { return codexDesktopPipe }
+	cdx.CodexPipeUp = func(name string) bool { return codexPipeUp(name) }
 }
 
-func codexDesktopBusAvailable(home string) bool { return codexDesktopAvailable(home) }
+func codexDesktopAvailable(home string) bool    { return cdx.CodexDesktopAvailable(home) }
+func codexDesktopBusAvailable(home string) bool { return cdx.CodexDesktopBusAvailable(home) }
 
-// codexPipeUp says whether the named pipe exists, from the pipe namespace's listing: opening it (os.Stat does, through
-// CreateFile) would take one of the App's free instances for a moment, or connect to it. Kept a few seconds, as the
-// session list asks once per App thread every second.
-func codexPipeUp(name string) bool {
-	codexPipeSeen.Lock()
-	defer codexPipeSeen.Unlock()
-	if codexPipeSeen.name == name && time.Since(codexPipeSeen.at) < codexPipeTTL {
-		return codexPipeSeen.up
-	}
-	p, err := windows.UTF16PtrFromString(name)
-	up := false
-	if err == nil {
-		var d windows.Win32finddata
-		if h, err := windows.FindFirstFile(p, &d); err == nil {
-			windows.FindClose(h)
-			up = true
-		}
-	}
-	codexPipeSeen.name, codexPipeSeen.at, codexPipeSeen.up = name, time.Now(), up
-	return up
-}
+// Capture the engine defaults before the node installs its redirectable test seams.
+var codexDesktopQueueCLI = cdx.CodexDesktopQueueCLI
+var openCodexThread = cdx.OpenCodexThread
 
-const codexPipeTTL = 2 * time.Second
-
-var codexPipeSeen struct {
-	sync.Mutex
-	name string
-	at   time.Time
-	up   bool
-}
+var codexPipeSeen codexdesktop.PipeProbe
+var codexPipeUp = codexPipeSeen.Up
 
 func dialCodexDesktopBus(ctx context.Context, _ string) (net.Conn, error) {
 	return winio.DialPipeContext(ctx, codexDesktopPipe)
-}
-
-// openCodexThread asks the App to open a thread (it comes to the front, showing it). A variable for tests.
-var openCodexThread = openCodexLink
-
-// openCodexLink opens codex://threads/<id> through the link the App's package registered — only when it did, so
-// nothing else gets the link. ShellExecute opens no console window.
-func openCodexLink(thread string) error {
-	if !codexLinkRegistered() {
-		return errors.New("codex:// is not registered")
-	}
-	return shellOpen("codex://threads/" + thread)
-}
-
-// codexLinkRegistered: codex:// is a URL protocol (HKEY_CLASSES_ROOT\codex has "URL Protocol") with a handler to
-// start. The App's package registers it as a packaged app's protocol: no shell\open\command, but an AppUserModelID
-// the shell activates.
-func codexLinkRegistered() bool {
-	k, err := registry.OpenKey(registry.CLASSES_ROOT, "codex", registry.QUERY_VALUE)
-	if err != nil {
-		return false
-	}
-	_, _, err = k.GetStringValue("URL Protocol")
-	k.Close()
-	if err != nil {
-		return false
-	}
-	return assocString("codex", assocStrAppID) != "" || assocString("codex", assocStrCommand) != ""
 }
 
 const (

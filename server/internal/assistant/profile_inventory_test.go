@@ -11,14 +11,7 @@ import (
 )
 
 func TestAssistantViewSelectsBeforeDecorating(t *testing.T) {
-	f := newFakeHub()
-	f.hello.Assistant.MachineID = "box"
-	f.hello.Assistant.Machines = []string{"box"}
-	f.devices = []Device{{ID: "box", Home: "/home/u"}}
-	d := newFleetDevs()
-	d.add("box", "Computer")
-	st := newFleetMem()
-	s := New(Options{Hub: f, Devices: d, Store: func() Store { return st }})
+	s, _, d := boxInventory()
 	list := []proto.Session{
 		{SessionID: "main", Cwd: "/home/u/.persona/assistant", Status: proto.StatusWorking},
 		{SessionID: "archived", Cwd: "/home/u/.persona/assistant", Status: proto.StatusDone},
@@ -152,7 +145,7 @@ func TestSeedStartupBookSessionViews(t *testing.T) {
 	}
 	m, _ := ft.s.fleetMachine("mac")
 	ft.d.setSessions("mac", []proto.Session{{SessionID: "chat", Cwd: m.assistantCwd(), Title: "Node title"}})
-	rows := ft.s.viewMachineConversations(ctx, Device{ID: "mac"})
+	rows := ft.s.viewConversations(withRequestDevices(ctx, Device{ID: "mac"}), Settings{MachineID: "mac"}, false, "")
 	if got := ft.s.fleet.rep.sessions["chat"]; got.Title != "Saved title" || got.Origin != OriginTask || got.OriginRef != "task-1" {
 		t.Fatalf("startup Fleet cache: %+v", got)
 	}

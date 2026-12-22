@@ -89,6 +89,8 @@ type todoHandoffPostRequest struct {
 
 	// Set only by the batch worker. An HTTP request for a single to-do cannot choose a different predecessor.
 	expectedSource SessionRef
+	dispatchCheck  func(context.Context) error
+	qualityNext    bool
 }
 
 func (s *Service) todoHandoffRoutes() {
@@ -100,8 +102,7 @@ func (s *Service) todoHandoffRoutes() {
 			return
 		}
 		id := r.PathValue("id")
-		if err := s.ensureTodosLoaded(r.Context()); err != nil {
-			apierr.Write(w, http.StatusServiceUnavailable, errTodosUnavailable)
+		if !s.todosReadable(r.Context(), w) {
 			return
 		}
 		if _, ok := s.todoNow(id); !ok {

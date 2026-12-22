@@ -7,7 +7,7 @@ Each computer's OS, current load and curves for the past 24 hours. The node coll
 | Collection (parsing /proc, vm_stat, iostat, sw_vers, Win32 responses, etc.) | `server/internal/sysmon/` (`sysmon.go`, `winparse.go` pure parsing; `linux.go` / `darwin.go` / `windows.go` read the OS) |
 | Node sending | `server/internal/node/metrics.go` |
 | Manager storage, downsampling, cleanup, API (hub forwards `devicewire.MetricsRoutes`) | `server/internal/devices/metrics.go`, `server/internal/db/metrics.go`, migration `0051_machine_metrics.sql` |
-| Token usage: node metering, manager storage, API (see "Token usage" below) | `server/internal/tokenuse/`, `server/internal/node/usage.go`, `server/internal/node/usage_adapters.go`, `server/internal/devices/usage.go`, `server/internal/devices/usage_projects.go`, `server/internal/db/usage.go`, migration `manager/0421_machine_usage.sql` |
+| Token usage: node metering, manager storage, API (see "Token usage" below) | `server/internal/tokenuse/`, `server/internal/node/usage.go`, `server/internal/node/usage_adapters.go`, `server/internal/usagemeter/local/`, `server/internal/devices/usage.go`, `server/internal/devices/usage_projects.go`, `server/internal/db/usage.go`, migration `manager/0421_machine_usage.sql` |
 | App | `apple/Persona/Views/Machines/` (`MachinesView`, `MachineDetailView`, `MetricCharts`, `OSBadge`), model `apple/Packages/PersonaWire/Sources/PersonaWire/MachineMetrics.swift` |
 | Inspect local samples / overhead | `personad sysmon [n]`: prints system info and n+1 samples (one every 10 seconds, n ≤ 8640, one day); final line gives actual sample count, collection duration and personad CPU (Ctrl-C stops immediately); each sample also carries its machine problems ("Health problems" below), read every sample here, and a last line gives that read's own time |
 
@@ -261,8 +261,8 @@ reports **machine problems**: what keeps the computer from running Agents now.
   the same line ([launcher-health.md](launcher-health.md) "Execution-agent admission gate"), so a plan task waits or moves instead.
 - **Free space**: the same read also lists each writable disk it looked at with its free and total bytes (`disks` in the sample,
   `proto.DiskSpace`; read-only filesystems are left out, as above). It costs no read of its own, is not stored (the latest sample only)
-  and is what the admission gate's optional free-disk line compares (`min_free_disk_bytes`,
-  [launcher-health.md](launcher-health.md) "Execution-agent admission gate"). Older nodes send none.
+  and is what the admission gate's optional free-disk line compares strictly (`min_free_disk_bytes`,
+  [launcher-health.md](launcher-health.md) "Execution-agent admission gate"). Older nodes that omit `disks` are refused when a positive line applies to them unless opted out with `0`.
 - **Code**: thresholds and readers `server/internal/sysmon/health*.go`; the node's reading, refusal and log `server/internal/node/machine_health.go`;
   the words `server/internal/apierr/machine_problem.go`.
 
@@ -296,7 +296,10 @@ Measured row data is 116 bytes (`pg_column_size`), roughly 200 bytes including h
 
 How many tokens each machine runs, for the Machines page's cards and charts (the Dynamic Island's totals come from the same data, `docs/apple/live-activity.md` ("Usage")).
 
-- **Metering** (`node/usage.go`): every 10 seconds the node reads what its agents' records gained. An adapter per agent (`node/usage_adapters.go`, #9923) says which files hold its usage,
+- **Local readings for extensions** use `usagemeter/local.PrepareLocalUsage` on the manager's computer. It snapshots excluded directories and their resolved
+  paths before a scan or cache lookup. A session-scoped process cannot prepare a machine-wide reading. The live node supplies its registered homes, session
+  scope and rollout index to the same file readers. Both readers preserve source and file order because the first copy of a request determines its attribution.
+- **Metering** (`node/usage.go`): every 10 seconds the node reads what its agents' records gained. An adapter per agent (`usagemeter/local/sources.go`, #9923) says which files hold its usage,
   which session a file belongs to and which parser reads it: Claude Code's main and subagent transcripts in every config directory, and the agents of its workflow runs
   (`<session>/subagents/workflows/<run>/agent-*.jsonl`, which it missed until #9255); the rollouts of Codex (every Codex home: the default and the registered ones) and of TRAE CLI, each segment of a
   continued thread (the session list follows a thread's newest), and for a backfill reaching further back than two weeks every rollout on disk, archived ones too (#10002); the sessions of pi and omp
@@ -413,7 +416,7 @@ machines, and one project's breakdown (`devices/usage_projects.go`, `devicewire/
   directory, `/tmp`, `/var/tmp`, macOS's `/var/folders`) is named by its path like any directory to a manager that
   answers `usage.features` with `temp_dirs: true` (#16827), and is `:temp` to an older one.
 - **Resolving it** (`resolveUsageDir`, in the background, once per directory and connection; the meter never waits for
-  it): the nearest `.git` above it, read as git does without running git (`node/gitplace.go`: a linked worktree's
+  it): the nearest `.git` above it, read as git does without running git (`node/workspace/gitops/gitplace.go`: a linked worktree's
   shared git dir, a submodule's own). Its remote is `origin`, else `upstream`, else the first one in the repository's
   `config` (read up to 256 KB): the SSH, scp-like, HTTPS and git:// spellings of one repository give one key, the user,
   password or token and the port are dropped, the host is lower case (`ssh.github.com`, `www.github.com` and the
@@ -496,6 +499,64 @@ machines, and one project's breakdown (`devices/usage_projects.go`, `devicewire/
   The routes are not open to extension tokens or read-only sessions: project names and places are more than
   counts.
 
+### Task outcomes (#33440)
+
+The dispatch work needs task-level usage and model evidence without a second ledger. `GET /api/v1/usage/task-outcomes`,
+`/task-outcomes/detail` and `/coverage-gaps` project the **same `machine_usage` rows** the usage page reads into tasks
+and report the reconciliation. They are owner-only and are off by default behind `assistant.usage_task_outcomes`
+(the hub registers the setting into `GET /api/v1/assistant`; with it off an authorised direct call answers 404). Only
+`days=1|3|7` are accepted, in the owner's zone.
+
+- **Binding intervals**: every `todo_agents` link is a half-open interval `[linked_at, min(released_at, dismissed_at))`
+  (open when both are absent). Deterministic attribution requires a session identity: a conserved minute session
+  shard matches `(machine, session)` to exactly one todo whose interval fully covers the whole minute
+  `[minute, minute+60s)`. Aggregate `machine_usage` buckets and session-less shards carry no request/session identity;
+  even a unique machine/time candidate is recorded as `missing_evidence`, never attributed. Records matching several
+  todos are `multi_binding` and are never split; no match is `no_binding`; unsplittable totals are `summary_only`.
+- **Reconciliation**: for every token kind, `source_total = attributed + unattributed` with a zero `diff`; the answer
+  carries the per-reason partitions. A web view must not publish task cost conclusions while `reconciled` is false.
+- **Rates**: first-pass, rework, upgrade-resolution, route-fulfilment and cache-hit rates carry
+  numerator/denominator and a null value at denominator zero. Cache hit uses the canonical
+  `cache_read / (input + cache_write + cache_read)` formula over attributed tokens. `duration_p50_seconds` /
+  `duration_p95_seconds` are nearest-rank percentiles over positive created→delivery durations of
+  window-delivered tasks (`duration_sample_count`; null percentiles with no sample); per-task
+  `duration_seconds` is null without a created time and durable delivery evidence, and
+  `active_duration_seconds` stays null until wait-excluded active time is sourced. Tasks are grouped by their
+  durable first-delivery time inside the window: the earliest `accepted` supervision review, else a
+  `done_by=review`/`auto` completion. `done_by=""` owner manual closes, cancellations, reports and bare rework
+  verdicts are not deliveries; the agent's progress report is in-memory only. Window consumption without an
+  in-window delivery stays in `open_tasks` and out of outcome denominators, while token/cache/cost consumption
+  still covers every attributed window record. Quality hand-offs are counted per executed
+  `rework_escalated` event (emitted only after a successful continuation, with `todo`/`round`); each hand-off is
+  anchored to the triggering in-cycle rework and matched to the first ordered ledger review in its exclusive
+  interval up to the next escalation/reopen/window end, so a first rework verdict fails that hand-off even if a
+  later review accepts, and a hand-off without a unique first re-verification is unresolved/ambiguous and stays
+  out of the resolution denominator. The cycle start uses the FULL append-only ledger (a pre-window accepted
+  review) plus durable `todos.reopened_at`, so a pre-window acceptance/reopen closes the prior cycle and an
+  in-window escalation without a new trigger stays unknown; provable cross-window pairs still conclude.
+  `detail.round` is the ladder failure count after the last acceptance with configurable kind exclusions, so it
+  is only a falsifiable bound, never an equality/unique key. Same-timestamp opposite verdicts are ambiguous.
+  `handoff_taken` is message-delivery latency with no todo correlation and is not a quality hand-off;
+  `todo_reopened` is a lifecycle reopen, not a proven same-route retry, so `retries` serializes as null
+  (unknown) until a dedicated retry source exists. Review-derived `first_pass`/`quality_reworks`/
+  `acceptance_count` are null when the supervision ledger row is absent; with a present but empty review list
+  the counters are zero while `first_pass` stays null.
+  Dispatch duration starts from the batched window-independent earliest active `model_routing` row
+  (`FirstActiveDispatches`); without it dispatch/duration are null rather than using `created_at`.
+  Review/rework counts come from the supervision ledger and the other counters from `session_work_events`;
+  events are retained 30 days, which covers the 1/3/7-day windows.
+- **Model evidence**: the Agent/transcript-reported model is exposed only as `reported_model` for model-dimension
+  grouping. Minute buckets and session shards have no request identity, so they are not proof of the gateway-served
+  model: `served_model`/`served_effort` stay null and `evidence` is `none` until a same-request receipt exists.
+  `machine_usage` stores the Agent-reported model but no same-request served model/effort and no cost, so those
+  fields are null and appear in `field_missing_rates`; native Antigravity step rows without a correlation receipt
+  are a `known_missing`/`unknown` coverage gap that is never added to the total. Magpie is only a verification
+  mirror and is deduplicated, never metered twice.
+- **Limits in v1**: minute session shards are the finest persisted session identity (request-level rows need the
+  dispatch slice's same-request evidence); task type/complexity/drill classification and per-attempt `action_key`
+  arrive with the plan and dispatch assembly, so they are `unknown` until then. The full wire contract lives in
+  the dispatch scratch `usage-contract.md` v1.2 and the route shapes are in `docs/protocol/protocol.md`.
+
 ### Backfill
 
 The history starts the day the manager began keeping it; the days before are only in the transcripts on each computer. Once a computer (#9484, `node/usage_backfill.go`,
@@ -527,6 +588,7 @@ The history starts the day the manager began keeping it; the days before are onl
   backfill listed only the rollouts written in the last two weeks, so their older history is read again, and fills the hours that held none of it. A request names the
   agents it read; only their buckets are stored and only their records move on. An older node names none (the first record, as before); an older manager answers its one
   range, which the node then reads for every agent.
+- **Compressed rollouts (`.jsonl.zst`)** (#32513): live metering, backfill head probing, weekly backfill scans and directory re-split stream `.jsonl.zst` rollouts through the pooled bounded zstd decoder (`usagezst.NewReader`, shared with `codexRolloutReader`), never loading whole files into memory. Live metering skips unchanged compressed files by `(size, mtime)` and deduplicates replies across `.jsonl` ↔ `.jsonl.zst` transitions; weekly backfill streams each `.jsonl.zst` file once per run and stashes future-week token records under a bounded memory budget to avoid cross-week re-decompression, aborting without marking a week done if a stream hits the decompression safety cap. A node advertising `zst: true` in `usage.backfill.status` / `usage.backfill` advances `<agent>:zst` progress records (`codex:zst`, `traex:zst`) while also keeping the legacy `<agent>` records in sync, so existing databases that finished before zst decompression automatically repair missing hours without touching legacy `''` rows or existing same-hour `codex`/`traex` rows (mixed hours that already hold partial aggregated rows are preserved as-is rather than merged, because `machine_usage` has no per-session keys), and older nodes never mark the zst pass done prematurely.
 
 ## Gaps
 
@@ -639,7 +701,7 @@ The retired native Mac app showed this section through the shared iOS view and r
 An alert on a machine card says what is wrong; the sheet it opens also says why and offers the action that fixes it. A launcher's alert shows the recorded error without terminal escapes or
 the shell's startup noise, and the redacted line is already clean (`docs/server/launcher-health.md` "Checks"). For memory, CPU and disk the "why" comes from the computer
 itself: the manager routes `GET /api/v1/machines/{mid}/diagnosis` and `POST /api/v1/machines/{mid}/cleanup` (`devices/diagnosis.go`, `full` devices only) call the node's
-`machine.diagnose` and `machine.cleanup` (`node/machdiag/`, capability `machine_diagnose`). The wire is in [protocol.md](../protocol/protocol.md) ("Data types").
+`machine.diagnose` and `machine.cleanup` (`node/netdiag/`, capability `machine_diagnose`). The wire is in [protocol.md](../protocol/protocol.md) ("Data types").
 
 The diagnosis is a description, not a tunnel: it answers a fixed, bounded question, and nothing in a request names a path or a command. Sections and cache ids are closed
 lists (`proto.DiagnoseSections`, `proto.CacheIDs`); the manager refuses anything else with 400 before the node is asked, and the node checks again.
@@ -692,7 +754,7 @@ The manager waits 30 s for a diagnosis and 120 s for a cleanup. Errors are `{err
 a bad section or id 400 `bad_request`, offline 503 `machine_offline`, a node without the capability 409 `node_outdated`, out of time 504 `deadline`, anything else 502 `diagnosis_failed`
 (the node's own words are logged, not shown). A hub from before these routes answers 404 without a code, which the web reads as "update the hub".
 
-Tests: `node/machdiag` (stat and ps fixtures, grouping and the top-N union, the walker's links, hard links, other filesystems and deadline, the catalog per OS and its variables,
+Tests: `node/netdiag` (the former machdiag stat and ps fixtures, grouping and the top-N union, the walker's links, hard links, other filesystems and deadline, the catalog per OS and its variables,
 in-use matching, the cleanup's guard rails on temporary home directories, the tool probe with fake commands), `node/diagnose_rpc_test.go` (dispatch),
 `devices/diagnosis_test.go` (pass-through, capability, offline, bad input, roles, node errors), `hub/diagnosis_routes_test.go` (answer-only devices and extension tokens).
 
@@ -701,7 +763,7 @@ in-use matching, the cleanup's guard rails on temporary home directories, the to
 The diagnosis answers a fixed question; the **disk usage map** lets the user walk a computer's disk and act on it. The
 manager routes `GET /api/v1/machines/{mid}/storage/usage` and `POST …/storage/trash`, `…/trash/undo`, `…/trash/purge`
 (`devices/usagemap.go`, `full` devices only) call the node's `machine.storage.usage`, `.trash`, `.untrash` and `.purge`
-(`node/machine_storage_usage.go` over `node/diskmap/`, capability `machine_storage_usage`). The node sizes folders in
+(`node/machine_storage_usage.go` over `node/workspace` disk-map cluster, capability `machine_storage_usage`). The node sizes folders in
 the background, keeps them for 15 minutes, and holds every path a request names to its own protection rules (credentials,
 Agents' and Persona's data, app-managed folders and the like are never trashed); `machine.storage.check` answers those
 rules alone, for the extension manager to ask before an offload. An extension can offer to move items elsewhere through
@@ -747,6 +809,35 @@ that workspace. The Node preserves branches and records each removed member befo
 leave other members available for a fresh preview. Empty, owned object stores are eligible after Git reports no linked
 registrations, refs or objects and the directory contains only Git's
 administrative files. Mirror removal uses the repository's existing removal lock and configuration service.
+
+For tasks closed before automatic cleanup took effect, use the same preview and confirmation steps above.
+Select only managed worktrees with a current preview. This leaves the activation date unchanged. The Manager
+checks the completion time, reopen generation and receipt revision again when claiming the selection. The operation
+record keeps the latest confirmed selection, its start time, task completion time, attempt and per-item results.
+Repeating the same Node attempt reads its receipt. After a lost response, the Manager settles that attempt before
+allowing another claim.
+
+A preview leaves launch leases intact. For a closed task with no pending start, the Node checks the launch receipt
+under the workspace lock shared with start and resume. A recorded launch requires evidence that its session stopped.
+An unstarted lease requires an idle workspace. A running session, uncertain launch, other use, open terminal or
+unobservable process inventory blocks cleanup. A cached idle, done or offline session can also be cleared when
+its runtime explicitly confirms closure and the owner and session snapshot remain unchanged. The Node checks
+occupancy again after cache collection. The Manager retires launch leases only on a matching acknowledgement.
+
+For a local source, the primary checkout must still be on the recorded source branch. If its tip does not contain
+the task commit, cleanup requires both histories to contain the prepared base and a direct local branch at the exact
+task commit in the same repository. This keeps even unpushed commits accessible after checkout removal. A newly
+configured remote cannot supply this evidence. For a repository with a
+frozen provider identity, a merged delivery pull request can prove the exact head even after a squash merge and
+source branch removal. Reference links and subsequent local commits do not qualify.
+
+Git must report generated files as ignored. Recognized output includes bundled scripts, styles, HTML, WebAssembly
+and source maps under `dist`, Python bytecode in `__pycache__` and known pytest cache entries. Unseeded
+`node_modules` needs a tracked package manifest and lockfile in its project, with recognizable installed
+packages, package manager metadata or known Vite, TypeScript and Node cache files. Extra web build outputs such
+as compressed bundles and hashed fonts also require the tracked Vite configuration. Sensitive names such as
+`.env*`, `*.key` and `*.pem` block removal even in seeded caches. Unrecognized output, other untracked files, index flags that hide edits,
+and staged or unstaged changes block removal. Git performs the removal without force.
 
 These routes coexist with the normal hotspot and cache cleanup routes. The legacy `git-worktrees-prune` action still
 runs Git's metadata prune. Each new destructive Node method has its own name, so an older Node cannot ignore a
@@ -819,30 +910,33 @@ runs (#10671).
 
 | Part | Code |
 | --- | --- |
-| Read-only local facade over the five diagnostic domains | `server/internal/node/machine_ops.go` |
+| Local read-only diagnostics shared by the CLI, MCP and node | `server/internal/machineops/probe/` |
+| Node RPC bindings and method-specific decoding | `server/internal/nodecmd/machine_probe.go` |
 | Read-only ops CLI and on-demand stdio MCP server (`personad ops` / `persona-node ops`) | `server/internal/machineops/` (`ops.go`, `cli.go`, `mcp.go`) |
 | Opt-in built-in skill (`persona-machine-ops`) and managed installer | `server/internal/assistantskills/builtin/persona-machine-ops/` (`SKILL.md`, `references/*.md`; its entry script is `server/internal/assistantskills/builtin/persona-machine-ops/scripts/ops.sh`), `server/internal/assistantskills/embed.go` |
 
 ### Read-only domains covered (#12349–#12353)
 
-Both `personad ops <subcommand>` (also available on `persona-node ops`) and the on-demand stdio MCP server `personad ops mcp` expose strictly the same eight read-only operations:
+The node, `personad ops` (also available on `persona-node ops`) and the on-demand stdio MCP server `personad ops mcp`
+use the same eight typed probes. Each node retains its own toolchain cache and supplies its logger so the storage
+scan can exclude open logs. Local CLI and MCP calls need no node or hub connection.
 
 | Domain | CLI subcommand | MCP tool (`personad ops mcp`) | Underlying collector |
 | --- | --- | --- | --- |
-| Storage mounts (#12349) | `ops storage` | `machine_ops_storage` | `server/internal/node/machine_storage.go` (`statfs` only) |
-| Storage hotspots (#12349) | `ops hotspots [--timeout-ms N] [--max-depth N]` | `machine_ops_storage_hotspots` | `server/internal/node/machine_storage.go` (allowlisted categories, bounded walk) |
-| Toolchain profile (#12350) | `ops toolchain [--refresh]` | `machine_ops_toolchain` | `server/internal/node/machine_toolchain.go` (redacted env, 60 s cache) |
-| Network and proxy (#12351) | `ops network` | `machine_ops_network` | `server/internal/node/machine_network.go` (fixed targets, redacted proxy credentials) |
-| Listening ports (#12352) | `ops ports [--protocol tcp\|udp]` | `machine_ops_ports` | `server/internal/node/machine_procs.go` (redacted command lines) |
-| Running processes (#12352) | `ops processes [--sort cpu\|memory\|uptime] [--query TEXT] [--orphan-only] [--limit N]` | `machine_ops_processes` | `server/internal/node/machine_procs.go` (orphan heuristics, protection flags) |
-| Services and containers (#12353) | `ops services` | `machine_ops_services` | `server/internal/node/machine_services.go` (user systemd/launchd + Docker) |
-| Bounded service logs (#12353) | `ops service-logs --kind systemd\|launchd\|docker --id <id> [--lines N]` | `machine_ops_service_logs` | `server/internal/node/machine_services.go` (validated ID, `[1, 500]` lines, 64 KiB cap) |
+| Storage mounts (#12349) | `ops storage` | `machine_ops_storage` | `server/internal/machineops/probe/storage.go` (`statfs` only) |
+| Storage hotspots (#12349) | `ops hotspots [--timeout-ms N] [--max-depth N]` | `machine_ops_storage_hotspots` | `server/internal/machineops/probe/storage.go` (allowlisted categories, bounded walk) |
+| Toolchain profile (#12350) | `ops toolchain [--refresh]` | `machine_ops_toolchain` | `server/internal/machineops/probe/toolchain.go` (redacted env, 60 s cache) |
+| Network and proxy (#12351) | `ops network` | `machine_ops_network` | `server/internal/machineops/probe/network.go` (fixed targets, redacted proxy credentials) |
+| Listening ports (#12352) | `ops ports [--protocol tcp\|udp]` | `machine_ops_ports` | `server/internal/machineops/probe/procs.go` (redacted command lines) |
+| Running processes (#12352) | `ops processes [--sort cpu\|memory\|uptime] [--query TEXT] [--orphan-only] [--limit N]` | `machine_ops_processes` | `server/internal/machineops/probe/procs.go` (orphan heuristics, protection flags) |
+| Services and containers (#12353) | `ops services` | `machine_ops_services` | `server/internal/machineops/probe/services.go` (user systemd/launchd + Docker) |
+| Bounded service logs (#12353) | `ops service-logs --kind systemd\|launchd\|docker --id <id> [--lines N]` | `machine_ops_service_logs` | `server/internal/machineops/probe/services.go` (validated ID, `[1, 500]` lines, 64 KiB cap) |
 
 ### Opt-in and safety boundaries
 
 - **Opt-in skill installation:** `persona-machine-ops` is off by default (`Selection{MachineOps: false}`, omitted from `ForAgents`). Install or inspect it explicitly with `personad ops skill install [--dir <skills-dir>]`, `personad ops skill status`, and `personad ops skill uninstall`. By default it installs into `~/.persona/skills/persona-machine-ops` (visible in Settings › Skills) and tracks a managed digest so user-authored or locally edited skills are never overwritten or removed.
 - **Zero default prompt overhead:** `personad ops mcp` is a standalone stdio MCP server (`serverInfo.name = "persona-machine-ops"`) started only on demand by sessions that explicitly attach it. Default `personad mcp` and `CLAUDE.md` / `AGENTS.md` add zero tools and zero prompt bytes.
-- **Read-only boundary:** Mutating machine operations (`machine.storage.cleanup`, `machine.process.kill`, `machine.service_action`) and human-only Web UI file management (`#12354` / `#12403`) are never exposed on `node.MachineOps`, `personad ops`, or `personad ops mcp`.
+- **Read-only boundary:** Mutating machine operations (`machine.storage.cleanup`, `machine.process.kill`, `machine.service_action`) and human-only Web UI file management (`#12354` / `#12403`) are never exposed on `probe.Local`, `personad ops`, or `personad ops mcp`.
 
 ## API
 

@@ -66,7 +66,7 @@ func TestExtensionTokensNeverSeeTheHealthSpace(t *testing.T) {
 	}
 
 	for _, sid := range []string{"bh", "bd", "bm", "never-listed"} {
-		for _, path := range []string{"/items", "/items?fold_work=1", "/items/i1/full", "/items/i1/image", "/items/i1/visualization", "/info", "/screen"} {
+		for _, path := range []string{"/items", "/items?fold_work=1", "/items?timeline_meta=1&fold_classes=patrol_followup", "/items/i1/full", "/items/i1/image", "/items/i1/visualization", "/info", "/screen"} {
 			if code, body := extDo(t, url, http.MethodGet, "/api/v1/sessions/mb/"+sid+path, "", nil); code != http.StatusNotFound {
 				t.Errorf("%s%s: %d %s", sid, path, code, body)
 			}
@@ -233,8 +233,7 @@ func tokenDo(t *testing.T, token, url, method, path, body string, header map[str
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
 	req, _ := http.NewRequestWithContext(ctx, method, url+path, strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Content-Type", "application/json")
+	req.Header = http.Header{"Authorization": {"Bearer " + token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}, "Content-Type": {"application/json"}}
 	for k, v := range header {
 		req.Header.Set(k, v)
 	}
@@ -523,7 +522,7 @@ func TestRestrictedSessionQueueRoutes(t *testing.T) {
 		{SessionID: "private-marker", Cwd: "/work/project", Space: "health"},
 		{SessionID: "hidden", Cwd: "/work/hidden"},
 	})
-	h.historyReads.remember(node.m.cfg.ID, "history-only", time.Now())
+	h.historyReads.Remember(node.m.cfg.ID, "history-only", time.Now())
 	extension := extTokensOf(t, h).issue("example-extension", "Example Extension", []string{extwire.ScopeAgentsControl})
 	eventually(t, 5*time.Second, "the hidden directory rule reached the hub", func() bool {
 		row, ok := node.m.session("hidden")

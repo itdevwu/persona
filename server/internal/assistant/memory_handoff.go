@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"cmp"
 	"context"
 	"slices"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 func (s *Service) handOffMemory(ctx context.Context, t PlanTask, machine string) assembled {
-	if s.memoryEntrySrc() == nil && s.memoryExtension == nil {
+	if s.memoryEntrySrc() == nil && s.memoryExtension == nil || s.visitorTodo(ctx, t.TodoID) != "" { // a visitor's Agent gets none
 		return assembled{}
 	}
 	personal := machine != "" && machine == s.settings(ctx).MachineID
@@ -21,10 +22,6 @@ func (s *Service) handOffMemory(ctx context.Context, t PlanTask, machine string)
 		s.logf("task %s: memory: %v", t.TodoID, err)
 	}
 	ext := s.memoryExtensionEntries(ctx, personal)
-	all, info := s.memorySources(ctx, entries, ext)
-	if len(all) == 0 {
-		return assembled{}
-	}
 	rulesOn := memoryapp.HandoffRulesOn(s.memoryApplicabilityOn(ctx), s.memoryHandoffStandingOn(ctx))
 	project := t.Project
 	if rulesOn && strings.TrimSpace(project) == "" {
@@ -38,13 +35,17 @@ func (s *Service) handOffMemory(ctx context.Context, t PlanTask, machine string)
 		}
 	}
 	t.Project = project
-	f := assembleFor{Role: assembleHandOff, Query: strings.TrimSpace(t.Title + "\n" + t.Prompt)}
-	s.checkMemoryApplicability(ctx, &f, t.Supervisor, "worker", t.Project)
+	f := assembleFor{Role: memoryapp.RoleHandOff, Query: strings.TrimSpace(t.Title + "\n" + t.Prompt)}
+	s.checkMemoryApplicability(ctx, &f, cmp.Or(t.Origin, t.Supervisor), "worker", t.Project)
 	if f.MemoryCheck && t.TodoID != "" {
 		f.MemoryPlace = memoryapp.CurrentPlace(f.MemoryPlace[memoryapp.PlaceSystem], f.MemoryPlace[memoryapp.PlaceSpace], f.MemoryPlace[memoryapp.PlaceProject], t.TodoID)
 	}
 	if t.OwnerStarted && t.Parent == "" && len(t.MemoryTopic) > 0 {
 		f.Topic, f.TopicKnown = t.MemoryTopic, true
+	}
+	all, info := s.memorySources(ctx, entries, ext, f)
+	if len(all) == 0 {
+		return assembled{}
 	}
 	if !rulesOn {
 		a := assembleEntries(all, f, info)
@@ -60,13 +61,13 @@ func (s *Service) handOffMemory(ctx context.Context, t PlanTask, machine string)
 func assembleHandoffChannels(all []proto.AssistantEntry, f assembleFor, info func(proto.AssistantEntry) infoUse, ext memoryExtensionBatch) assembled {
 	ruleIDs := make([]string, 0, len(ext.Entries))
 	for _, e := range ext.Entries {
-		if e.Standing {
-			ruleIDs = append(ruleIDs, memoryExtensionIDPrefix+e.ID)
+		if e.IsStanding() {
+			ruleIDs = append(ruleIDs, memoryExtensionIDPrefix+e.ID())
 		}
 	}
 	rules, facts := memoryapp.PartitionHandoff(all, ruleIDs)
 	rf := f
-	rf.Role = assembleHandOffRules
+	rf.Role = memoryapp.RoleHandOffRules
 	ra := assembleEntries(rules, rf, info)
 	fa := assembleEntries(facts, f, info)
 	return assembled{Entries: memoryapp.MergeHandoff(ra.Entries, fa.Entries), Sensitive: memoryapp.MergeIDs(ra.Sensitive, fa.Sensitive)}
