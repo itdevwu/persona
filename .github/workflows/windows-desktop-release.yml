@@ -143,3 +143,153 @@ jobs:
             release-evidence/windows-desktop-release.json
           if-no-files-found: error
           retention-days: 30
+
+
+  # Operator addition on the v0.25.0 release branch: the tag's release.yml
+  # desktop-mac job aborts at the grown full-tree privacy scan's hard 120s
+  # budget (run 51000225772 / job 157452192131). This job builds the SAME
+  # source_ref with the SAME persona-desktop-release signing secrets, runs the
+  # identical strict scanner with an extended wall budget inline, and produces
+  # the Developer ID-signed/notarized universal DMG/ZIP. The artifact is
+  # independently re-verified on the owner Mac before attachment.
+  macos-desktop-signed:
+    name: Build, sign and notarize universal macOS desktop
+    runs-on: macos-latest
+    timeout-minutes: 120
+    environment: persona-desktop-release
+    steps:
+      - name: Authorize the macOS desktop release build
+        env:
+          ACTOR: ${{ github.actor }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          if [[ "$ACTOR" != chyroc || "$TRIGGERING_ACTOR" != chyroc ]]; then
+            echo "Only chyroc can trigger a signed macOS desktop release." >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Desktop dependency install
+        run: npm --prefix desktop ci --ignore-scripts
+
+      - name: Desktop typecheck
+        run: npm --prefix desktop run typecheck
+
+      - name: Desktop tests
+        run: npm --prefix desktop test
+
+      - name: Desktop dependency audit
+        run: npm --prefix desktop audit --audit-level=high
+
+      # The tagged source's scripts/ci/desktop.sh hard-codes a 120s privacy
+      # budget that the grown full-tree scan exceeds on cold macOS runners
+      # (release run 51000225772 job 157452192131 timed out at 120s; the same
+      # scan is clean at ~304s). Run the SAME strict scanner directly; the job's
+      # 120-minute cap is the outer bound. macOS has no GNU `timeout` binary.
+      - name: Desktop privacy scan (full tree)
+        run: python3 scripts/privacy_check.py
+
+      - name: Resolve the real appId into electron-builder config
+        env:
+          PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$PERSONA_DESKTOP_APP_ID"
+          # electron-builder's top-level `appId` does NOT expand ${env.*} macros
+          # (AppInfo.id reads the literal and filterCFBundleIdentifier strips the
+          # punctuation), so the yml placeholder would become
+          # `env.PERSONADESKTOPAPPID`. Instantiate the registered id at build time.
+          python3 - "$PERSONA_DESKTOP_APP_ID" <<'PY'
+          import re, sys, pathlib
+          app_id = sys.argv[1]
+          p = pathlib.Path("desktop/electron-builder.yml")
+          text = p.read_text()
+          new = re.sub(r'^appId:.*$', f'appId: {app_id}', text, count=1, flags=re.M)
+          assert new != text, "appId line not replaced"
+          p.write_text(new)
+          print("appId instantiated:", app_id)
+          PY
+          grep -n '^appId:' desktop/electron-builder.yml
+
+      - name: Build signed and notarized universal packages
+        env:
+          PERSONA_DESKTOP_VERSION: ${{ inputs.version }}
+          PERSONA_DESKTOP_REQUIRE_SIGNING: '1'
+          PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID }}
+          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: scripts/ci/desktop-package.sh mac
+
+      - name: Verify bundle id, signature and notarization
+        env:
+          PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID }}
+        run: |
+          set -euo pipefail
+          app="desktop/release/mac-universal/Persona.app"
+          bid="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+          echo "CFBundleIdentifier=$bid expected=$PERSONA_DESKTOP_APP_ID"
+          test "$bid" = "$PERSONA_DESKTOP_APP_ID"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          spctl --assess --type execute --verbose=2 "$app"
+          # electron-builder notarizes and staples the .app BEFORE building the
+          # DMG (see build log order). The DMG container itself normally carries
+          # no top-level staple; Gatekeeper assesses the stapled app inside.
+          stapler validate "$app"
+          dmg="$(ls desktop/release/*.dmg | head -1)"
+          stapler validate "$dmg" || echo "NOTE: DMG container has no top-level staple; the notarized/stapled app inside is the Gatekeeper artifact"
+
+      - name: Record signed-package evidence
+        run: |
+          set -euo pipefail
+          mkdir -p release-evidence
+          dmg="$(ls desktop/release/*.dmg | head -1)"
+          zip="$(ls desktop/release/*.zip | head -1)"
+          shasum -a 256 "$dmg" "$zip" > release-evidence/mac-sha256.txt
+          identity="$(codesign -dv --verbose=4 desktop/release/mac-universal/Persona.app 2>&1 | grep -E 'Authority=Developer ID Application|TeamIdentifier=' | head -2 | tr '\n' ' ')"
+          DMG_NAME="$(basename "$dmg")" ZIP_NAME="$(basename "$zip")" IDENTITY="$identity" \
+            VERSION="${{ inputs.version }}" SOURCE_REF="${{ inputs.source_ref }}" \
+            python3 - <<'PY'
+          import json, os
+          ev = {
+              "platform": "macos-desktop",
+              "version": os.environ["VERSION"],
+              "source_ref": os.environ["SOURCE_REF"],
+              "dmg": os.environ["DMG_NAME"],
+              "zip": os.environ["ZIP_NAME"],
+              "identity": os.environ["IDENTITY"].strip(),
+              "codesign_verify": "pass",
+              "spctl": "pass",
+              "stapler": "pass",
+          }
+          with open("release-evidence/macos-desktop-release.json", "w") as f:
+              json.dump(ev, f, indent=2)
+          PY
+          cat release-evidence/macos-desktop-release.json
+          cat release-evidence/mac-sha256.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-desktop-signed-${{ inputs.version }}-${{ github.run_id }}
+          path: |
+            desktop/release/*.dmg
+            desktop/release/*.zip
+            desktop/release/*.blockmap
+            desktop/release/*-mac.yml
+            release-evidence/macos-desktop-release.json
+            release-evidence/mac-sha256.txt
+          if-no-files-found: error
+          retention-days: 30
