@@ -199,6 +199,28 @@ jobs:
       - name: Desktop privacy scan (full tree)
         run: python3 scripts/privacy_check.py
 
+      - name: Resolve the real appId into electron-builder config
+        env:
+          PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID }}
+        run: |
+          set -euo pipefail
+          test -n "$PERSONA_DESKTOP_APP_ID"
+          # electron-builder's top-level `appId` does NOT expand ${env.*} macros
+          # (AppInfo.id reads the literal and filterCFBundleIdentifier strips the
+          # punctuation), so the yml placeholder would become
+          # `env.PERSONADESKTOPAPPID`. Instantiate the registered id at build time.
+          python3 - "$PERSONA_DESKTOP_APP_ID" <<'PY'
+          import re, sys, pathlib
+          app_id = sys.argv[1]
+          p = pathlib.Path("desktop/electron-builder.yml")
+          text = p.read_text()
+          new = re.sub(r'^appId:.*$', f'appId: {app_id}', text, count=1, flags=re.M)
+          assert new != text, "appId line not replaced"
+          p.write_text(new)
+          print("appId instantiated:", app_id)
+          PY
+          grep -n '^appId:' desktop/electron-builder.yml
+
       - name: Build signed and notarized universal packages
         env:
           PERSONA_DESKTOP_VERSION: ${{ inputs.version }}
@@ -211,9 +233,15 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: scripts/ci/desktop-package.sh mac
 
-      - name: Verify the signature and notarization
+      - name: Verify bundle id, signature and notarization
+        env:
+          PERSONA_DESKTOP_APP_ID: ${{ secrets.PERSONA_DESKTOP_APP_ID }}
         run: |
+          set -euo pipefail
           app="desktop/release/mac-universal/Persona.app"
+          bid="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")"
+          echo "CFBundleIdentifier=$bid expected=$PERSONA_DESKTOP_APP_ID"
+          test "$bid" = "$PERSONA_DESKTOP_APP_ID"
           codesign --verify --deep --strict --verbose=2 "$app"
           spctl --assess --type execute --verbose=2 "$app"
           # electron-builder notarizes and staples the .app BEFORE building the
