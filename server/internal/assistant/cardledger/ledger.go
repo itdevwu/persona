@@ -31,6 +31,11 @@ const (
 	// (assistant.outbox pushesKept).
 	PendingMax    = 1000
 	pendingMaxAge = Days * 24 * time.Hour
+
+	// settledReplayWindow matches the hub's durable receipt replay window: tombstones younger than this are never
+	// evicted. settledHighWater bounds settings JSON growth only for older history, never within the window.
+	settledReplayWindow = 25 * time.Hour
+	settledHighWater    = 20000
 )
 
 var (
@@ -243,14 +248,38 @@ func (l *Ledger) SettleOutboxWithCards(ctx context.Context, st Store, at time.Ti
 	return nil
 }
 
-// pruneSettled keeps tombstones for the full hub durable replay window (25 hours) and beyond: eviction is by age
-// only, so a burst of newer settlements can never drop an ID the hub may still replay from its durable receipt.
+// pruneSettled keeps tombstones for the full hub durable replay window (25 hours) and beyond: eviction by age only
+// until past that window, then an oldest-first high-water trim of older history bounds settings JSON growth without
+// ever dropping an ID the hub may still replay from its durable receipt.
 func pruneSettled(settled map[string]time.Time, at time.Time) {
 	cutoff := at.Add(-pendingMaxAge)
 	for id, t := range settled {
 		if !t.IsZero() && t.Before(cutoff) {
 			delete(settled, id)
 		}
+	}
+	if len(settled) <= settledHighWater {
+		return
+	}
+	replayCutoff := at.Add(-settledReplayWindow)
+	historical := make([]string, 0, len(settled))
+	for id, t := range settled {
+		if t.Before(replayCutoff) {
+			historical = append(historical, id)
+		}
+	}
+	if len(historical) == 0 {
+		return
+	}
+	slices.SortFunc(historical, func(a, b string) int {
+		if c := settled[a].Compare(settled[b]); c != 0 {
+			return c
+		}
+		return cmp.Compare(a, b)
+	})
+	remove := min(len(settled)-settledHighWater, len(historical))
+	for _, id := range historical[:remove] {
+		delete(settled, id)
 	}
 }
 

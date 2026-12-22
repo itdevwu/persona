@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -182,7 +183,8 @@ func (s receiptResultStore) HandOverResult(context.Context, string, string) (ass
 
 func TestRecallResultDistinguishesStoreErrorFromMissingReceipt(t *testing.T) {
 	ctx := context.Background()
-	logf := func(string, ...any) {}
+	var logs []string
+	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	var seen OutboxSeen
 	storeErr := errors.New("temporary postgres read failure")
 	if res, ok, err := seen.RecallResult(ctx, receiptResultStore{readErr: storeErr}, "assistant", "ntf_read", logf); ok || !errors.Is(err, storeErr) || res.OK {
@@ -190,6 +192,13 @@ func TestRecallResultDistinguishesStoreErrorFromMissingReceipt(t *testing.T) {
 	}
 	if _, ok, err := seen.RecallResult(ctx, receiptResultStore{}, "assistant", "ntf_missing", logf); ok || err != nil {
 		t.Fatalf("missing receipt = found %v err %v, want found=false nil", ok, err)
+	}
+	corrupt := errors.Join(db.ErrHandOverResultCorrupt, errors.New("bad json"))
+	if res, ok, err := seen.RecallResult(ctx, receiptResultStore{readErr: corrupt}, "assistant", "ntf_corrupt", logf); res.OK || ok || err != nil {
+		t.Fatalf("corrupt receipt = (%+v, %v, %v), want found=false nil", res, ok, err)
+	}
+	if len(logs) == 0 || !strings.Contains(logs[len(logs)-1], "corrupt result ignored") {
+		t.Fatalf("corrupt receipt log = %q, want ignored log", logs)
 	}
 	zero := 0
 	want := assistantwire.NotifyResult{OK: true, Devices: &zero, Reason: "no_device"}

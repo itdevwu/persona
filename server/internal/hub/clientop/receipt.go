@@ -254,6 +254,10 @@ func (s *OutboxSeen) RecallResult(ctx context.Context, store any, manager, id st
 		res, found, err := st.HandOverResult(sctx, manager, id)
 		cancel()
 		if err != nil {
+			if errors.Is(err, db.ErrHandOverResultCorrupt) {
+				logf("outbox: [%s] %s: corrupt result ignored: %v", manager, id, err)
+				return assistantwire.NotifyResult{}, false, nil
+			}
 			logf("outbox: [%s] %s: read result: %v", manager, id, err)
 			return assistantwire.NotifyResult{}, false, err
 		}

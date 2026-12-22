@@ -198,8 +198,13 @@ func (d *DB) HandOverSaveResult(ctx context.Context, manager, id string, res ass
 	return err
 }
 
+// ErrHandOverResultCorrupt marks a persisted handed_over receipt whose JSON cannot be decoded; callers treat it as
+// a missing receipt rather than a transient store failure so one corrupt row does not block outbox replay.
+var ErrHandOverResultCorrupt = errors.New("handover result JSON is corrupt")
+
 // HandOverResult returns the stored final notification receipt for manager's item id. Found is false for an item
-// handed over by an older hub (whose result column is empty) or after its handover record expired.
+// handed over by an older hub (whose result column is empty) or after its handover record expired. A corrupt stored
+// JSON receipt returns ErrHandOverResultCorrupt, distinct from a database read error.
 func (d *DB) HandOverResult(ctx context.Context, manager, id string) (assistantwire.NotifyResult, bool, error) {
 	var raw string
 	err := d.pool.QueryRow(ctx, `SELECT result FROM handed_over WHERE manager = $1 AND id = $2`, manager, id).Scan(&raw)
@@ -214,7 +219,7 @@ func (d *DB) HandOverResult(ctx context.Context, manager, id string) (assistantw
 	}
 	var res assistantwire.NotifyResult
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
-		return assistantwire.NotifyResult{}, false, err
+		return assistantwire.NotifyResult{}, false, errors.Join(ErrHandOverResultCorrupt, err)
 	}
 	return res, true, nil
 }

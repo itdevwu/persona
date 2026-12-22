@@ -513,3 +513,96 @@ func TestSettledTombstoneSurvivesManyNewerSettlements(t *testing.T) {
 		t.Fatal("ntf_a tombstone was evicted by newer settlements")
 	}
 }
+
+func TestSettledTombstonesTTLAndHighWaterAfterRestart(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	identity := func(string) (string, string, bool) { return "notify_scheduled", "owner-a", true }
+	entry := func(id string, when time.Time) assistantwire.OutboxNotificationResult {
+		return assistantwire.OutboxNotificationResult{ID: assistantwire.NotificationID(id), Result: assistantwire.NotifyResult{OK: true, Devices: devices(1)}}
+	}
+	settle := func(st *jsonStore, l *Ledger, when time.Time, id string) {
+		t.Helper()
+		if err := l.SettleOutboxWithCards(ctx, st, when, []assistantwire.OutboxNotificationResult{entry(id, when)}, identity, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	preload := func(st *jsonStore, settled map[string]time.Time) {
+		t.Helper()
+		raw, err := json.Marshal(settled)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.SetRaw(SettledKey, raw)
+	}
+
+	t.Run("ttl boundary survives restart then ages out", func(t *testing.T) {
+		st := newJSONStore()
+		preload(st, map[string]time.Time{
+			"ttl_gone": at.Add(-pendingMaxAge - time.Second),
+			"ttl_edge": at.Add(-pendingMaxAge),
+			"recent":   at.Add(-time.Hour),
+		})
+		l := &Ledger{}
+		settle(st, l, at, "ntf_new")
+		l2 := &Ledger{}
+		if _, ok := l2.CardsOn(ctx, st, at.Format(time.DateOnly), nil); !ok {
+			t.Fatal("restarted ledger failed to load")
+		}
+		if _, exists := l2.settled["ttl_gone"]; exists {
+			t.Fatal("tombstone older than TTL survived restart")
+		}
+		for _, id := range []string{"ttl_edge", "recent", "ntf_new"} {
+			if _, exists := l2.settled[id]; !exists {
+				t.Fatalf("tombstone %q at or inside TTL boundary missing after restart", id)
+			}
+		}
+		l3 := &Ledger{}
+		settle(st, l3, at.Add(time.Minute), "ntf_later")
+		if _, exists := l3.settled["ttl_edge"]; exists {
+			t.Fatal("tombstone at TTL edge survived past its TTL")
+		}
+		if _, exists := l3.settled["recent"]; !exists {
+			t.Fatal("recent tombstone removed before TTL")
+		}
+	})
+
+	t.Run("high water trims only history older than replay window", func(t *testing.T) {
+		st := newJSONStore()
+		initial := map[string]time.Time{"replay_edge": at.Add(-settledReplayWindow)}
+		for i := 0; i < 10; i++ {
+			initial["recent_"+strconv.Itoa(i)] = at.Add(-time.Duration(i+1) * time.Minute)
+		}
+		for i := 0; i < settledHighWater; i++ {
+			initial["hist_"+strconv.Itoa(i)] = at.Add(-settledReplayWindow - time.Duration(settledHighWater-i)*time.Second)
+		}
+		preload(st, initial)
+		l := &Ledger{}
+		settle(st, l, at, "ntf_new")
+		l2 := &Ledger{}
+		if _, ok := l2.CardsOn(ctx, st, at.Format(time.DateOnly), nil); !ok {
+			t.Fatal("restarted ledger failed to load")
+		}
+		if got := len(l2.settled); got > settledHighWater {
+			t.Fatalf("settled tombstones = %d, want <= high water %d", got, settledHighWater)
+		}
+		if _, exists := l2.settled["replay_edge"]; !exists {
+			t.Fatal("tombstone at replay-window edge was evicted")
+		}
+		for i := 0; i < 10; i++ {
+			id := "recent_" + strconv.Itoa(i)
+			if _, exists := l2.settled[id]; !exists {
+				t.Fatalf("tombstone %q inside replay window was evicted", id)
+			}
+		}
+		if _, exists := l2.settled["ntf_new"]; !exists {
+			t.Fatal("new tombstone missing after high-water trim")
+		}
+		if _, exists := l2.settled["hist_0"]; exists {
+			t.Fatal("oldest historical tombstone was not evicted by high-water trim")
+		}
+		if _, exists := l2.settled["hist_"+strconv.Itoa(settledHighWater-1)]; !exists {
+			t.Fatal("newest historical tombstone was over-evicted by high-water trim")
+		}
+	})
+}

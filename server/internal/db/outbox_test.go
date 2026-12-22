@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -116,7 +117,7 @@ func TestHandOverResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer d.Close()
-	for _, id := range []string{"ntf_result", "ntf_legacy"} {
+	for _, id := range []string{"ntf_result", "ntf_legacy", "ntf_corrupt"} {
 		if _, err := d.HandOverFirst(ctx, "assistant", id, time.Hour); err != nil {
 			t.Fatal(err)
 		}
@@ -132,6 +133,12 @@ func TestHandOverResult(t *testing.T) {
 	}
 	if _, found, err := d.HandOverResult(ctx, "assistant", "ntf_legacy"); err != nil || found {
 		t.Fatalf("legacy handover result found=%v err=%v, want none", found, err)
+	}
+	if _, err := d.pool.Exec(ctx, `UPDATE handed_over SET result = '{broken' WHERE manager = 'assistant' AND id = 'ntf_corrupt'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := d.HandOverResult(ctx, "assistant", "ntf_corrupt"); found || !errors.Is(err, ErrHandOverResultCorrupt) {
+		t.Fatalf("corrupt handover result found=%v err=%v, want ErrHandOverResultCorrupt", found, err)
 	}
 	if err := d.HandOverForget(ctx, "assistant", "ntf_result"); err != nil {
 		t.Fatal(err)

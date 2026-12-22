@@ -56,7 +56,7 @@ func ownRealDatabase(t *testing.T, baseDSN string) string {
 	}
 	t.Cleanup(drop)
 	if dsn == baseDSN {
-		t.Fatal("isolated PostgreSQL database is required: dbtest.Own fell back to the shared database")
+		t.Skipf("isolated PostgreSQL database requires CREATEDB on the %s role; dbtest.Own fell back to the shared database", dbtest.Env)
 	}
 	return dsn
 }
@@ -610,6 +610,69 @@ func TestRealHubTransientReceiptReadFailureKeepsQueuedNotification(t *testing.T)
 		t.Fatalf("handed_over rows for %s = %d, want the original durable receipt kept", noticeID, got)
 	}
 	_ = mgr2
+}
+
+// Real production Hub + real Manager + isolated PostgreSQL: a corrupt handed_over.result row is treated as a missing
+// receipt (Unknown), logged, and must not block the rest of the outbox batch from replaying and settling.
+func TestRealHubCorruptReceiptDoesNotBlockOutboxBatchReplay(t *testing.T) {
+	baseDSN := requireRealPostgres(t)
+	hubProc := newRealHubProc(t, baseDSN, nil, func(ctx context.Context, d *db.DB) {
+		seedRealBusIdentity(ctx, d, realManagerID, realManagerToken)
+		seedRealGradingAllowsP1(ctx, d)
+	})
+	managerDSN := ownRealDatabase(t, baseDSN)
+	managerDB, err := db.Open(context.Background(), managerDSN, db.ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(managerDB.Close)
+	const badTitle, goodTitle = "Corrupt receipt", "Following good receipt"
+	badID := queueNotifyWhileHubAway(t, managerDB, realManagerID, realManagerToken, "sub-conv", badTitle, nil)
+	store := repositorystore.New(managerDB)
+	addr := freeLoopbackAddr(t)
+	m := startRealManager(t, "http://"+addr, realManagerToken, realManagerID, store, store, func(string, ...any) {})
+	raw, _ := json.Marshal(map[string]any{"title": goodTitle, "body": "details for " + goodTitle})
+	if res := m.svc.Tool(context.Background(), assistant.ToolCall{Name: "notify_user", Arguments: raw, MachineID: "m1", SessionID: "sub-conv"}); res.IsError {
+		t.Fatalf("second queued notify_user failed: %+v", res)
+	}
+	m.stop()
+	rows := outboxPushRows(t, managerDB)
+	if len(rows) != 2 {
+		t.Fatalf("queued manager_outbox pushes = %+v, want 2", rows)
+	}
+	goodID := ""
+	for _, it := range rows {
+		if it.ID != badID {
+			goodID = it.ID
+		}
+	}
+	if goodID == "" {
+		t.Fatalf("second queued push missing from %+v", rows)
+	}
+	if err := hubExec(t, hubProc.dsn, `INSERT INTO handed_over (manager, id, result) VALUES ($1, $2, $3)`,
+		realManagerID, badID, `{broken`); err != nil {
+		t.Fatal(err)
+	}
+
+	hubProc.start()
+	app := dialRealApp(t, hubProc.url, realOwnerToken)
+	mgr := startRealManager(t, hubProc.url, realManagerToken, realManagerID, store, store, (&capturedLog{}).Logf)
+	waitForConditionTimeout(t, "corrupt receipt does not block batch replay", 15*time.Second, func() bool {
+		return len(outboxRows(t, managerDB)) == 0 && realLedgerRows(t, store)["notify_scheduled"].N == 1
+	})
+	if got := realLedgerRows(t, store)["notify_scheduled"]; got.N != 1 || got.Held != 0 || got.Category != 7 {
+		t.Fatalf("notify_scheduled ledger = %+v, want category 7 N=1 (corrupt receipt uncounted)", got)
+	}
+	if got := app.count(goodTitle); got != 1 {
+		t.Fatalf("second notification deliveries = %d, want 1", got)
+	}
+	if got := app.count(badTitle); got != 0 {
+		t.Fatalf("corrupt-receipt notification deliveries = %d, want 0", got)
+	}
+	if got := hubScalarInt(t, hubProc.dsn, `SELECT count(*) FROM handed_over WHERE id = $1`, goodID); got != 1 {
+		t.Fatalf("good handed_over rows for %s = %d, want 1", goodID, got)
+	}
+	_ = mgr
 }
 
 // Real production Hub + real non-default Manager + isolated PostgreSQL with actions.P1=push: the Hub advertises
