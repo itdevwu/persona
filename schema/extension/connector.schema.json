@@ -572,7 +572,7 @@
         "origin_device_id": {"type": "string", "x-id": "ConnectorOriginDeviceID", "maxLength": 128, "description": "The hub-authenticated paired device ID (for example dev_...) that originated the current user turn; absent when the turn did not come from a paired user device (scheduled task, channel, extension, or older hub). Set exclusively by the hub from verified credentials."},
         "caller_scope": {"type": "string", "maxLength": 256, "description": "Domain-neutral, server-verified caller scope key (for example a group conversation scope key for a guest session). Set exclusively by the hub from the session's server-side binding; never supplied by the model or client."},
         "caller_turn": {"type": "string", "maxLength": 128, "description": "tools.call only: server-verified turn identifier for per-turn call budgeting; absent when not scoped to a turn."},
-        "caller_scope_policy": {"type": "object", "description": "tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only connector on this call; absent otherwise."},
+        "caller_scope_policy": {"description": "tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only connector on this call; absent otherwise."},
         "caller_bearer_token": {"type": "string", "maxLength": 16384, "description": "tools.call only: short-lived server-supplied bearer token attached by the hub exclusively for a scoped read-only call on the bound connector; never logged or persisted."},
         "caller_api_base": {"type": "string", "maxLength": 512, "description": "tools.call only: API base URL paired with caller_bearer_token."}
       },

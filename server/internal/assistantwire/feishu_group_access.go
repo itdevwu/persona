@@ -39,12 +39,15 @@ type FeishuGroupUser struct {
 	Name   string       `json:"name,omitempty"`
 }
 
+// FeishuWikiSpaceID is a Feishu Wiki space identifier.
+type FeishuWikiSpaceID string
+
 // FeishuGroupWikiSpace is one Feishu Wiki space whitelisted for read-only guest access in a group, optionally
 // narrowed to specific subtree root node tokens.
 type FeishuGroupWikiSpace struct {
-	SpaceID        string   `json:"space_id"`
-	Name           string   `json:"name,omitempty"`
-	RootNodeTokens []string `json:"root_node_tokens,omitempty"`
+	SpaceID        FeishuWikiSpaceID `json:"space_id"`
+	Name           string            `json:"name,omitempty"`
+	RootNodeTokens []string          `json:"root_node_tokens,omitempty"`
 }
 
 // FeishuGroupSingleDoc is one standalone Feishu cloud document whitelisted for read-only guest access in a group.
@@ -63,9 +66,9 @@ type FeishuGroupDocsScope struct {
 
 // FeishuDocsSpaceItem is one Wiki space visible to the owner's Feishu authorization.
 type FeishuDocsSpaceItem struct {
-	SpaceID     string `json:"space_id"`
-	Name        string `json:"name,omitempty"`
-	Description string `json:"description,omitempty"`
+	SpaceID     FeishuWikiSpaceID `json:"space_id"`
+	Name        string            `json:"name,omitempty"`
+	Description string            `json:"description,omitempty"`
 }
 
 // FeishuDocsSpacesResponse is the body of GET /api/v1/bots/feishu/group-access/docs/spaces (owner-only).
@@ -85,15 +88,15 @@ type FeishuDocsCheckRequest struct {
 
 // FeishuDocsCheckResponse is the body of POST /api/v1/bots/feishu/group-access/docs/check (owner-only).
 type FeishuDocsCheckResponse struct {
-	OK            bool     `json:"ok"`
-	Kind          string   `json:"kind,omitempty"`
-	Token         string   `json:"token,omitempty"`
-	ObjType       string   `json:"obj_type,omitempty"`
-	ObjToken      string   `json:"obj_token,omitempty"`
-	SpaceID       string   `json:"space_id,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Reason        string   `json:"reason,omitempty"`
-	MissingScopes []string `json:"missing_scopes,omitempty"`
+	OK            bool              `json:"ok"`
+	Kind          string            `json:"kind,omitempty"`
+	Token         string            `json:"token,omitempty"`
+	ObjType       string            `json:"obj_type,omitempty"`
+	ObjToken      string            `json:"obj_token,omitempty"`
+	SpaceID       FeishuWikiSpaceID `json:"space_id,omitempty"`
+	Title         string            `json:"title,omitempty"`
+	Reason        string            `json:"reason,omitempty"`
+	MissingScopes []string          `json:"missing_scopes,omitempty"`
 }
 
 // FeishuGroupChat is a group on one of the policy's lists.

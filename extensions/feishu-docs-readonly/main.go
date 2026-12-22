@@ -97,6 +97,24 @@ var readOnlyTools = []Tool{
 			},
 		},
 	},
+	{
+		Name:        docs.ToolOwnerSpaces,
+		Description: "Unlisted owner-only settings validation helper: list visible Feishu Wiki spaces.",
+		InputSchema: map[string]any{"type": "object", "additionalProperties": false},
+	},
+	{
+		Name:        docs.ToolOwnerCheck,
+		Description: "Unlisted owner-only settings validation helper: check readability of a pasted Feishu document link.",
+		InputSchema: map[string]any{
+			"type":                 "object",
+			"additionalProperties": false,
+			"properties": map[string]any{
+				"url":      map[string]any{"type": "string"},
+				"token":    map[string]any{"type": "string"},
+				"obj_type": map[string]any{"type": "string"},
+			},
+		},
+	},
 }
 
 type app struct {
@@ -149,7 +167,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 	case "tools.list":
 		return map[string]any{"tools": readOnlyTools}, nil
 	case "tools.call":
-		text, err := a.svc.Call(ctx, docs.CallRequest{
+		req := docs.CallRequest{
 			Name:        p.Name,
 			Args:        p.Args,
 			CallerScope: p.CallerScope,
@@ -157,7 +175,14 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 			PolicyRaw:   p.CallerScopePolicy,
 			BearerToken: p.CallerBearerToken,
 			APIBase:     p.CallerAPIBase,
-		})
+		}
+		var text string
+		var err error
+		if p.Name == docs.ToolOwnerSpaces || p.Name == docs.ToolOwnerCheck {
+			text, err = a.svc.CallOwnerValidation(ctx, req)
+		} else {
+			text, err = a.svc.Call(ctx, req)
+		}
 		if err != nil {
 			return nil, &ext.Error{Code: "failed", Message: err.Error()}
 		}

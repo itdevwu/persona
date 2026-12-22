@@ -6863,7 +6863,7 @@ export interface ConnectorCallParams {
    * tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only
    * connector on this call; absent otherwise.
    */
-  caller_scope_policy?: Record<string, unknown>;
+  caller_scope_policy?: unknown;
   /**
    * tools.call only: short-lived server-supplied bearer token attached by the hub exclusively for a scoped read-only
    * call on the bound connector; never logged or persisted.

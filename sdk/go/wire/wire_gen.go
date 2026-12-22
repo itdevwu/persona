@@ -6822,7 +6822,7 @@ type ConnectorCallParams struct {
 	CallerTurn string `json:"caller_turn,omitempty"`
 	// tools.call only: live server-resolved scope policy document attached by the hub for the target scoped read-only
 	// connector on this call; absent otherwise.
-	CallerScopePolicy map[string]json.RawMessage `json:"caller_scope_policy,omitempty"`
+	CallerScopePolicy json.RawMessage `json:"caller_scope_policy,omitempty"`
 	// tools.call only: short-lived server-supplied bearer token attached by the hub exclusively for a scoped read-only
 	// call on the bound connector; never logged or persisted.
 	CallerBearerToken string `json:"caller_bearer_token,omitempty"`

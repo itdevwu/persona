@@ -107,6 +107,28 @@
       ]
     }
   },
+  "feishu-docs-readonly": {
+    "en": {
+      "name": "Feishu Docs Read-Only",
+      "description": "Read-only Feishu Wiki and cloud documents connector for group-chat visitors: enforces per-group whitelists (Wiki spaces, optional subtrees, and single docs) server-side on every call using the owner's existing Feishu authorization, with zero write endpoints, tree-only search, 16,000-rune truncation, and per-turn call limits.",
+      "tags": [
+        "Feishu",
+        "Wiki",
+        "Docs",
+        "Read-Only"
+      ]
+    },
+    "ja": {
+      "name": "Feishu ドキュメント読み取り専用",
+      "description": "グループチャットゲスト向けの Feishu Wiki・クラウドドキュメント読み取り専用コネクタ。グループごとのホワイトリスト（Wiki スペース、任意のサブツリー、単体ドキュメント）を毎回サーバー側で検証し、オーナーの既存 Feishu 認可を再利用します。書き込みエンドポイントなし、ツリー内検索のみ、16,000 文字制限、ターンあたり呼び出し回数制限付き。",
+      "tags": [
+        "Feishu",
+        "Wiki",
+        "ドキュメント",
+        "読み取り専用"
+      ]
+    }
+  },
   "feishu-sidebar": {
     "en": {
       "name": "Feishu Sidebar",

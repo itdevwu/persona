@@ -356,11 +356,14 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 	}
 
 	pc := proc.New(proc.Config{
-		ID:       feishuDocsConnectorID,
-		Name:     "Feishu Docs Read-Only",
-		Manifest: connector.Manifest{Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools}},
-		Logf:     t.Logf,
-		Link:     &proc.Link{Proc: hp, ID: feishuDocsConnectorID},
+		ID:   feishuDocsConnectorID,
+		Name: "Feishu Docs Read-Only",
+		Manifest: connector.Manifest{
+			Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools},
+			Unlisted:     []string{feishuDocsOwnerSpacesTool, feishuDocsOwnerCheckTool},
+		},
+		Logf: t.Logf,
+		Link: &proc.Link{Proc: hp, ID: feishuDocsConnectorID},
 	})
 	pcDone := make(chan struct{})
 	go func() {
@@ -377,7 +380,7 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 	deadline = time.Now().Add(10 * time.Second)
 	toolsTick := time.NewTicker(15 * time.Millisecond)
 	defer toolsTick.Stop()
-	for len(pc.Tools()) != 3 {
+	for len(pc.Tools()) != 5 {
 		if time.Now().After(deadline) {
 			t.Fatalf("feishudocs connector tools not loaded (got %d)", len(pc.Tools()))
 		}
@@ -387,23 +390,6 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 		t.Fatalf("register feishudocs connector: %v", err)
 	}
 	return pc
-}
-
-func seedOwnerSyncMetadata(t *testing.T, st *botStore, ownerOpenID string, scopes []string) {
-	t.Helper()
-	_ = st.PutSetting(context.Background(), larksyncwire.SettingAccounts, []feishuSyncAccountMeta{
-		{AccountID: "feishu:t1:" + ownerOpenID, OpenID: ownerOpenID},
-	})
-	_ = st.PutSetting(context.Background(), larksyncwire.SettingBindings, []feishuSyncBindingMeta{
-		{
-			Key:           larksyncwire.PrimaryBot + ":acc1",
-			BotID:         larksyncwire.PrimaryBot,
-			AccountID:     "feishu:t1:" + ownerOpenID,
-			GrantedScopes: slices.Clone(scopes),
-			Health:        larksyncwire.HealthOK,
-			AuthorizedAt:  time.Now().UTC().Format(time.RFC3339),
-		},
-	})
 }
 
 // TestFeishuDocsScopeThroughRealExtmgrExtension verifies the complete hub -> extmgr -> proc.Conn -> real
@@ -427,7 +413,6 @@ func TestFeishuDocsScopeThroughRealExtmgrExtension(t *testing.T) {
 	// Point the Feishu bot's Open Platform domain at the mock Feishu server (no real Feishu API ever called).
 	w.h.bots.mu.Lock()
 	w.h.bots.set.Domain = mockSrv.URL
-	ownerOpenID := w.h.bots.set.Owner.OpenID
 	w.h.bots.mu.Unlock()
 
 	ownerSync := &fakeDocsOwnerSync{
@@ -438,7 +423,6 @@ func TestFeishuDocsScopeThroughRealExtmgrExtension(t *testing.T) {
 	w.h.bots.syncMu.Lock()
 	w.h.bots.sync = ownerSync
 	w.h.bots.syncMu.Unlock()
-	seedOwnerSyncMetadata(t, w.st, ownerOpenID, larksyncwire.ScopesFor(larksyncwire.TierDocs))
 
 	startRealFeishuDocsConnector(t, w.h)
 
@@ -491,6 +475,11 @@ func TestFeishuDocsScopeThroughRealExtmgrExtension(t *testing.T) {
 		}
 		if slices.Contains(toolsC, want) {
 			t.Fatalf("Group C (disabled/empty scope) unexpectedly offered %s in %v", want, toolsC)
+		}
+	}
+	for _, unlisted := range []string{feishuDocsOwnerSpacesTool, feishuDocsOwnerCheckTool} {
+		if slices.Contains(toolsA, unlisted) {
+			t.Fatalf("Group A unexpectedly offered unlisted owner tool %s in %v", unlisted, toolsA)
 		}
 	}
 
@@ -583,6 +572,13 @@ func TestFeishuDocsScopeThroughRealExtmgrExtension(t *testing.T) {
 			t.Fatalf("%s: got (%v, %q), want error \"not_found\"", tc.label, res.IsError, resultText(res))
 		}
 	}
+	// Guest sessions can never call the unlisted owner validation tools.
+	for _, ownerTool := range []string{feishuDocsOwnerSpacesTool, feishuDocsOwnerCheckTool} {
+		res := guestCall("oc_group_a", "omt_owner_probe", "sess-owner-probe", ownerTool, `{}`)
+		if !res.IsError || strings.TrimSpace(resultText(res)) != "not_found" {
+			t.Fatalf("guest calling %s got (%v, %q), want not_found", ownerTool, res.IsError, resultText(res))
+		}
+	}
 
 	// 5. Group B can read its own scope, cannot read Group A's scope.
 	bOwn := guestCall("oc_group_b", "omt_b1", "sess-b1", "feishudocs_read", `{"token":"wikcnGroupBNode"}`)
@@ -658,11 +654,20 @@ func TestOwnerOnlyDocsValidationEndpoints(t *testing.T) {
 	needsLarkModule(t)
 	w := newBotWorld(t)
 	w.pair(t)
+	if !w.h.startedNow() {
+		w.h.started = make(chan struct{})
+		close(w.h.started)
+	}
+	if w.h.stopped == nil {
+		w.h.stopped = make(chan struct{})
+	}
+	if w.h.connectors == nil {
+		w.h.connectors = connector.NewRegistry(nil)
+	}
 
 	mockAPI, mockSrv := newMockFeishuDocsAPI(t, "owner-tok-1")
 	w.h.bots.mu.Lock()
 	w.h.bots.set.Domain = mockSrv.URL
-	ownerOpenID := w.h.bots.set.Owner.OpenID
 	w.h.bots.mu.Unlock()
 
 	ownerSync := &fakeDocsOwnerSync{
@@ -672,9 +677,10 @@ func TestOwnerOnlyDocsValidationEndpoints(t *testing.T) {
 	w.h.bots.syncMu.Lock()
 	w.h.bots.sync = ownerSync
 	w.h.bots.syncMu.Unlock()
-	seedOwnerSyncMetadata(t, w.st, ownerOpenID, larksyncwire.ScopesFor(larksyncwire.TierDocs))
 
-	// 1. Owner lists visible spaces.
+	startRealFeishuDocsConnector(t, w.h)
+
+	// 1. Owner lists visible spaces (delegated to extensions/feishu-docs-readonly).
 	code, spacesOut := w.do(t, "GET", "/api/v1/bots/feishu/group-access/docs/spaces", "")
 	if code != 200 || spacesOut["auth_ready"] != true {
 		t.Fatalf("GET docs/spaces: %d %v", code, spacesOut)
@@ -684,7 +690,7 @@ func TestOwnerOnlyDocsValidationEndpoints(t *testing.T) {
 		t.Fatalf("expected 3 visible spaces, got %d (%v)", len(items), items)
 	}
 
-	// 2. Owner checks pasted Feishu links (wiki, docx, sheet, bitable).
+	// 2. Owner checks pasted Feishu links (wiki, docx, sheet, bitable) via the extension.
 	for _, tc := range []struct {
 		url      string
 		wantKind string
@@ -702,10 +708,11 @@ func TestOwnerOnlyDocsValidationEndpoints(t *testing.T) {
 	}
 
 	// 3. Missing required read scope reports the exact missing scope clearly.
-	partial := slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(s string) bool {
+	ownerSync.mu.Lock()
+	ownerSync.granted = slices.DeleteFunc(larksyncwire.ScopesFor(larksyncwire.TierDocs), func(s string) bool {
 		return s == "wiki:space:retrieve"
 	})
-	seedOwnerSyncMetadata(t, w.st, ownerOpenID, partial)
+	ownerSync.mu.Unlock()
 	code, missingOut := w.do(t, "GET", "/api/v1/bots/feishu/group-access/docs/spaces", "")
 	if code != 200 || missingOut["auth_ready"] != false {
 		t.Fatalf("missing scope expected auth_ready=false, got %d %v", code, missingOut)

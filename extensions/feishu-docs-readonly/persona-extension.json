@@ -1,13 +1,13 @@
 {
   "manifest_version": 1,
   "id": "feishu-docs-readonly",
-  "name": "Feishu Docs Read-Only",
+  "name": "飞书文档只读",
   "version": "0.1.0",
   "icon": "assets/icon.svg",
-  "description": "Read-only Feishu Wiki and cloud documents connector for group-chat guests. Scoped strictly per group via server-side whitelists (Wiki spaces, optional subtrees, and single documents) using the owner's existing Feishu authorization, with zero write endpoints.",
+  "description": "群聊访客专用的飞书知识库与云文档只读连接器：按群白名单（Wiki 空间、可选子树、单篇文档）每次调用在服务端实时校验归属，复用主人已有飞书授权，零写接口、禁用全局搜索，支持 16,000 字截断与单轮限次。",
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona/tree/main/extensions/feishu-docs-readonly",
-  "tags": ["feishu", "wiki", "docs", "readonly"],
+  "tags": ["飞书", "知识库", "文档", "只读"],
   "engines": {
     "extension_protocol": 1
   },
@@ -23,10 +23,14 @@
     "connectors": [
       {
         "id": "feishudocs",
-        "name": "Feishu Docs Read-Only",
+        "name": "飞书文档只读",
         "capabilities": [
           "status",
           "tools"
+        ],
+        "unlisted": [
+          "feishudocs_owner_spaces",
+          "feishudocs_owner_check"
         ]
       }
     ]

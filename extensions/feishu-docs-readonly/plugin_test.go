@@ -26,6 +26,7 @@ func TestManifestValidAndReadOnly(t *testing.T) {
 			Connectors []struct {
 				ID           string   `json:"id"`
 				Capabilities []string `json:"capabilities"`
+				Unlisted     []string `json:"unlisted"`
 			} `json:"connectors"`
 		} `json:"contributes"`
 	}
@@ -36,12 +37,13 @@ func TestManifestValidAndReadOnly(t *testing.T) {
 		t.Fatalf("unexpected manifest identity: %+v about=%+v", m, about)
 	}
 	if len(m.Contributes.Connectors) != 1 || m.Contributes.Connectors[0].ID != connectorID ||
-		!slices.Equal(m.Contributes.Connectors[0].Capabilities, []string{"status", "tools"}) {
+		!slices.Equal(m.Contributes.Connectors[0].Capabilities, []string{"status", "tools"}) ||
+		!slices.Equal(m.Contributes.Connectors[0].Unlisted, []string{docs.ToolOwnerSpaces, docs.ToolOwnerCheck}) {
 		t.Fatalf("unexpected connectors: %+v", m.Contributes.Connectors)
 	}
 }
 
-func TestConnectorListsOnlyThreeReadOnlyToolsAndFailsClosedWithoutScope(t *testing.T) {
+func TestConnectorListsReadOnlyToolsAndFailsClosedWithoutScope(t *testing.T) {
 	h := exttest.Start(t, manifest, exttest.Serve(t, program(newApp(docs.NewService(nil)))))
 
 	var listed struct {
@@ -50,24 +52,38 @@ func TestConnectorListsOnlyThreeReadOnlyToolsAndFailsClosedWithoutScope(t *testi
 	if err := h.Call("connector.tools.list", map[string]any{"contribution": connectorID}, &listed); err != nil {
 		t.Fatalf("tools.list: %v", err)
 	}
-	if len(listed.Tools) != 3 {
-		t.Fatalf("got %d tools, want 3", len(listed.Tools))
+	if len(listed.Tools) != 5 {
+		t.Fatalf("got %d tools, want 5 (3 listed + 2 unlisted owner helpers)", len(listed.Tools))
 	}
-	want := map[string]bool{"feishudocs_list": true, "feishudocs_search": true, "feishudocs_read": true}
+	want := map[string]bool{
+		"feishudocs_list": true, "feishudocs_search": true, "feishudocs_read": true,
+		docs.ToolOwnerSpaces: true, docs.ToolOwnerCheck: true,
+	}
 	for _, tl := range listed.Tools {
 		if !want[tl.Name] {
 			t.Fatalf("unexpected tool %q", tl.Name)
 		}
 	}
 
-	// Without caller_scope / caller_scope_policy, tools.call must fail closed with not_found.
-	var res map[string]any
-	err := h.Call("connector.tools.call", map[string]any{
-		"contribution": connectorID,
-		"name":         "feishudocs_read",
-		"args":         map[string]any{"token": "wikcnAnything"},
-	}, &res)
-	if err == nil || err.Error() == "" {
-		t.Fatalf("expected fail-closed error without scope, got (%v, %v)", res, err)
+	// Without caller_scope / caller_scope_policy, tools.call must fail closed.
+	for _, tc := range []struct {
+		name  string
+		scope string
+	}{
+		{"feishudocs_read", ""},
+		{docs.ToolOwnerSpaces, ""},
+		{docs.ToolOwnerSpaces, "group:oc_1/omt_1"},
+		{docs.ToolOwnerCheck, "group:oc_1/omt_1"},
+	} {
+		var res map[string]any
+		err := h.Call("connector.tools.call", map[string]any{
+			"contribution": connectorID,
+			"name":         tc.name,
+			"caller_scope": tc.scope,
+			"args":         map[string]any{"token": "wikcnAnything"},
+		}, &res)
+		if err == nil || err.Error() == "" {
+			t.Fatalf("%s (scope=%q): expected fail-closed error, got (%v, %v)", tc.name, tc.scope, res, err)
+		}
 	}
 }

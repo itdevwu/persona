@@ -275,8 +275,6 @@ type botHub struct {
 	// docsTurnCalls tracks per-turn read-only doc tool calls (capped at feishuDocsTurnMaxCalls).
 	docsTurnCalls map[string]int
 	docsTurnOrder []string
-	// docsHTTPClient overrides the HTTP client used by owner-only docs validation endpoints in tests.
-	docsHTTPClient *http.Client
 }
 
 func (b *botHub) clock() time.Time {

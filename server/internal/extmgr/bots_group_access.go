@@ -329,7 +329,7 @@ func (h *Manager) groupAccessView(ctx context.Context) assistantwire.FeishuGroup
 			}
 			label := connector.DisplayName(ctx, c)
 			for _, name := range connector.ToolNames(c) {
-				if h.connectors.ReadOnly(name) {
+				if c.Manifest().Listed(name) && h.connectors.ReadOnly(name) {
 					v.AvailableTools = append(v.AvailableTools, assistantwire.FeishuGuestToolOption{Name: name, Connector: label})
 				}
 			}
