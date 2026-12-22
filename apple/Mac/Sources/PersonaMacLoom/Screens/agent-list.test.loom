@@ -45,7 +45,7 @@ test "Archived stays in the header whatever the search and filter placements are
     handle("appear")
     advance(20)
     set(layout: ["search": "hidden", "filters": "hidden"])
-    expect(element("archived").exists)
+    expect(element("archived").exists && element("page-subtitle").exists)
     set(layout: ["search": "pinned", "filters": "more"])
     tap("agents-more")
     expect(element("search").exists && element("filter").exists)

@@ -30,7 +30,6 @@ func folder(s) = s.space_name ?? last(split(s.cwd ?? "", "/")) ?? ""
 component DirectoryControls(placement) {
     if layout.search == placement || layout.filters == placement {
         HStack(spacing: 10) {
-            Text(l10n("Agents.Count", count(agents()))).font(size: 13, weight: .medium).color(cInk2)
             if layout.filters == placement {
                 Segments(titles: [l10n("Filter.All"), "\(l10n("State.NeedsYou")) \(count(filter(agents(), s => inFilter(s, 1))))",
                                   "\(l10n("State.Working")) \(count(filter(agents(), s => inFilter(s, 2))))",
@@ -71,7 +70,7 @@ component AgentCard(s) {
                     HStack(spacing: 4) {
                         Image("folder").frame(width: 12, height: 12).color(cInk3)
                         Text(folder(s)).font(size: 12).color(cInk3).lineLimit(1)
-                    }
+                    }.tooltip(s.cwd ?? "")
                 }
             }
             if (s.last_text ?? "") != "" { Text(s.last_text).font(size: 13).color(cInk2).lineLimit(1) }
@@ -93,7 +92,7 @@ on hubEvent(type, event) {
     if type == "sessions" || type == "session" || type == "sessions_delta" { emit("appear") }
 }
 
-Page(title: l10n("Nav.Agents")) {
+Page(title: l10n("Nav.Agents"), subtitle: l10n("Agents.Count", count(agents()))) {
     slot actions {
         HStack(spacing: 4) {
             if hasMore() { QuietButton(title: l10n("Settings.More")).onTap { showMore = !showMore }.id("agents-more") }
@@ -110,8 +109,8 @@ Page(title: l10n("Nav.Agents")) {
         ScrollView {
             List(spacing: 8) {
                 for s in shown() key "\(s.machine_id)/\(s.session_id)" {
-                    AgentCard(s: s).onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }
-                        .accessibilityLabel(s.title ?? s.session_id).accessibilityValue(stateTitle(s)).id("agent-\(s.session_id)")
+                    // No label of its own: VoiceOver reads the title, then the state, requests, computer, folder and last text.
+                    AgentCard(s: s).onTap { app.open("/s/\(seg(s.machine_id))/\(seg(s.session_id))") }.id("agent-\(s.session_id)")
                 }
             }.padding(h: 38, bottom: 24)
         }.grow().id("list")

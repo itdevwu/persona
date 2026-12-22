@@ -83,6 +83,17 @@ test "to-do work is listed open under Agents and folds" {
     expect(element("nav-persona").exists && !element("chat-main").exists)
 }
 
+test "the main chat's avatar carries the working ring while it runs, moving or still" {
+    set(sidebarVisible: true, conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 0,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": []], "directions": [], "pinned": [], "recent": []])
+    expect(element("main-working").exists)
+    set(reduceMotion: true)
+    expect(element("main-working").exists)
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 0,
+        "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": []], "directions": [], "pinned": [], "recent": []])
+    expect(element("chat-main").exists && !element("main-working").exists)
+}
+
 test "the Agents filter keeps the work in one state" {
     set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 0,
         "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": [
