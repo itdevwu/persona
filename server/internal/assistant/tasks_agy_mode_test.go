@@ -789,9 +789,8 @@ func TestAgyModeSecurityGuardrails(t *testing.T) {
 				putTodo(s, Todo{ID: "todo_outage", Origin: "conv_any"})
 				task := agyDefaultsTask()
 				task.TodoID = "todo_outage"
-				// While the origins cannot be read, neither whose tree the to-do is in nor whose session an agy start
-				// (which picks its own session id) answers under can be told, and it is refused with nothing started
-				// (larkxdm.Service.KeepStart). While only the guests cannot be, it is kept as come from its to-do.
+				// While the origins cannot be read, whose session an agy start (which picks its own id) answers under cannot
+				// be told, and it is refused with nothing started (larkxdm KeepStart); the guests alone do not stop it.
 				_, _, err := s.startTaskAgent(ctx, &task, false)
 				if unreadable := failKey == originsKey; unreadable != (err != nil) || unreadable && len(startsOf(f)) > 0 {
 					t.Fatalf("store outage on %s: start err=%v, starts %d", failKey, err, len(startsOf(f)))
