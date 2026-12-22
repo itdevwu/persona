@@ -10,9 +10,9 @@
   },
   "files": {
     "src/acp.js": {
-      "srcSha256": "b5ecda42ee9c2f7a1cdeccb1d040a69705ecc73402f83ebf21a5dfd2dd1728ec",
+      "srcSha256": "a6fbe95ae4599a17bc971259143a52ecd1161d99c5122fa5aefbc9e4af9be943",
       "out": "lib/acp.js",
-      "outSha256": "aca186050d8e1db5016d2e5a76553834cca56bbc195c0c43f519bdcaea7e4257"
+      "outSha256": "e11bc0170a3e6539e7afbc17da0a319ec0cbdfecbcf177807db6ee2701bb2a66"
     },
     "src/background.js": {
       "srcSha256": "aff826d6aae304938df42901117187e6f8a760016347da1440666148a113f7af",
@@ -55,9 +55,9 @@
       "outSha256": "140c773ace30aa62bb75cac6c31f88806f534a30eac552b9d24021003cf1f53b"
     },
     "src/inbox-policy.js": {
-      "srcSha256": "f169296792c10d15760aa82df2381d9ded136a95cf47baa0512419d1ffa9c27b",
+      "srcSha256": "0347ff361a8939637d31437406a72be4aa9cd09a9ea7e695427d30e8cc48d6db",
       "out": "lib/inbox-policy.js",
-      "outSha256": "3bf8f0f23bae2669198e85b58c7d3ee85a31d8d7262cc3f63e0c4df72496323c"
+      "outSha256": "10d013dea0d6f7093fe5704d8c19883dd9e598219bab9a4392a6561ae545545a"
     },
     "src/live-tps.ts": {
       "srcSha256": "ce68cd63297390b5cc19f9f2605930ffe3e8627a35288c382285e90857a0afe8",
@@ -100,9 +100,9 @@
       "outSha256": "b3b37407fb5604d374e45980abf137dbda6c08a296b58a9085b5142941dc5938"
     },
     "src/probe.js": {
-      "srcSha256": "b39e107ac08347fde5b846f3019ea9c023169bcd81c3acbafac651f902ddf9e6",
+      "srcSha256": "0084e84e59f1595622d43eccf262d0d904ba205693dc0443ee85f77fb811893b",
       "out": "lib/probe.js",
-      "outSha256": "0738480f8643f212c1c86b89b292dbfc146366c3a70787b0cc4a80a39b655247"
+      "outSha256": "fc0dc92bdfaf4896ff6cf7adafee5ba91c177bbe8331017036317a9b412da5dd"
     },
     "src/prompt-notice.ts": {
       "srcSha256": "de40cc663478c5c046823b119aaa04e0f63c0e59950646b6557d8309e28080a8",

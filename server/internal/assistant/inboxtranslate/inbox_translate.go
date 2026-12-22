@@ -91,6 +91,11 @@ func (c *Component) translateTextsLimit(ctx context.Context, texts []string, tar
 	if err != nil {
 		return nil, err
 	}
+	return c.translateTextsForModel(ctx, texts, target, lang, limit, fingerprint)
+}
+
+// translateTextsForModel translates with the caller-resolved target language and model fingerprint.
+func (c *Component) translateTextsForModel(ctx context.Context, texts []string, target, lang string, limit int, fingerprint string) ([]string, error) {
 	out := make([]string, len(texts))
 	source := make([]string, len(texts))
 	var todo []int

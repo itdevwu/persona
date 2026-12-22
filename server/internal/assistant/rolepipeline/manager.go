@@ -30,6 +30,7 @@ type ManagerHost interface {
 	NonGit(ctx context.Context, todoID string, worker any) bool
 	ResolveLaunch(ctx context.Context, todoID string, d assistantwire.LaunchDraftInput, worker any) (assistantwire.ResolvedLaunchWire, any, error)
 	ResolvedLaunchFor(machine, session string) (assistantwire.ResolvedLaunchWire, bool)
+	ObservedMode(machine, session string) string
 	CheckWorkerMode(machine, session, mode, planCap string) error
 	ApplyReceipt(ctx context.Context, todoID string, in assistantwire.RolePipelineReceipt, expected int64, now time.Time) (*assistantwire.RolePipeline, assistantwire.RolePipelineDecision, error)
 	NewWorktree(ctx context.Context, todoID string, stageIndex int, machine, cwd string) (string, error)
@@ -245,7 +246,7 @@ func PlanStageDispatch(ctx context.Context, h ManagerHost, todoID string, p *ass
 	}
 	d, prev, compatible := HandoffDraft(p, stage, prev, mode, planCap, func(machine, session string) (assistantwire.ResolvedLaunchWire, bool) {
 		return h.ResolvedLaunchFor(machine, session)
-	})
+	}, h.ObservedMode)
 	cwd = d.Workdir
 	resolved, pick, err := h.ResolveLaunch(ctx, todoID, d, worker)
 	if err != nil {

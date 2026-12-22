@@ -66,13 +66,17 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 	msg := *head
 	code, _ := relayErrCode(err)
 	ctx := context.Background()
+	if supervisequeue.FoldsRefusalNotice(code) { // it takes no message at all: the cards waiting on it move on now (#38697)
+		s.relays.setup.Unreachable().Note(to, code)
+		go s.askTick(time.Now())
+	}
 	what := "it leaves the queue; the owner is told"
 	defer func() { s.logf("relay %s to %s: refused for good (%s): %s", msg.Tool, short(to), code, what) }()
 	push := func(ctx context.Context) { s.reportRelayRefused(ctx, machine, to, msg.Tool, code) }
 	switch {
 	case msg.standalonePermission():
 		s.workEvent(machine, to, "ask_internal_delivery_failed", map[string]any{"id": msg.Card, "to": to, "code": code})
-		what = "the card can return to the app when its hold ends"
+		what = "its card moves on when its hold ends, or now when the conversation takes no message"
 		return false, nil
 	case msg.Tool == superviseTool:
 		what = "delivery stopped; the owner is told"
@@ -125,7 +129,7 @@ func (s *Service) relayRefused(machine, to string, head *relayMsg, err error) (s
 		}
 	case msg.Tool == "conversation_send" || msg.Tool == "conversation_new":
 		what = "its sender is told"
-		s.handoverEnded(msg.Handover, code) // a hand-over of the owner's words it carried (relay_handover.go)
+		s.handovers.Ended(msg.Handover, code) // a hand-over of the owner's words it carried (relayfold/handover.go)
 		return false, func(ctx context.Context) { s.tellRelayRefused(ctx, machine, to, msg, code) }
 	case msg.Tool == noticeTool && strings.HasPrefix(msg.From, coordWakeFrom):
 		what = "it leaves the queue; silent coordination wake does not push"

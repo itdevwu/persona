@@ -748,7 +748,7 @@ func WriterMode(r assistantwire.ResolvedLaunchWire) string {
 
 // HandoffDraft follows a confirmed choice or the writer of the current checkout.
 // A review shares the directory, never the writer's authority.
-func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, prev assistantwire.RolePipelineStageSession, confirmed, planCap string, lookup func(machine, session string) (assistantwire.ResolvedLaunchWire, bool)) (assistantwire.LaunchDraftInput, assistantwire.RolePipelineStageSession, bool) {
+func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelineStage, prev assistantwire.RolePipelineStageSession, confirmed, planCap string, lookup func(machine, session string) (assistantwire.ResolvedLaunchWire, bool), observedMode ...func(machine, session string) string) (assistantwire.LaunchDraftInput, assistantwire.RolePipelineStageSession, bool) {
 	launchFor := func(ss assistantwire.RolePipelineStageSession) assistantwire.ResolvedLaunchWire {
 		r, ok := lookup(string(ss.MachineID), string(ss.SessionID))
 		if !ok || r.Todo != string(p.TodoID) || string(r.Machine) != string(ss.MachineID) || ss.Cwd == "" || r.Workdir != ss.Cwd {
@@ -772,15 +772,17 @@ func HandoffDraft(p *assistantwire.RolePipeline, stage assistantwire.RolePipelin
 		} else if ss, ok := WriterFor(p, prev); ok {
 			writerLaunch := launchFor(ss)
 			mode = WriterMode(writerLaunch)
-			// When a read-only review sends rework back to a writable producing stage whose
-			// earlier writer started on this todo with full/bypassPermissions (including
-			// launcher_default or reused-workspace launches), preserve that authority instead
-			// of silently downgrading the rework worker to workspace/acceptEdits.
+			// Only inherit full/bypassPermissions on rework when provenance proves the
+			// prior writer actually ran with bypass (explicit/configured mode, even on a
+			// reused workspace, or live session observation when capability was launcher_default).
 			if mode == "" {
 				if r, ok := lookup(string(ss.MachineID), string(ss.SessionID)); ok &&
 					!ss.ReadOnly && r.Todo == string(p.TodoID) && string(r.Machine) == string(ss.MachineID) &&
-					r.Capability == "full" && r.LegacyMode == proto.ModeBypass {
-					mode, planCap = proto.ModeBypass, "full"
+					r.Capability == "full" {
+					liveBypass := len(observedMode) > 0 && observedMode[0] != nil && observedMode[0](string(ss.MachineID), string(ss.SessionID)) == proto.ModeBypass
+					if r.EffectiveLegacyMode() == proto.ModeBypass || liveBypass {
+						mode, planCap = proto.ModeBypass, "full"
+					}
 				}
 			}
 		}

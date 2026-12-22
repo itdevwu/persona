@@ -541,17 +541,52 @@ func TodoFromItem(title, itemTitle, summary, preview, openURL string, titleMax i
 	return title, notes
 }
 
+// DetailHandoffs keeps the existing handoff detail fields but never exposes
+// the server's authorization marker. Do not mutate the stored receipts.
+func DetailHandoffs(hs []assistantwire.InboxHandoff) []assistantwire.InboxHandoff {
+	out := slices.Clone(hs)
+	for i := range out {
+		out[i].ReviewGeneration = 0
+	}
+	return out
+}
+
 // ListedHandoffs returns a listed copy of hand-offs with internal op/suggestion metadata cleared.
 func ListedHandoffs(hs []assistantwire.InboxHandoff) []assistantwire.InboxHandoff {
 	if len(hs) == 0 {
 		return nil
 	}
-	out := slices.Clone(hs)
+	out := DetailHandoffs(hs)
 	for i := range out {
 		out[i].Op = ""
 		out[i].PendingSuggestion, out[i].SourceOf = false, ""
 	}
 	return out
+}
+
+// CurrentHandoffs keeps old operations in the ledger for idempotency but
+// excludes them from suggestion authority and pending-target reuse. Legacy
+// receipts with no generation remain valid on items with no review.
+func CurrentHandoffs(hs []assistantwire.InboxHandoff, reviewed bool, generation uint64) []assistantwire.InboxHandoff {
+	if !reviewed || generation == 0 {
+		return hs
+	}
+	return slices.DeleteFunc(slices.Clone(hs), func(h assistantwire.InboxHandoff) bool {
+		return h.ReviewGeneration != generation
+	})
+}
+
+// ReviewGenerationMatches reports whether a queued handoff still has the generation it captured.
+func ReviewGenerationMatches(current uint64, captured *uint64) bool {
+	return captured == nil || current == *captured
+}
+
+// HandoffGeneration returns the captured generation when a queued receipt supplies one.
+func HandoffGeneration(current uint64, captured *uint64) uint64 {
+	if captured != nil {
+		return *captured
+	}
+	return current
 }
 
 // HandoffTo returns the latest hand-off matching session sid, or nil.

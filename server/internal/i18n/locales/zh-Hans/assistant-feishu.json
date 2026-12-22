@@ -223,6 +223,7 @@
   "larkx_dm_start_refused_sessions": "现在无法为你开始对话：暂时无法确认主人的电脑上已经开着哪些会话。没有启动任何内容，请过几分钟再发一次。",
   "larkx_dm_start_refused_record": "现在无法为你开始对话：对话记录没能保存。请过几分钟再发一次。",
   "larkx_dm_start_refused_answer": "没能为你开出一个独立的对话，这次已停下，没有保留任何内容。请过几分钟再发一次。",
+  "larkx_dm_start_refused_outdated": "现在无法处理你的消息：主人电脑上的 Persona 需要先更新。没有启动任何内容。请让主人更新后，再把消息发一次。",
   "larkx_dm_empty_question_body": "（访客只 @ 了主人或发送了触发词，没有提出问题。）",
   "larkx_dm_decision_reason_line": "未自动发出原因：{reason}",
   "larkx_dm_reason_format": "{label}（原因码：{code}）",

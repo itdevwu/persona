@@ -34,6 +34,7 @@ func (h *dispatchTestHost) ResolveLaunch(context.Context, string, assistantwire.
 func (h *dispatchTestHost) ResolvedLaunchFor(string, string) (assistantwire.ResolvedLaunchWire, bool) {
 	return assistantwire.ResolvedLaunchWire{}, false
 }
+func (h *dispatchTestHost) ObservedMode(string, string) string                   { return "" }
 func (h *dispatchTestHost) CheckWorkerMode(string, string, string, string) error { return nil }
 
 func TestPlanStageDispatchNonGitReusesCompatibleProducerWithoutWorktree(t *testing.T) {

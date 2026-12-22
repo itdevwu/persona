@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -154,6 +154,7 @@ func (n *Node) handleCodexBoundaryHook(ctx context.Context, req sockRequest) nod
 	if _, main := n.writeBoundaryMain(id); !main && launched.IsZero() {
 		return reject(nodeclient.CodexBoundaryUnavailable)
 	}
+	ctx = context.WithValue(ctx, codexApprovalOwner{}, c)
 	if !launched.IsZero() {
 		ctx = withWriteBoundaryVouched(ctx)
 	}

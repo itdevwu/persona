@@ -152,8 +152,38 @@ func ApplyLazyEnv(l *Lazy, env []string, source modelhttp.Source) ([]string, boo
 	return out, ok
 }
 
+const windowsPowerShellPane = "windows-powershell"
+
+// isAssignShell matches classic.TakesAssign: shells where `VAR=val cmd` sets
+// VAR for cmd without mutating the parent shell.
+func isAssignShell(shell string) bool {
+	switch strings.TrimPrefix(filepath.Base(shell), "-") {
+	case "sh", "bash", "zsh", "dash", "ksh", "mksh", "fish":
+		return true
+	default:
+		return false
+	}
+}
+
+func takesAssign(shells ...string) bool {
+	for _, sh := range shells {
+		if !isAssignShell(sh) {
+			return false
+		}
+	}
+	return len(shells) > 0
+}
+
 // PaneCommandEnv prefixes cmd with PERSONA_MODEL_SOURCE for the target shell.
+// Unsupported, empty, or mixed-unsupported shell lists leave cmd untouched so
+// non-POSIX shells (such as tcsh or nushell) never receive invalid assignment syntax.
 func PaneCommandEnv(cmd, raw string, quote func(string) string, localEnv func(string, string, string) string, shells ...string) string {
+	if len(shells) == 1 && shells[0] == windowsPowerShellPane {
+		return localEnv(ModelSourceEnv, raw, cmd)
+	}
+	if !takesAssign(shells...) {
+		return cmd
+	}
 	for _, sh := range shells {
 		if strings.TrimPrefix(filepath.Base(sh), "-") == "fish" {
 			return ModelSourceEnv + "=" + quote(raw) + " " + cmd

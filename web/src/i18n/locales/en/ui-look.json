@@ -29,7 +29,7 @@
   "reply_highlight_after": "After",
   "reply_highlight_heading": "Reply overview",
   "reply_highlight_bold": "Two reviewers remain",
-  "reply_highlight_link": "View details",
+  "reply_highlight_link": "Review checklist",
   "reply_highlight_extension_over": "The extension theme \"{name}\" controls reply colors; set it to Default to use reply highlighting.",
   "extension_over": "The extension theme \"{name}\" lays its colors over the theme color; set the extension theme to Default to see it.",
   "text_size": "Text size",

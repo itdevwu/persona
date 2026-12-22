@@ -8,15 +8,15 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 // claudeTakeovers is the token -> plan handoff book; its mutex, expiry and
-// one-shot semantics live in agentexec/claude.TakeoverBook.
+// one-shot semantics live in node/agentexec/claude.TakeoverBook.
 type claudeTakeovers = claude.TakeoverBook[claudeTakeoverPlan]
 
 type claudeTakeoverSource struct {
@@ -118,6 +118,9 @@ func (n *Node) claudeTakeoverSource(id string) (claudeTakeoverSource, error) {
 func (n *Node) prepareClaudeTakeover(ctx context.Context, id string) (*proto.ClaudeTakeoverPlan, error) {
 	if err := n.state.loaded(ctx); err != nil {
 		return nil, err
+	}
+	if n.isVisitorSession(id) {
+		return nil, claudeTakeoverRefusal("unsupported")
 	}
 	src, err := n.claudeTakeoverSource(id)
 	if err != nil {

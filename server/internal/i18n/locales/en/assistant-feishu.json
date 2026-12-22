@@ -223,6 +223,7 @@
   "larkx_dm_start_refused_sessions": "I can’t start a conversation for you right now, because I can’t check which sessions are already open on the owner’s computer. Nothing was started. Please send your message again in a few minutes.",
   "larkx_dm_start_refused_record": "I can’t start a conversation for you right now, because its record couldn’t be saved. Please send your message again in a few minutes.",
   "larkx_dm_start_refused_answer": "I couldn’t start a separate conversation for you, so I stopped there and kept nothing. Please send your message again in a few minutes.",
+  "larkx_dm_start_refused_outdated": "I can’t work on this for you right now, because Persona on the owner’s computer needs an update first. Nothing was started. Please ask the owner to update it, then send your message again.",
   "larkx_dm_empty_question_body": "(The visitor only mentioned the owner or sent the trigger and asked no question.)",
   "larkx_dm_decision_reason_line": "Why it was not sent automatically: {reason}",
   "larkx_dm_reason_format": "{label} (reason code: {code})",

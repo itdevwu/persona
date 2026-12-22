@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxautoagent"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
+	"github.com/nwverse/persona/server/internal/assistant/inboxoffer/inboxofferadapt"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -37,18 +39,19 @@ import (
 const handoffsMax = 5
 
 type handoffReq struct {
-	Text         string        `json:"text"`
-	Images       []proto.Image `json:"images,omitempty"`
-	ClientID     string        `json:"client_id"`
-	Session      *SessionRef   `json:"session"`
-	Kind         string        `json:"kind"`
-	Title        string        `json:"title"`
-	ReusePending bool          `json:"reuse_pending,omitempty"`
-	reused       *bool
-	durable      bool
-	markDone     bool
-	targetSess   *proto.Session
-	version      string
+	Text             string        `json:"text"`
+	Images           []proto.Image `json:"images,omitempty"`
+	ClientID         string        `json:"client_id"`
+	Session          *SessionRef   `json:"session"`
+	Kind             string        `json:"kind"`
+	Title            string        `json:"title"`
+	ReusePending     bool          `json:"reuse_pending,omitempty"`
+	reused           *bool
+	durable          bool
+	markDone         bool
+	targetSess       *proto.Session
+	version          string
+	reviewGeneration *uint64
 }
 
 func (s *Service) inboxHandoffRoutes() {
@@ -189,7 +192,7 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 		if it.Agent != nil {
 			aMachine, aSession = it.Agent.MachineID, it.Agent.SessionID
 		}
-		if target, ok := inboxreconcile.ReusePendingTarget(g != nil, gSrc, suggestionReplyTarget(it), gConv, it.Agent != nil, aMachine, aSession, it.Handoffs); ok {
+		if target, ok := inboxreconcile.ReusePendingTarget(g != nil, gSrc, suggestionReplyTarget(it), gConv, it.Agent != nil, aMachine, aSession, it.currentHandoffs()); ok {
 			out := it.listed()
 			if in.reused != nil {
 				*in.reused = true
@@ -204,14 +207,14 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 		return out, to, nil
 	}
 	title := clip(oneLine(it.Title), 80)
-	source := suggestionReplyTarget(it) // captured before I/O: a newer incoming message was not part of this request
+	source, generation := suggestionReplyTarget(it), it.ExternalReviewGen // capture authority before sending
 	b.mu.Unlock()
 	to, err := s.sendHandoff(ctx, prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: id, Title: title, Text: text}), op, in.Images...)
 	if err != nil {
 		return InboxItem{}, SessionRef{}, err
 	}
 	b.mu.Lock()
-	b.noteHandoff(it, to, op, time.Now())
+	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, time.Now(), generation)
 	if in.ReusePending {
 		if h := handoffOp(it, op); h != nil {
 			g := currentSuggestion(it)
@@ -227,8 +230,6 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 	return out, to, nil
 }
 
-// recordHandoff records a hand-off the client already sent to an Agent or conversation. It sends nothing and leaves
-// the item's processing conversation and state alone. A replay answers with the originally recorded target.
 func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (InboxItem, SessionRef, error) {
 	b := &s.inbox
 	to := SessionRef{MachineID: strings.TrimSpace(in.Session.MachineID), SessionID: strings.TrimSpace(in.Session.SessionID)}
@@ -252,6 +253,7 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 		}
 		return out, original, nil
 	}
+	generation := inboxreconcile.HandoffGeneration(it.ExternalReviewGen, in.reviewGeneration)
 	linkEligible := !it.VisibilityExcluded && !it.externallyRouted() && inboxTaskLinkEligible(it)
 	src, itemTitle, rawURL, prov := inboxItemLinkMeta(it)
 	b.mu.Unlock()
@@ -272,7 +274,11 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 		b.mu.Unlock()
 		return InboxItem{}, SessionRef{}, errNoInboxItem
 	}
-	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: to.MachineID, SessionID: to.SessionID, At: now, Op: op}, handoffsMax)
+	if it.externalChecking || it.ExternalReview != nil || generation != it.ExternalReviewGen {
+		b.mu.Unlock()
+		return InboxItem{}, SessionRef{}, errSuggestion{"the Inbox supervisor is reviewing this item"}
+	}
+	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: to.MachineID, SessionID: to.SessionID, At: now, Op: op, ReviewGeneration: generation}, handoffsMax)
 	isAgent, text := taskapp.HandoffRecordChainCopy(b.userLang(), in.Kind, in.Title)
 	chainKind := ChainHandling
 	if isAgent {
@@ -289,7 +295,6 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 	}
 	out := it.listed()
 	b.mu.Unlock()
-	// The client already sent the hand-off. The record stays in memory and the item's next save writes it.
 	if failed := s.saveInbox(ctx, []*InboxItem{it}); failed[id] {
 		s.logf("inbox: %s was handed to %s but could not be saved; the live state stays until the next save", id, short(to.SessionID))
 		if in.durable {
@@ -301,8 +306,6 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 
 func handoffCapabilities() []string { return []string{assistantwire.CapabilityHandoffImages} }
 
-// sendHandoff sends text to the main conversation once per op (session.send_once, the client's message id), or
-// starts the main conversation with it when there is none. The conversation it answers on an error means nothing.
 func (s *Service) sendHandoff(ctx context.Context, text, op string, images ...proto.Image) (SessionRef, error) {
 	to, started, err := s.handoffMainConversation(ctx, text, images...)
 	if err == nil && !started {
@@ -355,16 +358,14 @@ func (s *Service) sendHandoffTo(ctx context.Context, to SessionRef, text, op str
 	return err
 }
 
-// noteHandoff records that the main conversation to got the item (op: the request's client id), keeping the latest
-// handoffsMax, and puts it on the chain once per conversation. Under b.mu.
+// noteHandoff records a synchronous handoff to the main conversation under b.mu.
 func (b *inboxBook) noteHandoff(it *InboxItem, to SessionRef, op string, now time.Time) {
-	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, now)
+	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, now, it.ExternalReviewGen)
 }
 
-// noteHandoffTarget records that conversation target got the item (op: the request's client id), keeping the latest
-// handoffsMax, and puts it on the chain once per conversation. Under b.mu.
-func (b *inboxBook) noteHandoffTarget(it *InboxItem, target inboxHandoffTarget, op string, now time.Time) {
-	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: target.MachineID, SessionID: target.SessionID, At: now.UTC(), Op: op}, handoffsMax)
+// Under b.mu, retain the last handoffsMax receipts at their send-time generation and one chain entry per session.
+func (b *inboxBook) noteHandoffTarget(it *InboxItem, target inboxHandoffTarget, op string, now time.Time, generation uint64) {
+	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: target.MachineID, SessionID: target.SessionID, At: now.UTC(), Op: op, ReviewGeneration: generation}, handoffsMax)
 	for _, e := range it.Chain {
 		if e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == target.SessionID {
 			return
@@ -426,22 +427,28 @@ func handoffTo(it *InboxItem, sid string) *InboxHandoff {
 	return inboxreconcile.HandoffTo(it.Handoffs, sid)
 }
 
-func listedHandoffs(hs []InboxHandoff) []InboxHandoff { return inboxreconcile.ListedHandoffs(hs) }
+func (it *InboxItem) currentHandoffs() []InboxHandoff {
+	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.hasExternalReviewHistory(), it.ExternalReviewGen)
+}
 
-// handedItem is the item inbox_suggest's item names for conversation sid, under b.mu: the item of its own processing
-// conversation, as without item (from nil), or one handed to sid (from: that conversation). A refusal is said so the
-// model answers in the chat instead.
+// Under b.mu, resolve inbox_suggest to its processing agent (nil ref) or a current handoff.
+// A rejection tells the conversation to answer in chat instead.
 func (b *inboxBook) handedItem(id, sid string) (*InboxItem, *SessionRef, error) {
 	it := b.items[id]
 	var h *InboxHandoff
 	if it != nil {
-		h = handoffTo(it, sid)
+		h = inboxreconcile.HandoffTo(it.currentHandoffs(), sid)
 	}
 	ref, errMsg := inboxreconcile.ResolveHandedItem(id, it != nil, it != nil && it.open(), it != nil && sid != "" && it.Agent != nil && it.Agent.SessionID == sid, h)
 	if errMsg != "" {
 		return nil, nil, errSuggestion{errMsg}
 	}
 	return it, ref, nil
+}
+
+// An external task offer can set ExternalAsked without starting a review.
+func (it *InboxItem) hasExternalReviewHistory() bool {
+	return it.externallyRouted() && it.ExternalAsked != ""
 }
 
 // clearDraft takes an earlier reply suggestion's mirror off the item's Agent (the old apps' draft): a hand-off
@@ -542,6 +549,10 @@ func (s *Service) actOnHandedSuggestion(ctx context.Context, it *InboxItem, g *I
 		b.chainAdd(it, rejectedEntry(l, g.Text, now))
 		note = &inboxNote{Name: prompts.NoteRejected, Text: g.Text}
 	case in.Action == suggestInstruct:
+		// The owner is asking this recipient to revise the suggestion. Keep its current receipt.
+		if it.ExternalReview != nil {
+			it.invalidateExternalReview()
+		}
 		words := strings.TrimSpace(*in.Text)
 		b.chainAdd(it, instructedEntry(l, words, now))
 		instruction := it.Chain[len(it.Chain)-1]
@@ -573,6 +584,9 @@ func (s *Service) actOnHandedSuggestion(ctx context.Context, it *InboxItem, g *I
 	}
 	if g.Kind == SuggestAgent {
 		return s.confirmHandedAgent(ctx, it, g, text, edited, in.StartNew, in.Readonly, to, title)
+	}
+	if g.Kind != SuggestReply {
+		return InboxItem{}, errSuggestionStale
 	}
 	return s.confirmHandedReply(ctx, it, g, text, edited, in.ClientID, to, title)
 }
@@ -702,6 +716,7 @@ func draftReplyWithAgent(s *Service, ctx context.Context, id string, in inboxcon
 		return InboxItem{}, SessionRef{}, gateErr
 	}
 	item, source, title := b.promptItemIn(it, language), suggestionReplyTarget(it), clip(oneLine(it.Title), 80)
+	generation := it.ExternalReviewGen
 	ref, styleTarget := b.agentSourceRefLocked(it, max(b.larkAccount, 1)), b.ownerStyleTargetLocked(it)
 	styleTarget.TargetLang = outboundvoice.InferTargetLang(it.Context, it.Summary, it.Title, in.Instruction())
 	draftSnap, policyApplied := b.richContextSnapshotLocked(it, styleTarget.KbChat), policy.appliesToItem(it)
@@ -798,7 +813,7 @@ func draftReplyWithAgent(s *Service, ctx context.Context, id string, in inboxcon
 		return InboxItem{}, SessionRef{}, liveErr
 	}
 	live.Handoffs = inboxreconcile.AppendHandoff(live.Handoffs, InboxHandoff{
-		MachineID: sess.MachineID, SessionID: sess.SessionID, At: now, PendingSuggestion: true, SourceOf: source,
+		MachineID: sess.MachineID, SessionID: sess.SessionID, At: now, PendingSuggestion: true, SourceOf: source, ReviewGeneration: generation,
 	}, handoffsMax)
 	b.chainAdd(live, InboxChainEntry{
 		Kind: ChainHandling, At: now, Detail: clip(in.Instruction(), 200), Via: ViaUser,
@@ -813,4 +828,86 @@ func draftReplyWithAgent(s *Service, ctx context.Context, id string, in inboxcon
 	}
 	s.publish(ctx)
 	return out, SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, nil
+}
+
+// A hand-off conversation's write-back as a card in that conversation (#5932, docs/assistant/inbox.md "Item actions"):
+// when the conversation an item was handed to hands in a reply or a conclusion, the user sees it where they are
+// talking, not only on the item. The card is a snapshot of the suggestion as it was handed in; the item stays the one
+// home of the pending request: the apps read the item to tell whether the card can still be sent (its suggestion is
+// still this version from this conversation) or how it ended (sent, filed, replaced), and confirm it through
+// POST /api/v1/inbox/{id}/suggestion like the item's own card. Nothing is patched into the card afterwards, and it
+// is not counted in Needs you: the item is.
+
+// feedInboxSuggestion is the card's feed kind; ref: the inbox item id; body: handoffCard. Apps that do not know it
+// draw nothing for it.
+const feedInboxSuggestion = "inbox_suggestion"
+
+// handoffCard is what the card shows: the suggestion and enough of the item to draw it without the item.
+type handoffCard struct {
+	Version  int                `json:"version"`
+	Kind     string             `json:"kind"`              // reply | conclusion
+	Outcome  string             `json:"outcome,omitempty"` // a conclusion's: fyi | done
+	Text     string             `json:"text"`
+	Mentions []InboxMention     `json:"mentions,omitempty"`
+	Note     string             `json:"note,omitempty"`
+	Recap    string             `json:"recap,omitempty"`
+	Title    string             `json:"title"`
+	Source   string             `json:"source"`
+	Account  string             `json:"account,omitempty"`
+	Sender   string             `json:"sender,omitempty"`
+	Card     *proto.PendingCard `json:"card,omitempty"` // what it asks (#24104); its buttons: the suggestion's offers
+}
+
+// handoffCardOf is the card for suggestion g handed in from a conversation the item was handed to, with a
+// conclusion's outcome; nil for one that gets none (an Agent to start, a handback: the item's page asks those).
+// Under b.mu.
+func handoffCardOf(it *InboxItem, g *InboxSuggestion, outcome string) *handoffCard {
+	switch {
+	case g == nil || g.Conversation == nil || g.Handback:
+		return nil
+	case g.Kind == SuggestReply:
+		outcome = ""
+	case g.Kind != SuggestConclusion:
+		return nil
+	}
+	return &handoffCard{Version: g.Version, Kind: g.Kind, Outcome: outcome, Text: g.Text, Mentions: slices.Clone(g.Mentions),
+		Note: g.Note, Recap: it.Recap, Title: clip(oneLine(it.Title), 200), Source: it.Source, Account: it.AccountName, Sender: it.Sender, Card: proto.WriteBackCard()}
+}
+
+// postHandoffCard puts the card for item itemID into the conversation it came from. A failure is only logged: the
+// suggestion is on the item either way.
+func (s *Service) postHandoffCard(ctx context.Context, to SessionRef, itemID string, card handoffCard) {
+	if _, err := s.appendFeed(ctx, to.SessionID, feedInboxSuggestion, itemID, card); err != nil {
+		s.logf("inbox %s: card in %s: %v", itemID, short(to.SessionID), err)
+	}
+}
+
+// The Inbox detail and the worker both evaluate the owning manager's current view.
+func (s *Service) handoffView(ctx context.Context, cfg Settings) inboxreconcile.HandoffView {
+	return inboxreconcile.NewHandoffView(s.devs, s.archivedSet, s.guestOf, func(machine string) func(*proto.Session) bool {
+		background := s.backgroundMatcher(ctx, machine)
+		return func(row *proto.Session) bool {
+			return row.SessionID == cfg.Main || row.SessionID == cfg.BackgroundSupervisor || background.matches(row) ||
+				spaceOf(*row) != "" || s.isInboxModelCall(ctx, machine, row.SessionID, row.Origin)
+		}
+	})
+}
+
+func (s *Service) inboxHandoffOffers(ctx context.Context, item *InboxItem, lang i18n.Lang, query url.Values) (*assistantwire.InboxHandoffOffers, inboxreconcile.UnavailableChats) {
+	var exclude *SessionRef
+	if item.Agent != nil {
+		exclude = &SessionRef{MachineID: item.Agent.MachineID, SessionID: item.Agent.SessionID}
+	}
+	all := query.Get("handoff_conversations") == "all"
+	h, unavailable := s.collectHandoffTargets(ctx, s.settings(ctx), exclude, all && query.Get("handoff_resume") == "1")
+	out := h.Offers(string(lang), all)
+	return &out, unavailable
+}
+
+func (s *Service) collectHandoffTargets(ctx context.Context, cfg Settings, exclude *SessionRef, picker bool) (inboxofferadapt.Handoff, inboxreconcile.UnavailableChats) {
+	var h inboxofferadapt.Handoff
+	unavailable := s.handoffView(ctx, cfg).Targets(ctx, &h, exclude, picker, s.sameMachine, s.hiddenByDirectory, s.isGuest, func(id string) []proto.Session {
+		return s.deletionRows(ctx, id, s.decorated(id), false)
+	})
+	return h, unavailable
 }

@@ -19,19 +19,19 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/bridgehub"
-	"github.com/nwverse/persona/server/internal/agentexec/cursor"
-	"github.com/nwverse/persona/server/internal/agentexec/remotedriver"
-	"github.com/nwverse/persona/server/internal/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/errreport"
+	"github.com/nwverse/persona/server/internal/node/agentexec/bridgehub"
+	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/remotedriver"
+	"github.com/nwverse/persona/server/internal/node/agentexec/runtimereg"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/node/runtimerelay"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/runtimepkg"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 )
 
 // RuntimeHost serves runtime connections and owns their registrations; a resident starts it once and attaches each manager session, and runtimes can register without a manager.
@@ -1292,7 +1292,9 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 	}
 	if event == "runtime.assistant_pids" {
 		var p struct {
-			PIDs map[string]int `json:"pids"`
+			PIDs           map[string]int    `json:"pids"`
+			WriteSandboxed map[string]bool   `json:"write_sandboxed"`
+			WriteProfiles  map[string]string `json:"write_profiles"`
 		}
 		if json.Unmarshal(params, &p) == nil {
 			rh.mu.Lock()
@@ -1304,6 +1306,10 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 			rh.reg.setAssistantPIDs(h, p.PIDs, func(id string) bool {
 				return n != nil && (!n.recordsLoaded() || n.runtimeWorkerBoundToSession(h, id))
 			})
+			if p.WriteSandboxed != nil || p.WriteProfiles != nil {
+				node, _ := n.(*Node)
+				node.syncRuntimeWriteSandboxed(h, p.PIDs, p.WriteSandboxed, p.WriteProfiles)
+			}
 		}
 		return
 	}
@@ -1323,14 +1329,16 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 	}
 	if event == "session.compaction.settled" || event == "session.compaction.checkpoint" {
 		var p struct {
-			SessionID string `json:"session_id"`
-			Error     string `json:"error"`
+			Generation string `json:"generation"`
+			Checkpoint bool   `json:"checkpoint"`
+			SessionID  string `json:"session_id"`
+			Error      string `json:"error"`
 		}
 		if json.Unmarshal(params, &p) == nil && p.SessionID != "" {
 			if event == "session.compaction.checkpoint" {
 				rh.reg.compactionCheckpoint(h, p.SessionID)
 			} else {
-				rh.reg.settleCompaction(h, p.SessionID, p.Error)
+				rh.reg.settleGeneration(h, p.SessionID, p.Error, p.Generation, p.Checkpoint)
 			}
 		}
 		return

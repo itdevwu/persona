@@ -26,30 +26,12 @@ import (
 // The channels' pipeline end to end (the hub's transport, the bus, the assistant) is the hub's channels_test.go and
 // bots_test.go; these are the assistant's own parts.
 
-func TestBotStepAndStripContext(t *testing.T) {
+func TestBotStep(t *testing.T) {
 	if s := turnread.BotStep("", proto.Item{Kind: proto.KindToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"go test ./...\nmore"}`)}); s != "运行 `go test ./...`" {
 		t.Fatalf("bash step %q", s)
 	}
 	if s := turnread.BotStep("", proto.Item{Kind: proto.KindText}); s != "" {
 		t.Fatalf("text step %q", s)
-	}
-	in := "<persona-context kind=\"context\" title=\"x\" url=\"\">\n快照\n</persona-context>\n真正的问题"
-	if got := stripContext(in); got != "真正的问题" {
-		t.Fatalf("strip %q", got)
-	}
-	for in, want := range map[string]string{
-		"<persona-context kind=\"context\" title=\"x\" url=\"\">\n快照\n</persona-context>\n真正的问题":                                      "真正的问题",
-		"<persona-context>\n快照\n</persona-context>\n<persona-context kind=\"doc\">文档</persona-context>\n问题":                           "问题",
-		"问题\n<persona-context kind=\"context\">\n被截断":                                                                                 "问题",
-		"<persona-context kind=\"quote\" title=\"Persona\">\n含 <persona-context> 标签\n</persona-context>\n\n修":                         "修",
-		"<persona-context kind=\"quote\" title=\"Persona\">\n含 <persona-context>x</persona-context>\n</persona-context>\n\n修":         "修",
-		"<persona-context kind=\"quote\" title=\"Persona\">\n含 &lt;persona-context> 和 &lt;/persona-context>\n</persona-context>\n\n修": "修",
-		"请修 <persona-context> 标签问题": "请修 <persona-context> 标签问题",
-		"<persona-context> 标签裸露，修":  "<persona-context> 标签裸露，修",
-	} {
-		if got := stripContext(in); got != want {
-			t.Fatalf("strip %q = %q, want %q", in, got, want)
-		}
 	}
 }
 
@@ -148,29 +130,6 @@ func TestBotStopFollowsTheRepliedThread(t *testing.T) {
 		if len(got) != 1 || got[0] != c.want {
 			t.Fatalf("%s: interrupted %v, want [%s]", c.name, got, c.want)
 		}
-	}
-}
-
-// The snapshot says which channels each conversation's messages came from (newest first) and where a channel's turn is
-// followed or was just answered: the hub draws the first and leaves the finished push out for the second.
-func TestChannelsReportMarksAndTurns(t *testing.T) {
-	s := newTestService(t, newFakeHub().withMachine())
-	now := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
-	s.chans.now = func() time.Time { return now }
-	s.noteChannelConversation("wechat", "server", "c1")
-	time.Sleep(2 * time.Millisecond)
-	s.noteChannelConversation(channel.Feishu, "server", "c1")
-	s.chans.mu.Lock()
-	s.loadChannelStateLocked(context.Background())
-	s.chans.st.Runs = append(s.chans.st.Runs, &channel.Run{ID: "r1", Channel: "wechat", MachineID: "server", SessionID: "c2"})
-	s.chans.answered = map[[2]string]time.Time{{"server", "c3"}: now.Add(-time.Minute), {"server", "old"}: now.Add(-2 * time.Hour)}
-	s.chans.mu.Unlock()
-	r := s.channelsReport()
-	if r == nil || len(r.Marks) != 1 || r.Marks[0].SessionID != "c1" || len(r.Marks[0].Channels) != 2 || r.Marks[0].Channels[0] != channel.Feishu {
-		t.Fatalf("marks %+v", r)
-	}
-	if len(r.Turns) != 2 || r.Turns[0].SessionID != "c2" || !r.Turns[0].Answered.IsZero() || r.Turns[1].SessionID != "c3" || r.Turns[1].Answered.IsZero() {
-		t.Fatalf("turns %+v", r.Turns)
 	}
 }
 

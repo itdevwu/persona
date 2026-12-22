@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/sessionexec"
 	"github.com/nwverse/persona/server/internal/sessionhistory"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historyread"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
@@ -71,7 +71,7 @@ func (n *Node) sessionsHistory(ctx context.Context, raw json.RawMessage) (histor
 	if err := n.state.loaded(ctx); err != nil {
 		return historywire.Answer{}, err
 	}
-	linkedCursor := n.cursorPanes.linkedIDs()
+	linkedCursor := n.cursorPanes.LinkedIDs()
 	exclude := func(s *proto.Session) bool {
 		return linkedCursor[s.SessionID] || (ownedOnly && !n.startedByPersona(s)) || n.listBlocked(s.SessionID, s.Cwd)
 	}
@@ -337,6 +337,9 @@ func (n *Node) codexHistory(q historywire.Query, ownedOnly bool) []sessionhistor
 			Cwd: m.cwd, Model: m.model, LastText: snippet(m.lastText), UpdatedAt: updated, Rev: c.st.Size(),
 			AgentSurface: m.surface, Title: threadTitle(c.home, c.thread), AgentName: filepath.Base(c.home),
 			Archived: c.archived, Capabilities: &proto.SessionCapabilities{Read: true},
+		}
+		if m.surface == transcript.SurfaceT3Code {
+			s.AgentName = "T3 Code"
 		}
 		untitled(&s, m)
 		out = append(out, n.historyItem(historywire.Row{Session: s, Source: historywire.SourceCodex, ActiveAt: updated}))

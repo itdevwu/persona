@@ -16,13 +16,14 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/errreport"
-	"github.com/nwverse/persona/server/internal/hooks"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/resident"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/rpc"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // A resident node (`personad node --attach`, run by launchd in the user's login session on a Mac) and a relay
@@ -183,11 +184,13 @@ func AttachWithTransport(ctx context.Context, newNode func() (*Node, error), ext
 		bg:         &bgCarry{},
 		finished:   &finishedCarry{},
 		ownerLines: newOwnerLineReport(filepath.Join(config.DataDir, ownerLinesFile), logf),
+		readonly:   readonlyreport.NewShared(),
 	}
-	var filesOnce sync.Once  // generated local configuration belongs to the process
-	var mu sync.Mutex        // cur is published for resume and unread carry
-	var served chan struct{} // closed when the connection being served has ended
-	var cur *attached        // the connection being served (attach_resume.go)
+	defer carry.readonly.RevokeAll() // process exit ends every carried reporting grant
+	var filesOnce sync.Once          // generated local configuration belongs to the process
+	var mu sync.Mutex                // cur is published for resume and unread carry
+	var served chan struct{}         // closed when the connection being served has ended
+	var cur *attached                // the connection being served (attach_resume.go)
 	var current context.CancelFunc
 	var wg sync.WaitGroup
 	// Finish the last periodic snapshot before the keeper transfers ownership.

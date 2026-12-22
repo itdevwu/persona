@@ -21,8 +21,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/noderunner"
 	"github.com/nwverse/persona/server/internal/orcart"
@@ -81,7 +81,7 @@ func isolateNodeTestHome() (string, func()) {
 }
 
 func TestMain(m *testing.M) {
-	if len(os.Args) == 2 && os.Args[1] == "readonly-reports-mcp-test" {
+	if len(os.Args) == 2 && (os.Args[1] == "mcp" || os.Args[1] == "readonly-reports-mcp-test") {
 		os.Exit(runReadonlyReportsMCP())
 	}
 	_, cleanupHome := isolateNodeTestHome()

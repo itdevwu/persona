@@ -485,20 +485,121 @@ func TestProxyMergeNoProxyIdempotent(t *testing.T) {
 	}
 }
 
-func TestPaneCommandEnvFishHasNoEnvPrefix(t *testing.T) {
+func TestPaneCommandEnvShellGuards(t *testing.T) {
 	quote := func(s string) string { return "'" + s + "'" }
 	localEnv := func(k, v, cmd string) string { return k + "=" + quote(v) + " " + cmd }
+	psLocalEnv := func(k, v, cmd string) string {
+		return "[Environment]::SetEnvironmentVariable('" + k + "', '" + v + "', 'Process'); " + cmd
+	}
+	raw := `{"role":"task_agent"}`
 
-	gotFish := sourceproxy.PaneCommandEnv("HERDR_AGENT=agy agy", `{"role":"task_agent"}`, quote, localEnv, "/opt/homebrew/bin/fish")
-	wantFish := `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' HERDR_AGENT=agy agy`
-	if gotFish != wantFish {
-		t.Fatalf("fish PaneCommandEnv = %q, want %q", gotFish, wantFish)
+	supported := []struct {
+		name     string
+		cmd      string
+		localEnv func(string, string, string) string
+		shells   []string
+		want     string
+	}{
+		{
+			name:     "fish path",
+			cmd:      "HERDR_AGENT=agy agy",
+			localEnv: localEnv,
+			shells:   []string{"/opt/homebrew/bin/fish"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' HERDR_AGENT=agy agy`,
+		},
+		{
+			name:     "fish login form",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"-fish"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "zsh path",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"/bin/zsh"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "zsh login form",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"-zsh"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "posix sh",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"/bin/sh"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "bash",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"/bin/bash"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "dash ksh mksh",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"dash", "ksh", "mksh"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "mixed supported zsh and fish",
+			cmd:      "agy",
+			localEnv: localEnv,
+			shells:   []string{"/bin/zsh", "/opt/homebrew/bin/fish"},
+			want:     `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`,
+		},
+		{
+			name:     "windows powershell sentinel",
+			cmd:      "agy",
+			localEnv: psLocalEnv,
+			shells:   []string{"windows-powershell"},
+			want:     `[Environment]::SetEnvironmentVariable('PERSONA_MODEL_SOURCE', '{"role":"task_agent"}', 'Process'); agy`,
+		},
+	}
+	for _, tc := range supported {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := sourceproxy.PaneCommandEnv(tc.cmd, raw, quote, tc.localEnv, tc.shells...); got != tc.want {
+				t.Fatalf("PaneCommandEnv(%v) = %q, want %q", tc.shells, got, tc.want)
+			}
+		})
 	}
 
-	gotZsh := sourceproxy.PaneCommandEnv("agy", `{"role":"task_agent"}`, quote, localEnv, "/bin/zsh")
-	wantZsh := `PERSONA_MODEL_SOURCE='{"role":"task_agent"}' agy`
-	if gotZsh != wantZsh {
-		t.Fatalf("zsh PaneCommandEnv = %q, want %q", gotZsh, wantZsh)
+	unsupported := []struct {
+		name   string
+		shells []string
+	}{
+		{name: "empty shells", shells: nil},
+		{name: "blank shell", shells: []string{""}},
+		{name: "tcsh", shells: []string{"/bin/tcsh"}},
+		{name: "tcsh login", shells: []string{"-tcsh"}},
+		{name: "csh", shells: []string{"csh"}},
+		{name: "nu", shells: []string{"/usr/local/bin/nu"}},
+		{name: "nushell", shells: []string{"nushell"}},
+		{name: "pwsh without sentinel", shells: []string{"pwsh"}},
+		{name: "powershell without sentinel", shells: []string{"powershell"}},
+		{name: "unknown shell", shells: []string{"unknown-shell"}},
+		{name: "mixed zsh and tcsh", shells: []string{"/bin/zsh", "/bin/tcsh"}},
+		{name: "mixed fish and tcsh", shells: []string{"/opt/homebrew/bin/fish", "/bin/tcsh"}},
+		{name: "mixed bash and nushell", shells: []string{"/bin/bash", "nushell"}},
+		{name: "mixed bash and unknown", shells: []string{"/bin/bash", "unknown"}},
+		{name: "mixed bash and blank", shells: []string{"/bin/bash", ""}},
+		{name: "mixed powershell sentinel and bash", shells: []string{"windows-powershell", "/bin/bash"}},
+	}
+	for _, tc := range unsupported {
+		t.Run("skip_"+tc.name, func(t *testing.T) {
+			const cmd = "agy --model gemini-pro"
+			if got := sourceproxy.PaneCommandEnv(cmd, raw, quote, localEnv, tc.shells...); got != cmd {
+				t.Fatalf("PaneCommandEnv(%v) = %q, want untouched %q", tc.shells, got, cmd)
+			}
+		})
 	}
 }
 

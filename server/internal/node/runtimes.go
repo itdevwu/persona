@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/identity"
@@ -180,10 +181,11 @@ type runtimeConn struct {
 
 	mu sync.Mutex
 	// drop ends the connection (RuntimeHost.serve's); nil in tests that make connections by hand.
-	drop     func()
-	hello    runtimeHello
-	ready    bool            // runtime.hello arrived
-	sessions []proto.Session // its last runtime.sessions
+	drop        func()
+	hello       runtimeHello
+	ready       bool            // runtime.hello arrived
+	sessions    []proto.Session // its last runtime.sessions
+	sessionsGen atomic.Uint64   // incremented on each runtime.sessions delivery; guards stale local cache clears
 	// observedModes suppresses unchanged observed_mode reports, read only by this connection's event loop.
 	observedModes runtimeextras.ModeBaseline
 	// sessionsListed is true once this connection has pushed its first runtime.sessions list.
@@ -254,9 +256,10 @@ type runtimeConn struct {
 	localAgy bool
 	// updateOnly is true when an outdated external agy companion advertising a self-updatable package completed an
 	// update-only hello without registering: it may fetch updatePackage via runtime.package while events are ignored and other RPCs refused.
-	updateOnly    bool
-	updatePackage string
-	updateRuntime string
+	updateOnly     bool
+	updatePackage  string
+	updateRuntime  string
+	writeSandboxed sync.Map
 	// pid is the process at the other end of the socket; 0 when unknown (daemon link, Orca bridge, non-disclosing system).
 	// An assistant runtime vouches for descendants' MCP servers (mcpAssistantOf); hostPIDs records verified sibling desktop PIDs.
 	pid            int

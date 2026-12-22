@@ -23,7 +23,10 @@ import {
   SIDEBAR_CONVERSATIONS_REGION, projectSidebarConversations, sidebarConversationsPlacementBinding,
 } from "../../../sidebar-placements";
 import { InterfaceLayoutPreview } from "../../InterfaceLayoutPreview";
-import type { WorkbenchScene } from "../../interface-layout-catalog";
+import { WORKBENCH_REGIONS, type WorkbenchScene } from "../../interface-layout-catalog";
+import { Icon } from "../../../../ui/icons";
+import { SidebarRowDisplayButton } from "../../../SidebarDisplayControls";
+import { SectionAddView } from "../../../SectionAdd";
 import { createWorkbenchProjection, withNavigationPreferences } from "../projection";
 import { PreviewSidebar } from "./PreviewSidebar";
 import { ChatScene } from "./scenes/ChatScene";
@@ -60,6 +63,7 @@ function buildEmptyRegions() {
 
 function renderChat(
   baseline: UIPlacementBucket[], overrides: UIPlacementBucket[], formFactor: UIPlacementFormFactor, width: number, showHidden = false,
+  activeRegionId = CONVERSATION_HEADER_REGION,
 ) {
   const snapshot: PublicPlacements = {
     layout: {
@@ -73,7 +77,7 @@ function renderChat(
   const onSelectItem = vi.fn();
   act(() => root.render(
     <ChatScene formFactor={formFactor} chatLogicalWidth={width} regionsById={regionsById}
-      activeRegionId={CONVERSATION_HEADER_REGION} focusedItemId={null} showHidden={showHidden}
+      activeRegionId={activeRegionId} focusedItemId={null} showHidden={showHidden}
       onSelectZone={vi.fn()} onSelectItem={onSelectItem} />,
   ));
   return { snapshot, onSelectItem };
@@ -132,6 +136,130 @@ describe("sidebar conversation placement fidelity", () => {
     expect(Array.from(placements, (node) => node.dataset.uiPlacement!).filter((id) => orderedIds.has(id)))
       .toEqual([...runtime.actions, ...runtime.sectionOrder]);
   });
+
+  it("matches real SidebarRowDisplayButton and SectionAdd icons/appearance and mirrors SidebarDerived in three-column variant", () => {
+    const convRegionCatalog = WORKBENCH_REGIONS.find((r) => r.id === SIDEBAR_CONVERSATIONS_REGION)!;
+    expect(convRegionCatalog.items.find((i) => i.id === display)?.icon).toBe("chevron");
+    expect(convRegionCatalog.items.find((i) => i.id === create)?.icon).toBe("plus");
+
+    const refBox = document.createElement("div");
+    const refRoot = createRoot(refBox);
+    act(() => refRoot.render(
+      <>
+        <SidebarRowDisplayButton placementId={display} />
+        <SectionAddView label={t("sidebar.new_chat")} placementId={create} />
+        <Icon name="chevron" size={12} stroke={2} />
+        <Icon name="plus" size={12} stroke={2} />
+      </>,
+    ));
+    const realDisplaySvg = refBox.querySelector<SVGSVGElement>("[data-sidebar-row-display-btn] svg")!;
+    const realCreateSvg = refBox.querySelector<SVGSVGElement>(`[data-ui-placement="${create}"] svg`)!;
+    const expectedDisplaySvg = {
+      markup: realDisplaySvg.innerHTML,
+      width: realDisplaySvg.getAttribute("width"),
+      height: realDisplaySvg.getAttribute("height"),
+      strokeWidth: realDisplaySvg.getAttribute("stroke-width"),
+    };
+    const expectedCreateSvg = {
+      markup: realCreateSvg.innerHTML,
+      width: realCreateSvg.getAttribute("width"),
+      height: realCreateSvg.getAttribute("height"),
+      strokeWidth: realCreateSvg.getAttribute("stroke-width"),
+    };
+    act(() => refRoot.unmount());
+
+    const regionsById = buildEmptyRegions();
+    const onSelectItem = vi.fn();
+    act(() => root.render(
+      <PreviewSidebar
+        assistantName="Persona"
+        regionsById={regionsById}
+        navArrangement={{ top: [], groups: [], more: [], ids: [], keys: [] }}
+        activeRegionId={SIDEBAR_CONVERSATIONS_REGION}
+        focusedItemId={display}
+        showHidden={false}
+        onSelectZone={vi.fn()}
+        onSelectItem={onSelectItem}
+      />,
+    ));
+
+    const previewDisplay = host.querySelector<HTMLElement>(`[data-ui-placement="${display}"]`)!;
+    const previewCreate = host.querySelector<HTMLElement>(`[data-ui-placement="${create}"]`)!;
+    const previewDisplayBtn = previewDisplay.querySelector<HTMLButtonElement>("button")!;
+    const previewCreateBtn = previewCreate.querySelector<HTMLButtonElement>("button")!;
+    expect(previewDisplay).not.toBeNull();
+    expect(previewCreate).not.toBeNull();
+    expect(previewDisplay.hasAttribute("data-sidebar-row-display-btn")).toBe(true);
+    expect(previewDisplay.getAttribute("data-ui-focused")).toBe("true");
+    expect(previewDisplayBtn.className).toContain("size-5");
+    expect(previewDisplayBtn.className).toContain("rounded-chip");
+    expect(previewDisplayBtn.className).toContain("border-line-strong");
+    expect(previewDisplayBtn.className).toContain("bg-hover");
+    expect(previewDisplayBtn.className).toContain("dark:bg-field");
+    expect(previewCreateBtn.className).toContain("size-5");
+    expect(previewCreateBtn.className).toContain("rounded-[5px]");
+
+    // Direction child task row reuses real TreeBranch + todo checkbox icon + DirectionStateText (zero fake .uil-preview-dot).
+    const directionTodoRow = host.querySelector<HTMLElement>('[data-ui-placement="core/navigation.conversation-direction-todos"][data-tree-branch-row]')!;
+    expect(directionTodoRow).not.toBeNull();
+    expect(directionTodoRow.querySelector('[data-task-state="planned"]')?.textContent).toBe("Not started");
+    expect(host.querySelector(".uil-preview-dot")).toBeNull();
+
+    const previewDisplaySvg = previewDisplay.querySelector("svg")!;
+    const previewCreateSvg = previewCreate.querySelector("svg")!;
+    expect({
+      markup: previewDisplaySvg.innerHTML,
+      width: previewDisplaySvg.getAttribute("width"),
+      height: previewDisplaySvg.getAttribute("height"),
+      strokeWidth: previewDisplaySvg.getAttribute("stroke-width"),
+    }).toEqual(expectedDisplaySvg);
+    expect({
+      markup: previewCreateSvg.innerHTML,
+      width: previewCreateSvg.getAttribute("width"),
+      height: previewCreateSvg.getAttribute("height"),
+      strokeWidth: previewCreateSvg.getAttribute("stroke-width"),
+    }).toEqual(expectedCreateSvg);
+
+    // Pure preview click selects the item without opening any runtime menu.
+    act(() => previewDisplay.click());
+    expect(onSelectItem).toHaveBeenCalledWith(SIDEBAR_CONVERSATIONS_REGION, display, previewDisplay);
+    expect(document.body.querySelector('[role="menu"]')).toBeNull();
+    act(() => previewCreate.click());
+    expect(onSelectItem).toHaveBeenCalledWith(SIDEBAR_CONVERSATIONS_REGION, create, previewCreate);
+
+    // Three-column variant mirrors SidebarDerived: main chat + right actions on one centered row, directly above 3-tab switcher.
+    const threeColRegions = new Map(regionsById);
+    threeColRegions.set(SIDEBAR_CONVERSATIONS_REGION, {
+      ...regionsById.get(SIDEBAR_CONVERSATIONS_REGION)!,
+      variant: "three-column",
+    });
+    onSelectItem.mockClear();
+    act(() => root.render(
+      <PreviewSidebar
+        assistantName="Persona"
+        regionsById={threeColRegions}
+        navArrangement={{ top: [], groups: [], more: [], ids: [], keys: [] }}
+        activeRegionId={SIDEBAR_CONVERSATIONS_REGION}
+        focusedItemId={null}
+        showHidden={false}
+        onSelectZone={vi.fn()}
+        onSelectItem={onSelectItem}
+      />,
+    ));
+
+    const threeColHeader = host.querySelector<HTMLElement>('[data-preview-three-column-header="true"]')!;
+    const threeColTabs = host.querySelector<HTMLElement>('[data-preview-three-column-tabs="true"]')!;
+    expect(threeColHeader).not.toBeNull();
+    expect(threeColHeader.className).toContain("items-center");
+    expect(threeColHeader.querySelector('[data-ui-placement="protected/sidebar.main-chat"]')).not.toBeNull();
+    expect(threeColHeader.querySelector(`[data-ui-placement="${display}"]`)).not.toBeNull();
+    expect(threeColHeader.querySelector(`[data-ui-placement="${create}"]`)).not.toBeNull();
+    expect(threeColHeader.nextElementSibling).toBe(threeColTabs);
+
+    const threeColDisplay = threeColHeader.querySelector<HTMLButtonElement>(`[data-ui-placement="${display}"]`)!;
+    act(() => threeColDisplay.click());
+    expect(onSelectItem).toHaveBeenCalledWith(SIDEBAR_CONVERSATIONS_REGION, display, threeColDisplay);
+  });
 });
 
 describe("chat placement fidelity", () => {
@@ -161,13 +289,25 @@ describe("chat placement fidelity", () => {
 
   it.each(["regular", "compact"] as const)("routes reply More rows to their own editor on %s screens", async (factor) => {
     const region = "core/message.more";
-    const { onSelectItem } = renderChat([{
+    const moreBucket: UIPlacementBucket[] = [{
       region_id: uIPlacementRegionID(region), scope: uIPlacementScope("global"),
       entries: [
         { id: uIPlacementID("core/message.publish-review"), binding: { hosts: ["web"] }, visibility: "hidden" },
         { id: uIPlacementID("core/message.read-side-threads"), binding: { hosts: ["web"] }, visibility: "more" },
       ],
-    }], [], factor, factor === "regular" ? 996 : 390);
+    }];
+
+    // On default assistant reply, side-chat / user-only / long-only entries stay tucked in More, while model label + ReplyBar + timestamp render.
+    renderChat(moreBucket, [], factor, factor === "regular" ? 996 : 390);
+    expect(host.querySelector('[data-ui-placement="core/message.send-to-parent"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/message.edit"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/message.scroll-to-top"]')).toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/message.copy"]')).not.toBeNull();
+    expect(host.querySelector('[data-reply-model]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/message.footer"] time')).not.toBeNull();
+
+    // When inspecting core/message.more, side-chat pinned shortcuts surface inline on regular screens and stay in More on compact.
+    const { onSelectItem } = renderChat(moreBucket, [], factor, factor === "regular" ? 996 : 390, false, region);
     const inline = host.querySelector('[data-ui-placement="core/message.send-to-parent"]');
     expect(Boolean(inline)).toBe(factor === "regular");
     const more = host.querySelector<HTMLButtonElement>(`[data-uil-slot="${region}"] button[aria-label="${t("settings-ui-layout.item_header_more")}"]`)!;
@@ -177,6 +317,33 @@ describe("chat placement fidelity", () => {
     const read = rows.find(row => row.textContent === t("settings-ui-layout.item_msg_read_side_threads"))!;
     await act(async () => read.click());
     expect(onSelectItem).toHaveBeenCalledWith(region, "core/message.read-side-threads", more);
+  });
+
+  it("applies messageFooterRegion.limit to truncate exposed reply footer icons into the More menu", async () => {
+    const footerRegion = uIPlacementRegionID("core/message.footer");
+    const { onSelectItem } = renderChat([{
+      region_id: footerRegion,
+      scope: uIPlacementScope("global"),
+      limit: 2,
+      entries: [
+        { id: uIPlacementID("core/message.copy"), binding: { hosts: ["web"] }, visibility: "pinned" },
+        { id: uIPlacementID("core/message.fork"), binding: { hosts: ["web"] }, visibility: "pinned" },
+        { id: uIPlacementID("core/message.quote"), binding: { hosts: ["web"] }, visibility: "pinned" },
+        { id: uIPlacementID("core/message.turn-usage"), binding: { hosts: ["web"] }, visibility: "pinned" },
+      ],
+    }], [], "regular", 996);
+
+    expect(host.querySelector('[data-ui-placement="core/message.copy"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/message.fork"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/message.quote"]')).toBeNull();
+    const more = host.querySelector<HTMLButtonElement>('[data-uil-slot="core/message.more"] button')!;
+    await act(async () => more.click());
+    const quoteRow = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
+      el.textContent === t("settings-ui-layout.item_msg_quote"),
+    )!;
+    expect(quoteRow).not.toBeNull();
+    await act(async () => quoteRow.click());
+    expect(onSelectItem).toHaveBeenCalledWith("core/message.footer", "core/message.quote", more);
   });
 
   it("keeps bundled Share in More and hidden previews out of a zero-capacity toolbar", async () => {
@@ -280,5 +447,29 @@ describe("InterfaceLayoutPreview modular lazy scenes", () => {
     });
     expect(onSelectZone).toHaveBeenCalledWith("core/inbox.list-toolbar", inboxZone);
     expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Chat preview defaults to classic single-column when uncustomized and renders 3-tab switcher in three-column variant.
+    await renderScene("chat", SIDEBAR_CONVERSATIONS_REGION);
+    expect(host.querySelector('[data-conv-variant="default"]')).not.toBeNull();
+    expect(host.querySelector('[data-preview-three-column-tabs="true"]')).toBeNull();
+    const threeColRegions = new Map(regionsById);
+    threeColRegions.set(SIDEBAR_CONVERSATIONS_REGION, { ...regionsById.get(SIDEBAR_CONVERSATIONS_REGION)!, variant: "three-column" });
+    await act(async () => {
+      root.render(
+        <InterfaceLayoutPreview
+          assistantName="Persona"
+          formFactor="regular"
+          scene="chat"
+          regionsById={threeColRegions}
+          navArrangement={navArrangement}
+          activeRegionId={SIDEBAR_CONVERSATIONS_REGION}
+          focusedItemId={null}
+          showHidden={false}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-conv-variant="three-column"] [data-preview-three-column-tabs="true"]')).not.toBeNull();
   });
 });

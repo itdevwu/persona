@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
-	"github.com/nwverse/persona/server/internal/agentexec/modelswitch/claudemodelpick"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch/claudemodelpick"
 	"github.com/nwverse/persona/server/internal/procinfo"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -305,6 +305,9 @@ func (n *Node) setModelAndModes(ctx context.Context, id, model, mode, effort str
 	isGuest, _, _, _, _ := n.guestSessionInfo(id, "")
 	if isGuest && strings.TrimSpace(model) != "" {
 		return false, false, "", fmt.Errorf("guest sessions cannot switch models")
+	}
+	if n.isVisitorSession(id) && mode != "" && mode != proto.ModeDefault {
+		return false, false, "", refusal("visitor_session", "visitor sessions cannot escalate permission mode", nil)
 	}
 	if queued == nil && !n.isAssistantSession(id) && !isGuest {
 		if c, t, ok := n.codexEffortThread(id); ok {

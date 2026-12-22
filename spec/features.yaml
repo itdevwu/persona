@@ -234,9 +234,10 @@ features:
     audience: assistant
     scope: manager
     clients: [web]
+    kind: replaces
     stored: {field: sidebar_derived_nav}
     beta_since: 2026-12-17
-    refs: [25221, 29552]
+    refs: [25221, 29552, 38646]
   - id: intelligent_ui_v1
     summary: Visual answers in a borderless container that takes the chat's theme colors.
     stage: beta
@@ -319,6 +320,15 @@ features:
     stored: {local: persona.labs.session_insights}
     beta_since: 2026-12-17
     refs: [30165]
+  - id: staged_new_agent
+    summary: Full-page staged New Agent composer at /agents/new.
+    stage: beta
+    audience: agents
+    scope: device
+    clients: [web]
+    stored: {local: persona.labs.staged_new_agent}
+    beta_since: 2026-12-22
+    refs: [38552]
   - id: health_workspace
     summary: Keep Health conversations beside the dashboard.
     stage: beta

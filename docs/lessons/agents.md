@@ -1,5 +1,40 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## An agy prompt can finish before its checkpoint reaches disk (#38891)
+
+An export index can advance during the next prompt even if that prompt produced nothing. Use the
+loaded worker's native tail to include steps awaiting export when establishing the checkpoint boundary.
+The runtime socket also survives an ACP process exit. Pin the child and loaded record before asynchronous
+setup, and acknowledge a guarded send only when ACP has accepted the write.
+
+## Codex starts MCP servers after `thread/start` returns (#38637)
+
+A `turn/start` sent right away runs with none of that server's tools. Wait with `mcpServerStatus/list`, which answers
+once the server has finished starting. A failed `tools/list` makes Codex drop the server and report it only through
+`mcpServer/startupStatus/updated`; `config/mcpServer/reload` brings it back. A fake app-server must answer the list,
+or a send in a test waits for the timeout.
+
+Classify the list's errors: only `-32601` means an old app-server that reports by notification (give it a short grace,
+then go ahead and log it); an exited process or any other error ends the wait at once. Clear the old failure before
+`config/mcpServer/reload` so its answer is not lost, give the reload its own budget, and return a refusal coded
+`delivered: none` when the turn was not sent, so the Hub offers the message again. Space checks must tolerate the
+compact leader surface, which folds all three required tools behind `persona_tools_search` and `persona_tool_call`.
+The node tells `personad mcp` that a conversation is in a Space (`_meta` `persona/space` on `tools/list`), so the
+Antigravity proxy never infers it from a track-only tool.
+
+## Check a returned Claude prompt under the send's input lock (#38633)
+
+Escape before the first text or tool call can return the prompt to the terminal, even after thinking.
+An idle host reading can arrive before the turn starts. A bounded background check can also miss every
+attempt while a send owns the input lock. Recheck on the send path using that lock directly. The background
+checker uses a nonblocking acquisition and cannot acquire it again on behalf of the send.
+
+A withdrawal in history can outlive its turn or pane. Revalidate the latest prompt and visible draft after
+publishing the verdict. Test a space-only edit, a new sibling with the same words, and the original sender
+deliberately sending the same words again. A paste may already have been replaced before the first read.
+Its label and line count cannot authorize clearing. A queue receipt needs a new enqueue for this input.
+Only count replies on the visible turn. A late reply on an abandoned branch can still update retry metadata.
+
 ## An Antigravity input box can follow an eligibility refusal (#36447)
 
 Check a fresh terminal start separately from a working ACP session. A resident terminal server has its own
@@ -1965,7 +2000,7 @@ through a queue that nothing reset, so one orphan call shifted every later resul
 newest calls ended with no result, which the hub does not fold and the web draws as running tools. A step whose index
 no retained step has is a late arrival: insert it in step order, keep the branch (item IDs) and change the content
 revision so watchers re-read. A planner step, a prompt or an error closes the calls before it. `integrations/antigravity/lib/map.js`
-and `server/internal/agentexec/agy/transcript/transcript.go` must stay in step. Test with a real export's shape (the swapped lines,
+and `server/internal/node/agentexec/agy/transcript/transcript.go` must stay in step. Test with a real export's shape (the swapped lines,
 an interrupted call, a system message between results) and compare each result with its own call, not only the counts.
 
 ## A send is not a history rewrite, even for steps the export has not caught up with (#12014)
@@ -2967,7 +3002,7 @@ Once every conversation ran in a runner, the node's test fixtures had to change 
 ## Cursor CLI panes: hooks, approvals and what herdr sees
 
 Checked against cursor-agent 2026.12.04 and herdr 0.9.5 while linking Persona's Cursor panes to their conversations
-(`server/internal/agentexec/cursor/cursor_pane.go`, `cursorask.go`, `cursorhooks.go`).
+(`server/internal/node/agentexec/cursor/cursor_pane.go`, `cursorask.go`, `cursorhooks.go`).
 
 - **A `beforeShellExecution` hook that answers `allow` does not skip Cursor's own allowlist.** Only `skipApproval`
   skips it; `allow` just adds no requirement, `ask` forces the box and `deny` refuses. A hook can be the only gate only
@@ -3051,3 +3086,12 @@ published idle row. Include that change in the session list key even when no rec
   footer changes between versions (2.1.325: `←/→ to adjust · Enter to confirm · s for this session only · Esc to
   cancel`), so recognise it by the `Effort` heading and the `←/→ … adjust … Esc … cancel` footer, not by the keys in
   between.
+
+## A host without colors refuses every colored read (2026-12-22, herdr-core 0.1.16)
+
+A first message held back by Claude Code's trust dialog was never typed after the user answered it: each look at the
+input box was a colored read, which a herdr-core without `resize_notifications` always refuses, and a refused read
+counted as "not ready yet". The session stayed listed as blocked by a dialog no longer on screen, with an empty
+screen card. A send from the phone worked, because it falls back to the plain screen. So a check that waits on
+`readPaneANSI` asks `plainScreen(pane)` first and reads the plain screen there, where any text in the box but the
+new-session tip counts as a draft.

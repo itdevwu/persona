@@ -385,6 +385,27 @@ from zero with stable HealthKit sync identifiers. `health_intake` broadcasts inv
 ordered sync; their payload contains no records and is never a cursor. See `docs/assistant/health.md`
 ("Syncing to Apple Health").
 
+### Health history without the module
+
+The `/api/v1/assistant/health/history/…` entry is mounted by the manager itself and never starts or calls the Health
+module. It reads the records already in the manager's intake, strength and archive tables, so it also answers in
+`persona_core_only` and `persona_without_health` builds and after the old installation was disabled, uninstalled or
+retained. It is a read-only change feed, not a way to restore the old pages, tools, schedules, uploads or writes.
+
+`after` is an exclusive nonnegative sequence number (default `0`) and `limit` is the page size, 1–1000 (default 200).
+A page carries `changes`, the decimal-string `next` cursor and `has_more`; sample pages also carry `high_water`.
+Use `next` while paging and keep `after` unchanged for a retry. `next` may name a later committed position when a
+sample page reaches the high-water mark with no more rows. Sequence gaps and rows for other types are normal.
+The export path streams one JSON record per line (`application/x-ndjson`) and sets a download filename. It uses the
+same query and permissions; to resume an interrupted export, request `after` with the last record's `seq`. A complete
+response ends after the last NDJSON record; a stream that stops early can be resumed from the last decoded record.
+
+Intake and strength accept only a full device credential. Their route patterns are deliberately separate from the
+sample patterns: `health.archive.read` opens only raw sample history and never intake or strength. Answer-only,
+read-only and ordinary extension credentials are refused. A manager with no database store answers 503; an empty
+history is `200` with `changes: []`, not 404. Newer clients use these routes when the module's own read routes are
+absent; an older manager answers 404.
+
 ### Health check and feature flags
 
 `GET /api/v1/health` needs no authentication. Public sources get only:
@@ -462,7 +483,7 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
   - `conversation_topics` only while the connected default manager names it in `manager.hello`; extension reports cannot add it. It gates the four conversation-review routes and `conversation_topics` invalidations below. Without it, or when the manager's durable store is not ready, clients show **unavailable**: never substitute an empty board or zero counts.
   - `conversation_organize` only while the connected default manager names it in `manager.hello` (#32854); extension reports cannot add it. It gates Organize chats: `POST /api/v1/assistant/conversations/organize` and `POST /api/v1/assistant/conversation-groups/apply` (`docs/assistant/assistant.md` "Organize chats"). Without it, clients do not offer the action.
   - `assistant_pages` only while the default manager names it in its `manager.hello` capabilities, the same way (an extension's report cannot add it; #15017, #13020, [dashboards.md](../assistant/dashboards.md)): the assistant's pages, Dashboards. The built-in manager names it whenever it keeps pages, the switch on or off: the reserved extension `-pages` among `GET /api/v1/extensions/-/ui`'s places (including `overview_card` places `g_<16 hex>` for kept pages marked `on_overview` when requested with `?pages_overview=1`) and its pages at `POST /api/v1/extensions/-pages/-/ui/{index|pg_…|g_…}`, the top-level boolean `dashboards` of `GET` / `PUT /api/v1/assistant` (absent or false: off) and the `assistant_pages` event. The apps show the **Let Persona make dashboards** switch in Settings › Assistant only while the hub lists it.
-  - `health_tell` only while the default manager is connected and names it in `manager.hello`; extension reports cannot enable it. The core keeps it available without the Health data module. See "Tell Health".
+  - `health_tell` only while the default manager is connected and names it in `manager.hello`; extension reports cannot enable it. The manager announces it only while the Health data module is present and enabled. See "Tell Health".
   - `health_items` only while the default manager names it in its hello: ordered health items and revisions (see "Health items"). Extension reports cannot enable it.
   - `navigation_tabs` only while the default manager names it in its `manager.hello` capabilities (an extension's report cannot add it): navigation's `tabs`, the pages pinned to a phone's tab bar (see "Navigation", #24479). Without it a client keeps its pins on the device.
   - `ui_placements_v1` when the Hub can route placement edits and the connected public layout owner supports them.
@@ -481,6 +502,18 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
     timeline from layout and recommendation, and the Hub answers 503 `ui_placements_unavailable` when the owner
     cannot serve it. It shares the revision and invalidations with `ui_placements_v1`, and adoption uses the
     selected view's recommendation digest.
+  - `ui_placements_composer_slots_v1` only beside `ui_placements_entry_presentation_v1` and `ui_placements_v1`,
+    while the same live connection of the public layout owner names it in its `manager.hello` capabilities; the
+    default Manager's list and extension reports cannot add it (#28869). Clients that want the left and right
+    composer positions send `?view=ui_placements_entry_presentation_v1&composer_slots=1` on public GET and PATCH of
+    `/api/v1/navigation/placements`; the parameter is accepted only as `composer_slots=1`, only on the public route,
+    and only together with the entry-presentation view. Without it the same view keeps the original
+    `in-composer`/`bottom-bar` recommendation and response, so older clients keep their previous placement behavior.
+    The stored row still uses one canonical composer model: a legacy `in-composer` write keeps its deterministic
+    left/right interpretation, and reads never rewrite the row. The Hub answers 503 `ui_placements_unavailable` when
+    the owner cannot serve the negotiation, while an invalid query or a private-route request is an invalid
+    operation. Revision and invalidations are shared with the entry-presentation view, and adoption uses the
+    composer-slots recommendation's own digest.
   - `health_intake` only while the default manager is connected and names it in its `manager.hello` capabilities (an extension's report cannot add it): built-in water and protein records, daily totals, undo markers and the changes feed (see "Health intake"). Clients check this feature before offering intake controls; an older hub may refuse a watch request with 403 rather than 404.
   - `health_strength` only while the default manager names it in its `manager.hello`: strength exercises, sets, drafts, managed cards and pages under the reserved `-health-intake` id (see "Strength training"). Extension reports cannot enable it. It follows the Health module, independently of whether the owner added strength training.
   - `starred_messages` means the hub relays the starred-message routes. Clients load the index only after seeing the feature. A selected assistant from before those routes answers 404.
@@ -508,7 +541,8 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
   - `tasks_contracts_v1` signals that the default manager and every other connected manager offer the Core Task wire contract when the hub creates the hello (#19908). Use the manager roster to negotiate with an explicit target or set of targets.
   - `tasks_write_routes_v1` signals that the default manager and every other connected manager offer the Core Task command routes (#19908). Check the target manager's roster entry before sending a command.
   - `tasks_search_v1` signals that the default manager and every other connected manager filter `GET /api/v1/tasks` by `q`, the words in a task's title or notes, before paging (#24893). Without it clients search only the rows they have loaded and say so; a read with `q` that would ask a manager without it gets `409 task_search_unavailable`.
-  - `tasks_summary_v2` signals that the default manager and every other connected manager project the additive `quiet` and `priority` scalars on each `TaskSummary` of `GET /api/v1/tasks` (#34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent rather than hiding or dropping the rows.
+  - `tasks_conversation_filter_v1` signals that the default manager and every other connected manager accept `related_conversation_id` on `GET /api/v1/tasks` and apply the same origin, conversation, supervision and parent/child relation rule as the legacy to-do list before counts and pagination (#34745). A cursor binds the conversation scope; a read asking a manager without it gets `409 task_conversation_filter_unavailable`.
+  - `tasks_summary_v2` signals that the default manager and every other connected manager project the additive `quiet` and `priority` scalars on each `TaskSummary` of `GET /api/v1/tasks` (#34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent rather than hiding or dropping the rows. A row with `start_error` also carries `failed_start_superseded`, the manager's authoritative superseded state for that failed start, so a cold row with both `done_at` and `start_error` needs no legacy detail read; older managers omit it and clients retain that fallback.
   - `tasks_rounds_v1` signals that the default manager and every other connected manager serve `GET /api/v1/tasks/{id}/rounds`, the conversation-round page `{rounds,more}` (the same pager as `GET /api/v1/todos/{id}/timeline`, #34745). The lifecycle event stream stays at `GET /api/v1/tasks/{id}/timeline` with `{id,manager,events}`; the rounds route resolves to the manager that owns the task id like the legacy to-do route.
   - `tasks_write_ack_v2` signals that the default manager and every other connected manager return the additive `due_at`, `priority`, `project` and `cancelled_at` scalars on the committed `TaskWritten` receipt of the Core Task write routes (`POST`/`PATCH`/`seen`/Inbox commit/external-run, #34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent and keep reading the detail projection. The personal `due_date`, `someday_until`, `remind_at` and `item_type` fields are not part of this Core receipt.
   - The assistant's cards, always listed since #5509 (an older hub lists them only with its `assistant.persona_view` / `assistant.html_views` switches on): `assistant_views` (declarative actions carry `expected_version`, live cards, and the APIs registered by in-body cards are available), `assistant_html_bridge` (`…/html-actions` is available; whether a client runs HTML still depends on its own security sign-off, and it does not run JS based on this flag). See the card APIs in the REST table and [assistant-views.md](../assistant/assistant-views.md).
@@ -1571,8 +1605,8 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "pane_index":0,   // optional (#2320): this pane's positional index within its tab, from 0, top-left is 0 (the other panes were all split from it; with Agents, it's the group's initiator);
                    // the herdr node computes it from the snapshot's layouts; omitted when the host gives no layout, on old nodes, or when the pane isn't in the layout (0 is still sent; only absence means unknown). See docs/protocol/agent-states.md "Several panes in one tab"
  "agent":"claude","agent_label":"",   // agent_label only on Agents the App doesn't know: the runtime's name for it ("DSH", see "Runtime ↔ node")
- "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app) or "cli" (its command line), read off its record
-                          // (Claude Code's entrypoint, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). The apps badge the command line's mark with </>
+ "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app), "cli" (its command line), or "t3code" (T3 Code), read off its record
+                          // (Claude Code's entrypoint or structured host attachments, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). Unknown values fall back safely to Other; the apps badge the command line's mark with </>
  "launcher":"cc_ds","model":"deepseek/v4.1-flash-chain","started_by_persona":true,"assistant":false,
  "ultracode":false,"ultracode_note":"…","ultracode_pending":true,"ultracode_lost_at":"...", // Optional; see "Claude Code ultracode". Omitted ultracode means unknown
  "pending_switch":{"launcher":"work","model":"opus","effort":"high","agent":"codex","at":"..."}, // Optional (#5035): a switch to another provider waiting for the next message; see "Switching a running Agent to another provider".
@@ -2955,7 +2989,7 @@ with its `shelved` rows), To verify, Parked, Persona reviewing and Finished.
 | POST | `/api/v1/assistant/rule-suggestions/{id}/not-now` | **Not now**: the line is not shown for this kind and scope for 30 days → 200 `{"ok":true}` (again within the 30 days: the same); never earned 404; device without the full-access role 403; storage unavailable 503 |
 | POST | `/api/v1/assistant/conversations/{id}/route` | Talk to a task directly `{"todo_id","text"}`: the hub sends it to the task's most pressing Agent that has not stopped (waiting for you > working > unread > most recent) and appends a `routed` entry → 200 `{"item":FeedItem}` (with `asked_at`, an answer to a decision recorded before delivery, #24952: `{"item","delivered":"pending","delivery_ref"}` when its send is in doubt, which the hub keeps `unknown` until the manager settles it, #25289); the entry names the run it reached in `machine_id` and `session_id` (#10465; absent from entries written before). When every Agent of the task has stopped (read-only, #4754), it starts a new Agent for the task instead, on the computer, in the directory and with the launcher of the latest one, linked to the to-do, the text as its first message after who worked on it before; the `routed` entry carries `new_agent` (its session id) and `new_agent_machine`, and names that Agent in `machine_id` / `session_id` too when its start named a session; not this chat's task, or no running Agent 409; a body without `todo_id` or `text` 400; read-only device 403. Every refusal says `delivered` (#10465), and all but the 400 and the 403 are 409: `"none"` when nothing was typed (code `conflict` as before; a node's refusal and a send that never left are among these; a node's refusal of an answer recorded first keeps the node's code and says `recorded: true`, #25289), and `send_in_doubt` with `"unknown"` when the text may be with the Agent (the send's or the new Agent's start's answer never came, or the node isn't sure) or `"yes"` when it reached the Agent and what followed failed (its `routed` entry could not be written, or the Agent's conversation was deleted meanwhile; with `asked_at`, the decision could not be recorded, worded as an answer's), cases in `spec/fixtures/todo-writes`; an older manager says no `delivered` on its 409s. Optional `X-Persona-Op-Id` (`todo_route`, see "Operation receipts (client_ops)", #10465): the same id gets the first answer back instead of the text going to the Agent again, the hub relays it as a send (cut off while the manager had it: 502 `assistant_in_doubt`, `delivered: "unknown"`), and says Processing on the socket as soon as it has the message (`todo_send_state`, "Message feedback (#5258)"); without it the route answers as it always did |
 | POST | `/api/v1/todos/{id}/pipeline/hot-swap` | Switch the current role-pipeline stage to another role in place: request `RolePipelineHotSwapRequest`; see [collaboration-roles.md](../assistant/collaboration-roles.md). |
-| GET | `/api/v1/tasks` | Core Task list by domain: `{tasks, counts, next_cursor?}`, the summaries and filters in [todos.md](../assistant/todos.md) "Core Task read API"; an older Hub without `tasks_contracts_v1` uses `/api/v1/todos`. |
+| GET | `/api/v1/tasks` | Core Task list by domain: `{tasks, counts, next_cursor?}`, the summaries and filters in [todos.md](../assistant/todos.md) "Core Task read API"; a summary carries the optional `seen_at` (when the owner last looked, as on the write receipt) and `part_of` (a subtask's parent task id) (#39005); an older Hub without `tasks_contracts_v1` uses `/api/v1/todos`. |
 | GET | `/api/v1/tasks/revision` | Lightweight `{"revision": tag}` validator for the Core Task list. |
 | GET | `/api/v1/tasks/{id}` | One Core Task with its detail; see [todos.md](../assistant/todos.md) "Core Task read API". |
 | POST | `/api/v1/tasks` | Create a Core Task (`{task, still_running?}`); requires `tasks_write_routes_v1`, with the legacy `/api/v1/todos` twin kept for older Hubs. |
@@ -3026,7 +3060,7 @@ with its `shelved` rows), To verify, Parked, Persona reviewing and Finished.
 | GET | `/api/v1/machines/{mid}/file/thumb?path=&cwd=&size=` | A file's thumbnail (hub feature `file_thumb`, node `file.thumb`): long side at most `size` pixels (default 256, 32–1024), JPEG when opaque, PNG when transparent; JPEGs are turned to their EXIF orientation first (#1303); `ETag` is "processing version-file version-size" (a node that draws differently answers a new one), `If-None-Match` gets 304, `Cache-Control: private, max-age=86400`. Can't render 404 `no_thumbnail` (the client shows an icon), old node 409 `node_outdated` |
 | GET | `/api/v1/machines/{mid}/file/convert?path=&cwd=&to=pdf` | Convert a document to PDF with that computer's LibreOffice (hub feature `file_convert`, node `file.convert`, the web's Office fallback, #1345): returns `{"path","size","mime"}`, where `path` is the PDF in the node's cache, then read with `/file/download?path=<it>&inline=1`. Cached per file version, cleared 7 days after its last use; one conversion at a time, 90-second timeout; the input is first copied to a fixed file name and a temporary profile directory is used, so it doesn't fight with a LibreOffice the user has open. Not installed 404 `no_converter`, old node 409 `node_outdated` |
 | GET | `/api/v1/machines/{mid}/file/archive?path=&cwd=` | List entries inside an archive on that computer without extracting to disk (hub feature `file_archive`, node `file.archive_list`, #23801): supports `.zip`, `.tar`, `.tar.gz`/`.tgz`, `.tar.bz2`/`.tbz2`/`.tbz`, `.tar.xz`/`.txz`, `.tar.zst`/`.tzst`, `.7z`, `.rar`, and single-file `.gz`/`.bz2`/`.xz`/`.zst`. Returns `{"path","name","format","size","revision","entries":[{"path","name","is_dir","size","size_known","compressed_size"?,"mtime"?,"encrypted"?,"symlink"?,"link_target"?,"mime"?}],"total_entries","unsafe_entries"?,"max_entry_bytes"}`. Reuses `file.*` path guard; skips traversal/absolute paths (`unsafe_entries`), caps entries at 10,000 and total decompressed scan at 256 MiB. Refusals: 400 `archive_invalid_entry`, 404 `not_found`, 409 `node_outdated` / `file_changed`, 413 `archive_too_large`, 415 `archive_unsupported`, 422 `archive_encrypted` / `archive_corrupt` |
-| GET | `/api/v1/machines/{mid}/file/archive/entry?path=&cwd=&entry=&revision=&inline=` | Stream one regular file inside an archive on that computer without extracting to disk (hub feature `file_archive`, node `file.archive_entry` on `BulkLane`, #23801): reads at most 1 MiB per RPC chunk via a bounded in-memory cursor, capped at 50 MiB uncompressed per entry and 256 MiB total scan. Sets sniffed `Content-Type`, `ETag`, `X-Content-Type-Options: nosniff`, `Content-Disposition` (`inline` only for image/media/PDF when `inline=1`, `attachment` otherwise) and `Content-Security-Policy: sandbox` (except PDF). Refuses directories (`400 archive_invalid_entry`), symlinks (`422 archive_symlink`), encrypted entries (`422 archive_encrypted`), path traversal (`400 archive_invalid_entry`), oversized entries (`413 archive_too_large`), stale revision (`409 file_changed`) and old nodes (`409 node_outdated`); mid-stream failures abort the HTTP stream |
+| GET, HEAD | `/api/v1/machines/{mid}/file/archive/entry?path=&cwd=&entry=&revision=&inline=` | Stream one regular file inside an archive on that computer without extracting to disk (hub feature `file_archive`, node `file.archive_entry` on `BulkLane`, #23801): reads at most 1 MiB per RPC chunk via a bounded in-memory cursor, capped at 50 MiB uncompressed per entry and 256 MiB total scan. Known-size entries advertise `Accept-Ranges: bytes` and send `Content-Length` for identity responses. GET honors a single byte range (206 or 416) with optional `If-Range` (strong ETag or exact Last-Modified date). Unknown sizes, malformed or multiple ranges, and stale validators fall back to full responses. HEAD returns metadata only. Sets sniffed `Content-Type`, `ETag`, `X-Content-Type-Options: nosniff`, `Content-Disposition` (`inline` only for image/media/PDF when `inline=1`, `attachment` otherwise) and `Content-Security-Policy: sandbox` (except PDF). Refuses directories (`400 archive_invalid_entry`), symlinks (`422 archive_symlink`), encrypted entries (`422 archive_encrypted`), path traversal (`400 archive_invalid_entry`), oversized entries (`413 archive_too_large`), stale revision (`409 file_changed`) and old nodes (`409 node_outdated`); mid-stream failures abort the HTTP stream |
 | POST / GET / DELETE | `/api/v1/files/transfer`, `/api/v1/files/transfer/{id}` | Copy a file from one computer into another's receive folder (feature `file_transfer`; the manager does it, the hub relays), follow it, cancel it; see "Sending files between computers" |
 | GET | `/api/v1/files/transfer-audit?machine=&limit=` | The audit of the Agents' and the assistant's `file_transfer` calls (#14683, [file-transfer.md](file-transfer.md) "Agents and the assistant"): `{transfers: [{id, at, caller_machine, caller_session?, caller_kind, direction, from_machine, from_path, to_machine, to_path?, result_path?, kind?, bytes, files?, skipped?, sha256?, state, code?, error?, elapsed_ms}]}`, newest first, one machine's (as either end) with `machine`, at most `limit` (1–500, default 100). Full devices only (403 otherwise); relayed to the manager the request names, else the default |
 | GET | `/api/v1/net/audit?machine=&limit=` | The audit of tunnels between computers (#18406, "Tunnels between computers (net.*)"): `{rows: [{id, started_at, ended_at?, from_machine, to_machine, port, via?, bytes_out, bytes_in, state, failure?: {code, message}}]}`, newest first, one machine's (as either end) with `machine`, at most `limit` (1–500, default 100). Full devices only (403 otherwise); relayed to the manager the request names, else the default |
@@ -3077,6 +3111,9 @@ with its `shelved` rows), To verify, Parked, Persona reviewing and Finished.
 | GET | `/api/v1/assistant/health/archive/samples?type=&start=&end=&cursor=&limit=&include_deleted=` | `{samples:[sample],next_cursor,has_more,high_water}`: one type's samples by start time, keyset paged. Full role or scope `health.archive.read`. |
 | GET | `/api/v1/assistant/health/archive/status` | `{enabled,revision,high_water,live,deleted,types,streams}`: totals per type and each phone install's progress. Full role or scope `health.archive.read`. |
 | GET / PUT | `/api/v1/assistant/health/archive/settings` | `{enabled,revision}`, off by default; PUT (full role only) with the revision read, 409 `revision_conflict` with `settings` when it moved. GET also with scope `health.archive.read`. |
+| GET | `/api/v1/assistant/health/history/intake?after=0&limit=200` · `/history/intake/export` | Host-owned intake history that stays mounted when the Health module is off or absent. The page is `{changes:[HealthIntakeRow],next,has_more}` with decimal-string `next`, ascending `seq` and undo tombstones. Export streams the same records as NDJSON, using `limit` as its read batch size and `after` to resume after the last exported `seq`. Full credential only; no extension or scoped-health scope. See "Health history without the module". |
+| GET | `/api/v1/assistant/health/history/strength?after=0&limit=200` · `/history/strength/export` | Strength set changes and undo tombstones, same page/export contract as intake. Each record adds `exercise_name`; when the set has a linked workout it also adds `workout_start` and `workout_end` as RFC 3339 UTC timestamps (both omitted otherwise). `exercise` remains the exercise ID. Full credential only; no extension or scoped-health scope. |
+| GET | `/api/v1/assistant/health/history/samples?after=0&limit=200&types=` · `/history/samples/export` | Raw sample changes and tombstones from the legacy archive, same cursor and NDJSON export contract. `types` is an optional comma-separated type allow-list (at most 200 names). Full credential or scope `health.archive.read`; that scope does not open the intake or strength history routes. |
 | GET / PUT | `/api/v1/assistant/history` | Full role only. GET returns `{enabled,stats:{conversations,items,payload_bytes,summary_bytes,incomplete}}`; PUT requires `{enabled:boolean}`. Database-first assistant history defaults to enabled; false rolls reads and collection back to the runtime without deleting data. See `docs/assistant/assistant.md` ("Durable assistant history") |
 | GET | `/api/v1/remote-image?url=&size=` | A picture a reply names by address, fetched, checked and scaled by the manager (`remote_images`); see "Remote images (#9473)" |
 | GET | `/api/v1/avatars/{source}/{value}?size=` | A person's or a conversation's picture the lists name (`avatar_url`), drawn by the extension manager from the source's ref or an https address; see "Avatars (#10923)" |
@@ -3395,7 +3432,7 @@ sections and do not offer the due grouping.
 
 **Personal To-dos (#24893).** `GET /api/v1/modules/personal-todos/items` carries `due` in the same shape and by the
 same rule for its active items (not done, and not set aside for Someday past now): `todo_ids` are the items' IDs in
-the list. The module computes it in the owner's time zone (`server/internal/modules/personal-todos/due.go`); the
+the list. The module computes it in the owner's time zone (`server/internal/modapi/personal_todos_due.go`); the
 board's buckets and the module's pass the same cases (`spec/fixtures/due-groups/cases.json`). The module has no list
 cache, so a read at `next_boundary` sees the moved buckets. A module from before it omits `due`, and clients keep the
 plain list.
@@ -4253,8 +4290,9 @@ The receipt's day uses the manager's receipt time in the owner's time zone. A st
 start day: a 23:30 workout reported at 00:40 continues the previous day's chat unless a sentence after midnight has
 already opened the new day's chat. A new sentence at 00:10 starts the new day; when it has done so, the late previous-day
 report opens a separate chat. Only the latest day's pointer is retained; an older late report cannot replace it. Simultaneous
-first messages and reports can start separate chats. Tell Health and its capability stay available without the
-Health data module; strength report assembly and its training-chat selection require that module.
+first messages and reports can start separate chats. Tell Health and its capability are mounted with the Health data
+module; without it the route is absent while stored receipts and conversations remain readable. Strength report
+assembly and its training-chat selection require that module.
 
 ## Ongoing Health conversation
 
@@ -4671,8 +4709,8 @@ Server → client:
 | `fleet` | `fleet` (the Live Activity summary, matching the content of HTTP `/api/v1/fleet`) |
 | `hook_event` | The node hook event's original fields; the hub adds `machine_id` and sets `type: hook_event`; used to refresh session run state; `Stop` carries `stop_sig` (a reply signature the hub uses to dedupe "done" pushes, see `agent-states.md` ("Hook turn signals")); global report-only hooks (`../integrations/claude-integration.md` ("Global report-only hooks")) carry `report_only: true`, so the hub doesn't take them to mean the session has Persona's hooks; `UserPromptSubmit` carries `prompt_source`, who the prompt is from (its message source's kind, such as `meeting` or `conversation`; `notification` for a background task's report; `side_conversation` for an unrelated `agent_send` wrapped by `RenderSideConversation`; else `user`; a prompt that is one Claude Code paste and nothing else, as a script's or a relay's long send arrives, is read inside the paste, #26605, never past words typed around one), never the prompt itself; otherwise as before. An older node that still reports a side conversation as `user` is covered by the hub's own provenance check, so the new value needs no rolling-upgrade handling |
 | `tool_call` | `call_id`, `name`, `args`, optional `autonomous: true` (the owner chose full autonomy and the hub found this write eligible; the phone checks again before skipping its confirmation, `../apple/phone-tools.md` "Confirmation flow") (only sent to phones that did `register_phone` and provide that tool) |
-| `device_relay_call` | `channel`, `call_id`, `deadline_ms`, `payload` (opaque JSON object relayed to one paired full-access device that registered `channel` via `device_relay_register`; never broadcast, never falls back across devices) |
-| `device_relay_cancel` | `channel`, `call_id`, `reason` (`caller_cancelled` / `timeout`): cancels an in-flight `device_relay_call` on that paired device |
+| `device_relay_call` | `channel`, `call_id`, `deadline_ms`, `origin_binding?` (host-verified `{version, manager_id, installation_id, installation_generation, channel, device_id, operation, scope, issued_at, expires_at}`), `payload` (opaque JSON object relayed to one paired full-access device that registered `channel` via `device_relay_register`; never broadcast, never falls back across devices; the extension cannot supply or override `origin_binding`) |
+| `device_relay_cancel` | `channel`, `call_id`, `reason` (`caller_cancelled` / `timeout`), `origin_binding?` (same host-verified installation origin for a bound call): cancels an in-flight `device_relay_call` on that paired device |
 | `desktops` | `desktops`: connected desktop clients (the Mac App), `[{"device","name","since"}]`; `device` is its device credential id (empty for those connected with a pairing credential, which can't be signed out individually). Sent once on connect, then pushed to all clients whenever a desktop client connects / disconnects (feature `desktops`). The iPhone uses it to show "Persona is signed in on a Mac"; it declares `desktops_link` for Persona Link entries ([ios.md](../apple/ios.md) "Mac signed in"). A client that lists `desktops_link` (feature `desktops_link`) also gets the active Persona Link desktops, `{"kind":"link","machine_id","device":"","name","since"}`: `machine_id` the computer, `name` what the hub calls it, `since` when this run of presence began (RFC 3339); entries without `kind` are the desktop App. Such a client gets the list again when one starts, ends or lapses, and once more when its `client_hello` adds `desktops_link`; a client that doesn't list it gets the list as before |
 | `notify` | `kind: interaction / done / assistant / alert`, `machine_id`, `session_id`, `title`, `subtitle`, `body`; a decision's push (an `assistant` notify) also carries `todo: {id, asked_at, recommend, manager, ask?, lockscreen?, options?}` (`TodoDecidePush`; the last three from a manager that says how the push may answer it, #10465; [todos.md](../assistant/todos.md) "Waiting for the owner"), a meeting's minutes push `recording_id` (the push payload too; "Recording sync"); interactions also carry `interaction_id` and the exact `interaction_created_at` when known, alerts the caller's `id` when it gave one and its `route` when it named one, an extension's as `ext:` and a hash (`POST /api/v1/notify`; Android replaces the earlier alert with the same `id`, #5614); an extension alert's `extension_notification` also carries `category` when the request named one of the extension's declared notification categories (#13402; clients route it to the category's channel and ignore it when unknown); a manager push may also carry `level` (`P0`/`P1`/`P2`) and `related_key` for the hub's push grading filter (held P1/P2/dedup alerts are withheld from APNs, `notify`, and Web Push while lists and held-push briefings keep updating); `quiet: true` when the device is inside its quiet hours (post it without sound); only sent to connections that declared `ws_notify`; one selected while a device without push was offline comes after its next `client_hello`, see below |
 | `lock_test` | `lock_test_id`, `lock_test_due_at`, `lock_test_sent_at`, `lock_test_title`, `lock_test_body`; only sent to the selected connection on this device that declared `lock_test`, see "Lock screen test" |
@@ -4707,7 +4745,7 @@ Client → server:
 | `register_desktop` | `device_name`: a desktop client registers as a desktop client, not a phone: it doesn't take `phone_*` and doesn't stop the hub from sending pushes that wake the iPhone (`hub/desktops.go`); `device_id` (the device id used for push, same as `POST /api/v1/devices`: while it's connected, the hub doesn't push "Needs You" or "Agent finished" to this desktop, and it posts local notifications itself; old Apps don't send it). Signing it out means revoking its device credential (`DELETE /api/v1/auth/tokens/{id}`; the hub then drops its connection and deletes the push registration it made) |
 | `unregister_desktop` | No fields: withdraw this connection's desktop registration while the app is locked, idle or unable to notify, so Phone Muted doesn't suppress phone alerts it cannot show. The socket and the app's other work stay connected; an active desktop may register again on the next authenticated hello. Older hubs ignore the message, leaving socket-close withdrawal as the compatibility path |
 | `tool_result` | `call_id`, `content` (`[{"type":"text","text"}|{"type":"image","data","mime_type"}]`), `is_error` |
-| `device_relay_register` | `channel` (`^[a-z0-9][a-z0-9_-]{0,31}$`), `protocol_version?`, `device_id?`, `device_name?`, `platform?`, `app_version?`, `meta?` (opaque JSON object <= 16 KiB): idempotently registers or updates one named relay channel on a paired full-access connection (at most 16 channels per connection; never enters `register_phone.tools`) |
+| `device_relay_register` | `channel` (`^[a-z0-9][a-z0-9_-]{0,31}$`), `protocol_version?`, `origin_binding?` (`{version: 1, required?}`: support and whether every call on this channel must carry a verified installation origin; `protocol_version >= 2` also negotiates version 1), `device_id?`, `device_name?`, `platform?`, `app_version?`, `meta?` (opaque JSON object <= 16 KiB): idempotently registers or updates one named relay channel on a paired full-access connection (at most 16 channels per connection; never enters `register_phone.tools`) |
 | `device_relay_unregister` | `channel`: withdraws this connection's registration for `channel` and immediately fails in-flight relay calls on that channel with `channel_unavailable` |
 | `device_relay_result` | `channel`, `call_id`, `ok`, `result?` (opaque JSON <= 4 MiB), `error?` (`{code, message}`): returns the outcome of a targeted `device_relay_call` on the same connection and channel |
 | `client_hello` | `device_id`, `platform`, `version`, `build`, `os: {name, version, sdk}`, `features`, `heartbeat: {interval?, pong_timeout?}`, `locale` (`zh-Hans` / `en` / `ja`, the UI language), all optional, see below |
@@ -5590,6 +5628,10 @@ interrupt before sending, or retry an uncertain steer as a new turn.
   observed turn ID, selected skills and attachments. A finished turn takes `turn/start`. Only a definite rejection
   because the turn ended allows a start after a steer attempt. Antigravity and runtimes declaring `caps.steer`
   receive `steer: true`. In Assistant, Claude Code 2.1.139 and later can move foreground work to the background.
+- On a working Claude Code terminal, automatic interruption requires text or a tool call in the current open
+  turn (#38633). With only thinking, or without current transcript evidence, a follow-up takes the ordinary
+  queue path. A cross-session delivery that requires an idle target waits for retry. Only a confirmed queue
+  entry earns a queued receipt. Explicit Stop remains available.
 - On other working targets the node interrupts the current turn once, without recording a user stop. It waits up to
   three seconds for a settled receipt or a resting turn before sending once. A failed or unsupported interrupt returns
   `steer_interrupt_failed`. An unconfirmed stop returns `steer_timeout`. Both are HTTP 409 with `delivered: "none"`.
@@ -5924,9 +5966,16 @@ becomes the next turn).
   attachments back into its composer, once, when it is still the newest message of the chat; other devices only stop
   drawing it. A device that cannot tell it sent it puts nothing back: the words are still in the terminal's input box
   (a message typed on the computer has no sending device), and two composers holding them could send them twice.
-- **Sending again**: before typing, the node empties Claude's input box when it still holds exactly the withdrawn words,
-  so they are not sent twice or glued to the new message. Words edited there are someone's draft: the send is refused
-  with `input_draft` as before.
+- **Sending again**: a send already holds the session input lock. If the background checks ran too early or
+  missed that lock, the send can establish the withdrawal itself. Host activity and an explicit Stop also
+  allow a new set of checks on the next rest. The node never resubmits a withdrawn message.
+- **Protecting drafts**: before clearing, the node checks the same session, pane and latest unanswered line,
+  reads the resting terminal again and compares visible rows, including whitespace and paste numbers. Only
+  plausible wrapping at the terminal width can replace a line break or separating space. A terminal cannot
+  distinguish edits rendered identically. A collapsed paste can be recognized in the background, but its
+  label cannot prove the contents even if it stays unchanged across checks. Keep these and other ambiguous
+  or edited drafts in place and return `input_draft`. The send
+  must see an empty box after clearing before it types.
 
 ### File preview
 
@@ -7323,7 +7372,8 @@ The roster records `host`, `machine_uid` (the host's `~/.persona/machine-uid` wh
 
 A manager names `tasks_contracts_v1` in `manager.hello.capabilities` when it supports the Core Task wire contract.
 It names `tasks_read_routes_v1` and `tasks_write_routes_v1` when it serves the respective HTTP routes,
-`tasks_search_v1` when its `GET /api/v1/tasks` takes `q`, `tasks_summary_v2` when its `TaskSummary` projects
+`tasks_search_v1` when its `GET /api/v1/tasks` takes `q`, `tasks_conversation_filter_v1` when it accepts
+`related_conversation_id`, `tasks_summary_v2` when its `TaskSummary` projects
 `quiet` and `priority` (#34745), and `tasks_rounds_v1` when it serves `GET /api/v1/tasks/{id}/rounds`. It names
 `tasks_write_ack_v2` when its committed `TaskWritten` write receipt carries `due_at`, `priority`, `project` and
 `cancelled_at` (#34745).
@@ -7494,7 +7544,7 @@ configuration read the default manager's module flags.
   and sends `manager.action` again after its next snapshot (immediately if it wasn't connected, after 10 seconds if it returned an error), until it accepts, returns `gone` (this card / question no longer exists: answered, withdrawn, expired; no need to give it again), or the card would have expired anyway.
   Before `agents.start_params` / `agents.resume_params` the hub waits for it to connect (up to 60 seconds after the hub starts, 10 seconds after it disconnects); if it doesn't, the hub applies **Model configuration › Agents** itself.
   `agents.manual_title {machine_id, session_id}` → `{title}` reads the user-set title for terminal Agent Clear Context. The title is empty for an automatically named Agent. The hub can still clear when an older manager does not answer this call.
-  `agents.forks {machine_id, session_id, start?}` → `{forks}` (capability `agent_forks`): before `POST /api/v1/sessions/{mid}/{sid}/fork` (a branch, a side chat with `side`, its promotion with `promote_side`), `…/clear`, `…/modes` with a `launcher` (a switch, which the next message carries out, into the other engine's session when it is one), `…/messages` with `"apply_switch": true` (that message) and `…/continue-in-new-chat` send the computer anything, whether a new session may carry that session's conversation: `false` for a private-DM visitor's session, or one whose tree cannot be told yet (#33523), and the hub answers 409 `visitor_session`, as it does while no manager can be asked; a manager without the capability is not asked. `POST /api/v1/machines/{mid}/panes/agent` (an Agent run in a terminal pane) asks it too, with an empty `session_id`: it carries no session's conversation. `start` names a start the hub makes itself (a branch or side chat, a cleared session, a pane's Agent, the message carrying out a switch; not a promotion, which keeps the side's id, a launcher switch's pick, which makes nothing yet, nor Continue in new chat, whose start asks `agents.start_params`): a `true` notes it as the owner's start under way on that computer, as `agents.start_params` does an app's, until the hub's `session.start_ended` with that `start` names the session the node made (`result.session_id`, with no `result.id`: launcher health counts nothing of it; `ok: false` and no session when the node refused; nothing after a timeout, as it may come still). The message carrying out a switch is reported only when it was refused with nothing typed: its answer names no session (a switch to the other engine makes one under an id its node picks), so a delivered or uncertain one stays under way for twenty-one minutes, longer than the hub's wait for it (8 minutes), the switch's own clock from its first Ctrl+C (5½) and the node's look for a late Codex thread (5) take one after another (`archguard` adds up every clock that starts afresh on that way).
+  `agents.forks {machine_id, session_id, start?, first_message?}` → `{forks}` (capability `agent_forks`): before `POST /api/v1/sessions/{mid}/{sid}/fork` (a branch, a side chat with `side`, its promotion with `promote_side`), `…/clear`, `…/modes` with a `launcher` (a switch, which the next message carries out, into the other engine's session when it is one), `…/messages` with `"apply_switch": true` (that message) and `…/continue-in-new-chat` send the computer anything, whether a new session may carry that session's conversation: `false` for a private-DM visitor's session, or one whose tree cannot be told yet (#33523), and the hub answers 409 `visitor_session`, as it does while no manager can be asked; a manager without the capability is not asked. `POST /api/v1/machines/{mid}/panes/agent` (an Agent run in a terminal pane) asks it too, with an empty `session_id`: it carries no session's conversation. `start` names a start the hub makes itself (a branch or side chat, a cleared session, a pane's Agent, the message carrying out a switch; not a promotion, which keeps the side's id, a launcher switch's pick, which makes nothing yet, nor Continue in new chat, whose start asks `agents.start_params`): a `true` notes it as the owner's start under way on that computer, as `agents.start_params` does an app's, until the hub's `session.start_ended` with that `start` names the session the node made (`result.session_id`, with no `result.id`: launcher health counts nothing of it; `ok: false` and no session when the node refused; nothing after a timeout, as it may come still). The message carrying out a switch is reported only when it was refused with nothing typed, or when nothing of it went to the node (a retry the hub's receipt answers, or one no receipt could be claimed for): its answer names no session (a switch to the other engine makes one under an id its node picks), so a delivered or uncertain one stays under way for twenty-one minutes, longer than the hub's wait for it (8 minutes), the switch's own clock from its first Ctrl+C (5½) and the node's look for a late Codex thread (5) take one after another (`archguard` adds up every clock that starts afresh on that way). A message to a waiting Codex (`awaiting_first_message`: one opened with no first message, whose first message begins its thread under an id its node picks), with its to-do or without one as the phone apps send it, is asked with a `start` and `first_message: true` too, but never refused (no visitor's tree has a waiting row; nor while no manager can be asked): its `session.start_ended` names the thread its answer names (`ok: false` when nothing was typed), and one answered without a thread stays under way for twenty-one minutes; one the hub sends nothing of ends at once, as a switch's does. Once a waiting row's first message was answered with its thread, the manager notes no start for the row's next message asked with `first_message` (it goes on to that thread, and its answer names none) while the computer still lists the row waiting. Only a plain message to a waiting row is asked with `first_message`: a clear of that row, the message carrying out a switch on it and every other start from it make a session of their own, so each is noted whatever the row's first message did, and none marks the row's thread begun (`archguard` `TestOnlyAWaitingRowsMessageIsAFirstMessage`). An older hub sends no `first_message`: its messages to a waiting row are noted as any start. The manager's own message to a waiting Codex, an A2A delivery (`session.a2a.send`, which its node sends as `session.send`) included, is held so too (`larkxdm` `FirstMessage`).
   If the version it reports at handshake differs from the hub's (dev builds excepted), the hub logs a line: the two sides may disagree about who owns triage.
 - **Models** (moved from the hub into the manager 2026-11-05, `docs/assistant/model-config.md` ("Who owns models"), types in `assistantwire/models.go`):
   `/api/v1/model-config…`, `/api/v1/launchers…` (including quota `…/quota`) and `/api/v1/machines/{mid}/launchers…` are its routes, forwarded by the hub;
@@ -7631,7 +7681,7 @@ Types are in the channel section of `assistantwire`; the hub side is `hub/assist
   `session.items {machine_id, session_id, items}`, `session.delta {machine_id, session_id, text}` (new entries and in-progress text of chats the assistant follows), `feishu.owner {paired, greeted?}` (bot paired / unpaired; `greeted`: the hub already greeted the owner, #4347),
   `channels.noted {channel, machine_id, session_id}` (a channel message entered a chat via the App's endpoint: voice's `voice-…`).
 - Assistant → hub, `device.call` (answered by the hub itself): `session.follow {session_id}` / `session.unfollow {session_id}` → `{}` (follow a chat: the hub watches it the way an App opening it would, and forwards new entries and text; when the assistant disconnects the hub drops them all, and the assistant follows again after reconnecting),
-  `session.send_once {session_id, text, client_msg_id, images?, …}` → `{}` (the node's `session.send` with the same send-once protection as the App: what was sent isn't sent again, and one that broke halfway last time is refused). A clarification may carry an opaque one-time proof and card ID reserved for this path. The hub consumes a valid proof only after the once-only guard agrees to send, checks its exact manager, card, destination, text and `client_msg_id`, removes both reserved fields, and attaches its own clarification submission so devices writes `owner_input`; a manager cannot write that attestation itself. A missing proof keeps the older unmarked behavior, and an invalid proof fails before the node call without making delivery uncertain.
+  `session.send_once {session_id, text, client_msg_id, images?, …}` → what the node's `session.send` answered (`{}` when it answered nothing; a waiting Codex's first message names the thread it began, `session`), or `{"sent_before":true}` for a message id sent before (the same send-once protection as the App: what was sent isn't sent again, and one that broke halfway last time is refused). A clarification may carry an opaque one-time proof and card ID reserved for this path. The hub consumes a valid proof only after the once-only guard agrees to send, checks its exact manager, card, destination, text and `client_msg_id`, removes both reserved fields, and attaches its own clarification submission so devices writes `owner_input`; a manager cannot write that attestation itself. A missing proof keeps the older unmarked behavior, and an invalid proof fails before the node call without making delivery uncertain.
   `assistant.answer_again {session_id, text, client_msg_id, answer_again_after, …}` → `{}` uses the same send
   ledger. The hub passes the ID to the node as `once_id` so the transcript marks the prompt as Persona's input.
   The node checks the idle Assistant conversation and the last item ID under its send lock. A changed turn returns
@@ -8521,7 +8571,7 @@ adds an Android reader adds it to the schema's `x-out` (dropping it from `x-guar
 | Method | Path | Answer |
 | --- | --- | --- |
 | GET | `/api/v1/meetings/upcoming?days=&from=` | 200 `MeetingsUpcoming {providers, events, until}` |
-| POST | `/api/v1/meetings/calendar-grant` | `MeetingCalendarGrantRequest {provider}` → 200 `MeetingCalendarGrant {link}` |
+| POST | `/api/v1/meetings/calendar-grant` | `MeetingCalendarGrantRequest {provider, redirect_uri?}` → 200 `MeetingCalendarGrant {link}` |
 | POST | `/api/v1/meetings/join` | `MeetingJoinRequest {provider?, event_id?, input?, passcode?}` → 200 `MeetingJoin` |
 | GET | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin` |
 | DELETE | `/api/v1/meetings/joins/{id}` | 200 `MeetingJoin`: where the join is then (`cancelled`, or `joined` when the meeting began first) |
@@ -8818,7 +8868,7 @@ never maps a Feishu code or a reason to an affordance itself.
 | POST | `/api/v1/meetings/lark/join` | `LarkMeetingJoinRequest {meeting_no, password?, event_id?}` → 200 `LarkMeetingJoin {recording_id?, state, reason?, message?, give_up_at?, retryable?, action?}` |
 | GET | `/api/v1/meetings/lark/join/{id}` | 200 `LarkMeetingJoin`: where the join `id` (a `recording_id` a join answered) is now |
 | GET | `/api/v1/meetings/lark/upcoming` | 200 `LarkUpcomingMeetings {calendar, events, grant_pending?, grant_link?}` |
-| POST | `/api/v1/meetings/lark/calendar-grant` | 200 `LarkCalendarGrant {link}` |
+| POST | `/api/v1/meetings/lark/calendar-grant` | `LarkCalendarGrantRequest {redirect_uri?}` (optional) → 200 `LarkCalendarGrant {link}` |
 
 **Refusals.** Every refusal is `LarkMeetingJoinError {error, code}`: `error` is the reason in the owner's words, `code`
 one of a closed set (an unknown code reads as a failed request):
@@ -8829,10 +8879,10 @@ one of a closed set (an unknown code reads as a failed request):
   meetings off, a member's hub).
 - `invalid_meeting_no` (400, join): `meeting_no` is not a meeting number or link, the password is longer than 64
   characters (its own words), or the body is not JSON.
+- `invalid_request` (400, calendar-grant): the request body is not valid JSON or `redirect_uri` is not a valid `/lark-oauth` URL.
 - `join_not_found` (404, status): the hub does not follow that join (below).
 - `lark_calendar_failed` (502, upcoming): Feishu's calendar could not be read; the number field still works.
-- `lark_calendar_grant_unavailable` (503, calendar-grant): the one-tap authorization is not offered here (the app's
-  tokens come from an extension, or the user authorization is not offered); the client says to type the number.
+- `lark_calendar_grant_unavailable` (503, calendar-grant): neither the one-tap device flow nor browser OAuth is offered here (for example, tokens come from an extension and `public_url` is unset, or user authorization is unavailable); the client says to type the number.
 
 A client hides the Feishu meeting option on `forbidden` and `lark_meeting_join_off`, and when hello lacks the feature.
 Every `message` and `error` is in the language of the request's `Accept-Language` ([i18n.md](i18n.md)).
@@ -8971,27 +9021,40 @@ in the next 12 hours, those going on first, then by start, at most 5. `calendar`
 - `needs_grant`: the owner has not let the bot's app read their calendar. `events` is empty. While an authorization
   they were asked for is still open, `grant_pending` is true and `grant_link` is its page: show that Persona waits for
   them to allow it, with that page to open again. A reload or another device reads the page here and never sends
-  `calendar-grant` for it: near its end that would start a new authorization and stop following the page the owner
-  may be on.
+  `calendar-grant` for it: that can start a new authorization and stop following the page the owner may be on.
 - `unavailable`: it cannot be asked for here.
 - `ready`: `events` lists the meetings.
 
 `private: true` marks an event private in the owner's calendar. Its title may be shown on the owner's own screens in
 the app, but never in a notification, a lock-screen or widget surface, a Live Activity or anything shared with others.
 
-`calendar-grant` starts, or joins, the owner's one-tap device authorization of `calendar:calendar:readonly` on the
-bot's app, and answers its page. Send it only when the owner taps Allow and `upcoming` says `needs_grant` without
-`grant_pending`. The client opens the link from the owner's tap: a page opened after an await is blocked by Safari and
-iOS, so render it as a link or button.
+`calendar-grant` starts or joins the owner's calendar authorization on the bot's app and answers with its page.
+The page uses the device flow when the hub holds the app secret, or browser OAuth completing at `/lark-oauth` when
+an extension supplies tokens. An open page requesting `calendar:calendar:readonly` or both `calendar:calendar:read`
+and `calendar:calendar.event:read` can satisfy a calendar request, including after a restart. A fresh device request
+starts a new page when the existing one has two minutes or less left. An explicit calendar authorization request
+also replaces a pending coarse page when the owner has yet to grant that scope and the app has opened only the
+fine-grained set. The replacement keeps the other scopes on the previous page, including any meeting scope.
+For browser OAuth, `redirect_uri` is optional and defaults to `public_url + /lark-oauth`. Send the request when the
+owner taps Allow and `upcoming` says `needs_grant` without `grant_pending`. The client opens the link from the
+owner's tap: a page opened after an await is blocked by Safari and iOS, so render it as a link or button.
+
+When starting a new page, Persona preserves the owner's existing scopes and prefers a calendar set the owner already
+holds or can complete with the app's granted user permissions. Otherwise it prefers the fine-grained pair when both
+are open, then the coarse scope. If the app's scope list is unavailable, Persona falls back to the coarse scope.
+If neither set is open, the device flow also falls back to the coarse scope and an admin may need to open a set by hand.
+In browser OAuth, app configuration attempts to add and publish the fine-grained pair. Scopes that require admin
+approval become usable after approval.
 
 The calendar is read with the owner's user access token for the bot's app (`POST
 /open-apis/calendar/v4/calendars/primary`, then `GET …/calendars/{id}/events/instance_view`, repeating events
 expanded). This is the grant the daily sync uses, under its one refresh lock (`larksync` `OwnerToken`), never
 lark-cli's. A token Feishu refused is refreshed only for the owner the read began for, while they are still the one
-paired with Join online meetings on; otherwise the read fails and nobody's token is used. A grant holding `calendar:calendar:readonly`, or `calendar:calendar:read` with
-`calendar:calendar.event:read` or `calendar:calendar`, reads it. An authorization under way is shared only by callers
-whose scope it asks for. A newer one that covers an older one replaces it: the older one's callers wait for the newer
-one, and its page no longer completes anything.
+paired with Join online meetings on; otherwise the read fails and nobody's token is used.
+A grant holding `calendar:calendar:readonly`, or `calendar:calendar:read` with `calendar:calendar.event:read` or
+`calendar:calendar`, reads it. A pending device authorization is shared when it asks for a full set the caller can use.
+If a newer device authorization covers the older page's scope requirements, its waiters move to the newer page,
+and the older page no longer completes anything.
 
 The meeting number is the last 9 digits of the event's `vchat.meeting_url`, as the open platform defines a meeting
 number. That a calendar's links always have that shape is still to be confirmed against a live calendar.
@@ -9449,6 +9512,11 @@ the current Manager cannot serve the contract.
   `core/media.health-starter` has Health's starter on the trial layout (#36574, Settings › Labs › Health conversations
   and dashboard): `module/health/starter-prompts`, its prompts and the report upload, and `module/health/starter-retry`,
   Retry when the earlier health chats could not be read. Both are `pinned` under the default-off `health_workspace`.
+  `core/agents.launch-bar` has the eight pre-session launch controls on the staged `/agents/new` page (#38552, Settings ›
+  Labs › Staged New Agent page): `core/agents.launch-machine`, `core/agents.launch-workspace`,
+  `core/agents.launch-empty-start` and `core/agents.launch-recent-setups` default to `pinned`, while
+  `core/agents.launch-worktree`, `core/agents.launch-compare-runs`, `core/agents.launch-project-document` and
+  `core/agents.launch-engine-host` default to `more` under the default-off `staged_new_agent` feature.
   These entries bind only Web. The remaining entries default to `pinned` at both widths.
   `core/message.process-blocks` recommends the background-activity fold switch, thinking, work steps, the answer body, turn sources and changed files in
   that order. The background-activity leaf (`core/message.background-activity`, #36137) defaults to `hidden` at both widths on every host

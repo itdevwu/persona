@@ -110,6 +110,46 @@ function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment
   return plan;
 }
 
+function segmentHasPlanStep(seg: Segment, stepId: string): boolean {
+  return seg.steps.some((st) => st.id === stepId);
+}
+
+function isPostPlanTime(segMs: number, plannedAt: number): boolean {
+  return !Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs > plannedAt;
+}
+
+function sessionTailStatus(segs: Segment[] | undefined, planAt: string | undefined, anchorStepId?: string) {
+  const plannedAt = planAt ? Date.parse(planAt) : NaN;
+  const anchorIdx = anchorStepId && segs ? segs.findIndex((seg) => segmentHasPlanStep(seg, anchorStepId)) : -1;
+  let turnCount = 0;
+  let tailHasLaterRound = false;
+  let tailBlocksResurrection = false;
+  for (let i = anchorIdx + 1; i < (segs?.length ?? 0); i++) {
+    const seg = segs![i];
+    const segMs = segmentStartMs(seg);
+    const knownOrder = Number.isFinite(plannedAt) && Number.isFinite(segMs);
+    const afterPlan = knownOrder && segMs > plannedAt;
+    if (startsTurn(seg)) {
+      if (isPostPlanTime(segMs, plannedAt)) {
+        turnCount++;
+        tailHasLaterRound = true;
+        if (turnCount >= 2 || (afterPlan && segMs - plannedAt > 6 * 3600_000)) {
+          tailBlocksResurrection = true;
+        }
+      }
+      continue;
+    }
+    if (isSupervisionSegment(seg) && isPostPlanTime(segMs, plannedAt)) {
+      tailHasLaterRound = true;
+      tailBlocksResurrection = true;
+    } else if (isSourcedLaterRound(seg) && afterPlan) {
+      tailHasLaterRound = true;
+      tailBlocksResurrection = true;
+    }
+  }
+  return { tailHasLaterRound, tailBlocksResurrection };
+}
+
 /** `plan` with the session's own plan (Session.plan, which the sidebar and the progress tray show) where an older node
  *  sent no list (`session`), or where no plan call appears in the loaded tail window while earlier history exists or
  *  the turn is actively working; none when the session has no plan of two or more items or when the loaded segments
@@ -134,36 +174,16 @@ export function withSessionPlan(
     // If earlier unloaded turns exist and the loaded tail shows a user turn, a supervision round, or a wake/sourced
     // round (lost_tasks restart wake, owner-subscribed ask_user notice, or non-notice sourced round) strictly past `info.at`,
     // mark the off-window plan superseded while leaving informational notices and other-session/queued rows open.
-    const plannedAt = info.at ? Date.parse(info.at) : NaN;
-    let turnCount = 0;
-    let tailHasLaterRound = false;
-    let tailBlocksResurrection = false;
-    for (const seg of opts.segs ?? []) {
-      const segMs = segmentStartMs(seg);
-      const afterPlan = Number.isFinite(plannedAt) && Number.isFinite(segMs) && segMs > plannedAt;
-      if (startsTurn(seg)) {
-        turnCount++;
-        tailHasLaterRound = true;
-        if (turnCount >= 2 || (afterPlan && segMs - plannedAt > 6 * 3600_000)) {
-          tailBlocksResurrection = true;
-        }
-        continue;
-      }
-      if (isSupervisionSegment(seg) && (!Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs > plannedAt)) {
-        tailHasLaterRound = true;
-        tailBlocksResurrection = true;
-      } else if (isSourcedLaterRound(seg) && afterPlan) {
-        tailHasLaterRound = true;
-        tailBlocksResurrection = true;
-      }
-    }
+    const { tailHasLaterRound, tailBlocksResurrection } = sessionTailStatus(opts.segs, info.at);
     const superseded = Boolean(opts.hasMore && tailHasLaterRound);
     return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working, opts.segs, pendingOwner, tailBlocksResurrection);
   }
   if (!info) return undefined;
   const todos = sessionPlanTodos(info);
   const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
-  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working, opts?.segs, pendingOwner) : undefined;
+  if (!isPlanOfTwo(list)) return undefined;
+  const { tailBlocksResurrection } = sessionTailStatus(opts?.segs, info.at, plan.id);
+  return activeDuringFollowUp({ ...plan, ...list, superseded: plan.superseded || tailBlocksResurrection }, working, opts?.segs, pendingOwner, tailBlocksResurrection);
 }
 
 /** A message the user wrote starts a turn of their own; what Persona typed in, another session sent, a supervision round

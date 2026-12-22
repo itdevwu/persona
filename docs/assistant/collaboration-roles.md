@@ -207,9 +207,45 @@ seat concurrently through the unified `/model-roles` resolution: each seat uses 
 channel, model and effort, is forced into `capability=readonly` with `enforce_readonly=true` (wire `permission_mode=plan`
 for older-node compatibility; on Claude the node launches in `default` (ask) mode under its fail-closed default-deny
 `PreToolUse` `readonlyguard` while keeping `PermissionRequest` / hub capability rules as a second gate, and Codex keeps
-its read-only sandbox), and receives the English
-single-source seat prompt naming its own `@role` and the exact commit SHA. Each seat is persisted and linked to the
-to-do as soon as its own start returns, so an early report is supervised while sibling starts are in flight. Before
+its read-only sandbox). Local read-only Codex threads on macOS and Linux receive a scoped `persona_reports` MCP
+channel with a session-lifetime reusable grant token, for both direct terminal starts (process-scoped: the token
+reaches only the launched Codex process and its reporting helper, never argv or the shared daemon environment) and
+prepared shared-daemon threads (thread-scoped: the token rides in that thread's `thread/start` config, not the TUI
+or daemon process environment), so stage reports reach the supervisor without writing the sandboxed report outbox.
+For a direct terminal start, `codex-start` injects `PERSONA_HOME` and the token into the launched Codex process
+environment, `mcp_servers.persona_reports.env_vars` inherits those two variables into the helper only, and
+`shell_environment_policy.set` clears the token for model shell commands. A prepared shared-daemon thread cannot
+inherit the pane's process environment, so its `thread/start` config carries `PERSONA_HOME`, the token and the
+reporting tool-set variables literally in `mcp_servers.persona_reports.env`. Both routes enable the same eight-tool
+allowlist and use `mcp_servers.persona_reports.enabled_tools`; the Hub and helper filter the catalog to that
+allowlist, skip generic scene folding/deferred loading, and keep session authentication, so the helper always sees
+the whole permitted reporting catalog (including `todo_repositories_get`) rather than a folded subset. Prepared
+threads are accepted only after `mcpServerStatus/list` verifies `persona_reports` is loaded, connected, has no
+tool-discovery error, exposes the session-independent tools (`report_to_supervisor`, `todo_decisions`,
+`todo_repositories_get`) and no unauthorized tool; before the grant is bound to a session, a production Hub omits
+session-scoped `expand_event` (and possibly scope-gated A2A tools), which readiness accepts while execution still
+enforces the eight-tool allowlist and grant session authentication. The node restricts the grant to the verified
+local `personad mcp` helper (same user, exact `mcp` argument, and an OS file image matching either the issuance
+binary image or the current node binary; a different file at the same path is rejected, while a deleted old issued
+image path stays valid for its already-running helper) and the live session pane. Waiting-row promotion atomically
+moves the pane binding, state and grant from the placeholder ID to the normalized public thread ID (including a
+non-default Codex home), and a pane identified as a different Codex session revokes the old grant immediately;
+only an unidentified startup window without an identified conflict is allowed. A stop or close revokes only after
+exit/close is confirmed; a refused guard or terminal failure does not revoke early. Transport resume keeps the same
+Node and grants, a same-process logical reconnect carries the shared registry across the new Node generation and
+re-verifies live presence per terminal host (an unobserved host keeps its grants pending instead of revoking them),
+and only Node process restart/exit ends all grants (old-process tokens are stale; after a restart a new-version
+helper matching the current binary reaches the stale-grant response while an old-version helper that matches neither
+image is refused at the peer boundary). Prepared first-message failure also revokes. Explicit `--remote`
+app-servers keep no local channel, and an active `PERSONA_LAUNCH_EXEC_HOOK` disables local reporting and refuses
+token-bearing launches. A task start with explicit
+effort uses `codex_effort_fallback: notify`: if the shared daemon cannot prepare the effort, the node returns
+`codex_effort_terminal` instead of silently switching to the terminal; after the hub records the fallback notice it
+retries with `announced` and terminal fallback proceeds (`bypassPermissions` announces up front without a notice).
+Each
+seat receives the English single-source seat prompt naming its own `@role` and the exact commit SHA. Each seat is
+persisted and linked to the to-do as soon as its own start returns, so an early report is supervised while sibling
+starts are in flight. Before
 the previous stage's Agent is released, its session is recorded in `stage_sessions`, so rework or a later stage can
 hand off from it. The task's compact summary (`role_pipeline.stages[].verify_seats`) projects each seat's role and
 live state for the rails.

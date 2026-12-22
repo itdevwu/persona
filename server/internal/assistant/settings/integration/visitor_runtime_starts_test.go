@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -190,7 +191,7 @@ func TestStartsOfUnknownTreesWait(t *testing.T) {
 		t.Fatalf("the owner's codex task was started (%d starts) or never refused", len(w.hub.agentStarts())-before)
 	}
 	id, failed := todo()
-	if !strings.Contains(failed, "whose conversation this start is for cannot be told yet") {
+	if !strings.Contains(failed, larkxdm.ErrOwnershipUnavailable.Message) {
 		t.Errorf("refused %q", failed)
 	}
 	down.down.Store(false)

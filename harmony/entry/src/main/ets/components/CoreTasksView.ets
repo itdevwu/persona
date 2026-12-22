@@ -68,6 +68,8 @@ import {
   resolveProgressNoNewKey,
   resolveTasksCapability,
   safePullRequestBlockerUrl,
+  taskOptionEffect,
+  taskStructuredQuestion,
   shouldContinueCoreTaskPaging,
   supportsCoreTasksSearch,
   TASKS_KERNEL_GATE_KINDS
@@ -1467,7 +1469,7 @@ export struct CoreTasksView {
   }
 
   @Builder taskRow(row: RepeatItem<TasksKernelItemSummary>) {
-    Row() {
+    Row({ space: Tokens.spaceS }) {
       Button({ type: ButtonType.Normal }) {
         Column({ space: Tokens.spaceXs }) {
           Row({ space: Tokens.spaceS }) {
@@ -1763,6 +1765,7 @@ export struct CoreTasksView {
             }
           }
         }
+        .contentEndOffset(Tokens.spaceXl)
         .cachedCount(this.model.listCachedCount('core_tasks', this.env.activePaneCount))
         .width('100%')
         .height('100%')
@@ -1996,7 +1999,7 @@ export struct CoreTasksView {
                 .width('100%')
             }
 
-            Text(d.task.ask.question || d.task.ask.verdict || d.task.ask.summary)
+            Text(taskStructuredQuestion(d.task.ask))
               .fontSize(Tokens.typeSize('bodyUi', this.isCompact))
               .minFontScale(Tokens.typeMinScale('bodyUi'))
               .maxFontScale(Tokens.typeMaxScale('bodyUi'))
@@ -2027,8 +2030,18 @@ export struct CoreTasksView {
                           .fontColor(Colors.ink)
                           .width('100%')
                           .textAlign(TextAlign.Start)
-                        if (opt.leads_to && !this.execChoice(opt)) {
-                          Text(opt.leads_to)
+                        if (opt.drops_findings && opt.drops_findings.length > 0) {
+                          Text(tr('core_tasks_findings_to_drop') + '\n' + opt.drops_findings.join('\n'))
+                            .fontSize(Tokens.typeSize('secondary', this.isCompact))
+                            .minFontScale(Tokens.typeMinScale('secondary'))
+                            .maxFontScale(Tokens.typeMaxScale('secondary'))
+                            .wordBreak(WordBreak.BREAK_ALL)
+                            .fontColor(Colors.ink)
+                            .width('100%')
+                            .textAlign(TextAlign.Start)
+                        }
+                        if (taskOptionEffect(opt) && !this.execChoice(opt)) {
+                          Text(taskOptionEffect(opt))
                             .fontSize(Tokens.typeSize('caption', this.isCompact))
                             .minFontScale(Tokens.typeMinScale('caption'))
                             .maxFontScale(Tokens.typeMaxScale('caption'))
@@ -2129,7 +2142,7 @@ export struct CoreTasksView {
                       }.width('100%').padding(Tokens.spaceS).backgroundColor(Colors.surface).borderRadius(Tokens.radiusControl)
                     }
                   }.width('100%')
-                }, (opt: TasksKernelAskOption) => opt.label + '|' + opt.leads_to)
+                }, (opt: TasksKernelAskOption) => opt.label + '|' + opt.leads_to + '|' + (opt.drops_findings || []).join(','))
               }
               .width('100%')
             }

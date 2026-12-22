@@ -5,7 +5,6 @@ import (
 	"errors"
 	"reflect"
 	"slices"
-	"time"
 )
 
 // AllowBuiltinHandoff registers this built-in's public ID for a same-ID package
@@ -68,6 +67,13 @@ func builtinOrigin(id string) string { return "builtin:" + id }
 // compiled provider's stored references across the handoff.
 func (row Record) VerifiedBuiltinPredecessor() bool {
 	return row.BuiltinPredecessor && row.hasOfficialMarketKey()
+}
+
+// VerifiedLegacyDataOwner authorizes the predecessor's global, pre-isolation data. The persistent bit is set only
+// by guardHandoff after it found and pinned the authentic old row; NewInstallation is process state and can never
+// prove it. ID == StorageKey keeps this authority in the original installation slot.
+func (row Record) VerifiedLegacyDataOwner() bool {
+	return row.LegacyDataOwner && row.ID == row.StorageKey() && !row.InstalledAt.IsZero() && row.VerifiedBuiltinPredecessor()
 }
 
 // Stored provenance alone cannot authorize a new handoff. The host also
@@ -190,14 +196,18 @@ func (r *Registry) guardHandoff(ctx context.Context, old *Extension, row *Record
 			!slices.Equal(saved.DisabledContributions, want.DisabledContributions) || !slices.Equal(saved.PackOff, want.PackOff) {
 			return ErrSettingsMoved
 		}
-		row.ExpectedID, row.ExpectedVersion = saved.ID, saved.Version
-		row.ExpectedSource, row.ExpectedUpdatedAt = saved.Source, saved.UpdatedAt
+		// Only this persisted row can prove continuity. A real built-in row is the original owner; an installed
+		// successor keeps the proof its own verified predecessor committed. The in-memory `want` bit is not enough.
+		row.LegacyDataOwner = want.Source == SourceBuiltin || saved.LegacyDataOwner
+		row.pinBaseline(saved)
 		row.InstalledAt = saved.InstalledAt
 		return nil
 	}
 	if want.Source != SourceBuiltin || !want.InstalledAt.IsZero() {
 		return ErrIdentity
 	}
+	// No stored predecessor: this is a new installation even when a compiled built-in is serving the slot.
+	row.LegacyDataOwner = false
 	row.ExpectedID, row.ExpectedVersion = "", ""
 	row.NewInstallation = true
 	row.InstalledAt = r.now()
@@ -274,8 +284,7 @@ func (r *Registry) commitBuiltinRollback(ctx context.Context, old, back *Extensi
 		}
 		return nil, err
 	}
-	row.ExpectedID, row.ExpectedVersion, row.ExpectedSource = "", "", ""
-	row.ExpectedUpdatedAt = time.Time{}
+	row.clearBaseline()
 	back.Record, back.Manifest = row, back.Full.Without(row.DisabledContributions)
 	r.extensions[id] = back
 	delete(r.yielded, id)

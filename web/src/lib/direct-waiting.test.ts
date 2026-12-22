@@ -235,9 +235,37 @@ describe("main conversation direct-user waiting", () => {
       view: { phase: "needs_you", section: "can_wait", reason: "can_wait", rank: 0 },
     });
 
-    expect(directUserWaiting([quietReviewOnly, releasedAgentsNoView, quietCanWait]).map((item) => item.key)).toEqual([
+    const productionHeldDecision = task("held-decision", "follow_up", [], {
+      origin: "dir-lead",
+      supervision: { supervisor: "dir-lead", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+      ask: { outcome: "decide", verdict: "Pick the release window", asked_at: at, for_briefing: true },
+      view: { phase: "needs_you", section: "needs_you", reason: "can_wait", can_wait: true, rank: 0 },
+    });
+
+    expect(directUserWaiting([quietReviewOnly, releasedAgentsNoView, quietCanWait, productionHeldDecision]).map((item) => item.key)).toEqual([
       "task:quiet-review-only",
       "task:released-no-view",
+    ]);
+
+    const quietAskDecide = task("quiet-ask-decide", "follow_up", [], {
+      quiet: true,
+      origin: "dir-lead",
+      ask: { outcome: "decide", verdict: "Ship now?", asked_at: at },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    const quietDeliveryAfterDismissedReview = task("quiet-delivery-after-dismissed", "follow_up", [], {
+      quiet: true,
+      origin: "dir-lead",
+      ask: { verdict: "Verify earlier preview?", asked_at: at },
+      decision_later: { round_at: at, later_until: "2099-01-01T00:00:00Z" } as Todo["decision_later"],
+      delivery: { state: "pr", unblock: "user", gate: "Merge release PR" },
+      supervision: { supervisor: "dir-lead", state: "user_check", reviews: [{ at, verdict: "accepted" }] },
+      decision_review: { dismissal_id: "dis_1", review_at: at },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    expect(directUserWaiting([quietAskDecide, quietDeliveryAfterDismissedReview]).map((item) => item.key)).toEqual([
+      "task:quiet-ask-decide",
+      "task:quiet-delivery-after-dismissed",
     ]);
   });
 });

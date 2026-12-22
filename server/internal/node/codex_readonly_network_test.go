@@ -5,6 +5,7 @@ package node
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,8 +14,10 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 var codexCapabilityCases = []struct {
@@ -352,6 +355,9 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 		n, _, cwd, rf, endpoint := codexStartSettingsFixture(t)
 		rf.mu.Lock()
 		rf.response = func(method string, p map[string]any) (any, bool) {
+			if method == "mcpServerStatus/list" {
+				return map[string]any{"data": []any{map[string]any{"name": "persona_reports", "runtimeStatus": "connected", "tools": map[string]any{"report_to_supervisor": map[string]any{}, "todo_decisions": map[string]any{}, "todo_repositories_get": map[string]any{}}}}}, true
+			}
 			if method != "thread/start" {
 				return nil, false
 			}
@@ -412,6 +418,33 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 		}
 		if st, _ := n.state.get(s.SessionID); st.AppMode != proto.ModePlan {
 			t.Fatalf("persisted AppMode = %q, want %q", st.AppMode, proto.ModePlan)
+		}
+		env, _ := cfg["mcp_servers.persona_reports.env"].(map[string]any)
+		tok, _ := env[nodeclient.ReadonlyReportTokenEnv].(string)
+		if len(tok) != 64 || cfg["shell_environment_policy.set."+nodeclient.ReadonlyReportTokenEnv] != "" || slices.Contains(ran, tok) {
+			t.Fatalf("prepared reporting isolation: cfg=%v token=%d ran=%q", cfg, len(tok), ran)
+		}
+		if g, ok := n.readonlyRegistry().Grant(tok); !ok || g.Session() != s.SessionID || g.Pane() != "w1:p2" {
+			t.Fatalf("prepared thread grant = %+v ok=%v", g, ok)
+		}
+	})
+	t.Run("prepared reporting rejection revokes", func(t *testing.T) {
+		n, _, cwd, rf, endpoint := codexStartSettingsFixture(t)
+		if _, err := n.prepareCodexEffort(t.Context(), n.defaultHost().(host.Launcher), []string{"codex", "--remote", endpoint}, cwd, modelExecution{Model: "example"}, "synthetic-token"); err == nil || err.Error() != "Codex read-only reporting channel cannot be attached to an explicit --remote app-server" {
+			t.Fatalf("remote reporting guard = %v", err)
+		}
+		rf.mu.Lock()
+		rf.reject, rf.rejectCode = "thread/start", -32602
+		rf.mu.Unlock()
+		argv, err := n.codexReadonlyArgs("codex", []string{"codex"}, proto.ModePlan)
+		mustNoErr(t, err)
+		_, err = n.startCodex(t.Context(), n.defaultHost().(host.Launcher), cwd, "codex", argv, modelExecution{Model: "example"}, "", "w1", "", proto.ModePlan)
+		var coded *rpc.Error
+		if !errors.As(err, &coded) || coded.Code != codeReadonlyReportChannel {
+			t.Fatalf("thread/start rejection = %v", err)
+		}
+		if n.readonlyRegistry().Len() != 0 {
+			t.Fatalf("rejected start kept %d grants", n.readonlyRegistry().Len())
 		}
 	})
 

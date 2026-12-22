@@ -16,6 +16,7 @@ import (
 	"encoding/json"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/contextbudget"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -111,6 +112,17 @@ func WithOpenPlanIDs(f OpenPlanIDsFunc) Option {
 	return func(c *Component) { c.openPlanIDs = f }
 }
 
+// OwnerSettingFunc reads one on/off setting of the owner.
+type OwnerSettingFunc func(ctx context.Context) bool
+
+// WithReplyMarks marks the formal replies of automated rounds on live pushes (reply_marks.go) while the owner folds
+// those rounds in the conversation and does not move them to Notifications. Without it pushes go out as they came.
+func WithReplyMarks(folds, detaches OwnerSettingFunc) Option {
+	return func(c *Component) {
+		c.replyMarksOn = func(ctx context.Context) bool { return folds(ctx) && !detaches(ctx) }
+	}
+}
+
 // Component is logical history and the logical write core, with the branches' book: the edit groups a send names for a
 // while, the branches kept in memory when the assistant runs without a database, and the logical device state (the
 // cached index, running switches, watches and follow handoffs) this component alone writes.
@@ -121,6 +133,9 @@ type Component struct {
 	logical             LogicalDeviceState
 	pendingInteractions PendingInteractionsFunc
 	openPlanIDs         OpenPlanIDsFunc
+	replyMarksOn        OwnerSettingFunc
+	replyMarks          replyMarkBook
+	contexts            contextbudget.Book // each conversation's last assistant.context answer
 }
 
 // New is logical history on h and the write port w, with empty books. A history-only test may pass a nil w.

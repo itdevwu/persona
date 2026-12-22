@@ -13,11 +13,21 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     nonisolated struct Option: Codable, Hashable, Sendable {
         var label: String
         var leadsTo: String?
+        var dropsFindings: [String]?
+        var findingDropNotice: String?
         var executionPermission: TodoExecutionPermission? = nil
+
+        var effect: String? {
+            guard let leadsTo, let notice = findingDropNotice, !notice.isEmpty,
+                  dropsFindings?.isEmpty == false, leadsTo.hasPrefix(notice + "\n") else { return leadsTo }
+            return String(leadsTo.dropFirst(notice.count + 1))
+        }
 
         enum CodingKeys: String, CodingKey {
             case label
             case leadsTo = "leads_to"
+            case dropsFindings = "drops_findings"
+            case findingDropNotice = "finding_drop_notice"
             case executionPermission = "execution_permission"
         }
 
@@ -31,6 +41,8 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
             leadsTo = try? c.decodeIfPresent(String.self, forKey: .leadsTo)
+            dropsFindings = try? c.decodeIfPresent([String].self, forKey: .dropsFindings)
+            findingDropNotice = try? c.decodeIfPresent(String.self, forKey: .findingDropNotice)
             executionPermission = try? c.decodeIfPresent(TodoExecutionPermission.self, forKey: .executionPermission)
         }
     }
@@ -94,6 +106,8 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     var verdict: String?
     var recommend: String?
     var askedAt: String
+    /// How risky answering it is: `safe` or `open`; absent from an older hub, read as open.
+    var risk: String?
     /// What is to be decided, in one sentence.
     var question: String?
     /// Short headline and body detail carried by structured decision asks (included in Second Opinion content_hash).
@@ -137,7 +151,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case outcome, verdict, recommend, question, headline, detail, options, background, deadline, responses, response, suggestion, link, links, card
+        case outcome, verdict, recommend, question, headline, detail, options, background, deadline, responses, response, suggestion, link, links, card, risk
         case delivery, chosen
         case askedAt = "asked_at", whyOwner = "why_owner", costOfWaiting = "cost_of_waiting", defaultAction = "default"
         case forBriefing = "for_briefing", visualEvidence = "visual_evidence", resumeTerminal = "resume_terminal"
@@ -154,7 +168,9 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
          background: String? = nil, deadline: String? = nil, defaultAction: String? = nil, responses: [String]? = nil,
          response: String? = nil, forBriefing: Bool? = nil, suggestion: TodoDecisionRuleSuggestion? = nil,
          link: String? = nil, links: [TodoCardLink]? = nil, card: PendingCard? = nil, headline: String? = nil, detail: String? = nil,
-         visualEvidence: VisualEvidence? = nil, delivery: String? = nil, chosen: String? = nil, resumeTerminal: Terminal? = nil) {
+         visualEvidence: VisualEvidence? = nil, delivery: String? = nil, chosen: String? = nil, resumeTerminal: Terminal? = nil,
+         risk: String? = nil) {
+        self.risk = risk
         self.delivery = delivery
         self.chosen = chosen
         self.resumeTerminal = resumeTerminal
@@ -191,6 +207,7 @@ nonisolated struct TodoAsk: Codable, Hashable, Sendable {
         verdict = try c.decodeIfPresent(String.self, forKey: .verdict)
         recommend = try c.decodeIfPresent(String.self, forKey: .recommend)
         askedAt = try c.decode(String.self, forKey: .askedAt)
+        risk = try? c.decodeIfPresent(String.self, forKey: .risk)
         question = try? c.decodeIfPresent(String.self, forKey: .question)
         headline = try? c.decodeIfPresent(String.self, forKey: .headline)
         detail = try? c.decodeIfPresent(String.self, forKey: .detail)
@@ -258,6 +275,15 @@ nonisolated extension TodoAsk {
 
     /// A step that cannot be undone, or that other people will see: choosing an option takes two taps.
     var needsConfirmation: Bool { whyOwner == "irreversible" || whyOwner == "visible_to_others" }
+
+    /// Keep the raw question for plain text and second opinions.
+    var structuredQuestion: String {
+        decisionOptions.reversed().reduce(questionLine) { text, option in
+            guard let notice = option.findingDropNotice, !notice.isEmpty,
+                  option.dropsFindings?.isEmpty == false, text.hasSuffix("\n\n" + notice) else { return text }
+            return String(text.dropLast(notice.count + 2))
+        }
+    }
 
     /// What is to be decided: the question, else the verdict line of an older hub.
     var questionLine: String { [question, verdict].compactMap { $0 }.first { !$0.isEmpty } ?? "" }

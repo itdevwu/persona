@@ -83,6 +83,20 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
   "agents.launch-and-worktree-actions": [
     { ...surface("core/agents.launch-surface"), entries: ["module/execution-pools/advanced.options"] },
     {
+      ...items(
+        "core/agents.launch-bar",
+        "core/agents.launch-machine",
+        "core/agents.launch-workspace",
+        "core/agents.launch-empty-start",
+        "core/agents.launch-recent-setups",
+        "core/agents.launch-worktree",
+        "core/agents.launch-compare-runs",
+        "core/agents.launch-project-document",
+        "core/agents.launch-engine-host",
+      ),
+      migratedHosts: ["web/src/pages/staged-new-agent/StagedNewAgentPage.tsx"],
+    },
+    {
       ...items("core/agents.worktree-actions", "core/agents.worktree-open", "core/agents.worktree-new-agent",
         "core/agents.worktree-new-child", "core/agents.worktree-rename", "core/agents.worktree-copy-name",
         "core/agents.worktree-copy-path", "core/agents.worktree-parent", "core/agents.worktree-close",
@@ -271,11 +285,12 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "core/message.share-image", "core/message.star", "core/message.save-as-prompt",
         "core/message.edit", "core/message.select-text", "core/message.scroll-to-top",
         "core/message.use-as-context", "core/message.rewind-conversation", "core/message.rewind-code",
-        "core/message.rewind-fork", "core/message.delete"),
+        "core/message.rewind-fork", "core/message.add-to-outline", "core/message.delete"),
       migratedHosts: [
         "web/src/views/shell/chat/MessageActions.tsx",
         "web/src/views/shell/chat/ReplyBar.tsx",
         "web/src/views/chat/ReplyTranslationButton.tsx",
+        "web/src/views/chat/MessageOutlineSlot.tsx",
       ],
     },
   ],

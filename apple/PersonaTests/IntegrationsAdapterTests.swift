@@ -497,6 +497,22 @@ struct IntegrationsAdapterTests {
         }
     }
 
+    @Test func savedOptInDoesNotChangeRunningContributionsUntilRestart() {
+        for id in ["recording", "health"] {
+            for loaded in [false, true] {
+                let item = CapabilityCatalogItem(
+                    ref: CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .builtinModule, id: CapabilityResourceID(id)),
+                    name: id, origin: .builtinModule, categories: [IntegrationCategoryID("data")], tier: .advanced,
+                    availability: CapabilityAvailability(state: .moduleOff),
+                    moduleLifecycle: CapabilityModuleLifecycle(moduleId: CapabilityModuleID(id), enabled: !loaded,
+                        loaded: loaded, compiled: true, restartRequired: true, hotReload: false)
+                )
+                #expect(IntegrationsPresentation.areContributionsInactive(for: item) == !loaded)
+                #expect(IntegrationsPresentation.alertTone(for: item) == .caution)
+            }
+        }
+    }
+
     @Test func needsSetupIsNeutralForAttentionAndStaysFoldedWhenAdvanced() {
         let manager = CapabilityManagerID("assistant")
         let optionalUnconfigured = CapabilityCatalogItem(
@@ -777,5 +793,27 @@ struct IntegrationsAdapterTests {
         )
         #expect(merged.threadMode == .perChatAndTopic)
         #expect(merged.threadIdleHours == nil)
+    }
+
+    @Test func channelDraftMergeUsesFirstDuplicateFeatureRow() {
+        let latest = IntegrationSettings(
+            ref: IntegrationRef(manager: IntegrationManagerID("assistant"), kind: .channel, id: IntegrationResourceID("example")),
+            revision: "rev-2",
+            readOnly: false,
+            fields: ["features": .array([
+                .object(["id": .string("summaries"), "title": .string("Summaries"), "on": .bool(true)]),
+                .object(["id": .string("mentions"), "on": .bool(false)]),
+                .object(["id": .string("summaries"), "title": .string("Duplicate"), "on": .bool(false)]),
+            ])]
+        )
+        let snapshot = ChannelSettingsSnapshot(settings: latest)
+        #expect(snapshot.features.map(\.id) == ["summaries", "mentions"])
+        #expect(snapshot.features.first?.title == "Summaries")
+        #expect(snapshot.features.first?.enabled == true)
+
+        let draft = ChannelRoutingEdit(target: .new, features: ["summaries": true, "mentions": true])
+        let merged = ChannelSettingsSnapshot.mergeDraft(draft, onto: latest)
+        #expect(merged.target == .new)
+        #expect(merged.features == ["mentions": true])
     }
 }

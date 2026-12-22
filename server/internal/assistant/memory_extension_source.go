@@ -200,11 +200,7 @@ func (s *Service) sceneBatch(ctx context.Context, scene memoryapp.Scene, auto bo
 	b.Entries = memoryapp.Combine(b.Entries, pool.Entries)
 	b.StandingBytes = max(b.StandingBytes, pool.StandingBytes)
 	b.Drops = memoryapp.MergeDrops(b.Drops, pool.Drops)
-	for _, name := range pool.Names {
-		if !slices.Contains(b.Names, name) {
-			b.Names = append(b.Names, name)
-		}
-	}
+	b.Names = memoryapp.MergeIDs(b.Names, pool.Names)
 	return b
 }
 
@@ -258,7 +254,7 @@ func (s *Service) withStandingMemoryWith(ctx context.Context, machine, session, 
 	snapshot = appendSnapshotSection(snapshot, s.standingMemorySectionWith(ctx, machine, session, dedup))
 	// Space contexts return before the direction snapshot adds its rulebooks.
 	if seat, _ := s.activeSupervisor(ctx, session); seat.IsSpace() {
-		snapshot = appendSnapshotSection(snapshot, s.leaderRulebooksSectionWith(ctx, machine, session, dedup))
+		snapshot = appendSnapshotSection(snapshot, s.rulebooks().LeaderSection(ctx, machine, session, dedup, s.ownersPersonal, normalizeMemoryLine))
 	}
 	return snapshot
 }

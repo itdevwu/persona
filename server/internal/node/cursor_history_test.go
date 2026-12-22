@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 )
@@ -159,9 +159,7 @@ func TestCursorHistoryListsCLIConversations(t *testing.T) {
 		[]byte(`{"cwd":"/src/app","hasConversation":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	n.cursor.mu.Lock()
-	n.cursor.at = time.Time{}
-	n.cursor.mu.Unlock()
+	n.cursor.history.ResetScanTime()
 	if r := rowsByID(n.cursorOfflineRows(nil))[id]; r.Title != "CLI prompt" {
 		t.Fatalf("title from the first prompt: %q", r.Title)
 	}

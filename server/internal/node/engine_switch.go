@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/secgate"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -562,6 +562,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	n.mu.Lock()
 	if n.panes[pane] == c.id {
 		delete(n.panes, pane)
+		n.readonlyRegistryLocked().RevokePane(pane)
 	}
 	if n.codexStarting == nil {
 		n.codexStarting = map[string]bool{}
@@ -581,13 +582,7 @@ func (n *Node) watchLateCodex(c *engineCarry, prompt string) {
 	n.firstWait.Add(1)
 	go func() {
 		defer n.firstWait.Done()
-		defer func() {
-			n.mu.Lock()
-			delete(n.codexStarting, pane)
-			n.mu.Unlock()
-			looked()
-			n.notifySessions()
-		}()
+		defer func() { n.mu.Lock(); delete(n.codexStarting, pane); n.mu.Unlock(); looked(); n.notifySessions() }()
 		ctx, cancel := context.WithTimeout(context.Background(), lateCodexWait)
 		defer cancel()
 		for ctx.Err() == nil && !n.paneAtShell(ctx, pane) {
@@ -900,7 +895,7 @@ const stretchGrace = 2 * time.Minute
 
 // --- modelswitch compatibility aliases ---
 // Compact compatibility aliases for the engine/launcher rule core sunk into
-// agentexec/modelswitch. The node root keeps the shell/process helpers and the
+// node/agentexec/modelswitch. The node root keeps the shell/process helpers and the
 // Node orchestration; these names preserve every existing call site and the
 // white-box test surface without copying the implementations back.
 var (

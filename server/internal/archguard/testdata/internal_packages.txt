@@ -219,7 +219,6 @@ internal/assistant/memoryquality legacy
 internal/assistant/memoryread legacy
 internal/assistant/memrecall legacy
 internal/assistant/missingreply legacy
-internal/assistant/modeleval legacy
 internal/assistant/models legacy
 internal/assistant/modruntime legacy
 internal/assistant/nativearchive legacy
@@ -241,6 +240,7 @@ internal/assistant/outboundscan legacy
 internal/assistant/outboundtext legacy
 internal/assistant/outboundvoice legacy
 internal/assistant/overviewdigest legacy
+internal/assistant/overviewoutline core-capability direction question outline for the Overview (store-backed tree, explicit read state, owner-editable summarization prompt); proposed in issue-38708, pending Core owner approval in its PR
 internal/assistant/ownconfig legacy
 internal/assistant/owndb legacy
 internal/assistant/ownercard legacy
@@ -428,7 +428,6 @@ internal/guestworkspace legacy
 internal/healthhost legacy
 internal/herdr legacy
 internal/herdrcore legacy
-internal/hooks legacy
 internal/host legacy
 internal/hub legacy
 internal/hubcli legacy
@@ -457,7 +456,6 @@ internal/linkwire legacy
 internal/localpath legacy
 internal/localport legacy
 internal/lookmedia legacy
-internal/machineops legacy
 internal/mailwire legacy
 internal/manager legacy
 internal/managercli legacy
@@ -472,6 +470,7 @@ internal/meetingsession core-capability domain-neutral meeting-session hot-state
 internal/meetingsessionwire core-capability domain-neutral meeting-session contract and frozen settings rows split from the recording and assistant books in issue #34719 Wave B
 internal/meetingwire legacy
 internal/memguard legacy
+internal/memorybridge core-capability domain-neutral authorized-space tension brief read and idempotent discussion-feedback sink over the existing memory-source methods; proposed in issue-38894, pending Core owner approval in its PR
 internal/memtrim legacy
 internal/modapi legacy
 internal/modelhttp legacy
@@ -498,6 +497,7 @@ internal/node/computerport refactor-split Wave 8 P2 W8-2a (#33387) strongly type
 internal/node/echomatch legacy
 internal/node/engineport legacy
 internal/node/execpolicy refactor-split Wave 10 W10-2a (#33387) re-home device-plane execution policy leaf domain under internal/node
+internal/node/hooks refactor-split Wave 10 W10-2f (#33387) re-home the hook receipt, wire, read-only guard and report-index execution domain from internal/hooks under internal/node
 internal/node/hubwatch legacy
 internal/node/imessageport legacy
 internal/node/iphoneport legacy
@@ -505,6 +505,7 @@ internal/node/larkgate refactor-split mechanically re-homed the Lark gate engine
 internal/node/larkgateport legacy
 internal/node/launchhook legacy
 internal/node/localext refactor-split coarse Node local-extension domain (#33387 W8-1b) absorbing the former node/mcpcatalog MCP discovery catalog and node/memoryselect guest memory selector, plus the node root skill/memory/MCP/plugin pure cores
+internal/node/machineops refactor-split relocated the whole machine operations domain (root plus displays, doctor, local, machinesexec and probe) from internal/machineops into the node namespace in W10-2 (#33387)
 internal/node/mcpcatalog refactor-split extracted the zero-Persona-MCP startup predicate and bounded idle-rebuild state from the node root and consolidated the former claudediscovery package so the direct-child count does not grow (#35329)
 internal/node/modelrunreg refactor-split extracted the stateless claude/codex/agy ModelInvoker adapters and registry assembly from the node root modelrun dispatch
 internal/node/netdiag refactor-split coarse network and machine-diagnostics domain (#33387 W8-1c) absorbing the former node/machdiag diagnosis/cleanup catalog and node/tailcatnode tailcat reader, plus the node root port/proxy/expose/tunnel/health/doctor pure cores
@@ -514,6 +515,7 @@ internal/node/runtimeextras legacy
 internal/node/runtimerelay core-capability W7-2b (#33387) per-plugin 0600 runtime.sock relay, short-lived run tickets and ext-namespace identity extracted so the node root stays line-neutral
 internal/node/screenport legacy
 internal/node/secgate refactor-split coarse security-gate domain (#33387 W8-1d) absorbing the read-only command classifier from node/readonlyguard, the visualization fragment guard from node/vizguard, and the pure secret-redaction engine from the node root (secretenv scrub core)
+internal/node/sessionexec refactor-split Wave 10 W10-2g (#33387) re-home the session execution root with its assistant, goal-pause and transcript-tail packages under internal/node
 internal/node/sessionsearch legacy
 internal/node/startreceipt refactor-split extracted the Agent start receipt store from the node root start_idempotency.go in issue-33341
 internal/node/steerrest legacy
@@ -572,7 +574,6 @@ internal/scriptnotify refactor-split extracted script notification decoding, bod
 internal/secretkey legacy
 internal/secretref refactor-split Wave 8 P2 W8-2a (#33387) pure secret-provider reference scheme parsing extracted from internal/extension so the computer-use nodebrowser module shares the rule through a leaf library
 internal/selfprofile legacy
-internal/sessionexec legacy
 internal/sessionhandoff legacy
 internal/sessionhistory legacy
 internal/sessionhost legacy

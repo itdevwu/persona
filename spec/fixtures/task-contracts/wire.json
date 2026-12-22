@@ -101,6 +101,81 @@
       }
     },
     {
+      "name": "working and needs-you tasks that say why and what they ask (#38669)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {
+          "tasks": [
+            {
+              "id": "task-4",
+              "manager": "assistant",
+              "title": "Add a refund lookup API",
+              "phase": "working",
+              "updated_at": "2026-01-12T08:10:00Z",
+              "working": {"reason": "starting", "since": "2026-01-12T08:09:48Z"}
+            },
+            {
+              "id": "task-5",
+              "manager": "assistant",
+              "title": "Translate the help pages",
+              "phase": "working",
+              "updated_at": "2026-01-12T08:05:00Z",
+              "working": {"reason": "running"}
+            },
+            {
+              "id": "task-6",
+              "manager": "assistant",
+              "title": "Update the release notes",
+              "phase": "working",
+              "updated_at": "2026-01-12T08:00:00Z",
+              "working": {"reason": "reviewing", "since": "2026-01-12T07:59:00Z"}
+            },
+            {
+              "id": "task-7",
+              "manager": "assistant",
+              "title": "Migrate the settings page",
+              "phase": "needs_you",
+              "updated_at": "2026-01-12T07:50:00Z",
+              "ask_pending": true,
+              "needs": {"kind": "plan", "since": "2026-01-12T07:47:00Z"}
+            }
+          ],
+          "counts": {"open": 4, "closed": 0, "needs_you": 1}
+        }
+      }
+    },
+    {
+      "name": "a subtask the owner has looked at, and its parent (#39005)",
+      "schema": "task-core",
+      "expected": {
+        "definition": "TaskList",
+        "value": {
+          "tasks": [
+            {
+              "id": "task-9",
+              "manager": "assistant",
+              "title": "Book the van",
+              "phase": "done",
+              "updated_at": "2026-01-12T09:20:00Z",
+              "done_at": "2026-01-12T09:20:00Z",
+              "seen_at": "2026-01-12T09:45:00Z",
+              "part_of": "task-8"
+            },
+            {
+              "id": "task-8",
+              "manager": "assistant",
+              "title": "Move house",
+              "phase": "idle",
+              "updated_at": "2026-01-12T09:00:00Z",
+              "idle": {"reason": "not_started"}
+            }
+          ],
+          "counts": {"open": 1, "closed": 1, "needs_you": 0}
+        }
+      }
+    },
+    {
       "name": "a task blocked by another, named by its title (#26743)",
       "schema": "task-core",
       "expected": {
@@ -229,7 +304,8 @@
               "phase": "idle",
               "updated_at": "2026-01-12T08:00:00Z",
               "idle": {"reason": "stopped"},
-              "priority": "low"
+              "priority": "low",
+              "failed_start_superseded": false
             },
             {
               "id": "task-p4",

@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"net/http"
 	"slices"
 	"strconv"
@@ -330,7 +331,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	conversationGroups, groupsErr := convtags.NormalizeGroups(in.ConversationGroups)
-	conversationOrder, orderErr := normalizeConversationOrder(in.ConversationOrder)
+	conversationOrder, orderErr := convpins.NormalizeConversationOrder(in.ConversationOrder, validSessionID)
 	if orderErr = cmp.Or(groupsErr, orderErr); orderErr != nil {
 		apierr.Write(w, http.StatusBadRequest, orderErr)
 		return
@@ -338,7 +339,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	var leaderOrder []string
 	if in.LeaderOrder != nil {
 		var leaderOrderErr error
-		leaderOrder, leaderOrderErr = normalizeLeaderOrder(*in.LeaderOrder)
+		leaderOrder, leaderOrderErr = convpins.NormalizeLeaderOrder(*in.LeaderOrder, validSessionID)
 		if leaderOrderErr != nil {
 			apierr.Write(w, http.StatusBadRequest, leaderOrderErr)
 			return
@@ -521,7 +522,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		apierr.Write(w, http.StatusBadRequest, errors.New("archive_closed_days must be 0–3650"))
 		return
 	}
-	if err := validateAgentNamingSettings(in.Settings); err != nil {
+	if err := agentnaming.ValidateSettings(in.Settings.AgentAutoNamingMax, in.Settings.AgentAutoNamingIntervalHours); err != nil {
 		apierr.Write(w, http.StatusBadRequest, err)
 		return
 	}
@@ -1065,6 +1066,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		s.todoRevisionChanged()
 	}
 	strengthAtlasChanged := settings.BoolOn(beforeTodoSettings.HealthStrengthAtlas) != settings.BoolOn(saved.HealthStrengthAtlas)
+	sidebarDerivedNavChanged := saved.on(featurechannel.FeatureSidebarDerivedNav()) != beforeTodoSettings.on(featurechannel.FeatureSidebarDerivedNav())
 	if notify || strengthAtlasChanged || retentionTouched || todoProjectionChanged || leadersReordered || saved.todosV2AutoSeenMode() != beforeTodoSettings.todosV2AutoSeenMode() ||
 		saved.todosV2QuietHours() != beforeTodoSettings.todosV2QuietHours() ||
 		saved.todosV2DigestWindowMinutes() != beforeTodoSettings.todosV2DigestWindowMinutes() ||
@@ -1076,8 +1078,7 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		saved.collaborationRolesOn() != beforeTodoSettings.collaborationRolesOn() ||
 		settings.VisualAnswersChanged(beforeTodoSettings.VisualAnswersDensity, saved.VisualAnswersDensity, beforeTodoSettings.IntelligentUIV1, saved.IntelligentUIV1, beforeTodoSettings.VisualAnswersLane2B, saved.VisualAnswersLane2B) ||
 		settings.BoolOn(saved.WorktreeBuildCache) != settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) ||
-		settings.BoolOn(saved.SidebarDerivedNav) != settings.BoolOn(beforeTodoSettings.SidebarDerivedNav) ||
-		saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() || saved.FeatureChannel != beforeTodoSettings.FeatureChannel {
+		sidebarDerivedNavChanged || (beforeTodoSettings.SidebarDerivedNav == nil) != (saved.SidebarDerivedNav == nil) || saved.supervisedTasksQuietUnreadOn() != beforeTodoSettings.supervisedTasksQuietUnreadOn() || saved.FeatureChannel != beforeTodoSettings.FeatureChannel {
 		broadcastSettingsChanged(ctx, s)
 	}
 	if agyIdleAutoCompactOf(beforeTodoSettings) != agyIdleAutoCompactOf(saved) {
@@ -1086,8 +1087,8 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 	if settings.BoolOn(beforeTodoSettings.WorktreeBuildCache) != settings.BoolOn(saved.WorktreeBuildCache) {
 		s.logf("assistant: worktree_build_cache changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.WorktreeBuildCache), settings.BoolOn(saved.WorktreeBuildCache), r.Header.Get("X-Persona-Client"))
 	}
-	if settings.BoolOn(beforeTodoSettings.SidebarDerivedNav) != settings.BoolOn(saved.SidebarDerivedNav) {
-		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", settings.BoolOn(beforeTodoSettings.SidebarDerivedNav), settings.BoolOn(saved.SidebarDerivedNav), r.Header.Get("X-Persona-Client"))
+	if sidebarDerivedNavChanged {
+		s.logf("assistant: sidebar_derived_nav changed: %t -> %t (route=PUT /api/v1/assistant client=%q)", beforeTodoSettings.on(featurechannel.FeatureSidebarDerivedNav()), saved.on(featurechannel.FeatureSidebarDerivedNav()), r.Header.Get("X-Persona-Client"))
 	}
 	s.settingsChanged(ctx)
 	if schedulesPausedOf(beforeTodoSettings) != schedulesPausedOf(saved) {

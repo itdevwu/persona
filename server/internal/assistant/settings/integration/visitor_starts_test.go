@@ -144,10 +144,13 @@ func TestVisitorStartsRunOnAnyRuntime(t *testing.T) {
 	})
 }
 
-// While the origins and larkx's book cannot be read, no start whose tree cannot be told is made, on Claude or on a
-// runtime that picks its own id: the owner's Start of a visitor's planned task and of their own is refused with nothing
-// started. Once they read, a retry starts each, the visitor's and the owner's as they are.
-func TestVisitorPlansWaitOutAnOutage(t *testing.T) {
+// While the origins and larkx's session table cannot be read, a visitor's Claude plan whose parent is already in the
+// visitor-starts book still starts with visitor=true under the hub's id; a start whose tree cannot be confirmed
+// (owner-claude, owner-codex) is refused retryably without marking an owner session as visitor or poisoning launcher
+// health, and a visitor's codex plan is refused retryably, as the id codex picks could not be told from a session already
+// there. Once the books read again, retrying starts the visitor's Codex Agent marked and the owner's Claude and Codex
+// Agents unmarked.
+func TestVisitorPlansStartedDuringAnOutageAreKeptOrRefused(t *testing.T) {
 	w := newVisitorWorld(t)
 	plan := func(session, title, launcher string) string {
 		out, refused := w.on(session, session, true).Call("task_plan", `{"tasks":[{"title":"`+title+`","prompt":"Read the `+title+` report","machine":"server",`+
@@ -195,17 +198,34 @@ func TestVisitorPlansWaitOutAnOutage(t *testing.T) {
 			t.Fatalf("the plan %s neither started nor was refused", title)
 		}
 	}
-	for title := range plans {
-		if agents[title] != "" || !strings.Contains(refusals[title], "try again") {
-			t.Errorf("%s during the outage: started %q, refused %q", title, agents[title], refusals[title])
+	if agents["visitor-claude"] == "" || refusals["visitor-claude"] != "" {
+		t.Errorf("visitor-claude during the outage: started %q, refused %q", agents["visitor-claude"], refusals["visitor-claude"])
+	}
+	if agents["visitor-codex"] != "" || !strings.Contains(refusals["visitor-codex"], "try again") {
+		t.Errorf("visitor-codex during the outage: started %q, refused %q", agents["visitor-codex"], refusals["visitor-codex"])
+	}
+	for _, title := range []string{"owner-claude", "owner-codex"} {
+		if agents[title] != "" || !(strings.Contains(refusals[title], "try again") || strings.Contains(refusals[title], "retry")) {
+			t.Errorf("%s during the outage: started %q, refused %q (want retryable refusal without marking)", title, agents[title], refusals[title])
 		}
 	}
 	down.down.Store(false)
-	w.restart(w.db)
-	for title := range plans {
+	for _, title := range []string{"visitor-codex", "owner-claude", "owner-codex"} {
 		w.serve("POST", "/api/v1/todos/"+todo(title).ID+"/retry", nil)
-		if !pollGuidedUntil(time.Minute, func() bool { agents[title] = started(title); return agents[title] != "" }) {
-			t.Fatalf("%s did not start once the books read: %q", title, todo(title).StartError)
+		if !pollGuidedUntil(time.Minute, func() bool {
+			agents[title] = started(title)
+			return agents[title] != ""
+		}) {
+			t.Errorf("%s did not start once the books read: %q", title, todo(title).StartError)
+		}
+	}
+	for _, p := range w.hub.agentStarts() {
+		cwd, _ := p["cwd"].(string)
+		if strings.Contains(cwd, "/visitor-c") && p["visitor"] != true {
+			t.Errorf("%s missing visitor=true: %+v", cwd, p)
+		}
+		if strings.Contains(cwd, "/owner-c") && p["visitor"] != nil {
+			t.Errorf("%s unexpectedly marked visitor: %+v", cwd, p)
 		}
 	}
 	w.closeTodos(w.full)
@@ -213,8 +233,8 @@ func TestVisitorPlansWaitOutAnOutage(t *testing.T) {
 	if c := w.on("the visitor's Agent", agents["visitor-claude"], false); !refusedMail(w, c) {
 		t.Errorf("%s %q ran mail_list", c.Who, agents["visitor-claude"])
 	}
-	if !ranMail(w.on("the owner's Agent", agents["owner-claude"], false)) {
-		t.Errorf("the owner's Agent %q lost mail_list", agents["owner-claude"])
+	if out, refused := w.on("the owner's Agent started after recovery", agents["owner-claude"], false).Call("mail_list", `{}`); refused {
+		t.Errorf("the owner's Agent started after recovery: %s", out)
 	}
 }
 

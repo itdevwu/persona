@@ -639,8 +639,8 @@ end to end in `integrations/dsh/e2e/assistant.mjs`.
 | Antigravity CLI (`antigravity`) | `integrations/antigravity/companion.mjs`: companion process; reads CLI transcripts and runs terminal-less Agent and assistant sessions through `agy acp` | "Antigravity CLI" below |
 | Antigravity Desktop (`antigravity-desktop`) | `integrations/antigravity/desktop.mjs`: embedded `persona-antigravity-runtime` desktop companion, auto-supervised on macOS by `personad` via `server/internal/node/agydesktopbridge.go` while Antigravity Desktop is running and no external desktop companion is connected | "Antigravity Desktop (macOS)" below |
 | Managed Agents (`managed-agents`, configurable) | `integrations/managed-agents/companion.mjs`: standalone companion for Volcengine Ark Managed Agents and compatible endpoints (cloud or self-hosted, the user's own key); reads sessions over the REST API, sends, interrupts, starts, and answers tool confirmations and question / plan tools on the phone; `--listen` makes it a daemon | `docs/integrations/managed-agents.md` |
-| Cursor CLI (`cursor-cli`) | Built into the node (`server/internal/agentexec/cursor/cursor_history.go`) once Cursor is switched on for the computer; `integrations/cursor-cli/companion.mjs` remains the optional companion that adds Herdr Core follow-ups | [Cursor CLI history](#cursor-cli-history) |
-| Cursor ACP (`cursor-acp`) | Built into `RuntimeHost` (`server/internal/agentexec/cursor/cursoracp_bridge.go`) over `net.Pipe()`; default start path for Persona-started Cursor sessions via `cursor-agent acp`, with on-demand `session/load` recovery, hub-side `KeepAlways` approvals, plan cards, and question cards | [Cursor ACP](#cursor-acp) |
+| Cursor CLI (`cursor-cli`) | Built into the node (`server/internal/node/agentexec/cursor/cursor_history.go`) once Cursor is switched on for the computer; `integrations/cursor-cli/companion.mjs` remains the optional companion that adds Herdr Core follow-ups | [Cursor CLI history](#cursor-cli-history) |
+| Cursor ACP (`cursor-acp`) | Built into `RuntimeHost` (`server/internal/node/agentexec/cursor/cursoracp_bridge.go`) over `net.Pipe()`; default start path for Persona-started Cursor sessions via `cursor-agent acp`, with on-demand `session/load` recovery, hub-side `KeepAlways` approvals, plan cards, and question cards | [Cursor ACP](#cursor-acp) |
 | echo (example) | `integrations/runtime-sdk/examples/echo-runtime.mjs` (with `--listen <port>` it's a daemon) | "Minimal example" in this doc, `docs/integrations/daemons.md` |
 
 ### Separate task follow-up instructions
@@ -674,7 +674,7 @@ Its translated explanation asks the owner to enable the account feature with the
 
 Persona-started Cursor sessions default to Cursor's stdio Agent Client Protocol (`cursor-agent acp`)
 through an in-process `RuntimeHost` bridge connected over `net.Pipe()`
-(`server/internal/agentexec/cursor/cursoracp_bridge.go`, `cursoracp_protocol.go`, `cursoracp_history.go`,
+(`server/internal/node/agentexec/cursor/cursoracp_bridge.go`, `cursoracp_protocol.go`, `cursoracp_history.go`,
 `cursoracp_interactions.go`, `cursoracp_route.go`). Manually opened terminal Cursor sessions continue
 to use terminal panes, hooks, and the disk history reader below.
 
@@ -710,6 +710,19 @@ to use terminal panes, hooks, and the disk history reader below.
     replying `accepted` (with post-plan mode switching) or `rejected` with the user's feedback.
   - `_cursor/ask_question` (and `cursor/ask_question`) renders a `proto.IxQuestion` card; the bridge
     also handles Cursor's `session/request_permission` fallback carrying `__ask_question_skip__`.
+- **Context observation (`preCompact`) and ~75% early warning.** Cursor ACP exposes no compact RPC and
+  reports no per-turn token usage; Cursor auto-summarizes server-side around **90%** of the context
+  window within the same `sessionId`. Persona therefore adds `preCompact` to its report-only entries in
+  `~/.cursor/hooks.json` (`server/internal/node/agentexec/cursor/cursorhooks.go`, `server/internal/nodeclient/cursorhook.go`;
+  the same `cursor-hooks.off` opt-out and `personad node cursor-hooks [status|install|uninstall]` CLI
+  apply). Unlike pane events, `preCompact` accepts pane-less ACP workers and routes directly by
+  `conversation_id`, persisting the latest per-conversation snapshot under
+  `<node-dir>/run/cursor-precompact-snapshots.json` (`server/internal/node/agentexec/cursor/cursor_precompact_store.go`). Between
+  compactions, the bridge (`server/internal/node/agentexec/cursor/cursor_context.go`) estimates context usage
+  from session items, calibrates the estimator against `PreCompact` ground truth (`context_tokens`,
+  `context_window_size`), publishes `context_tokens` / `context_window` on the session row, and emits a
+  one-shot system notice at **75%** (independent of Claude/Codex's 85% `ContextNearlyFullShare`) noting
+  that Cursor will auto-summarize around 90%. The warning gate resets after compaction or in a new session.
 
 ### Cursor CLI history
 
@@ -742,13 +755,13 @@ runtime that lists the session. A conversation therefore appears once.
 
 A Cursor CLI that herdr runs in a pane is listed under its native conversation id (`cursor-cli-<uuid>`) once known,
 falling back to the pane's placeholder id (`cursor-<pane>`, aliased automatically once upgraded) only until linked
-(`server/internal/agentexec/cursor/cursor_pane.go`, `placement.go`). The node reads the linked transcript like a stored one whether
+(`server/internal/node/agentexec/cursor/cursor_pane.go`, `placement.go`). The node reads the linked transcript like a stored one whether
 or not Cursor's history is switched on: Persona started the pane, or the person runs it in a pane Persona shows. Because
 the live pane uses `cursor-cli-<uuid>` directly (and excludes it from `sessions.history`), the conversation is one row.
 
 - **Hooks.** The node keeps report-only entries in Cursor's user hooks file, `~/.cursor/hooks.json`
-  (`server/internal/agentexec/cursor/cursorhooks.go`): `<binary> hook --cursor <event>` for sessionStart, beforeSubmitPrompt,
-  beforeShellExecution, beforeMCPExecution, postToolUse, stop and sessionEnd, each with a 5-second timeout. It writes
+  (`server/internal/node/agentexec/cursor/cursorhooks.go`): `<binary> hook --cursor <event>` for sessionStart, beforeSubmitPrompt,
+  beforeShellExecution, beforeMCPExecution, postToolUse, stop, sessionEnd and preCompact, each with a 5-second timeout. It writes
   them asynchronously when Cursor is enabled for this computer (Cursor CLI history is switched on or a Cursor launcher
   is configured) and Cursor is installed, or right before each Persona Cursor start, merging with the person's entries
   (kept as they are, in order; Persona's are told apart by their command). `cursor-hooks.off` in the node's directory
@@ -1202,7 +1215,7 @@ whole. `SYSTEM_MESSAGE` steps without that header, such as agy's injected "Remin
 notices never carry `wake`: when one wakes the agent after its reply, the generic `wake` notice described below still
 opens the new exchange with the resumed step, because a client may already hold the earlier notice. `invoke_subagent`
 cards take their description from `toolSummary`, else `Role`, else `TypeName`, and their prompt from `Subagents`,
-else `Prompt`. Panes read by the node (`server/internal/agentexec/agy/transcript/transcript.go`) do not map these yet.
+else `Prompt`. Panes read by the node (`server/internal/node/agentexec/agy/transcript/transcript.go`) do not map these yet.
 
 The companion can release the foreground while agy holds a native ACP prompt open. It can verify a streamed reply
 against the export after five seconds when the worker has background work, or use the verified export after ten
@@ -1439,7 +1452,7 @@ and the keychain item's dates for the same account, and stamping those replaced 
 companion reads the item's dates without its secret, and reads the secret (`-w`) only after the dates changed; it keeps
 only the hash. A secret that cannot be read falls back to `cdat` initially and recovers once `-w` succeeds; while `cdat`
 is unchanged, transient `-w` read failures preserve an already-resolved identity without advancing the cached dates and retry `-w` after a bounded cooldown (60 seconds). The warm model.run worker's key uses the same
-identity (`server/internal/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/launchercheck.go`). The
+identity (`server/internal/node/agentexec/agy/account.go`; the node-only GOOS/keychain composition `agyEffectiveSignInStamp` lives in `server/internal/node/launchercheck.go`). The
 companion compares the stamp every 15 seconds while a process runs and before each call; a change makes the processes
 that started under the old stamp stale. A sign-in error such as "please sign in" marks the affected channel's
 processes stale at most once every five minutes. "Verification Required" only marks the reporting process.
@@ -1449,6 +1462,11 @@ reaper as soon as it is idle (no lease, request, permission card, running turn o
 next call that finds it idle; it is never replaced under a running turn. Interactive `agy` sessions in a terminal that
 are still on the old account keep writing it back; that is the CLI's behavior, and Persona follows whatever the CLI is
 signed in with at the time.
+
+For enforced read-only, Assistant write-boundary, Inbox and Guest workers, the companion supplies its own
+`--settings` before `acp`. It removes inherited settings, mode and skip-permissions options from the worker arguments,
+including single-dash and inline forms. Other options such as `--sandbox` stay in place. Ordinary workers keep their
+original arguments. Enforced read-only still requires a separate worker with the node's OS sandbox.
 
 Idle sessions can switch model, thinking level and permission mode through ACP. Native configuration updates determine
 the displayed model and effort. Each accepted field is published even if another field fails, and failures reach the caller.
@@ -1629,6 +1647,33 @@ the checkpoint. A runtime without checkpoint notifications releases waiting inpu
 a compaction close to the model's hard limit: one the node starts at an Assistant conversation's turn end below it
 lets input reach the queue at once, before the checkpoint (#35565;
 see `docs/assistant/assistant.md`, "Antigravity idle compaction").
+
+For a task already loaded on a local Antigravity ACP worker, `capabilities.idle_compact_if_full` lets
+`agent_send` and wait wakes request checked compaction with both `compact_if_full: true` and
+`require_idle_compact: true` on `session.send`. Without that announcement, managers send ordinary task input.
+Older managers send only `compact_if_full` on nearly full wakes. That flag alone remains best effort on Agy,
+including terminal panes and busy tasks. The companion confirms it has the worker and the node checks
+ownership and safe idle state. Older nodes or companions, remote agents, terminal panes, unmanaged
+sessions, tasks with a pending model change or a remapped rewind history, and busy or stopped tasks
+omit the capability. Ordinary sends keep their existing behavior.
+This capability grants neither a deferred send nor a resume.
+
+Under the input lock the node checks usage again. Below 85% or without a known window it sends directly.
+At 85% or above, it shares the idle compaction quota, cooldown and concurrency limit but skips the idle timer.
+The silent maintenance prompt carries a fresh `compaction_generation`. Only its matching
+`session.compaction.settled` with `generation`, `checkpoint: true` and no error allows delivery.
+Before writing the prompt, the companion reads the native trajectory tail on the loaded worker with
+`disableRehydration`. It starts at the last exported step so it can count native steps still waiting for
+export. An empty or partial response fails closed. Polling and settlement both require a completed checkpoint
+on the same history branch, past both boundaries, with a creation time at or after the prompt write began.
+A missing or ambiguous timestamp cannot authorize delivery.
+
+Both requests pin the worker, child process and loaded session through the actual ACP write. The final
+`session.send` carries `require_idle: true`, the original client message ID and, after compaction,
+`require_compaction_generation`. Only the loaded session that proved that generation can consume it.
+Compaction invalidates the Persona tool receipt. The companion can renew it with `session/resume` on
+that same live process with unchanged settings. It cannot start a replacement, reload an evicted session
+or replay a rejected prompt. A refusal before the write returns `compact_failed` with `delivered: "none"`.
 
 The prompt can stay open after the checkpoint, for example when a restart notice wakes the model and it leaves a
 background command running. Once exported work follows the checkpoint, the queued messages are steered into

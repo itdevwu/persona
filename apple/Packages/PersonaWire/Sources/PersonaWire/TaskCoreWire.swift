@@ -240,6 +240,167 @@ public nonisolated struct CoreTaskIdle: Codable, Hashable, Sendable {
     }
 }
 
+/// Why a working task is working (#38669). starting: its Agent is being started; running: an Agent, or Persona
+/// itself, works on it now; background: its Agent waits on its own background work; reviewing: its Agent reported the
+/// work done and the supervisor is checking it.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum CoreTaskWorkingReason: Codable, Hashable, Sendable {
+    case starting
+    case running
+    case background
+    case reviewing
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [CoreTaskWorkingReason] = [.starting, .running, .background, .reviewing]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "starting": self = .starting
+        case "running": self = .running
+        case "background": self = .background
+        case "reviewing": self = .reviewing
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .starting: "starting"
+        case .running: "running"
+        case .background: "background"
+        case .reviewing: "reviewing"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("CoreTaskWorkingReason", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// Why a working task is working, worked out by the manager from the same view as the phase.
+public nonisolated struct CoreTaskWorking: Codable, Hashable, Sendable {
+    public var reason: CoreTaskWorkingReason
+    /// Since when: when the Agent began starting or went to the background, or when its report came in for review.
+    /// Absent while it runs (what it last did is its session's own activity) and when nothing says.
+    public var since: String?
+
+    public init(reason: CoreTaskWorkingReason = .unknown(""), since: String? = nil) {
+        self.reason = reason
+        self.since = since
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case reason
+        case since
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.reason = try c.decode(CoreTaskWorkingReason.self, forKey: .reason)
+        self.since = try c.decodeIfPresent(String.self, forKey: .since)
+    }
+}
+
+/// What a needs_you task asks of the owner (#38669), the kinds of the To-dos view's asks (todo-view.schema.json
+/// OwnerAskKind). The task's own asks: decision, verify (check the result), retry (a start that failed), signin,
+/// steps_proposed, duplicate. Its Agent's asks: question, plan (approve its plan), tool (approve a tool), secret,
+/// form. A kind the manager does not know leaves needs out.
+/// A value this app does not know decodes to .unknown with the raw value, and encodes back as it came.
+public nonisolated enum CoreTaskNeedsKind: Codable, Hashable, Sendable {
+    case decision
+    case verify
+    case retry
+    case signin
+    case stepsProposed
+    case duplicate
+    case question
+    case plan
+    case tool
+    case secret
+    case form
+    /// A value this app does not know, kept as it came.
+    case unknown(String)
+
+    public static let all: [CoreTaskNeedsKind] = [.decision, .verify, .retry, .signin, .stepsProposed, .duplicate, .question, .plan, .tool, .secret, .form]
+
+    public init(rawValue: String) {
+        switch rawValue {
+        case "decision": self = .decision
+        case "verify": self = .verify
+        case "retry": self = .retry
+        case "signin": self = .signin
+        case "steps_proposed": self = .stepsProposed
+        case "duplicate": self = .duplicate
+        case "question": self = .question
+        case "plan": self = .plan
+        case "tool": self = .tool
+        case "secret": self = .secret
+        case "form": self = .form
+        default: self = .unknown(rawValue)
+        }
+    }
+
+    public var rawValue: String {
+        switch self {
+        case .decision: "decision"
+        case .verify: "verify"
+        case .retry: "retry"
+        case .signin: "signin"
+        case .stepsProposed: "steps_proposed"
+        case .duplicate: "duplicate"
+        case .question: "question"
+        case .plan: "plan"
+        case .tool: "tool"
+        case .secret: "secret"
+        case .form: "form"
+        case .unknown(let raw): raw
+        }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        self.init(rawValue: raw)
+        if case .unknown = self { TaskCoreWireDefects.unknownEnum?("CoreTaskNeedsKind", raw) }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
+}
+
+/// What a needs_you task asks of the owner: its most urgent ask, the first the To-dos view lists.
+public nonisolated struct CoreTaskNeeds: Codable, Hashable, Sendable {
+    public var kind: CoreTaskNeedsKind
+    /// When the ask began. Absent when nothing stored says.
+    public var since: String?
+
+    public init(kind: CoreTaskNeedsKind = .unknown(""), since: String? = nil) {
+        self.kind = kind
+        self.since = since
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case kind
+        case since
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.kind = try c.decode(CoreTaskNeedsKind.self, forKey: .kind)
+        self.since = try c.decodeIfPresent(String.self, forKey: .since)
+    }
+}
+
 /// The task's priority level. The todos.priority column stores only the empty string (the normal default), high or
 /// low (constraint todos_priority_known); the write parser also accepts the explicit alias normal and folds it to the
 /// empty string. The projection maps the empty stored value to the zero value so the field is omitted, and maps a
@@ -296,6 +457,12 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// Why the task is idle, on an idle task when the manager knows. Absent on other phases and from older managers:
     /// a client then shows the phase alone.
     public var idle: CoreTaskIdle?
+    /// Why the task is working, on a working task. Absent on other phases and from older managers: a client then
+    /// shows the phase alone.
+    public var working: CoreTaskWorking?
+    /// What the task asks of the owner, on a needs_you task whose ask is known. Absent on other phases and from older
+    /// managers: a client then shows the phase alone.
+    public var needs: CoreTaskNeeds?
     /// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
     public var rolePipeline: RolePipelineSummary?
     /// When the task was created. Absent when the stored row does not carry a creation time.
@@ -306,6 +473,12 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     public var cancelledAt: String?
     /// The task's due time; absent when no due time is set.
     public var dueAt: String?
+    /// When the owner last looked, as TaskWritten.seen_at. Absent while unseen, and from older managers, which cannot
+    /// say either way.
+    public var seenAt: String?
+    /// The parent task's id, on a subtask only. Absent on other tasks, from older managers, and for an extension's
+    /// token that is not shown the parent. The parent may be on another page, or deleted since.
+    public var partOf: TaskID?
     /// The slug of the project the task belongs to; absent when it belongs to no project.
     public var project: String?
     /// The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the
@@ -322,8 +495,12 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
     /// The projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string
     /// through.
     public var priority: CoreTaskPriority?
+    /// Authoritative superseded state for an uncancelled failed-start row, including a cold row with both done_at and
+    /// start_error. Present only when start_error is present; absent from older managers, whose clients must retain
+    /// the legacy detail fallback.
+    public var failedStartSuperseded: Bool?
 
-    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil) {
+    public init(id: TaskID = TaskID(""), manager: TaskManagerID = TaskManagerID(""), title: TaskTitle = TaskTitle(""), phase: CoreTaskPhase = .unknown(""), updatedAt: String = "", wait: CoreTaskWait? = nil, idle: CoreTaskIdle? = nil, working: CoreTaskWorking? = nil, needs: CoreTaskNeeds? = nil, rolePipeline: RolePipelineSummary? = nil, createdAt: String? = nil, doneAt: String? = nil, cancelledAt: String? = nil, dueAt: String? = nil, seenAt: String? = nil, partOf: TaskID? = nil, project: String? = nil, effectiveDirectionId: ConversationID? = nil, effectiveDirectionName: String? = nil, askPending: Bool? = nil, quiet: Bool? = nil, priority: CoreTaskPriority? = nil, failedStartSuperseded: Bool? = nil) {
         self.id = id
         self.manager = manager
         self.title = title
@@ -331,17 +508,22 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.updatedAt = updatedAt
         self.wait = wait
         self.idle = idle
+        self.working = working
+        self.needs = needs
         self.rolePipeline = rolePipeline
         self.createdAt = createdAt
         self.doneAt = doneAt
         self.cancelledAt = cancelledAt
         self.dueAt = dueAt
+        self.seenAt = seenAt
+        self.partOf = partOf
         self.project = project
         self.effectiveDirectionId = effectiveDirectionId
         self.effectiveDirectionName = effectiveDirectionName
         self.askPending = askPending
         self.quiet = quiet
         self.priority = priority
+        self.failedStartSuperseded = failedStartSuperseded
     }
 
     enum CodingKeys: String, CodingKey {
@@ -352,17 +534,22 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         case updatedAt = "updated_at"
         case wait
         case idle
+        case working
+        case needs
         case rolePipeline = "role_pipeline"
         case createdAt = "created_at"
         case doneAt = "done_at"
         case cancelledAt = "cancelled_at"
         case dueAt = "due_at"
+        case seenAt = "seen_at"
+        case partOf = "part_of"
         case project
         case effectiveDirectionId = "effective_direction_id"
         case effectiveDirectionName = "effective_direction_name"
         case askPending = "ask_pending"
         case quiet
         case priority
+        case failedStartSuperseded = "failed_start_superseded"
     }
 
     public init(from decoder: Decoder) throws {
@@ -374,17 +561,22 @@ public nonisolated struct TaskSummary: Codable, Hashable, Sendable {
         self.updatedAt = try c.decode(String.self, forKey: .updatedAt)
         self.wait = try c.decodeIfPresent(CoreTaskWait.self, forKey: .wait)
         self.idle = try c.decodeIfPresent(CoreTaskIdle.self, forKey: .idle)
+        self.working = try c.decodeIfPresent(CoreTaskWorking.self, forKey: .working)
+        self.needs = try c.decodeIfPresent(CoreTaskNeeds.self, forKey: .needs)
         self.rolePipeline = try c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
         self.createdAt = try c.decodeIfPresent(String.self, forKey: .createdAt)
         self.doneAt = try c.decodeIfPresent(String.self, forKey: .doneAt)
         self.cancelledAt = try c.decodeIfPresent(String.self, forKey: .cancelledAt)
         self.dueAt = try c.decodeIfPresent(String.self, forKey: .dueAt)
+        self.seenAt = try c.decodeIfPresent(String.self, forKey: .seenAt)
+        self.partOf = try c.decodeIfPresent(TaskID.self, forKey: .partOf)
         self.project = try c.decodeIfPresent(String.self, forKey: .project)
         self.effectiveDirectionId = try c.decodeIfPresent(ConversationID.self, forKey: .effectiveDirectionId)
         self.effectiveDirectionName = try c.decodeIfPresent(String.self, forKey: .effectiveDirectionName)
         self.askPending = try c.decodeIfPresent(Bool.self, forKey: .askPending)
         self.quiet = try c.decodeIfPresent(Bool.self, forKey: .quiet)
         self.priority = try c.decodeIfPresent(CoreTaskPriority.self, forKey: .priority)
+        self.failedStartSuperseded = try c.decodeIfPresent(Bool.self, forKey: .failedStartSuperseded)
     }
 }
 

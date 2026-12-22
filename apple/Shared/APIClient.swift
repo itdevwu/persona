@@ -263,6 +263,9 @@ nonisolated struct APIClient: Sendable {
     }
     /// Answers every request in place of the network: unit tests' `FakeHub`. The demo config uses `local`.
     var transport: Transport?
+    /// Response headers an in-memory transport (`FakeHub`) would have sent for a conditional GET. The live network uses
+    /// the real HTTPURLResponse headers.
+    var transportResponseHeaders: (@Sendable (String, [String: String]) -> [String: String])?
     /// A live hub link's route attempt, when one is in progress. Standalone clients and the direct health probes
     /// have no such wait. Returning a config updates the request's destination before its URL is constructed.
     var requestRoute: (@Sendable () async throws -> ServerConfig?)?
@@ -784,7 +787,8 @@ nonisolated struct APIClient: Sendable {
         if transport != nil || config.isDemo {
             var q = query
             if let etag { q["If-None-Match"] = etag }
-            do { return (try await request("GET", path, query: q), nil, [:]) } catch let e as APIError where e.status == 304 { return (nil, etag, [:]) }
+            let extra = transportResponseHeaders?(path, q) ?? [:]
+            do { return (try await request("GET", path, query: q), nil, extra) } catch let e as APIError where e.status == 304 { return (nil, etag, extra) }
         }
         var req = URLRequest(url: url(path, query: query), timeoutInterval: 30)
         config.authorize(&req)
@@ -2487,6 +2491,8 @@ nonisolated struct APIClient: Sendable {
         /// without the setting, which hides the switch and folds as if on (`backgroundFolded`).
         var mainBackgroundFolded: Bool?
         var foldRoutineRelayReplies: Bool?
+        /// Background activity moved to Notifications; nil (off) from older hubs.
+        var mainBackgroundToNotifications: Bool?
         /// Show Scheduled Task Chats in the sidebar's Recent (#8324): the chats a scheduled task or the background
         /// supervisor started are listed there too. The value in effect, one for all of the user's devices; nil from a
         /// hub without the setting, which hides the switch and keeps them out of Recent, as before.
@@ -2628,6 +2634,7 @@ nonisolated struct APIClient: Sendable {
             case machineID = "machine_id", mainMachineID = "main_machine_id", notes = "notes_effective", mainTasksQuiet = "main_tasks_quiet"
             case foldRoutineRelayReplies = "fold_routine_relay_replies"
             case mainBackgroundFolded = "main_background_folded", recentTaskChats = "recent_task_chats"
+            case mainBackgroundToNotifications = "main_background_to_notifications"
             case conversationOrder = "conversation_order"
             case meetingAttendanceDefault = "meeting_attendance_default", timezonePicked = "timezone_picked"
             case mainSupervisesOwnTasks = "main_supervises_own_tasks", backgroundSupervisor = "background_supervisor"

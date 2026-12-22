@@ -6,6 +6,7 @@
 // (#4873; 5 by default, a setting, with Show more, #5146; the scheduled tasks' chats stay out of it, #6228); every chat is under 全部对话. The hub's `directions` message makes an open sidebar read the tree
 // again (a leader made or ended anywhere).
 import { act } from "react";
+import { writeSidebarDerivedNav } from "../lib/labs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
@@ -73,6 +74,7 @@ const recentHelp = () => host.querySelector<HTMLButtonElement>(`button[aria-labe
 
 beforeEach(() => {
   localStorage.clear();
+  writeSidebarDerivedNav(false);
   conversations = base;
   leaders = ["lead-a", "lead-b"];
   treeMissing = false;
@@ -289,7 +291,7 @@ describe("the leader conversations in the sidebar", () => {
     expect(localStorage.getItem("fold:direction:direction-outside")).toBe("0");
     expect(localStorage.getItem("fold:direction:agent-7")).toBeNull();
     await act(async () => { await vi.dynamicImportSettled(); });
-    expect(outside.querySelector('a[href="/todos?id=todo-outside"]')).not.toBeNull();
+    expect(outside.querySelector('a[href^="/todos?id=todo-outside"]')?.getAttribute("href")).toBe("/todos?id=todo-outside&standalone=1");
     act(() => outsideLink.click());
     await flush();
     expect(location.pathname).toBe("/s/mac/agent-7");

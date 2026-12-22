@@ -9,18 +9,18 @@ import (
 	"strings"
 	"time"
 
-	termherdr "github.com/nwverse/persona/server/internal/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	termherdr "github.com/nwverse/persona/server/internal/node/agentexec/termhost/herdr"
 	"github.com/nwverse/persona/server/internal/node/engineport"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
-	"github.com/nwverse/persona/server/internal/sessionexec"
-	"github.com/nwverse/persona/server/internal/sessionexec/assistant"
 )
 
 // Typing into someone's terminal is the riskiest thing Persona does. Before a message goes into a running agent's
@@ -160,9 +160,13 @@ type sendOpts struct {
 	// CompactIfFull: the assistant's agent_send (#11137): a Claude Code or Codex Agent whose context is nearly full when
 	// the message would go in is compacted with its own /compact first (compact_before_send.go).
 	CompactIfFull bool `json:"compact_if_full"`
+	// Older managers set CompactIfFull on every nearly full wake. Only callers that saw
+	// idle_compact_if_full can require checked idle compaction before Agy task input.
+	RequireIdleCompact bool `json:"require_idle_compact,omitempty"`
 	// readBox: a screen that cannot be read refuses (unreadBoxRefusal) instead of passing for an empty box. After a
 	// command that may still sit in the box (ultracode.go), not knowing is not enough to type after it.
-	readBox bool
+	readBox       bool
+	lockedSession string // only a send holding this session's input lock may recover a takeback
 	// boxByCaller: the caller reads Claude's box itself right after this check, to refuse in words of its own (an
 	// effort or speed change: claudeBox). On a plain screen the box is then left to it, not probed here as well.
 	boxByCaller bool
@@ -361,12 +365,18 @@ func (n *Node) checkPaneReady(ctx context.Context, pane, kind string, opts sendO
 	}
 	// The words of a message Claude took back, still in its box: emptied first, or they would be glued to this one
 	// (withdrawn.go). A draft edited at the computer is not those words, and is refused below as before.
-	if code == screen.InputDraft && colored && !partial && n.clearWithdrawnDraft(ctx, pane, shown) {
+	if code == screen.InputDraft && colored && !partial && n.clearWithdrawnDraft(ctx, opts.lockedSession, pane, shown) {
 		time.Sleep(150 * time.Millisecond)
 		if shown, err = read(); err != nil {
 			return err
 		}
 		code, in = screen.CheckClaude(shown)
+		if unread != nil || partial || !colored || code == "" && !in.Box {
+			return n.unreadScreen(pane, errors.New("cannot verify empty input after withdrawal"))
+		}
+		if code == "" {
+			n.logf("session %s: emptied Claude's input box of the words it took back, before a send", opts.lockedSession)
+		}
 	}
 	if code == screen.InputDraft && clearDraft != "" && in.Clearable == clearDraft {
 		if err := n.sendKeys(ctx, pane, screen.ClearKeys...); err != nil {

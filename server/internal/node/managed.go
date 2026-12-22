@@ -18,15 +18,16 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/launchhook"
 	"github.com/nwverse/persona/server/internal/node/netdiag"
+	"github.com/nwverse/persona/server/internal/node/secgate/readonlyreport"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -707,6 +708,9 @@ func LaunchWithSecrets(ctx context.Context, ticket string, shell bool, argv []st
 	env := append(withoutEnv(os.Environ(), envNames(secrets)), secrets...)
 	env = withOpGuardEnv(env, nodeclient.DataDir())
 	if launchhook.Configured(env) {
+		if err := readonlyreport.LaunchHookGuard(env); err != nil {
+			return err
+		}
 		home, _ := os.UserHomeDir()
 		cwd, _ := os.Getwd()
 		agent := ""
@@ -1002,6 +1006,9 @@ func launchExec(agent, exe string, argv, env []string) (string, []string, []stri
 // through. When the hook wraps the command, Persona's built-in agent sandbox is skipped to avoid nested sandboxing.
 func launchExecWithHook(ctx context.Context, launcher, agent, exe string, argv, env []string) (string, []string, []string, sandbox.AgentStatus, error) {
 	if launchhook.Configured(env) {
+		if err := readonlyreport.LaunchHookGuard(env); err != nil {
+			return "", nil, nil, sandbox.AgentStatus{}, err
+		}
 		if agent == "codex" {
 			guarded, err := ensureCodexNoSharedDaemon(ctx, exe, argv, env)
 			if err != nil {

@@ -245,6 +245,71 @@ func foldSnapshot(ctx context.Context) (toolSnapshot, error) {
 	return listTools(callCtx)
 }
 
+// resolveFoldSnapshot fetches a live tool snapshot and falls back to the connection's cached folded snapshot
+// when discovery fails. Otherwise it preserves the discovery error rather than reporting folding as inactive.
+func resolveFoldSnapshot(ctx context.Context) (toolSnapshot, error) {
+	snap, err := foldSnapshot(ctx)
+	if err == nil {
+		return snap, nil
+	}
+	if directory := sotaState(ctx); directory != nil {
+		if current := directory.current(); current.Fold != nil {
+			return current, nil
+		}
+	}
+	return toolSnapshot{}, err
+}
+
+func hasAdvertisedTool(tools []map[string]any, name string) bool {
+	return slices.ContainsFunc(tools, func(tool map[string]any) bool { return tool["name"] == name })
+}
+
+func directToolEntries(tools []map[string]any) []toolfold.Entry {
+	entries := make([]toolfold.Entry, 0, len(tools))
+	for _, tool := range tools {
+		name, _ := tool["name"].(string)
+		if name == "" || foldMetaNames[name] {
+			continue
+		}
+		desc, _ := tool["description"].(string)
+		var schema []byte
+		switch raw := tool["inputSchema"].(type) {
+		case json.RawMessage:
+			schema = raw
+		case []byte:
+			schema = raw
+		default:
+			if b, err := json.Marshal(raw); err == nil && string(b) != "null" {
+				schema = b
+			}
+		}
+		entries = append(entries, toolfold.NewEntry(name, foldGroup(name), desc, schema))
+	}
+	return entries
+}
+
+// withCallableCore returns st with this session's fold-callable core tools added as search entries, or st itself
+// when it holds none. persona_tool_call accepts the supervising supplement's core tools (toolfold.FoldCallableCore),
+// and the prompts send a model that cannot see a tool to search for it by name, so a named or query search finds
+// them too, with the schema tools/list advertises. Only tools this session's snapshot carries as core are added; the
+// group index (no names, no query) is unchanged.
+func withCallableCore(st *foldState, tools []map[string]any) *foldState {
+	var extra []map[string]any
+	for _, tool := range tools {
+		name, _ := tool["name"].(string)
+		if !st.core[name] || !toolfold.FoldCallableCore(name) {
+			continue
+		}
+		if _, folded := st.byName[name]; !folded {
+			extra = append(extra, tool)
+		}
+	}
+	if len(extra) == 0 {
+		return st
+	}
+	return newFoldState(append(slices.Clip(st.entries), directToolEntries(extra)...), st.core, st.readHints...)
+}
+
 // foldRoute is the outcome of trying the protocol-layer meta-tool dispatch in tools/call.
 type foldRoute struct {
 	matched        bool           // the request name is a fold meta-tool or accepted alias
@@ -276,17 +341,17 @@ func routeFoldCall(ctx context.Context, name string, rawArgs json.RawMessage) fo
 }
 
 func foldSearchRoute(ctx context.Context, rawArgs json.RawMessage, alias bool) foldRoute {
-	snap, err := foldSnapshot(ctx)
-	st := (*foldState)(nil)
-	if err == nil {
-		st = snap.Fold
-	}
-	if st == nil {
+	snap, err := resolveFoldSnapshot(ctx)
+	if err != nil {
 		if alias {
-			return foldRoute{} // folding inactive: let searchWorkTools handle work_tools_search as before
+			return foldRoute{}
 		}
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
-			foldSearchTool+" is unavailable because tool folding is not active for this session.", true))}
+			foldSearchTool+" is unavailable: "+describeDiscoveryError(err).Error(), true))}
+	}
+	st := snap.Fold
+	if st == nil && alias {
+		return foldRoute{} // folding inactive: let searchWorkTools handle work_tools_search as before
 	}
 	var in struct {
 		Query   string   `json:"query"`
@@ -304,8 +369,16 @@ func foldSearchRoute(ctx context.Context, rawArgs json.RawMessage, alias bool) f
 	} else if in.Compact != nil {
 		compact = *in.Compact
 	}
+	if st == nil {
+		direct := newFoldState(directToolEntries(snap.Tools), nil)
+		return foldRoute{matched: true, answer: renderFoldSearch(direct, in.Query, in.Names, in.Limit, compact)}
+	}
+	searched := st
+	if len(in.Names) > 0 || strings.TrimSpace(in.Query) != "" {
+		searched = withCallableCore(st, snap.Tools)
+	}
 	render := func(promoted []string) map[string]any {
-		result := renderFoldSearchWithPromotion(st, in.Query, in.Names, in.Limit, compact, promoted)
+		result := renderFoldSearchWithPromotion(searched, in.Query, in.Names, in.Limit, compact, promoted)
 		stageSearch(ctx, result, snap.SOTA != nil)
 		return result
 	}
@@ -465,12 +538,18 @@ func advertisedSchema(tools []map[string]any, name string) []byte {
 // its properties and every required property is there (#36517). "" when the session has no folding snapshot, or when
 // no tool or more than one fits.
 func foldGuessTool(ctx context.Context, keys []string) string {
-	snap, err := foldSnapshot(ctx)
-	if err != nil || snap.Fold == nil || len(keys) == 0 {
+	snap, err := resolveFoldSnapshot(ctx)
+	if err != nil || len(keys) == 0 {
 		return ""
 	}
+	var entries []toolfold.Entry
+	if snap.Fold != nil {
+		entries = snap.Fold.entries
+	} else {
+		entries = directToolEntries(snap.Tools)
+	}
 	guess := ""
-	for _, e := range snap.Fold.entries {
+	for _, e := range entries {
 		var schema struct {
 			Properties map[string]json.RawMessage `json:"properties"`
 			Required   []string                   `json:"required"`
@@ -541,14 +620,27 @@ func foldCallRoute(ctx context.Context, metaName string, rawArgs json.RawMessage
 		return foldRoute{matched: true, rpcErr: &rpcError{Code: -32602,
 			Message: metaName + ": arguments must be a JSON object; expected " + example}}
 	}
-	snap, err := foldSnapshot(ctx)
-	st := (*foldState)(nil)
-	if err == nil {
-		st = snap.Fold
-	}
-	if st == nil {
+	snap, err := resolveFoldSnapshot(ctx)
+	if err != nil {
 		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
-			"Tool folding is not active for this session, so "+metaName+" cannot dispatch a folded tool; call the original tool by name.", true))}
+			metaName+" is unavailable: "+describeDiscoveryError(err).Error(), true))}
+	}
+	st := snap.Fold
+	if st == nil {
+		if inner == "" {
+			direct := newFoldState(directToolEntries(snap.Tools), nil)
+			return foldRoute{matched: true, answer: renderFoldSearch(direct, env.Query, nil, 0, true)}
+		}
+		if foldMetaNames[inner] {
+			return foldRoute{matched: true, answer: toolResult(proto.TextResult(
+				inner+" is a discovery or dispatch meta-tool and cannot be invoked through persona_tool_call; call it directly.", true))}
+		}
+		if hasAdvertisedTool(snap.Tools, inner) {
+			return foldRoute{matched: true, inner: inner, args: innerArgs, schema: advertisedSchema(snap.Tools, inner), via: assistantwire.MCPCallViaFold,
+				compactSurface: snap.SOTA != nil}
+		}
+		return foldRoute{matched: true, answer: toolResult(proto.TextResult(
+			"Unknown or unavailable tool "+inner+": it is not in this session's permitted tool set. Use persona_tools_search to inspect available tools.", true))}
 	}
 	if inner == "" {
 		result := renderFoldSearch(st, env.Query, nil, 0, true)

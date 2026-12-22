@@ -29,8 +29,8 @@ import (
 	"path/filepath"
 	"sync/atomic"
 
-	"github.com/nwverse/persona/server/internal/hooks"
-	"github.com/nwverse/persona/server/internal/sessionexec"
+	"github.com/nwverse/persona/server/internal/node/hooks"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 )
 
 // Resident is the process-long kernel aggregate. Its fields are unexported: the

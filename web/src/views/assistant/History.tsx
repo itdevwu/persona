@@ -28,6 +28,9 @@ const LazyDirectionAssignmentDialog = lazyDialog(() => import("../DirectionAssig
 import { GroupCount } from "../SidebarSection";
 import { Button, Collapse, copyText, cx, Dialog, IconButton, Loading, Menu, StatePill, toast, useMenu, useNow, type MenuItem } from "../../ui/atoms";
 import { InfoTip } from "../../ui/InfoTip";
+import { useLeftDraft } from "../../lib/drafts";
+import { draftLine } from "../../lib/row-line";
+import { SecondLine } from "../../ui/SecondLine";
 import { Icon } from "../../ui/icons";
 import { arrange, conversationTitle, filterConversations, hasTopicsNeedsAction, inUseTags, mergeConversations, normalizeTags, splitTitle, withTag, withTopicsNeedsAction, TAG_MAX_LENGTH, TAGS_MAX, type Conversation } from "./conversations";
 import { Empty, inputClass, SectionTitle } from "./parts";
@@ -551,6 +554,8 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
   const st = activityOf(s);
   const flagged = st === "needs_you" || st === "working" || st === "unread";
   const last = plainMarkdown(s.last_text);
+  // words left unsent in its box take its last message's place, as on its sidebar row (#38161)
+  const draft = draftLine(useLeftDraft(`${s.machine_id}/${s.session_id}`));
   // opened by the hub itself (#3758, #5195): what opened it, in the channel's place, as on its sidebar row; decided as the
   // filters decide it, the background supervisor with the scheduled tasks' whatever its row says (#5082), and on an older
   // hub without `origin` falling back to the scheduled tasks' conversation list (#25038)
@@ -582,7 +587,7 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
   const items: MenuItem[] = [
     // Manual mark as read (#7356): an Unread conversation is read from its row, as from its chat's header
     ...(manualRead() && st === "unread" ? [{ key: "mark-read", label: t("mark-read.action"), icon: "check" as const, onSelect: () => markRead(s.machine_id, s.session_id) }] : []),
-    ...(own && !s.archived ? conversationRoleItems(s, { leader, pinned, canPin, canConvertToPin, orthogonalPins, ...(orthogonalPins ? { onManageDirection: () => setManagingDirection(true) } : {}) }) : []),
+    ...(own && !s.archived ? conversationRoleItems(s, { leader, pinned, canPin, canConvertToPin, orthogonalPins, ...(orthogonalPins ? { onManageDirection: () => { menu.close(); setManagingDirection(true); } } : {}) }) : []),
     ...(own ? [{ key: "rename", label: t("assistant-history.rename_ellipsis"), icon: "pencil" as const, onSelect: () => onRename(s) }] : []),
     // tags are user labels the main chat carries too; only the built-in supervisor keeps its copy-id-only menu
     ...(!builtIn ? [{ key: "tags", label: t("assistant-history.edit_tags_ellipsis"), icon: "tag" as const, onSelect: () => onEditTags(s) }] : []),
@@ -665,6 +670,8 @@ function ConvRow({ s, main, now, said, fit, order, taskChats, onRename, onArchiv
             <span className={ROW_LINE} data-said>
               {markParts(said.snippet, said.ranges, fit).map(([words, match], k) => (match ? <mark key={k} className="rounded-[3px] bg-accent-tint text-ink">{words}</mark> : <span key={k}>{words}</span>))}
             </span>
+          ) : draft ? (
+            <SecondLine line={draft} draft className={ROW_LINE} />
           ) : (
             last && <span className={ROW_LINE}>{last}</span>
           )}

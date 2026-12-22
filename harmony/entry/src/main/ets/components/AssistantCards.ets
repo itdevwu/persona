@@ -147,6 +147,10 @@ export struct AssistantCards {
   @Param mainDockSpace:number = -1;
   @Event onDockVisibility:(shown:boolean)=>void = (_shown:boolean)=>{};
   @Local private actionBarHeight: number = 28;
+  @Local private actionBarViewportWidth: number = 0;
+  @Local private actionBarContentWidth: number = 0;
+  @Local private actionBarScrollX: number = 0;
+  private readonly actionBarScroller: Scroller = new Scroller();
   @Param detailOnly: boolean = false;
   @Param active: boolean = false;
   @Event onOpenResource: (row: ResourceRow) => void = () => {};
@@ -242,7 +246,8 @@ export struct AssistantCards {
       this.decisionPager?.reconcile(this.decisionIds);
     }
   }
-  private supervised(request: Decision): TaskQuestionRow | undefined {
+  private supervised(request: Decision | undefined): TaskQuestionRow | undefined {
+    if (!request) return undefined;
     // A conversation's own request uses the conversation's admission and answer path.
     if (this.model.pendingDecisions.some((own:Decision) => own.id === request.id) || this.model.decision?.id === request.id) return undefined;
     return this.taskQuestions.find((row:TaskQuestionRow) => row.card.request.id === request.id && row.card.request.raw === request.raw);
@@ -791,9 +796,16 @@ export struct AssistantCards {
     const cap = this.expandedEntry || this.trayBucket === 'summary'
       ? Math.max(380, Math.min(620, ratioCap))
       : Math.max(280, Math.min(460, Math.round((this.dockRoom || 520) * 0.55)));
-    const actions = this.pinnedTrayPlan ? this.planActionsHeight || 56 : 0;
-    const available = Math.max(actions ? 0 : 48,this.dockRoom-this.composerHeight-this.actionBarHeight-70-actions);
-    return Math.min(cap,available,this.trayContentHeight || 54);
+    if (this.pinnedTrayPlan) {
+      // An open tray hides the decision pager. Match maxControlsHeight before
+      // reserving any chrome; only the keyboard-resized pane is full height.
+      const share = this.environment.keyboardHeightPx > 0 ? 1 : 0.8;
+      const dockLimit = Math.floor(this.dockRoom * share);
+      const fixed = this.composerHeight + this.actionBarHeight + (this.planActionsHeight || 56);
+      return Math.max(0, Math.min(cap, dockLimit - fixed));
+    }
+    const available = Math.max(48, this.dockRoom - this.composerHeight - this.actionBarHeight - 70);
+    return Math.min(cap, available, this.trayContentHeight || 54);
   }
   @Local private expandedEntry:string='';
   @Computed get pinnedTrayPlan(): TaskTrayRow | undefined {
@@ -1663,7 +1675,7 @@ export struct AssistantCards {
             .maxLines(1)
           SymbolGlyph(Symbols.expand)
             .fontSize('11vp')
-            .fontColor([Colors.tertiary])
+            .fontColor([Colors.secondary])
             .accessibilityLevel('no')
         }
         .padding({ left: Tokens.spaceS, right: Tokens.spaceXs })
@@ -1805,6 +1817,22 @@ export struct AssistantCards {
       .responseRegion({x:0,y:-8,width:this.metric(44),height:this.metric(44)}).accessibilityText(tr(next ? 'decision_next' : 'decision_previous'))
       .enabled(this.canMoveDecision(next))
       .onClick(() => this.moveDecision(next ? 1 : -1)).id(next ? 'chat.decisions.next' : 'chat.decisions.previous')
+  }
+
+  private syncActionBarScroll(): void {
+    try {
+      const x = Math.max(0, Number(this.actionBarScroller.currentOffset()?.xOffset || 0));
+      if (Number.isFinite(x) && Math.abs(x - this.actionBarScrollX) > 0.5) {
+        this.actionBarScrollX = x;
+      }
+    } catch (_) {
+      // Unattached scroller before initial mount.
+    }
+  }
+
+  private actionBarHasOverflow(): boolean {
+    return this.actionBarViewportWidth > 0 &&
+      this.actionBarContentWidth - (Tokens.spaceXl + Tokens.gap) - this.actionBarScrollX > this.actionBarViewportWidth + 1;
   }
 
   private trayDotColor(bucket: string): ResourceColor {
@@ -1959,7 +1987,7 @@ export struct AssistantCards {
         })
       }
       Stack({ alignContent: Alignment.End }) {
-        Scroll() {
+        Scroll(this.actionBarScroller) {
           // Keep the leading inset and reserve a full gap beyond the trailing fade; compact pill spacing so en-US buckets fit without clipping.
           Row({space:6}) {
             if (this.decisionPager && this.decisionIds.length) this.decisionEntryButton()
@@ -2016,9 +2044,21 @@ export struct AssistantCards {
                 .onClick(() => { Haptics.tap(); this.openTray(bucket); }).id('chat.tasks.'+bucket)
             },(bucket:string) => bucket)
             if (this.hasSummaryEntry()) this.summaryEntry()
-          }.padding({ left: Tokens.fine, right: Tokens.spaceXl + Tokens.gap, top: 2, bottom: 3 })
+          }.onSizeChange((_before: SizeOptions, size: SizeOptions): void => {
+            const w = Number(size.width);
+            if (Number.isFinite(w) && w > 0 && Math.abs(w - this.actionBarContentWidth) > 0.5) {
+              this.actionBarContentWidth = w;
+              this.syncActionBarScroll();
+            }
+          }).padding({ left: Tokens.fine, right: Tokens.spaceXl + Tokens.gap, top: 2, bottom: 3 })
         }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+          .onDidScroll((): void => this.syncActionBarScroll())
           .onAreaChange((_before:Area,area:Area):void => {
+            const w = Number(area.width);
+            if (Number.isFinite(w) && w > 0 && Math.abs(w - this.actionBarViewportWidth) > 0.5) {
+              this.actionBarViewportWidth = w;
+              this.syncActionBarScroll();
+            }
             const h=Number(area.height);if (h>0 && Math.abs(h-this.actionBarHeight)>0.5) this.actionBarHeight=h;
           })
         Row()
@@ -2028,9 +2068,10 @@ export struct AssistantCards {
             direction: GradientDirection.Right,
             colors: [
               [Colors.canvasFogStart, 0],
-              [Colors.canvas, 1]
+              [Colors.canvasFogEnd, 1]
             ]
           })
+          .opacity(!Colors.stylePage && this.actionBarHasOverflow() ? 1 : 0)
           .hitTestBehavior(HitTestMode.None)
           .accessibilityLevel('no')
           .id('chat.tasks.edge_fade')

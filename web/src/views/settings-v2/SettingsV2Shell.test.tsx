@@ -422,6 +422,74 @@ describe("Settings v2 shell behavior", () => {
     expect(terminalRow.closest("[inert]")).toBeNull();
   });
 
+  it("reopens a manually folded group when the same anchored search result is picked again", async () => {
+    history.replaceState(null, "", "/settings?tab=appearance");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const item = searchV2Settings("Continuous scroll view").items.find(
+      (result) => result.category === "appearance" && result.anchor === "scroll-mode",
+    )!;
+    const searchFor = async () => {
+      const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, item.title);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush();
+      const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+        .find((button) => button.textContent === `Appearance›${item.title}`);
+      expect(result).not.toBeUndefined();
+      await act(async () => result!.click());
+      await flush();
+    };
+    const group = () => host.querySelector<HTMLElement>('[data-settings-group="icons-nav"]')!;
+    const row = () => host.querySelector<HTMLElement>('[data-settings-row="scroll-mode"]')!;
+    const toggle = () => group().querySelector<HTMLButtonElement>('[data-group-title] button[aria-expanded]')!;
+    const expectOpen = (open: boolean) => {
+      expect(toggle().getAttribute("aria-expanded")).toBe(String(open));
+      expect(row().closest("[inert]") !== null).toBe(!open);
+    };
+
+    const fold = async () => {
+      await act(async () => toggle().click());
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+      });
+      await flush();
+      expectOpen(false);
+    };
+
+    await searchFor();
+    expect(location.hash).toBe("#scroll-mode");
+    expectOpen(true);
+
+    await fold();
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-focus-mode-toggle]")!.click());
+    await flush();
+    expectOpen(false);
+
+    await searchFor();
+    expect(location.hash).toBe("#scroll-mode");
+    expectOpen(true);
+
+    await fold();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="general"]')!.click());
+    await flush();
+    expect(location.hash).toBe("");
+
+    await searchFor();
+    expect(location.hash).toBe("#scroll-mode");
+    expectOpen(true);
+  });
+
   it("reveals every shortcut catalog when Modified only selects Shortcuts", async () => {
     clearBinding("jump");
     history.replaceState(null, "", "/settings?tab=shortcuts");
@@ -861,5 +929,94 @@ describe("Settings v2 shell behavior", () => {
     expect(location.search).toBe("?tab=memory");
     expect(host.querySelector("[data-settings-page-title]")?.textContent).toBe("Memory");
     expect(host.querySelector('[data-settings-v2-tab="memory"]')?.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("hides duplicate outer Modified-only and Fullscreen header chips on single-page Interface Layout while preserving them elsewhere and in continuous scroll", async () => {
+    history.replaceState(null, "", "/settings?tab=interface-layout");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    // Single-page Interface Layout omits outer duplicate Modified-only and Fullscreen chips
+    expect(host.querySelector("[data-settings-modified-filter]")).toBeNull();
+    expect(host.querySelector("[data-settings-focus-mode-toggle]")).toBeNull();
+    expect(host.querySelector("[data-settings-scroll-mode-toggle]")).not.toBeNull();
+    expect(host.querySelector('[data-interface-layout-wrap="true"]')).not.toBeNull();
+
+    // Navigating to another category restores outer chips
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="appearance"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")).not.toBeNull();
+    expect(host.querySelector("[data-settings-focus-mode-toggle]")).not.toBeNull();
+
+    // Continuous scroll mode keeps all header chips even when starting from interface-layout
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="interface-layout"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-scroll-mode-toggle]")!.click());
+    await act(async () => vi.dynamicImportSettled());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")).not.toBeNull();
+    expect(host.querySelector("[data-settings-focus-mode-toggle]")).not.toBeNull();
+  });
+
+  it("keeps the outer Modified-only chip reachable on single-page Interface Layout while the filter is active", async () => {
+    localStorage.setItem("sidebar.pages", JSON.stringify({ hidden: ["inbox"] }));
+    history.replaceState(null, "", "/settings?tab=appearance");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="interface-layout"]')!.click());
+    await flush();
+
+    const filterBtn = host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]");
+    expect(filterBtn).not.toBeNull();
+    expect(filterBtn!.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-interface-layout-wrap="true"]')).not.toBeNull();
+
+    await act(async () => filterBtn!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")).toBeNull();
+  });
+
+  it("keeps the outer Fullscreen focus chip reachable on single-page Interface Layout while focus mode is active", async () => {
+    writeSettingsFocusMode(true);
+    history.replaceState(null, "", "/settings?tab=appearance");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+    expect(appShell.hasAttribute("data-settings-focused")).toBe(true);
+
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-settings-v2-tab="interface-layout"]')!.click());
+    await flush();
+
+    const focusBtn = host.querySelector<HTMLButtonElement>("[data-settings-focus-mode-toggle]");
+    expect(focusBtn).not.toBeNull();
+    expect(focusBtn!.getAttribute("aria-pressed")).toBe("true");
+
+    await act(async () => focusBtn!.click());
+    await flush();
+    expect(readSettingsFocusMode()).toBe(false);
+    expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
+    expect(host.querySelector("[data-settings-focus-mode-toggle]")).toBeNull();
   });
 });

@@ -721,9 +721,9 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       ],
     }], { includePhase8: true }));
     checkBadge(true);
+    // All Chats draws the sidebar's own row (#38161): the marks hidden on conversation rows are hidden there too
     expect(host.querySelector("[data-execution-machine], [data-origin-mark]")).toBeNull();
-    expect(option().querySelector("[data-execution-machine]")?.textContent).toBe("Studio Mac");
-    expect(option().querySelector("[data-origin-mark]")).not.toBeNull();
+    expect(option().querySelector("[data-execution-machine], [data-origin-mark]")).toBeNull();
     expect(option().querySelector("[data-direction-indicator]")?.className).not.toContain("group-hover");
   });
 
@@ -966,6 +966,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
   });
 
   it("updates the archive menu and mark-all-seen row without hiding the Agents menu", async () => {
+    placementsState.assistant = { sidebar_derived_nav: false };
     placementsState.features = [AGENT_ARCHIVES_FEATURE];
     placementsState.sessions = {
       m1: [{ machine_id: "m1", session_id: "agent-1", kind: "agent", title: "Worker", cwd: "/work", state: "unread", status: "idle" }],
@@ -1004,6 +1005,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     placementsState.assistant = {
       machine_id: "m1",
       main: "main-chat",
+      sidebar_derived_nav: false,
       leaders: ["leader-1"],
       conversations: [
         { machine_id: "m1", session_id: "main-chat", title: "Persona", cwd: "/work", status: "idle", state: "idle", assistant: true },
@@ -1169,6 +1171,7 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
     placementsState.assistant = {
       machine_id: "m1",
       main: "main-chat",
+      sidebar_derived_nav: false,
       leaders: ["leader-1"],
       conversation_groups: [{ tag: "Launch", color: "blue" }],
       conversations: [
@@ -1633,5 +1636,119 @@ describe("Sidebar and AssistantSwitcherMenu runtime placement wiring", () => {
       root.render(<UsageBars accounts={[]} now={now} variant="icon" />);
     });
     expect(host.querySelector("[data-usage-bars]")).toBeNull();
+  });
+
+  it("preserves existing classic layouts, activates fresh three-column defaults, and wires compact density", async () => {
+    const baseAssistant = placementsState.assistant!;
+    // 1. Existing uncustomized layout (no variant in stored baseline, sidebar_derived_nav false/unset) stays classic single-column.
+    const existingUncustomized = makeSnapshot();
+    expect(projectSidebarConversations(existingUncustomized, "regular").variant).toBe("default");
+    placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: false };
+    placementsState.value = existingUncustomized;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+    expect(host.querySelector('[data-conv-variant="default"]')).not.toBeNull();
+
+    // Local-only browser with absent key (never opted in or cleared previous "1") also stays classic.
+    placementsState.assistant = undefined;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
+    // 2. Fresh/adopted Workbench baseline with variant: "three-column" defaults to 3-tab even on stable channel (source: "channel", effective: false).
+    const freshBaseline = makeSnapshot();
+    freshBaseline.layout.baseline = [
+      ...freshBaseline.layout.baseline,
+      {
+        scope: uIPlacementScope("web:regular"),
+        region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+        variant: "three-column" as never,
+      },
+    ];
+    expect(projectSidebarConversations(freshBaseline, "regular").variant).toBe("three-column");
+    placementsState.assistant = {
+      ...baseAssistant,
+      sidebar_derived_nav: false,
+      features: [{ id: "sidebar_derived_nav", stage: "beta", effective: false, source: "channel" }],
+    } as never;
+    placementsState.value = freshBaseline;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    await act(async () => {
+      await vi.dynamicImportSettled();
+    });
+    expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
+      "chats", "dispatched", "local",
+    ]);
+
+    // 3. Explicit Labs rollback (source: "override", effective: false) reverts fresh baseline back to classic single-column.
+    placementsState.assistant = {
+      ...baseAssistant,
+      sidebar_derived_nav: false,
+      features: [{ id: "sidebar_derived_nav", stage: "beta", effective: false, source: "override" }],
+    } as never;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
+    // 3b. Older hub omitting sidebar_derived_nav from features while returning sidebar_derived_nav: false also stays classic single-column.
+    placementsState.assistant = {
+      ...baseAssistant,
+      sidebar_derived_nav: false,
+      features: [],
+    } as never;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+
+    // 4. Saved non-three-column Workbench variant ("default" / "compact") is preserved and compact wires data-conv-variant="compact" on the live sidebar.
+    placementsState.assistant = { ...baseAssistant, sidebar_derived_nav: true };
+    for (const savedVariant of ["default", "compact"] as const) {
+      const customSnapshot = makeSnapshot([
+        {
+          scope: uIPlacementScope("web:regular"),
+          region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+          variant: savedVariant as never,
+        },
+      ]);
+      expect(projectSidebarConversations(customSnapshot, "regular").variant).toBe(savedVariant);
+      placementsState.value = customSnapshot;
+      await act(async () => {
+        root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+        await vi.dynamicImportSettled();
+      });
+      expect(host.querySelectorAll("[data-primary-tab]").length).toBe(0);
+      expect(host.querySelector(`[data-conv-variant="${savedVariant}"]`)).not.toBeNull();
+    }
+
+    // 5. Switching back to "three-column" in Workbench re-enables the 3-tab sidebar even if Labs rollback is on.
+    placementsState.assistant = { sidebar_derived_nav: false };
+    const threeColSnapshot = makeSnapshot([
+      {
+        scope: uIPlacementScope("web:regular"),
+        region_id: uIPlacementRegionID(SIDEBAR_CONVERSATIONS_REGION),
+        variant: "three-column" as never,
+      },
+    ]);
+    expect(projectSidebarConversations(threeColSnapshot, "regular").variant).toBe("three-column");
+    placementsState.value = threeColSnapshot;
+    await act(async () => {
+      root.render(<Sidebar route={{ name: "persona" }} onSearch={() => {}} onNewAgent={() => {}} />);
+      await vi.dynamicImportSettled();
+    });
+    expect([...host.querySelectorAll<HTMLElement>("[data-primary-tab]")].map((el) => el.getAttribute("data-primary-tab"))).toEqual([
+      "chats", "dispatched", "local",
+    ]);
   });
 });

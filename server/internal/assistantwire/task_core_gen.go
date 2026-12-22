@@ -5,6 +5,7 @@ package assistantwire
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -126,6 +127,105 @@ type CoreTaskIdle struct {
 	Since time.Time `json:"since,omitzero"`
 }
 
+// CoreTaskWorkingReason: why a working task is working (#38669). starting: its Agent is being started; running: an
+// Agent, or Persona itself, works on it now; background: its Agent waits on its own background work; reviewing: its
+// Agent reported the work done and the supervisor is checking it.
+// A value this side does not know keeps its raw string and is not Valid.
+type CoreTaskWorkingReason string
+
+const (
+	CoreTaskWorkingReasonStarting   CoreTaskWorkingReason = "starting"
+	CoreTaskWorkingReasonRunning    CoreTaskWorkingReason = "running"
+	CoreTaskWorkingReasonBackground CoreTaskWorkingReason = "background"
+	CoreTaskWorkingReasonReviewing  CoreTaskWorkingReason = "reviewing"
+)
+
+// CoreTaskWorkingReasons are the values of CoreTaskWorkingReason, in order.
+var CoreTaskWorkingReasons = []CoreTaskWorkingReason{CoreTaskWorkingReasonStarting, CoreTaskWorkingReasonRunning, CoreTaskWorkingReasonBackground, CoreTaskWorkingReasonReviewing}
+
+// Valid reports whether v is one of CoreTaskWorkingReasons.
+func (v CoreTaskWorkingReason) Valid() bool {
+	switch v {
+	case CoreTaskWorkingReasonStarting, CoreTaskWorkingReasonRunning, CoreTaskWorkingReasonBackground, CoreTaskWorkingReasonReviewing:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *CoreTaskWorkingReason) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = CoreTaskWorkingReason(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("CoreTaskWorkingReason", raw)
+	}
+	return nil
+}
+
+// CoreTaskWorking: why a working task is working, worked out by the manager from the same view as the phase.
+type CoreTaskWorking struct {
+	Reason CoreTaskWorkingReason `json:"reason"`
+	// Since when: when the Agent began starting or went to the background, or when its report came in for review. Absent
+	// while it runs (what it last did is its session's own activity) and when nothing says.
+	Since time.Time `json:"since,omitzero"`
+}
+
+// CoreTaskNeedsKind: what a needs_you task asks of the owner (#38669), the kinds of the To-dos view's asks
+// (todo-view.schema.json OwnerAskKind). The task's own asks: decision, verify (check the result), retry (a start that
+// failed), signin, steps_proposed, duplicate. Its Agent's asks: question, plan (approve its plan), tool (approve a
+// tool), secret, form. A kind the manager does not know leaves needs out.
+// A value this side does not know keeps its raw string and is not Valid.
+type CoreTaskNeedsKind string
+
+const (
+	CoreTaskNeedsKindDecision      CoreTaskNeedsKind = "decision"
+	CoreTaskNeedsKindVerify        CoreTaskNeedsKind = "verify"
+	CoreTaskNeedsKindRetry         CoreTaskNeedsKind = "retry"
+	CoreTaskNeedsKindSignin        CoreTaskNeedsKind = "signin"
+	CoreTaskNeedsKindStepsProposed CoreTaskNeedsKind = "steps_proposed"
+	CoreTaskNeedsKindDuplicate     CoreTaskNeedsKind = "duplicate"
+	CoreTaskNeedsKindQuestion      CoreTaskNeedsKind = "question"
+	CoreTaskNeedsKindPlan          CoreTaskNeedsKind = "plan"
+	CoreTaskNeedsKindTool          CoreTaskNeedsKind = "tool"
+	CoreTaskNeedsKindSecret        CoreTaskNeedsKind = "secret"
+	CoreTaskNeedsKindForm          CoreTaskNeedsKind = "form"
+)
+
+// CoreTaskNeedsKinds are the values of CoreTaskNeedsKind, in order.
+var CoreTaskNeedsKinds = []CoreTaskNeedsKind{CoreTaskNeedsKindDecision, CoreTaskNeedsKindVerify, CoreTaskNeedsKindRetry, CoreTaskNeedsKindSignin, CoreTaskNeedsKindStepsProposed, CoreTaskNeedsKindDuplicate, CoreTaskNeedsKindQuestion, CoreTaskNeedsKindPlan, CoreTaskNeedsKindTool, CoreTaskNeedsKindSecret, CoreTaskNeedsKindForm}
+
+// Valid reports whether v is one of CoreTaskNeedsKinds.
+func (v CoreTaskNeedsKind) Valid() bool {
+	switch v {
+	case CoreTaskNeedsKindDecision, CoreTaskNeedsKindVerify, CoreTaskNeedsKindRetry, CoreTaskNeedsKindSignin, CoreTaskNeedsKindStepsProposed, CoreTaskNeedsKindDuplicate, CoreTaskNeedsKindQuestion, CoreTaskNeedsKindPlan, CoreTaskNeedsKindTool, CoreTaskNeedsKindSecret, CoreTaskNeedsKindForm:
+		return true
+	}
+	return false
+}
+
+// UnmarshalJSON keeps any string; one that is not Valid is reported to TaskCoreWireUnknownEnum.
+func (v *CoreTaskNeedsKind) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*v = CoreTaskNeedsKind(raw)
+	if !v.Valid() && TaskCoreWireUnknownEnum != nil {
+		TaskCoreWireUnknownEnum("CoreTaskNeedsKind", raw)
+	}
+	return nil
+}
+
+// CoreTaskNeeds: what a needs_you task asks of the owner: its most urgent ask, the first the To-dos view lists.
+type CoreTaskNeeds struct {
+	Kind CoreTaskNeedsKind `json:"kind"`
+	// When the ask began. Absent when nothing stored says.
+	Since time.Time `json:"since,omitzero"`
+}
+
 // CoreTaskPriority: the task's priority level. The todos.priority column stores only the empty string (the normal
 // default), high or low (constraint todos_priority_known); the write parser also accepts the explicit alias normal
 // and folds it to the empty string. The projection maps the empty stored value to the zero value so the field is
@@ -165,6 +265,66 @@ func (v *CoreTaskPriority) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// FailedStartSuperseded: whether a failed start was superseded by a related task. Absent when start_error is absent
+// or from an older manager, never a forged false.
+// It has three values: FailedStartSupersededDefault (absent from the JSON), FailedStartSupersededTrue and
+// FailedStartSupersededFalse.
+type FailedStartSuperseded uint8
+
+const (
+	// FailedStartSupersededDefault: absent.
+	FailedStartSupersededDefault FailedStartSuperseded = iota
+	// FailedStartSupersededTrue: true.
+	FailedStartSupersededTrue
+	// FailedStartSupersededFalse: false.
+	FailedStartSupersededFalse
+)
+
+// IsZero reports FailedStartSupersededDefault, which omitzero leaves out of the JSON.
+func (v FailedStartSuperseded) IsZero() bool { return v == FailedStartSupersededDefault }
+
+// Or is the boolean v says, or absent when v is the default.
+func (v FailedStartSuperseded) Or(absent bool) bool {
+	switch v {
+	case FailedStartSupersededTrue:
+		return true
+	case FailedStartSupersededFalse:
+		return false
+	}
+	return absent
+}
+
+// MarshalJSON writes true or false; FailedStartSupersededDefault is null (a field tagged omitzero leaves it out
+// instead).
+func (v FailedStartSuperseded) MarshalJSON() ([]byte, error) {
+	switch v {
+	case FailedStartSupersededDefault:
+		return []byte("null"), nil
+	case FailedStartSupersededTrue:
+		return []byte("true"), nil
+	case FailedStartSupersededFalse:
+		return []byte("false"), nil
+	}
+	return nil, errors.New("FailedStartSuperseded: not one of its three values")
+}
+
+// UnmarshalJSON reads true or false, and null as absent; anything else fails.
+func (v *FailedStartSuperseded) UnmarshalJSON(data []byte) error {
+	if string(data) == "null" {
+		*v = FailedStartSupersededDefault
+		return nil
+	}
+	var b bool
+	if err := json.Unmarshal(data, &b); err != nil {
+		return err
+	}
+	*v = FailedStartSupersededFalse
+	if b {
+		*v = FailedStartSupersededTrue
+	}
+	return nil
+}
+
 type TaskSummary struct {
 	ID        TaskID        `json:"id"`
 	Manager   TaskManagerID `json:"manager"`
@@ -176,6 +336,12 @@ type TaskSummary struct {
 	// Why the task is idle, on an idle task when the manager knows. Absent on other phases and from older managers: a
 	// client then shows the phase alone.
 	Idle *CoreTaskIdle `json:"idle,omitempty"`
+	// Why the task is working, on a working task. Absent on other phases and from older managers: a client then shows
+	// the phase alone.
+	Working *CoreTaskWorking `json:"working,omitempty"`
+	// What the task asks of the owner, on a needs_you task whose ask is known. Absent on other phases and from older
+	// managers: a client then shows the phase alone.
+	Needs *CoreTaskNeeds `json:"needs,omitempty"`
 	// The collaboration-role pipeline projection while that Labs switch is on; absent while it is off.
 	RolePipeline *RolePipelineSummary `json:"role_pipeline,omitempty"`
 	// When the task was created. Absent when the stored row does not carry a creation time.
@@ -186,6 +352,12 @@ type TaskSummary struct {
 	CancelledAt time.Time `json:"cancelled_at,omitzero"`
 	// The task's due time; absent when no due time is set.
 	DueAt time.Time `json:"due_at,omitzero"`
+	// When the owner last looked, as TaskWritten.seen_at. Absent while unseen, and from older managers, which cannot say
+	// either way.
+	SeenAt time.Time `json:"seen_at,omitzero"`
+	// The parent task's id, on a subtask only. Absent on other tasks, from older managers, and for an extension's token
+	// that is not shown the parent. The parent may be on another page, or deleted since.
+	PartOf TaskID `json:"part_of,omitempty"`
 	// The slug of the project the task belongs to; absent when it belongs to no project.
 	Project string `json:"project,omitempty"`
 	// The effective direction id after the same explicit, supervisor, origin and parent-chain resolution as the To-dos
@@ -201,6 +373,10 @@ type TaskSummary struct {
 	// The task's priority level; absent when no priority is stored (the normal default is the empty stored value). The
 	// projection maps the stored vocabulary to the closed CoreTaskPriority set instead of passing a bare string through.
 	Priority CoreTaskPriority `json:"priority,omitempty"`
+	// Authoritative superseded state for an uncancelled failed-start row, including a cold row with both done_at and
+	// start_error. Present only when start_error is present; absent from older managers, whose clients must retain the
+	// legacy detail fallback.
+	FailedStartSuperseded FailedStartSuperseded `json:"failed_start_superseded,omitzero"`
 }
 
 // TaskListCounts: server-computed counts over the matching, visible tasks before pagination. Needs you is part of
@@ -479,6 +655,8 @@ type RolePipelineSummary struct {
 // taskCoreDefs makes a value of each definition, for tests that read examples by definition name.
 var taskCoreDefs = map[string]func() any{
 	"CoreTaskIdle":             func() any { return new(CoreTaskIdle) },
+	"CoreTaskWorking":          func() any { return new(CoreTaskWorking) },
+	"CoreTaskNeeds":            func() any { return new(CoreTaskNeeds) },
 	"TaskSummary":              func() any { return new(TaskSummary) },
 	"TaskListCounts":           func() any { return new(TaskListCounts) },
 	"TaskList":                 func() any { return new(TaskList) },

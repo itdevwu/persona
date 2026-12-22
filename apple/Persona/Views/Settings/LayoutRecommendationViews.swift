@@ -181,11 +181,13 @@ struct LayoutRecommendationSheet: View {
     let reader: UIPlacementReader
     @State private var selection: Set<String> = []
     @State private var selectionKey = ""
+    @State private var selectionOverLimit = false
 
     var body: some View {
         let plan = reader.recommendationUpdatePlan
         let key = "\(plan.revision.rawValue)|\(plan.recommendationDigest)"
         let chosen = selectionKey == key ? selection : plan.defaultSelection
+        let overLimit = selectionKey == key ? selectionOverLimit : plan.defaultSelectionExceedsBatchLimit
         let editor = reader.editor()
         NavigationStack {
             SettingsForm {
@@ -195,12 +197,19 @@ struct LayoutRecommendationSheet: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     LayoutPlacementStatus(editor: editor, id: "layout-recommendation-sheet-status")
+                    if overLimit {
+                        Text("Too many changes selected. Uncheck some before applying. One update can include at most 64 steps and 256 item changes.")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Hue.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityIdentifier("layout-recommendation-selection-limit")
+                    }
                 }
                 ForEach(plan.regions) { region in
                     Section {
                         ForEach(region.safeChanges) { change in
                             row(change, selected: chosen.contains(change.id), enabled: editor.status == .ready,
-                                key: key, current: chosen)
+                                plan: plan, key: key, current: chosen)
                         }
                         if !region.overrideChanges.isEmpty {
                             Text("Your Custom Settings (Unchecked to Keep)")
@@ -208,7 +217,7 @@ struct LayoutRecommendationSheet: View {
                                 .foregroundStyle(.secondary)
                             ForEach(region.overrideChanges) { change in
                                 row(change, selected: chosen.contains(change.id), enabled: editor.status == .ready,
-                                    key: key, current: chosen)
+                                    plan: plan, key: key, current: chosen)
                             }
                         }
                     } header: {
@@ -225,11 +234,17 @@ struct LayoutRecommendationSheet: View {
                 }
                 SheetConfirm(id: "layout-recommendation-confirm",
                              name: String(localized: "Apply Updates"),
-                             disabled: chosen.isEmpty || editor.status != .ready,
+                             disabled: chosen.isEmpty || overLimit || editor.status != .ready,
                              busy: editor.status == .saving) {
                     apply(plan: plan, selection: chosen)
                 }
             }
+        }
+        .onAppear {
+            syncSelectionLimit(plan: plan, key: key)
+        }
+        .onChange(of: key) { _, newKey in
+            syncSelectionLimit(plan: plan, key: newKey)
         }
         .interactiveDismissDisabled(editor.status == .saving)
         .presentationDetents([.medium, .large])
@@ -238,7 +253,7 @@ struct LayoutRecommendationSheet: View {
 
     @ViewBuilder
     private func row(_ change: UIPlacementRecommendationChange, selected: Bool, enabled: Bool,
-                     key: String, current: Set<String>) -> some View {
+                     plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) -> some View {
         let title = LayoutRecommendationText.title(change)
         let field = LayoutRecommendationText.fieldLabel(change)
         let diff = LayoutRecommendationText.diff(change)
@@ -247,7 +262,7 @@ struct LayoutRecommendationSheet: View {
             customized: change.overwritesUserOverride)
         if selected {
             Button {
-                cancel(change.id, key: key, current: current)
+                cancel(change.id, plan: plan, key: key, current: current)
             } label: {
                 label
             }
@@ -259,7 +274,7 @@ struct LayoutRecommendationSheet: View {
             .accessibilityIdentifier("layout-recommendation-change-\(change.id)")
         } else {
             Button {
-                approve(change.id, key: key, current: current)
+                approve(change.id, plan: plan, key: key, current: current)
             } label: {
                 label
             }
@@ -271,24 +286,32 @@ struct LayoutRecommendationSheet: View {
         }
     }
 
-    private func approve(_ id: String, key: String, current: Set<String>) {
-        updateSelection(id, selected: true, key: key, current: current)
+    private func approve(_ id: String, plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) {
+        updateSelection(id, selected: true, plan: plan, key: key, current: current)
     }
 
-    private func cancel(_ id: String, key: String, current: Set<String>) {
-        updateSelection(id, selected: false, key: key, current: current)
+    private func cancel(_ id: String, plan: UIPlacementRecommendationPlan, key: String, current: Set<String>) {
+        updateSelection(id, selected: false, plan: plan, key: key, current: current)
     }
 
-    private func updateSelection(_ id: String, selected: Bool, key: String, current: Set<String>) {
+    private func updateSelection(_ id: String, selected: Bool, plan: UIPlacementRecommendationPlan,
+                                 key: String, current: Set<String>) {
         var next = current
         if selected { next.insert(id) } else { next.remove(id) }
         selection = next
         selectionKey = key
+        selectionOverLimit = plan.exceedsBatchLimit(selecting: next)
         Haptics.tap()
     }
 
+    private func syncSelectionLimit(plan: UIPlacementRecommendationPlan, key: String) {
+        let chosen = selectionKey == key ? selection : plan.defaultSelection
+        selectionOverLimit = plan.exceedsBatchLimit(selecting: chosen)
+    }
+
     private func apply(plan: UIPlacementRecommendationPlan, selection: Set<String>) {
-        guard model.hub?.uiPlacementEditor === reader else { return }
+        guard model.hub?.uiPlacementEditor === reader,
+              !plan.exceedsBatchLimit(selecting: selection) else { return }
         Task {
             let outcome = await reader.applyRecommendationUpdate(selecting: selection)
             switch outcome {

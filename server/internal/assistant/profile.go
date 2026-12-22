@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nwverse/persona/server/internal/assistant/agentnaming"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
@@ -37,6 +38,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/startops"
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/todo/radar"
+	"github.com/nwverse/persona/server/internal/assistant/topics"
 	"github.com/nwverse/persona/server/internal/assistant/watchstall"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -156,6 +158,7 @@ type Settings struct {
 	ApprovalInlinePreview         *bool `json:"approval_inline_preview,omitempty"`
 	ApprovalInlinePreviewMaxChars *int  `json:"approval_inline_preview_max_chars,omitempty"`
 	CrossSpaceBorrow              *bool `json:"cross_space_borrow_enabled,omitempty"` // spaceborrow (#29609); nil is off
+	RequireOwnerAcceptance        *bool `json:"require_owner_acceptance,omitempty"`   // tasks.require_owner_acceptance (#38708); nil is off
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
 	ApprovalMirrorTools    *[]string `json:"approval_mirror_tools,omitempty"`
@@ -634,11 +637,12 @@ func withProfileDigest(record storedSettings, digest *int) storedSettings {
 
 // settingsBook keeps the settings read last (with no database: the only copy).
 type settingsBook struct {
-	change      sync.Mutex // one change at a time
-	mu          sync.Mutex
-	profile     settings.ProfileCache[storedSettings]
-	mcpLanguage string
-	autonomy    *autonomy.Engine
+	change        sync.Mutex // one change at a time
+	mu            sync.Mutex
+	profile       settings.ProfileCache[storedSettings]
+	profileFlight settings.ProfileFlight
+	mcpLanguage   string
+	autonomy      *autonomy.Engine
 	// modelLedRetired: this manager moved a stored model_led to guided (retireModelLedPolicy), so the settings view
 	// carries orchestration_policy_notice for the clients to tell the owner once.
 	modelLedRetired atomic.Bool
@@ -686,9 +690,11 @@ func (v Settings) normalizedPins() []assistantwire.ConversationPin {
 
 func (s *Service) updateProfile(ctx context.Context, fn func(*Settings, settings.ProfileEdit) error, edit profileEditOptions) (Settings, error) {
 	b := &s.prefs
+	b.profileFlight.Invalidate()
 	b.change.Lock()
 	var gateChanged, notify, migrated bool
 	defer func() {
+		b.profileFlight.Invalidate()
 		b.change.Unlock()
 		if edit.notify != nil {
 			*edit.notify = notify
@@ -1313,6 +1319,7 @@ func (s *Service) settingsChanged(ctx context.Context) {
 	s.syncAutoSupervision(ctx)          // the automatic-supervision switch takes effect now (supervise_switch.go)
 	s.releaseOwnerAgentCards(ctx)       // Agents' cards a supervisor holds go to the owner once that switch is on (ask_owner.go)
 	s.transcriptionSettingsChanged(ctx) // only another contribution chosen drops the readiness answer
+	s.memoryDreams().Background().Wake()
 	s.ProfileChanged(ctx)
 	s.syncAgyIdleCompactionToNodes(ctx)
 	s.revalidateFailedStartDeferrals(ctx)
@@ -1700,8 +1707,8 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		AgentCardsToOwner:              agentCardsToOwnerOf(v),
 		AgentCardSupervision:           agentCardSupervisionOf(v),
 		AgentAutoNaming:                quietOn(v.AgentAutoNaming),
-		AgentAutoNamingMax:             agentNamingLimit(v),
-		AgentAutoNamingIntervalHours:   agentNamingInterval(v),
+		AgentAutoNamingMax:             agentnaming.Limit(v.AgentAutoNamingMax),
+		AgentAutoNamingIntervalHours:   agentnaming.Interval(v.AgentAutoNamingIntervalHours),
 		InboxTriageEnabled:             inboxTriageEnabledOf(v),
 		InboxTranslateEnabled:          inboxTranslateEnabledOf(v),
 		SchedulesPaused:                schedulesPausedOf(v),
@@ -1750,7 +1757,7 @@ func (s *Service) viewWithSettingsAndTopics(ctx context.Context, v Settings, wit
 		topicsErr       error
 	)
 	if includeTopicSummaries {
-		topicsAvailable, topicsErr = s.attachConversationTopicSummaries(ctx, v.MachineID, sp, out.Conversations)
+		topicsAvailable, topicsErr = s.topics().AttachSummaries(ctx, v.MachineID, sp, out.Conversations)
 		if topicsErr != nil {
 			s.logf("conversation topics: list summary projection failed: %v", topicsErr)
 		}
@@ -1787,6 +1794,7 @@ func (s *Service) viewConversations(ctx context.Context, v Settings, withArchive
 }
 
 func (s *Service) publishSidebar(ctx context.Context) {
+	s.prefs.profileFlight.Invalidate()
 	var devices []Device
 	for _, m := range s.fleetMachines() {
 		devices = append(devices, Device{ID: m.ID, Home: m.Home, DataDir: m.DataDir})
@@ -1886,21 +1894,6 @@ func (s *Service) profileRoutes() {
 			apierr.Write(w, http.StatusBadRequest, fmt.Errorf("space %q: not a registered space", space))
 			return
 		}
-		cfg, membership, ok := s.settingsAndMembership(r.Context())
-		caps := convpins.Capabilities(r, space == "" && settings.Conditional(s.store()))
-		if ok && caps.ConversationPinsSupported && !cfg.PinnedDirectionsMigrated {
-			// Re-read the pair after the conditional edit. A concurrent writer may also have changed groups.
-			_, err := s.updateSettingsSaveChecked(r.Context(), func(*Settings) error { return nil }, profileEditOptions{changed: new(bool)})
-			if err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, convpins.ErrUnavailable)
-				return
-			}
-			cfg, membership, ok = s.settingsAndMembership(r.Context())
-		}
-		if !ok {
-			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
-			return
-		}
 		isExt := r.Header.Get(RoleHeader) == roleExtension
 		topicsFilter := strings.TrimSpace(r.URL.Query().Get("topics"))
 		if topicsFilter != "" {
@@ -1908,47 +1901,71 @@ func (s *Service) profileRoutes() {
 				apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-model_pick.err_role"))
 				return
 			}
-			if topicsFilter != conversationTopicsFilterNeedsAction {
-				writeConversationTopicError(w, errors.New("invalid conversation topics filter"))
+			if topicsFilter != topics.FilterNeedsAction {
+				topics.WriteError(w, errors.New("invalid conversation topics filter"))
 				return
 			}
 		}
-		ctx := withCachedDevices(r.Context())
-		if !fullRole(r) || r.Header.Get(assistantwire.ExtensionHeader) != "" || space != "" {
-			cfg.PinnedConversations = nil
-		} else {
-			pins, err := convpins.Project(ctx, s.store(), cfg.normalizedPins(), s.sameMachine)
-			if err != nil {
-				apierr.Write(w, http.StatusServiceUnavailable, convpins.ErrUnavailable)
+		tag := strings.TrimSpace(r.URL.Query().Get("tag"))
+		serve := func(w http.ResponseWriter, r *http.Request) {
+			cfg, membership, ok := s.settingsAndMembership(r.Context())
+			caps := convpins.Capabilities(r, space == "" && settings.Conditional(s.store()))
+			if ok && caps.ConversationPinsSupported && !cfg.PinnedDirectionsMigrated {
+				// Re-read the pair after the conditional edit. A concurrent writer may also have changed groups.
+				_, err := s.updateSettingsSaveChecked(r.Context(), func(*Settings) error { return nil }, profileEditOptions{changed: new(bool)})
+				if err != nil {
+					apierr.Write(w, http.StatusServiceUnavailable, convpins.ErrUnavailable)
+					return
+				}
+				cfg, membership, ok = s.settingsAndMembership(r.Context())
+			}
+			if !ok {
+				apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("http-status.unavailable"))
 				return
 			}
-			cfg.PinnedConversations = pins
-		}
-		out, topicsAvailable, topicsErr := s.viewWithSettingsAndTopics(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", !isExt, space)
-		if fullRole(r) && !isExt && r.Header.Get(assistantwire.ExtensionHeader) == "" && space == "" && out.MainBackgroundToNotifications {
-			out.BackgroundSeen = s.notifyLog().BackgroundSeen(ctx)
-		}
-		out.ConversationPinCapabilities = caps
-		if !isExt && fullRole(r) && space == SpaceHealth && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
-			out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
-		}
-		membership.Apply(out.Conversations, out.Manager, s.sameMachine)
-		if topicsFilter != "" {
-			if !topicsAvailable || topicsErr != nil {
-				writeConversationTopicError(w, errConversationTopicsUnavailable)
-				return
+			ctx := withCachedDevices(r.Context())
+			if !fullRole(r) || r.Header.Get(assistantwire.ExtensionHeader) != "" || space != "" {
+				cfg.PinnedConversations = nil
+			} else {
+				pins, err := convpins.Project(ctx, s.store(), cfg.normalizedPins(), s.sameMachine)
+				if err != nil {
+					apierr.Write(w, http.StatusServiceUnavailable, convpins.ErrUnavailable)
+					return
+				}
+				cfg.PinnedConversations = pins
 			}
-			out.Conversations = filterConversationsByTopics(out.Conversations, topicsFilter)
+			out, topicsAvailable, topicsErr := s.viewWithSettingsAndTopics(ctx, s.effective(ctx, cfg), archived == "1" || archived == "true", !isExt, space)
+			if fullRole(r) && !isExt && r.Header.Get(assistantwire.ExtensionHeader) == "" && space == "" && out.MainBackgroundToNotifications {
+				out.BackgroundSeen = s.notifyLog().BackgroundSeen(ctx)
+			}
+			out.ConversationPinCapabilities = caps
+			if !isExt && fullRole(r) && space == SpaceHealth && s.healthOn() && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
+				out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
+			}
+			membership.Apply(out.Conversations, out.Manager, s.sameMachine)
+			if topicsFilter != "" {
+				if !topicsAvailable || topicsErr != nil {
+					topics.WriteError(w, topics.ErrUnavailable)
+					return
+				}
+				out.Conversations = topics.FilterConversations(out.Conversations, topicsFilter)
+			}
+			if tag != "" {
+				out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !convtags.HasTag(c, tag) })
+			}
+			if isExt {
+				out.StartDefaults = nil // read with its own scope (GET /api/v1/assistant/start-defaults), not assistant.ask
+				out.AutoFreshSegment = nil
+				out.Conversations = s.extensionViewConversations(r.Context(), out.Conversations)
+			}
+			settings.WriteProfile(w, r, out, isExt)
 		}
-		if tag := strings.TrimSpace(r.URL.Query().Get("tag")); tag != "" {
-			out.Conversations = slices.DeleteFunc(out.Conversations, func(c proto.Session) bool { return !convtags.HasTag(c, tag) })
+		if isExt || r.Header.Get(assistantwire.ExtensionHeader) != "" {
+			serve(w, r)
+			return
 		}
-		if isExt {
-			out.StartDefaults = nil // read with its own scope (GET /api/v1/assistant/start-defaults), not assistant.ask
-			out.AutoFreshSegment = nil
-			out.Conversations = s.extensionViewConversations(r.Context(), out.Conversations)
-		}
-		settings.WriteProfile(w, r, out, isExt)
+		caps := convpins.Capabilities(r, space == "" && settings.Conditional(s.store()))
+		s.prefs.profileFlight.Serve(w, r, space, archived == "1" || archived == "true", topicsFilter, tag, fullRole(r), caps.ConversationPinsSupported, string(i18n.From(r.Context())), serve)
 	})
 	s.handle("PUT /api/v1/assistant", s.putSettings)
 	s.handle(assistantwire.RoutePatchAssistantSettings, s.putSettings)
@@ -1973,7 +1990,7 @@ func (s *Service) profileRoutes() {
 		}
 		apierr.WriteJSON(w, out)
 	})
-	s.memoryDreamRoutes()
+	s.memoryDreams().Routes()
 	s.handle("GET /api/v1/assistant/memory", func(w http.ResponseWriter, r *http.Request) {
 		var res json.RawMessage
 		op := map[string]any{"op": "list", "space": r.URL.Query().Get("space")}

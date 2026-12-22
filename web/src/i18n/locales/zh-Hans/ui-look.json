@@ -29,7 +29,7 @@
   "reply_highlight_after": "自动时",
   "reply_highlight_heading": "回复概览",
   "reply_highlight_bold": "保留两位评审人",
-  "reply_highlight_link": "查看明细",
+  "reply_highlight_link": "评审清单",
   "reply_highlight_extension_over": "扩展主题「{name}」当前管理回复颜色；将其切换为「默认」后可使用回复高亮。",
   "extension_over": "扩展主题「{name}」当前覆盖了主题色，将扩展主题切换为「默认」后即可看到主题色效果。",
   "text_size": "字号",

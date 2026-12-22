@@ -169,6 +169,22 @@ class RegistryTests(unittest.TestCase):
         self.assertNotEqual(before["id"], after["id"])  # the revisions differ: two cards, never one replacing the other
         self.assertIn("  2. Turn it on\n", after["screen"])
 
+    def test_card_churn_mock_changes(self):
+        """GET /mock/card-churn (#38698): each change's card, and that the card it starts from is left as it was."""
+        import card_churn_mock as churn
+        ix = {"id": "scr_macbook_review_719128951b1c", "created_at": "then", "screen": "s", "dialog": {"rev": "719128951b1c"}}
+        swap = churn.churned(ix, "swap", 1)
+        self.assertEqual(swap["id"], "scr_macbook_review_c0ffee000001")
+        self.assertEqual(swap["dialog"]["rev"], "c0ffee000001")
+        self.assertNotEqual(swap["created_at"], "then")  # another occurrence
+        rev = churn.churned(ix, "rev", 2)
+        self.assertEqual((rev["id"], rev["dialog"]["rev"], rev["created_at"]), (ix["id"], "c0ffee000002", "then"))
+        nodialog = churn.churned(ix, "nodialog", 3)
+        self.assertEqual((nodialog["id"], nodialog["screen"]), (ix["id"], "s"))
+        self.assertNotIn("dialog", nodialog)
+        self.assertEqual(ix["dialog"]["rev"], "719128951b1c")  # a copy each time
+        self.assertEqual(churn.churned({"id": "ix_q", "created_at": "then"}, "swap", 4)["id"], "ix_q_c0ffee000004")
+
     def test_link_press_mock_items(self):
         """MOCK_LINK_PRESS (#26211): the two messages that end the main conversation, as mock_hub.py appended them."""
         import types
@@ -214,6 +230,88 @@ class RegistryTests(unittest.TestCase):
             self.assertNotIn("model", agent)
             self.assertNotIn("last_text", agent)
             self.assertEqual([i["role"] for i in hub.ITEMS[agent["session_id"]]], ["user"])
+
+    def test_core_tasks_ledger_mode_lists_the_ledger_as_core_summaries(self):
+        """MOCK_CORE_TASKS=ledger (#38938): every to-do ledger row as a narrow Core summary with the same id, filed by phase."""
+        import types
+        import core_tasks_mock as core
+        at = "2026-12-01T01:00:00Z"
+        agent = lambda sid, released_at=None: dict(machine_id="macbook", session_id=sid, released_at=released_at)
+        hub = types.SimpleNamespace(
+            SESSIONS=[{"machine_id": "macbook", "session_id": "s-work", "state": "working"},
+                      {"machine_id": "macbook", "session_id": "s-ask", "state": "needs_you"},
+                      {"machine_id": "macbook", "session_id": "s-done", "state": "unread"}],
+            TODO_ASKS={"asked": {}},
+            TODOS=[
+                {"id": "running", "title": "Fix the widget", "created_at": at, "updated_at": at, "agents": [agent("s-work")], "origin": "chat"},
+                {"id": "waiting", "title": "Pick the cache", "created_at": at, "updated_at": at, "agents": [agent("s-ask")]},
+                {"id": "asked", "title": "Confirm the date", "created_at": at, "updated_at": at, "agents": []},
+                {"id": "check", "title": "Check the notes", "created_at": at, "updated_at": at, "supervision": {"state": "user_check"}},
+                {"id": "finished", "title": "Write the notes", "created_at": at, "updated_at": at, "agents": [agent("s-done")], "quiet": True},
+                {"id": "closed", "title": "Align the buttons", "created_at": at, "updated_at": at, "done_at": at, "agents": []},
+                {"id": "released", "title": "Old run", "created_at": at, "updated_at": at, "agents": [agent("s-work", released_at=at)]},
+            ])
+        rows = {t["id"]: t for t in core.ledger_tasks(hub)}
+        self.assertEqual([t["id"] for t in core.ledger_tasks(hub)], [r["id"] for r in hub.TODOS])
+        self.assertEqual({tid: t["phase"] for tid, t in rows.items()}, {
+            "running": "working", "waiting": "needs_you", "asked": "needs_you", "check": "pending_review",
+            "finished": "idle", "closed": "done", "released": "idle"})
+        # the narrow shape: no rich projection rides along
+        for t in rows.values():
+            self.assertFalse({"origin", "agents", "supervision", "view", "notes"} & set(t))
+        self.assertEqual(rows["closed"]["done_at"], at)
+        self.assertNotIn("done_at", rows["running"])
+        self.assertEqual(rows["finished"]["idle"], {"reason": "finished"})
+        self.assertTrue(rows["finished"]["quiet"])
+        # why each works, idles or needs the owner (#38999), as task/projection.Summary says it
+        self.assertEqual(rows["running"]["working"], {"reason": "running"})
+        self.assertEqual(rows["waiting"]["needs"], {"kind": "question"})
+        self.assertEqual(rows["asked"]["needs"], {"kind": "decision"})
+        self.assertTrue(rows["asked"]["ask_pending"])
+        self.assertEqual(rows["released"]["idle"], {"reason": "not_started"})
+
+    def test_core_tasks_ledger_mode_says_why_and_where(self):
+        """MOCK_CORE_TASKS=ledger (#38999): the summary's working / idle / needs reasons, wait, direction and failed start."""
+        import types
+        import core_tasks_mock as core
+        at = "2026-12-01T01:00:00Z"
+        agent = lambda sid: dict(machine_id="macbook", session_id=sid)
+        row = lambda tid, **kw: dict(id=tid, title=tid, created_at=at, updated_at=at, **kw)
+        hub = types.SimpleNamespace(
+            MOCK_LEADERS=["lead-a"], TODO_ASKS={},
+            SESSIONS=[{"machine_id": "macbook", "session_id": "s-start", "state": "working", "starting": True},
+                      {"machine_id": "macbook", "session_id": "s-bg", "state": "working", "background_working": True},
+                      {"machine_id": "macbook", "session_id": "s-idle", "state": "idle"}],
+            TODOS=[
+                row("starting", agents=[agent("s-start")], origin="lead-a"),
+                row("background", agents=[agent("s-bg")], supervision={"supervisor": "lead-a", "state": ""}),
+                row("stopped", agents=[agent("s-idle")]),
+                row("reviewing", agents=[agent("s-idle")], supervision={"supervisor": "lead-a", "state": "pending_review"}),
+                row("queued", view={"phase": "todo", "section": "todo", "reason": "queued"}),
+                row("ci", agents=[agent("s-idle")], wait={"kind": "pr_merge", "reason": "Fix the layout"}),
+                row("failed", start_error="The computer is offline", done_at=at),
+                row("failed_supervised", start_error="The computer is offline", done_at=at, supervision={"supervisor": "lead-a"}),
+                row("someday", view={"phase": "someday", "section": "someday", "reason": "deferred"}),
+                row("piece", part_of="stopped", seen_at=at),
+            ])
+        rows = {t["id"]: t for t in core.ledger_tasks(hub)}
+        self.assertEqual(rows["starting"]["working"], {"reason": "starting"})
+        self.assertEqual(rows["starting"]["effective_direction_id"], "lead-a")
+        self.assertEqual(rows["background"]["working"], {"reason": "background"})
+        self.assertEqual(rows["background"]["effective_direction_id"], "lead-a")
+        self.assertEqual(rows["stopped"]["idle"], {"reason": "stopped"})
+        self.assertNotIn("effective_direction_id", rows["stopped"])
+        self.assertEqual((rows["reviewing"]["phase"], rows["reviewing"]["working"]), ("working", {"reason": "reviewing"}))
+        self.assertEqual(rows["queued"]["idle"], {"reason": "queued"})
+        self.assertEqual((rows["ci"]["phase"], rows["ci"]["wait"]), ("waiting", {"kind": "external", "reason": "Fix the layout"}))
+        self.assertEqual((rows["failed"]["phase"], rows["failed"]["needs"], rows["failed"]["failed_start_superseded"]),
+                         ("needs_you", {"kind": "retry"}, False))
+        self.assertEqual(rows["failed"]["done_at"], at)
+        self.assertEqual((rows["failed_supervised"]["phase"], rows["failed_supervised"]["idle"]), ("idle", {"reason": "start_failed"}))
+        self.assertEqual(rows["someday"]["phase"], "idle")
+        self.assertNotIn("idle", rows["someday"])
+        self.assertEqual((rows["piece"]["part_of"], rows["piece"]["seen_at"]), ("stopped", at))
+        self.assertFalse({"part_of", "seen_at"} & set(rows["stopped"]))
 
     def test_assistant_archived_mock_sessions(self):
         """MOCK_ASSISTANT_ARCHIVED=<n> (#25970): n archived chats with the ids, titles and ages mock_hub.py gave them."""

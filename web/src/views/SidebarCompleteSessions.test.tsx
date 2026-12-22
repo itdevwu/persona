@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, StrictMode, type ReactNode } from "react";
+import { writeSidebarDerivedNav } from "../lib/labs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagerList } from "../lib/managers";
@@ -150,6 +151,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   vi.resetModules();
   localStorage.clear();
+  writeSidebarDerivedNav(false);
   sessionStorage.clear();
   localStorage.setItem("persona.agentGrouping", "state");
   history.replaceState(null, "", "/persona");

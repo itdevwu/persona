@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/todo/boardview"
@@ -106,6 +107,7 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 			f.SupersededBy, f.SupersededByTitle = target[0], target[1]
 		}
 		row := &list[i]
+		p.tasks[i].summary.RolePipeline = row.RolePipeline
 		p.tasks[i].listed = assistantwire.ListedTaskRow(row.hasChildren,
 			workspaceHasTaskWork(row.Todo, len(reposByTodo[row.ID]) > 0), checklist, row.isConcern(), isAskTodo(row.ID), assistantwire.OwnerRowsEnabled(ctx))
 		var mode assistantwire.CompletionMode
@@ -113,9 +115,7 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 		if brief := b.briefs[id]; brief != nil {
 			contract := brief.contract()
 			f.WorkModeNow, mode = contract.WorkMode, contract.CompletionMode
-			if len(brief.rec.DoneWhen) > 0 {
-				p.tasks[i].listed = true
-			}
+			p.tasks[i].listed = p.tasks[i].listed || len(brief.rec.DoneWhen) > 0
 		} else if head, ok := b.history.Header(id); ok {
 			f.WorkModeNow, mode = assistantwire.WorkMode(head.WorkMode), assistantwire.CompletionMode(head.CompletionMode)
 			p.tasks[i].listed = p.tasks[i].listed || head.HasCriteria
@@ -126,11 +126,12 @@ func (s *Service) projectTodoReads(ctx context.Context, list []listedTodo, now t
 	manager := s.taskManagerID()
 	visitTask := func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, _ string, blocker assistantwire.TodoBlockerID) {
 		task := taskview.Summary(manager, &facts[i], view, wait, blocker != "")
-		task.RolePipeline = list[i].RolePipeline
+		task.RolePipeline = rolepipeline.ReconciledSummary(p.tasks[i].summary.RolePipeline, view, wait)
 		task.Wait = taskview.NameBlockedBy(task.Wait, list[i].ActiveBlockers, nil)
 		p.tasks[i].summary, p.tasks[i].view, p.tasks[i].wait, p.tasks[i].nextChangeAt = task, view, wait, view.NextChangeAt
 	}
 	projection.VisitReadRows(facts, now, legacy, func(i int, view assistantwire.TodoSummary, wait *assistantwire.TodoWait, section string, blocker assistantwire.TodoBlockerID) {
+		list[i].RolePipeline = rolepipeline.ReconciledSummary(list[i].RolePipeline, view, wait)
 		p.views[i], p.waits[i], p.sections[i] = view, wait, section
 		if inputs != nil {
 			inputs.Deadline(view.NextChangeAt)
@@ -753,6 +754,10 @@ func (s *Service) readTodoRunInputs(ctx context.Context, want map[string]map[str
 		remote = s.todoListResponses.sessions.Lists(ctx, want, s.sessionsMuted)
 	}
 	for machine, ids := range want {
+		if ctx.Err() != nil {
+			rejectTodoListCache(ctx)
+			return inputs
+		}
 		list, ok := remote[machine]
 		if remote == nil {
 			var err error
@@ -803,6 +808,10 @@ func (s *Service) todoRunCards(want map[string]map[string]bool) map[[2]string][]
 // are copied: a list read is on every GET /api/v1/todos. Without the fleet in this process, from the node's whole list
 // (sessions). An error when the computer is not there or does not answer.
 func (s *Service) todoRunSessions(ctx context.Context, machine string, want map[string]bool) ([]proto.Session, error) {
+	if err := ctx.Err(); err != nil {
+		rejectTodoListCache(ctx)
+		return nil, err
+	}
 	if !s.fleetOn() || machine == DeviceAll {
 		list, err := s.sessions(ctx, machine)
 		if err != nil {
@@ -825,26 +834,19 @@ func (s *Service) todoRunSessions(ctx context.Context, machine string, want map[
 	list, err := s.archivedListed(ctx, m.ID, s.decorateInventory(m.ID, rows, false), mark)
 	if err != nil {
 		rejectTodoListCache(ctx)
-		s.logf("load agent archives: %v", err)
-	}
-	if len(list) < len(want) {
-		listed := make(map[string]bool, len(list))
-		for i := range list {
-			listed[list[i].SessionID] = true
-		}
-		for sid := range want {
-			if listed[sid] {
-				continue
-			}
-			row, found, err := s.archivedRow(ctx, m.ID, sid)
-			if err != nil {
-				rejectTodoListCache(ctx)
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			if !errors.Is(err, context.Canceled) && !errors.Is(ctx.Err(), context.Canceled) {
 				s.logf("load agent archives: %v", err)
 			}
-			if found {
-				list = append(list, row)
-			}
+			return nil, cmp.Or(ctx.Err(), err)
 		}
+		s.logf("load agent archives: %v", err)
+	}
+	list, err = todolist.CollectMissingArchivedRows(ctx, list, want, func(callCtx context.Context, sid string) (proto.Session, bool, error) {
+		return s.archivedRow(callCtx, m.ID, sid)
+	}, s.logf)
+	if err != nil {
+		return nil, err
 	}
 	return s.deletionRows(ctx, machine, list, false), nil
 }

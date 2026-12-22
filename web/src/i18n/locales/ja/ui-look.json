@@ -29,7 +29,7 @@
   "reply_highlight_after": "自動のとき",
   "reply_highlight_heading": "返信の概要",
   "reply_highlight_bold": "レビュアーを2人残す",
-  "reply_highlight_link": "詳細を見る",
+  "reply_highlight_link": "レビューのチェックリスト",
   "reply_highlight_extension_over": "拡張テーマ「{name}」が返信の色を管理しています。返信の強調表示を使うには、拡張テーマをデフォルトにしてください。",
   "extension_over": "拡張テーマ「{name}」の色がテーマカラーの上に重なります。テーマカラーを見るには拡張テーマをデフォルトにしてください。",
   "text_size": "文字サイズ",

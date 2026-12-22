@@ -23,17 +23,28 @@ func Summary(manager assistantwire.TaskManagerID, facts *todoview.Facts, view as
 		UpdatedAt: facts.UpdatedAt.UTC(), Phase: phase,
 		CreatedAt: utcTime(facts.CreatedAt), DoneAt: utcPtr(facts.DoneAt), CancelledAt: utcPtr(cancelledAtOf(facts, phase)),
 		DueAt: utcPtr(facts.DueAt), Project: facts.Project,
+		SeenAt: utcPtr(facts.SeenAt), PartOf: assistantwire.TaskID(facts.PartOf),
 		EffectiveDirectionID:   wireids.ConversationID(facts.EffectiveDirectionID),
 		EffectiveDirectionName: facts.EffectiveDirectionName,
 		AskPending:             facts.Ask != nil,
 		Quiet:                  facts.Quiet,
 		Priority:               priorityOf(facts.Priority),
 	}
+	if facts.StartError != "" {
+		task.FailedStartSuperseded = assistantwire.FailedStartSupersededFalse
+		if facts.Superseded {
+			task.FailedStartSuperseded = assistantwire.FailedStartSupersededTrue
+		}
+	}
 	switch task.Phase {
 	case assistantwire.CoreTaskPhaseWaiting:
 		task.Wait = waitOf(wait, gate)
 	case assistantwire.CoreTaskPhaseIdle:
 		task.Idle = idleOf(facts, view)
+	case assistantwire.CoreTaskPhaseWorking:
+		task.Working = workingOf(facts, view)
+	case assistantwire.CoreTaskPhaseNeedsYou:
+		task.Needs = needsOf(view)
 	}
 	return task
 }
@@ -46,6 +57,25 @@ func WithoutEffectiveDirections(summary assistantwire.TaskSummary) assistantwire
 	summary.EffectiveDirectionID = ""
 	summary.EffectiveDirectionName = ""
 	return summary
+}
+
+// ShownTo is what a reader of rows, the tasks it may see, gets of each one's summary. The owner's apps get it whole. An
+// extension's token gets it without the direction pair (WithoutEffectiveDirections) and without a parent that is not one
+// of rows, so a subtask it sees never names a task it does not. idOf is a row's task id.
+func ShownTo[R any](extension bool, rows []R, idOf func(R) string) func(assistantwire.TaskSummary) assistantwire.TaskSummary {
+	if !extension {
+		return func(summary assistantwire.TaskSummary) assistantwire.TaskSummary { return summary }
+	}
+	shown := make(map[assistantwire.TaskID]bool, len(rows))
+	for _, row := range rows {
+		shown[assistantwire.TaskID(idOf(row))] = true
+	}
+	return func(summary assistantwire.TaskSummary) assistantwire.TaskSummary {
+		if !shown[summary.PartOf] {
+			summary.PartOf = ""
+		}
+		return WithoutEffectiveDirections(summary)
+	}
 }
 
 // utcTime normalizes a stored time to UTC and keeps the zero value zero so an optional date-time is omitted by
@@ -143,6 +173,39 @@ func idleOf(f *todoview.Facts, view assistantwire.TodoSummary) *assistantwire.Co
 		return idle(assistantwire.CoreTaskIdleReasonStopped, last)
 	}
 	return idle(assistantwire.CoreTaskIdleReasonNotStarted, time.Time{})
+}
+
+// workingOf says why a working task works (#38669), from the view its phase came from: its Agent starting, waiting on
+// its own background work, else the supervisor checking a reported result, else someone working on it now. Since is
+// the view's moment for a start or the background (the state's start, which holds while the state does) and the stored
+// report time for a review; a running Agent's moment is left out, as its session's own activity says what it last did
+// and would change the row, and so the task revision, at every step.
+func workingOf(f *todoview.Facts, view assistantwire.TodoSummary) *assistantwire.CoreTaskWorking {
+	working := func(reason assistantwire.CoreTaskWorkingReason, at time.Time) *assistantwire.CoreTaskWorking {
+		return &assistantwire.CoreTaskWorking{Reason: reason, Since: utcTime(at)}
+	}
+	switch {
+	case view.Reason == assistantwire.TodoReasonStarting:
+		return working(assistantwire.CoreTaskWorkingReasonStarting, view.Since)
+	case view.Reason == assistantwire.TodoReasonBackground:
+		return working(assistantwire.CoreTaskWorkingReasonBackground, view.Since)
+	case view.Reason != assistantwire.TodoReasonAgentRunning && f.Supervision != nil && f.Supervision.State == "pending_review":
+		return working(assistantwire.CoreTaskWorkingReasonReviewing, utcPtr(f.Supervision.PendingSince))
+	}
+	return working(assistantwire.CoreTaskWorkingReasonRunning, time.Time{})
+}
+
+// needsOf says what a needs_you task asks of the owner (#38669): the kind of the view's most urgent ask, since the view's
+// moment. Nil when no ask is listed or its kind is one the Core contract does not know.
+func needsOf(view assistantwire.TodoSummary) *assistantwire.CoreTaskNeeds {
+	if len(view.Asks) == 0 {
+		return nil
+	}
+	kind := assistantwire.CoreTaskNeedsKind(view.Asks[0].Kind)
+	if !kind.Valid() {
+		return nil
+	}
+	return &assistantwire.CoreTaskNeeds{Kind: kind, Since: utcTime(view.Since)}
 }
 
 func startFailed(f *todoview.Facts) bool {

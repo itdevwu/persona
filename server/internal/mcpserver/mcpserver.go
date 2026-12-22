@@ -624,7 +624,7 @@ func checkCallParams(name *string, args *json.RawMessage) *rpcError {
 var (
 	dialNode             = nodeclient.DialInterruptible
 	retryEvery           = 500 * time.Millisecond
-	toolsListTimeout     = 15 * time.Second
+	toolsListTimeout     = 45 * time.Second
 	afterInflightCleanup func(key string)
 	watchStarted         func()
 )
@@ -824,7 +824,13 @@ func describeDiscoveryError(err error) error {
 	}
 }
 
-func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapshot, error) {
+func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (snap toolSnapshot, err error) {
+	space := previous.Space
+	defer func() {
+		if err == nil {
+			snap.Space = space
+		}
+	}()
 	req := map[string]any{"kind": "mcp.tools", "away_ok": true, "assistant": isAssistant(), "session_id": sessionID(), "guest": isGuest(),
 		"pane": nodeclient.HookPane(os.Getenv), "input": map[string]string{"revision": previous.Revision, "session": previous.Session}}
 	if !foldAliasMode() && isAssistant() {
@@ -864,12 +870,24 @@ func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapsho
 	if err := json.Unmarshal(line, &res); err != nil {
 		return toolSnapshot{}, fmt.Errorf("bad response from Persona node: %w", err)
 	}
+	space = res.Space
 	if res.Error != "" { // the node could not reach the hub (node/hooks.go)
 		return toolSnapshot{}, fmt.Errorf("Persona node could not list tools: %s", res.Error)
 	}
 	if res.Unchanged {
 		previous.Revision, previous.Session, previous.OpIDDedup = res.Revision, res.Session.String(), res.OpIDDedup
 		return previous, nil
+	}
+	readonlyReports := toolSet() == assistantwire.ReadonlyReportsToolSet
+	if readonlyReports {
+		// The reporting helper always advertises the allowlisted catalog whole,
+		// even when talking to an older Manager that marks it folded.
+		res.Tools = assistantwire.ReadonlyReportTools(res.Tools, compat.MCPToolIdentity)
+		res.Folding = false
+		res.SOTASurface = false
+		res.SOTAScene = ""
+		res.SOTALoading = nil
+		res.ReadHints = nil
 	}
 	routine := codexReadonlyRoutine()
 	if routine {
@@ -883,9 +901,9 @@ func fetchToolDirectory(ctx context.Context, previous toolSnapshot) (toolSnapsho
 	// Its advertisement is exactly the two meta-tools; every permitted tool is kept
 	// in the local fold snapshot (regardless of the manager's folding flag) so
 	// search and persona_tool_call dispatch by the original name still work.
-	// Read-only routine grants use only direct names, including on the
+	// Read-only routine grants and reporting helpers use only direct names, including on the
 	// compatibility registration. An alias-only dispatcher cannot run them.
-	aliasMode := foldAliasMode() && !routine
+	aliasMode := foldAliasMode() && !routine && !readonlyReports
 	compact := res.Folding && res.SOTASurface && !aliasMode
 	scene := toolfold.SceneMain // Compact replies from older managers were main-only.
 	if res.SOTAScene != "" {

@@ -223,6 +223,7 @@
   "larkx_dm_start_refused_sessions": "現在、会話を開始できません。オーナーのコンピューターで開いているセッションを確認できないためです。何も開始していません。数分後にもう一度送信してください。",
   "larkx_dm_start_refused_record": "現在、会話を開始できません。会話の記録を保存できなかったためです。数分後にもう一度送信してください。",
   "larkx_dm_start_refused_answer": "独立した会話を開始できなかったため、ここで中止し、何も保存していません。数分後にもう一度送信してください。",
+  "larkx_dm_start_refused_outdated": "現在、対応できません。オーナーのコンピューターの Persona を先に更新する必要があるためです。何も開始していません。オーナーに更新を依頼してから、もう一度送信してください。",
   "larkx_dm_empty_question_body": "（ゲストはオーナーへの言及または呼び出し語だけを送り、質問はありませんでした。）",
   "larkx_dm_decision_reason_line": "自動送信されなかった理由：{reason}",
   "larkx_dm_reason_format": "{label}（理由コード：{code}）",

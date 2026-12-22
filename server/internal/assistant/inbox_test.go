@@ -162,36 +162,6 @@ func TestInboxMailRoundReadsTheText(t *testing.T) {
 	}
 }
 
-func TestInboxRuleTier(t *testing.T) {
-	cases := []struct {
-		it   InboxItem
-		want string
-	}{
-		{InboxItem{Kind: KindDM}, TierAction},
-		{InboxItem{Kind: KindMention}, TierFYI},                                               // no Lark block: not known to be an @me
-		{InboxItem{Kind: KindMention, Lark: &InboxLark{}}, TierFYI},                           // neither flag set
-		{InboxItem{Kind: KindMention, Lark: &InboxLark{AtAll: true}}, TierFYI},                // only @all: an announcement
-		{InboxItem{Kind: KindMention, Lark: &InboxLark{AtMe: true}}, TierAction},              // @me alone
-		{InboxItem{Kind: KindMention, Lark: &InboxLark{AtAll: true, AtMe: true}}, TierAction}, // @me as well
-		{InboxItem{Kind: KindGroup}, TierFYI},
-		{InboxItem{Kind: KindBot}, TierNoise},
-		{InboxItem{Kind: KindDoc}, TierFYI},                                       // no Doc block: not known to mention the user
-		{InboxItem{Kind: KindDoc, Doc: &InboxDoc{Notice: "mention"}}, TierAction}, // someone @ed the user in the document
-		{InboxItem{Kind: KindDoc, Doc: &InboxDoc{Notice: "comment"}}, TierFYI},    // a new comment, not addressed to the user
-		{InboxItem{Kind: KindDoc, Doc: &InboxDoc{Notice: "reply"}}, TierFYI},      // a reply in a thread the user joined
-		{InboxItem{Kind: KindDoc, Doc: &InboxDoc{Notice: "share"}}, TierFYI},      // shared with the user
-		{InboxItem{Kind: KindDoc, Doc: &InboxDoc{}}, TierFYI},                     // unlabeled notice
-		{InboxItem{Kind: KindMail, Mail: &InboxMail{Direct: true}}, TierFYI},
-		{InboxItem{Kind: KindMail, Mail: &InboxMail{}}, TierNoise},
-	}
-	b := newInbox()
-	for i, c := range cases {
-		if got := b.ruleTier(&c.it); got != c.want {
-			t.Errorf("%d: %q, want %q", i, got, c.want)
-		}
-	}
-}
-
 // The inbox is kept across a restart of the manager: what it stored comes back, and the mutes with it; a database
 // that does not answer leaves it to be read again (not an empty inbox for good), and until then the inbox takes and
 // writes nothing: its routes answer 503 inbox_unavailable, a round is refused (the hub hands it again), the mutes are
@@ -381,9 +351,7 @@ func TestInboxDraftRouteWithoutAModel(t *testing.T) {
 		!strings.Contains(msg, "设置 › 模型供应商") {
 		t.Fatalf("a draft with no model: %d %v", code, out)
 	}
-	h.in.mu.Lock()
-	h.in.models[purposeDraft] = fakeModel(t, "好的，周四给")
-	h.in.mu.Unlock()
+	h.in.setPurposeModel(purposeDraft, fakeModel(t, "好的，周四给"))
 	if code, out := inboxCall(t, h.routes(), "POST", "/api/v1/inbox/lark:f1:11/draft", `{}`); code != http.StatusOK || out["text"] != "好的，周四给" {
 		t.Fatalf("a draft: %d %v", code, out)
 	}
@@ -787,28 +755,30 @@ func TestInboxAdmitRollsBackFailedRows(t *testing.T) {
 	}
 }
 
-// A translation whose row could not be written is undone (#4981): the item holds what its row does and nothing is
-// announced. The next pass, with the store back, stores it from the cache: the model is not asked again.
+// A translation whose row could not be written is undone exactly (#4981). The next pass stores it from the cache,
+// without asking the model again.
 func TestInboxTranslateRollsBackAFailedRow(t *testing.T) {
 	h, en, _, translated := translateHub(t)
 	ctx := context.Background()
+	b := &h.Service.inbox
+	b.mu.Lock()
+	before := string(itemState(en))
+	b.mu.Unlock()
 	inboxWriteFails(h.st, true)
-	h.Service.translateInbox(ctx)
-	h.passOver()
-	h.Service.inbox.mu.Lock()
-	kept := en.Translations
-	h.Service.inbox.mu.Unlock()
-	if kept != nil || h.st.saved(en.ID) || changedTo(h, en.ID) || translated() != 1 {
-		t.Fatalf("the failed translation stuck: %+v (stored %v, %d asked)", kept, h.st.saved(en.ID), translated())
+	h.translateNow(ctx)
+	b.mu.Lock()
+	after, kept := string(itemState(en)), en.Translations["zh-Hans"]
+	b.mu.Unlock()
+	if kept != nil || before != after || h.st.saved(en.ID) || changedTo(h, en.ID) || translated() != 1 {
+		t.Fatalf("the failed translation did not restore the item: %+v (stored %v, %d asked)", kept, h.st.saved(en.ID), translated())
 	}
 
 	inboxWriteFails(h.st, false)
-	h.Service.translateInbox(ctx)
-	h.passOver()
-	h.Service.inbox.mu.Lock()
-	tr := en.Translations["zh-Hans"]
-	h.Service.inbox.mu.Unlock()
-	if tr == nil || tr.Of != en.Last || !h.st.saved(en.ID) || !changedTo(h, en.ID) || translated() != 1 {
+	h.translateNow(ctx)
+	b.mu.Lock()
+	tr, last := en.Translations["zh-Hans"], en.Last
+	b.mu.Unlock()
+	if tr == nil || tr.Of != last || !h.st.saved(en.ID) || !changedTo(h, en.ID) || translated() != 1 {
 		t.Fatalf("the next pass: %+v (stored %v, %d asked)", tr, h.st.saved(en.ID), translated())
 	}
 }

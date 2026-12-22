@@ -1,7 +1,13 @@
 package persona.core.domain.tasks
 
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import persona.core.contracts.Item
+import persona.core.contracts.JsonCodec
 import persona.core.contracts.MessageSource
+import persona.core.contracts.ProtocolCompatibility
 import persona.core.domain.isOwnMessage
 import persona.core.domain.sourceMetadata
 import persona.core.domain.sourceOf
@@ -42,18 +48,47 @@ data class AssistantConversation(
             val roundOf = mutableMapOf<String, String>()
             val rounds = mutableMapOf<String, Pair<MessageSource, MutableList<Item>>>()
             // A supervision round absorbed into an unanswered owner exchange must not hide that exchange's final reply.
-            val absorbedRounds = mutableSetOf<String>()
+            val answeredAbsorbedRounds = mutableSetOf<String>()
+            val absorbedOwnerIdsByRound = mutableMapOf<String, Set<String>>()
             var ownerAwaitingReply = false
             var ownerReplyCandidate = false
             var inOwnerExchange = false
+            val ownerInputIds = mutableSetOf<String>()
+            var ownerClientMessageId = ""
+            var ownerSource: MessageSource? = null
+            var ownerRelayMessageId = ""
+            var ownerHasNonImage = false
+            var previousItem: Item? = null
+            var absorbedRound: String? = null
             var round: String? = null
             items.sortedBy { it.seq }.forEach { item ->
                 val ownInput = !item.withdrawn && (item.kind == "text" || item.kind == "image") &&
                     item.toolUseId == null && isOwnMessage(item)
                 if (ownInput) {
+                    // Match the server: record compatibility comes first, then multipart group membership.
+                    // An untagged continuation after a tagged send must be a plain image; the reverse requires images only.
+                    val clientMessageId = item.clientMsgId.orEmpty()
+                    val sameExchange = inOwnerExchange && ownerInputIds.isNotEmpty() &&
+                        previousItem?.let { sameTurnInputRecord(it, item) } == true &&
+                        sameTurnInputGroupMember(
+                            ownerClientMessageId, ownerSource, ownerRelayMessageId, ownerHasNonImage, item,
+                        )
+                    if (!sameExchange) {
+                        ownerInputIds.clear()
+                        ownerClientMessageId = ""
+                        ownerSource = null
+                        ownerRelayMessageId = ""
+                        ownerHasNonImage = false
+                    }
+                    if (ownerClientMessageId.isEmpty()) ownerClientMessageId = clientMessageId
+                    if (ownerSource == null) ownerSource = sourceOf(item)
+                    if (ownerRelayMessageId.isEmpty()) ownerRelayMessageId = turnInputRelayId(item.text.orEmpty())
+                    if (item.kind != "image") ownerHasNonImage = true
+                    ownerInputIds += item.id
                     ownerAwaitingReply = true
                     ownerReplyCandidate = false
                     inOwnerExchange = true
+                    absorbedRound = null
                 }
                 if (item.kind == "text" && item.role == "user") {
                     val injected = item.injected
@@ -72,6 +107,7 @@ data class AssistantConversation(
                             if (ownerReplyCandidate) ownerAwaitingReply = false
                             ownerReplyCandidate = false
                             inOwnerExchange = false
+                            absorbedRound = null
                         }
                         val isSupervision = source?.kind == "supervision" || injected?.kind == "supervision"
                         val isScheduledOrFollowup = injected?.kind != "limit_continue" &&
@@ -83,7 +119,11 @@ data class AssistantConversation(
                         val ownerVisible = source?.ownerVisible == true
                         val roleActivity = collaborationRoles && isSupervision
                         val absorbed = ownerAwaitingReply && isSupervision
-                        if (absorbed) inOwnerExchange = true
+                        if (absorbed) {
+                            inOwnerExchange = true
+                            absorbedRound = item.id
+                            if (ownerInputIds.isNotEmpty()) absorbedOwnerIdsByRound[item.id] = ownerInputIds.toSet()
+                        }
                         val quietCandidate = !ownerVisible && !inline && (isSupervision || (supervisingConversation && isScheduledOrFollowup))
                         // A round lasts until the next genuine input, a queued one included; a folded one is drawn, not moved.
                         // A routed internal card review (web #22683) folds whatever the background rounds switch says.
@@ -94,12 +134,10 @@ data class AssistantConversation(
                                 ?: BackgroundFolding.sourceOf(item)?.takeIf { f.rounds }
                         }?.let { folded ->
                             rounds[item.id] = folded to mutableListOf()
-                            if (absorbed) absorbedRounds += item.id
                             item.id
                         }
                         quietRound = if (round == null && quietCandidate) {
                             quietRounds[item.id] = mutableListOf()
-                            if (absorbed) absorbedRounds += item.id
                             item.id
                         } else null
                     }
@@ -108,6 +146,7 @@ data class AssistantConversation(
                         if (ownerReplyCandidate) ownerAwaitingReply = false
                         ownerReplyCandidate = false
                         inOwnerExchange = false
+                        absorbedRound = null
                     }
                     quietRound = null
                     round = null
@@ -124,15 +163,24 @@ data class AssistantConversation(
                 if (ownerAwaitingReply && inOwnerExchange && item.role == "assistant") {
                     val isReply = when (item.kind) {
                         "text" -> item.narration != true && item.codexHeartbeatQuiet != true && !item.text.isNullOrBlank()
-                        "image" -> item.image != null
-                        "visualization" -> true
+                        "image" -> item.image != null && item.toolUseId == null
+                        "visualization" -> item.toolUseId == null
                         else -> false
                     }
                     if (isReply) ownerReplyCandidate = true
                     else if (item.kind in setOf("text", "image", "visualization", "tool_use", "thinking", "fold")) {
                         ownerReplyCandidate = false
                     }
+                    absorbedRound?.let { id ->
+                        if (ownerReplyCandidate) answeredAbsorbedRounds += id else answeredAbsorbedRounds -= id
+                    }
                 }
+                previousItem = item
+            }
+            // ChatLines closes a tool-only owner turn at a non-queued supervision input and may emit EmptyResponse.
+            // An absorbed final reply resolves that owner's fallback only; unrelated unanswered owners keep theirs.
+            val resolvedEmptyResponseOwners = answeredAbsorbedRounds.flatMapTo(mutableSetOf()) {
+                absorbedOwnerIdsByRound[it].orEmpty()
             }
             if (quietRounds.isNotEmpty()) {
                 val results = items.filter { it.kind == "tool_result" && it.toolUseId != null }.associateBy { it.toolUseId!! }
@@ -144,7 +192,7 @@ data class AssistantConversation(
                                 line.steps.any { quietRoundOf[it.originalId()] == id }
                             )
                     }
-                    if (id !in absorbedRounds && !supervisionVisible(ordered, results, live)) ordered.mapTo(quiet) { it.id }
+                    if (id !in answeredAbsorbedRounds && !supervisionVisible(ordered, results, live)) ordered.mapTo(quiet) { it.id }
                 }
             }
             val quietGroups = lines.filterIsInstance<ChatLine.Work>().filter { line ->
@@ -153,6 +201,7 @@ data class AssistantConversation(
             if (quietRound != null && quietRound in quiet) quietGroups += persona.core.domain.lines.LiveWorkId
             val record = mutableListOf<ChatLine>()
             val visible = lines.mapNotNull { line ->
+                if (line is ChatLine.EmptyResponse && line.user.id in resolvedEmptyResponseOwners) return@mapNotNull null
                 val hidden = when (line) {
                     is ChatLine.Row -> line.id in quiet || line.id in hints
                     is ChatLine.UserImages -> line.images.all { it.id in quiet }
@@ -181,7 +230,7 @@ data class AssistantConversation(
                 items.any { it.kind == "fold" && it.fold?.scope == "background" }
             if (rounds.isEmpty() && !hasUnifiedServerFolds) return AssistantConversation(visible, record)
             val activities = mutableMapOf<String, SupervisionActivity>()
-            val foreground = fold(visible, items, folding, roundOf, rounds, absorbedRounds, liveRound = round,
+            val foreground = fold(visible, items, folding, roundOf, rounds, answeredAbsorbedRounds, liveRound = round,
                 activities = activities.takeIf { collaborationRoles })
             return AssistantConversation(foreground, record, activities)
         }
@@ -193,7 +242,7 @@ data class AssistantConversation(
          */
         private fun fold(
             lines: List<ChatLine>, items: List<Item>, folding: BackgroundFolding, roundOf: Map<String, String>,
-            rounds: Map<String, Pair<MessageSource, List<Item>>>, absorbedRounds: Set<String>, liveRound: String?,
+            rounds: Map<String, Pair<MessageSource, List<Item>>>, answeredAbsorbedRounds: Set<String>, liveRound: String?,
             activities: MutableMap<String, SupervisionActivity>?,
         ): List<ChatLine> {
             val workRound = mutableMapOf<String, String>()
@@ -316,7 +365,7 @@ data class AssistantConversation(
                 val category = if (folding.unified) {
                     unifiedRoundCategory(ordered, results, source, folding.active, folding.leaderFocused)
                 } else null
-                val promoted = !isReview && (id in absorbedRounds ||
+                val promoted = !isReview && (id in answeredAbsorbedRounds ||
                     if (folding.unified) category == null else legacyPromoted)
                 val lineId = BackgroundFolding.lineId(id)
                 val disclosureId = if (promoted) id else lineId
@@ -359,6 +408,83 @@ data class AssistantConversation(
             return out
         }
     }
+}
+
+private fun isTurnInput(item: Item): Boolean = item.role == "user" && item.queued != true &&
+    item.toolUseId.isNullOrEmpty() && (item.kind == "text" || item.kind == "image")
+
+private fun turnInputPrefix(id: String): String {
+    val separator = id.lastIndexOf('#')
+    return if (separator > 0) id.substring(0, separator) else ""
+}
+
+/** The server's sameTurnInputRecord: sequence, entry and adjacent-record boundaries all apply before id matching. */
+private fun sameTurnInputRecord(previous: Item, candidate: Item): Boolean {
+    if (!isTurnInput(previous) || !isTurnInput(candidate)) return false
+    val previousPrefix = turnInputPrefix(previous.id)
+    val candidatePrefix = turnInputPrefix(candidate.id)
+    if (previous.seq > 0 && candidate.seq > 0) {
+        if (previous.seq != candidate.seq) return false
+        return previousPrefix.isEmpty() || candidatePrefix.isEmpty() || previousPrefix == candidatePrefix
+    }
+    return previous.seq == 0 && candidate.seq == 0 && previousPrefix.isNotEmpty() &&
+        previousPrefix == candidatePrefix && previous.id != candidate.id
+}
+
+/** The server's sameTurnInputGroupMember, including its tagged/untagged and provenance boundaries. */
+private fun sameTurnInputGroupMember(
+    groupClientMessageId: String,
+    groupSource: MessageSource?,
+    groupRelayMessageId: String,
+    groupHasNonImage: Boolean,
+    candidate: Item,
+): Boolean {
+    val candidateClientMessageId = candidate.clientMsgId.orEmpty()
+    val candidateSource = sourceOf(candidate)
+    val candidateRelayMessageId = turnInputRelayId(candidate.text.orEmpty())
+    when {
+        groupClientMessageId.isNotEmpty() && candidateClientMessageId.isNotEmpty() -> {
+            if (groupClientMessageId != candidateClientMessageId) return false
+        }
+        groupClientMessageId.isNotEmpty() -> {
+            if (candidate.kind != "image" || candidateSource != null || candidateRelayMessageId.isNotEmpty()) return false
+        }
+        candidateClientMessageId.isNotEmpty() -> {
+            if (groupHasNonImage || groupSource != null || groupRelayMessageId.isNotEmpty()) return false
+        }
+    }
+    if (groupRelayMessageId.isNotEmpty() && candidateRelayMessageId.isNotEmpty()) {
+        if (groupRelayMessageId != candidateRelayMessageId) return false
+    } else if (groupClientMessageId.isEmpty() && candidateClientMessageId.isEmpty()) {
+        if (groupRelayMessageId.isNotEmpty() && candidate.kind != "image") return false
+        if (candidateRelayMessageId.isNotEmpty() && groupHasNonImage) return false
+    }
+    if (groupSource != null && candidateSource != null) return groupSource == candidateSource
+    if (groupClientMessageId.isNotEmpty() || candidateClientMessageId.isNotEmpty()) return true
+    if (groupSource != null) return candidate.kind == "image"
+    if (candidateSource != null) return !groupHasNonImage
+    return true
+}
+
+private val turnInputSourceKind = Regex("\\bkind=\"message-source\"")
+
+/** Read RelayMessageID's metadata without treating malformed or owner-authored blocks as relay provenance. */
+private fun turnInputRelayId(raw: String): String {
+    val (blocks, _) = ProtocolCompatibility.findLeadingContextBlocks(raw)
+    for (block in blocks) {
+        if (!turnInputSourceKind.containsMatchIn(block.attributes)) continue
+        val metadata = runCatching {
+            JsonCodec.parseToJsonElement(block.body.trim()) as? JsonObject
+        }.getOrNull() ?: return ""
+        if (runCatching { JsonCodec.decodeFromJsonElement(MessageSource.serializer(), metadata) }.isFailure) return ""
+        val author = metadata["author"]
+        if (author != null && author !is JsonNull && (author as? JsonPrimitive)?.isString != true) return ""
+        if (author is JsonPrimitive && author.contentOrNull == "user") return ""
+        val relayId = metadata["relay_id"] ?: return ""
+        if (relayId is JsonNull) return ""
+        return (relayId as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull.orEmpty()
+    }
+    return ""
 }
 
 /** Display state for one supervision turn. Its reply, requests and work remain their own transcript rows. */

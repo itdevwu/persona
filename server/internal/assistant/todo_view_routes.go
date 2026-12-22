@@ -12,7 +12,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
+	"github.com/nwverse/persona/server/internal/assistant/overviewoutline"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistant/traytell"
@@ -354,6 +356,7 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 				return listedTodo{}, nil, false, err
 			}
 			hierarchy = visible
+			*t.taskSummary = taskview.ShownTo(true, visible, func(row listedTodo) string { return row.ID })(*t.taskSummary)
 		} else {
 			populateTodoParentTitles(hierarchy)
 		}
@@ -490,12 +493,14 @@ func (s *Service) todoReconcileRoutes() {
 	reconcile.RegisterRoutes(taskRoutesOf(s).HandleWave0, s.reconciler(), fullRole, record, s.ownerDoneTodo)
 }
 
-// overviewDigestRoutes registers the Overview's manager-owned read pair. Scoring/clustering and
-// attention aggregation stay in their application packages; this root seam supplies the digest's
-// hydrated input and the shared store/clock accessors. overviewdigest.Register owns both wire-route
-// registrations, so the hub standard-relays them and the assistant root does not grow.
-func (s *Service) overviewDigestRoutes() {
+// overviewDigestRoutes registers the Overview's manager-owned read pair and the outline's routes, and returns the
+// outline's automatic extraction (#38708), a kernel module New registers. Scoring, clustering, attention and the
+// extraction's state stay in their application packages; this root seam supplies the digest's hydrated input and the
+// shared accessors. The packages own their wire-route registrations, so the hub standard-relays them.
+func (s *Service) overviewDigestRoutes() *overviewoutline.Trigger {
 	overviewdigest.Register(s, s.handle, func() any { return s.store() }, s.todoViewNow)
+	return overviewoutline.Register(s.handle, s, s.todoViewNow, func(ctx context.Context) string { return answerLanguage(string(s.botLang(ctx))) },
+		func(ctx context.Context) map[string]string { return s.todoDirectionLabels(ctx, s.settings(ctx)) }, s.isMain, s.isLeader, s.models().PurposeModel)
 }
 
 // OverviewDigestInput implements overviewdigest.Source over the same hydrated read as GET /api/v1/todos.
@@ -548,18 +553,11 @@ func (s *Service) OverviewDigestInput(ctx context.Context) (assistantwire.Overvi
 			item.AskWaiting = true
 			item.WaitingKind = assistantwire.OverviewDigestWaitDecision
 			item.Kind = assistantwire.OverviewDigestKindDecision
+		} else if v := t.Supervision; v != nil && v.State == reviewPending && v.Progress != nil && v.Progress.Kind == "done" {
+			overviewdigest.ApplyStalledAcceptance(&item, v.Progress.At, v.Criteria, in.Now) // interrupted supervisor (#38708)
 		}
 		in.Items = append(in.Items, item)
 	}
-	for _, task := range s.schedule().TasksView(ctx, nil) {
-		in.Tasks = append(in.Tasks, assistantwire.OverviewDigestTask{
-			ID:                  assistantwire.OverviewDigestID(task.ID),
-			Title:               task.Title,
-			Enabled:             task.Enabled,
-			DeterministicFails:  task.DeterministicFails,
-			FailureBackoffUntil: task.FailureBackoffUntil,
-			NextRun:             task.NextRun,
-		})
-	}
+	in.Tasks = overviewdigest.TasksFrom(s.schedule().TasksView(ctx, nil))
 	return in, nil
 }

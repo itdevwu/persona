@@ -50,7 +50,7 @@ function isVisibleInConversation(todo: Todo, conversation: string, isMain: boole
 
 function isParkedPipeline(todo: Todo): boolean {
   if (todo.supervision?.state === "parked" || Boolean(todo.supervision?.parked)) return true;
-  if (todo.view?.section === "can_wait" || todo.view?.section === "parked") return true;
+  if (todo.view?.section === "can_wait") return true;
   return todo.wait != null && todo.supervision?.state !== "needs_user";
 }
 

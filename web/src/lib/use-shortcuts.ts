@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { useEffect, useRef } from "react";
 import { toast } from "../ui/atoms";
 import { AGENT_GROUPINGS, type AgentGrouping } from "./agent-groups";
+import { highlightsEnabled } from "./agents-grouping";
 import { adjacentTab, machineAt, panelToggle, terminalChat, type PaneRef } from "./shortcut-nav";
 import { closeHelp, toggleHelp } from "./shortcut-help";
 import { focusInColumn, toggleMaximized, toggleSidebarColumn } from "./layout";
@@ -71,7 +72,7 @@ const enabledInput = (el: HTMLElement) => !el.matches(":disabled,[aria-disabled=
 
 /** ⌘I: the conversation's input box, else the terminal that is showing. */
 function focusInput(route: Route): boolean {
-  const chat = ["session", "tab", "persona", "persona-new", "agents", "split"].includes(route.name);
+  const chat = ["session", "tab", "persona", "persona-new", "agent-new", "agents", "split"].includes(route.name);
   let box: HTMLElement | undefined;
   if (chat) {
     const scopeRoot: ParentNode =
@@ -169,7 +170,7 @@ export function useShortcuts(ctx: ShortcutContext) {
       registerShortcut("sidebar-grouping", () => {
         const st = getState();
         const offered: AgentGrouping[] = [
-          ...(st.assistant?.agents_highlights === true ? ["highlights" as const] : []),
+          ...(highlightsEnabled() ? ["highlights" as const] : []),
           ...AGENT_GROUPINGS.map((g) => g.key).filter((k) => st.todosSupported !== false || k !== "todo"),
         ];
         toast(t("lib-use-shortcuts.grouping_toast", { grouping: groupingLabel(cycleGrouping(offered)) }));

@@ -2,6 +2,7 @@
 // Code projects is a projection over the same Assistant and Agent rows (#22416): switching lenses changes placement,
 // not routes, row actions, pinned directions, tag groups or the saved ordinary Agent grouping.
 import { act } from "react";
+import { writeSidebarDerivedNav } from "../lib/labs";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
@@ -17,7 +18,8 @@ vi.mock("./assistant/hold-arrange-trigger", () => ({
 import { t } from "../i18n";
 import { connect, getState, refreshTodos, reset, upsertSession } from "../lib/store";
 import { SESSIONS_AGENTS_ONLY_FEATURE } from "../lib/runtime-list";
-import { CODE_PROJECTS_LABS_KEY } from "../lib/code-projects-preferences";
+import { CODE_PROJECTS_LABS_KEY, setCodeProjectsView } from "../lib/code-projects-preferences";
+import { setWorkspaceTree } from "../lib/sidebar-api";
 import type { Todo } from "../lib/todos";
 import type { Session } from "../lib/types";
 import type { Route } from "../lib/router";
@@ -154,6 +156,7 @@ async function render(paged: boolean, labs = true, options: { dimensions?: boole
 
 beforeEach(() => {
   localStorage.clear();
+  writeSidebarDerivedNav(false);
   reset();
   arrange.down.mockReset();
   arrange.preload.mockReset();
@@ -324,6 +327,19 @@ it("keeps Pending in the narrow Agents drawer after the browser was switched on"
   act(() => root.render(<Sidebar route={{ name: "persona", sid: chatApp.session_id }} onSearch={() => {}} onNewAgent={() => {}} />));
   await flush();
   await vi.waitFor(() => expect(repoChats()).toHaveLength(2));
+});
+
+it("ends a workspace opened in its tree from Pending's Code projects button, as from the menu (#39064)", async () => {
+  await render(false, true, { dimensions: true });
+  act(() => setWorkspaceTree(true));
+  const action = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("lib-agent-groups.by_code_projects")}"]`);
+  await vi.waitFor(() => expect(action()).toBeTruthy());
+  await act(async () => action()!.click());
+  await vi.waitFor(() => expect(repoChats()).toHaveLength(2));
+  // leaving that view without a choice shows what lies under it: this browser's grouping, not the opened tree
+  act(() => setCodeProjectsView(false));
+  await flush();
+  expect(await checkedGrouping(host)).toBe(t("lib-agent-groups.by_machine"));
 });
 
 it("updates a projected conversation from the live store, follows archive state, and opens the same actions menu", async () => {

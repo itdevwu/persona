@@ -229,6 +229,19 @@ func FormatLaunchNotices(r assistantwire.ResolvedLaunchWire, lang i18n.Lang) str
 	return launchadapt.FormatNoticesForReceipt(r, string(lang)).Text
 }
 
+const ReadonlyFallbackReasonEnforcedUnavailable = "enforced_readonly_unavailable"
+
+// FormatReadonlyFallbackReceipt renders the extra task_plan detail for a tier fallback.
+func FormatReadonlyFallbackReceipt(r assistantwire.ResolvedLaunchWire, lang i18n.Lang) string {
+	fallback := r.ReadonlyFallback
+	if fallback == nil || fallback.Preferred == "" || fallback.Actual == "" || fallback.Reason != ReadonlyFallbackReasonEnforcedUnavailable {
+		return ""
+	}
+	return i18n.T(lang, "assistant-execution.notice_readonly_fallback", i18n.Args{
+		"preferred": fallback.Preferred, "actual": fallback.Actual,
+	})
+}
+
 // PreflightTaskDraft validates the input and checks placement-independent tasks against the available computers.
 func (c *Component) PreflightTaskDraft(ctx context.Context, req LaunchResolveReq) error {
 	if _, df := kitoutcome.Unpack(launchadapt.DraftFromTaskPlan(req.Draft)); df != nil {
@@ -836,6 +849,11 @@ func (c *Component) resolveLaunchCandidates(ctx context.Context, req LaunchResol
 			wire.Notices = append(wire.Notices, assistantwire.LaunchNoticeWire{
 				Kind: assistantwire.LaunchNoticePairSwitchedReadonly, Original: strings.Join(skippedReadonly, ", "),
 			})
+			wire.ReadonlyFallback = &assistantwire.ReadonlyFallbackWire{
+				Preferred: strings.Join(skippedReadonly, ", "),
+				Actual:    cmp.Or(wire.LegacyLauncher, wire.Runtime),
+				Reason:    ReadonlyFallbackReasonEnforcedUnavailable,
+			}
 		}
 		if err == nil || (!allowTierEffortFallback && !allowTierReadonlyFallback) {
 			return wire, pick, err
@@ -1463,6 +1481,15 @@ func (c *Component) selectLaunch(ctx context.Context, req *LaunchResolveReq, dra
 		// a direction lead's pin comes first.
 		if tier := c.autoBalancedPreset(ctx, *req, draftIn, spaceDefs); tier != "" {
 			draftIn.Preset = tier
+		}
+	}
+
+	if req.Keep != nil {
+		prof, _ := c.ActiveTiers(ctx)
+		if !KeepsTier(prof, map[string]any{"launcher": draftIn.Launcher, "model": draftIn.Model, "tier": draftIn.Preset}, req.Keep.Prev) {
+			req.Keep = nil
+		} else if strings.TrimSpace(draftIn.Preset) == "" {
+			draftIn.Preset = req.Keep.Prev.Tier
 		}
 	}
 

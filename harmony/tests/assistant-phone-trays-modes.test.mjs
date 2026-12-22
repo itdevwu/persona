@@ -56,7 +56,7 @@ test('an expanded pending plan scrolls once and pins only its own current author
   let scope='hub-a/owner/main',open=true,authorized=true,fresh=false;
   Object.assign(tray,{active:true,trayOpen:true,trayBucket:'needs',trayOwner:scope,trayScope:()=>scope,trayRows:[plan],expandedEntry:'',
     trayScroller:{scrollTo:position=>scrolls.push(position)},planId:item=>item.id,planActionsHeight:60,dockRoom:350,composerHeight:74,actionBarHeight:44,
-    trayContentHeight:700,feed:{planState:()=>open?'open':'started',planIsFresh:()=>fresh,planLoading:()=>false,refreshPlan:id=>{reads.push(id);fresh=true;},
+    environment:{keyboardHeightPx:0},trayContentHeight:700,feed:{planState:()=>open?'open':'started',planIsFresh:()=>fresh,planLoading:()=>false,refreshPlan:id=>{reads.push(id);fresh=true;},
       planCanEdit:id=>authorized && id===tray.trayRows[0].id,planCanStart:()=>authorized,planCanDismiss:id=>authorized && id===tray.trayRows[0].id,
       planHasDeferredTasks:()=>false,rememberPlan:()=>false,
       editPlan:id=>writes.push(['edit',id]),startPlan:(...args)=>writes.push(['start',...args]),dismissPlan:(...args)=>writes.push(['dismiss',...args])}});
@@ -66,7 +66,9 @@ test('an expanded pending plan scrolls once and pins only its own current author
   tray.alignOpenedTrayPlan(plan,{position:{y:133},height:430});
   tray.alignOpenedTrayPlan(plan,{position:{y:83},height:430});
   assert.deepEqual(scrolls,[{xOffset:0,yOffset:133}],'keyboard or manual scrolling must not recenter an already-open row');
-  assert.equal(tray.trayHeight(),102);tray.trayContentHeight=48;assert.equal(tray.trayHeight(),48);
+  assert.equal(tray.trayHeight(),102,'the panel gets 80% of the pane minus the composer, bar and footer');
+  tray.environment.keyboardHeightPx=240;
+  assert.equal(tray.trayHeight(),172,'the pane already excludes the keyboard');
   tray.composerHeight=250;assert.equal(tray.trayHeight(),0,'keep the real footer accessible when the input consumes the available space');
   const original=tray.trayOwner;
   tray.pinnedPlanActions(plan,original);
@@ -126,11 +128,15 @@ test('reused plan slots target the displayed item and inline Start rechecks its 
   tray.planDetailButton=item=>{detail=item;};
   tray.planStartButton=(item,label,enabled,dispatch)=>{start={item,enabled,tap:()=>dispatch(item.id)};};
   tray.renderPlan(()=>first,true,false);
+  card.build();
+  const retainedDetail = detail;
+  assert.equal(retainedDetail(), first);
   card.inlineActions(first);
   const old=start;
   card.item=next;
   card.build();
-  assert.equal(detail,next);
+  assert.equal(detail(), next);
+  assert.equal(retainedDetail(), next, 'a retained detail slot must read the displayed plan at tap time');
   card.inlineActions(next);
   assert.equal(start.item,next);
   assert.equal(start.enabled(),true);
@@ -196,6 +202,42 @@ test('a deferred turn error leaves the task out of Needs You in its conversation
   assert.deepEqual(project({ state: 'unread', work: { ...stopped.work, on: 'external' } }), [['progress', 'unread']]);
   assert.deepEqual(project({ work: { ...stopped.work, deferred: false } }), [['needs', 'interrupted']]);
   assert.deepEqual(project({ state: 'unread', turn_error_kind: 'usage_limit' }), [['progress', 'usage_limit']]);
+});
+
+test('a decision held for the briefing stays out of conversation trays unless a live agent asks', () => {
+  const now=Date.parse('2026-06-01T10:00:00Z'), at=new Date(now-3600e3).toISOString();
+  const agent={machine_id:'machine',session_id:'idle'};
+  const held={id:'held',title:'Pick the release window',origin:'main',agents:[agent],created_at:at,updated_at:at,
+    ask:{outcome:'decide',verdict:'Pick the release window',asked_at:at,for_briefing:true},
+    supervision:{supervisor:'main',state:'needs_user'}};
+  const immediate={id:'immediate',title:'Choose the rollout',origin:'main',agents:[agent],created_at:at,updated_at:at,
+    ask:{outcome:'decide',verdict:'Choose the rollout',asked_at:at,for_briefing:false},
+    supervision:{supervisor:'main',state:'needs_user'}};
+  const sessions=[session('idle')];
+  const needs=(rows)=>rows.filter((r)=>r.bucket==='needs').map((r)=>r.id);
+  assert.deepEqual(needs(assistantTrayRows([held,immediate],sessions,[],{},[],'owner','group','main','main',now)),['immediate']);
+  assert.deepEqual(needs(assistantTrayRows([held],sessions,[],{},[],'owner','group','other','main',now)),[]);
+  const question=new TrayRequest('machine','idle','ask','Which port?',now,true);
+  assert.deepEqual(needs(assistantTrayRows([held],[session('idle','needs_you')],[],{},[question],'owner','group','main','main',now)),['held']);
+});
+
+test('briefing-held decisions respect the hub view, running agents and cancelled outcomes', () => {
+  const now=Date.parse('2026-06-01T10:00:00Z'), at=new Date(now-3600e3).toISOString();
+  const agent={machine_id:'machine',session_id:'idle'};
+  const base={title:'Pick the release window',origin:'main',agents:[agent],created_at:at,updated_at:at,
+    ask:{outcome:'decide',verdict:'Pick the release window',asked_at:at,for_briefing:true},
+    supervision:{supervisor:'main',state:'needs_user'}};
+  const stale={...base,id:'stale',view:{phase:'needs_you',section:'needs_you',reason:'owner_decides',rank:0}};
+  const held={...base,id:'held',view:{phase:'needs_you',section:'needs_you',reason:'can_wait',rank:0}};
+  const running={...base,id:'running',view:{phase:'working',section:'working',reason:'agent_running',rank:0}};
+  const cancelled={...base,id:'cancelled',done_by:'review',supervision:{supervisor:'main',state:'cancelled'}};
+  const needs=(rows)=>rows.filter((r)=>r.bucket==='needs').map((r)=>r.id);
+  const progress=(rows)=>rows.filter((r)=>r.bucket==='progress').map((r)=>r.id);
+  assert.deepEqual(needs(assistantTrayRows([stale], [session('idle')], [], {}, [], 'owner', 'group', 'main', 'main', now)), ['stale']);
+  assert.deepEqual(needs(assistantTrayRows([held], [session('idle')], [], {}, [], 'owner', 'group', 'main', 'main', now)), []);
+  assert.deepEqual(needs(assistantTrayRows([running], [session('idle', 'working')], [], {}, [], 'owner', 'group', 'main', 'main', now)), []);
+  assert.deepEqual(progress(assistantTrayRows([running], [session('idle', 'working')], [], {}, [], 'owner', 'group', 'main', 'main', now)), ['running']);
+  assert.deepEqual(needs(assistantTrayRows([cancelled], [session('idle')], [], {}, [], 'owner', 'group', 'main', 'main', now)), ['cancelled']);
 });
 
 test('Main lists normal open plans and direct user decisions while routing delegated questions, ordinary permissions, failed starts and supervisor reviews', async()=>{

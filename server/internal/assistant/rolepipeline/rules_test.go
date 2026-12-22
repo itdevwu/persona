@@ -315,24 +315,51 @@ func TestHandoffDraftPreservesBypassAcrossReadonlyRework(t *testing.T) {
 	}
 	prev := p.StageSessions[1]
 	for _, tc := range []struct {
-		name    string
-		workdir string
-		source  string
-		cap     string
-		mode    string
-		wantCap string
-		wantMod string
-		wantCmp bool
+		name     string
+		workdir  string
+		source   string
+		cap      string
+		mode     string
+		cfgMode  string
+		liveMode string
+		wantCap  string
+		wantMod  string
+		wantCmp  bool
 	}{
 		{
-			name:    "launcher_default full bypassPermissions preserved on rework",
+			name:    "launcher_default full without provenance or live bypass fails closed",
 			workdir: "/code/task-1", source: "launcher_default", cap: "full", mode: "bypassPermissions",
+			wantCap: "workspace", wantMod: "", wantCmp: true,
+		},
+		{
+			name:    "launcher_default full observed live acceptEdits never escalates to bypass",
+			workdir: "/code/task-1", source: "launcher_default", cap: "full", mode: "bypassPermissions", liveMode: "acceptEdits",
+			wantCap: "workspace", wantMod: "", wantCmp: true,
+		},
+		{
+			name:    "launcher_default full with live bypassPermissions observation preserved on rework",
+			workdir: "/code/task-1", source: "launcher_default", cap: "full", mode: "bypassPermissions", liveMode: "bypassPermissions",
 			wantCap: "full", wantMod: "bypassPermissions", wantCmp: false,
 		},
 		{
-			name:    "reused workspace full bypassPermissions preserved on rework",
-			workdir: "/code/reused-prior-task", source: "launcher_default", cap: "full", mode: "bypassPermissions",
+			name:    "reused workspace explicit bypassPermissions preserved on rework",
+			workdir: "/code/reused-prior-task", source: "explicit", cap: "full", mode: "bypassPermissions",
 			wantCap: "full", wantMod: "bypassPermissions", wantCmp: false,
+		},
+		{
+			name:    "reused workspace configured winning preset bypassPermissions preserved on rework",
+			workdir: "/code/reused-prior-task", source: "preset", cap: "full", mode: "bypassPermissions", cfgMode: "bypassPermissions",
+			wantCap: "full", wantMod: "bypassPermissions", wantCmp: false,
+		},
+		{
+			name:    "explicit plan overriding lower-layer bypass default never escalates on rework",
+			workdir: "/code/task-1", source: "explicit", cap: "full", mode: "plan", cfgMode: "bypassPermissions",
+			wantCap: "workspace", wantMod: "", wantCmp: true,
+		},
+		{
+			name:    "launcher_default full with only lower-layer bypass cfgMode fails closed on rework",
+			workdir: "/code/task-1", source: "launcher_default", cap: "full", mode: "plan", cfgMode: "bypassPermissions",
+			wantCap: "workspace", wantMod: "", wantCmp: true,
 		},
 		{
 			name:    "explicit acceptEdits writer keeps workspace capability without empty cap",
@@ -350,7 +377,7 @@ func TestHandoffDraftPreservesBypassAcrossReadonlyRework(t *testing.T) {
 				if session == "writer-1" {
 					w := assistantwire.ResolvedLaunchWire{
 						Machine: "box", Runtime: "claude", Todo: string(p.TodoID), Workdir: tc.workdir,
-						Capability: tc.cap, LegacyMode: tc.mode,
+						Capability: tc.cap, LegacyMode: tc.mode, ConfiguredMode: tc.cfgMode,
 					}
 					w.Sources.Capability = tc.source
 					return w, true
@@ -360,7 +387,13 @@ func TestHandoffDraftPreservesBypassAcrossReadonlyRework(t *testing.T) {
 					Capability: "readonly", LegacyMode: "plan",
 				}, true
 			}
-			d, _, compatible := HandoffDraft(p, p.Stages[1], prev, "", "", lookup)
+			observed := func(machine, session string) string {
+				if session == "writer-1" {
+					return tc.liveMode
+				}
+				return ""
+			}
+			d, _, compatible := HandoffDraft(p, p.Stages[1], prev, "", "", lookup, observed)
 			if compatible != tc.wantCmp {
 				t.Fatalf("compatible = %t, want %t", compatible, tc.wantCmp)
 			}

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexstart"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -135,6 +135,7 @@ func (n *Node) deleteFailedAgent(session, pane string) {
 	if a, ok := n.agents[session]; ok && a.PaneID == pane {
 		delete(n.agents, session)
 	}
+	n.readonlyRegistryLocked().RevokeSession(session)
 	n.mu.Unlock()
 }
 

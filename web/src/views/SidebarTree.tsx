@@ -10,7 +10,7 @@ import { activityOf, baseName, sessionTitle } from "../lib/format";
 import { filedSessionRoute } from "../lib/filed-session-route";
 import { holdSidebarScroll } from "../lib/sidebar-api";
 import { sidebarKeepPlace } from "../lib/labs";
-import { openNewAgent } from "../lib/new-agent";
+import { openNewAgent } from "../lib/new-agent-open";
 import { useHeldSeenOrder } from "../lib/seen-rows";
 import type { RepoMachine, RepoTree, RepoWorktree } from "../lib/agent-repos-core";
 import { showsWorktreeLevel } from "../lib/agent-repos-level";
@@ -45,6 +45,8 @@ import { WindowedRows } from "./WindowedRows";
 import { workspacePin, type WorkspaceTarget } from "../lib/workspace-catalog";
 import { selectWorkspace, useWorkspaceSelection } from "../lib/workspace-selection";
 import { DirectionCountsText, DirectionStateText } from "./DirectionMarks";
+
+export const TREE_BRANCH_ROW_BASE = "relative z-10 flex w-full min-w-0 select-none items-center rounded-control py-1 text-label text-ink-2 hover:bg-hover [@media(pointer:coarse)]:min-h-11";
 import { storedValue, storeValue } from "../lib/compatibility";
 import { repoPlacementKey } from "../lib/sidebar-code-projects";
 import { spaceGroupLabel } from "../lib/space-name";
@@ -157,10 +159,7 @@ export function TreeBranch({ branch, top, folded, onToggle, toggleLabel, icon, t
   const row = (
     <div
       data-tree-branch-row
-      className={cx(
-        "relative z-10 flex w-full min-w-0 select-none items-center rounded-control py-1 text-label text-ink-2 hover:bg-hover [@media(pointer:coarse)]:min-h-11",
-        alignDirectionEnd ? "gap-2 pl-6 sidebar-direction-end" : "gap-1.5 pl-2 pr-2",
-      )}
+      className={cx(TREE_BRANCH_ROW_BASE, alignDirectionEnd ? "gap-2 pl-6 sidebar-direction-end" : "gap-1.5 pl-2 pr-2")}
     >
       {onToggle ? (
         <button
@@ -261,7 +260,7 @@ const LooseBranch = memo(function LooseBranch({ g, section, ...p }: { g: LooseGr
 
 /** One todo and its agents under its own folding line (`top`: at the list's top level, "By to-do"); a direction tree's
  *  task (#4352) says its task state. */
-export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirectionEnd, ...p }: { td: TreeTodo; top?: boolean; alignDirectionEnd?: boolean } & TreeRowProps) {
+export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirectionEnd, standaloneTodo, ...p }: { td: TreeTodo; top?: boolean; alignDirectionEnd?: boolean; standaloneTodo?: boolean } & TreeRowProps) {
   const [folded, toggle] = useFolded(td.key, td.folded, { follow: true, holds: holdsRow(td.sessions, p.activeKey) });
   const count = td.sessions.length;
   const single = td.taskState && count === 1 ? td.sessions[0] : undefined;
@@ -269,7 +268,7 @@ export const TreeTodoRows = memo(function TreeTodoRows({ td, top, alignDirection
   // the link takes the touch row's height (touch-hit; the words truncate inside it, which would clip its square), so a
   // finger just off the words opens the to-do rather than folding it
   const title = td.todoId ? (
-    <a href={href({ name: "todos", id: td.todoId })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); openTodoFromTag(td.todoId!, navigate, p.onNavigate); }} className="touch-hit min-w-7 flex-1 font-medium text-ink hover:underline"><span className="block truncate">{td.name}</span></a>
+    <a href={href({ name: "todos", id: td.todoId, ...(standaloneTodo && { standalone: true }) })} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return; e.preventDefault(); openTodoFromTag(td.todoId!, navigate, p.onNavigate, standaloneTodo); }} className="touch-hit min-w-7 flex-1 font-medium text-ink hover:underline"><span className="block truncate">{td.name}</span></a>
   ) : (
     <button type="button" onClick={toggle} className="min-w-7 flex-1 truncate text-left">{td.name}</button>
   );
@@ -331,15 +330,16 @@ function keepPlaceGo(go: GoFn, s: Session): GoFn {
 }
 
 /** A single Agent is the conversation's child, with a separate route to any backing to-do. */
-export function ConversationAgentRow({ session, todo, needsYou, keyPrefix, reg, hover, go }: {
+export function ConversationAgentRow({ session, todo, needsYou, standaloneTodo, keyPrefix, reg, hover, go }: {
   session: Session;
   todo?: { id: string; title: string };
   needsYou?: boolean;
+  standaloneTodo?: boolean;
 } & Pick<TreeRowProps, "keyPrefix" | "reg" | "hover" | "go">) {
   const conversations = useStore((s) => s.assistant?.conversations);
   const rpgIcons = useRpgRoleIcons();
   const to = filedSessionRoute(session, session, conversations);
-  const todoRoute: Route | undefined = todo && { name: "todos", id: todo.id };
+  const todoRoute: Route | undefined = todo && { name: "todos", id: todo.id, ...(standaloneTodo && { standalone: true }) };
   const key = `${keyPrefix}s:${session.machine_id}/${session.session_id}`;
   const ref = useMemo(() => reg(key), [reg, key]);
   const state = needsYou ? "needs_you" : activityOf(session);

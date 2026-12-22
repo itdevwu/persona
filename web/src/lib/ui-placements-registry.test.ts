@@ -4,6 +4,7 @@ import { agentRowMenuPlacementBinding } from "../views/agents/agent-row-menu-pla
 import { agyAccountPlacementBinding } from "../views/chat/agy-account-placements";
 import { agentsDirectoryPlacementBinding } from "../views/agents/agents-directory-placements";
 import { agentsHistoryPlacementBinding } from "../views/agents/agents-history-placements";
+import { agentsLaunchBarPlacementBinding } from "../views/agents/agents-launch-bar-placements";
 import { routinesAttentionPlacementBinding } from "../views/assistant/routines-attention-placements";
 import { schedulesAutomationToolbarPlacementBinding } from "../views/assistant/schedules-automation-placements";
 import { taskOutcomesPlacementBinding } from "../views/assistant/task-outcomes-placements";
@@ -69,6 +70,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/agents.history-actions:web/src/views/CompareRuns.tsx": agentsHistoryPlacementBinding,
   "core/agents.history-actions:web/src/views/agents/AgentArchives.tsx": agentsHistoryPlacementBinding,
   "core/agents.history-actions:web/src/views/agents/HistoryBrowser.tsx": agentsHistoryPlacementBinding,
+  "core/agents.launch-bar:web/src/pages/staged-new-agent/StagedNewAgentPage.tsx": agentsLaunchBarPlacementBinding,
   "core/agents.row-menu:web/src/views/AgentMenus.tsx": agentRowMenuPlacementBinding,
   "core/agents.row-menu:web/src/views/AgentRowMenu.tsx": agentRowMenuPlacementBinding,
   "core/agents.row-menu:web/src/views/agents/LocalAgentsTab.tsx": agentRowMenuPlacementBinding,
@@ -117,6 +119,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/message.footer:web/src/views/shell/chat/MessageActions.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/shell/chat/ReplyBar.tsx": messageFooterPlacementBinding,
   "core/message.footer:web/src/views/chat/ReplyTranslationButton.tsx": messageFooterPlacementBinding,
+  "core/message.footer:web/src/views/chat/MessageOutlineSlot.tsx": messageFooterPlacementBinding,
   "core/message.selection-toolbar:web/src/views/chat/CommentBar.tsx": selectionToolbarPlacementBinding,
   "core/message.selection-toolbar:web/src/views/chat/PinnedMessagePanel.tsx": selectionToolbarPlacementBinding,
   "core/media.online-meetings:web/src/modules/recording/meetings/MeetingsPage.tsx": onlineMeetingsPlacementBinding,
