@@ -83,6 +83,38 @@ test "to-do work is listed open under Agents and folds" {
     expect(element("nav-persona").exists && !element("chat-main").exists)
 }
 
+test "hiding Persona or Agents leaves the work that waits for the user" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 1, "stuck": 0, "review": 0,
+        "userCheck": 0, "agents": [], "tasks": [["id": "t1", "title": "Pick a date", "path": "/todos/t1", "state": "needs_you", "agents": []]]],
+        "directions": [["id": "d1", "path": "/persona/d1", "title": "Trip", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "pinned": [["id": "p1", "path": "/persona/p1", "title": "Checklist", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]],
+        "recent": [["id": "r1", "path": "/persona/r1", "title": "Dinner", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]]])
+    set(sidebarOmitted: ["persona", "agents"])
+    expect(!element("chat-main").exists && !element("nav-persona").exists && !element("nav-agent-list").exists)
+    expect(element("chat-d1").exists && element("chat-p1").exists && element("chat-r1").exists && element("task-chat-main-t1").exists)
+    set(sidebarOmitted: [])
+    expect(element("chat-main").exists && element("nav-agent-list").exists)
+}
+
+test "Recent goes on past a dozen chats" {
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [
+        ["id": "r1", "path": "/persona/r1", "title": "Chat 1", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r2", "path": "/persona/r2", "title": "Chat 2", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r3", "path": "/persona/r3", "title": "Chat 3", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r4", "path": "/persona/r4", "title": "Chat 4", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r5", "path": "/persona/r5", "title": "Chat 5", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r6", "path": "/persona/r6", "title": "Chat 6", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r7", "path": "/persona/r7", "title": "Chat 7", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r8", "path": "/persona/r8", "title": "Chat 8", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r9", "path": "/persona/r9", "title": "Chat 9", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r10", "path": "/persona/r10", "title": "Chat 10", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r11", "path": "/persona/r11", "title": "Chat 11", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r12", "path": "/persona/r12", "title": "Chat 12", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r13", "path": "/persona/r13", "title": "Chat 13", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
+        ["id": "r14", "path": "/persona/r14", "title": "Chat 14", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []]]])
+    expect(element("chat-r13").exists && element("chat-r14").exists)
+}
+
 test "the main chat's avatar carries the working ring while it runs, moving or still" {
     set(sidebarVisible: true, conversations: ["main": ["id": "main", "path": "/persona/main", "running": true, "needsYou": 0,
         "stuck": 0, "review": 0, "userCheck": 0, "agents": [], "tasks": []], "directions": [], "pinned": [], "recent": []])

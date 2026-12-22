@@ -122,7 +122,7 @@ component ConversationRow(row, symbol = "", badge = false) {
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
     let glyph = symbol != "" && !row.running && attention == 0
     HStack(spacing: glyph ? 6 : 11) {
-        if glyph { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : attention > 0 ? "needs_you" : "") }
+        if glyph { Image(symbol).frame(width: 12, height: 12).color(cInk3) } else { StateDot(state: row.running ? "working" : row.needsYou > 0 ? "needs_you" : "") }
         Text(title).font(size: 13).color(cInk).lineLimit(1).grow()
         // A direction kept among pinned or recent chats carries the direction badge when it is external or the user
         // opted in; as on the web, the badge trails the title and leaves the row's own glyph or state dot alone.
@@ -130,7 +130,8 @@ component ConversationRow(row, symbol = "", badge = false) {
             Image("arrow.triangle.turn.up.right.diamond").frame(width: 11, height: 11).color(cInk3)
                 .accessibilityLabel(l10n("Layout.Secondary.core/navigation.conversation-row-direction-badge")).id("direction-\(row.id)")
         }
-        if attention > 0 { CountBadge(n: attention) }
+        // Blue only for what needs the user, as on the web; stuck, in review and to verify are counted in grey.
+        if attention > 0 { Pill(text: "\(attention)", tone: row.needsYou > 0 ? "accent" : "secondary") }
     }.padding(leading: 16, trailing: 12).frame(height: 33).fillWidth().background(currentChat == row.id ? cHover2 : "clear")
         .cornerRadius(8).hoverColor(cHover).onTap { if row.path != "" { emit("openPath", row.path) } }
         .accessibilityLabel(title).accessibilityValue(status).accessibilitySelected(currentChat == row.id).tooltip(status).id("chat-\(row.id)")
@@ -238,88 +239,88 @@ VStack(spacing: 0, alignment: .leading) {
                 NavItem(route: "starred", title: l10n("Nav.Starred"), symbol: "star", indent: 12)
                 NavItem(route: "settings", title: l10n("Nav.Settings"), symbol: "gearshape", indent: 12)
             }
-            if showsEntry("persona") {
-                VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9) {
-                        slot actions {
-                            HStack(spacing: 0) {
-                                IconButton(symbol: "slider.horizontal.3", label: l10n("Sidebar.RowDisplay")).onTap { emit("openPath", "/settings") }.id("chats-display")
-                                IconButton(symbol: "square.and.pencil", label: l10n("Sidebar.NewChat")).onTap { emit("openPath", "/persona/new") }.id("chats-new")
-                            }
+            // Hiding Persona or Agents takes away its own entry only, as on the web, where neither is a page one can hide:
+            // the other chats and the work under them stay, so nothing that waits for the user goes with it.
+            VStack(spacing: 0, alignment: .leading) {
+                GroupTitle(text: l10n("Sidebar.PersonaChats"), top: 9) {
+                    slot actions {
+                        HStack(spacing: 0) {
+                            IconButton(symbol: "slider.horizontal.3", label: l10n("Sidebar.RowDisplay")).onTap { emit("openPath", "/settings") }.id("chats-display")
+                            IconButton(symbol: "square.and.pencil", label: l10n("Sidebar.NewChat")).onTap { emit("openPath", "/persona/new") }.id("chats-new")
                         }
                     }
-                    if conversations.main != nil {
-                        let main = conversations.main
-                        let attention = main.needsYou + main.stuck + main.review + main.userCheck
-                        let status = workStatus(main)
-                        let active = current == "persona" && (currentChat == "" || currentChat == main.id)
-                        HStack(spacing: 6) {
-                            ZStack {
-                                PersonaAvatar(size: 18)
-                                if main.running { ZStack { ActivityRing(size: 22) }.frame(width: 22, height: 22).id("main-working") }
-                            }.frame(width: 22, height: 22)
-                            Text(l10n("Sidebar.MainChat")).font(size: 13, weight: .medium).color(cInk).lineLimit(1).grow()
-                            if attention > 0 { CountBadge(n: attention) }
-                        }.padding(leading: 6, trailing: 8).frame(height: 32).fillWidth().background(active ? cHover2 : "clear").cornerRadius(7)
-                            .hoverColor(cHover).onTap { if main.path != "" { emit("openPath", main.path) } }
-                            .accessibilityLabel(l10n("Sidebar.MainChat")).accessibilityValue(status).accessibilitySelected(active).tooltip(status).margin(top: 2).id("chat-\(main.id)")
-                    } else {
-                        NavItem(route: "persona", title: l10n("Nav.Persona"), symbol: "bubble.left.and.bubble.right")
-                    }
-                    let directions = conversations.directions ?? []
-                    let pinned = conversations.pinned ?? []
-                    let recent = conversations.recent ?? []
-                    if count(directions) > 0 {
-                        Text(l10n("Sidebar.Directions")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("directions-title")
-                        VStack(spacing: 0, alignment: .leading) {
-                            for row in slice(directions, 0, 50) key row.id { ConversationRow(row: row, symbol: "arrow.triangle.turn.up.right.diamond") }
-                        }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
-                    }
-                    if count(pinned) > 0 {
-                        Text(l10n("Sidebar.Pinned")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("pinned-title")
-                        VStack(spacing: 0, alignment: .leading) {
-                            for row in slice(pinned, 0, 50) key row.id { ConversationRow(row: row, symbol: "pin", badge: true) }
-                        }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
-                    }
+                }
+                if conversations.main != nil && showsEntry("persona") {
+                    let main = conversations.main
+                    let attention = main.needsYou + main.stuck + main.review + main.userCheck
+                    let status = workStatus(main)
+                    let active = current == "persona" && (currentChat == "" || currentChat == main.id)
+                    HStack(spacing: 6) {
+                        ZStack {
+                            PersonaAvatar(size: 18)
+                            if main.running { ZStack { ActivityRing(size: 22) }.frame(width: 22, height: 22).id("main-working") }
+                        }.frame(width: 22, height: 22)
+                        Text(l10n("Sidebar.MainChat")).font(size: 13, weight: .medium).color(cInk).lineLimit(1).grow()
+                        if attention > 0 { Pill(text: "\(attention)", tone: main.needsYou > 0 ? "accent" : "secondary") }
+                    }.padding(leading: 6, trailing: 8).frame(height: 32).fillWidth().background(active ? cHover2 : "clear").cornerRadius(7)
+                        .hoverColor(cHover).onTap { if main.path != "" { emit("openPath", main.path) } }
+                        .accessibilityLabel(l10n("Sidebar.MainChat")).accessibilityValue(status).accessibilitySelected(active).tooltip(status).margin(top: 2).id("chat-\(main.id)")
+                } else {
+                    NavItem(route: "persona", title: l10n("Nav.Persona"), symbol: "bubble.left.and.bubble.right")
+                }
+                let directions = conversations.directions ?? []
+                let pinned = conversations.pinned ?? []
+                let recent = conversations.recent ?? []
+                if count(directions) > 0 {
+                    Text(l10n("Sidebar.Directions")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("directions-title")
                     VStack(spacing: 0, alignment: .leading) {
-                        for row in slice(recent, 0, 12) key row.id { ConversationRow(row: row, badge: true) }
-                        HStack(spacing: 4) {
-                            Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
-                            Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
-                            Spacer()
-                            // The hub's own total: the rows here are only a window of the chats. Older hubs send none.
-                            if conversations.chatTotal != nil { Text("\(conversations.chatTotal)").font(size: 10.5, weight: .medium).color(cInk3).id("all-chats-total") }
-                        }.padding(h: 12).frame(height: 32).fillWidth().onTap { emit("openPath", "/history") }.id("all-chats")
-                    }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 10)
-                }.border(cLine, top: 1).margin(top: 8).fillWidth()
-            }
-            if showsEntry("agent-list") {
+                        for row in slice(directions, 0, 50) key row.id { ConversationRow(row: row, symbol: "arrow.triangle.turn.up.right.diamond") }
+                    }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
+                }
+                if count(pinned) > 0 {
+                    Text(l10n("Sidebar.Pinned")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("pinned-title")
+                    VStack(spacing: 0, alignment: .leading) {
+                        for row in slice(pinned, 0, 50) key row.id { ConversationRow(row: row, symbol: "pin", badge: true) }
+                    }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
+                }
                 VStack(spacing: 0, alignment: .leading) {
-                    GroupTitle(text: l10n("Sidebar.Agents"), top: 17) {
-                        slot actions {
-                            HStack(spacing: 0) {
-                                IconButton(symbol: "flag", label: l10n("State.NeedsYou")).onTap { agentFilter = "needs_you" }.id("agents-flag")
-                                IconButton(symbol: "ellipsis", label: l10n("Sidebar.More")).onTap { emit("navigate", "agent-list") }.id("agents-more")
-                                IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents") }.id("agents-new")
-                            }
+                    for row in slice(recent, 0, 50) key row.id { ConversationRow(row: row, badge: true) }
+                    HStack(spacing: 4) {
+                        Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
+                        Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
+                        Spacer()
+                        // The hub's own total: the rows here are only a window of the chats. Older hubs send none.
+                        if conversations.chatTotal != nil { Text("\(conversations.chatTotal)").font(size: 10.5, weight: .medium).color(cInk3).id("all-chats-total") }
+                    }.padding(h: 12).frame(height: 32).fillWidth().onTap { emit("openPath", "/history") }.id("all-chats")
+                }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 10)
+            }.border(cLine, top: 1).margin(top: 8).fillWidth()
+            VStack(spacing: 0, alignment: .leading) {
+                GroupTitle(text: l10n("Sidebar.Agents"), top: 17) {
+                    slot actions {
+                        HStack(spacing: 0) {
+                            IconButton(symbol: "flag", label: l10n("State.NeedsYou")).onTap { agentFilter = "needs_you" }.id("agents-flag")
+                            IconButton(symbol: "ellipsis", label: l10n("Sidebar.More")).onTap { emit("navigate", "agent-list") }.id("agents-more")
+                            IconButton(symbol: "plus", label: l10n("Sidebar.NewAgent")).onTap { emit("openPath", "/agents") }.id("agents-new")
                         }
-                    }.onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
-                    HStack(spacing: 0) {
-                        FilterChip(value: "all")
-                        FilterChip(value: "needs_you", n: countState("needs_you"))
-                        FilterChip(value: "unread", n: countState("unread"))
-                        FilterChip(value: "working", n: countState("working"))
-                    }.padding(2).background("#11111312|#f5f5f712").cornerRadius(14).margin(leading: 4, top: 6, bottom: 5)
-                    for w in slice(sortBy(filter(work(), w => agentFilter == "all" || hasState(w.task, agentFilter)), w => attentionRank(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
-                    for a in slice(sortBy(filter(looseAgents(), a => passes(a.agent.state ?? "")), a => attentionRank(a.agent.state ?? "")), 0, 30) key a.key { AgentRow(agent: a.agent, key: a.key) }
+                    }
+                }.onTap { current = "agent-list"; emit("navigate", "agent-list") }.id("agents-title")
+                HStack(spacing: 0) {
+                    FilterChip(value: "all")
+                    FilterChip(value: "needs_you", n: countState("needs_you"))
+                    FilterChip(value: "unread", n: countState("unread"))
+                    FilterChip(value: "working", n: countState("working"))
+                }.padding(2).background("#11111312|#f5f5f712").cornerRadius(14).margin(leading: 4, top: 6, bottom: 5)
+                for w in slice(sortBy(filter(work(), w => agentFilter == "all" || hasState(w.task, agentFilter)), w => attentionRank(workState(w.task))), 0, 30) key w.key { TaskGroup(task: w.task, key: w.key) }
+                for a in slice(sortBy(filter(looseAgents(), a => passes(a.agent.state ?? "")), a => attentionRank(a.agent.state ?? "")), 0, 30) key a.key { AgentRow(agent: a.agent, key: a.key) }
+                if showsEntry("agent-list") {
                     HStack(spacing: 8) {
                         Image("waveform.path.ecg").frame(width: 14, height: 14).color(cNav)
                         Text(l10n("Sidebar.History")).font(size: 13).color(cNav).lineLimit(1).grow()
                     }.padding(h: 8).frame(height: 32).fillWidth().cornerRadius(7).hoverColor(cHover)
                         .onTap { current = "agent-list"; emit("navigate", "agent-list") }
                         .accessibilityLabel(l10n("Sidebar.History")).id("nav-agent-list")
-                }.border(cLine, top: 1).margin(top: 16).fillWidth()
-            }
+                }
+            }.border(cLine, top: 1).margin(top: 16).fillWidth()
         }.padding(top: 14, bottom: 12).fillWidth()
     }.grow()
     HStack(spacing: 8) {
