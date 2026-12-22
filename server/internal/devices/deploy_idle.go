@@ -23,37 +23,74 @@ const deployIdleTimeoutMaxBackoff = 30 * time.Second
 // for idle (deploy_legacy.go waitNodeIdle). handoff asks the node to refuse new headless turns meanwhile
 // (update_handoff); without it nothing pauses.
 func (m *Machine) nodeUpdateBusy(ctx context.Context, handoff bool) (bool, error) {
-	sessions, ownBusy, err := m.listForUpdate(ctx, handoff)
-	if err != nil || ownBusy != nil {
-		return ownBusy != nil && *ownBusy, err
+	list, err := m.listForUpdate(ctx, handoff)
+	if err != nil {
+		return false, err
+	}
+	if list.unread || slices.ContainsFunc(list.sessions, uncertainUpdateRow) {
+		return true, nil
+	}
+	if list.ownBusy != nil {
+		return *list.ownBusy, nil
 	}
 	// A node that commits on the old rule refuses while anything works: wait for that here too, rather than
 	// transfer the whole build again on every refusal.
-	return m.machinePending() || slices.ContainsFunc(sessions, sessionAtWork), nil // a question of its agents waits on the phone
+	return m.machinePending() || slices.ContainsFunc(list.sessions, sessionAtWork), nil // a question of its agents waits on the phone
 }
 
 // stdioRestartHolders asks the node once whether restarting it now, as the automatic update of a node that cannot
-// hand over does (deploy.go waitAutoDeployIdle, #23086), would cut work, and whose: holders are the sessions it would
-// cut, none when the node judged it itself. A node that reports its own check (update_busy) is trusted. One that does
-// not (every build since #23899) is judged by restartCutsWork rather than by the legacy commit rule, which waits on
-// every Agent at work: a computer with a dozen Agents in herdr panes was never idle by it, and its update never went
-// (#24458).
-func (m *Machine) stdioRestartHolders(ctx context.Context) (busy bool, holders []proto.Session, err error) {
-	sessions, ownBusy, err := m.listForUpdate(ctx, false)
-	if err != nil || ownBusy != nil {
-		return ownBusy != nil && *ownBusy, nil, err
+// hand over does (deploy.go waitAutoDeployIdle, #23086), would cut work, and what holds it (updateHolders). A node that
+// reports its own check (update_busy) is trusted. One that does not (every build since #23899) is judged by
+// restartCutsWork rather than by the legacy commit rule, which waits on every Agent at work: a computer with a dozen
+// Agents in herdr panes was never idle by it, and its update never went (#24458). A row that does not say whether its
+// session is at work holds the update too, except one the node marked as a stopped terminal Agent (stoppedInTerminal).
+func (m *Machine) stdioRestartHolders(ctx context.Context) (updateHolders, error) {
+	list, err := m.listForUpdate(ctx, false)
+	if err != nil {
+		return updateHolders{}, err
 	}
-	for _, s := range sessions {
-		if restartCutsWork(s) {
-			holders = append(holders, s)
+	h := updateHolders{unread: list.unread}
+	if list.unread {
+		return h, nil // its rows are not evidence of anything
+	}
+	for _, s := range list.sessions {
+		switch {
+		case stoppedInTerminal(s):
+		case uncertainUpdateRow(s) && s.Status == proto.StatusInterrupted:
+			h.interrupted++
+		case uncertainUpdateRow(s):
+			h.unknown++
+		case list.ownBusy == nil && restartCutsWork(s):
+			h.cuts = append(h.cuts, s)
 		}
 	}
-	return len(holders) > 0, holders, nil
+	h.own = list.ownBusy != nil && *list.ownBusy
+	return h, nil
 }
 
-// listForUpdate lists the node's sessions for an update's idle check. ownBusy is the node's own check when it reports
-// one (node_update_idle), and then sessions are not needed.
-func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []proto.Session, ownBusy *bool, err error) {
+// updateHolders is what holds the automatic update of a node that cannot hand over, by kind. The zero value is nothing:
+// the update may go. Whatever leaves a doubt is in it and holds the update.
+type updateHolders struct {
+	cuts        []proto.Session // sessions at work that the restart would cut
+	interrupted int             // interrupted sessions that nothing shows to have ended
+	unknown     int             // sessions in a state this hub cannot read
+	unread      bool            // the node's session list was incomplete, or a newer one superseded it
+	own         bool            // the node says itself that a restart would cut work (update_busy)
+}
+
+func (h updateHolders) busy() bool {
+	return len(h.cuts) > 0 || h.interrupted > 0 || h.unknown > 0 || h.unread || h.own
+}
+
+// updateList is one look at a node's sessions for an update's idle check.
+type updateList struct {
+	sessions []proto.Session
+	ownBusy  *bool // the node's own check, when it reports one (node_update_idle)
+	unread   bool  // the list was incomplete or superseded: the rest of it proves nothing
+}
+
+// listForUpdate lists the node's sessions for an update's idle check.
+func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (updateList, error) {
 	params := map[string]any{}
 	if handoff {
 		params["update_handoff"] = true
@@ -65,10 +102,10 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []p
 	}
 	snapshot := new(sessionSnapshot)
 	check, cancel := context.WithTimeout(ctx, cmp.Or(m.deployIdleCheckTimeout, deployIdleCheckTimeout))
-	err = m.callWithSnapshot(check, "sessions.list", params, &list, snapshot)
+	err := m.callWithSnapshot(check, "sessions.list", params, &list, snapshot)
 	cancel()
 	if err != nil {
-		return nil, nil, explain(i18n.Err("devices-deploy.idle_check_failed", i18n.Args{"err": err.Error()}), err)
+		return updateList{}, explain(i18n.Err("devices-deploy.idle_check_failed", i18n.Args{"err": err.Error()}), err)
 	}
 	complete := !list.Incomplete && list.Sessions != nil
 	_, accepted := m.acceptSessionsListWithCompleteness(snapshot, list.Sessions, complete, false)
@@ -81,17 +118,38 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (sessions []p
 	if ownCheck && (!accepted || snapshot.revision != m.sessionRevision || snapshot.seq != m.appliedListSeq) {
 		live = false
 	}
-	sessions = slices.Clone(m.sessions)
+	out := updateList{sessions: slices.Clone(m.sessions), unread: !complete || !live}
 	m.mu.Unlock()
-	if !complete || !live || ctx.Err() != nil || slices.ContainsFunc(sessions, uncertainUpdateRow) {
-		busy := true
-		return nil, &busy, nil
+	if ctx.Err() != nil {
+		out.unread = true
 	}
 	if ownCheck {
 		// Only the node knows whether a conversation it runs headless is busy: its rows do not say so (#6364).
-		return nil, list.UpdateBusy, nil
+		out.ownBusy = list.UpdateBusy
 	}
-	return sessions, nil, nil
+	return out, nil
+}
+
+// stoppedInTerminal: s is an interrupted row of an Agent that ran in a terminal host, as the node itself marks it:
+// it has no pane any more and the node takes no message for it, only reads it and opens its terminal (node/stopped.go
+// markStopped). The node writes no state on such a row, so the planned-switch rule (proto.BlocksPlannedSwitch) can
+// never see it as ended, and it held the update for as long as it was listed (#39198).
+//
+// It may be let past here, and only here, because of what a restart of this node cuts: the process of an Agent in a
+// terminal host is that host's, not the node's (outlivesNode), so the update cuts nothing even if the row is wrong and
+// the Agent still runs. Every other sign of work on the row still holds the update, and so does an interrupted row
+// without these marks: a runtime's, a conversation the node runs itself, or one the node could not judge.
+func stoppedInTerminal(s proto.Session) bool {
+	if s.Status != proto.StatusInterrupted || s.State != "" || s.PaneID != "" || s.SourceKind != "" ||
+		s.Assistant || s.Host != "" && !terminalHosted(s.Host) {
+		return false
+	}
+	c := s.Capabilities
+	if c == nil || !c.Read || !c.Terminal || c.Send || c.Interrupt || c.Approve || c.Attach {
+		return false
+	}
+	s.State = proto.StateOffline
+	return !proto.BlocksPlannedSwitch(s) && !sessionAtWork(s)
 }
 
 func uncertainUpdateRow(s proto.Session) bool {
@@ -162,34 +220,61 @@ func terminalHosted(host string) bool {
 // deployIdleLogEvery is how often at most the wait for idle logs that what holds it changed (Machine.deployIdleLogEvery).
 const deployIdleLogEvery = 10 * time.Minute
 
+// deployIdleLogRepeat is how often a wait whose holders stay the same is logged again (Machine.deployIdleLogRepeat): a
+// wait has no time limit, and one line at its start is soon out of sight.
+const deployIdleLogRepeat = time.Hour
+
 // idleHoldersNamed is how many holders a line of the wait names; the rest are counted.
 const idleHoldersNamed = 8
 
-// idleHolders describes the sessions an update waits for in the hub's log: key compares two looks (every holder),
-// text is what a line says.
+// idleHolders describes what an update waits for in the hub's log: key compares two looks (every holder), text is
+// what a line says.
 type idleHolders struct{ key, text string }
 
-// describeHolders names each session by its id's first characters, its agent, where it runs and why it holds the
-// update; never by its title, folder or what it says. No sessions: the node judged it itself (update_busy).
-func describeHolders(sessions []proto.Session) idleHolders {
-	if len(sessions) == 0 {
+// describe names each session the restart would cut by its id's first characters, its agent, where it runs and why it
+// holds the update, never by its title, folder or what it says. The rest is counted by kind, without ids.
+func (h updateHolders) describe() idleHolders {
+	var keys, texts []string
+	add := func(key, text string) { keys, texts = append(keys, key), append(texts, text) }
+	if len(h.cuts) > 0 {
+		names := make([]string, 0, len(h.cuts))
+		for _, s := range h.cuts {
+			names = append(names, describeHolder(s))
+		}
+		slices.Sort(names)
+		text := strings.Join(names[:min(len(names), idleHoldersNamed)], ", ")
+		if more := len(names) - idleHoldersNamed; more > 0 {
+			text += fmt.Sprintf(" and %d more", more)
+		}
+		count := "1 session"
+		if len(names) > 1 {
+			count = fmt.Sprintf("%d sessions", len(names))
+		}
+		add(strings.Join(names, ", "), "the restart would cut "+count+": "+text)
+	}
+	if h.own {
 		const own = "the node says a restart would cut work (update_busy)"
-		return idleHolders{key: own, text: own}
+		add(own, own)
 	}
-	names := make([]string, 0, len(sessions))
-	for _, s := range sessions {
-		names = append(names, describeHolder(s))
+	if h.interrupted > 0 {
+		text := "1 interrupted session shows no proof that it ended"
+		if h.interrupted > 1 {
+			text = fmt.Sprintf("%d interrupted sessions show no proof that they ended", h.interrupted)
+		}
+		add(text, text)
 	}
-	slices.Sort(names)
-	text := strings.Join(names[:min(len(names), idleHoldersNamed)], ", ")
-	if more := len(names) - idleHoldersNamed; more > 0 {
-		text += fmt.Sprintf(" and %d more", more)
+	if h.unknown > 0 {
+		text := "1 session is in a state this hub cannot read"
+		if h.unknown > 1 {
+			text = fmt.Sprintf("%d sessions are in a state this hub cannot read", h.unknown)
+		}
+		add(text, text)
 	}
-	count := "1 session"
-	if len(names) > 1 {
-		count = fmt.Sprintf("%d sessions", len(names))
+	if h.unread {
+		const unread = "its session list was incomplete or out of date"
+		add(unread, unread)
 	}
-	return idleHolders{key: strings.Join(names, ", "), text: count + ": " + text}
+	return idleHolders{key: strings.Join(keys, "; "), text: strings.Join(texts, "; ")}
 }
 
 // describeHolder is one session: "01234567 (claude, node, working)".
@@ -233,8 +318,8 @@ func holdReason(s proto.Session) string {
 
 // idleWaitLog writes one wait for idle (waitAutoDeployIdle) to the hub's log, which said nothing of it before (#24458:
 // a computer waited hours on end, the wait was cut by every hub restart, and nothing said on whom): what holds it when
-// it starts, again when that changes (at most once every Machine.deployIdleLogEvery), and how long it waited and on whom
-// when it ends. A wait that finds the machine idle at its first look writes nothing.
+// it starts, again when that changes (at most once every Machine.deployIdleLogEvery) or has stayed the same for
+// Machine.deployIdleLogRepeat, and how long it waited and on whom when it ends. A wait that finds the machine idle at its first look writes nothing.
 type idleWaitLog struct {
 	m       *Machine
 	target  string
@@ -244,15 +329,15 @@ type idleWaitLog struct {
 	last    idleHolders // the holders at the latest look that found work
 }
 
-// busy notes a look that found holders at work.
-func (w *idleWaitLog) busy(holders []proto.Session, now time.Time) {
-	w.last = describeHolders(holders)
+// busy notes a look that found something holding the update.
+func (w *idleWaitLog) busy(holders updateHolders, now time.Time) {
+	w.last = holders.describe()
 	switch {
 	case w.since.IsZero():
 		w.since = now
-		w.m.d.logf("[%s] update to build %s waits for idle: the restart would cut %s", w.m.cfg.ID, w.target, w.last.text)
-	case w.last.key != w.written && now.Sub(w.at) >= w.m.deployIdleLogEvery:
-		w.m.d.logf("[%s] update to build %s still waits for idle (%s so far): the restart would cut %s", w.m.cfg.ID, w.target,
+		w.m.d.logf("[%s] update to build %s waits for idle: %s", w.m.cfg.ID, w.target, w.last.text)
+	case w.last.key != w.written && now.Sub(w.at) >= w.m.deployIdleLogEvery, now.Sub(w.at) >= w.m.deployIdleLogRepeat:
+		w.m.d.logf("[%s] update to build %s still waits for idle (%s so far): %s", w.m.cfg.ID, w.target,
 			now.Sub(w.since).Round(time.Second), w.last.text)
 	default:
 		return
@@ -280,7 +365,7 @@ func (w *idleWaitLog) checkTimedOut(err error, now time.Time) {
 // goesOn notes that the wait ended and the update goes on (why: "idle", "Redeploy pressed"), if it waited at all.
 func (w *idleWaitLog) goesOn(why string, now time.Time) {
 	if !w.since.IsZero() {
-		w.m.d.logf("[%s] update to build %s goes on: %s after waiting %s; last held by %s", w.m.cfg.ID, w.target, why,
+		w.m.d.logf("[%s] update to build %s goes on: %s after waiting %s; last held because %s", w.m.cfg.ID, w.target, why,
 			now.Sub(w.since).Round(time.Second), w.last.text)
 	}
 }
@@ -288,7 +373,7 @@ func (w *idleWaitLog) goesOn(why string, now time.Time) {
 // stopped notes that the wait ended without the update (err: why), if it waited at all.
 func (w *idleWaitLog) stopped(err error, now time.Time) {
 	if !w.since.IsZero() {
-		w.m.d.logf("[%s] update to build %s stopped waiting for idle after %s (%v); last held by %s", w.m.cfg.ID, w.target,
+		w.m.d.logf("[%s] update to build %s stopped waiting for idle after %s (%v); last held because %s", w.m.cfg.ID, w.target,
 			now.Sub(w.since).Round(time.Second), err, w.last.text)
 	}
 }

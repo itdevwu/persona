@@ -387,23 +387,119 @@ func TestWaitForIdleLogIsRateLimited(t *testing.T) {
 	}
 }
 
-// A node that judges a restart itself (update_busy) is named as such: it lists no sessions to name.
-func TestDescribeHoldersOfANodeThatJudgesItself(t *testing.T) {
-	if got := describeHolders(nil); !strings.Contains(got.text, "update_busy") {
-		t.Fatalf("no sessions: %q", got.text)
+// The log says each kind of holder in its own words: the sessions a restart would cut by name, the rest counted.
+func TestUpdateHoldersAreDescribedByKind(t *testing.T) {
+	if got := (updateHolders{own: true}).describe(); !strings.Contains(got.text, "update_busy") {
+		t.Fatalf("a node that judges itself: %q", got.text)
 	}
 	many := make([]proto.Session, 12)
 	for i := range many {
 		many[i] = proto.Session{SessionID: fmt.Sprintf("s%02d-session", i), Status: proto.StatusWorking}
 	}
-	got := describeHolders(many)
-	if !strings.HasPrefix(got.text, "12 sessions") || !strings.Contains(got.text, "and 4 more") || strings.Contains(got.text, "s11-sess") {
+	got := updateHolders{cuts: many}.describe()
+	if !strings.HasPrefix(got.text, "the restart would cut 12 sessions") || !strings.Contains(got.text, "and 4 more") || strings.Contains(got.text, "s11-sess") {
 		t.Fatalf("12 sessions: %q", got.text)
 	}
 	other := slices.Clone(many)
 	other[11].SessionID = "s99-session" // sorts last too: not named either
-	if again := describeHolders(other); again.text != got.text || again.key == got.key {
+	if again := (updateHolders{cuts: other}).describe(); again.text != got.text || again.key == got.key {
 		t.Fatalf("a holder beyond those named: text %q, same key %v", again.text, again.key == got.key)
+	}
+	all := updateHolders{cuts: many[:1], interrupted: 2, unknown: 1, unread: true}.describe()
+	const want = "the restart would cut 1 session: s00-sess (claude, node, working); 2 interrupted sessions show no proof that they ended; " +
+		"1 session is in a state this hub cannot read; its session list was incomplete or out of date"
+	if all.text != want {
+		t.Fatalf("every kind:\n got %q\nwant %q", all.text, want)
+	}
+	if (updateHolders{}).busy() {
+		t.Fatal("nothing holds the update, yet it is busy")
+	}
+}
+
+// stoppedRow is a session as the node lists it once its terminal pane and process are gone (node/interrupted.go,
+// node/stopped.go): interrupted, no state, no pane, read-only with the terminal to open.
+func stoppedRow(id string) proto.Session {
+	return proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusInterrupted, UpdatedAt: time.Now().Add(-72 * time.Hour),
+		ReadOnlyReason: "stopped", Capabilities: &proto.SessionCapabilities{Read: true, Terminal: true}}
+}
+
+// #39198: a stopped terminal Agent's row held the automatic update for as long as the node listed it.
+func TestAutoUpdateGoesPastStoppedTerminalAgents(t *testing.T) {
+	restart, hosted := stoppedRow("a2"), stoppedRow("a3")
+	restart.Capabilities.StopCause = proto.StopRestart
+	hosted.Host = proto.EngineHerdr
+	d, m, _, calls := stdioMachineWith(t, context.Background(), true, []proto.Session{stoppedRow("a1"), restart, hosted})
+	eventually(t, 5*time.Second, "the build sent past stopped terminal Agents", func() bool { return len(sshCalls(t, calls)) > 0 })
+	eventually(t, 5*time.Second, "the outcome kept", func() bool {
+		record, found := deployRecord(t, d, m)
+		return found && record.Target == "hub-build"
+	})
+}
+
+// Whatever leaves a doubt still counts as busy: only the row above is let past, and only while nothing else is on it.
+func TestAutoUpdateWaitsWhileAnInterruptedRowIsInDoubt(t *testing.T) {
+	const doubt = "1 interrupted session shows no proof that it ended"
+	with := func(change func(*proto.Session)) []proto.Session {
+		s := stoppedRow("0123456789abcdef")
+		change(&s)
+		return []proto.Session{s}
+	}
+	for _, tc := range []struct {
+		name string
+		rows []proto.Session
+		says string
+	}{
+		{"the node could not mark it stopped", with(func(s *proto.Session) { s.Capabilities, s.ReadOnlyReason = nil, "" }), doubt},
+		{"it still takes messages", with(func(s *proto.Session) { s.Capabilities.Send = true }), doubt},
+		{"it can still be interrupted", with(func(s *proto.Session) { s.Capabilities.Interrupt = true }), doubt},
+		{"no terminal to open", with(func(s *proto.Session) { s.Capabilities.Terminal = false }), doubt},
+		{"a pane still shows it", with(func(s *proto.Session) { s.PaneID = "w1:p1" }), doubt},
+		{"a runtime's row", with(func(s *proto.Session) { s.SourceKind = proto.SourceRuntime }), doubt},
+		{"a host the hub does not know", with(func(s *proto.Session) { s.Host = "future-host" }), doubt},
+		{"the assistant's own conversation", with(func(s *proto.Session) { s.Assistant = true }), doubt},
+		{"its state is explicitly unknown", with(func(s *proto.Session) { s.State = proto.StateUnknown }), doubt},
+		{"starting again", with(func(s *proto.Session) { s.Starting = true }), doubt},
+		{"a message waits in its queue", with(func(s *proto.Session) { s.Queued = []string{"next"} }), doubt},
+		{"a background command", with(func(s *proto.Session) { s.Background = []proto.BackgroundTask{{ID: "b1"}} }), doubt},
+		{"a running subagent", with(func(s *proto.Session) { s.Subagents = []proto.Subagent{{Running: true}} }), doubt},
+		{"compacting", with(func(s *proto.Session) { s.Compaction = &proto.Compaction{State: proto.CompactionRunning} }), doubt},
+		{"a question on the phone", with(func(s *proto.Session) { s.PendingInteractions = 1 }), doubt},
+		{"the same session runs again", append(with(func(*proto.Session) {}), proto.Session{SessionID: "0123456789abcdef", Agent: "claude",
+			Status: proto.StatusWorking, State: proto.StateWorking}), "the restart would cut 1 session: 01234567 (claude, node, working)"},
+		{"a status from a newer node", []proto.Session{{SessionID: "s1", Status: "future"}}, "1 session is in a state this hub cannot read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, shutdown := context.WithCancel(context.Background())
+			defer shutdown()
+			_, _, n, calls, logs := idleLogMachine(t, ctx, tc.rows, 0)
+			eventually(t, 5*time.Second, "the wait logged", func() bool { return len(waitLines(logs)) > 0 })
+			waitAskedAgain(t, n, calls)
+			if got := len(sshCalls(t, calls)); got != 0 {
+				t.Fatalf("the build was sent (%d ssh calls)", got)
+			}
+			line := waitLines(logs)[0]
+			if !strings.HasSuffix(line, "waits for idle: "+tc.says) {
+				t.Fatalf("the wait says %q, want it to end with %q", line, tc.says)
+			}
+			if tc.says == doubt && strings.Contains(line, "01234567") {
+				t.Fatalf("a session in doubt is named: %q", line)
+			}
+		})
+	}
+}
+
+// A wait whose holders stay the same is logged again now and then: it has no time limit.
+func TestLongWaitForIdleIsLoggedAgain(t *testing.T) {
+	var lines []string
+	d := newTestDevices(t)
+	d.logf = func(f string, a ...any) { lines = append(lines, fmt.Sprintf(f, a...)) }
+	m := newMachine(d, MachineConfig{ID: "box", Name: "box", Kind: "ssh", SSHHost: "box.invalid"})
+	wait, held, start := idleWaitLog{m: m, target: "hub-build"}, updateHolders{interrupted: 2}, time.Now()
+	for _, after := range []time.Duration{0, time.Minute, 59 * time.Minute, time.Hour, 61 * time.Minute, 2 * time.Hour} {
+		wait.busy(held, start.Add(after))
+	}
+	if len(lines) != 3 || !strings.Contains(lines[1], "still waits for idle (1h0m0s so far): 2 interrupted sessions show") || !strings.Contains(lines[2], "2h0m0s") {
+		t.Fatalf("lines over two hours: %q", lines)
 	}
 }
 

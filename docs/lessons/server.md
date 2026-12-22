@@ -740,6 +740,8 @@ A node update counted every session on the computer as busy: working, background
 
 An automatic update of a node started over ssh waited for idle, asking every 2 seconds and logging nothing; every hub restart cancelled it with one line ("deferred: context canceled") and the next hub began again. For days the computer stayed on its old build and nobody could tell which session held it: Claude Code in the user's own tmux panes and a Paseo daemon's Agent, none of them a descendant of the node, counted as work the restart would cut because the rule left out only the terminal hosts it named. A wait that can last hours logs when it starts and on whom, when that changes (rate-limited, not every look), and how long it waited and on whom when it ends. And what a restart interrupts is decided by whose process a session is, as the node already says where each one runs (`source_kind`, `host`), not by the hosts the rule happens to list.
 
+On 2026-12-22 (#39198) the same wait went silent again in another way: a stricter rule for interrupted rows (#38517) wanted an offline state that no node ever writes on them, so one session stopped days ago held the update, and the log blamed the node's own check. A rule that asks for evidence names who writes that evidence, and a test feeds it a row as the real producer makes it. Each reason to wait gets its own words in the log.
+
 ## A saved position that fails must be able to expire (2026-11-13, #6310)
 
 Paginated source subscriptions (#5990) commit the next page's cursor with each page, and a failed run kept it, so every

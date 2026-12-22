@@ -482,7 +482,7 @@ func (m *Machine) waitAutoDeployIdle(ctx context.Context, skip <-chan struct{}, 
 		if !m.isOnline() {
 			return deferred(i18n.Err("hub-machine.deploy_offline"))
 		}
-		busy, holders, err := m.stdioRestartHolders(ctx)
+		holders, err := m.stdioRestartHolders(ctx)
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil && !skipped() && m.isOnline() {
 				wait.checkTimedOut(err, time.Now())
@@ -495,11 +495,11 @@ func (m *Machine) waitAutoDeployIdle(ctx context.Context, skip <-chan struct{}, 
 			return deferred(err)
 		}
 		retryWait = m.deployRetry
-		if !busy && !held {
+		if !holders.busy() && !held {
 			wait.goesOn("idle", time.Now())
 			return nil
 		}
-		if !busy {
+		if !holders.busy() {
 			// Idle now, after the other machines' updates went on meanwhile: this one takes its turn again, after
 			// any of them still updating (fleet_updates.go), and looks once more at once, as the node may be busy again.
 			if err := m.awaitFleetTurn(ctx); err != nil {
