@@ -1,6 +1,6 @@
 # Running the hub with Docker (NAS and similar)
 
-The product is Persona. The migrated version's binary is `personad` (`personad` still works), and the default runtime directory is `~/.persona` (`~/.persona` still works). The `.env` / compose variables in this doc keep the old names used in the actual templates; migrated `PERSONA_*` variables take precedence, and `PERSONA_*` keep working. The user in the image, the database role / database name, containers, and persistent volumes must not be renamed after the product; see [Configuration and compatibility](config.md#命名与兼容).
+The product is Persona. The migrated version's binary is `personad` (`personad` still works), and the default runtime directory is `~/.persona` (`~/.persona` still works). The `.env` / compose variables in this doc keep the old names used in the actual templates; migrated `PERSONA_*` variables take precedence, and `PERSONA_*` keep working. The user in the image, the database role / database name, containers, and persistent volumes must not be renamed after the product; see [Configuration and compatibility](config.md#naming-and-configuration).
 
 There are two ways to deploy the hub, with the same features. Pick one based on the hub machine:
 
@@ -295,7 +295,9 @@ To switch to a new image without refusing client connections:
 4. Activates the standby slot (`personad hub switch --to <idle> --hub-only`); `edge` unholds queued connections as soon as the new slot reports ready.
 5. Automatically unholds or restarts the previous slot if stopping or activation fails.
 
-Add `--with-manager` to also roll the `manager` container gracefully after the hub cutover succeeds.
+Add `--with-manager` to also roll the `manager` container unconditionally after the hub cutover succeeds, or `--manager-if-changed` to roll `manager` only when its running image ID or Compose configuration hash differs from the target (leaving long-running extensions untouched on hub-only or unchanged-manager switches). You can pin the `manager` image independently with `PERSONA_MANAGER_IMAGE` in `.env` or `--manager-image <ref>`, and run `./switch.sh --reload-manager` (alias for `--manager-only`) to drain and recreate `manager` alone.
+
+Every `switch.sh` invocation automatically acquires a per-deployment host maintenance lock (waiting up to `--lock-wait`, default 300 s, printing the active holder while queued, and reclaiming stale locks left by dead same-host processes). Wrap standalone extension upgrades or maintenance commands with `./switch.sh --run-locked --lock-label <name> -- <command...>` so hub cutovers, manager reloads, and extension maintenance serialize automatically without manual handoffs.
 
 ## Upgrading
 
@@ -326,7 +328,7 @@ A new image doesn't change how the built-in manager runs on an existing install.
 
 ### SSH tunnel to a hub on the same host
 
-The iOS and macOS apps can reach the hub through an SSH server ([network.md](network.md#经-ssh-隧道连-hub直连不通时的后备)). When that server is the Docker host itself and the tunnel target is a port compose publishes (`127.0.0.1:18660`), the connection reaches the container through docker-proxy, and the hub sees it come from the container's gateway: public, as above. The tunnel is plaintext, so every request through it gets `403 tls_required`, although **Test connection and save** succeeds; the hub logs `api: plaintext from <gateway>, this container's gateway …` (at most every 10 minutes). To let the tunnel in:
+The iOS and macOS apps can reach the hub through an SSH server ([network.md](network.md#connecting-to-hub-through-ssh-fallback-when-direct-access-fails)). When that server is the Docker host itself and the tunnel target is a port compose publishes (`127.0.0.1:18660`), the connection reaches the container through docker-proxy, and the hub sees it come from the container's gateway: public, as above. The tunnel is plaintext, so every request through it gets `403 tls_required`, although **Test connection and save** succeeds; the hub logs `api: plaintext from <gateway>, this container's gateway …` (at most every 10 minutes). To let the tunnel in:
 
 1. Publish both ports on loopback only, so that nothing but the host itself reaches the gateway through them: `PERSONA_PORT=127.0.0.1:18660` and `PERSONA_TLS_PORT=127.0.0.1:18662` in `.env`, then `docker compose up -d`.
 2. Find the gateway of the hub's network: `docker network inspect jarvis_default --format '{{(index .IPAM.Config 0).Gateway}}'` (the compose project is `jarvis` unless `PERSONA_COMPOSE_PROJECT` names another). To keep it from changing when the network is recreated, give the network a fixed `subnet` in `compose.yaml` (`networks: default: ipam: config: [{subnet: …}]`).
@@ -387,8 +389,6 @@ With the two common ways of setting up a reverse proxy on a NAS, the source seen
 
 - **Calling hub APIs on the NAS** works the same way: `curl http://127.0.0.1:18660/…` is treated as public internet; use the LAN address instead, or call from inside the container
   (`docker compose exec hub wget -qO- --header "Authorization: Bearer <token>" http://127.0.0.1:18660/api/v1/machines`).
-
-<a id="docker-desktop--orbstack-的明文连接"></a>
 
 ### Plaintext connections on Docker Desktop / OrbStack
 

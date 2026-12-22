@@ -8,6 +8,9 @@ extension EnvironmentValues {
     /// What each finished reply says under itself, keyed by that reply's item id. Empty until the page has heard from
     /// the catalog, and on every screen that is not this chat.
     @Entry var replyUsage: [String: ReplyUsageView] = [:]
+    /// Finished reply item ids whose usage is waiting on model prices (#28697): quiet reply model labels hold off
+    /// while pending so a priced reply never flashes a model label and then removes it.
+    @Entry var replyUsagePending: Set<String> = []
 }
 
 /// The label under one finished reply, and the card a tap opens (#5470, the web's reply bar; one card for an Agent's turn
@@ -45,7 +48,7 @@ struct ReplyUsageFooter: View {
         #endif
         let view = usage[item.id]
         if let group, answers.contains(item.id), let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-           case let row = ReplyTranslations.shared.row(RowMemo.key(memoScope, item.id)),
+           case let row = ReplyTranslations.shared.row(RowMemo.renderKey(memoScope, item)),
            (showsTranslate && ReplyLanguage.offersTranslation(item.textLang, target: ReplyTranslations.target)) || row.translating(text) {
             VStack(alignment: .leading, spacing: Theme.Space.xs) {
                 ReplyTranslationStatus(row: row, text: text)
@@ -128,7 +131,7 @@ extension ReplyTranslations {
                     includesFooter: Bool) -> (() -> Void)? {
         guard !bar.isUser, !bar.pending, let item = bar.starItem, let group, finished,
               let text = item.text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let key = RowMemo.key(memoScope, item.id)
+        let key = RowMemo.renderKey(memoScope, item)
         if !includesFooter {
             guard !ReplyLanguage.offersTranslation(item.textLang, target: Self.target), !row(key).translating(text) else { return nil }
         }
@@ -169,6 +172,7 @@ struct ReplyUsageLoader: ViewModifier {
     var group: String
     var catalog: @MainActor ([String]) async throws -> [String: ModelPrice?]
     @State private var map: [String: ReplyUsageView] = [:]
+    @State private var pending: Set<String> = []
     /// Each finished exchange's last reply: where Translate goes (the web's reply bar).
     @State private var answers: Set<String> = []
     @State private var box = ReplyUsageBox()
@@ -181,6 +185,7 @@ struct ReplyUsageLoader: ViewModifier {
     func body(content: Content) -> some View {
         content
             .environment(\.replyUsage, map)
+            .environment(\.replyUsagePending, pending)
             .environment(\.replyAnswers, answers)
             .environment(\.replyTranslationGroup, canAsk ? group : nil)
             .task(id: itemKey) {
@@ -192,18 +197,24 @@ struct ReplyUsageLoader: ViewModifier {
                 let key = ReplyUsageText.catalogIDs(exchanges).joined(separator: "\n")
                 if key != idsKey { idsKey = key }
                 map = ReplyUsageText.views(box)
+                pending = ReplyUsageText.pendingIDs(box)
             }
             .task(id: canAsk ? idsKey : "") {
                 guard canAsk, !idsKey.isEmpty else { return }
                 prepare()
-                box.book.onUpdate = { map = ReplyUsageText.views(box) }
+                box.book.onUpdate = {
+                    map = ReplyUsageText.views(box)
+                    pending = ReplyUsageText.pendingIDs(box)
+                }
                 box.book.request(idsKey.split(separator: "\n").map(String.init))
                 do {
                     try await box.book.drain()
                 } catch {
+                    pending = ReplyUsageText.pendingIDs(box)
                     return
                 }
                 map = ReplyUsageText.views(box)
+                pending = ReplyUsageText.pendingIDs(box)
             }
             .onChange(of: hideAnswerID) { _, _ in publish() }
             .onChange(of: persona) { _, _ in publish() }
@@ -211,7 +222,8 @@ struct ReplyUsageLoader: ViewModifier {
 
     /// The latest inputs, read when a price is asked and when the lines change. Not called from `body`.
     private func prepare() {
-        box.catalog = catalog
+        box.group = group
+        ReplyPriceBooks.use(group, ask: catalog)
         box.timings = ReplyUsageText.timings(lines)
         box.persona = persona
         box.hide = hideAnswerID
@@ -221,6 +233,7 @@ struct ReplyUsageLoader: ViewModifier {
     private func publish() {
         prepare()
         map = ReplyUsageText.views(box)
+        pending = ReplyUsageText.pendingIDs(box)
         publishAnswers()
     }
 
@@ -234,16 +247,40 @@ struct ReplyUsageLoader: ViewModifier {
 
 /// The latest inputs the one price book reads. A trailing closure on `PriceBook` would bind to the clock.
 private final class ReplyUsageBox {
-    var catalog: @MainActor ([String]) async throws -> [String: ModelPrice?] = { _ in throw CancellationError() }
+    /// The chat's hub group, whose prices `book` holds.
+    var group = ""
     var timings: [ReplyTiming] = []
     var persona = false
     var hide: String?
     var durationText = UsageDurationText.english
     var exchanges: [ExchangeUsage] = []
-    lazy var book: PriceBook = PriceBook(ask: { [weak self] ids in
-        guard let self else { throw CancellationError() }
-        return try await self.catalog(ids)
-    })
+    var book: PriceBook { ReplyPriceBooks.book(group) }
+}
+
+/// Each hub group's catalog prices, shared by every chat that shows its replies' usage. A chat page's loader is made
+/// again once or twice as its transcript arrives, its state with it; with a book of its own it cancelled the prices it
+/// had just asked for and asked again (`POST /api/v1/launchers/catalog`, 18 cancelled in a quarter of an hour on a
+/// phone, #36584). Shared, the page made again finds them answered or in flight, and the request runs in a task of its
+/// own, which a page going away does not cancel.
+enum ReplyPriceBooks {
+    private static var books: [String: PriceBook] = [:]
+    private static var asks: [String: @MainActor ([String]) async throws -> [String: ModelPrice?]] = [:]
+
+    /// The group's book, made on first use.
+    static func book(_ group: String) -> PriceBook {
+        if let book = books[group] { return book }
+        let book = PriceBook(ask: { ids in
+            guard let ask = asks[group] else { throw CancellationError() }
+            return try await Task { try await ask(ids) }.value
+        })
+        books[group] = book
+        return book
+    }
+
+    /// How the group's prices are asked for now (the latest chat's `catalog`).
+    static func use(_ group: String, ask: @escaping @MainActor ([String]) async throws -> [String: ModelPrice?]) {
+        asks[group] = ask
+    }
 }
 
 /// The label and the card, from the same strings the web uses.
@@ -275,6 +312,16 @@ enum ReplyUsageText {
             for id in summarize(ex.usage).map(catalogIds) ?? [] where seen.insert(id).inserted { ids.append(id) }
         }
         return ids
+    }
+
+    fileprivate static func pendingIDs(_ box: ReplyUsageBox) -> Set<String> {
+        var out: Set<String> = []
+        for ex in box.exchanges {
+            guard let summary = summarize(ex.usage), let answer = ex.answerID, answer != box.hide else { continue }
+            let ids = catalogIds(summary)
+            if !ids.isEmpty, !box.book.ready(ids) { out.insert(answer) }
+        }
+        return out
     }
 
     fileprivate static func views(_ box: ReplyUsageBox) -> [String: ReplyUsageView] {

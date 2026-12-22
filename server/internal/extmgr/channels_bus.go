@@ -169,6 +169,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 		if set.Owner != nil {
 			st.Owner, st.PairedAt = set.Owner.OpenID, set.Owner.At
 			st.Chats = botSendChats(set)
+			st.OwnerChatID = assistantwire.FeishuChatID(set.Owner.ChatID)
 			st.HomeChat = set.homeChat()
 			for _, chat := range set.TopicChats {
 				if mode := chat.TodoMode.Effective(); mode != assistantwire.TopicAnswerOnly {
@@ -185,9 +186,7 @@ func (h *Manager) feishuCall(ctx context.Context, method string, params json.Raw
 				}
 			}
 		}
-		if h.cfg != nil {
-			st.PublicURL = h.cfg.PublicURL
-		}
+		st.PublicURL = h.publicURL() // the hub's own when it says, so every link built from the status agrees (#36081)
 		return st, nil
 	case assistantwire.FeishuConfigure:
 		return map[string]any{}, h.configureFeishu(ctx, a.Enabled, a.Features)

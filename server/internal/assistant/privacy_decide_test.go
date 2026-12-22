@@ -2,10 +2,12 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -15,85 +17,76 @@ import (
 // OwnerProposal). Handing text to one's own custody descendant stays inside the boundary even when tagged sensitive,
 // while the health space (whose default category is health) still confirms every hand-off including to its own child.
 func TestPrivacyDecideSpaceTimeoutAndCustodyBoundary(t *testing.T) {
-	ctx := context.Background()
-	s, f, _ := infoUseService(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	s, f, store := infoUseService(t)
 	s.noInfoTag = false
-	setSettings(t, s, func(v *Settings) { v.MachineID, v.Main = "qa-machine", "qa-main" })
-	f.setSessions("qa-machine",
-		proto.Session{SessionID: "qa-main", MachineID: "qa-machine", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "qa-plain-1", MachineID: "qa-machine", Assistant: true, Space: "qa-plain", Status: proto.StatusIdle},
-		proto.Session{SessionID: "qa-health-1", MachineID: "qa-machine", Assistant: true, Space: SpaceHealth, Status: proto.StatusIdle},
-	)
-	f.setSessions("box",
-		proto.Session{SessionID: "child-plain", MachineID: "box", Cwd: "/tmp/research", Status: proto.StatusIdle, IsSubagent: true},
-		proto.Session{SessionID: "child-health", MachineID: "box", Cwd: "/tmp/health-sub", Status: proto.StatusIdle, IsSubagent: true},
-		proto.Session{SessionID: "stranger-agent", MachineID: "box", Cwd: "/code/app", Status: proto.StatusIdle},
-	)
-	s.recordSubagentLink("box", "child-plain", "qa-machine", "qa-plain-1", proto.SubagentOriginA2A)
-	s.recordSubagentLink("box", "child-health", "qa-machine", "qa-health-1", proto.SubagentOriginA2A)
+	f.setHello(func(h *Hello) { h.Assistant.MachineID, h.Assistant.Machines = "qa-machine", []string{"qa-machine"} })
+	setSettings(t, s, func(v *Settings) { v.MachineID, v.MainMachineID, v.Main = "qa-machine", "qa-machine", "qa-main" })
+	s.trackReg.mu.Lock()
+	store.trackRegistryStore.rows = append(store.trackRegistryStore.rows, platformtest.RelayTracks()...)
+	s.trackReg.mu.Unlock()
+	s.tracksChanged()
+	platformtest.SetupRelaySessions(f.setSessions, s.recordSubagentLink)
 
-	// 1. Tagging failure/timeout in ordinary space -> uses default (general), no card, consistent across repeats
-	// (even outside the custody boundary).
+	// A tagging timeout in an ordinary space uses the general default.
 	f.mu.Lock()
 	f.infoTagFails = true
 	f.mu.Unlock()
-	for i := range 2 {
-		ok, outcome, err := s.confirmOutboundTo(ctx, "qa-machine", "qa-plain-1", "box", "stranger-agent", false,
-			"agent_send", "Summarize the findings.", "summary", nil)
-		if err != nil || !ok || outcome != "" {
-			t.Fatalf("attempt %d: timeout in ordinary space got ok=%v outcome=%q err=%v", i+1, ok, outcome, err)
-		}
+	checks := platformtest.OutboundChecks{
+		Confirm:  s.confirmOutboundTo,
+		Mutate:   s.confirmCrossSpaceMutation,
+		Send:     s.toolConversationSend,
+		Action:   s.Action,
+		Pending:  s.pendingQuestions,
+		TagCalls: f.infoTagCalls,
+		Await:    func() (proto.Interaction, bool) { return awaitCard(s) },
+		Kept:     func(to, from, text string) bool { return hasRelayFrom(s, to, from, text) },
+		Main:     func(t *testing.T, id string) { setSettings(t, s, func(v *Settings) { v.Main = id }) },
 	}
-	if len(s.pendingQuestions()) != 0 {
-		t.Fatalf("timeout in ordinary space raised unexpected card: %+v", s.pendingQuestions())
-	}
+	checks.CheckTagTimeout(t, ctx)
 
 	// 2. Tagged sensitive text handed to own custody descendant -> inside boundary, no card.
 	f.mu.Lock()
 	f.infoTagFails = false
 	f.infoTag = `{"categories":["legal_id"]}`
 	f.mu.Unlock()
-	ok, outcome, err := s.confirmOutboundTo(ctx, "qa-machine", "qa-plain-1", "box", "child-plain", false,
-		"agent_send", "Placeholder ID TEST-0001", "summary", nil)
-	if err != nil || !ok || outcome != "" {
-		t.Fatalf("sensitive text to own custody descendant got ok=%v outcome=%q err=%v", ok, outcome, err)
+	checks.CheckDescendant(t, ctx)
+	checks.CheckLocalTask(t, ctx, s.confirmOutbound, store.AddInfoCategories)
+	for slug, want := range map[string]TrackPolicy{"confirm": {ConfirmOutbound: true}, "redact": {Redact: true}, "restricted": {DenyMainRead: true}} {
+		if got := s.trackPolicy(ctx, slug); got != want {
+			t.Fatalf("track %s has unexpected policy %+v", slug, got)
+		}
 	}
-
-	// 3. Same sensitive text handed to an unowned agent -> outside boundary, OwnerProposal card.
-	done := make(chan bool, 1)
-	go func() {
-		allowed, _, callErr := s.confirmOutboundTo(ctx, "qa-machine", "qa-plain-1", "box", "stranger-agent", false,
-			"agent_send", "Placeholder ID TEST-0001", "summary", nil)
-		done <- allowed && callErr == nil
-	}()
-	card, gotCard := awaitCard(s)
-	if !gotCard || !card.OwnerProposal || card.ToolName != "agent_send" {
-		t.Fatalf("expected OwnerProposal card for sensitive text outside boundary, got ok=%v card=%+v", gotCard, card)
-	}
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: card.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if <-done {
-		t.Fatal("declined outside-boundary sensitive send succeeded")
-	}
-
-	// 4. Health space (default category health) still confirms even when handing to its own custody descendant.
-	doneHealth := make(chan bool, 1)
-	go func() {
-		allowed, _, callErr := s.confirmOutboundTo(ctx, "qa-machine", "qa-health-1", "box", "child-health", false,
-			"agent_send", "Sleep duration 7h", "health summary", nil)
-		doneHealth <- allowed && callErr == nil
-	}()
-	hCard, gotHCard := awaitCard(s)
-	if !gotHCard || !hCard.OwnerProposal || hCard.SessionID != "qa-health-1" {
-		t.Fatalf("expected OwnerProposal card for health space to own child, got ok=%v card=%+v", gotHCard, hCard)
-	}
-	if _, err := s.Action(ctx, Action{Op: "answer", InteractionID: hCard.ID, Answer: json.RawMessage(`{"allow":false}`)}); err != nil {
-		t.Fatal(err)
-	}
-	if <-doneHealth {
-		t.Fatal("declined health-space hand-off succeeded")
-	}
+	platformtest.RegisterRelayReaders(t, ctx, s.guestSet, s.originSet, OriginExtension)
+	s.noteConversationSpaces(ctx, platformtest.RelayNotes())
+	checks.CheckHandoffs(t, ctx)
+	checks.CheckRelays(t, ctx)
+	checks.CheckOutwardContext(t, withOutwardReader(ctx))
+	stale := callerSpaceSnapshot{machine: "qa-machine", session: "qa-health-1", known: true, row: proto.Session{Space: "qa-plain"}}
+	checks.CheckStaleSource(t, context.WithValue(ctx, callerSpaceSnapshotKey{}, stale))
+	checks.CheckPrivate(t, ctx, needsRecordingModule, s.justMeSent, s.justMeStarted, s.justMeNow)
+	checks.CheckTaskRelays(t, ctx, func(machine, sid, space, origin string) bool {
+		link := TodoSpace{MachineID: machine, Space: space}
+		putTodo(s, Todo{ID: sid, Origin: origin, Spaces: []TodoSpace{link}, Agents: []TodoAgent{{MachineID: machine, SessionID: sid}}})
+		task, open := s.openTodoOfAgent(machine, sid)
+		return open && task.ID == sid && len(task.Spaces) == 1 && task.Spaces[0] == link
+	})
+	logical := struct {
+		*infoCategoryMemStore
+		ports.LogicalConversationStore
+	}{store, &memLogicalStore{Store: store, convs: platformtest.RelayLogicalIndex()}}
+	s.setStore(func() Store { return &logical })
+	checks.CheckSegment(t, ctx, s.logicalSessionRoot)
+	broken := struct {
+		*infoCategoryMemStore
+		todoStore
+	}{store, newFailTodoLoadStore()}
+	s.setStore(func() Store { return &broken })
+	s.todos.mu.Lock()
+	s.todos.loaded = false
+	s.todos.mu.Unlock()
+	checks.CheckUnavailableTodos(t, ctx, s.ensureTodosLoaded)
 }
 
 // G5: A space's task_plan does not revert to waiting for Start on tagging timeout, and supervisor auto-start checks
@@ -120,7 +113,18 @@ func TestSpaceTaskPlanTimeoutAndCapabilityCeilingAutoStart(t *testing.T) {
 		proto.Session{SessionID: "space-member", MachineID: "server", Assistant: true, Space: "qa-plain", Status: proto.StatusIdle},
 		proto.Session{SessionID: "space-lead", MachineID: "server", Assistant: true, Space: "qa-plain", PermissionMode: "acceptEdits", Status: proto.StatusIdle},
 	)
+	f.setItems(proto.Item{Role: "user", Kind: proto.KindText, Text: "Proceed"})
 	spaceSupervised(s, "qa-plain", "space-lead")
+	task := PlanTask{UserRequested: true}
+	s.applyTaskDispatchDefaults(ctx, "space-lead", "space-lead", &task, nil)
+	if task.Audience != db.AudienceAutonomous || task.DirectionID != "" {
+		t.Fatal(task.Audience, task.DirectionID)
+	}
+	msg := relayMsg{Tool: superviseTool, Signals: encodeDigestSignals([]superviseSignal{{Kind: sigNeedsYou}})}
+	if space, _, _ := s.contextSpace(ctx, ContextParams{SessionID: "space-lead"}, false); space != "qa-plain" || !s.supervisionRoleOf(ctx, "space-lead").IsLeader() || s.liveSideSupervisor(ctx, "space-lead") || !s.shouldHoldSupervisionPushes(ctx, "space-lead", msg) || s.shouldHoldSupervisionPushes(ctx, "space-member", msg) {
+		t.Fatal("USM-02: space, role or push policy")
+	}
+
 	// 1. Read-only task_plan from an ordinary space conversation auto-starts even when tagging fails/times out.
 	roArgs := planArgsWithOverrides(t, map[string]any{
 		"title": "Read space notes", "cwd": "/code/space-ro", "readonly": true, "permission": "plan",
@@ -133,13 +137,7 @@ func TestSpaceTaskPlanTimeoutAndCapabilityCeilingAutoStart(t *testing.T) {
 		t.Fatalf("readonly space task_plan reverted to Start card on tagging timeout: %s", res)
 	}
 	// 2. Space lead with acceptEdits (workspace) ceiling auto-starts a workspace writable plan.
-	workspaceArgs, err := json.Marshal(map[string]any{"tasks": []map[string]any{{
-		"title": "Edit space report", "prompt": "Update report draft", "machine": "box", "cwd": "/code/space-ws",
-		"role": "worker", "readonly": false, "why": "repository is on box", "permission": "default",
-	}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	workspaceArgs := planArgsWithOverrides(t, map[string]any{"title": "Edit space report", "cwd": "/code/space-ws", "permission": "default"})
 	res, err = s.taskPlanFrom(ctx, "server", "space-lead", workspaceArgs, nil)
 	if err != nil {
 		t.Fatalf("space lead workspace task_plan: %v", err)

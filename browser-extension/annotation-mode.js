@@ -343,8 +343,8 @@
   }
 
   function startAnnotation() {
-    if (active) return;
-    if (typeof chrome === "undefined" || !chrome.runtime?.id || !logic()) return;
+    if (active) return true;
+    if (typeof chrome === "undefined" || !chrome.runtime?.id || !logic()) return false;
     active = true;
     mode = "inspect";
     currentEl = null;
@@ -388,10 +388,13 @@
     document.addEventListener("wheel", onWheel, { capture: true, passive: false });
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("keyup", onKeyUp, true);
+    return true;
   }
 
   function stopAnnotation() {
+    if (!active) return;
     active = false;
+    spaceDown = false;
     document.removeEventListener("mousemove", onMove, true);
     document.removeEventListener("mousedown", onDown, true);
     document.removeEventListener("mouseup", onUp, true);
@@ -439,10 +442,13 @@
     try {
       const img = await loadImage(dataUrl);
       const dpr = globalThis.devicePixelRatio || 1;
-      const sx = Math.max(0, Math.round(rect.x * dpr));
-      const sy = Math.max(0, Math.round(rect.y * dpr));
-      const sw = Math.min(img.width - sx, Math.max(1, Math.round(rect.width * dpr)));
-      const sh = Math.min(img.height - sy, Math.max(1, Math.round(rect.height * dpr)));
+      const sx = Math.max(0, Math.min(img.width, Math.round(rect.x * dpr)));
+      const sy = Math.max(0, Math.min(img.height, Math.round(rect.y * dpr)));
+      const ex = Math.max(0, Math.min(img.width, Math.round((rect.x + rect.width) * dpr)));
+      const ey = Math.max(0, Math.min(img.height, Math.round((rect.y + rect.height) * dpr)));
+      const sw = ex - sx;
+      const sh = ey - sy;
+      if (sw <= 0 || sh <= 0) return null;
       const canvas = document.createElement("canvas");
       canvas.width = sw;
       canvas.height = sh;
@@ -480,9 +486,9 @@
       if (currentHost) currentHost.style.setProperty("visibility", "hidden", "important");
       try {
         await new Promise((r) => setTimeout(r, 60));
-        if (document.hidden || geometry !== viewport()) return null;
+        if (host !== currentHost || document.hidden || geometry !== viewport()) return null;
         const full = await requestScreenshot();
-        if (document.hidden || geometry !== viewport()) return null;
+        if (host !== currentHost || document.hidden || geometry !== viewport()) return null;
         return await cropScreenshot(full, rect);
       } finally {
         restoreDrafts();
@@ -589,7 +595,7 @@
       if (!box.isConnected) return;
       if (res?.ok) {
         stopAnnotation();
-        globalThis.dispatchEvent(new CustomEvent("persona:annotation-sent"));
+        globalThis.__personaAnnotationSent();
       } else {
         sendBtn.disabled = false;
         sendBtn.textContent = i18n("popoverRetry", "Retry");

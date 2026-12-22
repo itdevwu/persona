@@ -37,22 +37,16 @@ func fileCommandOptions(command string) (short, valuedShort string, long, valued
 	case "mkdir":
 		return "pv", "m", []string{"--parents", "--verbose"}, []string{"--mode"}
 	case "rm":
-		return "fdiIrRv", "", []string{"--force", "--recursive", "--interactive", "--verbose", "--one-file-system", "--preserve-root"}, nil
+		return "fdiIrRv", "", []string{"--force", "--recursive", "--interactive", "--verbose", "--one-file-system", "--preserve-root", "--dir"}, nil
 	case "rmdir":
 		return "v", "", []string{"--verbose", "--ignore-fail-on-non-empty"}, nil
 	case "cp":
-		return "aPfinprRv", "", []string{"--archive", "--force", "--interactive", "--no-clobber", "--recursive", "--verbose"}, nil
+		return "aPfinprRuv", "", []string{"--archive", "--force", "--interactive", "--no-clobber", "--recursive", "--verbose", "--update", "--no-dereference", "--remove-destination"}, nil
 	case "mv":
-		return "finv", "", []string{"--force", "--interactive", "--no-clobber", "--verbose"}, nil
+		return "finuv", "", []string{"--force", "--interactive", "--no-clobber", "--verbose", "--update"}, nil
 	default:
 		return "", "", nil, nil
 	}
-}
-
-// fileOperandsWithShortArgs additionally accepts valued short options in valuedShort
-// (either attached, e.g. -k2,2n / -t: / -L2, or consuming the next argument).
-func fileOperandsWithShortArgs(args []shellWord, short, valuedShort string, long []string) ([]shellWord, bool) {
-	return fileOperandsWithArgs(args, short, valuedShort, long, nil)
 }
 
 // fileOperandsWithArgs additionally accepts valued long options in valuedLong
@@ -307,8 +301,15 @@ func (p *sedParser) parseCommand(depth int) bool {
 		return false
 	}
 	switch p.s[p.pos] {
-	case 'p', 'q', 'd', '=':
+	case 'p', 'P', 'd', 'D', '=', 'n', 'N', 'h', 'H', 'g', 'G', 'x', 'z':
 		p.pos++
+		return true
+	case 'q', 'Q':
+		p.pos++
+		p.skipBlanks()
+		for p.pos < len(p.s) && p.s[p.pos] >= '0' && p.s[p.pos] <= '9' {
+			p.pos++
+		}
 		return true
 	case 's':
 		p.pos++
@@ -483,19 +484,26 @@ func (p *sedParser) skipEscapedUntil(delim byte) bool {
 
 func (c *shellCheck) sed(args []shellWord, state *shellState) {
 	var scripts, paths []shellWord
-	inPlace, options := false, true
+	inPlace, afterEnd, seenPos := false, false, false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg.dynamic {
 			c.refuse("unverified sed arguments", "sed")
 			return
 		}
-		if options {
+		if !afterEnd && strings.HasPrefix(arg.text, "-") && len(arg.text) > 1 {
+			if seenPos {
+				// GNU sed permutes options after positional operands unless "--" precedes them,
+				// which can activate -i/-e/-f or turn an earlier positional script into a target file.
+				c.refuse("unverified sed arguments", "sed "+arg.text)
+				return
+			}
 			switch {
 			case arg.text == "--":
-				options = false
+				afterEnd = true
 				continue
-			case arg.text == "--quiet" || arg.text == "--silent" || arg.text == "--regexp-extended" || arg.text == "--unbuffered":
+			case arg.text == "--quiet" || arg.text == "--silent" || arg.text == "--regexp-extended" || arg.text == "--unbuffered" ||
+				arg.text == "--null-data" || arg.text == "--posix" || arg.text == "--sandbox":
 				continue
 			case arg.text == "-e" || arg.text == "--expression":
 				i++
@@ -518,11 +526,11 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 			case strings.HasPrefix(arg.text, "--"):
 				c.refuse("unverified sed arguments", "sed "+arg.text)
 				return
-			case strings.HasPrefix(arg.text, "-") && len(arg.text) > 1:
+			default:
 				flags := arg.text[1:]
 				for j := 0; j < len(flags); j++ {
 					switch flags[j] {
-					case 'n', 'E', 'r', 'u':
+					case 'n', 'E', 'r', 'u', 'z':
 					case 'i':
 						inPlace = true
 						if j+1 < len(flags) {
@@ -553,9 +561,9 @@ func (c *shellCheck) sed(args []shellWord, state *shellState) {
 				continue
 			}
 		}
+		seenPos = true
 		if len(scripts) == 0 {
 			scripts = append(scripts, arg)
-			options = false
 		} else {
 			paths = append(paths, arg)
 		}

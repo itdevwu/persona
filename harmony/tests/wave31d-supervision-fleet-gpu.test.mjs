@@ -245,6 +245,8 @@ function makeClient(handler, overrides = {}) {
     get managers() { return []; },
     keepSeenUnread: false,
     hideAgentIntroducedUnread: false,
+    broadHideAgentIntroducedUnread: false,
+    hasAnyQuietUnreadActive: () => false,
     connectionGeneration: () => state.generation,
     scope: () => state.scope,
     target: (row = state.selected) => JSON.stringify([state.scope, row.kind, row.machine, row.id]),
@@ -502,7 +504,7 @@ test('2. #22617 & #22687 Cross-device meeting stop, active recordings store, soc
   assert.match(readEts('components/PhoneMeetingServices.ets'), /settings\.meeting\.reminder\.auto_end[\s\S]*settings\.meeting\.reminders/);
   assert.match(readEts('components/KnowledgeWorkspacePage.ets'), /recordings\.active\./);
   assert.match(readEts('components/AssistantNotificationsPage.ets'), /notifications\.row\.stop_recording\./);
-  const indexSrc = readEts('pages/Index.ets');
+  const indexSrc = readEts('pages/Index.ets') + '\n' + readEts('pages/IndexSheetHosts.ets');
   assert.match(indexSrc, /shell\.active_recording\.stop/);
   assert.match(indexSrc, /shell\.active_recording\.banner/);
 });
@@ -604,12 +606,12 @@ test('5. #22695 One-tap in-chat live computer screen panel on wide split and sla
   assert.equal(fleet.resolveInChatScreenMode(true), 'split');
   assert.equal(fleet.resolveInChatScreenMode(false), 'sheet');
 
-  const indexSrc = readEts('pages/Index.ets');
+  const indexSrc = readEts('pages/Index.ets') + '\n' + readEts('pages/IndexSheetHosts.ets');
   assert.match(indexSrc, /chat\.title\.screen/);
   assert.match(indexSrc, /in_chat_screen\.split/);
   assert.match(indexSrc, /in_chat_screen\.sheet/);
   assert.match(indexSrc, /in_chat_screen\.back_to_chat/);
-  assert.match(indexSrc, /resolveInChatScreenMode\(this\.wide\(\)\)/);
+  assert.match(readEts('models/ShellRoutes.ets'), /resolveInChatScreenMode\(this\.wide\(\)\)/);
 
   const convSrc = readEts('components/Conversation.ets');
   assert.match(convSrc, /chat\.diagnostics\.screen/);
@@ -703,9 +705,9 @@ test('7. Review regression: Blocking #1-#4 and Polish #1-#7 invariants', async (
 
   // Blocking #3: Index.ets in-chat screen monitor, route gating, same-machine session switch guard
   const indexSrc = readEts('pages/Index.ets');
-  assert.match(indexSrc, /@Monitor\('detailModel', 'detailModel\.selected', 'detailModel\.connected', 'shownName'\)\s+inChatScreenContextChanged/);
+  assert.match(indexSrc, /@Monitor\('routes\.detailModel', 'routes\.detailModel\.selected', 'routes\.detailModel\.connected', 'routes\.shownName'\)\s+inChatScreenContextChanged/);
   assert.match(indexSrc, /this\.detailModel\.selected\.key\(\) !== this\.inChatScreenSession\.key\(\)/);
-  assert.match(indexSrc, /showInChatSplitScreen\(\): boolean[\s\S]*this\.shownName === 'session' \|\| this\.shownName === 'conversation'/);
+  assert.match(readEts('models/ShellRoutes.ets'), /showInChatSplitScreen\(\): boolean[\s\S]*this\.shownName === 'session' \|\| this\.shownName === 'conversation'/);
 
   // Blocking #4 + Polish #1, #6: KnowledgeWorkspacePage guards activeRecordings by !this.row || initialKind === 'recordings', touch target, and ownership check
   const kwSrc = readEts('components/KnowledgeWorkspacePage.ets');
@@ -718,7 +720,8 @@ test('7. Review regression: Blocking #1-#4 and Polish #1-#7 invariants', async (
   const stopBtnSlice = kwSrc.slice(Math.max(0, stopBtnIdx - 700), stopBtnIdx + 30);
   assert.match(stopBtnSlice, /\.responseRegion\(ButtonStyles\.barTouchRegion\(Tokens\.controlCompact\)\)/);
   assert.match(kwSrc, /confirmStopActiveRecording[\s\S]*owner\.owns\(generation, scope\)/);
-  assert.match(indexSrc, /confirmStopWorkspaceRecording[\s\S]*owner\.owns\(generation, scope\)/);
+  assert.match(indexSrc, /confirmStopWorkspaceRecording\(this\.getUIContext\(\), this\.model, this\.activeRecordings, rec\)/);
+  assert.match(readEts('components/ShellBannerOverlayHost.ets'), /confirmStopWorkspaceRecording[\s\S]*owner\.owns\(generation, scope\)/);
 
   // Polish #2: extractCardProvenance uses fallbackResolution for already: true responses
   const fallbackProv = fleet.extractCardProvenance({ interaction: { id: 'ix1' } }, { answered_by: 'assistant' });

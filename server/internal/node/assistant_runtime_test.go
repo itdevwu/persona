@@ -1,3 +1,5 @@
+//go:build !node_shard || node_assistant
+
 package node
 
 import (
@@ -19,73 +21,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// assistantRuntimeHello is a runtime whose launcher can run the assistant (caps.assistant).
-func assistantRuntimeHello() map[string]any {
-	return map[string]any{"runtime": "dsh", "name": "DSH", "launcher": "dsh",
-		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "assistant": true}}
-}
-
-type hubCalls struct {
-	mu    sync.Mutex
-	tools []json.RawMessage
-	calls []json.RawMessage
-}
-
-// assistantHub answers what the hub answers an assistant on a runtime: the snapshot, its tools, their calls.
-func assistantHub(hub *runtimeHub) *hubCalls {
-	c := &hubCalls{}
-	hub.mu.Lock()
-	defer hub.mu.Unlock()
-	hub.answer = func(method string, params json.RawMessage) (any, error, bool) {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		switch method {
-		case "assistant.context":
-			return map[string]any{"text": "- 现在：测试时间\n- 在线电脑：测试机"}, nil, true
-		case "assistant.lark":
-			return map[string]any{}, nil, true
-		case "mcp.tools":
-			c.tools = append(c.tools, params)
-			var p struct {
-				Assistant bool `json:"assistant"`
-			}
-			_ = json.Unmarshal(params, &p)
-			tools := []proto.Tool{{Name: "phone_contacts", InputSchema: json.RawMessage(`{"type":"object"}`)}}
-			if p.Assistant {
-				tools = append(tools, proto.Tool{Name: "ask_user", InputSchema: json.RawMessage(`{"type":"object"}`)})
-			}
-			return map[string]any{"tools": tools}, nil, true
-		case "mcp.call":
-			c.calls = append(c.calls, params)
-			return proto.TextResult("ok", false), nil, true
-		}
-		return nil, nil, false
-	}
-	return c
-}
-
-func startedAssistant(t *testing.T, n *Node, host *fakeRuntime) string {
-	t.Helper()
-	host.answer = func(method string, params json.RawMessage) (any, error) {
-		if method == "session.start" {
-			return map[string]any{"session": map[string]any{"session_id": "session-a1", "cwd": filepath.Join(n.home, ".persona", "assistant"), "status": "idle"}}, nil
-		}
-		return map[string]any{"ok": true}, nil
-	}
-	raw, err := nodeCall(t, n, "assistant.send", map[string]any{"launcher": "dsh", "cwd": filepath.Join(n.home, ".persona", "assistant"), "text": "hello"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	var res struct {
-		SessionID string `json:"session_id"`
-	}
-	_ = json.Unmarshal(raw, &res)
-	if res.SessionID != "session-a1" {
-		t.Fatalf("assistant.send %s", raw)
-	}
-	return res.SessionID
-}
-
 func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testing.T) {
 	for _, engine := range []string{"agy", "cursor", "dsh"} {
 		t.Run(engine, func(t *testing.T) {
@@ -93,6 +28,7 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 			assistantHub(hub)
 			hello := assistantRuntimeHello()
 			hello["runtime"], hello["launcher"] = engine, engine
+			hello["caps"].(map[string]any)["standing_memory"] = engine == "agy"
 			host := dialRuntime(t, n, hello)
 			id := engine + "-first-message"
 			cwd := filepath.Join(n.home, ".persona", "assistant")
@@ -118,6 +54,9 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 				got, _, ok := n.runtimes.rowOf(id)
 				return ok && proto.ContextNearlyFull(int(got.ContextTokens), int(got.ContextWindow))
 			})
+			if engine == "agy" {
+				n.contextCompacted(id)
+			}
 			const next = "Continue with the same request."
 			if _, err := nodeCall(t, n, "session.send", map[string]any{"session_id": id, "text": next, "compact_if_full": true}); err != nil {
 				t.Fatal(err)
@@ -127,14 +66,12 @@ func TestRuntimeAssistantFirstMessageIsVerbatimWithoutAutomaticCommands(t *testi
 				t.Fatalf("unexpected command or duplicate send: %s", sends)
 			}
 			for i, want := range []string{first, next} {
-				var sent struct {
-					Text string `json:"text"`
+				var sent map[string]any
+				if err := json.Unmarshal(sends[i], &sent); err != nil || sent["text"] != want {
+					t.Fatalf("message changed: %s, want %q", sends[i], want)
 				}
-				if err := json.Unmarshal(sends[i], &sent); err != nil {
-					t.Fatal(err)
-				}
-				if sent.Text != want || strings.Contains(sent.Text, "/compact") {
-					t.Fatalf("message changed: %q, want %q", sent.Text, want)
+				if engine == "agy" && (sent["memory_instructions"] == nil || strings.Contains(fmt.Sprint(sent["context"]), "MEMORY.md")) {
+					t.Fatalf("missing or duplicated standing memory: %s", sends[i])
 				}
 			}
 			starts := host.got("session.start")
@@ -169,12 +106,15 @@ func TestRuntimeAssistantQueue(t *testing.T) {
 	}
 	host.mu.Unlock()
 	_ = host.peer.Notify("runtime.sessions", map[string]any{"sessions": []proto.Session{
-		{SessionID: id, Status: proto.StatusWorking, Queued: []string{"first", ""}}, {SessionID: child, IsSubagent: true},
+		{SessionID: id, Status: proto.StatusWorking, Queued: []string{"first", ""}, Hierarchy: &proto.SessionHierarchy{QueuedUnconfirmed: []int{0}}}, {SessionID: child, IsSubagent: true},
 	}})
 	waitFor(t, "runtime queue listed", func() bool {
 		rows := listed(t, n)
 		return len(rows[id].Queued) == 2 && rows[child].Capabilities != nil
 	})
+	if row := listed(t, n)[id]; row.Hierarchy == nil || !slices.Equal(row.Hierarchy.QueuedUnconfirmed, []int{0}) || row.TurnError != "" {
+		t.Fatalf("runtime review state lost: %+v", row)
+	}
 	for sid, want := range map[string]bool{id: true, child: false} {
 		caps := listed(t, n)[sid].Capabilities
 		if caps == nil || caps.QueueEdit == nil || caps.QueueSendNow == nil || *caps.QueueEdit != want || *caps.QueueSendNow != want {
@@ -197,11 +137,12 @@ func TestRuntimeAssistantQueue(t *testing.T) {
 	}
 	edit := "session.queue.edit"
 	sendNow := "session.queue.send_now"
-	out, err = nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1}})
+	out, err = nodeCall(t, n, edit, map[string]any{"session_id": id, "keep": []int{1},
+		"expected_queue": []string{"first", ""}, "expected_unconfirmed": []int{0}})
 	if err != nil || string(out) != `{"queue":["first",""],"images":[null,[{"mime":"image/png","data":"aW1hZ2U="}]]}` {
 		t.Fatalf("assistant queue edit: %s, %v", out, err)
 	}
-	if calls := host.got(edit); len(calls) != 1 || string(calls[0]) != `{"keep":[1],"session_id":"`+id+`"}` {
+	if calls := host.got(edit); len(calls) != 1 || string(calls[0]) != `{"expected_queue":["first",""],"expected_unconfirmed":[0],"keep":[1],"session_id":"`+id+`"}` {
 		t.Fatalf("forwarded edit: %s", calls)
 	}
 	if out, err := nodeCall(t, n, sendNow, map[string]any{"session_id": id}); err != nil || string(out) != `{"sent":true}` {
@@ -270,13 +211,15 @@ func TestAssistantOnARuntimeStartsAndSendsWithTheSnapshot(t *testing.T) {
 	if len(sends) != 1 {
 		t.Fatalf("%d sends", len(sends))
 	}
-	var p struct {
+	type runtimeInput struct {
+		Mode      string `json:"mode"`
 		SessionID string `json:"session_id"`
 		Text      string `json:"text"`
 		Context   string `json:"context"`
 		Assistant bool   `json:"assistant"`
 		MemoryDir string `json:"memory_dir"`
 	}
+	var p, q runtimeInput
 	_ = json.Unmarshal(sends[0], &p)
 	if p.SessionID != sid || p.Text != "hello" || !p.Assistant || p.MemoryDir == "" {
 		t.Fatalf("send %s", sends[0])
@@ -307,12 +250,6 @@ func TestAssistantOnARuntimeStartsAndSendsWithTheSnapshot(t *testing.T) {
 	sends = host.got("session.send")
 	if len(sends) != 2 {
 		t.Fatalf("%d sends", len(sends))
-	}
-	var q struct {
-		Text      string `json:"text"`
-		Mode      string `json:"mode"`
-		Assistant bool   `json:"assistant"`
-		Context   string `json:"context"`
 	}
 	_ = json.Unmarshal(sends[1], &q)
 	if q.Text != "next" || q.Mode != "plan" || !q.Assistant || strings.Contains(q.Context, "MEMORY.md") || !strings.Contains(q.Context, "测试时间") {
@@ -648,7 +585,7 @@ func TestAssistantRuntimePIDReportsOnTheSocket(t *testing.T) {
 	}
 	t.Run("hub reconnect", func(t *testing.T) {
 		report(t, host, map[string]int{chat: pid})
-		rh.detach(n)
+		detachTestHub(rh, n)
 		if workers := rh.reg.assistantWorkers(); len(workers) != 0 {
 			t.Fatalf("hub detach kept assistant workers: %v", workers)
 		}
@@ -745,9 +682,7 @@ func TestGatedToolGoesThroughTheGate(t *testing.T) {
 	prepareAssistantForTest(t, n, ".persona/assistant", nil, nil)
 	g := exampleGate("")
 	g.Tool = &proto.GateTool{Name: "example_api", Description: "Run ex."}
-	n.mu.Lock()
-	n.larkCfg, n.larkCfgAt = proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour)
-	n.mu.Unlock()
+	n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{g}}, time.Now().Add(time.Hour))
 	const gatedTool = "example_api"
 	host := dialRuntime(t, n, assistantRuntimeHello())
 	sid := startedAssistant(t, n, host)
@@ -799,14 +734,6 @@ func TestGatedToolGoesThroughTheGate(t *testing.T) {
 	if b, _ := os.ReadFile(ran); strings.Contains(string(b), "/other") {
 		t.Fatal("the gated tool ran for a conversation that is not the assistant's")
 	}
-}
-
-func toolList(ts []proto.Tool) string {
-	var out []string
-	for _, x := range ts {
-		out = append(out, x.Name)
-	}
-	return strings.Join(out, ",")
 }
 
 // A message that is only a slash command goes to the runtime on its own. With the <persona-context> block in front, an
@@ -1243,9 +1170,9 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 	assistantHub(hub)
 
 	n.mu.Lock()
-	n.larkCfg = olCfg()
-	n.larkCfgAt = time.Now().Add(time.Hour)
-	n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+	n.setPolicy(olCfg(), n.policy.Snapshot().FetchedAt())
+	n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+	n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 	n.larkRisks = map[string]string{"\x00docs +create": "write"}
 	n.mu.Unlock()
 
@@ -1328,10 +1255,12 @@ func TestRemoteAgentGateWriteRequiresConfirmEvenInBypass(t *testing.T) {
 
 	// Configured allow rules still allow reads for remote sessions, but non-read writes must still confirm.
 	n.mu.Lock()
-	n.larkCfg.Gates[0].Rules = []proto.LarkRule{
-		{Method: "GET", Path: "/me", Action: "allow"},
-		{Method: "POST", Path: "/events", Action: "allow"},
-	}
+	n.editPolicy(func(c *proto.AssistantLark) {
+		c.Gates[0].Rules = []proto.LarkRule{
+			{Method: "GET", Path: "/me", Action: "allow"},
+			{Method: "POST", Path: "/events", Action: "allow"},
+		}
+	})
 	n.mu.Unlock()
 
 	decRead, _, err := n.larkCheck(context.Background(), "pac-bypass-1", cwd, `ex GET /me`,
@@ -1563,9 +1492,9 @@ func TestRemoteAgentConfirmWritesPersistsAcrossDisconnectOwnershipChangeAndResta
 		n.dir = filepath.Join(n.home, ".persona")
 		allowWrite := proto.LarkRule{Method: "POST", Path: "/events", Action: "allow"}
 		n.mu.Lock()
-		n.larkCfg = proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}
-		n.larkCfgAt = time.Now().Add(time.Hour)
-		n.larkCfg.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"}
+		n.setPolicy(proto.AssistantLark{Gates: []proto.CommandGate{proxiedGate(api.URL, allowWrite)}}, n.policy.Snapshot().FetchedAt())
+		n.setPolicy(n.policyConfig(), time.Now().Add(time.Hour))
+		n.editPolicy(func(c *proto.AssistantLark) { c.CLI = &proto.LarkCLI{Bin: "/nonexistent/lark-cli"} })
 		n.larkRisks = map[string]string{"\x00docs +create": "write"}
 		n.mu.Unlock()
 		hub.mu.Lock()

@@ -116,67 +116,12 @@ func (b *postgresBackend) Identity(ctx context.Context, target Target, part, dat
 			}
 		}
 		if identity.SealingKey == "" {
-			if identity.SealedValues, err = sealedValues(ctx, conn); err != nil {
+			if identity.SealedValues, err = db.BackupSealedValues(ctx, conn); err != nil {
 				return DatabaseIdentity{}, targetError(target, "read the sealed secrets", err)
 			}
 		}
 	}
 	return identity, nil
-}
-
-// sealedValues mirrors db.SealedValues over one connection (db.DB would open a
-// pool of its own), skipping tables and columns an older schema lacks.
-func sealedValues(ctx context.Context, conn *pgx.Conn) ([]string, error) {
-	var out []string
-	collect := func(query string, args ...any) error {
-		rows, err := conn.Query(ctx, query, args...)
-		if err != nil {
-			return err
-		}
-		values, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			return err
-		}
-		for _, value := range values {
-			if value != "" {
-				out = append(out, value)
-			}
-		}
-		return nil
-	}
-	hasColumn := func(table, column string) (bool, error) {
-		var ok bool
-		err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass($1) AND attname = $2 AND attnum > 0 AND NOT attisdropped)`, table, column).Scan(&ok)
-		return ok, err
-	}
-	for _, sealed := range db.SealedColumns() {
-		table, column, _ := strings.Cut(sealed, ".")
-		if ok, err := hasColumn(table, column); err != nil || !ok {
-			if err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := collect(`SELECT coalesce(` + pgx.Identifier{column}.Sanitize() + `::text, '') FROM ` + pgx.Identifier{table}.Sanitize()); err != nil {
-			return nil, err
-		}
-	}
-	if ok, err := hasColumn("settings", "value"); err != nil || !ok {
-		return out, err
-	}
-	for _, setting := range db.SealedSettings() {
-		for _, field := range setting.Fields {
-			query := `SELECT coalesce(value->>$2, '') FROM settings WHERE key = $1 AND jsonb_typeof(value) = 'object'`
-			if setting.List {
-				query = `SELECT coalesce(e.elem->>$2, '') FROM settings s, jsonb_array_elements(s.value) AS e(elem)
-					WHERE s.key = $1 AND jsonb_typeof(s.value) = 'array' AND jsonb_typeof(e.elem) = 'object'`
-			}
-			if err := collect(query, setting.Key, field); err != nil {
-				return nil, err
-			}
-		}
-	}
-	return out, nil
 }
 
 func (b *postgresBackend) Quiesced(ctx context.Context, target Target, database string, missingOK bool) error {
@@ -454,20 +399,89 @@ var libpqQueryEnvironment = map[string]string{
 	// sslpassword has no libpq environment variable: clientServiceFile.
 }
 
+// ambientLibpqEnvironment lists libpq environment variables stripped from the
+// host process environment before invoking pg_dump/pg_restore so ambient PG*
+// settings (notably PGHOSTADDR, which libpq prioritizes over PGHOST while pgx
+// ignores it, plus PGSERVICE, PGOPTIONS, PGSSL*, PGPASSFILE, etc.) cannot
+// redirect or alter the client connection derived from target.URL.
+var ambientLibpqEnvironment = map[string]struct{}{
+	"PGHOST":                  {},
+	"PGHOSTADDR":              {},
+	"PGPORT":                  {},
+	"PGDATABASE":              {},
+	"PGUSER":                  {},
+	"PGPASSWORD":              {},
+	"PGPASSFILE":              {},
+	"PGCHANNELBINDING":        {},
+	"PGSERVICE":               {},
+	"PGSERVICEFILE":           {},
+	"PGREALM":                 {},
+	"PGOPTIONS":               {},
+	"PGAPPNAME":               {},
+	"PGSSLMODE":               {},
+	"PGREQUIRESSL":            {},
+	"PGSSLCOMPRESSION":        {},
+	"PGSSLCERT":               {},
+	"PGSSLKEY":                {},
+	"PGSSLPASSWORD":           {},
+	"PGSSLCERTMODE":           {},
+	"PGSSLROOTCERT":           {},
+	"PGSSLCRL":                {},
+	"PGSSLCRLDIR":             {},
+	"PGSSLSNI":                {},
+	"PGREQUIREPEER":           {},
+	"PGSSLMINPROTOCOLVERSION": {},
+	"PGSSLMAXPROTOCOLVERSION": {},
+	"PGSSLNEGOTIATION":        {},
+	"PGGSSENCMODE":            {},
+	"PGKRBSRVNAME":            {},
+	"PGKRBSPN":                {},
+	"PGGSSLIB":                {},
+	"PGGSSDELEGATION":         {},
+	"PGCONNECT_TIMEOUT":       {},
+	"PGCLIENTENCODING":        {},
+	"PGTARGETSESSIONATTRS":    {},
+	"PGLOADBALANCEHOSTS":      {},
+	"PGREQUIREAUTH":           {},
+	"PGDATESTYLE":             {},
+	"PGTZ":                    {},
+	"PGGEQO":                  {},
+	"PGSYSCONFDIR":            {},
+	"PGLOCALEDIR":             {},
+	"PGMINPROTOCOLVERSION":    {},
+	"PGMAXPROTOCOLVERSION":    {},
+}
+
+func stripLibpqEnvironment(env []string) []string {
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		name, _, _ := strings.Cut(entry, "=")
+		if _, drop := ambientLibpqEnvironment[strings.ToUpper(name)]; drop {
+			continue
+		}
+		filtered = append(filtered, entry)
+	}
+	return filtered
+}
+
 // parseAddressing parses a database URL for where and as whom to connect. pgx
-// loads TLS files while parsing, so those parameters are stripped (and TLS
+// loads TLS files while parsing, so those parameters are cleared (and TLS
 // turned off, which also keeps pgx from doubling every host into TLS and plain
 // fallbacks): host, port, user, password and database must not depend on
-// whether the files are readable where personad runs. It is for addressing
-// only, never for connecting.
+// whether the files are readable where personad runs. Setting the TLS keys to
+// empty values also masks ambient PGSSL* variables in the process environment.
+// It is for addressing only, never for connecting.
 func parseAddressing(rawURL string) (*pgx.ConnConfig, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, err
 	}
 	query := u.Query()
-	for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslcrl", "sslcrldir", "sslmode", "sslsni", "sslnegotiation"} {
+	for _, key := range []string{"sslcrl", "sslcrldir"} {
 		query.Del(key)
+	}
+	for _, key := range []string{"sslrootcert", "sslcert", "sslkey", "sslpassword", "sslsni", "sslnegotiation"} {
+		query.Set(key, "")
 	}
 	query.Set("sslmode", "disable")
 	addressing := *u
@@ -577,7 +591,7 @@ func (b *postgresBackend) runClient(ctx context.Context, target Target, database
 	} else {
 		cmd = exec.CommandContext(ctx, program, args...)
 	}
-	cmd.Env = append(os.Environ(), environment...)
+	cmd.Env = append(stripLibpqEnvironment(os.Environ()), environment...)
 	cmd.Stdin, cmd.Stdout = stdin, stdout
 	stderr := &limitedBuffer{remaining: 32 << 10}
 	cmd.Stderr = stderr

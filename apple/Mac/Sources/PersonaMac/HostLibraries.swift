@@ -28,6 +28,12 @@ final class HostLibraries {
         }
         // a new id on every call: the hub and node treat a repeated client_msg_id as a retry of the same send
         libs.implement("hub.clientID") { _ in .string(HubClient.newClientID()) }
+        libs.implement("hub.followUpSteer") { [weak controller] args in
+            guard let controller, args.count == 4, let machine = args[0].asString, let session = args[1].asString,
+                  let text = args[2].asString else { return .null }
+            return controller.sidebarAssistant?.followUpSteer(machine: machine, session: session, text: text,
+                                                              sessions: controller.sessions, cardWaits: args[3] == .bool(true)) ?? .null
+        }
         libs.implement("hub.query") { args in .string(HubClient.queryValue(args.first?.asString ?? "")) }
         libs.implementAction("hub.watch") { [weak self] args, _ in
             self?.controller?.watchSession(machineID: args.first?.asString ?? "", sessionID: args.count > 1 ? args[1].asString ?? "" : "")
@@ -94,6 +100,36 @@ final class HostLibraries {
             }
             Task { @MainActor in
                 await controller.editSecondaryPlacement(region: region, id: id, choice: choice)
+                call.reply(.null)
+            }
+        }
+        libs.implementAction("app.openRecommendationReview") { [weak self] _, _ in
+            self?.controller?.openRecommendationReview()
+        }
+        libs.implementAction("app.closeRecommendationReview") { [weak self] _, _ in
+            self?.controller?.closeRecommendationReview()
+        }
+        libs.implementAction("app.approveRecommendationChange") { [weak self] args, _ in
+            guard let id = args.first?.asString else { return }
+            self?.controller?.approveRecommendationChange(id)
+        }
+        libs.implementAction("app.cancelRecommendationChange") { [weak self] args, _ in
+            guard let id = args.first?.asString else { return }
+            self?.controller?.cancelRecommendationChange(id)
+        }
+        libs.implementAction("app.ignoreRecommendation") { [weak self] _, _ in
+            self?.controller?.ignoreRecommendation()
+        }
+        libs.implementAsync("app.applyRecommendationSelection") { [weak self] _, call in
+            guard let controller = self?.controller else { return call.reply(.bool(false)) }
+            Task { @MainActor in
+                call.reply(.bool(await controller.applyRecommendationSelection()))
+            }
+        }
+        libs.implementAsync("app.undoProtectedChange") { [weak self] _, call in
+            guard let controller = self?.controller else { return call.reply(.null) }
+            Task { @MainActor in
+                await controller.undoProtectedChange()
                 call.reply(.null)
             }
         }

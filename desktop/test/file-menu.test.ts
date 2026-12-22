@@ -1,3 +1,4 @@
+import { EntryPreferences } from "../src/entry-preferences.js";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
@@ -52,6 +53,23 @@ test("local actions require the installed node and a regular file without symlin
   assert.equal(await localFile(file, here), false);
 });
 
+test("localFile accepts macOS /var -> /private/var system symlink paths while still rejecting symlinks inside /var", posixOnly, async t => {
+  const root = process.platform === "darwin" && !tmpdir().startsWith("/var/") ? "/var/tmp" : tmpdir();
+  const dir = await mkdtemp(join(root, "persona-menu-var-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const file = { ...target, path: join(dir, "clip.mp4") };
+  const here = async () => "mac";
+  await writeFile(file.path, "sample", { mode: 0o600 });
+  if (process.platform === "darwin") {
+    assert.ok(file.path.startsWith("/var/"), `expected /var/ path on darwin, got ${file.path}`);
+    assert.equal(await realpath(file.path), "/private" + file.path);
+  }
+  assert.equal(await localFile(file, here), true, "regular file under /var must be recognized as local");
+  const alias = join(dir, "alias.mp4");
+  await symlink(file.path, alias);
+  assert.equal(await localFile({ ...file, path: alias }, here), false, "symlink inside /var must still be rejected");
+});
+
 // The path guard is platform-independent even though the filesystem
 // fixture above is POSIX-only: Windows-style and relative paths are always
 // rejected, regardless of the reported node identity.
@@ -69,7 +87,10 @@ test("localFile rejects non-POSIX and non-normalized paths on every platform", a
 });
 
 const turn = () => new Promise<void>(resolve => setImmediate(resolve));
-function fixture() {
+function fixture(enabled = true) {
+  const entries = new EntryPreferences("darwin", { update: async () => {} }, { fileMenu: enabled });
+  let probes = 0;
+  let intercepted = 0;
   const frame = {};
   const contents = Object.assign(new EventEmitter(), { mainFrame: frame, getURL: () => pageURL, isDestroyed: () => false });
   const window = { webContents: contents, isDestroyed: () => false } as unknown as BrowserWindow;
@@ -86,12 +107,13 @@ function fixture() {
     dialog: { showMessageBox: () => actions.push("error") },
   };
   installFileMenu(window, () => hub, { file_play_browser: "Browser", file_play_default: "Player", file_show_finder: "Finder" },
-    native as unknown as Parameters<typeof installFileMenu>[3], async () => local);
+    native as unknown as Parameters<typeof installFileMenu>[3], entries, async () => { probes++; return local; });
   return {
+    entries, probes: () => probes, intercepted: () => intercepted,
     actions, contents, setRemote: () => { local = false; },
     async show(source: object) {
       items = [];
-      contents.emit("context-menu", { preventDefault() {} }, { pageURL, frame, ...source });
+      contents.emit("context-menu", { preventDefault() { intercepted++; } }, { pageURL, frame, ...source });
       await turn();
       return items.filter(i => i.click).map(i => i.label);
     },
@@ -127,4 +149,20 @@ test("subframes, changed documents and a changed local identity cannot dispatch 
   await f.choose("Finder");
   await f.choose("Browser");
   assert.deepEqual(f.actions, ["error"]);
+});
+
+test("the Mac file menu leaves right-click alone until enabled and does not dispatch after opt-out", async () => {
+  const f = fixture(false);
+  assert.deepEqual(await f.show(link), []);
+  assert.equal(f.probes(), 0);
+  assert.equal(f.intercepted(), 0);
+  await f.entries.setShortcut("fileMenu", true);
+  assert.deepEqual(await f.show(video), ["Browser", "Player", "Finder"]);
+  await f.entries.setShortcut("fileMenu", false);
+  await f.choose("Player");
+  await f.choose("Browser");
+  assert.deepEqual(f.actions, []);
+  assert.deepEqual(await f.show(video), []);
+  assert.equal(f.probes(), 1);
+  assert.equal(f.intercepted(), 1);
 });

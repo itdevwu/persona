@@ -14,6 +14,8 @@ import { resolvePushInterceptDestination } from './PushIntercepts';
 import { extractRecordingIdFromRelatedKey, parseAnsweredVia } from './SupervisionFleet';
 import { extractPermissionCommand, resolvePermissionCardTitle } from './PermissionTitle';
 import { parseTimeMs } from './TimeRule';
+import { decodeScheduledRunPhase, selectRawScheduleRunRows } from './ScheduledRunOutcomes';
+import type { ScheduledRunPhase } from './ScheduledRunOutcomes';
 
 export type HeldPushRecord = PushInterceptRecord;
 
@@ -37,6 +39,10 @@ export interface NotificationRecord {
   readonly task_title?: string;
   readonly run_id?: string;
   readonly run_status?: string;
+  readonly run_phase?: ScheduledRunPhase;
+  readonly origin_machine_id?: string;
+  readonly origin_session_id?: string;
+  readonly delivery_unknown?: boolean;
   readonly recording_id?: string;
   readonly related_key?: string;
   readonly space?: string;
@@ -89,6 +95,7 @@ export interface AssistantNotificationEntry {
   readonly canAck: boolean;
   readonly isRoutine: boolean;
   readonly runStatus: string;
+  readonly runPhase?: ScheduledRunPhase;
   readonly heldReasonKey: string;
   readonly deliveryBadge?: NotificationDeliveryBadge;
   readonly fallbackBadge?: NotificationFallbackBadge;
@@ -197,6 +204,14 @@ export function parseNotificationRecord(raw: Object | undefined | null): Notific
     ack = ackAt ? { state: ackState, at: ackAt } : { state: ackState };
   }
 
+  const rawPhase = str(rec, 'run_phase') || str(rec, 'phase');
+  const deliveryUnknown = boolOpt(rec, 'delivery_unknown');
+  const runStatus = str(rec, 'run_status');
+  const hasOutcomePhase = !!rawPhase || deliveryUnknown === true;
+  const decodedPhase = hasOutcomePhase
+    ? decodeScheduledRunPhase(rawPhase, runStatus, { deliveryUnknown: deliveryUnknown === true })
+    : undefined;
+
   return {
     id,
     kind: trimmed(str(rec, 'kind')) || 'notify_user',
@@ -211,7 +226,11 @@ export function parseNotificationRecord(raw: Object | undefined | null): Notific
     task_id: str(rec, 'task_id'),
     task_title: str(rec, 'task_title'),
     run_id: str(rec, 'run_id'),
-    run_status: str(rec, 'run_status'),
+    run_status: runStatus,
+    run_phase: decodedPhase,
+    origin_machine_id: str(rec, 'origin_machine_id'),
+    origin_session_id: str(rec, 'origin_session_id'),
+    delivery_unknown: deliveryUnknown,
     recording_id: str(rec, 'recording_id'),
     related_key: str(rec, 'related_key'),
     space: str(rec, 'space'),
@@ -289,6 +308,13 @@ export function resolveNotificationDestination(
   if (sessionId && machineId) {
     return { kind: 'session', group: '', machineId, sessionId };
   }
+  if (trimmed(record.kind) === 'routine_push') {
+    const originSessionId = trimmed(record.origin_session_id);
+    const originMachineId = trimmed(record.origin_machine_id) || trimmed(defaultMachineId);
+    if (originSessionId && originMachineId) {
+      return { kind: 'session', group: '', machineId: originMachineId, sessionId: originSessionId };
+    }
+  }
   const todoId = trimmed(record.todo_id);
   if (todoId) {
     return { kind: 'todo', todoId };
@@ -361,7 +387,7 @@ function isInterceptCovered(
 
     const notifSession = trimmed(notif.record.session_id);
     const notifMachine = trimmed(notif.record.machine_id);
-    const notifTodo = trimmed(notif.record.todo_id);
+    const notifTodo = trimmed(notif.record.todo_id) || relatedTodoId(notif.record.related_key);
 
     if (recSession && notifSession) {
       if (recSession !== notifSession) continue;
@@ -379,7 +405,7 @@ function isInterceptCovered(
     }
     if (sameTarget && body && notif.body) {
       if (body === notif.body) return true;
-      if (body.endsWith('…') && notif.body.startsWith(body.slice(0, -1))) return true;
+      if (body.length > 1 && body.endsWith('…') && notif.body.startsWith(body.slice(0, -1))) return true;
     }
   }
   return false;
@@ -412,6 +438,7 @@ export function notificationsEntriesFromRecords(
       canAck: true,
       isRoutine: rec.kind === 'routine_push',
       runStatus: trimmed(rec.run_status),
+      runPhase: rec.run_phase,
       heldReasonKey: heldReasonExplanationKey(rec.held, rec.held_reason),
       deliveryBadge: resolveDeliveryBadge(rec),
       fallbackBadge: resolveFallbackBadge(rec),
@@ -474,8 +501,10 @@ export function mergeNotificationsAndIntercepts(input: MergeNotificationsInput):
     const recMgr = trimmed(rec.manager);
     if (recMgr && targetMgr && recMgr !== targetMgr) continue;
 
-    const primary = [oneLine(rec.title), oneLine(rec.summary)].find((item: string) => item.length > 0) || '';
+    const summaryLine = oneLine(rec.summary);
+    const primary = oneLine(rec.title) || summaryLine;
     const bodyText = oneLine(rec.body);
+    const secondary = bodyText || summaryLine;
     const alsoTitles = (rec.also || []).map((item: string) => oneLine(item)).filter((item: string) => item.length > 0);
 
     const primaryCovered = isInterceptCovered(primary, bodyText, rec, ms, reason, heldNotifs);
@@ -496,7 +525,7 @@ export function mergeNotificationsAndIntercepts(input: MergeNotificationsInput):
       extraLines = remainingAlso.slice(1);
     } else if (primary) {
       displayTitle = primary;
-      displaySummary = bodyText && bodyText !== primary ? bodyText : '';
+      displaySummary = secondary && secondary !== primary ? secondary : '';
       extraLines = remainingAlso;
     } else {
       displayTitle = bodyText;
@@ -642,6 +671,7 @@ export interface UnifiedHistoryItem {
   readonly heldReason: string;
   readonly heldReasonKey: string;
   readonly runStatus: string;
+  readonly runPhase?: ScheduledRunPhase;
   readonly deliveryBadge?: NotificationDeliveryBadge;
   readonly fallbackBadge?: NotificationFallbackBadge;
   readonly stateKind?: 'answered' | 'answered_by_assistant';
@@ -689,7 +719,7 @@ export function assistantRunsPath(limit: number = 60): string {
 }
 
 export function runsToFallbackNotifications(raw: Record<string, Object>): NotificationRecord[] {
-  const rows = Array.isArray(raw['runs']) ? (raw['runs'] as Object[]) : [];
+  const rows = selectRawScheduleRunRows(raw);
   const out: NotificationRecord[] = [];
   for (let i = 0; i < rows.length; i += 1) {
     const item = rows[i];
@@ -705,10 +735,31 @@ export function runsToFallbackNotifications(raw: Record<string, Object>): Notifi
     ) {
       continue;
     }
+    const rawPhase = trimmed(str(rec, 'phase'));
+    const deliveryUnknown = boolOpt(rec, 'delivery_unknown') === true;
     const runStatus = trimmed(str(rec, 'status')) || trimmed(str(rec, 'run_status'));
+    const hasPhaseInfo = !!rawPhase || deliveryUnknown;
+    const runPhase = decodeScheduledRunPhase(rawPhase, runStatus, {
+      deliveryUnknown,
+      quiet: boolOpt(rec, 'quiet') === true
+    });
     const sessionId = trimmed(str(rec, 'session_id'));
-    if (!sessionId && runStatus !== 'failed') continue;
+    const originMachineId = trimmed(str(rec, 'origin_machine_id'));
+    const originSessionId = trimmed(str(rec, 'origin_session_id'));
+    if (
+      !sessionId &&
+      !(originMachineId && originSessionId) &&
+      runStatus !== 'failed' &&
+      runPhase !== 'failed' &&
+      runPhase !== 'accepted' &&
+      runPhase !== 'running' &&
+      runPhase !== 'unconfirmed' &&
+      runPhase !== 'unknown'
+    ) {
+      continue;
+    }
     const at =
+      trimmed(str(rec, 'last_phase_at')) ||
       trimmed(str(rec, 'at')) ||
       trimmed(str(rec, 'due')) ||
       trimmed(str(rec, 'ended_at')) ||
@@ -716,6 +767,8 @@ export function runsToFallbackNotifications(raw: Record<string, Object>): Notifi
     const taskTitle = trimmed(str(rec, 'title')) || trimmed(str(rec, 'task_title'));
     const body = trimmed(str(rec, 'error')) || trimmed(str(rec, 'summary')) || trimmed(str(rec, 'body'));
     const taskId = trimmed(str(rec, 'ref_id')) || trimmed(str(rec, 'task_id'));
+    const effectiveRunStatus =
+      deliveryUnknown || (runStatus === 'ok' && hasPhaseInfo && runPhase !== 'succeeded') ? '' : runStatus;
     out.push({
       id: `run:${id}`,
       kind: 'routine_push',
@@ -725,11 +778,15 @@ export function runsToFallbackNotifications(raw: Record<string, Object>): Notifi
       at,
       machine_id: str(rec, 'machine_id'),
       session_id: sessionId || undefined,
+      origin_machine_id: originMachineId || undefined,
+      origin_session_id: originSessionId || undefined,
+      delivery_unknown: deliveryUnknown || undefined,
       todo_id: str(rec, 'todo_id'),
       task_id: taskId || undefined,
       task_title: taskTitle || undefined,
       run_id: id,
-      run_status: runStatus,
+      run_status: effectiveRunStatus,
+      run_phase: hasPhaseInfo ? runPhase : undefined,
       ack: { state: 'unhandled' }
     });
   }
@@ -1344,6 +1401,7 @@ function notificationEntryToHistoryItem(
     heldReason,
     heldReasonKey: entry.heldReasonKey,
     runStatus: entry.runStatus,
+    runPhase: entry.runPhase,
     deliveryBadge: entry.deliveryBadge,
     fallbackBadge: entry.fallbackBadge,
     outcomeKind: rawKind === 'needs_user' || rawKind === 'interaction' ? 'resolved' : undefined,
@@ -1414,12 +1472,24 @@ export function buildUnifiedHistoryItems(input: BuildUnifiedHistoryInput): Unifi
     const entry = input.entries[i];
     const rec = entry.record;
     if (pendingIds.has(entry.id) || (rec && pendingIds.has(rec.id))) continue;
-    if (rec && rec.todo_id && (pendingIds.has(rec.todo_id) || seenDecisionTodoIds.has(rec.todo_id))) {
+    const entryTodoId = trimmed(rec?.todo_id) || relatedTodoId(rec?.related_key) ||
+      trimmed(entry.intercept?.todo_id) || relatedTodoId(entry.intercept?.related_key);
+    if (rec && entryTodoId) {
       const k = trimmed(rec.kind).toLowerCase();
-      if (k === 'needs_user') continue;
+      if (
+        k === 'needs_user' &&
+        (pendingIds.has(entryTodoId) ||
+          pendingIds.has(`todo:${entryTodoId}`) ||
+          pendingIds.has(`decision:${entryTodoId}`) ||
+          seenDecisionTodoIds.has(entryTodoId))
+      ) {
+        continue;
+      }
     }
     const relatedIx = extractInteractionIdFromRelatedKey(rec?.related_key ?? entry.intercept?.related_key);
-    if (relatedIx && seenIxIds.has(relatedIx)) continue;
+    if (relatedIx && (seenIxIds.has(relatedIx) || pendingIds.has(relatedIx) || pendingIds.has(`ix:${relatedIx}`))) {
+      continue;
+    }
 
     const item = notificationEntryToHistoryItem(entry, mainSessionId, mainMachineId, input.sessionTitleById);
     if (!item || seenIds.has(item.id)) continue;

@@ -65,6 +65,9 @@ func (s *Service) recordInboxAgentStops(ctx context.Context, sess proto.Session)
 	if !settled {
 		return false
 	}
+	if key := inboxreconcile.SessionUpstreamFailureReasonKey(sess); failed && key != "" {
+		detail = i18n.T(s.lang(ctx), key)
+	}
 	agentCfg := s.inboxConfig(ctx).Agent
 	b := &s.inbox
 	now := time.Now().UTC()
@@ -222,7 +225,7 @@ func (s *Service) inboxAgentSession(ctx context.Context, machine, sid string) (s
 		return proto.Session{}, false, inboxreconcile.SessionSendGone(err)
 	}
 	if !res.OK {
-		if s.physicalDevices() == nil {
+		if s.logicalHistory().PhysicalDevices() == nil {
 			return proto.Session{}, false, true
 		}
 		if !s.currentConnectionListed(machine) {
