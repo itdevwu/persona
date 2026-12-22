@@ -165,7 +165,55 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(rows(off["agents"]).map { $0["state"] }, [.string("needs_you"), .string("working"), .string("unread")])
         XCTAssertEqual(rows(off["agents"]).first?["agent"], .string("codex"))
         let on = fields(project(classic: tree, expanded: tree, enabled: true, sessions: sessions))
-        XCTAssertEqual(rows(on["agents"]), [])
+        XCTAssertEqual(rows(on["agents"]).map { $0["id"] }, [.string("/s/m/photos"), .string("/s/m/cover")])
+    }
+
+    func testAgentsUnderAnyRowOrChildAreNotListedAgain() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true,"sessions":[{"machine_id":"m","session_id":"loose","state":"working"}]},
+            {"id":"lead","name":"Lead","tasks":[{"id":"t1","agents":[{"machine_id":"m","session_id":"top","state":"idle","children":[{"machine_id":"m","session_id":"child","state":"unread"}]}]}]}],
+         "conversations":[{"id":"pin","tasks":[{"id":"t2","agents":[{"machine_id":"m","session_id":"pinned","state":"unread"}]}]},
+            {"id":"new","sessions":[{"machine_id":"m","session_id":"recent","state":"working"}]}]}
+        """#)
+        let roster = try value(#"""
+        {"machine_id":"hub","conversation_pins_supported":true,"leaders":["lead"],"pinned_conversations":[{"conversation_id":"pin","machine_id":"hub"}],
+         "conversations":[{"session_id":"pin","assistant":true},{"session_id":"new","assistant":true},{"session_id":"lead","assistant":true}]}
+        """#)
+        let sessions = ["loose", "top", "child", "pinned", "recent", "alone"].map { agent($0, state: "needs_you") }
+        let shown = fields(project(expanded: tree, enabled: true, sessions: sessions, assistant: roster))
+        XCTAssertEqual(rows(shown["pinned"]).count, 1)
+        XCTAssertEqual(rows(shown["recent"]).count, 1)
+        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/alone")])
+    }
+
+    func testUnreadAgentOfAnOlderQuietChatIsListedOnItsOwn() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true}],"conversations":[{"id":"older","counts":{"review":1},
+            "tasks":[{"id":"t","state":"review","agents":[{"machine_id":"m","session_id":"done","state":"unread"}]}]}]}
+        """#)
+        let chats = (1...6).map { day in
+            Value.record(["session_id": .string("chat-\(day)"), "assistant": .bool(true), "updated_at": .string("2026-01-0\(day)T11:49:02Z")])
+        }
+        let older = try value(#"{"session_id":"older","assistant":true}"#)
+        let shown = fields(project(expanded: tree, enabled: true, sessions: chats + [older, agent("done", state: "unread")]))
+        XCTAssertFalse(rows(shown["recent"]).contains { $0["id"] == .string("older") })
+        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/done")])
+        XCTAssertEqual(rows(shown["agents"]).first?["title"], .string("Agent done"))
+        XCTAssertEqual(rows(shown["agents"]).first?["state"], .string("unread"))
+    }
+
+    func testOnlyWhatTheManagerCountsNeedsTheUser() throws {
+        let sessions = [
+            agent("asks", state: "needs_you", view: ["phase": .string("needs_you"), "counted": .bool(true)]),
+            agent("held", state: "needs_you", view: ["phase": .string("working")]),
+            agent("muted", state: "needs_you", view: ["phase": .string("needs_you")]),
+            agent("folds", state: "idle", view: ["phase": .string("needs_you"), "counted": .bool(true)]),
+        ]
+        let shown = fields(project(expanded: nil, enabled: true, sessions: sessions))
+        let states = Dictionary(uniqueKeysWithValues: rows(shown["agents"]).compactMap { row in
+            row["id"]?.asString.map { ($0, row["state"]?.asString ?? "") }
+        })
+        XCTAssertEqual(states, ["/s/m/asks": "needs_you", "/s/m/held": "working", "/s/m/muted": "", "/s/m/folds": "needs_you"])
     }
 
     func testQuietAgentsStopAtWhatTheSectionDrawsAndUrgentOnesDoNot() throws {
@@ -439,6 +487,27 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(images(in: node(id: "direction-badge-preview-hidden")), ["pin", "bubble.left"])
         XCTAssertEqual(images(in: node(id: "direction-badge-preview-shown")),
                        ["arrow.triangle.turn.up.right.diamond", "arrow.triangle.turn.up.right.diamond"])
+    }
+
+    func testFoldedSessionsAreTheirParentsRowWhileItIsListedHere() throws {
+        let rowsSent = try value(#"""
+        [{"machine_id":"m","session_id":"lead","state":"idle","children":{"total":2,"working":1,"needs_you":0}},
+         {"machine_id":"m","session_id":"helper","state":"working","folded_under":"lead","folded_as":"worker"},
+         {"machine_id":"m2","session_id":"far","state":"idle","folded_under":"lead","folded_under_machine_id":"m"},
+         {"machine_id":"m","session_id":"orphan","state":"unread","folded_under":"gone"}]
+        """#).asList ?? []
+        let shown = fields(project(expanded: nil, enabled: true, sessions: rowsSent))
+        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/lead"), .string("/s/m/orphan")])
+        XCTAssertEqual(rows(shown["agents"]).map { $0["state"] }, [.string("working"), .string("unread")])
+        // A parent a chat already carries shows only itself there, so its helper keeps a row.
+        let tree = try value(#"{"directions":[{"id":"main","secretary":true,"sessions":[{"machine_id":"m","session_id":"lead","state":"working"}]}]}"#)
+        let held = fields(project(expanded: tree, enabled: true, sessions: Array(rowsSent.prefix(2))))
+        XCTAssertEqual(rows(held["agents"]).map { $0["id"] }, [.string("/s/m/helper")])
+    }
+
+    private func agent(_ id: String, state: String, view: LoomRecord = [:]) -> Value {
+        .record(["machine_id": .string("m"), "session_id": .string(id), "title": .string("Agent \(id)"),
+                 "state": .string(state), "view": .record(view)])
     }
 
     private func value(_ json: String) throws -> Value { try ValueJSON.value(data: Data(json.utf8)) }

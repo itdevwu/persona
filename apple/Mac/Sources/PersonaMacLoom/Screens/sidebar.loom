@@ -49,7 +49,7 @@ func toggleMore() {
 func chats() = filter([conversations.main] + (conversations.directions ?? []) + (conversations.pinned ?? []) + (conversations.recent ?? []), row => row != nil)
 func work() = reduce(chats(), [], (acc, row) => acc + map(row.tasks ?? [], task => ["key": "chat-\(row.id)-\(task.id)", "task": task]))
 func attentionRank(state) = state == "needs_you" ? 0 : state == "working" ? 1 : 2
-// conversations.agents: the Agents no chat here holds, sent while the chats do not carry their work.
+// conversations.agents: the Agents no chat here holds.
 func looseAgents() = reduce(chats(), [], (acc, row) => acc + map(row.agents ?? [], agent => ["key": "chat-\(row.id)-\(agent.id)", "agent": agent])) +
     map(conversations.agents ?? [], agent => ["key": "own-\(agent.id)", "agent": agent])
 func workState(task) = task.state ?? ""
@@ -146,8 +146,8 @@ component AgentRow(agent, key) {
         ZStack {
             Rect().fill(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "#d97757|#e08a6c" : contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cInk : cHover2).cornerRadius(5)
             Image(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? "staroflife.fill" : "terminal").frame(width: 11, height: 11)
-                // Codex's tile is ink, near white in the dark, so its glyph turns with it.
-                .color(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cSurface : .white)
+                // White only on Claude's own colour: Codex's ink tile and the grey one of the others change with the theme.
+                .color(contains(lower(str(agent.agent ?? agent.launcher ?? "")), "codex") ? cSurface : contains(lower(str(agent.agent ?? agent.launcher ?? "")), "claude") ? .white : cInk2)
         }.frame(width: 20, height: 20)
         StateDot(state: agent.state ?? "")
         Text(title).font(size: 13, weight: (agent.state ?? "") == "" ? .regular : .medium).color(cInk).lineLimit(1).grow()
