@@ -1,5 +1,7 @@
 {
   "title": "{name}的设置",
+  "second_confirm_first": "需要确认两次，这是第 1 次。确认后还不会保存，会再弹出一张卡片。",
+  "second_confirm_second": "这是第 2 次确认，允许后才会保存。",
   "enabled_title": "{name}的启用状态",
   "entry_title": "{name}中「{entry}」的设置",
   "enabled_on": "启用",

@@ -12894,6 +12894,21 @@ type EntrySetting struct {
 	Schema map[string]json.RawMessage `json:"schema"`
 	// The current value of each field, by name.
 	Values map[string]json.RawMessage `json:"values"`
+	// The options the owner has to confirm twice, each with its risk. Only for a manager that said second_confirmation
+	// in the list's params.
+	SecondConfirmations []EntrySecondConfirmation `json:"second_confirmations,omitempty"`
+}
+
+// EntrySecondConfirmation: one option of one field that takes two confirmations: a change to it shows two cards one
+// after the other, both with message, and is sent only after the owner allowed both. Changing the field to another
+// value keeps the one card.
+type EntrySecondConfirmation struct {
+	// The field's name in schema.
+	Field string `json:"field"`
+	// The option: a string field's value, or a boolean's or number's JSON text (true, 5).
+	Value string `json:"value"`
+	// What the owner agrees to: the risk and what still guards them, in the owner's language.
+	Message string `json:"message"`
 }
 
 // EntrySettingsListParams: entry_settings.list: every entry of the contribution, with its fields and current values.
@@ -12904,6 +12919,8 @@ type EntrySettingsListParams struct {
 	// The owner's language (BCP 47, such as zh-Hans, en or ja) for the titles the card shows; absent, the extension's
 	// default.
 	Locale string `json:"locale,omitempty"`
+	// True when this manager keeps second_confirmations. An older one never says it, and sends no second_confirmed.
+	SecondConfirmation bool `json:"second_confirmation,omitempty"`
 }
 
 type EntrySettingsListResult struct {
@@ -12919,6 +12936,10 @@ type EntrySettingsUpdateParams struct {
 	Revision     string `json:"revision"`
 	// The fields to change, by name.
 	Values map[string]json.RawMessage `json:"values"`
+	// The fields whose new value the owner confirmed on two cards. The manager fills it, never the assistant. An option
+	// that needs two confirmations and is not named here must be refused (invalid): that is a manager that shows one
+	// card.
+	SecondConfirmed []string `json:"second_confirmed,omitempty"`
 }
 
 type EntrySettingsUpdateResult struct {
@@ -17107,6 +17128,7 @@ var newDef = map[string]func() any{
 	"DeployCheckParams":                   func() any { return new(DeployCheckParams) },
 	"DeployCheckResult":                   func() any { return new(DeployCheckResult) },
 	"EntrySetting":                        func() any { return new(EntrySetting) },
+	"EntrySecondConfirmation":             func() any { return new(EntrySecondConfirmation) },
 	"EntrySettingsListParams":             func() any { return new(EntrySettingsListParams) },
 	"EntrySettingsListResult":             func() any { return new(EntrySettingsListResult) },
 	"EntrySettingsUpdateParams":           func() any { return new(EntrySettingsUpdateParams) },

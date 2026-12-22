@@ -29,9 +29,21 @@
         "title": {"type": "string", "minLength": 1, "maxLength": 120, "description": "What the user calls this entry (an account's name)."},
         "revision": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Opaque version of the entry's values."},
         "schema": {"type": "object", "additionalProperties": true, "description": "The entry's fields as a configuration schema (type object, properties, in the form's order)."},
-        "values": {"type": "object", "additionalProperties": true, "description": "The current value of each field, by name."}
+        "values": {"type": "object", "additionalProperties": true, "description": "The current value of each field, by name."},
+        "second_confirmations": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/EntrySecondConfirmation"}, "description": "The options the owner has to confirm twice, each with its risk. Only for a manager that said second_confirmation in the list's params."}
       },
       "required": ["id", "title", "revision", "schema", "values"]
+    },
+    "EntrySecondConfirmation": {
+      "description": "One option of one field that takes two confirmations: a change to it shows two cards one after the other, both with message, and is sent only after the owner allowed both. Changing the field to another value keeps the one card.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "field": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$", "description": "The field's name in schema."},
+        "value": {"type": "string", "minLength": 1, "maxLength": 200, "description": "The option: a string field's value, or a boolean's or number's JSON text (true, 5)."},
+        "message": {"type": "string", "minLength": 1, "maxLength": 1000, "description": "What the owner agrees to: the risk and what still guards them, in the owner's language."}
+      },
+      "required": ["field", "value", "message"]
     },
     "EntrySettingsListParams": {
       "description": "entry_settings.list: every entry of the contribution, with its fields and current values. Read-only.",
@@ -39,7 +51,8 @@
       "additionalProperties": false,
       "properties": {
         "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The entry_settings item's id."},
-        "locale": {"type": "string", "maxLength": 35, "description": "The owner's language (BCP 47, such as zh-Hans, en or ja) for the titles the card shows; absent, the extension's default."}
+        "locale": {"type": "string", "maxLength": 35, "description": "The owner's language (BCP 47, such as zh-Hans, en or ja) for the titles the card shows; absent, the extension's default."},
+        "second_confirmation": {"type": "boolean", "description": "True when this manager keeps second_confirmations. An older one never says it, and sends no second_confirmed."}
       },
       "required": ["contribution"]
     },
@@ -59,7 +72,8 @@
         "contribution": {"$ref": "manifest.schema.json#/$defs/ID", "description": "The entry_settings item's id."},
         "entry": {"$ref": "#/$defs/EntrySettingID"},
         "revision": {"type": "string", "minLength": 1, "maxLength": 128},
-        "values": {"type": "object", "additionalProperties": true, "description": "The fields to change, by name."}
+        "values": {"type": "object", "additionalProperties": true, "description": "The fields to change, by name."},
+        "second_confirmed": {"type": "array", "maxItems": 16, "items": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$"}, "description": "The fields whose new value the owner confirmed on two cards. The manager fills it, never the assistant. An option that needs two confirmations and is not named here must be refused (invalid): that is a manager that shows one card."}
       },
       "required": ["contribution", "entry", "revision", "values"]
     },

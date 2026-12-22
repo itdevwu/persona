@@ -542,7 +542,12 @@ is left out, while its siblings stay. Each list waits at most 3 seconds for the 
 checked against the entry's schema before any card (`null` is refused), then a card shows each changed field `before → after`. Only once the
 owner allowed it does the manager call `entry_settings.update` with the revision the card was built on and the changed fields alone. The
 extension validates again with its own rules and applies its own side effects; a changed revision (`stale_revision`) saves nothing and the
-assistant reads it again, and a refusal (`invalid`) is told in the extension's own words. **This class is always the owner's own**: the prepared
+assistant reads it again, and a refusal (`invalid`) is told in the extension's own words. An entry may name options that take **two confirmations** (`second_confirmations`: field, value and the risk in the owner's words):
+a change to one shows two cards one after the other, both with that text and every field of the call, and is sent only once the owner allowed
+both (`extmgr/self_settings_second_confirm.go`). The first card saves nothing and leaves a one-use note in memory for exactly this change in
+this conversation, good for 10 minutes; declining, not answering, a restart or a change of the entry in between saves nothing. The manager says
+`second_confirmation` when it lists and names the fields in `second_confirmed` when it updates; an extension must refuse such an option without
+that, as an older manager shows one card. **This class is always the owner's own**: the prepared
 operation is `OwnerOnly`, `settings.ExtensionEntrySettingKey` puts every such key on the hard red line (`SettingRiskTier`), so it is never in
 `assistant.auto_approve_reversible_settings`, an internal fleet setting or a scoped grant, the autonomy gate refuses its card under both
 orchestration policies (`extension_entry_setting_owner_approval_required`), and a durable card answered after a restart applies only with the

@@ -1,5 +1,7 @@
 {
   "title": "{name}の設定",
+  "second_confirm_first": "確認は 2 回必要です（1 回目）。まだ保存されず、続けて 2 枚目のカードが表示されます。",
+  "second_confirm_second": "2 回目の確認です。許可すると保存されます。",
   "enabled_title": "{name}の有効状態",
   "entry_title": "{name}の「{entry}」の設定",
   "enabled_on": "有効",

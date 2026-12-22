@@ -252,6 +252,11 @@ var goTypes = map[string]any{
 	"DeployCheckParams": wire.DeployCheckParams{},
 	"DeployCheckResult": wire.DeployCheckResult{},
 
+	"EntrySettingsListParams":   wire.EntrySettingsListParams{},
+	"EntrySettingsListResult":   wire.EntrySettingsListResult{},
+	"EntrySettingsUpdateParams": wire.EntrySettingsUpdateParams{},
+	"EntrySettingsUpdateResult": wire.EntrySettingsUpdateResult{},
+
 	"LarkTenantTokenParams": wire.LarkTenantTokenParams{},
 	"LarkTenantTokenResult": wire.LarkTenantTokenResult{},
 	"LarkUserTokenParams":   wire.LarkUserTokenParams{},

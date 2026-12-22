@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/approval"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -23,7 +24,8 @@ import (
 // and each entry becomes extension.<extension>.<entry> (several fields at once) and each of its fields
 // extension.<extension>.<entry>.<field>. A set shows the change before → after on a card and calls
 // entry_settings.update with the revision the card was built on only once the owner approved it. This class is
-// always the owner's: the change is OwnerOnly (no autonomous cardless approval), the autonomy gate refuses the key
+// always the owner's (an option the extension lists in second_confirmations takes two cards,
+// self_settings_second_confirm.go): the change is OwnerOnly (no autonomous cardless approval), the autonomy gate refuses the key
 // shape (settings.ExtensionEntrySettingKey), and a durable card replayed after a restart needs the owner's own answer.
 // The extension still validates every value itself; the hub never widens what it allows.
 
@@ -49,6 +51,7 @@ type entrySettingsEntry struct {
 	id, title, revision        string
 	fields                     []extension.Field
 	values                     map[string]json.RawMessage
+	twice                      []wire.EntrySecondConfirmation
 }
 
 // entrySettingsCaller calls an extension's entry settings methods; nil when it is not running.
@@ -91,7 +94,7 @@ func (h *Manager) entrySettingsOf(ctx context.Context, c entrySettingsEntry) ([]
 	cctx, cancel := context.WithTimeout(ctx, entrySettingsListTimeout)
 	defer cancel()
 	var raw json.RawMessage
-	if err := h.entrySettingsCall(cctx, c.ext, entrySettingsListMethod, wire.EntrySettingsListParams{Contribution: c.contribution, Locale: string(h.userLang())}, &raw); err != nil {
+	if err := h.entrySettingsCall(cctx, c.ext, entrySettingsListMethod, wire.EntrySettingsListParams{Contribution: c.contribution, Locale: string(h.userLang()), SecondConfirmation: true}, &raw); err != nil {
 		return nil, err
 	}
 	var res struct {
@@ -128,6 +131,8 @@ type rawEntrySetting struct {
 	Revision string                     `json:"revision"`
 	Schema   json.RawMessage            `json:"schema"`
 	Values   map[string]json.RawMessage `json:"values"`
+	// Twice are the options that take two confirmations.
+	Twice []wire.EntrySecondConfirmation `json:"second_confirmations"`
 }
 
 // withEntry is c with one listed entry, its fields cut to those the assistant may see; false for an entry the hub
@@ -150,8 +155,35 @@ func (c entrySettingsEntry) withEntry(e rawEntrySetting) (entrySettingsEntry, bo
 			values[f.Name] = v
 		}
 	}
-	c.id, c.title, c.revision, c.fields, c.values = e.ID, oneLine(e.Title), e.Revision, fields, values
+	for _, t := range e.Twice {
+		if strings.TrimSpace(t.Message) == "" { // a second confirmation of nothing said
+			return c, false
+		}
+	}
+	c.id, c.title, c.revision, c.fields, c.values, c.twice = e.ID, oneLine(e.Title), e.Revision, fields, values, e.Twice
 	return c, true
+}
+
+// secondConfirmations are the changed fields whose new value takes two confirmations, sorted, and what the owner
+// agrees to by them.
+func (e entrySettingsEntry) secondConfirmations(changed map[string]json.RawMessage) (fields []string, message string) {
+	var messages []string
+	for _, t := range e.twice {
+		raw, ok := changed[t.Field]
+		if !ok {
+			continue
+		}
+		value := strings.TrimSpace(string(raw))
+		var s string
+		if json.Unmarshal(raw, &s) == nil {
+			value = s
+		}
+		if value == t.Value {
+			fields, messages = append(fields, t.Field), append(messages, strings.TrimSpace(t.Message))
+		}
+	}
+	slices.Sort(fields)
+	return slices.Compact(fields), strings.Join(messages, "\n")
 }
 
 // entrySettingFields are the fields the assistant may read and change: scalars (a boolean, a number, a string with no
@@ -321,6 +353,11 @@ func (h *Manager) setEntrySettings(ctx context.Context, ext, contribution, id, f
 		key = e.fieldKey(field)
 	}
 	revision := e.revision
+	twice, risk := e.secondConfirmations(changed)
+	preview := h.extensionChangePreview(l, title, e.fields, e.values, after)
+	if len(twice) > 0 {
+		preview = nil // the card's own words carry the risk, whatever a client draws of a preview
+	}
 	names := slices.Sorted(func(yield func(string) bool) {
 		for k := range changed {
 			if !yield(k) {
@@ -331,12 +368,16 @@ func (h *Manager) setEntrySettings(ctx context.Context, ext, contribution, id, f
 	return &selfChange{
 		ownerOnly:      true,
 		summary:        strings.Join(lines, "\n"),
-		preview:        h.extensionChangePreview(l, title, e.fields, e.values, after),
-		proposalDigest: settingProposalDigest(key, "set", revision+"\x00"+string(beforeRaw), string(afterRaw)),
+		secondConfirm:  risk,
+		preview:        preview,
+		proposalDigest: settingProposalDigest(key, "set", revision+"\x00"+string(beforeRaw), string(afterRaw)+"\x00"+risk),
 		apply: func(ctx context.Context, _ map[string]string) (string, error) {
+			if len(twice) > 0 && !secondConfirmed(ctx) {
+				return "", fmt.Errorf("%w: this change takes two confirmations", approval.ErrNotApplied)
+			}
 			cctx, cancel := context.WithTimeout(ctx, entrySettingsSetTimeout)
 			defer cancel()
-			params := wire.EntrySettingsUpdateParams{Contribution: contribution, Entry: id, Revision: revision, Values: changed}
+			params := wire.EntrySettingsUpdateParams{Contribution: contribution, Entry: id, Revision: revision, Values: changed, SecondConfirmed: twice}
 			var res json.RawMessage
 			if err := h.entrySettingsCall(cctx, ext, entrySettingsSetMethod, params, &res); err != nil {
 				return "", entrySettingsError(err)

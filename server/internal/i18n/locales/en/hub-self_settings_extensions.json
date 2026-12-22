@@ -1,5 +1,7 @@
 {
   "title": "{name} settings",
+  "second_confirm_first": "Confirmation 1 of 2. Nothing is saved yet; a second card follows.",
+  "second_confirm_second": "Confirmation 2 of 2. Allowing this saves the change.",
   "enabled_title": "{name} status",
   "entry_title": "{entry} settings in {name}",
   "enabled_on": "Enabled",

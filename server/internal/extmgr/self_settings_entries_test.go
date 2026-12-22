@@ -28,8 +28,10 @@ type fakeEntrySettings struct {
 	refuse  *rpc.Error
 }
 
+const fakeRisk = "风险与护栏：不再每次问你"
+
 const fakeEntrySchema = `{"type":"object","properties":{
-	"assistant_control":{"type":"string","title":"助手指挥","oneOf":[{"const":"off","title":"关闭"},{"const":"read","title":"只读"},{"const":"confirm","title":"每次确认"}]},
+	"assistant_control":{"type":"string","title":"助手指挥","oneOf":[{"const":"off","title":"关闭"},{"const":"read","title":"只读"},{"const":"confirm","title":"每次确认"},{"const":"auto","title":"直接放行"}]},
 	"inbox":{"type":"boolean","title":"进收件箱"},
 	"display_name":{"type":"string","title":"名称","maxLength":80},
 	"api_token":{"type":"string","title":"令牌"},
@@ -43,12 +45,13 @@ func (f *fakeEntrySettings) call(_ context.Context, ext, method string, params, 
 	}
 	entry := func(id, title string) map[string]any {
 		return map[string]any{"id": id, "title": title, "revision": fmt.Sprint(f.rev), "schema": json.RawMessage(fakeEntrySchema),
-			"values": map[string]any{"assistant_control": f.level, "inbox": f.inbox, "display_name": title, "api_token": "never"}}
+			"values": map[string]any{"assistant_control": f.level, "inbox": f.inbox, "display_name": title, "api_token": "never"},
+			"second_confirmations": []any{map[string]any{"field": "assistant_control", "value": "auto", "message": fakeRisk}}}
 	}
 	var res any
 	switch method {
 	case entrySettingsListMethod:
-		if p := params.(wire.EntrySettingsListParams); p.Contribution != "accounts" {
+		if p := params.(wire.EntrySettingsListParams); p.Contribution != "accounts" || !p.SecondConfirmation {
 			return fmt.Errorf("contribution %q", p.Contribution)
 		}
 		res = map[string]any{"entries": []any{entry("a1", "工作号"), map[string]any{"id": "enabled", "title": "x", "revision": "1",
@@ -129,7 +132,7 @@ func TestEntrySettingsListAndGet(t *testing.T) {
 		}
 	}
 	got, err := h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"get","key":"extension.example-agents.a1"}`))
-	if err != nil || !strings.Contains(got, `- assistant_control ("助手指挥"): one of "off" (关闭), "read" (只读), "confirm" (每次确认); now "off"`) ||
+	if err != nil || !strings.Contains(got, `- assistant_control ("助手指挥"): one of "off" (关闭), "read" (只读), "confirm" (每次确认), "auto" (直接放行); now "off"`) ||
 		strings.Contains(got, "never") {
 		t.Fatalf("get: %v\n%s", err, got)
 	}
@@ -154,7 +157,7 @@ func TestEntrySettingsSetAsksTheOwner(t *testing.T) {
 	set := func(key, value string) (string, error) {
 		return h.toolPersonaSettings(ctx, "server", "s1", json.RawMessage(`{"action":"set","key":"`+key+`","value":`+value+`}`))
 	}
-	for _, bad := range [][2]string{{"extension.example-agents.a1", `{"assistant_control":"auto"}`}, {"extension.example-agents.a1", `{"api_token":"x"}`},
+	for _, bad := range [][2]string{{"extension.example-agents.a1", `{"assistant_control":"everything"}`}, {"extension.example-agents.a1", `{"api_token":"x"}`},
 		{"extension.example-agents.a1", `{"inbox":null}`}, {"extension.example-agents.a1", `true`}, {"extension.example-agents.a1.inbox", `"yes"`}} {
 		if _, err := set(bad[0], bad[1]); err == nil {
 			t.Errorf("%s = %s: no error", bad[0], bad[1])

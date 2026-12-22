@@ -214,7 +214,10 @@ type selfChange struct {
 	// ownerOnly: only the owner's own answer applies it (approval.Operation.OwnerOnly): no autonomous or durable
 	// cardless approval, whatever the orchestration policy (entry settings, self_settings_entries.go).
 	ownerOnly bool
-	apply     func(ctx context.Context, values map[string]string) (string, error)
+	// secondConfirm, when set, is what the owner agrees to on two cards, one after the other, before apply runs
+	// (self_settings_second_confirm.go).
+	secondConfirm string
+	apply         func(ctx context.Context, values map[string]string) (string, error)
 }
 
 type settingPreview struct {
@@ -613,13 +616,7 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 	if connector.HasRepeatedField(args) {
 		return "", errors.New("duplicate setting argument")
 	}
-	var a struct {
-		GrantScope bool            `json:"grant_scope"`
-		Action     string          `json:"action"`
-		Key        string          `json:"key"`
-		Value      json.RawMessage `json:"value"`
-		ID         string          `json:"id"`
-	}
+	var a settingArgs
 	if err := json.Unmarshal(args, &a); err != nil {
 		return "", fmt.Errorf("invalid arguments: %w", err)
 	}
@@ -653,6 +650,25 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 	if change.apply == nil {
 		return change.summary, nil // nothing to change
 	}
+	if change.secondConfirm != "" {
+		return h.askSettingTwice(ctx, machineID, sessionID, a, s, change)
+	}
+	outcome, err := h.askSetting(ctx, machineID, sessionID, a, s, change, onlyCard)
+	return outcome.Text, err
+}
+
+// settingArgs are persona_settings' arguments.
+type settingArgs struct {
+	GrantScope bool            `json:"grant_scope"`
+	Action     string          `json:"action"`
+	Key        string          `json:"key"`
+	Value      json.RawMessage `json:"value"`
+	ID         string          `json:"id"`
+}
+
+// askSetting shows change's card and applies it once allowed. step says which card of the change it is: the first of
+// two only notes the owner's answer (self_settings_second_confirm.go).
+func (h *Manager) askSetting(ctx context.Context, machineID, sessionID string, a settingArgs, s *selfSetting, change *selfChange, step cardStep) (approval.Outcome, error) {
 	sensitive := isSensitiveSettingKey(s.key) || hasSecretField(change.fields) || (change.preview != nil && change.preview.redacted)
 	shown := settingCardToolInput(s.key, s.title, a.Action, a.Value, change.preview, sensitive)
 	ix := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machineID, SessionID: sessionID, Kind: proto.IxPermission,
@@ -728,10 +744,24 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 					return "", fmt.Errorf("%s was left empty on the phone: nothing changed", f.Label)
 				}
 			}
+			switch step {
+			case firstCard:
+				return h.noteFirstConfirm(machineID, sessionID, s.key, expectedDigest, r)
+			case secondCard:
+				if !ownerAnswered(r) {
+					return "", fmt.Errorf("%w: owner confirmation is required", approval.ErrNotApplied)
+				}
+				ctx = withSecondConfirmed(ctx)
+			}
 			return fresh.apply(ctx, r.Values)
 		},
 	}
 	op.OwnerOnly = change.ownerOnly
+	if step != onlyCard {
+		// Neither card outlives this process: a restart in between saves nothing and starts over.
+		op.Durable = nil
+		ix.Summary = secondConfirmSummary(h.userLang(), change, step)
+	}
 	if change.runtime != nil && a.Action == "set" && !sensitive {
 		op.ExtensionConfig = change.runtime
 	}
@@ -751,10 +781,9 @@ func (h *Manager) personaSettings(ctx context.Context, machineID, sessionID stri
 			op.Durable = nil
 		}
 	} else if a.GrantScope {
-		return "", errors.New("grant scope requires an individual boolean extension switch")
+		return approval.Outcome{}, errors.New("grant scope requires an individual boolean extension switch")
 	}
-	outcome, err := h.waitPrepared(ctx, ix, op)
-	return outcome.Text, err
+	return h.waitPrepared(ctx, ix, op)
 }
 
 // passwordGuide is guide's text for email (mailwire.Service.PasswordGuide), "" without one.

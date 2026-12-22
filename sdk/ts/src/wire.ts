@@ -13313,6 +13313,24 @@ export interface EntrySetting {
   schema: Record<string, unknown>;
   /** The current value of each field, by name. */
   values: Record<string, unknown>;
+  /**
+   * The options the owner has to confirm twice, each with its risk. Only for a manager that said second_confirmation
+   * in the list's params.
+   */
+  second_confirmations?: EntrySecondConfirmation[];
+}
+
+/**
+ * One option of one field that takes two confirmations: a change to it shows two cards one after the other, both with
+ * message, and is sent only after the owner allowed both. Changing the field to another value keeps the one card.
+ */
+export interface EntrySecondConfirmation {
+  /** The field's name in schema. */
+  field: string;
+  /** The option: a string field's value, or a boolean's or number's JSON text (true, 5). */
+  value: string;
+  /** What the owner agrees to: the risk and what still guards them, in the owner's language. */
+  message: string;
 }
 
 /**
@@ -13326,6 +13344,10 @@ export interface EntrySettingsListParams {
    * default.
    */
   locale?: string;
+  /**
+   * True when this manager keeps second_confirmations. An older one never says it, and sends no second_confirmed.
+   */
+  second_confirmation?: boolean;
 }
 
 export interface EntrySettingsListResult {
@@ -13343,6 +13365,12 @@ export interface EntrySettingsUpdateParams {
   revision: string;
   /** The fields to change, by name. */
   values: Record<string, unknown>;
+  /**
+   * The fields whose new value the owner confirmed on two cards. The manager fills it, never the assistant. An option
+   * that needs two confirmations and is not named here must be refused (invalid): that is a manager that shows one
+   * card.
+   */
+  second_confirmed?: string[];
 }
 
 export interface EntrySettingsUpdateResult {

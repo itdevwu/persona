@@ -390,6 +390,9 @@ type Manager struct {
 	droppedWait time.Duration
 	// entrySettingsCallHook replaces the extension call of entry settings in tests (self_settings_entries.go).
 	entrySettingsCallHook entrySettingsCaller
+
+	// firstConfirms are the first of two cards the owner allowed (self_settings_second_confirm.go).
+	firstConfirms firstConfirms
 }
 
 // New is the manager of opts; nothing runs until Run.
