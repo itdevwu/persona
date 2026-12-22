@@ -192,9 +192,9 @@ function useFreshRead(read: readonly Todo[], reread: ((signal: AbortSignal) => P
   return fresh && fresh.base === read ? fresh.rows : read;
 }
 
-/** The read rows, each brought up to date by the store's live copy when it has one (withLive), plus the tasks the store
- *  has seen this conversation start or supervise since the read (in the address's direction, when it names one): the
- *  page keeps up while it is open. A row leaves when the page's re-read leaves it out, or at once when the hub says it
+/** The read rows, each brought up to date by the store's live copy when it has one (withLive), plus the To-dos rows the
+ *  store has seen this conversation start or supervise since the read (in the address's direction, when it names one;
+ *  never a Core summary, whose origin only names its direction): the page keeps up while it is open. A row leaves when the page's re-read leaves it out, or at once when the hub says it
  *  is gone (404); a row the store stops listing stays, since the store may only have failed to read it. */
 function useLiveRows(read: readonly Todo[], conversation: string, direction: string | undefined, manager: string): Todo[] {
   const todos = useStore((s) => s.todos);
@@ -211,6 +211,9 @@ function useLiveRows(read: readonly Todo[], conversation: string, direction: str
     const seen = new Set(read.map((row) => row.id));
     for (const todo of live.values()) {
       if (seen.has(todo.id) || gone[todo.id]) continue;
+      // a Core summary's origin is its resolved direction (taskSummaryToTodo), no tie to this conversation: the page's
+      // own re-read brings in the tasks the conversation starts
+      if (corePhase(todo) !== undefined) continue;
       if (direction && (todo.effective_direction_id || todo.direction_id) !== direction) continue;
       // the same ties TodoLinkList keeps for a hub without the related read
       if (todo.origin === conversation || todo.conversation_id === conversation || todo.supervision?.supervisor === conversation) rows.push(todo);

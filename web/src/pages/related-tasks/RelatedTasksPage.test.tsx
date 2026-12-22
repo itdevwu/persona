@@ -166,6 +166,13 @@ describe("a conversation's All tasks page (#32798)", () => {
     expect(row.textContent).toContain("Run the checks");
   });
 
+  it("joins no Core summary on its own: its origin is its direction, and the page's re-read brings in new tasks", async () => {
+    getState().todos = [summary("filed", "File the receipts", "working", { effective_direction_id: conversation as never }), todo("later", "Write the notes")];
+    expect(getState().todos[0].origin).toBe(conversation);
+    await draw([going]);
+    expect(titles()).toEqual(["going", "later"]);
+  });
+
   it("files Needs you as the Tasks page does: a task waiting for the owner's check and a quiet decision both count", async () => {
     const check = todo("check", "Check the release notes", { view: working(0) });
     const quiet = todo("quiet", "Pick a font", { quiet: true, view: { phase: "needs_you", section: "can_wait", reason: "owner_decides", rank: 0 } });

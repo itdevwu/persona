@@ -5,6 +5,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
+import { ApiError } from "../../lib/api";
 import { DOUBLE_PRESS_MS } from "../../lib/click-intent";
 import { parseOutlineAnswer, parseOutlineNode, type OutlineAnswer, type OutlineClient, type OutlineNodeEdit, type OutlineQuery } from "../../lib/overview-outline";
 import { DirectionOutline, type DirectionOutlineProps } from "./DirectionOutline";
@@ -196,7 +197,7 @@ describe("dragging by the ⋮⋮ handle", () => {
 
   it("takes the new group back and reads again when the split's move is refused", async () => {
     const f = fakeClient();
-    f.client.edit = vi.fn(async () => { throw new Error("refused"); }) as never;
+    f.client.edit = vi.fn(async () => { throw new ApiError(409, "refused", { code: "conflict" }); }) as never;
     await render({ client: f.client });
     await down("b");
     await over(rowOf("a"));
@@ -430,5 +431,186 @@ describe("change fences (review follow-ups)", () => {
     const reads = f.queries.length;
     await act(async () => { answers[1]!.ok(); });
     expect(f.queries.length).toBe(reads + 1); // the outline is read once the newer rename has landed
+  });
+});
+
+describe("review follow-ups of Phase 3", () => {
+  const byText = (sel: string, text: string) => [...host.querySelectorAll<HTMLElement>(sel)].find((b) => b.textContent === text) ?? null;
+  const mergeG1 = async () => {
+    await press(q('[data-outline-drop-id="g1"] [data-outline-group-merge]'));
+    await press(byText("[data-outline-merge-form] button", "Merge"));
+  };
+  const splitB = async () => {
+    await down("b");
+    await over(rowOf("a"));
+    await over(q('[data-outline-drop="new"]'));
+    await up();
+  };
+  /** d1 in Cleared: g1 holds s1 (whose rows are all cleared) and the cleared row y. */
+  const clearedOfG1 = () => parseOutlineAnswer({ group_by: "direction", view: "cleared", today: "2026-12-22",
+    sections: [{ key: "d1", nodes: [
+      { id: "g1", direction_id: "d1", kind: "group", title: "Group one", sort_order: 0, children: [
+        { id: "s1", direction_id: "d1", kind: "subgroup", title: "Sub", sort_order: 5, children: [leaf("x", 0, { cleared_at: "2026-12-21T10:00:00Z" })] },
+        leaf("y", 6, { cleared_at: "2026-12-21T10:00:00Z" }),
+      ] },
+    ] }],
+    counts: { all: 4, unread: 4, read: 0, active_blocked: 0, cleared: 2 } });
+  /** The answer by view, recording every query. */
+  const byView = (f: ReturnType<typeof fakeClient>, of: (q: OutlineQuery) => OutlineAnswer | Promise<OutlineAnswer>) => {
+    f.client.list = vi.fn(async (query: OutlineQuery) => { f.queries.push(query); return of(query); }) as never;
+  };
+
+  it("moves the children All leaves out (a subgroup of cleared rows, a cleared row) into the target before clearing the source", async () => {
+    const f = fakeClient();
+    byView(f, (query) => {
+      if (query.view !== "cleared") return answer();
+      f.calls.push("read cleared");
+      return clearedOfG1();
+    });
+    await render({ client: f.client });
+    await mergeG1();
+    // Cleared is read before any move, then the drawn children, the hidden ones, and last the source is cleared.
+    expect(f.calls.slice(0, 7)).toEqual(["read cleared", "edit a", "edit b", "edit c", "edit s1", "edit y", "clear g1"]);
+    expect(f.queries.find((query) => query.view === "cleared")).toMatchObject({ direction: "d1", view: "cleared", groupBy: "direction" });
+    expect(f.edits.slice(3)).toMatchObject([
+      { id: "s1", edit: { parentId: "g2", sortOrder: 4 * OUTLINE_SORT_STEP } },
+      { id: "y", edit: { parentId: "g2", sortOrder: 5 * OUTLINE_SORT_STEP } },
+    ]);
+    expect(f.edits[3]!.edit.kind).toBeUndefined();
+    expect(q('[role="alert"]')).toBeNull();
+  });
+
+  it("changes nothing when Cleared cannot be read, and puts the groups back", async () => {
+    const f = fakeClient();
+    byView(f, (query) => { if (query.view === "cleared") throw new Error("offline"); return answer(); });
+    await render({ client: f.client });
+    await mergeG1();
+    expect(f.calls).toEqual([]); // nothing moved and nothing cleared: no half-applied merge on the hub
+    expect(leavesOf("g1")).toEqual(["a", "b", "c"]);
+    expect(q('[role="alert"]')).not.toBeNull();
+    expect(f.queries.at(-1)?.view).toBe("all"); // read again
+  });
+
+  it("does not clear the source when a hidden child cannot be moved", async () => {
+    const f = fakeClient();
+    byView(f, (query) => (query.view === "cleared" ? clearedOfG1() : answer()));
+    const edit = f.client.edit;
+    f.client.edit = vi.fn(async (id: string, e: OutlineNodeEdit, m?: string) => {
+      if (id === "y") throw new Error("refused");
+      return edit(id, e, m);
+    }) as never;
+    await render({ client: f.client });
+    await mergeG1();
+    expect(f.calls).toEqual(["edit a", "edit b", "edit c", "edit s1"]);
+    expect(q('[role="alert"]')).not.toBeNull();
+  });
+
+  /** All: g1 (a, b, c), g2 (d); any other query: only g9 (z). */
+  const otherAnswer = () => parseOutlineAnswer({ group_by: "direction", view: "unread", today: "2026-12-22",
+    sections: [{ key: "d1", nodes: [{ id: "g9", direction_id: "d1", kind: "group", title: "Other", sort_order: 0, children: [leaf("z", 0)] }] }],
+    counts: { all: 1, unread: 1, read: 0, active_blocked: 0, cleared: 0 } });
+
+  for (const [name, change, props] of [
+    ["view", () => press(q('[data-outline-view="unread"]')), {}],
+    ["grouping", () => press(byText("[aria-pressed]", "By day")), {}],
+    ["scope", () => press(byText("[aria-pressed]", "Show all")), { place: "main-chat" as const, direction: "d1" }],
+  ] as const) {
+    it(`never draws the old tree back over a new ${name} when a pending move is refused and the read fails`, async () => {
+      const f = fakeClient();
+      let refuse!: () => void;
+      let readFails = false;
+      byView(f, () => {
+        if (readFails) throw new Error("offline");
+        const first = f.queries.length === 1;
+        return first ? answer(name === "scope" ? { group_by: "day" } : {}) : otherAnswer();
+      });
+      f.client.edit = vi.fn(() => new Promise((_, reject) => { refuse = () => reject(new Error("refused")); })) as never;
+      await render({ client: f.client, ...props });
+      if (name === "scope") {
+        await key(handle("c"), "ArrowUp");
+      } else {
+        await down("c");
+        await over(rowOf("a"), 0.25);
+        await up();
+      }
+      await change();
+      expect(q('[data-outline-node="z"]')).not.toBeNull();
+      readFails = true;
+      await act(async () => { refuse(); });
+      expect(q('[data-outline-node="a"]')).toBeNull();
+      expect(q('[data-outline-node="z"]')).not.toBeNull();
+      expect(q('[role="alert"]')).not.toBeNull();
+    });
+  }
+
+  it("does not draw the old view back when a new group made while switching to All is refused", async () => {
+    const f = fakeClient();
+    let readFails = false;
+    byView(f, (query) => { if (readFails) throw new Error("offline"); return query.view === "all" ? otherAnswer() : answer(); });
+    let refuse!: () => void;
+    f.client.add = vi.fn(() => new Promise((_, reject) => { refuse = () => reject(new Error("refused")); })) as never;
+    await render({ client: f.client, place: "direction-detail", direction: "d1" });
+    await press(q('[data-outline-view="unread"]'));
+    expect(q('[data-outline-node="a"]')).not.toBeNull();
+    await press(q("[data-outline-new-group]"));
+    await typeInto(q<HTMLInputElement>("[data-outline-new-group-form] input")!, "Later");
+    await act(async () => { q<HTMLFormElement>("[data-outline-new-group-form]")!.requestSubmit(); });
+    expect(q('[data-outline-node="z"]')).not.toBeNull();
+    readFails = true;
+    await act(async () => { refuse(); });
+    expect(q('[data-outline-node="a"]')).toBeNull();
+    expect(q('[data-outline-node="z"]')).not.toBeNull();
+  });
+
+  /** After the split's move failed: d1 with new-g holding b (saved) or empty (not saved). */
+  const afterSplit = (saved: boolean) => parseOutlineAnswer({ group_by: "direction", view: "all", today: "2026-12-22",
+    sections: [{ key: "d1", nodes: [
+      { id: "g1", direction_id: "d1", kind: "group", title: "Group one", sort_order: 0, children: saved ? [leaf("a", 0), leaf("c", 2)] : [leaf("a", 0), leaf("b", 1), leaf("c", 2)] },
+      { id: "g2", direction_id: "d1", kind: "group", title: "Group two", sort_order: 1, children: [leaf("d", 0)] },
+      { id: "new-g", direction_id: "d1", kind: "group", title: "Item b", sort_order: 2, children: saved ? [leaf("b", 0)] : [] },
+    ] }],
+    counts: { all: 4, unread: 4, read: 0, active_blocked: 0, cleared: 0 } });
+
+  it("clears the new group at once when the hub refused the split's move (4xx), without reading first", async () => {
+    const f = fakeClient();
+    f.client.edit = vi.fn(async () => { throw new ApiError(404, "not found", { code: "not_found" }); }) as never;
+    await render({ client: f.client });
+    await splitB();
+    expect(f.calls).toEqual(["add group Item b", "clear new-g"]);
+    expect(f.queries.length).toBe(2); // the first read and the one after the refusal
+    expect(q('[role="alert"]')).not.toBeNull();
+  });
+
+  for (const [name, error] of [["a 5xx", new ApiError(502, "bad gateway", {}, false)], ["a lost connection", new TypeError("Failed to fetch")]] as const) {
+    it(`keeps a split that was saved although its answer was ${name}: nothing cleared, no alert`, async () => {
+      const f = fakeClient();
+      f.client.edit = vi.fn(async () => { f.set(afterSplit(true)); throw error; }) as never;
+      await render({ client: f.client });
+      await splitB();
+      expect(f.calls).toEqual(["add group Item b"]);
+      expect(f.queries[1]).toMatchObject({ direction: "d1", view: "all", groupBy: "direction" });
+      expect(q('[role="alert"]')).toBeNull();
+      expect(leavesOf("new-g")).toEqual(["b"]);
+    });
+  }
+
+  it("clears the new group after a 5xx once a read shows it empty and the row still where it was", async () => {
+    const f = fakeClient();
+    f.client.edit = vi.fn(async () => { f.set(afterSplit(false)); throw new ApiError(500, "internal", { code: "internal" }); }) as never;
+    await render({ client: f.client });
+    await splitB();
+    expect(f.calls).toEqual(["add group Item b", "clear new-g"]);
+    expect(q('[role="alert"]')).not.toBeNull();
+  });
+
+  it("clears nothing after a 5xx when the read that would tell also fails", async () => {
+    const f = fakeClient();
+    let readFails = false;
+    byView(f, () => { if (readFails) throw new Error("offline"); return answer(); });
+    f.client.edit = vi.fn(async () => { readFails = true; throw new ApiError(503, "unavailable", {}, false); }) as never;
+    await render({ client: f.client });
+    await splitB();
+    expect(f.calls).toEqual(["add group Item b"]);
+    expect(q('[role="alert"]')).not.toBeNull();
   });
 });

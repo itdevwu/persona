@@ -199,3 +199,22 @@ export function planOutlineMerge(sections: readonly OutlineSection[], source: st
   const nodes = mapNodes(removeNode(sections[from.section]!.nodes, source), (n) => (n.id === target ? { ...n, children: [...n.children, ...moved] } : n));
   return { steps, sections: sections.map((s, i) => (i === from.section ? { ...s, nodes } : s)) };
 }
+
+/** The rest of a merge: the children of source that All does not draw (a subgroup whose rows are all cleared, a row
+ *  cleared itself), read from the Cleared view of source's direction, each moved to the end of target after the
+ *  ones plan moves, so clearing source afterwards takes none of them along. */
+export function planOutlineMergeRest(plan: OutlineMovePlan, cleared: readonly OutlineSection[], source: string, target: string): OutlineEditStep[] {
+  const from = locateOutlineNode(cleared, source);
+  if (!from) return [];
+  const moved = new Set(plan.steps.map((s) => s.id));
+  const to = locateOutlineNode(plan.sections, target);
+  let last = to?.node.children.reduce((m, n) => Math.max(m, n.sortOrder), -OUTLINE_SORT_STEP) ?? -OUTLINE_SORT_STEP;
+  for (const s of plan.steps) if (s.edit.sortOrder !== undefined) last = Math.max(last, s.edit.sortOrder);
+  return from.node.children.filter((n) => !moved.has(n.id)).map((n): OutlineEditStep => {
+    last += OUTLINE_SORT_STEP;
+    const edit: OutlineNodeEdit = { parentId: target, sortOrder: last };
+    const kind = kindAt(n, target);
+    if (kind !== n.kind) edit.kind = kind;
+    return { id: n.id, edit };
+  });
+}

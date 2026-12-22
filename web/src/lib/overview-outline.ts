@@ -2,7 +2,7 @@
 // The manager owns every rule (which tab a row is in, read at the current revision, day buckets, counts); the web
 // only reads the answer and asks for changes. Parsing is tolerant: the optional timestamps (acked_at, cleared_at,
 // updated_at) may be absent, null or "" (the wire is moving to omitzero), and every one of those means "not set".
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { chosenManager, stampedHeaders } from "./manager-choice";
 
 export const OUTLINE_PATH = "/assistant/overview-outline";
@@ -281,6 +281,12 @@ export const outlineClient = {
 };
 
 export type OutlineClient = typeof outlineClient;
+
+/** A write the hub refused before saving anything: its own answer with a 4xx status. A lost answer, a timeout (408),
+ *  a proxy's page or a 5xx may come after the write was saved. */
+export function outlineRefusedBeforeCommit(e: unknown): boolean {
+  return e instanceof ApiError && e.isJson && e.status >= 400 && e.status < 500 && e.status !== 408;
+}
 
 export function isOutlineLeaf(n: Pick<OutlineNode, "kind">): boolean {
   return n.kind === "question" || n.kind === "task_ref";

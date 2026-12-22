@@ -6,6 +6,7 @@ import {
   OUTLINE_SORT_STEP,
   outlineMergeTargets,
   planOutlineMerge,
+  planOutlineMergeRest,
   planOutlineMove,
   planOutlineStep,
   withOutlineGroup,
@@ -159,5 +160,30 @@ describe("merging groups", () => {
 
   it("refuses a target inside the source", () => {
     expect(planOutlineMerge(tree(), "g1", "s1")).toBeNull();
+  });
+});
+
+describe("planOutlineMergeRest", () => {
+  const all = () => sections({ key: "d1", nodes: [group("g1", 0, [leaf("a", 0)]), group("g2", 1, [leaf("d", 10)])] });
+  const cleared = () => sections({ key: "d1", nodes: [group("g1", 0, [
+    leaf("a", 0, { cleared_at: "2026-12-21T10:00:00Z" }),
+    group("s1", 3, [leaf("x", 0, { cleared_at: "2026-12-21T10:00:00Z" })], { kind: "subgroup" }),
+    group("h", 4, [leaf("y", 0, { cleared_at: "2026-12-21T10:00:00Z" })]),
+    leaf("z", 5, { cleared_at: "2026-12-21T10:00:00Z" }),
+  ])] });
+
+  it("moves every child of source the plan does not, after the moved ones, a group among them as a subgroup", () => {
+    const plan = planOutlineMerge(all(), "g1", "g2")!;
+    expect(plan.steps).toEqual([{ id: "a", edit: { parentId: "g2", sortOrder: 10 + OUTLINE_SORT_STEP } }]);
+    expect(planOutlineMergeRest(plan, cleared(), "g1", "g2")).toEqual([
+      { id: "s1", edit: { parentId: "g2", sortOrder: 10 + 2 * OUTLINE_SORT_STEP } },
+      { id: "h", edit: { parentId: "g2", sortOrder: 10 + 3 * OUTLINE_SORT_STEP, kind: "subgroup" } },
+      { id: "z", edit: { parentId: "g2", sortOrder: 10 + 4 * OUTLINE_SORT_STEP } },
+    ]);
+  });
+
+  it("moves nothing when Cleared does not hold source", () => {
+    const plan = planOutlineMerge(all(), "g1", "g2")!;
+    expect(planOutlineMergeRest(plan, sections({ key: "d1", nodes: [] }), "g1", "g2")).toEqual([]);
   });
 });
