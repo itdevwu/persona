@@ -191,8 +191,13 @@ jobs:
       - name: Desktop dependency audit
         run: npm --prefix desktop audit --audit-level=high
 
-      - name: Desktop privacy scan (extended budget)
-        run: timeout 420 python3 scripts/privacy_check.py
+      # The tagged source's scripts/ci/desktop.sh hard-codes a 120s privacy
+      # budget that the grown full-tree scan exceeds on cold macOS runners
+      # (release run 51000225772 job 157452192131 timed out at 120s; the same
+      # scan is clean at ~304s). Run the SAME strict scanner directly; the job's
+      # 120-minute cap is the outer bound. macOS has no GNU `timeout` binary.
+      - name: Desktop privacy scan (full tree)
+        run: python3 scripts/privacy_check.py
 
       - name: Build signed and notarized universal packages
         env:
