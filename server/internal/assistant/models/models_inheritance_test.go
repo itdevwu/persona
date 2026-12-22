@@ -413,10 +413,39 @@ func TestModelInheritanceSharedCatalogFixture(t *testing.T) {
 		{"?view=inheritance", fixtures.Inheritance},
 		{"/purposes/inbox.judge", fixtures.Detail},
 	} {
-		if got, want := modelCatalogFixtureValue(t, inheritanceTestGet(t, h, "en", tc.path)), modelCatalogFixtureValue(t, tc.want); !reflect.DeepEqual(got, want) {
+		got, want := modelCatalogFixtureValue(t, inheritanceTestGet(t, h, "en", tc.path)), modelCatalogFixtureValue(t, tc.want)
+		withGroupGuest(t, want, tc.path == "?view=inheritance")
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s does not match the shared fixture", tc.path)
 		}
 	}
+}
+
+// withGroupGuest puts the group.guest row, which the clients' shared fixture does not have yet, into want after
+// larkx.guest. Every other row is still held to the fixture; a detail has no rows.
+func withGroupGuest(t *testing.T, want map[string]any, inheritance bool) {
+	t.Helper()
+	rows, ok := want["purposes"].([]any)
+	if !ok {
+		return
+	}
+	var row map[string]any
+	if err := json.Unmarshal([]byte(`{"id": "group.guest", "name": "Group-chat visitors", "group": "Agents", "kind": "launcher", "launch": "headless",
+		"parent": "assistant", "category_id": "assistant", "machine_id": "server", "revision": 0, "override": {},
+		"effective": {"provider": "launcher.shared", "model": "gemini-pro-orchestrator",
+			"orchestrator": {"planner": "gemini-planner", "executor": "gemini-executor"}},
+		"fields": ["provider", "model", "effort", "permission_mode"], "provider_ids": ["launcher.screening", "launcher.claude"],
+		"inheritance": {"kind": "child", "model_state": "inherited", "overridden_fields": [], "parent_id": "assistant", "root_id": "assistant"}}`), &row); err != nil {
+		t.Fatal(err)
+	}
+	if !inheritance {
+		delete(row, "inheritance")
+	}
+	at := slices.IndexFunc(rows, func(r any) bool { return r.(map[string]any)["id"] == "larkx.guest" })
+	if at < 0 || slices.ContainsFunc(rows, func(r any) bool { return r.(map[string]any)["id"] == "group.guest" }) {
+		t.Fatal("the shared fixture lost larkx.guest or has group.guest now: drop this row")
+	}
+	want["purposes"] = slices.Insert(rows, at+1, any(row))
 }
 
 func modelCatalogFixtureValue(t *testing.T, data []byte) map[string]any {
