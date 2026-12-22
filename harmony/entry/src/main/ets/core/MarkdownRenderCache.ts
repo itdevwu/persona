@@ -31,19 +31,64 @@ export interface MarkdownRenderJobSpec {
   readonly points: number;
 }
 
+function decodeNextPercentLayer(value: string): string {
+  return value.replace(/(?:%[0-9a-fA-F]{2})+/g, (chunk: string): string => {
+    try {
+      return decodeURIComponent(chunk);
+    } catch (_) {
+      return chunk.replace(/%[0-9a-fA-F]{2}/g, (single: string): string => {
+        const code = parseInt(single.slice(1), 16);
+        return code < 0x80 ? String.fromCharCode(code) : single;
+      });
+    }
+  });
+}
+
+function isSafeRawfilePath(rawTail: string): boolean {
+  if (!rawTail || /[\u0000-\u001f\u007f\s\\]/.test(rawTail)) return false;
+  const rawPath = rawTail.split(/[?#]/)[0];
+  if (!rawPath) return false;
+  const rawSegments = rawPath.split('/');
+  for (let i = 0; i < rawSegments.length; i++) {
+    const seg = rawSegments[i];
+    if (seg === '..' || seg === '.') return false;
+    let decodedSeg: string;
+    try {
+      decodedSeg = decodeURIComponent(seg);
+    } catch (_) {
+      return false;
+    }
+    if (decodedSeg.includes('/') || decodedSeg.includes('\\')) return false;
+  }
+  let current: string;
+  try {
+    current = decodeURIComponent(rawPath);
+  } catch (_) {
+    return false;
+  }
+  for (let pass = 0; pass < 4; pass++) {
+    if (/[\u0000-\u001f\u007f\s\\]/.test(current)) return false;
+    const parts = current.split('/');
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] === '..' || parts[i] === '.') return false;
+    }
+    const next = decodeNextPercentLayer(current);
+    if (next === current) return true;
+    current = next;
+  }
+  return false;
+}
+
 export function isAllowedMarkdownRenderUrl(rawUrl: string): boolean {
   const trimmed = (rawUrl || '').trim();
-  if (!trimmed) return false;
+  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return false;
   const lower = trimmed.toLowerCase();
   if (lower === 'about:blank') return true;
   if (lower.startsWith('data:')) {
     return lower.startsWith('data:image/') || lower.startsWith('data:font/') || lower.startsWith('data:application/font');
   }
   if (lower.startsWith('resource://rawfile/')) {
-    const tail = trimmed.slice('resource://rawfile/'.length);
-    if (!tail || /[\u0000-\u001f\u007f\\]/.test(tail)) return false;
-    const segments = tail.split('/');
-    return !segments.some((part: string) => part === '..' || part === '.');
+    return isSafeRawfilePath(trimmed.slice('resource://rawfile/'.length));
   }
   return false;
 }
@@ -52,12 +97,20 @@ function encodeUtf8Bytes(input: string): Uint8Array {
   const out: number[] = [];
   for (let i = 0; i < input.length; i++) {
     let cp = input.charCodeAt(i);
-    if (cp >= 0xd800 && cp <= 0xdbff && i + 1 < input.length) {
-      const next = input.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
-        i++;
+    if (cp >= 0xd800 && cp <= 0xdbff) {
+      if (i + 1 < input.length) {
+        const next = input.charCodeAt(i + 1);
+        if (next >= 0xdc00 && next <= 0xdfff) {
+          cp = 0x10000 + ((cp - 0xd800) << 10) + (next - 0xdc00);
+          i++;
+        } else {
+          cp = 0xfffd;
+        }
+      } else {
+        cp = 0xfffd;
       }
+    } else if (cp >= 0xdc00 && cp <= 0xdfff) {
+      cp = 0xfffd;
     }
     if (cp < 0x80) {
       out.push(cp);
@@ -245,6 +298,16 @@ export function extractMermaidSummary(source: string): string {
   return lines[0] || 'mermaid';
 }
 
+export function normalizedRenderByteCost(cost: number): number {
+  if (!Number.isFinite(cost)) return 0;
+  return Math.max(1, Math.ceil(cost));
+}
+
+export interface RenderCacheStoreResult {
+  readonly admitted: boolean;
+  readonly evictedKeys: string[];
+}
+
 interface PendingJobRecord {
   readonly spec: MarkdownRenderJobSpec;
   readonly waiters: Set<string>;
@@ -252,6 +315,7 @@ interface PendingJobRecord {
 
 export class MarkdownRenderMemoryCache {
   private readonly entries = new Map<string, MarkdownRenderEntry>();
+  private readonly entryCosts = new Map<string, number>();
   private readonly failures = new Map<string, string>();
   private readonly jobs = new Map<string, PendingJobRecord>();
   private readonly waiting: string[] = [];
@@ -261,8 +325,8 @@ export class MarkdownRenderMemoryCache {
   private readonly maxFailures: number;
 
   constructor(maxBytes: number = 48 * 1024 * 1024, maxFailures: number = 256) {
-    this.maxBytes = maxBytes;
-    this.maxFailures = maxFailures;
+    this.maxBytes = Number.isFinite(maxBytes) ? Math.max(0, Math.floor(maxBytes)) : 0;
+    this.maxFailures = Number.isFinite(maxFailures) ? Math.max(0, Math.floor(maxFailures)) : 0;
   }
 
   getCached(key: string): MarkdownRenderEntry | undefined {
@@ -273,33 +337,109 @@ export class MarkdownRenderMemoryCache {
     return hit;
   }
 
+  peekCached(key: string): MarkdownRenderEntry | undefined {
+    return this.entries.get(key);
+  }
+
   getFailure(key: string): string | undefined {
     return this.failures.get(key);
   }
 
   storeSuccess(entry: MarkdownRenderEntry): void {
-    const prev = this.entries.get(entry.key);
-    if (prev) {
-      this.totalBytes = Math.max(0, this.totalBytes - prev.byteCost);
-      this.entries.delete(entry.key);
-    }
+    this.storeSuccessChecked(entry);
+  }
+
+  storeSuccessChecked(entry: MarkdownRenderEntry): RenderCacheStoreResult {
+    const evictedKeys: string[] = [];
     this.failures.delete(entry.key);
-    const cost = Math.max(1, entry.byteCost);
+    const cost = normalizedRenderByteCost(entry.byteCost);
+    if (this.maxBytes <= 0) {
+      this.entries.forEach((_value: MarkdownRenderEntry, key: string): void => {
+        evictedKeys.push(key);
+      });
+      this.entries.clear();
+      this.entryCosts.clear();
+      this.totalBytes = 0;
+      return { admitted: false, evictedKeys };
+    }
+    if (cost <= 0 || cost > this.maxBytes) {
+      if (this.entries.has(entry.key)) {
+        const oldCost = this.entryCosts.get(entry.key) ?? 1;
+        this.entries.delete(entry.key);
+        this.entryCosts.delete(entry.key);
+        this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+        if (this.entries.size === 0) this.totalBytes = 0;
+        evictedKeys.push(entry.key);
+      }
+      return { admitted: false, evictedKeys };
+    }
+    if (this.entries.has(entry.key)) {
+      const oldCost = this.entryCosts.get(entry.key) ?? 1;
+      this.entries.delete(entry.key);
+      this.entryCosts.delete(entry.key);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      if (this.entries.size === 0) this.totalBytes = 0;
+    }
     while (this.entries.size > 0 && this.totalBytes + cost > this.maxBytes) {
-      const oldestKey = this.entries.keys().next().value as string | undefined;
-      if (!oldestKey) break;
-      const oldest = this.entries.get(oldestKey);
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      const oldestKey = oldest.value as string;
+      const oldCost = this.entryCosts.get(oldestKey) ?? 1;
       this.entries.delete(oldestKey);
-      if (oldest) this.totalBytes = Math.max(0, this.totalBytes - oldest.byteCost);
+      this.entryCosts.delete(oldestKey);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      evictedKeys.push(oldestKey);
     }
     this.entries.set(entry.key, entry);
+    this.entryCosts.set(entry.key, cost);
     this.totalBytes += cost;
+    return { admitted: true, evictedKeys };
+  }
+
+  storeSuccessEvicting(entry: MarkdownRenderEntry): string[] {
+    return this.storeSuccessChecked(entry).evictedKeys;
+  }
+
+  trimToBytes(targetMaxBytes: number): string[] {
+    const budget = Number.isFinite(targetMaxBytes) ? Math.max(0, Math.floor(targetMaxBytes)) : 0;
+    const evicted: string[] = [];
+    while (this.entries.size > 0 && (budget === 0 || this.totalBytes > budget)) {
+      const oldest = this.entries.keys().next();
+      if (oldest.done) break;
+      const oldestKey = oldest.value as string;
+      const oldCost = this.entryCosts.get(oldestKey) ?? 1;
+      this.entries.delete(oldestKey);
+      this.entryCosts.delete(oldestKey);
+      this.totalBytes = Math.max(0, this.totalBytes - oldCost);
+      evicted.push(oldestKey);
+    }
+    if (this.entries.size === 0) this.totalBytes = 0;
+    return evicted;
+  }
+
+  clearFailures(): number {
+    const count = this.failures.size;
+    this.failures.clear();
+    return count;
+  }
+
+  entryCount(): number {
+    return this.entries.size;
+  }
+
+  failureCount(): number {
+    return this.failures.size;
+  }
+
+  maxByteBudget(): number {
+    return this.maxBytes;
   }
 
   storeFailure(key: string, reason: string): void {
-    if (this.failures.size >= this.maxFailures) {
-      const oldest = this.failures.keys().next().value as string | undefined;
-      if (oldest) this.failures.delete(oldest);
+    if (this.maxFailures <= 0) return;
+    if (!this.failures.has(key) && this.failures.size >= this.maxFailures) {
+      const oldest = this.failures.keys().next();
+      if (!oldest.done) this.failures.delete(oldest.value as string);
     }
     this.failures.set(key, reason);
   }
@@ -351,6 +491,14 @@ export class MarkdownRenderMemoryCache {
     return waiters;
   }
 
+  completeActiveEvicting(entry: MarkdownRenderEntry): { waiters: string[]; evictedKeys: string[]; admitted: boolean } {
+    const stored = this.storeSuccessChecked(entry);
+    const waiters = Array.from(this.jobs.get(entry.key)?.waiters ?? []);
+    this.jobs.delete(entry.key);
+    if (this.activeKey === entry.key) this.activeKey = '';
+    return { waiters, evictedKeys: stored.evictedKeys, admitted: stored.admitted };
+  }
+
   failActive(key: string, reason: string): string[] {
     this.storeFailure(key, reason);
     const waiters = Array.from(this.jobs.get(key)?.waiters ?? []);
@@ -392,7 +540,9 @@ export function extractMathAlphaFromWhiteMatte(
   rowStride: number,
   isBgra: boolean
 ): Uint8Array {
-  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  if (width <= 0 || height <= 0 || rowStride < width * 4) return new Uint8Array(0);
+  const requiredBytes = (height - 1) * rowStride + width * 4;
+  if (pixels.length < requiredBytes) return new Uint8Array(0);
   const out = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     const rowBase = y * rowStride;
@@ -426,7 +576,9 @@ export function extractRgbaFromWhiteBlackMatte(
   rowStride: number,
   isBgra: boolean
 ): Uint8Array {
-  if (width <= 0 || height <= 0) return new Uint8Array(0);
+  if (width <= 0 || height <= 0 || rowStride < width * 4) return new Uint8Array(0);
+  const requiredBytes = (height - 1) * rowStride + width * 4;
+  if (whitePixels.length < requiredBytes || blackPixels.length < requiredBytes) return new Uint8Array(0);
   const out = new Uint8Array(width * height * 4);
   for (let y = 0; y < height; y++) {
     const rowBase = y * rowStride;

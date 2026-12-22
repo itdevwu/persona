@@ -29,12 +29,14 @@ import { initI18n, setLanguagePreference } from "../../i18n";
 import { setAssistantTokenSpeedShown } from "../../lib/assistant-token-speed";
 import { loadPages } from "../../lib/lazy-page";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
-import { clearBinding, getConfigured, isShortcutsHeld, resetAllBindings } from "../../lib/shortcuts";
+import { getConfigured, isShortcutsHeld } from "../../lib/shortcuts";
+import { clearBinding, resetAllBindings } from "../../lib/shortcuts-edit";
 import { readSettingsFocusMode, writeSettingsFocusMode } from "../../lib/settings/focus-mode";
 import { readSettingsScrollMode, writeSettingsScrollMode } from "../../lib/settings/scroll-mode";
 import { keepStartPage } from "../../lib/start-page";
 import { setAccentChoice, setSurfaceStyle, setTextSize, setUiPreset, SURFACE_STYLE_KEY, TEXT_SIZE_KEY } from "../../ui/look";
 import { setTheme } from "../theme";
+import { SEARCH_INDEX } from "../settings/search";
 import { categoryHint, categoryLabel, detectModifiedCategories, groupLabel, searchV2Settings, V2_CATEGORIES, V2_GROUPS } from "./registry";
 import { SETTINGS_V2_TOC_RAIL_MIN_WIDTH, SettingsV2Shell } from "./SettingsV2Shell";
 
@@ -119,10 +121,10 @@ afterEach(async () => {
 });
 
 describe("Settings v2 information architecture", () => {
-  it.each(["en", "zh-Hans", "ja"])("keeps 18 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
+  it.each(["en", "zh-Hans", "ja"])("keeps 19 categories in four groups with zero compound labels or collisions in %s", async (lang) => {
     await initI18n(lang);
     expect(V2_GROUPS).toHaveLength(4);
-    expect(V2_CATEGORIES).toHaveLength(18);
+    expect(V2_CATEGORIES).toHaveLength(19);
     expect(V2_CATEGORIES.filter(({ group }) => group === "system").map(({ id }) => id)).toEqual(["devices", "hub", "labs"]);
 
     const groupNames = new Set(V2_GROUPS.map((g) => groupLabel(g)));
@@ -170,7 +172,7 @@ describe("Settings v2 shell behavior", () => {
     expect(appShell.hasAttribute("data-settings-focused")).toBe(false);
     expect(host.querySelectorAll("[data-settings-nav-group]")).toHaveLength(4);
     const navTabs = [...host.querySelectorAll<HTMLButtonElement>("[data-settings-v2-tab]")];
-    expect(navTabs).toHaveLength(18);
+    expect(navTabs).toHaveLength(19);
     // Sidebar items expose each category's concise mental-model summary on hover (categoryHint, never repeating label).
     for (const cat of V2_CATEGORIES) {
       const tab = host.querySelector<HTMLButtonElement>(`[data-settings-v2-tab="${cat.id}"]`)!;
@@ -299,6 +301,16 @@ describe("Settings v2 shell behavior", () => {
     expect(main.className).not.toContain("w-full");
     const tocItems = [...rail!.querySelectorAll("button")].map((b) => b.textContent);
     expect(tocItems.length).toBeGreaterThanOrEqual(2);
+
+    const globalRow = host.querySelector<HTMLElement>('[data-settings-row="shortcut-jump"]')!;
+    const globalGroup = globalRow.closest<HTMLElement>("[data-settings-advanced]")!;
+    expect(globalGroup.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
+    const globalTitle = globalGroup.querySelector("[data-group-title]")!.textContent;
+    const globalTocItem = [...rail!.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === globalTitle)!;
+    await act(async () => globalTocItem.click());
+    await flush();
+    expect(globalGroup.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(globalRow.closest("[inert]")).toBeNull();
   });
 
   it("renders polished Appearance controls, auto-registers SSOT right-rail TOC, and supports ?safe_ui=1", async () => {
@@ -366,7 +378,78 @@ describe("Settings v2 shell behavior", () => {
     expect(filterBtn.getAttribute("aria-pressed")).toBe("true");
     const filteredTabs = [...host.querySelectorAll<HTMLElement>("[data-settings-v2-tab]")].map((el) => el.dataset.settingsV2Tab);
     expect(filteredTabs).toContain("appearance");
-    expect(filteredTabs.length).toBeLessThan(18);
+    expect(filteredTabs.length).toBeLessThan(19);
+  });
+
+  it("reveals the matching folded scope and terminal reference from Settings search", async () => {
+    history.replaceState(null, "", "/settings?tab=shortcuts");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const searchLabel = (anchor: string) => SEARCH_INDEX.find((item) => item.tab === "shortcuts" && item.anchor === anchor)!.group;
+    const searchFor = async (query: string) => {
+      const input = host.querySelector<HTMLInputElement>("[data-settings-search-input]")!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, query);
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      await flush();
+      const result = [...host.querySelectorAll<HTMLButtonElement>(".sv2-search-result")]
+        .find((button) => button.textContent === `Shortcuts›${query}`);
+      expect(result).not.toBeUndefined();
+      await act(async () => result!.click());
+      await flush();
+    };
+
+    await searchFor(searchLabel("shortcut-help"));
+    expect(location.hash).toBe("#shortcut-help");
+    const helpRow = host.querySelector<HTMLElement>('[data-settings-row="shortcut-help"]')!;
+    const globalGroup = helpRow.closest<HTMLElement>("[data-settings-advanced]")!;
+    expect(globalGroup.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(helpRow.closest("[inert]")).toBeNull();
+
+    await searchFor(searchLabel("shortcuts-terminal"));
+    expect(location.hash).toBe("#shortcuts-terminal");
+    const terminalRow = host.querySelector<HTMLElement>('[data-settings-row="shortcut-terminal-find"]')!;
+    const terminalGroup = host.querySelector<HTMLElement>('[data-settings-group="shortcuts-terminal"]')!;
+    expect(terminalGroup.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    expect(terminalRow.closest("[inert]")).toBeNull();
+  });
+
+  it("reveals every shortcut catalog when Modified only selects Shortcuts", async () => {
+    clearBinding("jump");
+    history.replaceState(null, "", "/settings?tab=shortcuts");
+    await act(async () => {
+      root.render(
+        <Suspense fallback={null}>
+          <SettingsV2Shell onToggleSidebar={() => {}} />
+        </Suspense>,
+      );
+    });
+    await flush();
+
+    const groups = ["jump", "terminal-chat", "sidebar-grouping", "terminal-find"].map((id) =>
+      host.querySelector<HTMLElement>(`[data-settings-row="shortcut-${id}"]`)!.closest<HTMLElement>("[data-settings-advanced]")!,
+    );
+    expect(groups[0]!.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+    for (const group of groups.slice(1)) {
+      expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("false");
+    }
+
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")!.click());
+    await flush();
+    expect(host.querySelector("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("true");
+    expect(host.querySelector('[data-settings-v2-tab="shortcuts"]')).not.toBeNull();
+    for (const group of groups) {
+      expect(group.querySelector('[data-group-title] button[aria-expanded]')?.getAttribute("aria-expanded")).toBe("true");
+      expect(group.querySelector(".rounded-card")!.closest("[inert]")).toBeNull();
+    }
   });
 
   it("defaults to paginated mode and lazily mounts sections in optional continuous-scroll mode", async () => {
@@ -395,7 +478,7 @@ describe("Settings v2 shell behavior", () => {
     const stream = host.querySelector("[data-settings-v2-stream]");
     expect(stream).not.toBeNull();
     expect(host.querySelectorAll("[data-settings-v2-stream-group]")).toHaveLength(4);
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(19);
 
     // Progressive mounting: only initial category ('appearance') is mounted; off-screen 'shortcuts' stays placeholder
     expect(host.querySelector('[data-settings-v2-stream-section="appearance"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
@@ -705,7 +788,7 @@ describe("Settings v2 shell behavior", () => {
 
     // Filter turns off automatically, hidden section mounts in the DOM, and sidebar highlights shortcuts.
     expect(host.querySelector<HTMLButtonElement>("[data-settings-modified-filter]")?.getAttribute("aria-pressed")).toBe("false");
-    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(18);
+    expect(host.querySelectorAll("[data-settings-v2-stream-section]")).toHaveLength(19);
     expect(host.querySelector('[data-settings-v2-stream-section="shortcuts"]')?.getAttribute("data-settings-v2-mounted")).toBe("true");
     expect(host.querySelector('[data-settings-v2-tab="shortcuts"]')?.getAttribute("aria-current")).toBe("page");
   });

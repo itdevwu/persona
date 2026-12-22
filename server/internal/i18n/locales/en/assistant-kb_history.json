@@ -103,6 +103,7 @@
   "reason_source_pace": "the source asked to wait {seconds} s",
   "reason_transient": "the source answered {code}",
   "reason_slow": "slow: {method} took {ms} ms (over {limit} ms); interval ×{mult}",
+  "reason_slow_deferred_chat": "slow deferred chat: {method} took {ms} ms (over {limit} ms); backed off per chat",
   "reason_very_slow": "very slow: {method} took {ms} ms (over {limit} ms); resting {minutes} minutes",
   "reason_very_slow_list": "very slow: {method} took {ms} ms (over {limit} ms)",
   "reason_slow_repeated": "{count} slow calls among the last {of} ({method} took {ms} ms); resting {minutes} minutes, then the slowest pace",
@@ -127,5 +128,13 @@
   "plan_back_rules": "Goes back as far as each rule keeps messages.",
   "selection_unavailable": "The knowledge base's selection cannot be read right now, so nothing was listed, approved or changed. Try again in a minute.",
   "state_selection_unavailable": "waiting for the selection to read",
+  "reason_not_approved": "the import plan needs your approval",
+  "reason_no_plan": "no import plan exists yet",
+  "reason_plan_gone": "the import plan is no longer available",
+  "reason_plan_unreadable": "the import plan could not be read",
+  "reason_disabled": "history import is disabled",
+  "reason_not_listed": "the source is no longer configured for history import",
+  "reason_error": "some conversations could not be imported",
+  "approval_needed_body": "Review the import plan for {source} and approve it to start importing.",
   "reason_selection_unavailable": "the selection could not be read; the approval is kept"
 }

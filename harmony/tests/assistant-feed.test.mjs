@@ -5,7 +5,7 @@ import {readFileSync} from 'node:fs';
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/ViewExpr', '../core/FeedTailProtocol'].includes(specifier)) {
+    if (context.parentURL?.endsWith('.ets') && ['../core/OutboundSenders', '../core/ChatDiagnostics', '../core/TransportPolicy', '../core/SurfaceStream', '../core/DecisionEvidenceState', '../core/ViewExpr', '../core/FeedTailProtocol', '../core/ExecutionPermission'].includes(specifier)) {
       return {url: new URL(specifier + '.ts', context.parentURL).href, shortCircuit: true};
     }
     if (context.parentURL?.endsWith('.ets') && specifier.startsWith('.')) {
@@ -145,7 +145,7 @@ test('the feed and plan start retain the conversation owner and captured reposit
   const repoA = fixture((call) => {
     if (call.path.includes('/feed')) return feedPage([feedItem('feed-plan', 'plan', {ref: 'plan-1'})], {'plan-1': plan()});
     if (call.path.startsWith('/api/v1/task-plans/plan-1?')) return {plan: plan()};
-    if (call.path.includes('/start')) return new Promise((resolve) => { completeStart = resolve; signalStart(); });
+    if (call.path.includes('/start?manager=work')) return new Promise((resolve) => { completeStart = resolve; signalStart(); });
     return {};
   });
   const repoB = fixture(async () => ({}));
@@ -156,7 +156,7 @@ test('the feed and plan start retain the conversation owner and captured reposit
   assert.match(repoA.repository.calls[0].path, /feed\?paginate=1&manager=work$/);
   const started = feed.startPlan('plan-1');
   await startReached;
-  const startCall = repoA.repository.calls.find((call) => call.path.endsWith('/task-plans/plan-1/start'));
+  const startCall = repoA.repository.calls.find((call) => call.path.endsWith('/task-plans/plan-1/start?manager=work'));
   assert.ok(startCall);
   assert.equal(startCall.repository.owner, 'work');
 
@@ -228,7 +228,7 @@ function mainPlanFixture(options={}) {
     if(call.method==='GET' && call.path==='/api/v1/task-plans/shared?manager='+manager)return read();
     if(call.method==='POST') {
       assert.equal(call.admit(),true);writes.push([call.path,call.body,call.repository.owner]);
-      const state=call.path.endsWith('/start')?'started':'dismissed';
+      const state=call.path.endsWith('/start?manager='+manager)?'started':'dismissed';
       response=feedPage([],{},options.legacy?{}:{pending_plan_ids:[]});
       return {plan:{...offered,state}};
     }
@@ -245,7 +245,7 @@ test('Main starts or dismisses the original pending plan exactly once on the cap
     assert.equal(await v.feed.refreshPlan('shared'),true);assert.equal(v.feed.planCanStart('shared'),true);assert.equal(v.writes.length,0);
     const version=JSON.stringify(v.feed.plans.shared);
     assert.equal(await (action==='start'?v.feed.startPlan('shared',false,undefined,version):v.feed.dismissPlan('shared',version)),true);
-    assert.deepEqual(v.writes,[['/api/v1/task-plans/shared/'+action,action==='start'?{remember:false}:{},'work']]);
+    assert.deepEqual(v.writes,[['/api/v1/task-plans/shared/'+action+'?manager=work',action==='start'?{remember:false}:{},'work']]);
     assert.equal(v.feed.planCanStart('shared'),false);
   }
 });
@@ -316,7 +316,7 @@ test('an unknown plan start is reconciled and blocked from a second start', asyn
   let startCalls = 0;
   const {feed} = await opened(async (call, state) => {
     if (call.path.includes('/feed')) return feedPage([feedItem('feed-plan', 'plan', {ref: openPlan.id})], {[openPlan.id]: openPlan});
-    if (call.path === '/api/v1/task-plans/plan-unknown/start') {
+    if (call.path === '/api/v1/task-plans/plan-unknown/start?manager=work') {
       startCalls++;
       state.blocked.add(call.path);
       const error = new Error('result_unknown');
@@ -361,7 +361,7 @@ test('editing a read-only task keeps plan permission and explicit Start sends no
       [readonlyPlan.id]: {...readonlyPlan, state}
     });
     if (call.path.startsWith('/api/v1/task-plans/plan-readonly?')) return {plan: {...readonlyPlan, state}};
-    if (call.path.endsWith('/task-plans/plan-readonly/start')) {
+    if (call.path.endsWith('/task-plans/plan-readonly/start?manager=work')) {
       startBody = call.body;
       state = 'started';
       return {plan: {...readonlyPlan, state}};
@@ -390,7 +390,7 @@ test('writable plan edits can submit only the server-required permission mode', 
       [writablePlan.id]: {...writablePlan, state}
     });
     if (call.path.startsWith('/api/v1/task-plans/plan-writable?')) return {plan: {...writablePlan, state}};
-    if (call.path.endsWith('/task-plans/plan-writable/start')) {
+    if (call.path.endsWith('/task-plans/plan-writable/start?manager=work')) {
       startBody = call.body;
       state = 'started';
       return {plan: {...writablePlan, state}};
@@ -724,7 +724,7 @@ test('receipt recovery admits retry and continue after their own pending journal
     }, {sessions: session ? [session] : []});
     const blockedFeed = new AssistantFeedModel();
     await blockedFeed.open(blocked.model, blocked.row);
-    const blockedPath = '/api/v1/todos/' + encodeURIComponent(blockedTodo.id) + '/retry?manager=' + encodeURIComponent(managerId);
+    const blockedPath = '/api/v1/tasks/' + encodeURIComponent(blockedTodo.id) + '/retry?manager=' + encodeURIComponent(managerId);
     blocked.state.blocked.add(blockedPath);
     assert.equal(await blockedFeed.retryReceipt(currentReceipt.id, blockedTodo.id, action), false,
       'a pre-existing unresolved journal still blocks ' + action);
@@ -949,7 +949,7 @@ test('starting a plan refused with plan_overlap preserves the localized message 
   const { feed } = await opened(async (call) => {
     if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: plan.id, body: { plan } }], { [plan.id]: plan });
     if (call.path.startsWith('/api/v1/todos')) return { todos: [existingTodo] };
-    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start') && call.method === 'POST') {
+    if (call.path.startsWith('/api/v1/task-plans/' + plan.id + '/start?manager=work') && call.method === 'POST') {
       throw Object.assign(new Error('plan_overlap'), {
         status: 409,
         code: 'plan_overlap',
@@ -975,7 +975,7 @@ test('AssistantFeedModel acceptVerifications posts conversation items, refreshes
   const { feed } = await opened(async (call) => {
     calls.push(call);
     if (call.path.includes('/feed?')) return feedPage([]);
-    if (call.path.startsWith('/api/v1/todos/accept-verifications')) {
+    if (call.path.startsWith('/api/v1/tasks/accept-verifications') || call.path.startsWith('/api/v1/todos/accept-verifications')) {
       return {
         results: [
           { todo_id: 'v1', result: 'accepted' },
@@ -999,7 +999,7 @@ test('AssistantFeedModel acceptVerifications posts conversation items, refreshes
   assert.equal(reply?.accepted, 1);
   assert.equal(reply?.skipped, 1);
   assert.equal(reply?.detailCode, 'round_changed');
-  const post = calls.find((c) => c.path.startsWith('/api/v1/todos/accept-verifications'));
+  const post = calls.find((c) => c.path.startsWith('/api/v1/tasks/accept-verifications') || c.path.startsWith('/api/v1/todos/accept-verifications'));
   assert.equal(post?.method, 'POST');
   assert.deepEqual(post?.body, {
     conversation: conversationId,
@@ -1008,4 +1008,98 @@ test('AssistantFeedModel acceptVerifications posts conversation items, refreshes
       { todo_id: 'v2' }
     ]
   });
+});
+
+test('answerTodoDecision and dismissTodoDecision share a synchronous mutex per decision round', async () => {
+  let release;
+  const gate = new Promise((r) => { release = r; });
+  const posts = [];
+  const f = fixture(async (call) => {
+    if (call.method === 'POST') {
+      posts.push(call);
+      await gate;
+      return { ok: true };
+    }
+    return { items: [], todos: [] };
+  });
+  const feed = new AssistantFeedModel();
+  await feed.open(f.model, f.row);
+  const p1 = feed.answerTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', 'Approve');
+  const p2 = feed.dismissTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', '', true);
+  assert.equal(posts.length, 1, 'concurrent dismiss while resend is in flight must be rejected');
+  release();
+  assert.equal(await p1, true);
+  assert.equal(await p2, false);
+
+  // After completion, mutex releases cleanly and distinct rounds do not block each other
+  const p3 = feed.dismissTodoDecision('todo-mutex', '2026-12-19T10:00:00Z', '', true);
+  const p4 = feed.answerTodoDecision('todo-other-round', '2026-12-19T10:05:00Z', 'Approve');
+  assert.equal(posts.length, 3, 'released round and distinct round should both dispatch');
+  assert.equal(await p3, true);
+  assert.equal(await p4, true);
+});
+
+test('setPlanPermissionOverride re-previews with task edits and startPlan submits the fresh snapshot', async () => {
+  const planId = 'plan-perm-override';
+  const taskPlan = {
+    id: planId,
+    conversation: conversationId,
+    state: 'open',
+    tasks: [{ title: 'Update config', machine: 'm1', cwd: '/app', permission: 'auto' }]
+  };
+  const previewBodies = [];
+  const startBodies = [];
+  let previewCount = 0;
+  const f = fixture(async (call) => {
+    if (call.path.includes('/feed?')) return feedPage([{ id: 'i1', kind: 'plan', ref: planId, body: { plan: taskPlan } }], { [planId]: taskPlan });
+    if (call.path.startsWith('/api/v1/todos')) return { todos: [] };
+    if (call.path.endsWith('/permission-preview?manager=work')) {
+      previewBodies.push(call.body);
+      previewCount++;
+      const requested = call.body?.tasks?.[0]?.permission || 'auto';
+      return {
+        ready_count: 1,
+        blocked_count: 0,
+        permissions: [{
+          requested,
+          effective: requested,
+          source: requested === 'default' ? 'explicit' : 'agent',
+          revision: previewCount === 1 ? 'rev-initial-1' : 'rev-fresh-2',
+          allowed_modes: ['default', 'auto'],
+          machine: 'm1',
+          workspace: '/app',
+          agent: 'claude'
+        }]
+      };
+    }
+    if (call.path.endsWith('/permission-start?manager=work')) {
+      startBodies.push(call.body);
+      return { plan: { ...taskPlan, state: 'started', tasks: [{ ...taskPlan.tasks[0], todo_id: 't1' }] } };
+    }
+    if (call.path.startsWith('/api/v1/task-plans/' + planId)) return { plan: taskPlan };
+    if (call.path.startsWith('/api/v1/task-plans')) return { plans: [taskPlan] };
+    return {};
+  });
+  f.model.features = ['permissions.task-plan-preview'];
+  const feed = new AssistantFeedModel();
+  await feed.open(f.model, f.row);
+  assert.equal(await feed.previewPlanPermissions(planId), true);
+  assert.equal(feed.planPermissionPreview(planId).permissions[0].revision, 'rev-initial-1');
+
+  feed.setPlanPermissionOverride(planId, 0, 'default');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+
+  assert.equal(previewBodies.length, 2);
+  assert.deepEqual(previewBodies[1], { tasks: [{ permission: 'default' }] });
+  const freshReview = feed.planPermissionPreview(planId);
+  assert.equal(freshReview.permissions[0].revision, 'rev-fresh-2');
+  assert.equal(freshReview.permissions[0].source, 'explicit');
+
+  const ok = await feed.startPlan(planId, false, feed.planPermissionTaskEdits(planId), JSON.stringify(taskPlan), freshReview.permissions, false);
+  assert.equal(ok, true);
+  assert.deepEqual(startBodies[0].tasks, [{ permission: 'default' }]);
+  assert.equal(startBodies[0].permissions[0].revision, 'rev-fresh-2');
+  assert.equal(startBodies[0].permissions[0].requested, 'default');
+  assert.equal(startBodies[0].permissions[0].source, 'explicit');
+  assert.equal(feed.planPermissionOverride(planId, 0), '');
 });

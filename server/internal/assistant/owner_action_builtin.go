@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
 type ownerBuiltinPreparation struct {
@@ -20,36 +21,11 @@ type ownerBuiltinPreparation struct {
 	clearsProfiles    bool
 }
 
-// advanceOwnerProfilePlan applies one prepared catalog write only to the
-// batch's private planning snapshot. The database remains untouched until each
-// approved direct call passes its exact revision and display checks.
 func advanceOwnerProfilePlan(ctx context.Context, prepared ownerBuiltinPreparation) error {
 	if !prepared.modelProfileWrite && !prepared.clearsProfiles {
 		return nil
 	}
-	plan := models.OwnerProfilePlanFrom(ctx)
-	if plan == nil || !plan.Loaded || prepared.revision == nil || (!prepared.clearsProfiles && len(prepared.profileAfter) == 0) {
-		return errors.New("a model-profile batch write did not produce its complete planned after-image")
-	}
-	if prepared.clearsProfiles {
-		plan.Profiles = models.ModelProfiles{Revision: *prepared.revision + 1}
-		return nil
-	}
-	for id, after := range prepared.profileAfter {
-		i := -1
-		for j := range plan.Profiles.Profiles {
-			if plan.Profiles.Profiles[j].ID == id {
-				i = j
-				break
-			}
-		}
-		if i < 0 {
-			return fmt.Errorf("planned model profile %s disappeared", id)
-		}
-		plan.Profiles.Profiles[i] = models.CloneModelProfile(after)
-	}
-	plan.Profiles.Revision = *prepared.revision + 1
-	return nil
+	return models.AdvanceOwnerProfilePlan(ctx, prepared.revision, prepared.profileAfter, prepared.clearsProfiles)
 }
 
 // prepareOwnerBuiltin reuses the managed setter or profile dry-run. It performs
@@ -89,8 +65,8 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		proposal := change.card(s.lang(ctx))
 		digest := change.effectiveDigest(a.Key, a.Action, proposal)
 		display := proposal
-		if isSensitiveSettingKey(a.Key) || (change.preview != nil && change.preview.redacted) {
-			display = redactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
+		if settings.SensitiveKey(a.Key) || (change.preview != nil && change.preview.redacted) {
+			display = settings.RedactSensitiveSummary(settingCardTitle(setting, s.lang(ctx)), a.Action)
 		}
 		return ownerBuiltinPreparation{display: display, digest: digest, revision: change.revision,
 			modelProfileWrite: change.modelProfileWrite, profileAfter: change.profileAfter}, nil
@@ -117,7 +93,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 		}
 	case "model_profile_deactivate", "model_profile_clear":
 		if err = models.DecodeManagedProfileJSON(input, &struct{}{}); err == nil {
-			approval, err = s.prepareModelProfileRemoval(ctx, tool)
+			approval, err = s.models().PrepareModelProfileRemoval(ctx, tool)
 		}
 	default:
 		return ownerBuiltinPreparation{}, fmt.Errorf("%s is not a supported built-in write", tool)
@@ -125,7 +101,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 	if err != nil {
 		return ownerBuiltinPreparation{}, err
 	}
-	return ownerBuiltinPreparation{display: approval.Display, revision: &approval.Revision, clearsProfiles: tool == "model_profile_clear"}, nil
+	return ownerBuiltinPreparation{display: approval.Display, digest: approval.Digest(), revision: &approval.Revision, clearsProfiles: tool == "model_profile_clear"}, nil
 }
 
 func ownerChangeMatches(change *ownChange, display, digest string, item ownerActionItem) bool {

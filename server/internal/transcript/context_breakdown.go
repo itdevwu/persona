@@ -3,7 +3,9 @@ package transcript
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
 	"math"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,14 +35,39 @@ type ContextStats struct {
 	ToolsBytes        int64
 	ConversationBytes int64
 	ToolOutputBytes   int64
+	// FailedTurns counts model-error records seen in the window; WorkTurns counts replies or tool calls that show
+	// real model progress. Together they identify a window made only of failed replays, whose missing bytes cannot
+	// be assumed to be system prompt.
+	FailedTurns       int
+	WorkTurns         int
 	CompactedInWindow bool
 	Native            *proto.ContextBreakdown
+	inventory         *contextInventory
 }
 
-// Empty reports whether no transcript category bytes or native breakdown have been observed.
-func (s ContextStats) Empty() bool {
-	return s.SystemBytes == 0 && s.ToolsBytes == 0 && s.ConversationBytes == 0 && s.ToolOutputBytes == 0 && s.Native == nil
+type contextInventory struct {
+	rules    []proto.ContextRuleSource
+	deferred map[string]bool
 }
+
+// Empty reports whether no transcript category bytes, turn evidence or native breakdown have been observed.
+func (s ContextStats) Empty() bool {
+	return s.SystemBytes == 0 && s.ToolsBytes == 0 && s.ConversationBytes == 0 && s.ToolOutputBytes == 0 &&
+		s.FailedTurns == 0 && s.WorkTurns == 0 && s.Native == nil
+}
+
+// NoWorkErrorTail reports that every model turn observed since compaction was an error and none produced a reply or
+// tool call. In that state contextTokens usually describes the request that failed (or an older usage report), while
+// the scanned error lines carry almost none of the real prefix; filling that whole gap as system context is misleading.
+func (s ContextStats) NoWorkErrorTail() bool {
+	return s.FailedTurns > 0 && s.WorkTurns == 0
+}
+
+// ObserveFailedModelTurn records an API-error or synthetic failure line in the current window.
+func (m *Meta) ObserveFailedModelTurn() { m.ContextStats.FailedTurns++ }
+
+// ObserveModelWork records a real assistant reply or tool call in the current window.
+func (m *Meta) ObserveModelWork() { m.ContextStats.WorkTurns++ }
 
 // ResetCompacted clears pre-compaction category accumulators and marks that compaction occurred
 // within the current scan window.
@@ -49,8 +76,11 @@ func (s *ContextStats) ResetCompacted() {
 	s.ToolsBytes = 0
 	s.ConversationBytes = 0
 	s.ToolOutputBytes = 0
+	s.FailedTurns = 0
+	s.WorkTurns = 0
 	s.CompactedInWindow = true
 	s.Native = nil
+	s.inventory = nil
 }
 
 // SetNative stores a sanitized engine-reported exact breakdown when valid.
@@ -58,7 +88,7 @@ func (s *ContextStats) SetNative(b *proto.ContextBreakdown) {
 	if b == nil {
 		return
 	}
-	cp := b.Clone()
+	cp := *b
 	if cp.Source == "" {
 		cp.Source = proto.ContextBreakdownExact
 	}
@@ -438,6 +468,92 @@ func (m *Meta) observeUserText(text string, isMeta bool) {
 	m.ContextStats.ConversationBytes += w
 }
 
+// observeSystemAttachment counts engine-injected attachment text that is part of the model's system context.
+// Queued user commands and task notifications are deliberately excluded: those are conversation input, not rules.
+func (m *Meta) observeSystemAttachment(a *attachment) {
+	if m == nil || a == nil {
+		return
+	}
+	var raw json.RawMessage
+	switch a.Type {
+	case "instructions": // instruction files (CLAUDE.md, rules, AGENTS.md)
+		raw = a.Files
+		if len(raw) <= 256<<10 {
+			var files []struct{ Path, Content, Type string }
+			if json.Unmarshal(raw, &files) == nil {
+				for _, file := range files[:min(len(files), proto.ContextInventoryLimit)] {
+					label := file.Path[strings.LastIndexAny(file.Path, `/\`)+1:]
+					if strings.HasSuffix(label, ".md") {
+						if file.Type == "User" {
+							label = "global " + label
+						}
+						m.ContextStats.addRule(label, estimateWeightedBytes(file.Content))
+					}
+				}
+			}
+		}
+	case "skill_listing", "nested_memory", "hook_additional_context":
+		raw = a.Content
+	case "session_context":
+		raw = a.Context
+	case "mcp_instructions_delta":
+		raw = a.AddedBlocks
+	case "agent_listing_delta":
+		raw = a.AddedLines
+	case "prompt_snapshot":
+		raw = a.SystemPrompt
+	case "deferred_tools_delta":
+		m.ContextStats.ToolsBytes += weightedJSONStringBytes(a.AddedLines)
+		names := a.AddedNames
+		if len(names) == 0 {
+			names = a.AddedLines
+		}
+		m.ContextStats.updateDeferred(names, a.RemovedNames)
+		return
+	default:
+		return
+	}
+	weight := weightedJSONStringBytes(raw)
+	if a.Type == "skill_listing" {
+		m.ContextStats.addRule("skills", weight)
+	}
+	m.ContextStats.SystemBytes += weight
+}
+
+// weightedJSONStringBytes weighs every string inside a JSON attachment payload without retaining a decoded copy.
+// Object keys, numbers and booleans carry no model text and are ignored.
+func weightedJSONStringBytes(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return estimateWeightedBytes(text)
+	}
+	var value any
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return 0
+	}
+	var total int64
+	var walk func(any)
+	walk = func(v any) {
+		switch x := v.(type) {
+		case string:
+			total += estimateWeightedBytes(x)
+		case []any:
+			for _, item := range x {
+				walk(item)
+			}
+		case map[string]any:
+			for _, item := range x {
+				walk(item)
+			}
+		}
+	}
+	walk(value)
+	return total
+}
+
 // observeToolContext accounts for unclipped tool name, raw JSON input, and raw tool output.
 func (m *Meta) observeToolContext(name string, input json.RawMessage, output string) {
 	if m == nil {
@@ -545,7 +661,7 @@ func BuildContextBreakdown(stats ContextStats, contextTokens, contextWindow, aut
 			if b.AutoCompactThreshold == nil && autoCompactThreshold > 0 {
 				b.AutoCompactThreshold = proto.Int(autoCompactThreshold)
 			}
-			return b
+			return stats.withInventory(b)
 		}
 	}
 	if contextTokens <= 0 {
@@ -561,9 +677,30 @@ func BuildContextBreakdown(stats ContextStats, contextTokens, contextWindow, aut
 	}
 
 	out := &proto.ContextBreakdown{Source: proto.ContextBreakdownEstimated}
-	if fullWindow && observed <= contextTokens {
-		// All transcript turns since session start or last compaction were observed.
-		// The unrecorded prefix (system prompt, rules, and engine-injected context) makes up the gap.
+	if stats.NoWorkErrorTail() && observed <= contextTokens {
+		// Failed replay lines are sparse evidence about a much larger request. Report only the categories actually
+		// measured and leave the remainder unattributed: scaling observed bytes up to contextTokens would amplify a
+		// heuristic by a large factor, and assigning the gap to system prompt fabricates the biggest category. The
+		// report is deliberately partial: nil category pointers mean unobserved, and contextTokens minus the reported
+		// categories is the unattributed gap. Clients infer partiality from the missing categories, so no new field is
+		// needed.
+		if estSys > 0 {
+			out.SystemAndRules = proto.Int(estSys)
+		}
+		if estTools > 0 {
+			out.ToolsAndMCP = proto.Int(estTools)
+		}
+		if estConv > 0 {
+			out.Conversation = proto.Int(estConv)
+		}
+		if estToolOut > 0 {
+			out.ToolOutputs = proto.Int(estToolOut)
+		}
+	} else if fullWindow && observed <= contextTokens {
+		// The whole window since session start or last compaction was observed and the first branch already handled a
+		// failed-only tail. The unrecorded prefix (system prompt, rules, and engine-injected context) makes up the gap.
+		// Observed categories keep their measured size; proportional apportionment belongs only to the else branch,
+		// when the heuristic exceeds contextTokens or the scan covered a bounded tail instead of the full window.
 		sysTotal := estSys + (contextTokens - observed)
 		if sysTotal > 0 || estSys > 0 {
 			out.SystemAndRules = proto.Int(sysTotal)
@@ -642,5 +779,107 @@ func BuildContextBreakdown(stats ContextStats, contextTokens, contextWindow, aut
 	if !out.Valid() {
 		return nil
 	}
+	return stats.withInventory(out)
+}
+
+func (s *ContextStats) addRule(label string, weight int64) {
+	if weight <= 0 || len(label) > 80 {
+		return
+	}
+	if s.inventory == nil {
+		s.inventory = &contextInventory{}
+	}
+	for i, source := range s.inventory.rules {
+		if source.Label == label {
+			s.inventory.rules[i].EstimatedTokens += EstimateTokens(weight)
+			return
+		}
+	}
+	if len(s.inventory.rules) < proto.ContextInventoryLimit {
+		s.inventory.rules = append(s.inventory.rules, proto.ContextRuleSource{Label: strings.Clone(label), EstimatedTokens: EstimateTokens(weight)})
+	}
+}
+
+// Claude repeats names across deltas. Keep only bounded MCP identifiers,
+// never call arguments, descriptions or the whole tool payload.
+func (s *ContextStats) updateDeferred(added, removed json.RawMessage) {
+	for i, raw := range []json.RawMessage{added, removed} {
+		if len(raw) == 0 || len(raw) > 128<<10 || !bytes.Contains(raw, []byte("mcp__")) {
+			continue
+		}
+		var names []string
+		if json.Unmarshal(raw, &names) != nil {
+			continue
+		}
+		if s.inventory == nil {
+			s.inventory = &contextInventory{}
+		}
+		for _, name := range names {
+			if i == 1 {
+				delete(s.inventory.deferred, name)
+				continue
+			}
+			if len(s.inventory.deferred) >= 1024 || len(name) > 200 || !strings.HasPrefix(name, "mcp__") {
+				continue
+			}
+			if s.inventory.deferred == nil {
+				s.inventory.deferred = make(map[string]bool)
+			}
+			s.inventory.deferred[name] = true
+		}
+	}
+}
+
+// ContextMCPServers groups names from a sorted or deduplicated tool catalog. Only names
+// contribute to the estimate because full schema sizes aren't available.
+func ContextMCPServers(tools []string, lazy bool) []proto.ContextMCPServer {
+	byName := make(map[string]proto.ContextMCPServer)
+	for i, name := range tools[:min(len(tools), 1024)] {
+		if i > 0 && tools[i-1] == name {
+			continue
+		}
+		rest, ok := strings.CutPrefix(name, "mcp__")
+		server, tool, found := strings.Cut(rest, "__")
+		if !ok || !found || server == "" || tool == "" || len(name) > 200 {
+			continue
+		}
+		entry := byName[server]
+		entry.Name = server
+		if lazy {
+			entry.LazyTools++
+		} else {
+			entry.EagerTools++
+		}
+		entry.EstimatedTokens += EstimateTokens(int64(len(name)))
+		byName[server] = entry
+	}
+	out := make([]proto.ContextMCPServer, 0, min(len(byName), proto.ContextInventoryLimit))
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		if len(out) == proto.ContextInventoryLimit {
+			break
+		}
+		out = append(out, byName[name])
+	}
 	return out
+}
+
+// DeferredMCPTools returns a copy of the cached names for on-demand inspection.
+func (s ContextStats) DeferredMCPTools() []string {
+	if s.inventory == nil {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(s.inventory.deferred))
+}
+
+func (s ContextStats) withInventory(b *proto.ContextBreakdown) *proto.ContextBreakdown {
+	if s.inventory == nil {
+		return b
+	}
+	if len(b.RuleSources) == 0 {
+		b.RuleSources = s.inventory.rules
+	}
+	if len(b.MCPServers) == 0 {
+		b.MCPServers = ContextMCPServers(slices.Collect(maps.Keys(s.inventory.deferred)), true)
+	}
+	return b.Sanitized()
 }

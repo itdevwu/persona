@@ -239,6 +239,12 @@ func requireStartUnknownState(t *testing.T, s *Service, todoID string, want bool
 	}
 }
 
+func resetTaskTurns(s *Service) {
+	s.tasks.turns.mu.Lock()
+	s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
+	s.tasks.turns.mu.Unlock()
+}
+
 // Exact creation-id confirmation can arrive after the acknowledged outbox was cleared but before the first
 // post-restart ledger load. The ledger-only signal must be told without being gathered into a new outbox (#5732).
 func TestExactCreationConfirmationRetractsLedgerOnlyStartUnknownAfterRestart(t *testing.T) {
@@ -258,10 +264,8 @@ func TestExactCreationConfirmationRetractsLedgerOnlyStartUnknownAfterRestart(t *
 	}
 
 	simulateSupervisionRestart(t, s)
+	resetTaskTurns(s)
 	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
 	session := proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone,
 		State: proto.StateUnread, UpdatedAt: time.Now()}
@@ -323,8 +327,8 @@ func TestWatchTurnKeepsStartUnknownUntilExactCreationConfirmation(t *testing.T) 
 func TestAgentStartConfirmationRetriesIncompleteLedgerRetraction(t *testing.T) {
 	for _, mode := range []string{"read", "write"} {
 		t.Run(mode, func(t *testing.T) {
-			st := &turnsFailureStore{Store: &memStore{}}
-			s, _ := newQuietServiceOn(t, st)
+			st := &turnsFailureStore{}
+			s, _ := newQuietServiceOn(t, st.over(&memStore{}))
 			ctx := context.Background()
 			todo, err := s.createTodo(ctx, "Retry incomplete start retraction", "", "conv1", "")
 			if err != nil {
@@ -335,10 +339,7 @@ func TestAgentStartConfirmationRetriesIncompleteLedgerRetraction(t *testing.T) {
 			markLeaderTurnSignalled(t, s, g)
 			s.signal(g)
 			simulateSupervisionRestart(t, s)
-			turns := &s.tasks.turns
-			turns.mu.Lock()
-			turns.loaded, turns.doc = false, taskTurnsDoc{}
-			turns.mu.Unlock()
+			resetTaskTurns(s)
 			if mode == "read" {
 				st.readFailure.Store(true)
 			} else {
@@ -358,9 +359,7 @@ func TestAgentStartConfirmationRetriesIncompleteLedgerRetraction(t *testing.T) {
 			st.readFailure.Store(false)
 			st.writeFailure.Store(false)
 			simulateSupervisionRestart(t, s)
-			turns.mu.Lock()
-			turns.loaded, turns.doc = false, taskTurnsDoc{}
-			turns.mu.Unlock()
+			resetTaskTurns(s)
 			s.watchTurn(ctx, todoNow(s, todo.ID), []proto.Session{session})
 			if got := storedSupervisePending(t, s)[g.id()]; got.Key == g.Key {
 				t.Errorf("the confirmed start-unknown replayed after the %s failure recovered", mode)
@@ -392,10 +391,7 @@ func TestAgentStartConfirmationCleansOutboxWhenToldPredatesRestart(t *testing.T)
 	}
 	// The process stopped after the ledger receipt but before the outbox cleanup. The exact link remains confirmed.
 	simulateSupervisionRestart(t, s)
-	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
+	resetTaskTurns(s)
 	session := proto.Session{SessionID: "s1", MachineID: "box", Cwd: "/code/app", Agent: "claude", Status: proto.StatusDone,
 		State: proto.StateUnread, UpdatedAt: time.Now()}
 	s.watchTurn(ctx, todoNow(s, todo.ID), []proto.Session{session})
@@ -408,8 +404,8 @@ func TestAgentStartConfirmationCleansOutboxWhenToldPredatesRestart(t *testing.T)
 // leave the told receipt and the queued notice behind together; a later ledger failure must hold the drain for a retry,
 // not let the stale start result escape first (#5732).
 func TestSessionsChangedRetractsToldStartUnknownBeforeRelayDrain(t *testing.T) {
-	st := &turnsFailureStore{Store: &memStore{}}
-	s, f := newQuietServiceOn(t, st)
+	st := &turnsFailureStore{}
+	s, f := newQuietServiceOn(t, st.over(&memStore{}))
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	presenceTimes(t, 0, 0)
 	ownerTurnTimes(t, 0, 0)
@@ -429,10 +425,7 @@ func TestSessionsChangedRetractsToldStartUnknownBeforeRelayDrain(t *testing.T) {
 		t.Fatal("the crash-boundary fixture did not persist told")
 	}
 	simulateSupervisionRestart(t, s)
-	turns := &s.tasks.turns
-	turns.mu.Lock()
-	turns.loaded, turns.doc = false, taskTurnsDoc{}
-	turns.mu.Unlock()
+	resetTaskTurns(s)
 	idle := proto.Session{SessionID: "conv1", MachineID: "box", Assistant: true, Status: proto.StatusIdle}
 	confirmed := proto.Session{SessionID: "s-confirmed", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: time.Now()}
@@ -451,9 +444,8 @@ func TestSessionsChangedRetractsToldStartUnknownBeforeRelayDrain(t *testing.T) {
 // A failed first relay read cannot be treated as an empty queue: the drain's second read may succeed and expose the
 // stale head. The session-list entry must hold that drain until both relay and ledger reads succeed (#5732).
 func TestSessionsChangedDoesNotDrainAfterARelayReadFailure(t *testing.T) {
-	turns := &turnsFailureStore{Store: &memStore{}}
-	st := &relayFirstReadFailureStore{turnsFailureStore: turns}
-	s, f := newQuietServiceOn(t, st)
+	st := &turnsFailureStore{}
+	s, f := newQuietServiceOn(t, st.over(&memStore{}))
 	s.superviseTimes = superviseTimings{gather: time.Hour, every: time.Hour, urgent: time.Hour}
 	presenceTimes(t, 0, 0)
 	ownerTurnTimes(t, 0, 0)
@@ -473,17 +465,15 @@ func TestSessionsChangedDoesNotDrainAfterARelayReadFailure(t *testing.T) {
 		t.Fatal("the crash-boundary fixture did not persist told")
 	}
 	simulateSupervisionRestart(t, s)
-	s.tasks.turns.mu.Lock()
-	s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
-	s.tasks.turns.mu.Unlock()
+	resetTaskTurns(s)
 	idle := proto.Session{SessionID: "conv1", MachineID: "box", Assistant: true, Status: proto.StatusIdle}
 	confirmed := proto.Session{SessionID: "s-confirmed", MachineID: "box", Cwd: "/code/app", Agent: "claude",
 		Hierarchy: &proto.SessionHierarchy{CreationID: todo.ID}, StartedByPersona: true, Status: proto.StatusDone, UpdatedAt: time.Now()}
 	d := DeviceSessions{MachineID: "box", Sessions: []proto.Session{idle, confirmed}}
 	hub := &stalledAssistantSendHub{Hub: f, started: make(chan struct{}), release: make(chan struct{}), attempts: make(chan string, 2)}
-	setHub(s, hub)
+	setHub(s, &hubOver{Hub: f, deviceCall: hub.deviceCall})
 
-	turns.readFailure.Store(true)
+	st.readFailure.Store(true)
 	st.failRelayRead.Store(true)
 	s.relays.mu.Lock()
 	s.relays.loaded = false
@@ -495,7 +485,7 @@ func TestSessionsChangedDoesNotDrainAfterARelayReadFailure(t *testing.T) {
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(hub.release)
-	turns.readFailure.Store(false)
+	st.readFailure.Store(false)
 	s.SessionsChanged(ctx, d)
 	waitFor(t, "the confirmed queue head to be withdrawn", func() bool { return s.queuedFor("conv1") == 0 })
 	if text := strings.Join(f.noticesTo("conv1"), "\n"); strings.Contains(text, "stale unknown start") {
@@ -532,9 +522,7 @@ func TestToldOutboxRetractedBeforeDigest(t *testing.T) {
 				t.Fatal("the crash-boundary fixture did not persist told")
 			}
 			simulateSupervisionRestart(t, s)
-			s.tasks.turns.mu.Lock()
-			s.tasks.turns.loaded, s.tasks.turns.doc = false, taskTurnsDoc{}
-			s.tasks.turns.mu.Unlock()
+			resetTaskTurns(s)
 			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 			if tc.startup {
 				s.todos.mu.Lock()
@@ -573,37 +561,27 @@ func TestToldOutboxRetractedBeforeDigest(t *testing.T) {
 	}
 }
 
-// turnsFailureStore injects a task-ledger failure only after the fixture has been persisted.
+// turnsFailureStore injects a task-ledger failure only after the fixture has been persisted, into the store over gives.
+// failRelayRead fails only the next relay-state read, leaving the drain's immediate second read healthy.
 type turnsFailureStore struct {
-	Store
-	readFailure, writeFailure atomic.Bool
+	readFailure, writeFailure, failRelayRead atomic.Bool
 }
 
-func (s *turnsFailureStore) Setting(ctx context.Context, key string, v any) (bool, error) {
-	if key == taskTurnsKey && s.readFailure.Load() {
-		return false, errors.New("injected task-ledger read failure")
-	}
-	return s.Store.Setting(ctx, key, v)
-}
-
-func (s *turnsFailureStore) PutSetting(ctx context.Context, key string, v any) error {
-	if key == taskTurnsKey && s.writeFailure.Load() {
-		return errors.New("injected task-ledger write failure")
-	}
-	return s.Store.PutSetting(ctx, key, v)
-}
-
-// relayFirstReadFailureStore fails only the next relay-state read, leaving the drain's immediate second read healthy.
-type relayFirstReadFailureStore struct {
-	*turnsFailureStore
-	failRelayRead atomic.Bool
-}
-
-func (s *relayFirstReadFailureStore) Setting(ctx context.Context, key string, v any) (bool, error) {
-	if key == relayKey && s.failRelayRead.CompareAndSwap(true, false) {
-		return false, errors.New("injected first relay read failure")
-	}
-	return s.turnsFailureStore.Setting(ctx, key, v)
+func (s *turnsFailureStore) over(base Store) *storeOver {
+	return &storeOver{Store: base, setting: func(ctx context.Context, key string, v any) (bool, error) {
+		if key == relayKey && s.failRelayRead.CompareAndSwap(true, false) {
+			return false, errors.New("injected first relay read failure")
+		}
+		if key == taskTurnsKey && s.readFailure.Load() {
+			return false, errors.New("injected task-ledger read failure")
+		}
+		return base.Setting(ctx, key, v)
+	}, putSetting: func(ctx context.Context, key string, v any) error {
+		if key == taskTurnsKey && s.writeFailure.Load() {
+			return errors.New("injected task-ledger write failure")
+		}
+		return base.PutSetting(ctx, key, v)
+	}}
 }
 
 func TestDelayedCreationRecognitionWithoutUnknownDoesNotWrite(t *testing.T) {
@@ -636,7 +614,7 @@ func TestDelayedCreationRecognitionWithoutUnknownDoesNotWrite(t *testing.T) {
 // stalledAssistantSendHub blocks a relay send without fakeHub's mutex held, so the test can link the confirmed session
 // while that send is genuinely in flight.
 type stalledAssistantSendHub struct {
-	Hub
+	Hub      Hub
 	started  chan struct{}
 	release  chan struct{}
 	attempts chan string
@@ -645,7 +623,7 @@ type stalledAssistantSendHub struct {
 	inDoubt  bool
 }
 
-func (h *stalledAssistantSendHub) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+func (h *stalledAssistantSendHub) deviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
 	if p.Method != DeviceAssistantSend {
 		return h.Hub.DeviceCall(ctx, p)
 	}
@@ -1056,7 +1034,7 @@ func TestAgentStartConfirmationWithdrawsDrainingStartUnknown(t *testing.T) {
 	}
 	started, release := make(chan struct{}), make(chan struct{})
 	hub := &stalledAssistantSendHub{Hub: f, started: started, release: release, attempts: make(chan string, 4)}
-	setHub(s, hub)
+	setHub(s, &hubOver{Hub: f, deviceCall: hub.deviceCall})
 	idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 	s.drainRelays("server", []proto.Session{idle})
 	recvWithin(t, started, time.Second, "the queue head did not enter its first send")
@@ -1115,7 +1093,7 @@ func TestAgentStartConfirmationAcknowledgesOtherSignalsAfterSuccessfulHead(t *te
 				t.Fatal("the mixed digest was not admitted to the durable relay queue")
 			}
 			hub := &stalledAssistantSendHub{Hub: f, started: make(chan struct{}), release: make(chan struct{}), attempts: make(chan string, 2), succeed: !inDoubt, inDoubt: inDoubt}
-			setHub(s, hub)
+			setHub(s, &hubOver{Hub: f, deviceCall: hub.deviceCall})
 			idle := proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle}
 			s.drainRelays("server", []proto.Session{idle})
 			select {
@@ -1432,12 +1410,25 @@ func TestParseAskUserQuestionBody(t *testing.T) {
 }
 
 func TestOwnerAskUserRefusesMissingDecisionBrief(t *testing.T) {
-	raw := []byte(`{"why_owner":"priority","questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
+	// Irreversible redline owner decisions still enforce the full decision brief.
+	raw := []byte(`{"why_owner":"irreversible","questions":[{"question":"Proceed?","options":[{"label":"Yes"},{"label":"No"}]}]}`)
 	_, err := (&Service{}).toolAskUser(context.Background(), "server", "s", raw)
 	for _, want := range []string{"prior_decision", "new_context", "questions[0].recommend"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("error = %v, want %s", err, want)
 		}
+	}
+}
+
+func TestBareAskUserStillRefusedDuringPrivateJustMeTurn(t *testing.T) {
+	needsRecordingModule(t)
+	s := newTestService(t, newFakeHub())
+	s.justMeSent("server", "s-priv")
+	s.justMeStarted("server", "s-priv", true, false)
+	raw := []byte(`{"questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
+	_, err := s.toolAskUser(context.Background(), "server", "s-priv", raw)
+	if err == nil || !strings.Contains(err.Error(), "private (Just me)") {
+		t.Fatalf("bare ask_user during private turn must be blocked by justMeNow isolation, got err=%v", err)
 	}
 }
 

@@ -16,6 +16,7 @@ import persona.core.navigation.LarkChatRoute
 import persona.core.navigation.LauncherRoute
 import persona.core.navigation.MachineDetailRoute
 import persona.core.navigation.MachinesRoute
+import persona.core.navigation.PublishedPagesRoute
 import persona.core.navigation.SettingsPageRoute
 import persona.core.navigation.SettingsRoute
 import persona.core.navigation.StarredMessagesRoute
@@ -31,6 +32,7 @@ import persona.feature.inbox.InboxItemDetailRoute
 import persona.feature.inbox.LarkMomentRoute
 import persona.feature.inbox.LarkRoute
 import persona.feature.inbox.MailRoute
+import persona.core.navigation.TaskReportRoute
 import persona.core.navigation.KnowledgeDetailRoute
 import persona.core.navigation.KnowledgeKindRoute
 import persona.core.navigation.KnowledgeRoute
@@ -42,6 +44,7 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     null -> AssistantStackEvidence("none", null)
     AssistantRoute -> AssistantStackEvidence("assistant", null)
     StarredMessagesRoute -> AssistantStackEvidence("starred", null)
+    PublishedPagesRoute -> AssistantStackEvidence("published", null)
     AgentsRoute -> AssistantStackEvidence("agents", null)
     InboxRoute -> AssistantStackEvidence("inbox", null)
     SettingsRoute -> AssistantStackEvidence("settings", null)
@@ -68,6 +71,7 @@ internal fun assistantStackEvidence(key: NavKey?, tab: AppTab = AppTab.Persona):
     is LauncherRoute -> AssistantStackEvidence("machines/launcher", "${key.machineId}/${key.name}")
     is KnowledgeDetailRoute -> AssistantStackEvidence("knowledge/${key.kind.wire}", key.id)
     is TodoDetailRoute -> AssistantStackEvidence("todos/detail", key.todoId)
+    is TaskReportRoute -> AssistantStackEvidence("todos/report", key.reportId)
     is CoreTaskDetailRoute -> AssistantStackEvidence("tasks/detail", "${key.manager}/${key.taskId}")
     is PersonalTodoDetailRoute -> AssistantStackEvidence("personal-todos/detail", "${key.manager}/${key.todoId}")
     is ExtensionUiRoute -> AssistantStackEvidence("extension/${key.extensionId}/${key.uiId}", "${key.extensionId}/${key.uiId}")

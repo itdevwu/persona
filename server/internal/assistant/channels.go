@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/channelpace"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/channel"
@@ -55,15 +56,13 @@ type channelsState struct {
 	ChannelAnchor channelroute.Anchors `json:"channel_anchor,omitempty"`
 }
 
-const channelSeenKeep = 300
-
 // channelsBook is the channels' state in memory.
 type channelsBook struct {
 	// routingMu serializes channel settings snapshots and writes, including calls to the transport manager.
 	// Take it before mu, which transport callbacks and channel bookkeeping can acquire independently.
 	routingMu sync.Mutex
 	mu        sync.Mutex
-	bindings  threadBindingIndex
+	bindings  channelpace.BindingQueue
 	// Load pending receipts before admitting new traffic so alias joins and pruning
 	// see the same queues after a restart.
 	admissionsLoaded bool
@@ -384,7 +383,7 @@ func (s *Service) channelsReport() *ChannelsReport {
 	busy := map[[2]string]bool{}
 	for _, r := range c.st.Runs {
 		k := [2]string{r.MachineID, r.SessionID}
-		if !busy[k] {
+		if !r.ReceiptPending && !busy[k] {
 			busy[k] = true
 			out.Turns = append(out.Turns, ChannelTurn{MachineID: k[0], SessionID: k[1]})
 		}

@@ -29,10 +29,21 @@ export function canSwitchModel(s: Session | undefined): boolean {
   return sessionCan(s, "send") && activityOf(s) !== "offline";
 }
 
+/** Whether a model picked while `s` works waits for its turn to end (`capabilities.model_queue`: a Claude Code terminal,
+ *  an Antigravity conversation, docs/protocol/protocol.md "Queuing a model change"). */
+export const queuesModel = (s: Session): boolean => s.capabilities?.model_queue === true;
+
+/** Whether a model picked now waits (queuesModel, and the session works or asks). */
+export function modelQueuedNow(s: Session): boolean {
+  const st = activityOf(s);
+  return queuesModel(s) && ((st === "working" && !backgroundWaiting(s)) || st === "needs_you");
+}
+
 /** Why the model cannot be switched right now, "" when it can (the node refuses the same cases). Codex applies model
- *  and effort changes to the next turn without interrupting a running one. */
+ *  and effort changes to the next turn without interrupting a running one; a session that queues a model takes the
+ *  pick for after its turn. */
 export function modelBusy(s: Session): string {
-  if (agentId(sessionAgent(s).agent) === "codex") return "";
+  if (agentId(sessionAgent(s).agent) === "codex" || queuesModel(s)) return "";
   if (s.capabilities?.model && !s.pane_id && (s.source_kind === "claude_desktop" || s.capabilities.plugin_input)) return "";
   const st = activityOf(s);
   return (st === "working" && !backgroundWaiting(s)) || st === "needs_you" ? t("composer.busy") : "";
@@ -94,7 +105,8 @@ export const isModelCommand = (draft: string) => draft.trim() === "/model";
 
 // ── opening the panel from the composer ──────────────────────────────────────
 
-type Opener = () => void;
+export type ModelPickerIntent = { intent: "switch-account"; launcher: string; model?: string };
+type Opener = (intent?: ModelPickerIntent) => void;
 const openers = new Map<string, Opener>();
 
 /** The model pill of the conversation `key` answers `/model` Enter with its panel; returns the unsubscribe. */
@@ -107,9 +119,10 @@ export function onModelPicker(key: string, open: Opener): () => void {
 
 /** Opens the conversation's model panel; false when it has none (the agent has no model switch): the composer then sends
  *  the text as it always did. */
-export function requestModelPicker(key: string): boolean {
+export function requestModelPicker(key: string, intent?: ModelPickerIntent): boolean {
   const open = openers.get(key);
   if (!open) return false;
-  open();
+  if (intent) open(intent);
+  else open();
   return true;
 }

@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_tab_assistant">アシスタント</string>
-    <string name="app_tab_agents">Agents</string>
-    <string name="app_machines">コンピュータ</string>
+    <string name="app_tab_agents">エージェント</string>
+    <string name="app_machines">コンピューター</string>
     <string name="app_sidebar">サイドバー</string>
     <string name="app_show_list">一覧を表示</string>
     <string name="app_tab_settings">設定</string>
@@ -37,6 +37,14 @@
     <string name="app_password_login_certificate">ハブの証明書を確認できません</string>
     <string name="app_password_login_invalid_address">有効な HTTPS ハブアドレスを入力してください（例：https://hub.example.com）</string>
     <string name="app_retry">再試行</string>
+    <string name="task_report_title">タスクレポート</string>
+    <string name="task_report_loading">レポートを読み込んでいます…</string>
+    <string name="task_report_not_found">このレポートが見つかりません。</string>
+    <string name="task_report_forbidden">このレポートを表示する権限がありません。</string>
+    <string name="task_report_too_large">このレポートは大きすぎるため、ここでは開けません。</string>
+    <string name="task_report_failed">レポートを読み込めませんでした。接続を確認してもう一度お試しください。</string>
+    <string name="task_report_empty_title">レポートは空です</string>
+    <string name="task_report_empty_description">このレポートには表示する内容がありません。</string>
     <string name="app_local_network_title">ローカルネットワークへのアクセスを許可</string>
     <string name="app_local_network_denied">ローカルネットワークの許可がオフです。アプリの権限で許可してから戻り、ペアリングを続けてください。</string>
     <string name="app_local_network_ask">このハブのアドレスはローカルネットワーク上にあります。ペアリングするにはPersonaにアクセスを許可してください。</string>
@@ -167,6 +175,20 @@
     <string name="app_assist_model_follow_default_title">デフォルトに従う</string>
     <string name="app_assist_model_follow_default_subtitle">Hub のデフォルトモデルを使用</string>
     <string name="app_assist_target_model_format">%1$s · %2$s</string>
+    <string name="app_assist_model_filter_all">すべて</string>
+    <string name="app_assist_model_search_placeholder">モデルを検索…</string>
+    <string name="app_assist_model_search_clear">検索をクリア</string>
+    <string name="app_assist_model_search_empty">一致するモデルがありません</string>
+    <string name="app_assist_model_recent_section">最近使用</string>
+    <string name="app_assist_effort_section_title">思考レベル</string>
+    <string name="app_assist_effort_default">デフォルト</string>
+    <string name="app_assist_effort_minimal">最小</string>
+    <string name="app_assist_effort_low">低</string>
+    <string name="app_assist_effort_medium">中</string>
+    <string name="app_assist_effort_high">高</string>
+    <string name="app_assist_effort_xhigh">とても高い</string>
+    <string name="app_assist_effort_max">最大</string>
+    <string name="app_assist_effort_ultra">超高</string>
     <string name="app_quota_save">保存</string>
     <string name="app_quota_auto">自動</string>
     <string name="app_quota_manual">手動で選択</string>

@@ -12,8 +12,9 @@ import { AUTO_EFFORT } from "../../lib/session-models";
 import { cx, Menu, useMenu, type MenuItem } from "../atoms";
 import { Icon } from "../icons";
 import { PriceDetails } from "./Price";
-import { ProviderMark } from "./ProviderMark";
-import { AgyProfileBadge } from "./AgyProfileBadge";
+import { DirectApiTag } from "./DirectApiTag";
+import { isDirectApiEngine, ProviderMark } from "./ProviderMark";
+import { isAgyAccount } from "../../lib/agy-account-group";
 import { SpeedMark } from "./SpeedMark";
 
 /** The left column's entry for the saved setups (favorites, then recent) and the presets. */
@@ -43,14 +44,18 @@ export function HiddenLaunchersButton({
 }) {
   const menu = useMenu();
   if (!providers.length) return null;
-  const items: MenuItem[] = providers.map((p) => ({
-    key: p.id,
-    label: p.name,
-    lead: <ProviderMark engine={p.engine} label={p.engineLabel} size={14} />,
-    hint: t("ui-modelpanel.restore_launcher"),
-    detail: p.unavailable || p.locked || undefined,
-    onSelect: () => onRestore(p.id),
-  }));
+  const items: MenuItem[] = providers.map((p) => {
+    const direct = isDirectApiEngine(p.engine, p.direct);
+    return {
+      key: p.id,
+      label: p.name,
+      ...(direct ? { tag: t("ui-modelpanel.direct_api_badge") } : {}),
+      lead: <ProviderMark engine={p.engine} label={p.engineLabel} direct={p.direct} size={14} />,
+      hint: t("ui-modelpanel.restore_launcher"),
+      detail: p.unavailable || p.locked || undefined,
+      onSelect: () => onRestore(p.id),
+    };
+  });
   if (providers.length > 1 && onRestoreAll) {
     items.push({
       key: "__restore_all__",
@@ -84,6 +89,7 @@ export function HiddenLaunchersButton({
 
 export function LauncherColumn({
   providers,
+  accountCount,
   state,
   quotas,
   side,
@@ -97,6 +103,7 @@ export function LauncherColumn({
   onRestoreAll,
 }: {
   providers: PanelProvider[];
+  accountCount?: number | null;
   state: PanelState;
   quotas?: Readonly<Record<string, LauncherQuotaAnswer>>;
   /** The entry chosen: a provider's id or SAVED_SIDE. */
@@ -124,14 +131,15 @@ export function LauncherColumn({
   const inspectedPools = inspectedId ? quotas?.[inspectedId]?.quota?.pool_summaries : undefined;
 
   const renderProvider = (p: PanelProvider) => {
-    const label = p.name;
+    const product = isAgyAccount(p.id);
+    const label = product && accountCount !== undefined ? "Antigravity" : p.name;
     const named = p.idNote ? `${label} (${p.idNote})` : label;
     const unavailable = p.unavailable && p.unavailableUntil
       ? `${p.unavailable} · ${t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(p.unavailableUntil) })}`
       : p.unavailable;
     const why = unavailable || p.locked;
     const current = state.current?.provider === p.id;
-    const answer = quotas?.[p.id];
+    const answer = product ? undefined : quotas?.[p.id];
     const quota = weeklyQuota(answer);
     const poolText = formatPoolSummaries(answer?.quota?.pool_summaries);
     const description = [why, poolText].filter(Boolean).join(" · ") || undefined;
@@ -152,12 +160,13 @@ export function LauncherColumn({
         onMouseLeave={() => setInspectedId((was) => (was === p.id ? null : was))}
         onFocus={() => poolText && setInspectedId(p.id)}
         onBlur={() => setInspectedId((was) => (was === p.id ? null : was))}
-        className={cx(ENTRY, chosen && "bg-hover-2 font-medium", why && !chosen && "text-ink-3", hideable && "flex-1 group-hover/side:pr-6 group-focus-within/side:pr-6 [@media(pointer:coarse)]:pr-6")}
+        className={cx(ENTRY, product ? "!gap-1 !pl-1.5 text-label" : "gap-1.5", chosen && "bg-hover-2 font-medium", why && !chosen && "text-ink-3", hideable && "flex-1 group-hover/side:pr-6 group-focus-within/side:pr-6 [@media(pointer:coarse)]:pr-6")}
       >
-        <ProviderMark engine={p.engine} label={p.engineLabel} size={16} />
-        <span className="min-w-0 flex-1 flex items-center gap-1">
-          <span className="min-w-0 flex-1 truncate">{label}</span>
-          <AgyProfileBadge id={p.id} engine={p.engine} />
+        <ProviderMark engine={p.engine} label={p.engineLabel} direct={p.direct} size={16} />
+        <span className="flex min-w-0 flex-1 items-center gap-1">
+          <span className="min-w-0 truncate">{label}</span>
+          <DirectApiTag engine={p.engine} direct={p.direct} />
+          {product && accountCount != null && accountCount > 1 && <span className="rounded-full bg-inset px-1.5 text-submeta tabular-nums">{accountCount}</span>}
         </span>
         {current && <span aria-label={t("ui-modelpanel.current_launcher")} title={t("ui-modelpanel.current_launcher")} className="size-1.5 shrink-0 rounded-full bg-accent" />}
         {quota && (
@@ -229,7 +238,7 @@ export function LauncherColumn({
   );
 }
 
-export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
+export function LevelColumn({ row, disabled, onLevel, all, showPrice, waiting }: {
   /** The model under the pointer, else the one that runs, else the list's first; none: nothing to show. */
   row?: PanelRow;
   disabled: boolean;
@@ -238,6 +247,8 @@ export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
   all?: readonly string[];
   /** Under the levels, the model's reference price or that it is unknown (an Agents panel's; Price.tsx). */
   showPrice?: boolean;
+  /** The level that waits to run (a model picked while the Agent works, #38181): a clock beside it. */
+  waiting?: string;
 }) {
   const model = row?.model;
   const own = model?.efforts ?? [];
@@ -291,11 +302,12 @@ export function LevelColumn({ row, disabled, onLevel, all, showPrice }: {
               className={cx(ENTRY, "flex-wrap", unavailable ? "text-ink-3" : "disabled:opacity-50", off && !unavailable && "cursor-not-allowed text-ink-3 opacity-60")}
             >
               <span className="shrink-0">{effortTitle(e)}</span>
-              {((e === model.defaultEffort && !model.variants) || e === now) && (
+              {((e === model.defaultEffort && !model.variants) || e === now || (e === waiting && e !== now)) && (
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {e === model.defaultEffort && !model.variants && (
                     <span title={t("ui-modelpanel.recommended")} className="truncate text-submeta text-ink-3">{t("ui-modelpanel.recommended")}</span>
                   )}
+                  {e === waiting && e !== now && <span role="img" data-panel-level-waiting aria-label={t("ui-modelpanel.waiting")} title={t("ui-modelpanel.waiting")} className="flex shrink-0 text-ink-3"><Icon name="clock" size={12} stroke={2} /></span>}
                   {e === now && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-ink" />}
                 </span>
               )}

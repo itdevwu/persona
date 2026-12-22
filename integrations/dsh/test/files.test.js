@@ -37,9 +37,9 @@ async function setup(t, opts = {}) {
   const wakes = []
   const rt = createDshFiles({
     persistence: st,
-    readJson: (path) => json.get(path),
+    readJson: (path) => json.get(path.replaceAll('\\', '/')),
     mtime: (path) => st.sessions.get(path.replace('/store/', ''))?.at,
-    wake: opts.noWake ? undefined : async () => { wakes.push(Date.now()) },
+    wake: opts.noWake ? undefined : (opts.wake ?? (async () => { wakes.push(Date.now()) })),
   }, { home: HOME, socketPath: n.path, pushDelayMs: 5, retryMs: 20, diskEveryMs: 0 })
   t.after(() => rt.stop())
   return { n, st, rt, wakes, json }
@@ -61,7 +61,7 @@ test('lists the recent sessions in the store as offline DSH rows, titled from DS
   await n.ready
   assert.equal(n.hello.runtime, 'dsh-files')
   assert.equal(n.hello.agent, 'dsh')
-  assert.deepEqual(n.hello.caps, { start: false, send: true, history: true, interrupt: false, queue_edit: false, queue_send_now: false, rename: false, close: false, assistant: false })
+  assert.deepEqual(n.hello.caps, { check_idle: true, start: false, send: true, history: true, interrupt: false, queue_edit: false, queue_send_now: false, rename: false, close: false, assistant: false })
   await until('listed', () => n.last('runtime.sessions'))
   const rows = n.last('runtime.sessions').sessions
   assert.deepEqual(rows.map((r) => r.session_id).sort(), ['session-a', 'session-b'])
@@ -73,6 +73,7 @@ test('lists the recent sessions in the store as offline DSH rows, titled from DS
   assert.equal(a.agent_label, 'DSH')
   assert.equal(a.space_name, 'app')
   assert.equal(rows.find((r) => r.session_id === 'session-b').title, 'app', 'a cache record of another log is not used')
+  assert.deepEqual(await n.peer.call('runtime.check_idle', {}), { idle: true })
 })
 
 test('offline turn outlines skip marker-only replies on the first inventory', async (t) => {
@@ -153,6 +154,27 @@ test('a send wakes DSH once and is handed over, nothing delivered here', async (
   assert.equal(wakes.length, 1, 'DSH is started once, not on every message')
 })
 
+test('a failed wake command does not lock out retries on the next send', async (t) => {
+  let attempts = 0
+  const { n, st, rt } = await setup(t, {
+    wake: async () => {
+      attempts++
+      if (attempts === 1) throw new Error('the wake command exited 1')
+    },
+  })
+  st.add('session-s', {})
+  rt.start()
+  await n.ready
+  await until('listed', () => n.last('runtime.sessions'))
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(
+      n.peer.call('session.send', { session_id: 'session-s', text: 'hi', client_msg_id: `retry-${i}` }),
+      (err) => err.code === 'handover' && err.data?.delivered === 'none',
+    )
+  }
+  assert.equal(attempts, 2, 'a failed wake is retried on the next send, and a succeeding wake is then throttled')
+})
+
 test('it stays off a node that cannot hand a send over', async (t) => {
   const { n, rt } = await setup(t, { features: ['prefer_running', 'resume_argv'] })
   rt.start()
@@ -224,7 +246,8 @@ test('dsh-files returns windowed history over the full disk catalog, including a
 })
 
 test('dsh-files history still hides archived sessions from the live list', async (t) => {
-  const now = Date.parse('2026-12-06T12:00:00Z')
+  // Both rows must pass the live list's rolling age filter.
+  const now = Date.now()
   const day = 86_400_000
   const { n, st, rt } = await setup(t, {
     json: { [`${HOME}/storages/workspace.json`]: { global: { archivedSessionIds: ['session-archived'] } } },

@@ -67,7 +67,7 @@ func managersDo(t *testing.T, h *Hub, srv *httptest.Server, method, path string,
 	}
 	req, _ := http.NewRequest(method, srv.URL+path, rd)
 	if path != bus.JoinPath {
-		req.Header.Set("Authorization", "Bearer "+h.cfg.Token)
+		req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -624,9 +624,7 @@ func TestHubSaysWhichSectionsAreTheManagers(t *testing.T) {
 		t.Fatalf("said %q", got)
 	}
 	logs.Reset()
-	if err := os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, os.WriteFile(filepath.Join(h.cfg.dir, "hub.json"), []byte(`{"token":"t","assistant":{"external":true}}`), 0o600))
 	if h.sayMovedSections(); logs.Len() != 0 {
 		t.Fatalf("said %q for a hub.json without them", logs.String())
 	}
@@ -727,6 +725,33 @@ func TestManagersRosterHasInboxNeedsYou(t *testing.T) {
 	}
 	if n := pushes(); n != 0 {
 		t.Fatalf("the same count and what is no count pushed %d times", n)
+	}
+	// Reading an item changes only the app badge. Repeating it cannot push again.
+	for _, unread := range []int{2, 0} {
+		say(work, assistantwire.InboxNeedsYou{Count: 3, Unread: &unread})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || m.InboxUnreadNeedsYou == nil || *m.InboxUnreadNeedsYou != unread || pushes() != 1 {
+			t.Fatalf("missing unread change to %d", unread)
+		}
+	}
+	say(work, map[string]any{"count": 3, "unread": 0})
+	say(work, map[string]any{"count": 3, "unread": 4})
+	heard(work)
+	if n := pushes(); n != 0 {
+		t.Fatalf("same or invalid unread count pushed %d times", n)
+	}
+	for _, open := range []bool{true, false} {
+		say(work, map[string]any{"count": 3, "unread": 0, "has_open_handoffs": open})
+		heard(work)
+		var roster managersReply
+		managersDo(t, h, srv, "GET", "/api/v1/managers", nil, &roster)
+		m, ok := roster.find("m-abc123")
+		if !ok || !sameInboxValue(m.InboxHasOpenHandoffs, &open) || pushes() != 1 {
+			t.Fatalf("missing handoff change to %v", open)
+		}
 	}
 	say(home, assistantwire.InboxNeedsYou{Count: 0}) // none in "Needs you" is a count: 0, not absent
 	eventually(t, 5*time.Second, "the roster has the other's count", is("m-def456", 0))
@@ -925,6 +950,7 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 			Managers []struct {
 				ID       string `json:"id"`
 				Segments *bool  `json:"assistant_segments"`
+				Fresh    *bool  `json:"assistant_new_segment"`
 				Clear    *bool  `json:"assistant_direction_clear"`
 			} `json:"managers"`
 		}
@@ -933,8 +959,8 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		}
 		for _, m := range roster.Managers {
 			if m.ID == assistantwire.AssistantID {
-				if m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
-					t.Fatalf("expected both live conversation flags to be %t", enabled)
+				if m.Fresh == nil || *m.Fresh != enabled || m.Segments == nil || *m.Segments != enabled || m.Clear == nil || *m.Clear != enabled {
+					t.Fatalf("expected all live conversation flags to be %t", enabled)
 				}
 				return
 			}
@@ -946,11 +972,140 @@ func TestManagersRosterConversationFeatures(t *testing.T) {
 		peer := dialRawBus(t, srv, tok)
 		caps := []string{assistantwire.CapabilityConfigOwn}
 		if enabled {
-			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantDirectionClear)
+			caps = append(caps, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear)
 		}
-		if err := peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil); err != nil {
-			t.Fatal(err)
-		}
+		requireNoError(t, peer.call(assistantwire.MethodHello, busManagerHello{ID: assistantwire.AssistantID, Capabilities: caps}, nil))
 		check(enabled)
+	}
+}
+
+type drJoinManagerStore struct {
+	*memManagerStore
+	codes    map[string]db.ManagerInstallCode
+	redeemed int
+	expired  int
+}
+
+func newDRJoinManagerStore() *drJoinManagerStore {
+	return &drJoinManagerStore{
+		memManagerStore: newMemManagerStore(),
+		codes:           map[string]db.ManagerInstallCode{},
+	}
+}
+
+func (s *drJoinManagerStore) AddManagerInstallCode(_ context.Context, hash string, c db.ManagerInstallCode) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.codes[hash] = c
+	return nil
+}
+
+func (s *drJoinManagerStore) ManagerInstallCodeByHash(_ context.Context, hash string) (*db.ManagerInstallCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, nil
+	}
+	return &c, nil
+}
+
+func (s *drJoinManagerStore) RedeemManagerInstallCode(_ context.Context, hash, tokenHash string) (*db.ManagerInstallCode, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.codes[hash]
+	if !ok {
+		return nil, "", nil
+	}
+	delete(s.codes, hash)
+	s.redeemed++
+	s.byID[c.ManagerID] = db.BusIdentity{ID: c.ManagerID, Name: c.Name}
+	s.byHash[tokenHash] = c.ManagerID
+	return &c, c.Name, nil
+}
+
+func (s *drJoinManagerStore) ExpireManagerInstallCode(_ context.Context, hash string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.codes[hash]; !ok {
+		return false, nil
+	}
+	delete(s.codes, hash)
+	s.expired++
+	return true, nil
+}
+
+func TestManagerJoinBlockedDuringDRQuarantine(t *testing.T) {
+	h := newTestHub(t)
+	store := newDRJoinManagerStore()
+	h.bus.idents = store
+	code := installCodePrefix + strings.Repeat("a", 32)
+	if err := store.AddManagerInstallCode(context.Background(), hashToken(code), db.ManagerInstallCode{
+		ManagerID: "m-123456",
+		Name:      "Worker",
+		ExpiresAt: time.Now().Add(time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mux := h.routes()
+
+	for _, tc := range []struct {
+		name     string
+		cause    string
+		wantCode string
+	}{
+		{name: "promote", cause: db.DRQuarantineCausePromote, wantCode: "dr_quarantined"},
+		{name: "self_fenced", cause: db.DRQuarantineCauseSelfFenced, wantCode: "dr_self_fenced"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h.admin.dr.SetMemoryState(db.DRQuarantine{Active: true, Cause: tc.cause}, "")
+			t.Cleanup(func() {
+				h.admin.dr.SetMemoryState(db.DRQuarantine{Active: false}, "")
+			})
+
+			req := httptest.NewRequest(http.MethodPost, bus.JoinPath, strings.NewReader(`{"code":"`+code+`"}`))
+			req.RemoteAddr = "127.0.0.1:1234"
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, req)
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode join response (%d): %v %s", w.Code, err, w.Body.String())
+			}
+			if w.Code != http.StatusServiceUnavailable || body["code"] != tc.wantCode {
+				t.Fatalf("join status=%d code=%v want 503/%q body=%v", w.Code, body["code"], tc.wantCode, body)
+			}
+			if store.redeemed != 0 || len(store.byID) != 0 {
+				t.Fatalf("install code redeemed during DR quarantine: redeemed=%d byID=%d", store.redeemed, len(store.byID))
+			}
+
+			// Plaintext public join and /i/<code> still refuse with 403 tls_required without mutating the store.
+			for _, plain := range []struct {
+				method string
+				path   string
+				body   string
+			}{
+				{method: http.MethodPost, path: bus.JoinPath, body: `{"code":"` + code + `"}`},
+				{method: http.MethodGet, path: "/i/" + code, body: ""},
+			} {
+				preq := httptest.NewRequest(plain.method, plain.path, strings.NewReader(plain.body))
+				preq.RemoteAddr = "198.51.100.7:1234"
+				if plain.body != "" {
+					preq.Header.Set("Content-Type", "application/json")
+				}
+				pw := httptest.NewRecorder()
+				mux.ServeHTTP(pw, preq)
+				var pbody map[string]any
+				if err := json.Unmarshal(pw.Body.Bytes(), &pbody); err != nil {
+					t.Fatalf("%s %s decode (%d): %v %s", plain.method, plain.path, pw.Code, err, pw.Body.String())
+				}
+				if pw.Code != http.StatusForbidden || pbody["code"] != "tls_required" {
+					t.Fatalf("%s %s status=%d code=%v want 403/tls_required body=%v", plain.method, plain.path, pw.Code, pbody["code"], pbody)
+				}
+			}
+			if store.expired != 0 {
+				t.Fatalf("plaintext refusal voided install code during DR quarantine: expired=%d", store.expired)
+			}
+		})
 	}
 }

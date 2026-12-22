@@ -64,8 +64,7 @@ type botState struct {
 	// Topics are the latest message the owner said in each topic (chat/thread -> message), what a reply into the thread
 	// goes by (thread_posts.go).
 	Topics map[string]*topicAnchor `json:"topics,omitempty"`
-	// TopicSessions maps "<chat_id>/<thread_id>" to the conversation bound to that topic (space-bound topic groups
-	// and scheduled-task thread deliveries).
+	// TopicSessions binds a conversation by chat and topic ID, or by chat and the root ID of a new scheduled card.
 	TopicSessions map[string]*botThread `json:"topic_sessions,omitempty"`
 	// Board is the standing "waiting for you" card: its message and when it was sent (the core's feishu_board.go). Only
 	// the bot's `board` switch uses it.
@@ -255,7 +254,7 @@ func (s core) loadBotLocked(ctx context.Context) {
 				b.cards = map[string]botCard{}
 			}
 			b.cards[id] = botCard{MessageID: ref.MessageID, Thread: ref.Thread, ChatID: ref.ChatID, At: ref.At, NudgedAt: ref.NudgedAt, SkippedAt: ref.SkippedAt, Tries: ref.Tries, TriedAt: ref.TriedAt,
-				DeadlineNudge: ref.DeadlineNudge,
+				NudgeMessageID: ref.NudgeMessageID, DeadlineNudge: ref.DeadlineNudge,
 				Ix: proto.Interaction{ID: id, Kind: ref.Kind, MachineID: ref.MachineID, SessionID: ref.SessionID, CreatedAt: ref.CreatedAt, ExpiresAt: ref.ExpiresAt,
 					ApprovalBatchID: ref.ApprovalBatchID, ApprovalItemID: ref.ApprovalItemID, OwnerProposal: ref.OwnerProposal, Resumable: ref.Resumable, NoExpiry: ref.NoExpiry}}
 		}
@@ -319,7 +318,7 @@ func (s core) keepBotCardLocked(id string, card *botCard) {
 		Thread: card.Thread, ChatID: card.ChatID, At: at.UTC(), ExpiresAt: card.Ix.ExpiresAt.UTC(), NudgedAt: card.NudgedAt.UTC(),
 		ApprovalBatchID: card.Ix.ApprovalBatchID, ApprovalItemID: card.Ix.ApprovalItemID, OwnerProposal: card.Ix.OwnerProposal,
 		Resumable: card.Ix.Resumable, NoExpiry: card.Ix.NoExpiry,
-		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), DeadlineNudge: card.DeadlineNudge}
+		SkippedAt: card.SkippedAt.UTC(), Tries: card.Tries, TriedAt: card.TriedAt.UTC(), NudgeMessageID: card.NudgeMessageID, DeadlineNudge: card.DeadlineNudge}
 	s.saveBotStateLocked()
 }
 
@@ -355,11 +354,7 @@ func pruneBotThreads(threads map[string]*botThread, now time.Time) {
 	if len(threads) <= botThreadsKeep {
 		return
 	}
-	ids := make([]string, 0, len(threads))
-	for id := range threads {
-		ids = append(ids, id)
-	}
-	slices.SortFunc(ids, func(a, b string) int { return threads[a].At.Compare(threads[b].At) })
+	ids := slices.SortedFunc(maps.Keys(threads), func(a, b string) int { return threads[a].At.Compare(threads[b].At) })
 	for _, id := range ids[:len(ids)-botThreadsKeep] {
 		delete(threads, id)
 	}
@@ -486,6 +481,17 @@ func (s core) botTargetFor(root, parent string) botTarget {
 		}
 	}
 	return b.st.Current
+}
+func (s core) ResolvePVactBinding(ctx context.Context, mid string) (target botTarget, f FeishuFeatures, ok bool) {
+	f, _ = s.feishuFeatures(ctx)
+	b := s.fbot()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	s.loadBotLocked(context.Background())
+	if th := b.st.Threads[strings.TrimSpace(mid)]; th != nil && (th.At.IsZero() || b.clock().UTC().Sub(th.At) <= botThreadsKeepFor) {
+		target, ok = th.Target, true // expired bindings (older than the retention window) do not count
+	}
+	return
 }
 
 // rememberBotThread binds a message the bot posted to a target: replying to it talks to that target.
@@ -739,7 +745,10 @@ func (s core) forgetTopicMessage(ctx context.Context, chatID, threadID, id strin
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.loadBotLocked(ctx)
-	if a := b.st.Topics[chatID+"/"+threadID]; a != nil && a.MessageID == id {
+	if threadID == "" && id != "" {
+		delete(b.st.TopicSessions, chatID+"/"+id) // a withdrawn top-level result has no topic ID yet
+		s.saveBotStateLocked()
+	} else if a := b.st.Topics[chatID+"/"+threadID]; a != nil && a.MessageID == id {
 		delete(b.st.Topics, chatID+"/"+threadID)
 		s.saveBotStateLocked()
 	}
@@ -757,15 +766,12 @@ func (s core) rememberTopicSession(ctx context.Context, chatID, threadID string,
 	if !b.loaded {
 		return
 	}
-	if b.st.TopicSessions == nil {
-		b.st.TopicSessions = map[string]*botThread{}
-	}
 	b.st.TopicSessions[chatID+"/"+threadID] = &botThread{Target: t, Title: title, At: b.clock().UTC()}
 	s.saveBotStateLocked()
 }
 
 // topicSession returns the conversation target bound to a group chat topic, if any.
-func (s core) topicSession(ctx context.Context, chatID, threadID string) (botTarget, bool) {
+func (s core) topicSession(ctx context.Context, chatID, threadID string, anchors ...string) (botTarget, bool) {
 	if chatID == "" || threadID == "" {
 		return botTarget{}, false
 	}
@@ -773,8 +779,18 @@ func (s core) topicSession(ctx context.Context, chatID, threadID string) (botTar
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	s.loadBotLocked(ctx)
-	if t := b.st.TopicSessions[chatID+"/"+threadID]; t != nil && t.Target.Kind != "" {
+	key := chatID + "/" + threadID
+	if t := b.st.TopicSessions[key]; t != nil && t.Target.Kind != "" {
 		return t.Target, true
+	}
+	// A new scheduled card was bound by its root message ID. The first owner reply supplies
+	// the real topic ID. Only a binding in this same chat can establish the association.
+	for _, id := range anchors {
+		if t := b.st.TopicSessions[chatID+"/"+id]; id != "" && t != nil && t.Target.Kind != "" {
+			b.st.TopicSessions[key] = t
+			s.saveBotStateLocked()
+			return t.Target, true
+		}
 	}
 	return botTarget{}, false
 }
