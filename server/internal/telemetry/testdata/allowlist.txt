@@ -8,6 +8,9 @@ deployment.environment.name token
 service.instance.id id
 
 [attributes]
+db.collection.name token
+db.operation.name enum delete|insert|other|select|update|with
+db.response.returned_rows int
 http.response.status_code int
 http.route route
 persona.bus.direction enum in|out
@@ -19,6 +22,9 @@ persona.extension.method route
 persona.extension.outcome enum error|ok
 persona.items.cache enum absent|assistant|hit|images|not_cacheable|range|rev|stale
 persona.items.read enum after|before|before_clear|fold_range|latest|navigation|strict|user_inputs
+persona.list enum inbox|sessions|tasks|todos
+persona.list.cache enum built|cancelled|hit
+persona.list.rows int
 persona.node.machine id
 persona.node.route enum assistant|codex_app|desktop_app|outside|runtime|terminal
 persona.node.t.agent_resolved int
@@ -138,6 +144,14 @@ persona.web.timing histogram ms persona.web.measure
 
 [spans]
 <METHOD> <route>
+db.acquire
+db.query
+list.build
+list.collect
+list.lock
+list.lookup
+list.project
+list.settings
 message.admission
 message.deliver
 message.execute
@@ -145,6 +159,7 @@ message.node
 message.prepare
 message.processing
 message.send
+relayed.unmatched
 
 [web spans]
 http <METHOD> <route>

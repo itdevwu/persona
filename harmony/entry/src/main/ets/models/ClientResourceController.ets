@@ -15,6 +15,13 @@ export interface ClientResourceHost {
   indexKnowledgeArchive: (rows: readonly ResourceRow[], kind: string) => void;
 }
 
+function managerHeaderFor(manager: string): Record<string, string> | undefined {
+  if (!manager) return undefined;
+  const headers: Record<string, string> = {};
+  headers['X-Persona-Manager'] = manager;
+  return headers;
+}
+
 export class ClientResourceController {
   private readonly model: ClientModel;
   private readonly host: ClientResourceHost;
@@ -194,7 +201,7 @@ export class ClientResourceController {
       // pre-handler fallback retries the legacy /todos collection once with the same op.
       const personalModuleOn = this.personalTodosModuleEnabled();
       if (personalModuleOn) {
-        const managerHeader = this.model.profile.manager ? { 'X-Persona-Manager': this.model.profile.manager } : undefined;
+        const managerHeader = managerHeaderFor(this.model.profile.manager);
         await repo.call('/api/v1/modules/personal-todos/items', 'POST', body, '',
           (): boolean => this.owns(generation, scope, owner), false, undefined, false, undefined, managerHeader);
       } else {
@@ -918,7 +925,7 @@ export class ClientResourceController {
         // the wide /todos create once on an N-1 Hub.
         const body = Wire.payload(['title', 'notes'], [title, content]);
         if (done !== undefined) body['done'] = done;
-        const managerHeader = this.model.profile.manager ? { 'X-Persona-Manager': this.model.profile.manager } : undefined;
+        const managerHeader = managerHeaderFor(this.model.profile.manager);
         await repo.call('/api/v1/modules/personal-todos/items', 'POST', body, '',
           (): boolean => this.owns(generation, scope, owner), false, undefined, false, undefined, managerHeader);
       } else {

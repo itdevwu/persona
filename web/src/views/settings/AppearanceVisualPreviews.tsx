@@ -6,7 +6,7 @@ import { hue } from "../../lib/extension-ui-colors";
 import { useNavRailSide } from "../../lib/nav-rail-side";
 import { PHONE_NAV_MODES, type PhoneNavMode } from "../../lib/phone-nav";
 import { BUILTIN_PAGE_COLORS, SIDEBAR_ICON_MODES, type SidebarIconMode } from "../../lib/sidebar-icons";
-import { Collapse, cx } from "../../ui/atoms";
+import { cx } from "../../ui/atoms";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { Icon, type IconName } from "../../ui/icons";
 import { TRAY_HEIGHTS, type ChatComposerWidth, type ChatWidth, type SurfaceStyle, type TrayHeight } from "../../ui/look";
@@ -312,12 +312,13 @@ export function ConversationPreview() {
       <p className="text-submeta font-medium text-ink-3">{t("ui-look.appearance_preview")}</p>
       <div className="mx-auto mt-2.5 flex aspect-video max-w-xs flex-col overflow-hidden rounded-control border border-line bg-surface">
         <div data-topics-shown={topicsShown}>
-          <Collapse open={topicsShown} className="motion-reduce:transition-none">
+          {/* The containing settings Group owns disclosure; this live preview adds no nested collapse. */}
+          {topicsShown && (
             <div className="flex items-center justify-between gap-2 border-b border-line bg-inset px-2.5 py-1.5 text-submeta text-ink-2">
               {t("ui-look.appearance_preview_topic")}
               <Icon name="chevron" size={10} className="shrink-0" />
             </div>
-          </Collapse>
+          )}
         </div>
         <div className="relative flex min-h-0 flex-1 flex-col justify-center gap-2 px-6 py-2">
           <div className="mr-auto flex w-2/3 flex-col gap-1 rounded-control bg-hover px-2.5 py-2">

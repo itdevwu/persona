@@ -21,6 +21,9 @@ export const taskpool = {
 export function registerSnapshotTaskpool() {
   registerHooks({
     resolve(specifier, context, next) {
+      if (context.parentURL?.endsWith('/ClientModel.ets') && specifier === './ForwardTransferCleanup' ||
+          context.parentURL?.endsWith('/ForwardTransferCleanup.ets') && specifier.startsWith('.'))
+        return resolveArkTSImport(specifier, context.parentURL);
       // Load the real delegates under the same platform mocks as their owning model.
       if (/\/Client(ConnectionController|SessionStore|InteractionController|ResourceController|MessagingController)\.ets$/.test(context.parentURL))
         context = { ...context, parentURL: new URL('./ClientModel.ets', context.parentURL).href };

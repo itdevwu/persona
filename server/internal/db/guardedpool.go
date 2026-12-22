@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,6 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // guardedPool is DB.pool (#18578): the pgxpool.Pool methods the package calls, with three guards in front of
@@ -71,7 +74,7 @@ type rolePool struct {
 	p     *pgxpool.Pool
 	guard *poolGuard
 	// sem has a slot per connection the pool may open: a slot is taken before pgxpool's Acquire and given back when
-	// the connection is released (releaseTracer), so the wait for a full pool happens here, where it is bounded and
+	// the connection is released (poolTracer), so the wait for a full pool happens here, where it is bounded and
 	// reported, and an acquire that finds a slot costs no timer. nil (a pool wrapPool guards, without the tracer):
 	// pgxpool waits, under a bounded ctx.
 	sem chan struct{}
@@ -299,6 +302,54 @@ func WithRolePool(role PoolRole, maxConns int32) OpenOption {
 	}
 }
 
+const (
+	hubDefaultPrimaryConns int32 = 8
+	hubMaxPrimaryConns     int32 = 64
+	hubDefaultControlConns int32 = 2
+	hubMaxControlConns     int32 = 16
+)
+
+// HubPoolLimitsFromEnv parses and clamps the hub's primary and control connection pool limits from
+// PERSONA_HUB_DB_MAX_CONNS (default 8, ceiling 64) and PERSONA_HUB_DB_CONTROL_CONNS (default 2, ceiling 16).
+// Empty, unparseable, or non-positive values keep the defaults; values above the ceiling are clamped.
+func HubPoolLimitsFromEnv() (primary, control int32) {
+	return hubPoolLimitsFromLookup(os.Getenv)
+}
+
+func hubPoolLimitsFromLookup(getenv func(string) string) (primary, control int32) {
+	primary = parseClampedPoolLimit(getenv("PERSONA_HUB_DB_MAX_CONNS"), hubDefaultPrimaryConns, 1, hubMaxPrimaryConns)
+	control = parseClampedPoolLimit(getenv("PERSONA_HUB_DB_CONTROL_CONNS"), hubDefaultControlConns, 1, hubMaxControlConns)
+	return primary, control
+}
+
+func parseClampedPoolLimit(raw string, def, minVal, maxVal int32) int32 {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		return def
+	}
+	n, err := strconv.ParseInt(v, 10, 64)
+	if err != nil || n <= 0 {
+		return def
+	}
+	if n < int64(minVal) {
+		return minVal
+	}
+	if n > int64(maxVal) {
+		return maxVal
+	}
+	return int32(n)
+}
+
+// WithHubPoolLimitsFromEnv sizes the hub's primary pool and control-plane bulkhead from
+// PERSONA_HUB_DB_MAX_CONNS and PERSONA_HUB_DB_CONTROL_CONNS, clamping values to safe bounds.
+func WithHubPoolLimitsFromEnv() OpenOption {
+	return func(c *openConfig) {
+		primary, control := HubPoolLimitsFromEnv()
+		WithMaxConns(primary)(c)
+		WithRolePool(PoolControl, control)(c)
+	}
+}
+
 // WithStrictReentrant refuses same-pool re-entry with ErrReentrantPoolAcquire (tests; PERSONA_DB_STRICT_REENTRANT=1).
 func WithStrictReentrant() OpenOption { return func(c *openConfig) { c.strict = true } }
 
@@ -395,8 +446,12 @@ func (g *guardedPool) pick(ctx context.Context) *rolePool {
 	return g.primary
 }
 
-// acquire borrows a connection from the pool ctx picks, under the guards.
-func (g *guardedPool) acquire(ctx context.Context) (*pgxpool.Conn, *rolePool, error) {
+// acquire borrows a connection from the pool ctx picks, under the guards. Inside a traced request the wait is a span
+// (telemetry.DBAcquire), started and ended here rather than in a wrapper, so the holder's stack (newHolder) still starts
+// at the pool method that called acquire: checkReentrant logs a re-entry once a minute for each such method.
+func (g *guardedPool) acquire(ctx context.Context) (_ *pgxpool.Conn, _ *rolePool, failed error) {
+	_, end := telemetry.DBAcquire(ctx)
+	defer func() { end(failed != nil) }()
 	rp := g.pick(ctx)
 	if g.guard.off {
 		c, err := rp.p.Acquire(ctx)
@@ -805,16 +860,17 @@ func scoped(ctx context.Context, rp *rolePool, pcs []uintptr) (context.Context, 
 	return context.WithValue(ctx, txScopeKey{}, s), func() { s.done.Store(true) }
 }
 
-// releaseTracer counts lock refusals and forgets a holder when its connection goes back
-// (pgxpool calls TraceRelease on every Release). As the pool's ConnConfig.Tracer it also
-// observes SQLSTATE 55P03 from both NOWAIT failures and lock_timeout.
-type releaseTracer struct{ rp *rolePool }
+// poolTracer is every pool's ConnConfig.Tracer: a query inside a traced request is a span (query_spans.go). For a
+// guarded pool (rp) it also counts lock refusals and forgets a holder when its connection goes back (pgxpool calls
+// TraceRelease on every Release), and observes SQLSTATE 55P03 from both NOWAIT failures and lock_timeout.
+type poolTracer struct{ rp *rolePool }
 
-func (t releaseTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	return ctx
+func (t poolTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return startQuerySpan(ctx, data.SQL)
 }
 
-func (t releaseTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+func (t poolTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	endQuerySpan(ctx, data)
 	if t.rp == nil {
 		return
 	}
@@ -824,7 +880,7 @@ func (t releaseTracer) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.Tr
 	}
 }
 
-func (t releaseTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
+func (t poolTracer) TraceRelease(_ *pgxpool.Pool, data pgxpool.TraceReleaseData) {
 	if t.rp != nil && data.Conn != nil {
 		t.rp.released(data.Conn)
 	}

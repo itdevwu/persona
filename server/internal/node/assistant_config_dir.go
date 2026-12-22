@@ -80,7 +80,7 @@ func (n *Node) assistantProfileSelection(ctx context.Context, id, launcher, aske
 				selected = p.model.ConfigDir
 			}
 			running = p.alive() && p.launcher == launcher && sameAssistantProfile(p.model.ConfigDir, selected)
-			held = running || p.alive() && (p.workingLocked() || p.releaseCompaction || subagentBusy)
+			held = nodekit.AssistantProfileHeld(running, p.alive(), p.workingLocked(), p.releaseCompaction, subagentBusy)
 			p.mu.Unlock()
 		}
 		// When one id has several copies, the newest is the conversation (transcriptPath).

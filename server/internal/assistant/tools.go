@@ -33,6 +33,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/kbtools"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/launch/launchadapt"
+	"github.com/nwverse/persona/server/internal/assistant/managerhost"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/outboundscan"
@@ -1724,6 +1725,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		startTaint := s.autonomyEngine().PropagateAndAttachTaskTaint(ctx, s.canonical(machine), []string{self}, task.InboxItem, startOrigin, a.Prompt, params, time.Now())
 		sctx = context.WithValue(sctx, placementBindKey{}, decision)
 		start := func() error {
+			ctx = managerhost.WithAgentStartTime(ctx, time.Now().UTC())
 			return s.startWithCodexRouteNotice(sctx, task.ID, fit.Agent, params, func() error { return s.call(sctx, am.ID, DeviceSessionStart, params, &res) })
 		}
 		err = start()

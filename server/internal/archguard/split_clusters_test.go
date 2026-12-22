@@ -1464,12 +1464,24 @@ func nodeChildPackages(packages []string) []string {
 	return out
 }
 
+// nodeContractExecutorRoots are the local executors of plane-neutral Shared
+// contract roots. They belong to the device plane but are not Wave 10 domain
+// groups. Both taskworkspace paths stay recognized during the hybrid window.
+var nodeContractExecutorRoots = []string{
+	"internal/taskworkspace/local",
+	"internal/node/taskworkspace/local",
+	"internal/preview/local",
+}
+
 // nodeDomainGroupKey maps a device-plane package path to its canonical Wave 10 domain
 // group. An internal/node/<group> package keys to <group>; a legacy top-level device
 // root in nodeDeviceDomainRoots (and anything beneath it) keys to the same <group> so
-// the old and new paths are one group during the hybrid window. Non-device paths return
-// "". The match is segment-aware.
+// the old and new paths are one group during the hybrid window. Contract executors
+// and other non-device paths return "". The match is segment-aware.
 func nodeDomainGroupKey(pkg string) string {
+	if slices.ContainsFunc(nodeContractExecutorRoots, func(root string) bool { return under(pkg, root) }) {
+		return ""
+	}
 	if rest, ok := strings.CutPrefix(pkg, "internal/node/"); ok {
 		if group, _, found := strings.Cut(rest, "/"); found {
 			return group
@@ -1603,7 +1615,9 @@ func TestNodeDomainGroupCountingPlanted(t *testing.T) {
 		"internal/larkgate",
 		// Contract / dual-host roots are not migrating node groups.
 		"internal/taskworkspace",
-		"internal/taskworkspace/local",
+		"internal/taskworkspace/local", // W10-1a0 path remains recognized
+		"internal/node/taskworkspace/local",
+		"internal/node/taskworkspace/local/managedworkspace",
 		"internal/preview",
 		"internal/preview/local",
 		"internal/usagemeter",

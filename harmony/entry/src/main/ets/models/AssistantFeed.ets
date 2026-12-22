@@ -8,13 +8,14 @@ import { Wire, ResourceRow } from './Wire';
 import {
   domainListRows,
   isRouteAbsenceFailure,
-  type RouteAbsenceEvidence
+  routeAbsenceEvidenceFromError
 } from './TaskRouteCompat';
 import {
   directoryDomains,
   mergeDomainDirectoryPages,
   resolveTodoDomainCapabilities,
   type TodoDomainCapability,
+  type TodoDomainDirectoryPage,
   type TodoDomainManagerEntry
 } from './TodoDomainRead';
 import type { ClientModel } from './ClientModel';
@@ -1270,7 +1271,7 @@ export class AssistantFeedModel {
         // Canonical domains: Core tasks plus (when advertised) the personal module. Each read is
         // independent; a module 404 that is verifiably pre-handler absence degrades to tasks-only
         // instead of failing the whole directory (module disabled mid-session).
-        const pages: { domain: 'tasks' | 'personal'; raw: Record<string, Object> }[] = [];
+        const pages: TodoDomainDirectoryPage[] = [];
         const tasksPath = '/api/v1/tasks' + managerQuery;
         const tasksResult = await this.repository.call(tasksPath);
         if (!current()) return false;
@@ -1284,11 +1285,14 @@ export class AssistantFeedModel {
             pages.push({ domain: 'personal', raw: personalResult });
           } catch (personalError) {
             const evidence = personalError instanceof Error
-              ? { status: Wire.number(personalError as Object, 'status'), code: Wire.text(personalError as Object, 'code'), rawBody: Wire.text(personalError as Object, 'rawBody') }
+              ? routeAbsenceEvidenceFromError(personalError as Object)
               : undefined;
             // A missing module route is expected on hubs without the extension; any other failure
             // must not hide the Core task directory.
-            if (!isRouteAbsenceFailure(evidence as RouteAbsenceEvidence)) throw personalError;
+            if (!isRouteAbsenceFailure(evidence)) {
+              if (personalError instanceof Error) throw personalError;
+              throw new Error(String(personalError));
+            }
           }
         }
         rows = mergeDomainDirectoryPages(pages, this.owner);

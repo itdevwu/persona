@@ -995,15 +995,15 @@ export struct AssistantCards {
   }
 
   // Navigation and plan writes belong to the feed host. The card supplies live presentation values.
-  @Builder planDetailButton(item: Record<string, Object>, summary: () => PlanSummaryView) {
+  @Builder planDetailButton(item: () => Record<string, Object>, summary: () => PlanSummaryView) {
     Button({ type: ButtonType.Normal }) {
       planSummaryContent(summary, this.environment)
     }.buttonStyle(ButtonStyleMode.NORMAL).backgroundColor(Colors.styleCard || Colors.sheetBackground).borderRadius(Tokens.card)
       .border({ width: PhoneStyle.surfaceEdgeWidth(0.5), color: PhoneStyle.cardBorder(this.environment.dark), radius: Tokens.card })
       .shadow(PhoneStyle.cardElevation(this.environment.dark))
       .padding(Tokens.page).width('100%').constraintSize({ minHeight: Tokens.touch }).enabled(this.active)
-      .onClick(() => { Haptics.tap(); this.openDetail(item); })
-      .id('assistant.detail.plan.' + Wire.text(item, 'id')).accessibilityText(summary().accessibilityText)
+      .onClick(() => { Haptics.tap(); this.openDetail(item()); })
+      .id('assistant.detail.plan.' + Wire.text(item(), 'id')).accessibilityText(summary().accessibilityText)
   }
 
   private planIsPending(item: Record<string, Object>): boolean {
@@ -1116,7 +1116,7 @@ export struct AssistantCards {
     AssistantPlanCard({
       model: this.model, feed: this.feed, item: item(), active: this.active, detailOnly: this.detailOnly,
       summary: summary, actionsPinned: actionsPinned,
-      detailButton: (current: Record<string, Object>, view: () => PlanSummaryView): void => this.planDetailButton(current, view),
+      detailButton: (current: () => Record<string, Object>, view: () => PlanSummaryView): void => this.planDetailButton(current, view),
       editButton: (current: Record<string, Object>): void => this.planEditButton(current),
       startButton: (current: Record<string, Object>, label: () => string, enabled: () => boolean, startPlan: (id: string) => void): void =>
         this.planStartButton(current, label, enabled, startPlan),

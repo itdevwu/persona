@@ -780,7 +780,7 @@ func (s *Store) appendProjectLog(slug string, at time.Time, source, line, opID s
 		changed = true
 		return appendFile(path, logHeader(zone), fmt.Sprintf("- %s · %s · %s\n", timestamp, source, oneLine(line)))
 	}
-	record := fmt.Sprintf(" · %s · %s%s%s -->", oneLine(source), oneLine(line), replayLogMarker, opIDReceiptSum(opID))
+	record := keyedProjectLogRecord(source, line, opID)
 	changed, err = appendKeyedProjectLog(path, logHeader(zone), timestamp, record)
 	return err
 }

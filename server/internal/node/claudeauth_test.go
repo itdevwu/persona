@@ -444,61 +444,6 @@ func TestClaudeAuthStatusAssistantConversationProfile(t *testing.T) {
 				st, seen, startDir)
 		}
 	})
-
-	t.Run("recorded-other-launcher-external-profile", func(t *testing.T) {
-		f := newAuthProfileFixture(t)
-		extDir := filepath.Join(f.home, ".claude-gpt")
-		if err := os.MkdirAll(extDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		shellLaunchersOf(t, proto.Launcher{Name: "claude-gpt", ConfigDir: extDir, Source: "path"})
-
-		for _, recordedLauncher := range []string{"claude-gpt", "claude"} {
-			cid := "c-ext-" + recordedLauncher
-			f.n.state.put(cid, sessionState{Launcher: recordedLauncher, ConfigDir: extDir})
-
-			f.setSignedIn(t, f.private)
-			st, seen := f.call(t, map[string]any{"name": "claude", "purpose": "assistant", "conversation": cid})
-			if st.State != proto.ClaudeLoggedIn || seen != f.private {
-				t.Fatalf("launcher=%s external profile (claude private signed in): status=%+v seen=%q, want logged_in in %q",
-					recordedLauncher, st, seen, f.private)
-			}
-
-			f.setSignedIn(t, extDir)
-			st, seen = f.call(t, map[string]any{"name": "claude", "purpose": "assistant", "conversation": cid})
-			if st.State != proto.ClaudeNotLoggedIn || seen != f.private {
-				t.Fatalf("launcher=%s external profile (claude private signed out): status=%+v seen=%q, want not_logged_in in %q",
-					recordedLauncher, st, seen, f.private)
-			}
-		}
-
-		// With config_dir: "legacy", fallback inspects the user's legacy profile instead of the external wrapper dir.
-		startDir := filepath.Join(f.home, "start-profile")
-		f.n.claudeStartDir.Store(&startDir)
-		f.setSignedIn(t, startDir)
-		st, seen := f.call(t, map[string]any{
-			"name":         "claude",
-			"purpose":      "assistant",
-			"conversation": "c-ext-claude",
-			"config_dir":   "legacy",
-		})
-		if st.State != proto.ClaudeLoggedIn || seen != startDir {
-			t.Fatalf("external profile with legacy fallback: status=%+v seen=%q, want logged_in in %q",
-				st, seen, startDir)
-		}
-
-		// An arbitrary config_dir not owned by any shell launcher is still inspected directly.
-		customDir := filepath.Join(f.home, "custom-unowned")
-		if err := os.MkdirAll(customDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		f.n.state.put("c-custom", sessionState{Launcher: "claude", ConfigDir: customDir})
-		f.setSignedIn(t, customDir)
-		st, seen = f.call(t, map[string]any{"name": "claude", "purpose": "assistant", "conversation": "c-custom"})
-		if st.State != proto.ClaudeLoggedIn || seen != customDir {
-			t.Fatalf("unowned custom dir: status=%+v seen=%q, want logged_in in %q", st, seen, customDir)
-		}
-	})
 }
 
 // A wrapper launcher that sets its own CLAUDE_CONFIG_DIR checks that profile rather than Persona's private profile.

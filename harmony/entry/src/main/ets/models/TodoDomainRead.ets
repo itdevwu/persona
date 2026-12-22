@@ -33,6 +33,20 @@ export interface TodoDomainManagerEntry {
   readonly module_features?: readonly string[];
 }
 
+/** Input bag for {@link resolveTodoDomainCapabilities} (named for ArkTS strict mode). */
+export interface TodoDomainCapabilityInput {
+  readonly features?: readonly string[];
+  readonly roster?: readonly TodoDomainManagerEntry[];
+  readonly defaultManager?: string;
+  readonly targetManager?: string;
+}
+
+/** One domain response page passed into {@link mergeDomainDirectoryPages}. */
+export interface TodoDomainDirectoryPage {
+  readonly domain: TodoDomain;
+  readonly raw: Record<string, Object>;
+}
+
 const CAPABILITY_MODULE_PERSONAL_TODOS = 'module.personal-todos';
 const CAPABILITY_MODULES = 'modules';
 
@@ -42,12 +56,7 @@ const CAPABILITY_MODULES = 'modules';
  * core/TasksKernel.ts but takes structural input so the feed model need not import the kernel
  * module (the Node test loader only maps `.ets` specifiers to `.ets` files).
  */
-export function resolveTodoDomainCapabilities(input: {
-  readonly features?: readonly string[];
-  readonly roster?: readonly TodoDomainManagerEntry[];
-  readonly defaultManager?: string;
-  readonly targetManager?: string;
-}): TodoDomainCapability {
+export function resolveTodoDomainCapabilities(input: TodoDomainCapabilityInput): TodoDomainCapability {
   const features = input.features || [];
   const roster = input.roster || [];
   const target = (input.targetManager || '').trim();
@@ -99,7 +108,7 @@ export function directoryDomains(caps: TodoDomainCapability): TodoDomain[] {
  * richer record wins. The result is stable-ordered: tasks first (the supervised work the tray
  * centers on), then personal items.
  */
-export function mergeDomainDirectoryPages(pages: ReadonlyArray<{ domain: TodoDomain; raw: Record<string, Object> }>, manager: string): Record<string, Object>[] {
+export function mergeDomainDirectoryPages(pages: readonly TodoDomainDirectoryPage[], manager: string): Record<string, Object>[] {
   const byKey = new Map<string, Record<string, Object>>();
   const order: string[] = [];
   const put = (row: Record<string, Object>, domain: TodoDomain): void => {

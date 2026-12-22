@@ -13,7 +13,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/sessionlist"
-	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // trafficLog keeps bounded minute totals keyed by route templates and opaque identity hashes.
@@ -174,8 +173,7 @@ func (h *Hub) observeClientRequest(next http.Handler, w http.ResponseWriter, r *
 	h.recordTraffic(key, 0, 0)
 	writer := &trafficWriter{ResponseWriter: w}
 	own := ownDevice(r, p)
-	hubhealth.AdoptRequestTrace(w, r, own, pattern)
-	r, traced := telemetry.Request(r, own, pattern)
+	r, traced := hubhealth.TraceRequest(w, r, own, pattern)
 	next.ServeHTTP(writer, r)
 	key.minute = time.Now()
 	key.action = "completed"

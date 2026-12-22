@@ -84,6 +84,19 @@ function asRecord(value: Object | undefined | null): Record<string, Object> | un
   return value as Record<string, Object>;
 }
 
+export function routeAbsenceEvidenceFromError(error: Object | undefined | null): RouteAbsenceEvidence | undefined {
+  const rec = asRecord(error);
+  if (!rec) return undefined;
+  const statusVal = rec['status'];
+  const status: number | undefined = typeof statusVal === 'number' ? statusVal : undefined;
+  const codeText = cleanText(rec['code']);
+  const code: string | undefined = codeText ? codeText : undefined;
+  const rawVal = rec['rawBody'];
+  const rawBody: string | undefined = typeof rawVal === 'string' ? rawVal : undefined;
+  if (status === undefined && code === undefined && rawBody === undefined) return undefined;
+  return { status, code, rawBody };
+}
+
 function cleanText(value: Object | undefined | null): string {
   return typeof value === 'string' ? value.trim() : '';
 }

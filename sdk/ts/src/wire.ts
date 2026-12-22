@@ -8213,6 +8213,8 @@ export interface ConnectorKBItem {
   title: string;
   url?: string;
   at?: string;
+  /** When an event or meeting ended, when known. */
+  end_at?: string;
   /** Where it came from (a chat id, calendar…). */
   where?: string;
   projects?: string[];
@@ -9098,6 +9100,20 @@ export interface KBEntry {
    * absent on other kinds, before a match and from an older hub.
    */
   meeting_id?: string;
+  /** When an event or recording started, when known. */
+  start_at?: string;
+  /** When an event or recording ended, when known. */
+  end_at?: string;
+  /** A recording's length in seconds, when known. */
+  duration?: number;
+  /** A validated http(s) link for an event list entry; unsafe schemes are omitted. */
+  url?: string;
+  /** An event's location or calendar origin, when known. */
+  where?: string;
+  /** The calendar event or imported meeting a recording matched. */
+  meeting_ref?: KBEntryRef;
+  /** A recording's minutes lifecycle; absent when not applicable. */
+  minutes_state?: KBMinutesState;
   /**
    * A recording whose stored state is in flight (an upload not complete, minutes or a day recap pending, a hub
    * transcription not final) while nothing can settle it: module_off when the recording module is off. Derived when
@@ -9108,6 +9124,45 @@ export interface KBEntry {
   project_mode?: string;
   freshness?: KBProjectFreshness;
   sources?: KBProjectSource[];
+}
+
+/**
+ * A referenced knowledge-base entity's kind.
+ */
+export type KBEntryRefKind = "events" | "meetings" | "recordings";
+export const KBENTRY_REF_KINDS: readonly KBEntryRefKind[] = ["events", "meetings", "recordings"];
+
+/** A KBEntryRefKind this app does not know, kept as it came. */
+export interface UnknownKBEntryRefKind {
+  unknown: string;
+}
+
+/** A raw KBEntryRefKind: one this app knows, or UnknownKBEntryRefKind with the raw value. */
+export function parseKBEntryRefKind(raw: string): KBEntryRefKind | UnknownKBEntryRefKind {
+  const known = KBENTRY_REF_KINDS.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownKBEntryRefKind = { unknown: raw };
+  return unknown;
+}
+
+/**
+ * A referenced knowledge-base entity's identifier.
+ */
+export type KBEntryRefID = string & { readonly __brand: "KBEntryRefID" };
+/** A KBEntryRefID from its raw string. */
+export function kBEntryRefID(raw: string): KBEntryRefID {
+  return raw as KBEntryRefID;
+}
+
+/**
+ * A reference from one list entry to another knowledge-base entity.
+ */
+export interface KBEntryRef {
+  kind: KBEntryRefKind;
+  id: KBEntryRefID;
+  name?: string;
 }
 
 /**

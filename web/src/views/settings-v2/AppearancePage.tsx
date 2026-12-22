@@ -103,7 +103,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
       <SidebarPagesGroup />
       <SidebarNavVisibilityGroup />
 
-      <Group title={t("ui-look.icons_and_nav")} anchor="icons-nav">
+      <Group title={t("ui-look.icons_and_nav")} anchor="icons-nav" collapsible>
         <AgentIconStyleRows />
         <SidebarIconsRow />
         <DirectionsCountRow />
@@ -136,7 +136,7 @@ export function AppearancePage({ onOpenInterfaceLayout }: { onOpenInterfaceLayou
         </Row>
       </Group>
 
-      <Group title={t("ui-look.turn_loading")} anchor="turn-loading">
+      <Group title={t("ui-look.turn_loading")} anchor="turn-loading" collapsible>
         <TurnLoadingStyleRows />
       </Group>
 

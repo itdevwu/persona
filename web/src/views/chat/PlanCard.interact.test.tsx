@@ -535,8 +535,8 @@ describe("latestPlan", () => {
       expect(withSessionPlan(sup, undefined, { working: true })?.superseded).toBe(false);
       expect(withSessionPlan(sup, undefined, { working: false })?.superseded).toBe(true);
 
-      // 7. Supervision rounds filling the loaded tail window must keep an old off-window Session.plan superseded both at rest and while waking,
-      //    unless an outgoing owner send (`pendingOwner`) is active before its echo enters `segs`.
+      // 7. Supervision rounds filling the loaded tail window must keep an old off-window Session.plan superseded both at rest,
+      //    while waking, and when the owner sends a subsequent status question (`pendingOwner` or echoed follow-up turn).
       const supTail = [plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-21T05:53:00Z" }))];
       const timedInfo: PlanInfo = { ...info, at: "2026-12-18T20:51:49Z" };
       expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: false }))
@@ -544,7 +544,19 @@ describe("latestPlan", () => {
       expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: true }))
         .toMatchObject({ id: "session-plan", superseded: true });
       expect(withSessionPlan(latestPlan(supTail), timedInfo, { segs: supTail, hasMore: true, working: true, pendingOwner: true }))
-        .toMatchObject({ id: "session-plan", superseded: false });
+        .toMatchObject({ id: "session-plan", superseded: true });
+      const supThenOwnerFollowUp = [
+        plain("sup", user("s1", { source: { kind: "supervision" }, ts: "2026-12-22T08:23:00Z" })),
+        plain("ask", user("u-status", { ts: "2026-12-22T08:25:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(supThenOwnerFollowUp), timedInfo, { segs: supThenOwnerFollowUp, hasMore: true, working: true }))
+        .toMatchObject({ id: "session-plan", superseded: true });
+      const staleTwoTurns = [
+        plain("u2", user("u2", { ts: "2026-12-22T08:00:00Z" })),
+        plain("u3", user("u3", { ts: "2026-12-22T08:05:00Z" })),
+      ];
+      expect(withSessionPlan(latestPlan(staleTwoTurns), timedInfo, { segs: staleTwoTurns, hasMore: true, working: true }))
+        .toMatchObject({ id: "session-plan", superseded: true });
 
       // 8. Genuine wake/owner-answer and non-notice sourced rounds newer than info.at also supersede the scrolled-off Session.plan.
       const laterRelayTail = [plain("relay", user("r1", { source: { kind: "conversation" }, ts: "2026-12-21T04:20:25Z" }))];

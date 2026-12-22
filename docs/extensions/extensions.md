@@ -1779,8 +1779,9 @@ them; the hub filters. Design and decision: #13532.
 **Status: registered and wired (#13586).** The wire types are generated from `schema/extension/memory.schema.json`
 (`wire.MemoryEntriesParams`, `wire.MemoryEntriesResult`, `wire.MemoryEntry`) and the item from `manifest.schema.json`
 (`wire.MemorySourceItem`). The extensions' manager reads the contributions (`server/internal/extmgr/memory_sources.go`),
-the assistant maps each one's pages with `memoryExtensionBatchOf` (`server/internal/assistant/memory_extension_wire.go`)
-and keeps the result for its assemblies (`server/internal/assistant/memory_extension_source.go`).
+the assistant validates and maps each source's pages with `memoryapp.BatchOf` (`server/internal/assistant/memoryapp/dynamic.go`)
+and merges the sources (`server/internal/assistant/memoryapp/merge.go`), then keeps the result for its assemblies
+(`server/internal/assistant/memory_extension_source.go`).
 
 The contribution (extension point `memory_sources`, version 1, namespace `memory.`; the program speaks the protocol):
 

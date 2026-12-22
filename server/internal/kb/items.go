@@ -1071,7 +1071,7 @@ func recordingEntry(r *Recording) Entry {
 		e.Duration = r.Duration
 	}
 	if r.MinutesState != "" {
-		e.MinutesState = string(r.MinutesState)
+		e.MinutesState = kbwire.MinutesState(r.MinutesState)
 	}
 	if r.Meeting != nil {
 		e.MeetingRef = &kbwire.EntryRef{

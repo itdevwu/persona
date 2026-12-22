@@ -2,8 +2,11 @@ package kb
 
 import (
 	"errors"
+	"os"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 //persona:layer testkit
@@ -82,12 +85,13 @@ func TestProjectAppendReplaysAfterMerge(t *testing.T) {
 }
 
 func TestProjectAppendReservedBeforeMerge(t *testing.T) {
-	t.Run("existing project only", func(t *testing.T) { testReservedAppend(t, new(false), false) })
-	t.Run("implicit existing target", func(t *testing.T) { testReservedAppend(t, nil, false) })
-	t.Run("contradictory binding", func(t *testing.T) { testReservedAppend(t, new(false), true) })
+	t.Run("existing project only", func(t *testing.T) { testReservedAppend(t, new(false), false, false) })
+	t.Run("implicit existing target", func(t *testing.T) { testReservedAppend(t, nil, false, false) })
+	t.Run("contradictory binding", func(t *testing.T) { testReservedAppend(t, new(false), true, false) })
+	t.Run("line written before metadata", func(t *testing.T) { testReservedAppend(t, new(false), false, true) })
 }
 
-func testReservedAppend(t *testing.T, create *bool, corrupt bool) {
+func testReservedAppend(t *testing.T, create *bool, corrupt, written bool) {
 	e := testEngine(t, nil)
 	for _, slug := range []string{"source", "middle", "target"} {
 		if err := e.Store.PutProject(&Project{Slug: slug, Name: slug, Kind: "short", Status: "active"}); err != nil {
@@ -95,6 +99,9 @@ func testReservedAppend(t *testing.T, create *bool, corrupt bool) {
 		}
 	}
 	u := UserUpdate{OpID: "interrupted", Create: create, LockLists: new(false), Update: Update{Log: "routine finished", Source: "fixture"}}
+	if written {
+		u.SensitiveCategories = []string{"finance"}
+	}
 	sum, err := replayPayload(KindProject, "source", u)
 	if err != nil {
 		t.Fatal(err)
@@ -111,9 +118,19 @@ func testReservedAppend(t *testing.T, create *bool, corrupt bool) {
 	if err := e.Store.saveInitialReplay(path, KindProject, "source", "", &receipt); err != nil {
 		t.Fatal(err)
 	}
-	// The process exits before the first append. Both merges precede recovery.
+	if written {
+		if err := e.Store.appendProjectLog("source", time.Now(), u.Source, u.Log, u.OpID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The process exits before the metadata write. Both merges precede recovery.
 	for _, pair := range [][2]string{{"middle", "source"}, {"target", "middle"}} {
 		if err := e.MergeProjects(pair[0], pair[1], "fixture"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if written {
+		if _, err := e.ApplyUser(KindProject, "target", UserUpdate{SensitiveCategories: []string{"health"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -132,15 +149,178 @@ func testReservedAppend(t *testing.T, create *bool, corrupt bool) {
 			t.Fatalf("replay %q: %v", id, err)
 		}
 	}
-	for slug, want := range map[string]int{"source": 0, "middle": 0, "target": 1} {
+	if got := strings.Count(strings.Join(e.Store.Log("target", 20), "\n"), u.Log); got != 1 {
+		t.Fatalf("merged timeline has %d copies", got)
+	}
+	if written {
+		for _, slug := range []string{"source", "middle", "target"} {
+			if p, ok := e.Store.Project(slug); !ok || !slices.Contains(p.SensitiveCategories, "finance") {
+				t.Errorf("%s has an unmarked log copy", slug)
+			}
+		}
+	}
+	// Lose the final receipt, then undo both merges before retry.
+	var saved opReplayEntry
+	if ok, err := readRegularJSONStrict(path, &saved); err != nil || !ok {
+		t.Fatalf("read append receipt: %v", err)
+	}
+	if written && (saved.ProjectTarget == nil || saved.ProjectTarget.AppendSlug != "") {
+		t.Fatal("moved a reservation away from its existing log line")
+	}
+	saved.Completed, saved.Result = false, ""
+	if err := saveOpReplay(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	for _, slug := range []string{"middle", "source"} {
+		if _, err := e.Unmerge(slug); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reopenReplayStore(t, e)
+	if id, err := e.ApplyUser(KindProject, "source", u); err != nil || id != "source" {
+		t.Fatalf("replay after unmerge %q: %v", id, err)
+	}
+	counts := map[string]int{"source": 0, "middle": 0, "target": 1}
+	if written {
+		counts["source"], counts["target"] = 1, 0
+	}
+	for slug, want := range counts {
+		if got := strings.Count(strings.Join(e.Store.Log(slug, 20), "\n"), u.Log); got != want {
+			t.Errorf("%s got %d appends, want %d", slug, got, want)
+		}
+		if written {
+			if p, ok := e.Store.Project(slug); !ok || !slices.Contains(p.SensitiveCategories, "finance") {
+				t.Errorf("%s lost its sensitivity after a split", slug)
+			} else if slug == "target" && !slices.Contains(p.SensitiveCategories, "health") {
+				t.Error("dropped original category")
+			}
+		}
+	}
+}
+
+func TestProjectAppendReservesDestinationBeforeWriting(t *testing.T) {
+	e := testEngine(t, nil)
+	for _, id := range []string{"source", "target", "later"} {
+		if err := e.Store.PutProject(&Project{Slug: id, Name: id, Status: "active"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u := UserUpdate{OpID: "retry", Create: new(false), Update: Update{Log: "progress"}}
+	sum, err := replayPayload(KindProject, "source", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := e.Store.replayPath(u.OpID)
+	r := opReplayEntry{Version: opReplayVersion, Payload: sum, ProjectTarget: &replayProjectTarget{Slug: "source", MustExist: true}}
+	if err := saveOpReplay(path, r); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.MergeProjects("target", "source", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	// A failed read must leave the reservation at the original project.
+	original := e.Store.path(KindProject, "source", "log.md")
+	if err := os.Mkdir(original, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApplyUser(KindProject, "source", u); !isReplayIOError(err) {
+		t.Fatalf("expected read failure, got %v", err)
+	}
+	var unchanged opReplayEntry
+	if ok, err := readRegularJSONStrict(path, &unchanged); err != nil || !ok || unchanged.Completed ||
+		unchanged.ProjectTarget == nil || unchanged.ProjectTarget.AppendSlug != "" {
+		t.Fatalf("reservation moved after a read error: %+v, %v", unchanged, err)
+	}
+	if err := os.Remove(original); err != nil {
+		t.Fatal(err)
+	}
+	// Force the append itself to fail. The on-disk reservation must already
+	// name the destination and must survive another change to the chain.
+	blocked := e.Store.path(KindProject, "target", "log.md")
+	if err := os.Rename(blocked, blocked+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApplyUser(KindProject, "source", u); !isReplayIOError(err) {
+		t.Fatalf("expected append failure, got %v", err)
+	}
+	var saved opReplayEntry
+	if ok, err := readRegularJSONStrict(path, &saved); err != nil || !ok || saved.Completed || saved.Version != 4 ||
+		saved.ProjectTarget == nil || saved.ProjectTarget.Slug != "source" || saved.ProjectTarget.AppendSlug != "target" {
+		t.Fatalf("missing pending reservation: %+v, %v", saved, err)
+	}
+	// An earlier build could leave a v3 reservation with the same route.
+	// Even a failed retry must put it beyond the reach of older readers.
+	saved.Version = 3
+	if err := saveOpReplay(path, saved); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.ApplyUser(KindProject, "source", u); !isReplayIOError(err) {
+		t.Fatalf("expected retry failure, got %v", err)
+	}
+	var upgraded opReplayEntry
+	if ok, err := readRegularJSONStrict(path, &upgraded); err != nil || !ok || upgraded.Version != 4 || upgraded.Completed ||
+		upgraded.ProjectTarget == nil || upgraded.ProjectTarget.AppendSlug != "target" {
+		t.Fatalf("unprotected redirect: %+v, %v", upgraded, err)
+	}
+	if err := os.Remove(blocked); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(blocked+".saved", blocked); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.Unmerge("source"); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.MergeProjects("later", "target", "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	reopenReplayStore(t, e)
+	if id, err := e.ApplyUser(KindProject, "source", u); err != nil || id != "source" {
+		t.Fatalf("replay %q: %v", id, err)
+	}
+	var completed opReplayEntry
+	if ok, err := readRegularJSONStrict(path, &completed); err != nil || !ok || !completed.Completed ||
+		completed.Version != 3 || completed.Result != "source" {
+		t.Fatalf("completed result incompatible with prior readers: %+v, %v", completed, err)
+	}
+	for slug, want := range map[string]int{"source": 0, "target": 0, "later": 1} {
 		if got := strings.Count(strings.Join(e.Store.Log(slug, 20), "\n"), u.Log); got != want {
 			t.Errorf("%s got %d appends, want %d", slug, got, want)
 		}
 	}
 }
 
+func TestPendingRedirectRequiresDestination(t *testing.T) {
+	e := testEngine(t, nil)
+	u := UserUpdate{OpID: "incomplete", Create: new(false), Update: Update{Log: "note"}}
+	sum, err := replayPayload(KindProject, "source", u)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := e.Store.replayPath(u.OpID)
+	for _, target := range []*replayProjectTarget{nil, {Slug: "source", MustExist: true}} {
+		if err := saveOpReplay(path, opReplayEntry{Version: 4, Payload: sum, ProjectTarget: target}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.ApplyUser(KindProject, "source", u); !errors.Is(err, ErrReplayCorruptReceipt) {
+			t.Fatalf("missing destination: %v", err)
+		}
+	}
+}
+
 func TestPendingProjectAppendScope(t *testing.T) {
 	u := UserUpdate{OpID: "receipt", Create: new(false), Update: Update{Log: "note"}}
+	r := opReplayEntry{ProjectTarget: &replayProjectTarget{Slug: "source", MustExist: true, AppendSlug: "../outside"}}
+	if r.hasReplayBindings(KindProject, u) {
+		t.Fatal("unsafe append destination")
+	}
+	r.ProjectTarget.AppendSlug = "target"
+	if r.hasReplayBindings(KindChat, u) {
+		t.Fatal("unexpected append destination on a chat")
+	}
 	for _, change := range []func(*UserUpdate){
 		func(u *UserUpdate) { u.Create = new(true) },
 		func(u *UserUpdate) { u.Goal = "new goal" },
@@ -150,7 +330,7 @@ func TestPendingProjectAppendScope(t *testing.T) {
 	} {
 		mixed := u
 		change(&mixed)
-		if mixed.projectLogOnly() {
+		if mixed.projectLogOnly() || r.hasReplayBindings(KindProject, mixed) {
 			t.Fatalf("mixed update accepted: %+v", mixed)
 		}
 	}
@@ -159,7 +339,7 @@ func TestPendingProjectAppendScope(t *testing.T) {
 		if err := e.Store.PutProject(&Project{Slug: "source", Name: "old", Status: "merged", MergedInto: next}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := e.Store.liveReplayTarget(&replayProjectTarget{Slug: "source", MustExist: true}); !errors.Is(err, ErrNotFound) {
+		if _, err := e.Store.replayMergeChain(&replayProjectTarget{Slug: "source", MustExist: true}); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("unsafe link %q: %v", next, err)
 		}
 	}

@@ -160,6 +160,34 @@ func TestGuardedPoolReentrantDefaultModeCountsOnly(t *testing.T) {
 	}
 }
 
+// A re-entry is logged once a minute per pool method the caller used, not once for every method: two re-entries
+// through QueryRow log one line, a third through Exec its own. (A wrapper frame around acquire once made every
+// re-entry share one site.)
+func TestGuardedPoolReentrantLogsOncePerMethod(t *testing.T) {
+	d, sink := guardedTestDB(t, AllSets, WithMaxConns(2))
+	err := d.TransactionContext(t.Context(), func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SELECT 1`); err != nil {
+			return err
+		}
+		for range 2 {
+			if err := readPoolInsideTransaction(ctx, d); err != nil {
+				return err
+			}
+		}
+		_, err := d.pool.Exec(ctx, `SELECT 3`)
+		return err
+	})
+	if err != nil {
+		t.Fatalf("default mode refused a re-entrant acquire: %v", err)
+	}
+	if got := d.PoolStats().ReentrantAcquireTotal; got != 3 {
+		t.Fatalf("db_pool_reentrant_acquire_total = %d, want 3", got)
+	}
+	if got := strings.Count(sink.text(), "re-entrant acquire:"); got != 2 {
+		t.Fatalf("%d re-entry log lines, want 2 (QueryRow once, Exec once):\n%s", got, sink.text())
+	}
+}
+
 // holdTheOnlyConnection borrows the pool's one connection until release is closed.
 func holdTheOnlyConnection(t *testing.T, d *DB, release <-chan struct{}) <-chan struct{} {
 	t.Helper()
@@ -448,5 +476,51 @@ func TestGuardedPoolAbnormalDestroyThrottleBoundsServerBackends(t *testing.T) {
 	var answer int
 	if err := d.QueryRow(recoverCtx, `SELECT 42`).Scan(&answer); err != nil || answer != 42 {
 		t.Fatalf("pool failed to recover after abnormal-destroy burst: answer=%d err=%v", answer, err)
+	}
+}
+
+func TestHubPoolLimitsFromEnvDefaultsBoundsAndClamping(t *testing.T) {
+	cases := []struct {
+		name        string
+		primaryEnv  string
+		controlEnv  string
+		wantPrimary int32
+		wantControl int32
+	}{
+		{name: "defaults when unset", wantPrimary: 8, wantControl: 2},
+		{name: "explicit valid values", primaryEnv: "12", controlEnv: "4", wantPrimary: 12, wantControl: 4},
+		{name: "trimmed minimums", primaryEnv: " 1 ", controlEnv: " 1 ", wantPrimary: 1, wantControl: 1},
+		{name: "clamped ceilings", primaryEnv: "999", controlEnv: "100", wantPrimary: 64, wantControl: 16},
+		{name: "zero falls back to default", primaryEnv: "0", controlEnv: "0", wantPrimary: 8, wantControl: 2},
+		{name: "negative falls back to default", primaryEnv: "-5", controlEnv: "-1", wantPrimary: 8, wantControl: 2},
+		{name: "non numeric falls back to default", primaryEnv: "abc", controlEnv: "2x", wantPrimary: 8, wantControl: 2},
+		{name: "overflow falls back to default", primaryEnv: "99999999999999999999999", controlEnv: "99999999999999999999999", wantPrimary: 8, wantControl: 2},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PERSONA_HUB_DB_MAX_CONNS", tc.primaryEnv)
+			t.Setenv("PERSONA_HUB_DB_CONTROL_CONNS", tc.controlEnv)
+			gotPrimary, gotControl := HubPoolLimitsFromEnv()
+			if gotPrimary != tc.wantPrimary || gotControl != tc.wantControl {
+				t.Fatalf("HubPoolLimitsFromEnv() = (%d, %d), want (%d, %d)", gotPrimary, gotControl, tc.wantPrimary, tc.wantControl)
+			}
+			cfg := newOpenConfig([]OpenOption{WithHubPoolLimitsFromEnv()})
+			if cfg.maxConns != tc.wantPrimary {
+				t.Fatalf("openConfig.maxConns = %d, want %d", cfg.maxConns, tc.wantPrimary)
+			}
+			if len(cfg.extra) != 1 || cfg.extra[0].role != PoolControl || cfg.extra[0].maxConns != tc.wantControl {
+				t.Fatalf("openConfig.extra = %+v, want single PoolControl with maxConns=%d", cfg.extra, tc.wantControl)
+			}
+		})
+	}
+}
+
+func TestShortLivedPoolBudgetWithMaxConnsOne(t *testing.T) {
+	cfg := newOpenConfig([]OpenOption{WithMaxConns(1)})
+	if cfg.maxConns != 1 || len(cfg.extra) != 0 {
+		t.Fatalf("WithMaxConns(1) config = (maxConns=%d, extra=%+v), want (1, [])", cfg.maxConns, cfg.extra)
+	}
+	if def := newOpenConfig([]OpenOption{WithMaxConns(0), WithMaxConns(-2)}); def.maxConns != 8 {
+		t.Fatalf("non-positive WithMaxConns altered default: maxConns = %d, want 8", def.maxConns)
 	}
 }

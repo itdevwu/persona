@@ -547,3 +547,66 @@ func (d *DB) OlderPersonaStarts(ctx context.Context, machine string) ([]string, 
 	}
 	return ids, rows.Err()
 }
+
+// personaStartedSessionRows joins launch aliases only after selecting bounded session candidates.
+const personaStartedSessionRows = `SELECT n.machine_id, origin.id, n.started_at,
+			COALESCE((model.value->>'started_at_unknown') = 'true', false)
+		FROM candidates n
+		LEFT JOIN settings model ON model.key = 'node_model.' || n.machine_id || '.' || n.session_id
+		CROSS JOIN LATERAL (VALUES (n.session_id), (model.value->>'launch_transcript')) origin(id)
+		WHERE (model.value->>'external_resume') IS DISTINCT FROM 'true'
+		AND (n.launcher <> '' OR n.cwd <> '' OR (model.value->>'started_at_unknown') IS DISTINCT FROM 'true')
+		AND origin.id <> ''`
+
+const personaStartedSessionsRecentSQL = `WITH candidates AS MATERIALIZED (
+		SELECT machine_id, session_id, started_at, launcher, cwd FROM node_sessions
+		WHERE machine_id = ANY($1) AND started_at >= $3
+		UNION
+		SELECT machine_id, session_id, started_at, launcher, cwd FROM node_sessions
+		WHERE machine_id = ANY($1) AND updated_at >= $3
+		UNION
+		SELECT machine_id, session_id, started_at, launcher, cwd FROM node_sessions
+		WHERE machine_id = ANY($1) AND session_id = ANY($2)
+	) ` + personaStartedSessionRows
+
+const personaStartedSessionsAllSQL = `WITH candidates AS MATERIALIZED (
+		SELECT machine_id, session_id, started_at, launcher, cwd FROM node_sessions
+		WHERE machine_id = ANY($1)
+	) ` + personaStartedSessionRows
+
+// PersonaStartedSessions returns Persona-started sessions and launch aliases on the batch's machines.
+// Recent starts and updates use machine-leading indexes; older rows are read only for session IDs in the batch.
+// A zero cutoff deliberately reads all sessions on those machines. An empty machine scope reads nothing.
+func (d *DB) PersonaStartedSessions(ctx context.Context, since time.Time, machines, sessions []string) (map[[2]string]time.Time, error) {
+	ctx = Background(ctx)
+	if len(machines) == 0 {
+		return map[[2]string]time.Time{}, nil
+	}
+	query, args := personaStartedSessionsRecentSQL, []any{machines, sessions, since}
+	if since.IsZero() {
+		query, args = personaStartedSessionsAllSQL, []any{machines}
+	}
+	rows, err := d.pool.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[[2]string]time.Time{}
+	for rows.Next() {
+		var key [2]string
+		var startedAt time.Time
+		var unknown bool
+		if err := rows.Scan(&key[0], &key[1], &startedAt, &unknown); err != nil {
+			return nil, err
+		}
+		if unknown {
+			startedAt = time.Time{}
+		} else {
+			startedAt = startedAt.UTC()
+		}
+		if prev, ok := out[key]; !ok || (!startedAt.IsZero() && (prev.IsZero() || startedAt.Before(prev))) {
+			out[key] = startedAt
+		}
+	}
+	return out, rows.Err()
+}

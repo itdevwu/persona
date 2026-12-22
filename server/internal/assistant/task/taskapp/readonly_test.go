@@ -91,13 +91,37 @@ func TestAdvanceReadonlyFallbackIgnoresAnswerResume(t *testing.T) {
 	approved := start.Add(10 * time.Minute)
 	resumed := approved.Add(time.Second)
 
-	got := time.Time{}
-	got = AdvanceReadonlyFallback(got, "role_pipeline", start)
-	got = AdvanceReadonlyFallback(got, "answer_resume", resumed)
+	var got, resume time.Time
+	got, resume = AdvanceReadonlyFallback(got, resume, "role_pipeline", start)
+	got, resume = AdvanceReadonlyFallback(got, resume, "answer_resume", resumed)
+	got = ResolveReadonlyFallback(got, resume)
 	if !got.Equal(start) {
 		t.Fatalf("readonly fallback = %v, want %v (answer_resume must not advance readonlyAt)", got, start)
 	}
 	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{{Source: db.DecisionManual, Choice: "Apply fix", CreatedAt: approved}}, got); !ok {
 		t.Fatal("owner decision after original start must approve writable continuation after answer_resume relink")
+	}
+
+	var onlyPrimary, onlyResume time.Time
+	onlyPrimary, onlyResume = AdvanceReadonlyFallback(onlyPrimary, onlyResume, "answer_resume", resumed)
+	onlyGot := ResolveReadonlyFallback(onlyPrimary, onlyResume)
+	if !onlyGot.Equal(resumed) {
+		t.Fatalf("resume-only readonly fallback = %v, want %v", onlyGot, resumed)
+	}
+	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{{Source: db.DecisionManual, Choice: "Stale choice", CreatedAt: approved}}, onlyGot); ok {
+		t.Fatal("decision before answer_resume lower bound must not approve legacy resume-only task")
+	}
+	if _, ok := OwnerReadonlyApproval([]db.TodoDecisionRow{{Source: db.DecisionManual, Choice: "Post-resume approval", CreatedAt: resumed.Add(time.Second)}}, onlyGot); !ok {
+		t.Fatal("decision after answer_resume lower bound must approve legacy resume-only task")
+	}
+
+	sliceFallback := ReadonlyAgentsFallback(2, func(i int) (string, time.Time) {
+		if i == 0 {
+			return "role_pipeline", start
+		}
+		return "answer_resume", resumed
+	})
+	if !sliceFallback.Equal(start) {
+		t.Fatalf("ReadonlyAgentsFallback = %v, want %v", sliceFallback, start)
 	}
 }
