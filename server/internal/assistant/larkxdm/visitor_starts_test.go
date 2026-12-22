@@ -18,10 +18,11 @@ import (
 var errLost = errors.New("the answer was lost")
 
 // A start a visitor's tree makes is kept as theirs under the id the hub gives it before it is made; what is kept holds
-// across a restart. A start that cannot be told whose it is, that would not run under that id (a runtime other than
-// Claude, Claude's desktop app, a runtime engine's host, a node that does not take it), or whose book cannot be saved
-// is not made; the owner's starts, a resume and a guest's are not looked at. While its tree cannot be told, only a
-// Claude start that comes from somewhere is made, kept as come from there. An answer under another id is kept too,
+// across a restart. A start that cannot be told whose it is, or whose book cannot be saved, is not made; the owner's
+// starts, a resume and a guest's are not looked at. What a start runs on refuses none: one that may run under an id of
+// its own (a runtime other than Claude, Claude's desktop app, a runtime engine's host, a node that does not take the
+// hub's) is made while an answer under such an id can be told of. While its tree cannot be told, a start that comes
+// from somewhere is made, kept as come from there. An answer under another id is kept too,
 // or the session stopped, unless that id is one the hub knows: then the start is refused, nothing kept or stopped. One
 // no record it read knows while another cannot be read is stopped, nothing kept. A start is not sent while what the
 // computer lists, or the to-dos, cannot be read; while the origins cannot be, it is. An unreadable book is no answer,
@@ -87,18 +88,20 @@ func TestVisitorStartsAreKept(t *testing.T) {
 			t.Errorf("a start not looked at (%v) was changed or refused: %v", p, err)
 		}
 	}
-	refused := map[string]map[string]any{"codex": {"launcher": "codex"}, "an agent_type": {"agent_type": "codex"}, "unknown launcher": {"launcher": "mystery"},
+	ownIDs := map[string]map[string]any{"codex": {"launcher": "codex"}, "an agent_type": {"agent_type": "codex"}, "unknown launcher": {"launcher": "mystery"},
 		"Claude's desktop app": {"launcher": "claude-desktop"}, "a runtime engine's host": {"launcher": "claude", "host": "paseo"}}
-	for name, p := range refused {
-		if err := start(s, "full", "session.start", p); err == nil || !strings.Contains(err.Error(), "picks its own") || p["session_id"] != nil {
-			t.Errorf("a visitor's start on %s was not refused: %v", name, err)
+	for name, p := range ownIDs {
+		if err := start(s, "full", "session.start", p); err != nil || p["session_id"] == nil {
+			t.Errorf("a visitor's start on %s: %v %v", name, p, err)
+			continue
 		}
+		check(s, p["session_id"].(string), "full")
 	}
 	for _, m := range []string{"paseo-mac", "old-node"} {
 		machine = m
 		agent := map[string]any{"launcher": "claude"}
-		if err := start(s, "full", "session.start", agent); err == nil || agent["session_id"] != nil {
-			t.Errorf("a visitor's Agent on %s was not refused: %v", m, err)
+		if err := start(s, "full", "session.start", agent); err != nil || agent["session_id"] == nil {
+			t.Errorf("a visitor's Agent on %s: %v %v", m, agent, err)
 		}
 	}
 	machine = "paseo-mac" // a conversation runs headless, whatever engine starts the machine's Agents
@@ -109,8 +112,9 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	if err := start(s, Unsure, "session.start", map[string]any{"launcher": "claude"}); err == nil || !strings.Contains(err.Error(), "try again") {
 		t.Errorf("a start whose tree cannot be told, from nowhere, was made: %v", err)
 	}
-	// One that comes from somewhere while its tree cannot be told: a Claude one is kept as come from there (a to-do's
-	// origin, or a task leader's Agent as machine/session); one that would pick its own id is refused, an owner's too.
+	// One that comes from somewhere while its tree cannot be told is kept as come from there (a to-do's origin, or a task
+	// leader's Agent as machine/session), whatever it runs on. One that may pick its own id is refused, an owner's too,
+	// only while the id it answers under could not be told of (the origins cannot be read).
 	for _, from = range []string{"conv-of-the-todo", "mac/leader"} {
 		unsure := map[string]any{"launcher": "claude"}
 		if err := start(s, Unsure, "session.start", unsure); err != nil || unsure["session_id"] == nil {
@@ -118,9 +122,16 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		}
 		check(s, unsure["session_id"].(string), startedFrom+from)
 		for _, p := range []map[string]any{{"launcher": "codex"}, {"launcher": "claude-desktop"}} {
+			unnoted = true
 			if err := start(s, Unsure, "session.start", p); err == nil || !strings.Contains(err.Error(), "try again") || p["session_id"] != nil {
-				t.Errorf("a start from %s on %v while its tree cannot be told was made: %v", from, p, err)
+				t.Errorf("a start from %s on %v, whose answer could not be told of, was made: %v", from, p, err)
 			}
+			unnoted = false
+			if err := start(s, Unsure, "session.start", p); err != nil || p["session_id"] == nil {
+				t.Errorf("a start from %s on %v while its tree cannot be told: %v", from, p, err)
+				continue
+			}
+			check(s, p["session_id"].(string), startedFrom+from)
 		}
 	}
 	from = ""
@@ -183,8 +194,12 @@ func TestVisitorStartsAreKept(t *testing.T) {
 	if err := answer(s, "full", "assistant.send", "given-1", "runtime-picked"); err != nil {
 		t.Errorf("a conversation's answer under another id: %v", err)
 	}
+	if err := answer(s, startedFrom+"conv-of-the-todo", "session.start", "given-2", "codex-picked"); err != nil {
+		t.Errorf("an answer under another id to a start whose tree cannot be told: %v", err)
+	}
 	check(s, "node-picked", "full")
 	check(s, "runtime-picked", "full")
+	check(s, "codex-picked", startedFrom+"conv-of-the-todo")
 	for _, root := range []string{"", "full"} {
 		if err := answer(s, root, "session.start", "asked", map[bool]string{true: "not-a-visitors", false: "asked"}[root == ""]); err != nil {
 			t.Errorf("an answer not looked at (root %q): %v", root, err)
@@ -260,6 +275,10 @@ func TestVisitorStartsAreKept(t *testing.T) {
 		}
 		check(s, "owner-main", "")
 		check(s, "untold-"+root, "")
+		codex := map[string]any{"launcher": "codex"} // its answer could only be stopped: not sent
+		if err := start(s, root, "session.start", codex); err == nil || !strings.Contains(err.Error(), "try again") || codex["session_id"] != nil {
+			t.Errorf("a Codex start (%s) while the origins cannot be read was sent: %v %v", root, codex, err)
+		}
 	}
 	unnoted, unread, from = false, true, ""
 	for _, method := range []string{"session.start", "assistant.send"} { // what the computer lists, or the to-dos, unread

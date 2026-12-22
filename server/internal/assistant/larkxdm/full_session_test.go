@@ -512,3 +512,28 @@ func TestStartNewSessionErrorClearsMachineBinding(t *testing.T) {
 		t.Fatalf("retry after failed fresh start must allocate fresh UUID, got %+v", h.startReqs)
 	}
 }
+
+// A full session that cannot be started because the visitors' records cannot be read is told to the visitor under the
+// code their chat's extension shows, in the owner's language and without the error; an isolated guest's failure and one
+// in shadow mode stay the owner's.
+func TestFullSessionRefusedWhileTheRecordsCannotBeRead(t *testing.T) {
+	_, h, _ := newTestService("auto")
+	h.lang = "en"
+	for _, c := range []struct {
+		full bool
+		mode string
+		told bool
+	}{{true, "auto", true}, {true, "all_confirm", true}, {true, "shadow", false}, {false, "auto", false}} {
+		s := &Service{}
+		s.Bind(storeHost{stopHost{testHost: h}, &flakyStore{testStore: &testStore{}, down: true}})
+		turn := basePhase1Turn()
+		turn.FullSession, turn.Mode = c.full, c.mode
+		err := s.Start(context.Background(), turn)
+		var refusal *rpc.Error
+		if told := errors.As(err, &refusal) && refusal.Code == "guest_start_refused"; err == nil || told != c.told || len(h.startReqs) != 0 {
+			t.Errorf("full %v in mode %s: %v (%d started)", c.full, c.mode, err, len(h.startReqs))
+		} else if told && (!strings.Contains(refusal.Message, "can’t start a conversation for you") || strings.Contains(refusal.Message, errLost.Error())) {
+			t.Errorf("full %v in mode %s: the visitor is told %q", c.full, c.mode, refusal.Message)
+		}
+	}
+}

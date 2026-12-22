@@ -3,6 +3,7 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
@@ -110,5 +111,30 @@ func TestLarkxDMGuestBusyIsRetriedNotDropped(t *testing.T) {
 	}
 	if n := len(w.a.got(assistantwire.MethodLarkxDMGuest)); n != 2 {
 		t.Fatalf("accepted id handed over again: %d", n)
+	}
+}
+
+// The assistant's reason why a visitor's conversation was not started reaches the extension as it was written, under
+// its code, and the audit names it; the failed hand-over consumes no quota and the same request may be handed over again.
+func TestLarkxDMGuestStartRefusalReachesTheExtension(t *testing.T) {
+	w := larkxDMTestWorld(t, "auto")
+	w.a.on(assistantwire.MethodLarkxDMGuest, func(json.RawMessage) (any, error) {
+		return nil, &rpc.Error{Code: "guest_start_refused", Message: "I can’t start a conversation for you right now."}
+	})
+	w.st.takeAudit()
+	_, err := w.h.receiveLarkxDM(context.Background(), larkxDMTestMessage("om_r", "u_guest", "agent"))
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != "guest_start_refused" || refusal.Message != "I can’t start a conversation for you right now." {
+		t.Fatalf("the extension is told %v", err)
+	}
+	var reasons []string
+	for _, row := range w.st.takeAudit() {
+		reasons = append(reasons, row.Action+":"+fmt.Sprint(row.Detail["reason"]))
+	}
+	if !slices.Contains(reasons, "larkx_dm_failed:guest_start_refused") {
+		t.Fatalf("audit = %v, want larkx_dm_failed:guest_start_refused", reasons)
+	}
+	if got := w.h.guestDM.(*larkxdm.Service).HourlyCount("u_guest/oc_dm"); got != 0 {
+		t.Fatalf("hourly count=%d, want none for the refused attempt", got)
 	}
 }

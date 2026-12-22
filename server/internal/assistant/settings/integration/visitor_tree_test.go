@@ -94,8 +94,7 @@ func (w *visitorWorld) planned(session string, conversation bool, args string, p
 
 // Every start a visitor's tree makes is kept as theirs under the id the hub gives it before its computer is asked:
 // a planned task's Agent while it starts, and what an Agent's or a conversation's start made though its answer was
-// lost, now and after a restart. A start on a runtime that picks its own id, or whose record cannot be saved, is not
-// made; the owner's starts go on as before.
+// lost, now and after a restart. A start whose record cannot be saved is not made; the owner's starts go on as before.
 func TestVisitorStartsAreKeptBeforeTheyAreMade(t *testing.T) {
 	w := newVisitorWorld(t)
 	t.Run("a planned task's Agent", func(t *testing.T) {
@@ -129,16 +128,6 @@ func TestVisitorStartsAreKeptBeforeTheyAreMade(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a runtime that picks its own id", func(t *testing.T) {
-		starts := len(w.hub.agentStarts())
-		out, refused := w.on("full session", w.full, true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/codex","launcher":"codex","prompt":"port the parser"}`)
-		if !refused || !strings.Contains(out, "picks its own") || len(w.hub.agentStarts()) != starts {
-			t.Errorf("a visitor's Agent on a runtime that picks its own id was started: %s", out)
-		}
-		if out, _ := w.on("owner", "owner-main", true).Call("agent_start", `{"machine":"server","cwd":"/home/u/work/codex","launcher":"codex","prompt":"port the parser"}`); strings.Contains(out, "picks its own") {
-			t.Errorf("the owner's Agent on codex: %s", out)
-		}
-	})
 	t.Run("a record that cannot be saved", func(t *testing.T) {
 		w.restart(&platformtest.FailingSettings{DB: w.db, Unwritable: []string{"assistant.larkx_dm_visitor_starts"}})
 		defer w.restart(w.db)

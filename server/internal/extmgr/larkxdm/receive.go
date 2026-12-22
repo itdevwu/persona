@@ -302,8 +302,8 @@ func (s *Service) Receive(ctx context.Context, h Host, raw json.RawMessage) (boo
 		s.Release(key, m.ID, now)
 		reason := "assistant_unavailable"
 		var re *rpc.Error
-		if errors.As(err, &re) && re.Code == assistantwire.CodeGuestBusy {
-			reason = guestBusy
+		if errors.As(err, &re) && (re.Code == assistantwire.CodeGuestBusy || re.Code == assistantwire.CodeGuestStartRefused) {
+			reason = re.Code
 		}
 		h.Audit("failed", reason, map[string]any{"request_id": m.ID})
 	}

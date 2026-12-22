@@ -177,12 +177,12 @@ var nodeIDMints = map[string]string{
 		"(the hub asks agents.start_params; the manager's own: KeepStart), panes.agent (the hub: carry), a side chat's start (session.fork: " +
 		"carry); start.continue starts again under the id its failed start listed",
 	"Node.startAsyncIn":   "a background start's session when none is given: session.start with async (agents.start_params; KeepStart)",
-	"Node.runtimeStartOn": "a runtime's new session when none is given: session.start on a runtime (agents.start_params; KeepStart; a visitor's start runs on none)",
+	"Node.runtimeStartOn": "a runtime's new session when none is given: session.start on a runtime (agents.start_params; KeepStart)",
 	"Node.prepareCodexEffort": "a Codex thread the node starts for a new Codex Agent: session.start (agents.start_params; KeepStart), panes.agent and " +
 		"session.clear (carry), and an engine switch to Codex (startEngine's)",
-	"seedCodexAppWithSettings": "a thread Codex's app starts for a new Agent in it: session.start with its launcher (agents.start_params; a visitor's start runs on none)",
-	"desktopStartDeps.NewID":   "a session Claude's desktop app starts: session.start with its launcher (agents.start_params; a visitor's start runs on none)",
-	"orcaLocal.NewID":          "a session the Orca engine starts: session.start in it (agents.start_params; KeepStart; a visitor's start runs in no runtime engine)",
+	"seedCodexAppWithSettings": "a thread Codex's app starts for a new Agent in it: session.start with its launcher (agents.start_params; KeepStart)",
+	"desktopStartDeps.NewID":   "a session Claude's desktop app starts: session.start with its launcher (agents.start_params; KeepStart)",
+	"orcaLocal.NewID":          "a session the Orca engine starts: session.start in it (agents.start_params; KeepStart)",
 	"orcaBridgeLocal.StartID":  "an Orca chat's session for a start that names no usable id: session.start in that engine (agents.start_params; KeepStart)",
 	"Node.forkWith": "a branch or side chat of a Claude Code session: session.fork (the hub: carry, which asks agents.forks and reports the " +
 		"start's end), assistant.aside when the manager gave no id (the manager's own: KeepStart)",

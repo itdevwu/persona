@@ -802,7 +802,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 	if p.DMVisitor != "" { // a visitor's: noted under the id it is given before its computer is asked (and call keeps it), or not started
 		p.NewSessionID, ctx = cmp.Or(p.NewSessionID, newGuestSessionID()), requestrole.WithVisitor(ctx, p.DMVisitor)
 		if err = s.noteOrigin(ctx, p.NewSessionID, convOrigin{MachineID: machine, Origin: p.Origin, Ref: p.OriginRef, Visitor: p.Visitor, DM: p.DMVisitor}); err != nil {
-			return proto.Session{}, err
+			return proto.Session{}, larkxdm.Unrecorded(err)
 		}
 	}
 	// MCP discovery and the first assistant.context can arrive before assistant.send returns its session ID.
@@ -877,7 +877,7 @@ func (s *Service) startConversationOn(ctx context.Context, p StartParams, main b
 		return sess, err
 	}
 	if err = s.noteOrigin(ctx, sess.SessionID, convOrigin{MachineID: sess.MachineID, Origin: sess.Origin, Ref: sess.OriginRef, Ext: sess.OpenedBy, Visitor: p.Visitor, DM: p.DMVisitor}); err != nil && p.DMVisitor != "" {
-		return sess, err // a visitor's is noted theirs, or its start fails
+		return sess, larkxdm.Unrecorded(err) // a visitor's is noted theirs, or its start fails
 	}
 	// Its space, for when no computer lists it (conversation_space.go).
 	s.noteConversationSpaces(ctx, []db.ConversationSpace{{MachineID: sess.MachineID, SessionID: sess.SessionID, Space: p.Space}})

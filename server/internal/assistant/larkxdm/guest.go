@@ -131,7 +131,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	b.mu.Lock()
 	if err := b.load(ctx, h); err != nil {
 		b.mu.Unlock()
-		return err
+		return toldVisitor(ctx, h, turn, refusedStart{err, refusedOwnership})
 	}
 	rec := b.records[k]
 	if rec != nil && rec.RequestID == requestID && rec.Started && (rec.State == stateAsked || rec.State == stateSent) {
@@ -217,7 +217,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 	rec.Question, rec.Draft, rec.DecisionID, rec.DraftHash, rec.Reason = turn.Question, "", "", "", ""
 	if err := b.save(ctx, h); err != nil {
 		b.mu.Unlock()
-		return err
+		return toldVisitor(ctx, h, turn, refusedStart{err, refusedRecord})
 	}
 	session := rec.SessionID
 	rec.MachineID = machine
@@ -285,7 +285,7 @@ func (s *Service) Start(ctx context.Context, turn assistantwire.LarkxDMGuestTurn
 			_ = b.save(ctx, h)
 		}
 		b.mu.Unlock()
-		return err
+		return toldVisitor(ctx, h, turn, err)
 	}
 	if actualSession != "" {
 		session = actualSession

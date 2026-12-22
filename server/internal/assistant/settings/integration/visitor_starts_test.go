@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -59,12 +60,11 @@ func (w *visitorWorld) picking(on bool) {
 	}
 }
 
-// A visitor's conversations and Agents start only where they run under the session id the hub gives them, kept as
-// theirs before the computer is asked: not in Claude's desktop app, on a runtime's launcher or in a runtime engine,
-// nor on a node that does not say it takes the id. One a node answers under another id is kept as theirs too, or
-// stopped and not started; a conversation whose origin cannot be noted once it answers is not started. The owner's
-// starts are not held to any of it.
-func TestVisitorStartsRunOnlyUnderTheHubsID(t *testing.T) {
+// A visitor's conversations and Agents start on any runtime, as the owner's do: Codex, Claude's desktop app, a runtime's
+// launcher, a runtime engine, a node that does not say it takes the hub's id. Whatever id one answers under is kept as
+// theirs, also after a restart with their to-dos closed, or stopped and not started; a conversation whose origin cannot
+// be noted once it answers is not started. The owner's starts there stay the owner's.
+func TestVisitorStartsRunOnAnyRuntime(t *testing.T) {
 	w := newVisitorWorld(t)
 	full, owner := w.on("full session", w.full, true), w.on("owner", "owner-main", true)
 	w.hub.vmu.Lock()
@@ -72,28 +72,35 @@ func TestVisitorStartsRunOnlyUnderTheHubsID(t *testing.T) {
 		{Launcher: proto.Launcher{Name: "paseo-claude", Source: "paseo", Agent: "claude"}}}
 	w.hub.vmu.Unlock()
 	w.restart(w.db) // the launchers the hub lists for server now
-	refused := func(t *testing.T, machine, how string) {
+	starts := func(t *testing.T, machine, how string) {
 		t.Helper()
-		starts := len(w.hub.agentStarts())
-		out, refused := full.Call("agent_start", `{"machine":"`+machine+`","cwd":"/home/u/work/elsewhere","prompt":"build it",`+how+`}`)
-		if !refused || !strings.Contains(out, "picks its own") || len(w.hub.agentStarts()) != starts {
-			t.Errorf("a visitor's Agent on %s with %s: %s", machine, how, out)
-		}
-		if out, _ := owner.Call("agent_start", `{"machine":"`+machine+`","cwd":"/home/u/work/elsewhere","prompt":"build it",`+how+`}`); strings.Contains(out, "picks its own") {
-			t.Errorf("the owner's Agent on %s with %s: %s", machine, how, out)
+		for _, c := range []struct {
+			by   platformtest.VisitorConversation
+			kept string
+		}{{full, w.full}, {owner, ""}} {
+			before := len(w.hub.agentStarts())
+			w.picking(true)
+			out, refused := c.by.Call("agent_start", `{"machine":"`+machine+`","cwd":"/home/u/work/elsewhere","prompt":"build it",`+how+`}`)
+			w.picking(false)
+			if refused || len(w.hub.agentStarts()) != before+1 {
+				t.Errorf("%s's Agent on %s with %s: %s", c.by.Who, machine, how, out)
+				continue
+			}
+			if id := w.hub.last(machine); !strings.HasPrefix(id, "picked-") || w.keptStart(id) != c.kept {
+				t.Errorf("%s's Agent on %s with %s answered as %s, kept %q", c.by.Who, machine, how, id, w.keptStart(id))
+			}
 		}
 	}
-	t.Run("where the id is not taken", func(t *testing.T) {
-		for _, how := range []string{`"launcher":"claude-desktop"`, `"launcher":"paseo-claude"`, `"launcher":"claude","host":"paseo"`} {
-			refused(t, "server", how)
+	t.Run("one that picks its own id", func(t *testing.T) {
+		for _, how := range []string{`"launcher":"codex"`, `"launcher":"claude-desktop"`, `"launcher":"paseo-claude"`, `"launcher":"claude","host":"paseo"`} {
+			starts(t, "server", how)
 		}
 	})
-	t.Run("on a node that does not say it takes it", func(t *testing.T) {
+	t.Run("a node that does not say it takes the hub's", func(t *testing.T) {
 		w.devices = func() assistant.Devices { return oldNode{&fleetTestDevices{hub: w.hub.fleetTestHub}, "box"} }
 		w.restart(w.db)
 		defer func() { w.devices = nil; w.restart(w.db) }()
-		refused(t, "box", `"launcher":"claude"`)
-		w.open(w.full, "agent_start") // on server, whose node takes it
+		starts(t, "box", `"launcher":"claude"`)
 	})
 	t.Run("an answer under another id", func(t *testing.T) {
 		w.restart(noCustody{w.db})
@@ -319,7 +326,7 @@ func TestVisitorLeadersKeptByTheirStartHandNothingOn(t *testing.T) {
 
 // A stage of a visitor's to-do's role pipeline starts its Agent as the visitor's: under the id the hub gives it, kept
 // as theirs before its computer is asked, with none of the owner's tools while it starts and after a restart, its
-// custody unwritten and its to-do done. A stage whose role runs where the id is not taken is not started.
+// custody unwritten and its to-do done. So does a stage whose role runs where the runtime picks the id.
 func TestVisitorRoleStagesAreTheirs(t *testing.T) {
 	w := newVisitorWorld(t)
 	ctx := t.Context()
@@ -345,14 +352,14 @@ func TestVisitorRoleStagesAreTheirs(t *testing.T) {
 		t.Fatalf("no to-do for %s", agent)
 		return ""
 	}
-	review := ""
+	stages := []string{}
 	for _, role := range []string{"@review", "@fast"} {
 		todo := todoOf(w.open(w.full, "agent_start")) // the visitor's to-do, its Agent at work
 		type stage struct {
 			id, given string
 			closed    bool
 		}
-		made, starts := make(chan stage, 1), len(w.hub.agentStarts())
+		made := make(chan stage, 1)
 		w.hub.on(func(method, id string) {
 			if method == assistant.DeviceSessionStart {
 				starts := w.hub.agentStarts()
@@ -366,21 +373,10 @@ func TestVisitorRoleStagesAreTheirs(t *testing.T) {
 		}, nil)
 		w.serve("POST", "/api/v1/todos/"+todo+"/pipeline", assistantwire.RolePipelineStartRequest{Stages: []assistantwire.RolePipelineStage{
 			{ID: "check", Kind: assistantwire.RolePipelineStageKindReview, Role: assistantwire.CollaborationRoleSlug(role), Prompt: "check the change", ReadOnly: true}}})
-		if role == "@fast" {
-			var pipeline string
-			if !pollGuidedUntil(time.Minute, func() bool {
-				pipeline = string(w.serve("GET", "/api/v1/todos/"+todo+"/pipeline", nil))
-				return strings.Contains(pipeline, "picks its own")
-			}) || len(w.hub.agentStarts()) != starts {
-				t.Errorf("a visitor's stage on codex was started (%d starts): %s", len(w.hub.agentStarts())-starts, pipeline)
-			}
-			w.hub.on(nil, nil)
-			continue
-		}
 		wait, stop := context.WithTimeout(ctx, time.Minute)
 		select {
 		case got := <-made:
-			if review = got.id; got.given != got.id || !got.closed {
+			if stages = append(stages, got.id); got.given != got.id || !got.closed {
 				t.Errorf("the visitor's %s stage %s: given the id %q, tools closed while starting %v", role, got.id, got.given, got.closed)
 			}
 		case <-wait.Done():
@@ -391,8 +387,10 @@ func TestVisitorRoleStagesAreTheirs(t *testing.T) {
 	}
 	w.closeTodos(w.full)
 	w.restart(w.db)
-	if c := w.on("the review stage after a restart", review, false); !refusedMail(w, c) {
-		t.Errorf("%s %s ran mail_list", c.Who, review)
+	for _, stage := range stages {
+		if c := w.on("the stage after a restart", stage, false); !refusedMail(w, c) {
+			t.Errorf("%s %s ran mail_list", c.Who, stage)
+		}
 	}
 }
 
@@ -421,6 +419,12 @@ func (d busDevices) Event(name string, _ json.RawMessage) bool {
 // overBus serves w's assistant over the bus as the hub does (w.hub answers what it asks of the hub), and is the hub's
 // end of it, through which the extension manager's larkx.guest turns come.
 func (w *visitorWorld) overBus() *rpc.Peer {
+	w.t.Helper()
+	return w.overBusOn(w.db)
+}
+
+// overBusOn is overBus over store.
+func (w *visitorWorld) overBusOn(store assistant.Store) *rpc.Peer {
 	w.t.Helper()
 	ready := make(chan *rpc.Peer, 1)
 	srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
@@ -458,7 +462,7 @@ func (w *visitorWorld) overBus() *rpc.Peer {
 	devices := busDevices{stale410Devices{menuDevices{&fleetTestDevices{hub: w.hub.fleetTestHub}}}, w.hub}
 	bh := assistant.NewBusHub(assistant.BusOptions{ID: "assistant", Hub: srv.URL, Token: "test-token", Devices: devices, Logf: safeBatchLogf(w.t)})
 	w.bus, w.devices = bh, func() assistant.Devices { return devices }
-	w.restart(w.db)
+	w.restart(store)
 	ctx, cancel := context.WithCancel(w.t.Context())
 	served := make(chan struct{})
 	go func() {

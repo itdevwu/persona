@@ -18,9 +18,10 @@ import (
 )
 
 // A start a visitor's tree makes (a conversation, an Agent, a scheduled run, a child of any of them) runs under the
-// session id the hub gives it, kept in a book of its own as that visitor's before its computer is asked; a start that
-// cannot be kept so is not made (KeepStart), and one a node answers under another id is kept under that one too, or
-// stopped, unless that id names a session the hub knows, when the start is refused with nothing kept (KeepAnswer).
+// session id the hub gives it, kept in a book of its own as that visitor's before its computer is asked, or under one its
+// runtime picks; a start that cannot be kept so is not made (KeepStart), and one a node answers under another id is kept
+// under that one too, or stopped, unless that id names a session the hub knows, when the start is refused with nothing
+// kept (KeepAnswer).
 // The book keeps each id for good: an id the hub gives names no other session, so nothing is guessed of the sessions a
 // computer lists, and none of the owner's is ever read as a visitor's.
 
@@ -216,16 +217,18 @@ func (b *visitorStarts) wasStopped(h Host, session string) {
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
 // conversation), when root's tree makes it ("" none): it names the id the hub gives the session (session_id,
 // new_session_id), kept as root's before the computer is asked, and answers the root it is kept under ("" none: no
-// visitor's start). Only a start that runs under that id is made: Claude Code in a terminal or a headless
-// conversation, on a node that says it takes the id (runs: the agent launcher runs on machine, the machine's engine,
-// and whether the launch picks its own id there: Claude's desktop app, an external or a runtime's launcher, a node
-// from before nodeproto.StartSessionID), never in a runtime engine. Another, or one whose record cannot be saved, is
-// refused with nothing started. A resume makes no session, and a guest's start is held by the guest's own record.
+// visitor's start). No start is refused for what it runs on. One that may run under an id of its own (any agent but
+// Claude Code, a runtime engine, or what runs says: the agent launcher runs on machine, the machine's engine, and
+// whether the launch picks its own id there: Claude's desktop app, an external or a runtime's launcher, a node from
+// before nodeproto.StartSessionID) is the visitor's by the id it answers under (KeepAnswer), so it is made only while
+// such an answer can be told of (untold). Else, or when its record cannot be saved, it is refused with nothing started.
+// A resume makes no session, and a guest's start is held by the guest's own record.
 //
 // While whose tree it is cannot be told (root Unsure: the books cannot be read), a start that comes from somewhere
-// (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, and
-// VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing started, as does one that
-// would not run under the id it is given: an owner's too, until the books read again.
+// (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, as is the id
+// it answers under, and VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing
+// started, as does one that may run under an id of its own while what its answer is told by is among what cannot be
+// read: an owner's too, until the books read again.
 //
 // A visitor's start also takes what the hub knows of machine's sessions before it is sent (before: listed, noted,
 // recorded), for its answer (KeepAnswer); while what its computer lists there, or its to-dos, cannot be read it is not
@@ -246,7 +249,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		which := func(time.Time) int { return k }
 		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, which, id), nil }, nil
 	} else if p == nil || root == Unsure && from == "" {
-		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
+		return "", nil, refusedFor(refusedOwnership, "whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
 	launcher, _ := p["launcher"].(string)
 	kind, _ := p["agent_type"].(string)
@@ -254,31 +257,39 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 	if host, _ := p["host"].(string); method != assistantwire.DeviceAssistantSend && proto.RuntimeEngine(cmp.Or(host, engine)) {
 		launcher, ownID = cmp.Or(host, engine), true
 	}
-	if kind = cmp.Or(kind, agent, launcher, "claude"); (kind != "claude" || ownID) && root == Unsure {
-		return "", nil, refused("whose conversation this start is for cannot be told yet (what says so cannot be read), and %s "+
-			"picks its own session id, so it could not be kept before it starts; nothing was started, try again shortly", cmp.Or(launcher, kind))
-	} else if kind != "claude" || ownID {
-		return "", nil, refused("a visitor's conversations and Agents start only where they run under the session id the hub gives "+
-			"them (Claude Code in a terminal, or a conversation, on a computer whose Persona takes it); %s picks its own, so "+
-			"nothing was started", cmp.Or(launcher, kind))
-	}
+	kind = cmp.Or(kind, agent, launcher, "claude")
 	known, err := before(ctx, machine)
 	if err != nil {
-		return "", nil, refused("what the hub knows of the sessions on %s cannot be read (%v), so a session a visitor's start makes "+
+		return "", nil, refusedFor(refusedSessions, "what the hub knows of the sessions on %s cannot be read (%v), so a session a visitor's start makes "+
 			"there could not be told from one already there; nothing was started, try again shortly", machine, err)
 	}
 	id, _ := p[key].(string)
 	if id == "" {
 		id = s.nextSessionID()
-		p[key] = id
 	}
+	if kind != "claude" || ownID {
+		if err := s.untold(ctx, id, known); err != nil {
+			return "", nil, refusedFor(refusedSessions, "nothing was started, try again shortly: %s may pick its own session id, and whether that is a "+
+				"session already there cannot be told now (%v)", cmp.Or(launcher, kind), err)
+		}
+	}
+	p[key] = id
 	if root == Unsure {
 		root = startedFrom + from
 	}
 	if err := s.keepStart(ctx, root, id); err != nil {
-		return "", nil, refused("a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
+		return "", nil, refusedFor(refusedRecord, "a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
 	}
 	return root, known, nil
+}
+
+// untold is why an answer under an id nothing knows (as id, one the hub gives a start) could not be told from a session
+// already there, as KeepAnswer tells it (known, these books): a start answered so would be stopped and refused.
+func (s *Service) untold(ctx context.Context, id string, known func(id string) (bool, error)) error {
+	_, unknown := known(id)
+	_, unkept := s.VisitorKept(ctx, id)
+	_, ungiven := s.starts.gave(s.host, id)
+	return errors.Join(unknown, unkept, ungiven)
 }
 
 // KeepAnswer is res and err, the answer to a start kept under root (KeepStart; "" none), once a session it names under
@@ -339,7 +350,7 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 	gave, err := s.starts.gave(s.host, id)
 	if unread = errors.Join(unread, err); knew || kept != "" || gave {
 		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows; refused, nothing kept", root, id, machine)
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which names a " +
+		return nil, refusedFor(refusedAnswer, "a visitor's start was answered under another session id than the one it was given, which names a "+
 			"session already known; nothing was kept as theirs or stopped")
 	}
 	under, err := s.starts.ownerUnderWay(s.host, machine)
@@ -353,7 +364,7 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
 			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be told of or kept, or stopped: %v", id, machine, err)
 		}
-		return nil, refused("a visitor's start was answered under another session id than the one it was given, which could not be told of "+
+		return nil, refusedFor(refusedAnswer, "a visitor's start was answered under another session id than the one it was given, which could not be told of "+
 			"or kept as theirs (%v); it was not on its computer before the start, which was asked to stop it", err)
 	}
 	return res, nil

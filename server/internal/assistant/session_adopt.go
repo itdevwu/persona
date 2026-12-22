@@ -121,11 +121,11 @@ func sessionMatchesTaskDir(dirKey func(string) string, sess proto.Session, cwd s
 // node is what closes that risk. A session already on an open todo is never taken, so a task can never steal another
 // task's agent; and an unreadable todo book fails closed instead of guessing.
 func (s *Service) adoptStartedSession(ctx context.Context, m Device, launcher, cwd, expectID string, knownIDs map[string]bool, todoID ...string) (proto.Session, bool) {
-	knownIDs = map[bool]map[string]bool{false: knownIDs}[larkxComponent(s).AdoptsOnlyByID(ctx, expectID)] // a visitor's: by its id alone
 	wantTodo := ""
 	if len(todoID) > 0 {
 		wantTodo = todoID[0]
 	}
+	knownIDs = map[bool]map[string]bool{false: knownIDs}[larkxComponent(s).AdoptsOnlyByID(ctx, expectID) || s.visitorTodo(ctx, wantTodo) != ""] // a visitor's: by its id alone
 	if knownIDs == nil && expectID == "" {
 		return proto.Session{}, false
 	}

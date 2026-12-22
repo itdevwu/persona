@@ -273,6 +273,40 @@ class GuestDMTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.answer()
 
+    def hand_over_refused(self, m, error):
+        calls = []
+
+        def refuse(method, params):
+            calls.append(method)
+            raise error
+
+        self.hub.call = refuse
+        with mock.patch("larkx_persona.connector.AGENT_RETRY_SECONDS", [0, 0, 0]):
+            self.c._hand_over_guest(m, {"id": m["id"]})
+        return calls
+
+    def test_a_refused_start_tells_the_visitor_why_once_the_retries_are_spent(self):
+        m = guest_message()
+        reason = "I can’t start a conversation for you right now."
+        calls = self.hand_over_refused(m, RpcError(reason, "guest_start_refused"))
+        self.assertEqual(len(calls), 4)
+        self.assertEqual([(s["chat"], s["text"], s["root"]) for s in self.backend.sent_calls], [(CHAT, reason + "\n\n" + AGENT_SUFFIX, "g1")])
+        self.hand_over_refused(m, RpcError(reason, "guest_start_refused"))
+        self.assertEqual(len(self.backend.sent_calls), 1)
+        self.assertIsNone(self.store.guest_request("g1"))
+
+    def test_a_refused_start_in_a_topic_is_told_in_that_topic(self):
+        m = guest_message("g_topic", position=-3, root="topic_root", parent="topic_root", in_topic=True)
+        self.hand_over_refused(m, RpcError("Not now.", "guest_start_refused"))
+        self.assertEqual([(s["chat"], s["text"], s["root"]) for s in self.backend.sent_calls],
+                         [(CHAT, "Not now.\n\n" + AGENT_SUFFIX, "topic_root")])
+
+    def test_any_other_failure_stays_out_of_the_visitors_chat(self):
+        for error in (RpcError("the sessions on studio-mac cannot be read", "bad_request"), RpcError("late", "timeout"),
+                      RpcError(" ", "guest_start_refused"), OSError("hub unavailable")):
+            self.hand_over_refused(guest_message(), error)
+        self.assertEqual(self.backend.sent_calls, [])
+
     def test_duplicate_ref_is_sent_once_and_survives_connector_restart(self):
         self.c._on_live(guest_message())
         self.handed()
