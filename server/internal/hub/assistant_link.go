@@ -682,7 +682,10 @@ func init() {
 				return assistantwire.NotifyResult{}, &rpc.Error{Code: bus.CodeStoreUnavailable, Message: "hub writes are paused"}
 			}
 			if !first {
-				res, ok := h.handedOver.RecallResult(ctx, h.store, from, id, h.logf)
+				res, ok, rerr := h.handedOver.RecallResult(ctx, h.store, from, id, h.logf)
+				if rerr != nil {
+					return assistantwire.NotifyResult{}, &rpc.Error{Code: bus.CodeStoreUnavailable, Message: "handover result read failed"}
+				}
 				if !ok {
 					res = clientop.UnknownOutboxResult()
 				}

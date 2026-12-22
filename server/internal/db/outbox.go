@@ -24,20 +24,23 @@ type OutboxItem struct {
 	// outbox item and bounded with it. Empty for untracked pushes and rows from older managers.
 	CardSource string
 	CardOwner  string
+	// Result is the final notification receipt JSON persisted on the item after the hub answered, so a later
+	// retry settles the card ledger locally without asking the hub again. Empty while the outcome is still unknown.
+	Result string
 }
 
 // OutboxAdd keeps it for the hub (made at it.CreatedAt; an id kept already is not kept twice). Live updates made
 // before staleBefore go now (they would not be handed over), and of it.Kind only the newest keep are kept: the oldest
 // go first, and one kind never crowds out the other.
 func (d *DB) OutboxAdd(ctx context.Context, it OutboxItem, keep int, staleBefore time.Time) error {
-	return d.fencedWrite(ctx, "manager_outbox", func(ctx context.Context, q writerFenceQuerier) error {
-		if err := insertOutbox(ctx, q, it); err != nil {
+	return d.fencedWriteTx(ctx, "manager_outbox", func(ctx context.Context, tx pgx.Tx) error {
+		if err := insertOutbox(ctx, tx, it); err != nil {
 			return err
 		}
-		if _, err := q.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'broadcast' AND created_at < $1`, staleBefore); err != nil {
+		if _, err := tx.Exec(ctx, `DELETE FROM manager_outbox WHERE kind = 'broadcast' AND created_at < $1`, staleBefore); err != nil {
 			return err
 		}
-		return boundOutbox(ctx, q, it.Kind, keep)
+		return boundOutbox(ctx, tx, it.Kind, keep)
 	})
 }
 
@@ -107,7 +110,7 @@ func (d *DB) OutboxItems(ctx context.Context, limit int) ([]OutboxItem, error) {
 
 // OutboxItemsAfter reads the next page without revisiting deferred rows.
 func (d *DB) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]OutboxItem, error) {
-	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at, card_source, card_owner
+	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at, card_source, card_owner, result
 		FROM manager_outbox WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
@@ -116,7 +119,7 @@ func (d *DB) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]Ou
 	var out []OutboxItem
 	for rows.Next() {
 		var it OutboxItem
-		if err := rows.Scan(&it.Seq, &it.ID, &it.Kind, &it.Body, &it.CreatedAt, &it.CardSource, &it.CardOwner); err != nil {
+		if err := rows.Scan(&it.Seq, &it.ID, &it.Kind, &it.Body, &it.CreatedAt, &it.CardSource, &it.CardOwner, &it.Result); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -129,6 +132,30 @@ func (d *DB) OutboxCount(ctx context.Context) (int, error) {
 	var n int
 	err := d.pool.QueryRow(ctx, `SELECT count(*) FROM manager_outbox`).Scan(&n)
 	return n, err
+}
+
+// OutboxSaveResults persists final notification receipts on their outbox rows in one transaction, before the card
+// ledger is settled, so a later retry can finish settlement locally even when the hub cannot be asked again.
+func (d *DB) OutboxSaveResults(ctx context.Context, results []assistantwire.OutboxNotificationResult) error {
+	if len(results) == 0 {
+		return nil
+	}
+	return d.fencedWriteTx(ctx, "manager_outbox", func(ctx context.Context, tx pgx.Tx) error {
+		for _, item := range results {
+			res := item.Result
+			if string(item.ID) == "" || !res.OK || res.Unknown || res.Queued {
+				continue
+			}
+			raw, err := json.Marshal(res)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE manager_outbox SET result = $2 WHERE id = $1`, string(item.ID), string(raw)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // OutboxDone removes the items the hub took (or that are no use any more).

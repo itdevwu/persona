@@ -242,11 +242,12 @@ func (s *OutboxSeen) RememberResult(ctx context.Context, store any, manager, id 
 	s.Settle(manager+"\x00"+id, res)
 }
 
-// RecallResult finds a duplicate's final receipt in memory or from the durable handover claim.
-func (s *OutboxSeen) RecallResult(ctx context.Context, store any, manager, id string, logf func(string, ...any)) (assistantwire.NotifyResult, bool) {
+// RecallResult finds a duplicate's final receipt in memory or from the durable handover claim. An error means the
+// durable receipt could not be read right now (a transient store failure), not that no receipt exists.
+func (s *OutboxSeen) RecallResult(ctx context.Context, store any, manager, id string, logf func(string, ...any)) (assistantwire.NotifyResult, bool, error) {
 	key := manager + "\x00" + id
 	if res, ok := s.Result(key, time.Now()); ok {
-		return res, true
+		return res, true, nil
 	}
 	if st, ok := store.(ResultStore); ok {
 		sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -254,14 +255,14 @@ func (s *OutboxSeen) RecallResult(ctx context.Context, store any, manager, id st
 		cancel()
 		if err != nil {
 			logf("outbox: [%s] %s: read result: %v", manager, id, err)
-			return assistantwire.NotifyResult{}, false
+			return assistantwire.NotifyResult{}, false, err
 		}
 		if found {
 			s.Settle(key, res)
-			return res, true
+			return res, true, nil
 		}
 	}
-	return assistantwire.NotifyResult{}, false
+	return assistantwire.NotifyResult{}, false, nil
 }
 
 // Forget drops a key and any result after a failed delivery.

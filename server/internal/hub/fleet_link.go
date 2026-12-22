@@ -1326,7 +1326,7 @@ func (h *Hub) deliverPushFrom(from string, n assistantwire.Notification) (out *p
 		policy := pushPolicy{kind: assistantwire.NotifyPush, level: levelFor(n.Kind, n.Level), relatedKey: n.RelatedKey, notificationID: n.ID, todoID: relatedTodoID(n.RelatedKey, !n.Asked),
 			depth: n.Depth, track: n.Track, cardID: n.CardID, derivedLevel: n.Level == "", asked: n.Asked, mainConv: h.isMainForManager(from, n.DeviceID, n.SessionID), gateClass: n.GateClass,
 			scheduledBriefing: from == assistantwire.AssistantID && n.Asked && n.ScheduledBriefing && h.push.pushGradingOn(),
-			unverifiedP0:      from == assistantwire.AssistantID && n.UnverifiedP0}
+			unverifiedP0:      n.UnverifiedP0}
 		if assistantwire.PushLinkOK(n.Link) {
 			policy.link = n.Link // anything else is dropped: the push opens what it would without one
 		}

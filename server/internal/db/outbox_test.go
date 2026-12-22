@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
@@ -137,5 +138,71 @@ func TestHandOverResult(t *testing.T) {
 	}
 	if _, found, err := d.HandOverResult(ctx, "assistant", "ntf_result"); err != nil || found {
 		t.Fatalf("forgotten handover result found=%v err=%v, want none", found, err)
+	}
+}
+
+// A full outbox insert and its capacity trim commit or roll back as one transaction even without a writer lease:
+// failing the trim after the insert must leave the previous 1,000 items and their card metadata intact and the
+// 1,001st item absent.
+func TestOutboxAddIsAtomicWhenTrimFailsOnPostgres(t *testing.T) {
+	ctx := context.Background()
+	d, err := Open(ctx, migratedDatabase(t, ManagerSet), ManagerSet)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	now := time.Now().Round(0)
+	for i := range 1000 {
+		it := OutboxItem{
+			ID: "ntf_seed_" + fmt.Sprintf("%04d", i), Kind: "push", Body: []byte(fmt.Sprintf(`{"id":"ntf_seed_%04d"}`, i)),
+			CreatedAt: now, CardSource: "notify_scheduled", CardOwner: "owner-" + fmt.Sprintf("%04d", i),
+		}
+		if err := d.OutboxAdd(ctx, it, 1000, now.Add(-10*time.Minute)); err != nil {
+			t.Fatalf("seed %d: %v", i, err)
+		}
+	}
+	if _, err := d.pool.Exec(ctx, `CREATE SEQUENCE outbox_trim_fault_seq`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `CREATE FUNCTION outbox_trim_fault() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	PERFORM nextval('outbox_trim_fault_seq');
+	RAISE EXCEPTION 'injected outbox trim failure';
+END $$`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.pool.Exec(ctx, `CREATE TRIGGER outbox_trim_fault_trigger BEFORE DELETE ON manager_outbox
+		FOR EACH ROW WHEN (OLD.kind = 'push') EXECUTE FUNCTION outbox_trim_fault()`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.pool.Exec(context.Background(), `DROP TRIGGER IF EXISTS outbox_trim_fault_trigger ON manager_outbox; DROP FUNCTION IF EXISTS outbox_trim_fault(); DROP SEQUENCE IF EXISTS outbox_trim_fault_seq`)
+	})
+	err = d.OutboxAdd(ctx, OutboxItem{
+		ID: "ntf_overflow", Kind: "push", Body: []byte(`{"id":"ntf_overflow"}`), CreatedAt: now,
+		CardSource: "notify_scheduled", CardOwner: "owner-overflow",
+	}, 1000, now.Add(-10*time.Minute))
+	if err == nil {
+		t.Fatal("full outbox add succeeded despite the injected trim failure")
+	}
+	var calls int64
+	if err := d.QueryRow(ctx, `SELECT CASE WHEN is_called THEN last_value ELSE 0 END FROM outbox_trim_fault_seq`).Scan(&calls); err != nil || calls != 1 {
+		t.Fatalf("trim fault trigger calls = %d (err %v), want 1", calls, err)
+	}
+	var count int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM manager_outbox`).Scan(&count); err != nil || count != 1000 {
+		t.Fatalf("outbox count after failed full add = %d (err %v), want 1000", count, err)
+	}
+	var overflow int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM manager_outbox WHERE id = 'ntf_overflow'`).Scan(&overflow); err != nil || overflow != 0 {
+		t.Fatalf("overflow row survived rollback: count=%d err=%v", overflow, err)
+	}
+	var badMetadata int
+	if err := d.QueryRow(ctx, `SELECT count(*) FROM manager_outbox WHERE card_source = 'notify_scheduled' AND card_owner = 'owner-' || substr(id, 10)`).Scan(&badMetadata); err != nil || badMetadata != 1000 {
+		t.Fatalf("old rows card metadata = %d (err %v), want 1000 intact", badMetadata, err)
+	}
+	var first, last string
+	if err := d.QueryRow(ctx, `SELECT min(id), max(id) FROM manager_outbox`).Scan(&first, &last); err != nil || first != "ntf_seed_0000" || last != "ntf_seed_0999" {
+		t.Fatalf("old rows bounds = %q..%q (err %v), want ntf_seed_0000..ntf_seed_0999", first, last, err)
 	}
 }

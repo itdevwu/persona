@@ -243,6 +243,8 @@ func (l *Ledger) SettleOutboxWithCards(ctx context.Context, st Store, at time.Ti
 	return nil
 }
 
+// pruneSettled keeps tombstones for the full hub durable replay window (25 hours) and beyond: eviction is by age
+// only, so a burst of newer settlements can never drop an ID the hub may still replay from its durable receipt.
 func pruneSettled(settled map[string]time.Time, at time.Time) {
 	cutoff := at.Add(-pendingMaxAge)
 	for id, t := range settled {
@@ -250,17 +252,6 @@ func pruneSettled(settled map[string]time.Time, at time.Time) {
 			delete(settled, id)
 		}
 	}
-	if len(settled) <= PendingMax {
-		return
-	}
-	oldestID := ""
-	var oldestAt time.Time
-	for id, t := range settled {
-		if oldestID == "" || t.Before(oldestAt) || t.Equal(oldestAt) && id < oldestID {
-			oldestID, oldestAt = id, t
-		}
-	}
-	delete(settled, oldestID)
 }
 
 // CardsOn is a copy of the counts of day (2006-01-02) and whether the ledger loaded cleanly.

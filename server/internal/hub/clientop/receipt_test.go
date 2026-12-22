@@ -1,7 +1,9 @@
 package clientop
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +163,37 @@ func TestOutboxSeenResultExpiresOnWallClock(t *testing.T) {
 	}
 	if seen.Len() != 0 {
 		t.Fatal("expired result remained in the book")
+	}
+}
+
+type receiptResultStore struct {
+	res     assistantwire.NotifyResult
+	found   bool
+	readErr error
+}
+
+func (s receiptResultStore) HandOverSaveResult(context.Context, string, string, assistantwire.NotifyResult) error {
+	return nil
+}
+
+func (s receiptResultStore) HandOverResult(context.Context, string, string) (assistantwire.NotifyResult, bool, error) {
+	return s.res, s.found, s.readErr
+}
+
+func TestRecallResultDistinguishesStoreErrorFromMissingReceipt(t *testing.T) {
+	ctx := context.Background()
+	logf := func(string, ...any) {}
+	var seen OutboxSeen
+	storeErr := errors.New("temporary postgres read failure")
+	if res, ok, err := seen.RecallResult(ctx, receiptResultStore{readErr: storeErr}, "assistant", "ntf_read", logf); ok || !errors.Is(err, storeErr) || res.OK {
+		t.Fatalf("read error result = (%+v, %v, %v), want found=false with the store error", res, ok, err)
+	}
+	if _, ok, err := seen.RecallResult(ctx, receiptResultStore{}, "assistant", "ntf_missing", logf); ok || err != nil {
+		t.Fatalf("missing receipt = found %v err %v, want found=false nil", ok, err)
+	}
+	zero := 0
+	want := assistantwire.NotifyResult{OK: true, Devices: &zero, Reason: "no_device"}
+	if res, ok, err := seen.RecallResult(ctx, receiptResultStore{res: want, found: true}, "assistant", "ntf_found", logf); err != nil || !ok || res.Devices == nil || *res.Devices != 0 || res.Reason != "no_device" {
+		t.Fatalf("stored receipt = (%+v, %v, %v), want %+v", res, ok, err, want)
 	}
 }

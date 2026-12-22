@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -467,5 +468,48 @@ func TestDirectUnknownAndQueuedDoNotSettle(t *testing.T) {
 	}
 	if got := rowOf(t, restarted, st, day, "notify_scheduled", "owner-a"); got.N != 1 {
 		t.Fatalf("direct legacy pending row = %+v, want N=1", got)
+	}
+}
+
+// A settlement tombstone must outlive the hub's 25-hour durable receipt replay window even after more than the old
+// fixed 1,000-entry capacity of newer IDs settled: a late direct retry of A still counts once.
+func TestSettledTombstoneSurvivesManyNewerSettlements(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	st := newJSONStore()
+	l := &Ledger{}
+	identity := func(string) (string, string, bool) { return "notify_scheduled", "owner-a", true }
+	entry := func(id string) assistantwire.OutboxNotificationResult {
+		return assistantwire.OutboxNotificationResult{ID: assistantwire.NotificationID(id), Result: assistantwire.NotifyResult{OK: true, Devices: devices(1)}}
+	}
+	if err := l.SettleOutboxWithCards(ctx, st, now, []assistantwire.OutboxNotificationResult{entry("ntf_a")}, identity, nil); err != nil {
+		t.Fatal(err)
+	}
+	newer := make([]assistantwire.OutboxNotificationResult, 0, PendingMax+25)
+	for i := range PendingMax + 25 {
+		newer = append(newer, entry("ntf_new_"+strconv.Itoa(i)))
+	}
+	if err := l.SettleOutboxWithCards(ctx, st, now, newer, identity, nil); err != nil {
+		t.Fatal(err)
+	}
+	retryAt := now.Add(25*time.Hour - time.Minute)
+	l.RecordResult(ctx, st, retryAt, "notify_scheduled", "owner-a", "ntf_a", assistantwire.NotifyResult{OK: true, Devices: devices(1)}, nil)
+	firstDay := rowOf(t, l, st, now.Format(time.DateOnly), "notify_scheduled", "owner-a")
+	if firstDay.N != PendingMax+26 {
+		t.Fatalf("first day row = %+v, want N=%d (A plus %d newer, A duplicate not added)", firstDay, PendingMax+26, PendingMax+25)
+	}
+	lateDay := rowOf(t, l, st, retryAt.Format(time.DateOnly), "notify_scheduled", "owner-a")
+	if lateDay.N != 0 {
+		t.Fatalf("late retry counted a second push on %s: %+v", retryAt.Format(time.DateOnly), lateDay)
+	}
+	st.mu.Lock()
+	var settled map[string]time.Time
+	raw := st.vals[SettledKey]
+	st.mu.Unlock()
+	if err := json.Unmarshal(raw, &settled); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := settled["ntf_a"]; !ok {
+		t.Fatal("ntf_a tombstone was evicted by newer settlements")
 	}
 }
