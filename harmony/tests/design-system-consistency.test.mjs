@@ -103,6 +103,10 @@ test('normalized surfaces and PhoneStyle contain zero hardcoded hex color litera
     'components/AssistantSearchSheet.ets',
     'components/AutoConversationsSheet.ets',
     'components/AssistantCards.ets',
+    'components/AssistantApprovalCard.ets',
+    'components/AssistantPlanCard.ets',
+    'components/AssistantTrayPanel.ets',
+    'components/AssistantTaskBoard.ets',
     'components/KnowledgeWorkspacePage.ets',
     'components/InboxWorkspacePage.ets',
     'components/HealthWorkspacePage.ets',
@@ -449,9 +453,12 @@ test('Wave 12: Widget card, HealthKit sync, Continuation, and Drag-Drop wiring f
   assert.match(healthPage, /health\.kit\.sync\.now/);
 
   const conv = readEts('components/Conversation.ets');
+  const convControllers = readEts('components/ConversationControllers.ets');
   assert.match(conv, /\.allowDrop\(/);
   assert.match(conv, /\.onDrop\(/);
-  assert.match(conv, /sanitizeDropRecords\(/);
+  assert.match(conv, /runConversationComposerDrop\(/);
+  assert.match(convControllers, /normalizeExternalDropToComposer\(/);
+  assert.match(readEts('core/DragDropPayload.ts'), /sanitizeDropRecords\(/);
 
   const moduleJson = JSON.parse(readFileSync(new URL('../entry/src/main/module.json5', import.meta.url), 'utf8'));
   const entryAbility = moduleJson.module.abilities.find((a) => a.name === 'EntryAbility');
@@ -492,7 +499,8 @@ test('Wave 14: slab-phone contrast, sheetCard over sheetBackground, groupedTrans
   assert.match(menu, /MenuItemGroup\(\{/);
   assert.match(menu, /symbolStartIcon:/);
   assert.match(index, /showShortcuts:\s*this\.wide\(\)/);
-  assert.match(index, /shell\.header\.top_scrim/);
+  assert.match(index, /ShellTopScrim\(\{/);
+  assert.match(readEts('components/ShellNavigationHost.ets'), /shell\.header\.top_scrim/);
 
   const md = readEts('components/MarkdownText.ets');
   assert.match(md, /tableCellWidth\([^)]*\):\s*number\s*\{\s*if\s*\(this\.fitContent\)\s*return\s+Tokens\.markdownTableCell;/);
@@ -568,25 +576,28 @@ test('Wave 15 architecture guards: zero JSON.stringify in ForEach keys, cachedCo
     }
   }
 
-  assert.match(readEts('components/Conversation.ets'), /\.cachedCount\(6\)/);
-  assert.match(readEts('components/Conversation.ets'), /reusable:\s*true/);
+  assert.match(readEts('components/ConversationTranscriptList.ets'), /\.cachedCount\((?:6|this\.model\.listCachedCount\('transcript',\s*this\.environment\.activePaneCount\))\)/);
+  assert.match(readEts('components/ConversationTranscriptList.ets'), /reusable:\s*true/);
   for (const rel of [
     'components/AgentListPage.ets',
     'components/TodoWorkspacePage.ets',
     'components/InboxWorkspacePage.ets',
     'components/KnowledgeWorkspacePage.ets'
   ]) {
-    assert.match(readEts(rel), /\.cachedCount\(5\)/, `${rel} sets .cachedCount(5)`);
+    assert.match(readEts(rel), /\.cachedCount\((?:5|this\.model\.listCachedCount\([^)]+\))\)/, `${rel} sets .cachedCount(5) or adaptive listCachedCount`);
   }
 
   const index = readEts('pages/Index.ets');
   assert.match(index, /private anyOverlayOpen\(\):\s*boolean/);
-  assert.match(index, /if\s*\([^\n]*this\.anyOverlayOpen\(\)\)\s*return;/);
+  assert.match(index, /overlayOpen:\s*\(\): boolean => this\.anyOverlayOpen\(\)/);
+  assert.match(readEts('models/ShellPhoneNavigation.ets'), /if\s*\([^\n]*this\.host\.overlayOpen\(\)\)\s*return;/);
   assert.match(index, /private dismissTopOverlay\(\):\s*boolean/);
   assert.match(index, /onBackPress\(\):\s*boolean\s*\{\s*return this\.dismissTopOverlay\(\);\s*\}/);
   assert.match(index, /\.onBackPressed\(\(\):\s*boolean\s*=>\s*\{\s*if\s*\(this\.dismissTopOverlay\(\)\)\s*return true;/);
-  assert.match(index, /this\.spacesSheetCanStepBack/);
-  assert.match(index, /this\.directionsSheetCanStepBack/);
+  assert.match(index, /if \(this\.sheets\.dismissWorkspaceSheet\(\)\) return true;/);
+  const sheets = readEts('components/ShellTransientSheets.ets');
+  assert.match(sheets, /this\.spacesSheetCanStepBack/);
+  assert.match(sheets, /this\.directionsSheetCanStepBack/);
 
   for (const rel of [
     'components/TodoWorkspacePage.ets',
@@ -636,10 +647,11 @@ test('Wave 16: TalkCapsule, ConversationTopics, NeedsYouTime, BottomToast, and S
   assert.match(toast, /bottomOffset/);
 
   const conv = readEts('components/Conversation.ets');
+  const convHost = readEts('components/ConversationInteractionHost.ets');
   assert.match(conv, /id\('chat\.turn\.prev'\)/);
   assert.match(conv, /id\('chat\.turn\.next'\)/);
   assert.match(conv, /id\('chat\.unread\.separator'\)/);
-  assert.match(conv, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
+  assert.match(conv + '\n' + convHost, /id\('chat\.suggestion\.' \+ String\(index\)\)/);
 
   // Verify NativeUiSmoke selectors across components
   const firstRun = readEts('components/PhoneFirstRun.ets');
@@ -727,10 +739,11 @@ function isInsideTryCatch(masked, idx) {
 }
 
 test('every .requestFocus( call across harmony/entry/src/main/ets/ is guarded in try/catch or requestFocusSafely', () => {
-  const convSrc = readEts('components/Conversation.ets');
+  const dockPath = 'models/ConversationDecisionDockModel.ets';
+  const convSrc = readEts(dockPath);
   const convMasked = maskCommentsAndStrings(convSrc);
-  const safeStart = convMasked.indexOf('private requestFocusSafely(');
-  assert.ok(safeStart >= 0, 'Conversation.ets must define requestFocusSafely');
+  const safeStart = convMasked.indexOf('  requestFocusSafely(');
+  assert.ok(safeStart >= 0, 'ConversationDecisionDockModel must define requestFocusSafely');
   let safeBodyStart = convMasked.indexOf('{', safeStart);
   let depth = 1;
   let safeEnd = safeBodyStart + 1;
@@ -747,12 +760,12 @@ test('every .requestFocus( call across harmony/entry/src/main/ets/ is guarded in
     const masked = maskCommentsAndStrings(src);
     for (const m of masked.matchAll(/\.requestFocus\s*\(/g)) {
       const idx = m.index;
-      const inSafeHelper = file === 'components/Conversation.ets' && idx >= safeStart && idx < safeEnd;
+      const inSafeHelper = file === dockPath && idx >= safeStart && idx < safeEnd;
       if (!inSafeHelper && !isInsideTryCatch(masked, idx)) {
         const line = src.slice(0, idx).split('\n').length;
         unguarded.push(`${file}:${line}`);
       }
-      if (file === 'components/Conversation.ets' && !inSafeHelper) {
+      if ((file === 'components/Conversation.ets' || file === dockPath) && !inSafeHelper) {
         const line = src.slice(0, idx).split('\n').length;
         unguarded.push(`${file}:${line} (outside requestFocusSafely)`);
       }

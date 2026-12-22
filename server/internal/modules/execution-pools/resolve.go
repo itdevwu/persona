@@ -3,7 +3,9 @@ package executionpools
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -29,30 +31,231 @@ const (
 
 // defaultPoolReservationTTL bounds how long an HTTP session start may hold an unlinked pool slot before the module
 // automatically reclaims it (for example if the hub crashes before calling execution.pool_release).
-const defaultPoolReservationTTL = 4 * time.Minute
+const (
+	defaultPoolReservationTTL   = 4 * time.Minute
+	poolReservationStoreTimeout = 5 * time.Second
+)
 
 type poolReservation struct {
 	groupName string
 	expiresAt time.Time
 	release   func()
 	timer     *time.Timer
+	restored  bool // loaded from PG on startup; timer expiry stays read-only (W5-1 Stage-A probation safe)
 }
 
 func poolAdmissionGroupName(id proto.ExecutionPoolID) string {
 	return "pool:" + id.String()
 }
 
+// PoolID returns the canonical id of the pool poolRef (an id or alias) names.
+func (s *Service) PoolID(ctx context.Context, poolRef string) (string, bool) {
+	ep, ok := s.lookupEffectivePool(ctx, poolRef)
+	if !ok || ep.config.ID == "" {
+		return "", false
+	}
+	return ep.config.ID.String(), true
+}
+
+// ensureReservationsRestored lazily reloads active reservations from Postgres once via non-lock-holding
+// bounded singleflight. Strictly read-only (SELECT only, never DELETE; W5-1 Hook #9) and retryable on failure.
+func (s *Service) ensureReservationsRestored(ctx context.Context) error {
+	st := s.reservationStore()
+	if st == nil || s.h == nil || s.restored.Load() {
+		return nil
+	}
+	s.restoreMu.Lock()
+	if s.restored.Load() {
+		s.restoreMu.Unlock()
+		return nil
+	}
+	flight := s.restoreFlight
+	if flight == nil {
+		flight = &poolRestoreFlight{done: make(chan struct{})}
+		s.restoreFlight = flight
+		go s.runReservationsRestore(st, flight)
+	}
+	s.restoreMu.Unlock()
+	select {
+	case <-flight.done:
+		return flight.err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *Service) runReservationsRestore(st poolReservationStore, flight *poolRestoreFlight) {
+	rctx, cancel := context.WithTimeout(context.Background(), poolReservationStoreTimeout)
+	defer cancel()
+	type pendingRestore struct {
+		resKey    assistantwire.ExecutionPoolReservationID
+		groupName string
+		remaining time.Duration
+	}
+	var loaded []pendingRestore
+	err := st.ListExecutionPoolReservations(rctx, func(reservationKey, _ string, groupName, _ string, _ int64, remaining time.Duration) {
+		if reservationKey != "" && groupName != "" && remaining > 0 {
+			loaded = append(loaded, pendingRestore{assistantwire.ExecutionPoolReservationID(reservationKey), groupName, remaining})
+		}
+	})
+	if err != nil {
+		s.logf("execution-pools: restore reservations: %v", err)
+	} else {
+		now := time.Now()
+		for _, item := range loaded {
+			if release, _, ok := s.h.TryClaimGroup(item.groupName, 0, math.MaxInt); ok {
+				s.installReservation(item.resKey, item.groupName, now.Add(item.remaining), item.remaining, release, true)
+			}
+		}
+		s.restored.Store(true)
+	}
+	flight.err = err
+	s.restoreMu.Lock()
+	if s.restoreFlight == flight {
+		s.restoreFlight = nil
+	}
+	s.restoreMu.Unlock()
+	close(flight.done)
+}
+
+func (s *Service) installReservation(id assistantwire.ExecutionPoolReservationID, group string, expiresAt time.Time, ttl time.Duration, release func(), restored bool) {
+	s.resMu.Lock()
+	if s.reservations == nil {
+		s.reservations = map[assistantwire.ExecutionPoolReservationID]*poolReservation{}
+	}
+	if _, exists := s.reservations[id]; exists {
+		s.resMu.Unlock()
+		if release != nil {
+			release()
+		}
+		return
+	}
+	s.reservations[id] = &poolReservation{groupName: group, expiresAt: expiresAt, release: release, restored: restored, timer: time.AfterFunc(ttl, func() { s.expireReservation(id) })}
+	s.resMu.Unlock()
+}
+
 func (s *Service) sweepExpiredReservations(now time.Time) {
-	var expired []*poolReservation
+	type expiredReservation struct {
+		id  assistantwire.ExecutionPoolReservationID
+		res *poolReservation
+	}
+	var expired []expiredReservation
 	s.resMu.Lock()
 	for id, r := range s.reservations {
 		if !now.Before(r.expiresAt) {
 			delete(s.reservations, id)
-			expired = append(expired, r)
+			expired = append(expired, expiredReservation{id: id, res: r})
 		}
 	}
 	s.resMu.Unlock()
-	for _, r := range expired {
+	for _, item := range expired {
+		if item.res.timer != nil {
+			item.res.timer.Stop()
+		}
+		if item.res.release != nil {
+			item.res.release()
+		}
+		s.deleteExpiredReservation(item.id, item.res)
+	}
+}
+
+func (s *Service) expireReservation(id assistantwire.ExecutionPoolReservationID) {
+	s.resMu.Lock()
+	r, ok := s.reservations[id]
+	delete(s.reservations, id)
+	s.resMu.Unlock()
+	if !ok {
+		return
+	}
+	if r.release != nil {
+		r.release()
+	}
+	s.deleteExpiredReservation(id, r)
+}
+
+// deleteExpiredReservation removes a locally created expired row via conditional delete so a retired/clock-skewed
+// manager never deletes a live PG row. Restored rows stay strictly read-only on expiry (W5-1 Stage-A probation safe).
+func (s *Service) deleteExpiredReservation(id assistantwire.ExecutionPoolReservationID, r *poolReservation) {
+	if r.restored {
+		return
+	}
+	if st := s.reservationStore(); st != nil {
+		dctx, cancel := context.WithTimeout(context.Background(), poolReservationStoreTimeout)
+		err := st.DeleteExpiredExecutionPoolReservation(dctx, string(id))
+		cancel()
+		if err != nil {
+			s.logf("execution-pools: delete expired reservation %s: %v", id, err)
+		}
+	}
+}
+
+func (s *Service) poolGroupClaims(ctx context.Context, groupName string) (int, error) {
+	if err := s.ensureReservationsRestored(ctx); err != nil {
+		return 0, err
+	}
+	s.sweepExpiredReservations(time.Now())
+	return s.h.GroupClaims(groupName), nil
+}
+
+func (s *Service) reservePoolGroupSlot(ctx context.Context, poolID proto.ExecutionPoolID, workingActive, maxConcurrent int) (assistantwire.ExecutionPoolReservationID, int, bool, error) {
+	group := poolAdmissionGroupName(poolID)
+	if err := s.ensureReservationsRestored(ctx); err != nil {
+		return "", workingActive + s.h.GroupClaims(group), false, err
+	}
+	s.sweepExpiredReservations(time.Now())
+	release, inFlight, ok := s.h.TryClaimGroup(group, workingActive, maxConcurrent)
+	if !ok {
+		return "", inFlight, false, nil
+	}
+	id := assistantwire.ExecutionPoolReservationID("res-" + randomHex(12))
+	s.resMu.Lock()
+	ttl := s.reservationTTL
+	s.resMu.Unlock()
+	if ttl <= 0 {
+		ttl = defaultPoolReservationTTL
+	}
+	if st := s.reservationStore(); st != nil {
+		if err := st.PutExecutionPoolReservation(ctx, string(id), poolID.String(), group, ttl); err != nil {
+			if release != nil {
+				release()
+			}
+			return "", inFlight, false, err
+		}
+	}
+	s.installReservation(id, group, time.Now().Add(ttl), ttl, release, false)
+	return id, inFlight, true, nil
+}
+
+// releaseExecutionPoolSlot releases an HTTP pool slot reservation by id; repeating it or calling after TTL expiry is a no-op.
+func (s *Service) releaseExecutionPoolSlot(id assistantwire.ExecutionPoolReservationID) bool {
+	return s.releaseExecutionPoolSlotCtx(context.Background(), id)
+}
+
+// releaseStartedPoolSlot releases a reservation whose start made the session machineID/sessionID: the core then
+// counts that session against the reserving pool's cap only, never against another pool on the same launcher.
+func (s *Service) releaseStartedPoolSlot(ctx context.Context, id assistantwire.ExecutionPoolReservationID, machineID, sessionID string) bool {
+	machineID, sessionID = strings.TrimSpace(machineID), strings.TrimSpace(sessionID)
+	if id != "" && machineID != "" && sessionID != "" && s.h != nil && s.ensureReservationsRestored(ctx) == nil {
+		s.resMu.Lock()
+		r, ok := s.reservations[id]
+		s.resMu.Unlock()
+		if pool, named := strings.CutPrefix(r.groupName, "pool:"); ok && named && pool != "" {
+			s.h.NotePoolSession(ctx, machineID, sessionID, pool)
+		}
+	}
+	return s.releaseExecutionPoolSlotCtx(ctx, id)
+}
+
+func (s *Service) releaseExecutionPoolSlotCtx(ctx context.Context, id assistantwire.ExecutionPoolReservationID) bool {
+	if id == "" || s.ensureReservationsRestored(ctx) != nil {
+		return false // never run bare DELETE while restore failed/in-flight (avoids orphaning restored claims)
+	}
+	s.sweepExpiredReservations(time.Now())
+	s.resMu.Lock()
+	r, ok := s.reservations[id]
+	delete(s.reservations, id)
+	s.resMu.Unlock()
+	if ok {
 		if r.timer != nil {
 			r.timer.Stop()
 		}
@@ -60,77 +263,12 @@ func (s *Service) sweepExpiredReservations(now time.Time) {
 			r.release()
 		}
 	}
-}
-
-func (s *Service) expireReservation(id assistantwire.ExecutionPoolReservationID) {
-	s.resMu.Lock()
-	r, ok := s.reservations[id]
-	if ok {
-		delete(s.reservations, id)
+	if st := s.reservationStore(); st != nil {
+		if err := st.DeleteExecutionPoolReservation(ctx, string(id)); err != nil {
+			s.logf("execution-pools: delete reservation %s: %v", id, err)
+		}
 	}
-	s.resMu.Unlock()
-	if ok && r.release != nil {
-		r.release()
-	}
-}
-
-func (s *Service) poolGroupClaims(groupName string) int {
-	s.sweepExpiredReservations(time.Now())
-	return s.h.GroupClaims(groupName)
-}
-
-// reservePoolGroupSlot atomically checks workingActive plus in-flight claims for poolID against maxConcurrent and,
-// when capacity remains, increments the core's launcher-group claim counter and records a TTL-bounded reservation.
-func (s *Service) reservePoolGroupSlot(poolID proto.ExecutionPoolID, workingActive, maxConcurrent int) (assistantwire.ExecutionPoolReservationID, int, bool) {
-	group := poolAdmissionGroupName(poolID)
-	now := time.Now()
-	s.sweepExpiredReservations(now)
-	release, inFlight, ok := s.h.TryClaimGroup(group, workingActive, maxConcurrent)
-	if !ok {
-		return "", inFlight, false
-	}
-	id := assistantwire.ExecutionPoolReservationID("res-" + randomHex(12))
-	s.resMu.Lock()
-	ttl := s.reservationTTL
-	if ttl <= 0 {
-		ttl = defaultPoolReservationTTL
-	}
-	if s.reservations == nil {
-		s.reservations = map[assistantwire.ExecutionPoolReservationID]*poolReservation{}
-	}
-	r := &poolReservation{
-		groupName: group,
-		expiresAt: now.Add(ttl),
-		release:   release,
-	}
-	r.timer = time.AfterFunc(ttl, func() { s.expireReservation(id) })
-	s.reservations[id] = r
-	s.resMu.Unlock()
-	return id, inFlight, true
-}
-
-// releaseExecutionPoolSlot releases an HTTP pool slot reservation by id; repeating it or calling after TTL expiry is a no-op.
-func (s *Service) releaseExecutionPoolSlot(id assistantwire.ExecutionPoolReservationID) bool {
-	if id == "" {
-		return false
-	}
-	s.sweepExpiredReservations(time.Now())
-	s.resMu.Lock()
-	r, ok := s.reservations[id]
-	if ok {
-		delete(s.reservations, id)
-	}
-	s.resMu.Unlock()
-	if !ok {
-		return false
-	}
-	if r.timer != nil {
-		r.timer.Stop()
-	}
-	if r.release != nil {
-		r.release()
-	}
-	return true
+	return ok
 }
 
 // poolCandidateLaunchers resolves the declared launchers for a channel-scoped candidate (c.Launcher == "" and
@@ -192,6 +330,7 @@ func (s *Service) poolExplicitMachines(ctx context.Context, p proto.ExecutionPoo
 // AdmissionLimit returns the synthetic admission launcher group (name, launchers, machines, machineScoped, cap) for
 // poolID when it is a capped node pool, or ok=false when no pool cap applies.
 func (s *Service) AdmissionLimit(ctx context.Context, poolID, launcher string) (string, []string, []string, bool, int, bool) {
+	_ = s.ensureReservationsRestored(ctx)
 	s.sweepExpiredReservations(time.Now())
 	if strings.TrimSpace(poolID) == "" {
 		return "", nil, nil, false, 0, false
@@ -245,6 +384,13 @@ func (s *Service) AdmissionLimit(ctx context.Context, poolID, launcher string) (
 	return poolAdmissionGroupName(ep.config.ID), launchers, machines, machineScoped, ep.config.MaxConcurrentTasks, true
 }
 
+func poolBusErr(err error, lang i18n.Lang) error {
+	if errors.Is(err, errPoolNotFound) {
+		return badRequest(err, lang)
+	}
+	return err
+}
+
 // HandleBus serves execution.pool_resolve, execution.pool_reserve and execution.pool_release.
 func (s *Service) HandleBus(ctx context.Context, method string, decode func(any) error) (any, error) {
 	switch method {
@@ -255,10 +401,7 @@ func (s *Service) HandleBus(ctx context.Context, method string, decode func(any)
 		}
 		lang := s.h.AppLang(ctx, p.Lang)
 		res, err := s.resolveExecutionPool(ctx, p.Request, lang)
-		if err != nil {
-			return nil, badRequest(err, lang)
-		}
-		return res, nil
+		return res, poolBusErr(err, lang)
 	case assistantwire.MethodExecutionPoolReserve:
 		var p assistantwire.ExecutionPoolResolveParams
 		if err := decode(&p); err != nil {
@@ -267,7 +410,7 @@ func (s *Service) HandleBus(ctx context.Context, method string, decode func(any)
 		lang := s.h.AppLang(ctx, p.Lang)
 		res, reservationID, err := s.reserveExecutionPool(ctx, p.Request, lang)
 		if err != nil {
-			return nil, badRequest(err, lang)
+			return nil, poolBusErr(err, lang)
 		}
 		return assistantwire.ExecutionPoolReserveResult{Result: res, ReservationID: reservationID}, nil
 	case assistantwire.MethodExecutionPoolRelease:
@@ -275,7 +418,7 @@ func (s *Service) HandleBus(ctx context.Context, method string, decode func(any)
 		if err := decode(&p); err != nil {
 			return nil, err
 		}
-		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseExecutionPoolSlot(p.ReservationID)}, nil
+		return assistantwire.ExecutionPoolReleaseResult{Released: s.releaseStartedPoolSlot(ctx, p.ReservationID, p.MachineID.String(), p.SessionID.String())}, nil
 	}
 	return nil, fmt.Errorf("unknown execution pool bus method %q", method)
 }
@@ -385,11 +528,13 @@ func resolvePoolCandidateVerdict(decl execDecl, cand proto.ExecutionPoolCandidat
 	return candidateVerdict{base: v, launcher: cand.Launcher}
 }
 
-// countPoolActiveTasks counts currently working sessions across the pool's member scope and launchers.
+// countPoolActiveTasks counts currently working sessions across the pool's member scope and launchers, leaving out
+// sessions another pool started: two pools that share a launcher never fill each other's cap.
 func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoolConfig) int {
 	if p.Kind != proto.ExecutionPoolNode || s.h == nil {
 		return 0
 	}
+	ownerOf := s.h.PoolOwner(ctx)
 	cands := poolCandidates(p)
 	launchers := map[string]bool{}
 	runtimes := map[string]bool{}
@@ -439,6 +584,11 @@ func (s *Service) countPoolActiveTasks(ctx context.Context, p proto.ExecutionPoo
 			if sess.State != proto.StateWorking {
 				continue
 			}
+			if ownerOf != nil {
+				if owner := ownerOf(mID, sess.SessionID); owner != "" && owner != p.ID.String() {
+					continue // another pool started it: that pool's slot, not this one's
+				}
+			}
 			matched := false
 			if sess.Launcher != "" {
 				matched = launchers[sess.Launcher]
@@ -466,9 +616,12 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 		return out, err
 	}
 	if out.Kind == proto.ExecutionPoolNode {
-		total := workingActive + s.poolGroupClaims(poolAdmissionGroupName(out.PoolID))
-		out.ActiveTasks = total
-		out.Saturated = out.MaxConcurrentTasks > 0 && total >= out.MaxConcurrentTasks
+		claims, err := s.poolGroupClaims(ctx, poolAdmissionGroupName(out.PoolID))
+		if err != nil {
+			return proto.ExecutionPoolResolveResult{}, err
+		}
+		out.ActiveTasks = workingActive + claims
+		out.Saturated = out.MaxConcurrentTasks > 0 && out.ActiveTasks >= out.MaxConcurrentTasks
 	}
 	return out, nil
 }
@@ -477,19 +630,22 @@ func (s *Service) resolveExecutionPool(ctx context.Context, req proto.ExecutionP
 // so concurrent HTTP starts cannot oversubscribe max_concurrent_tasks.
 func (s *Service) reserveExecutionPool(ctx context.Context, req proto.ExecutionPoolResolveRequest, lang i18n.Lang) (proto.ExecutionPoolResolveResult, assistantwire.ExecutionPoolReservationID, error) {
 	out, workingActive, err := s.resolveExecutionPoolWorking(ctx, req, lang)
+	if err != nil || out.Kind != proto.ExecutionPoolNode {
+		return out, "", err
+	}
+	if out.Machine == "" || out.Verdict.Level == proto.CombinationBlocked || out.MaxConcurrentTasks <= 0 {
+		claims, err := s.poolGroupClaims(ctx, poolAdmissionGroupName(out.PoolID))
+		if err != nil {
+			return out, "", err
+		}
+		out.ActiveTasks = workingActive + claims
+		out.Saturated = out.MaxConcurrentTasks > 0 && out.ActiveTasks >= out.MaxConcurrentTasks
+		return out, "", nil
+	}
+	id, inFlight, ok, err := s.reservePoolGroupSlot(ctx, out.PoolID, workingActive, out.MaxConcurrentTasks)
 	if err != nil {
 		return out, "", err
 	}
-	if out.Kind != proto.ExecutionPoolNode {
-		return out, "", nil
-	}
-	if out.Machine == "" || out.Verdict.Level == proto.CombinationBlocked || out.MaxConcurrentTasks <= 0 {
-		total := workingActive + s.poolGroupClaims(poolAdmissionGroupName(out.PoolID))
-		out.ActiveTasks = total
-		out.Saturated = out.MaxConcurrentTasks > 0 && total >= out.MaxConcurrentTasks
-		return out, "", nil
-	}
-	id, inFlight, ok := s.reservePoolGroupSlot(out.PoolID, workingActive, out.MaxConcurrentTasks)
 	out.ActiveTasks = inFlight
 	out.Saturated = !ok
 	return out, id, nil

@@ -88,6 +88,7 @@ export struct SessionTools {
   @Local private gitHistoryRevealed: boolean = false;
   @Param initialFile: string = '';
   @Param initialTab: number = 0;
+  @Param surfaceVisible: boolean = true;
   @Param phoneSheetHeight: number | SheetSize = SheetSize.LARGE;
   @Param compactHeader: boolean = false;
   @Local private paneWidth: number = 0;
@@ -198,12 +199,20 @@ export struct SessionTools {
   @Monitor('initialTab') initialTabChanged(): void {
     if (this.workspace) {
       this.workspace.selectTab(this.initialTab);
+      this.workspace.setTerminalRenderVisible(this.surfaceVisible && this.workspace.tab === 2);
+    }
+  }
+
+  @Monitor('surfaceVisible', 'workspace.tab') terminalSurfaceVisibilityChanged(): void {
+    if (this.workspace) {
+      this.workspace.setTerminalRenderVisible(this.surfaceVisible && this.workspace.tab === 2);
     }
   }
 
   private bindWorkspace(): void {
     this.workspace.bind(this.model);
     this.workspace.selectTab(this.initialFile ? 0 : this.initialTab);
+    this.workspace.setTerminalRenderVisible(this.surfaceVisible && this.workspace.tab === 2);
     this.syncRowBindings();
     this.pathDraft = this.workspace.currentPath;
     this.workspace.show();
@@ -2680,6 +2689,7 @@ export struct SessionTools {
           if (this.showGitHistory && this.workspace.gitHistoryBusy) ListItem() { LoadingProgress().width(25).height(25) }
           if (this.workspace.gitHistoryError) ListItem() { Text(tr('session_git_history_error')).fontSize(Tokens.typeSize('secondary', this.isCompact)).minFontScale(Tokens.typeMinScale('secondary')).maxFontScale(Tokens.typeMaxScale('secondary')).fontColor(Colors.danger).padding(9) }
         }.width('100%').layoutWeight(1).padding({left:this.paneHorizontalPadding(),right:this.paneHorizontalPadding(),top:this.phoneSheetHeight !== SheetSize.LARGE ? 35 : this.paneTopPadding(this.env.fontScale>=1.5 ? 10 : 27),bottom:12})
+          .id('session.git.files')
         if (this.workspace.gitFiles.length > 0 && this.workspace.canWriteGit()) Row() { this.stagedCommitBar() }
           .width('100%').padding({left:this.paneHorizontalPadding(),right:this.paneHorizontalPadding(),top:2,bottom:this.gitMetric(14,14,8)})
       } else if (Object.keys(this.workspace.gitStatus).length) {

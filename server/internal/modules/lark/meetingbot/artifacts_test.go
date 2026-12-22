@@ -10,11 +10,13 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/larkmeetingwire"
 	"github.com/nwverse/persona/server/internal/modules/lark/feishubot"
@@ -599,7 +601,7 @@ func TestReadDocForRoomOwnerTokenFallbackGate(t *testing.T) {
 	svc := NewService(host)
 
 	// 1. Arbitrary URL (allowOwnerFallback=false) that the bot cannot read must NOT use the owner token.
-	doc, handled, err := svc.readDocForRoom(ctx, srvURL+"/docx/doxcnOwnerOnly", false)
+	doc, handled, err := svc.readDocForRoom(ctx, recordingwire.CaptureDocRead{URL: srvURL + "/docx/doxcnOwnerOnly", Owner: "ou_owner"})
 	if err != nil || !handled || doc.Content != "" || doc.UsedOwnerToken || doc.UnreadableReason == "" {
 		t.Fatalf("arbitrary denied doc: doc=%+v handled=%v err=%v", doc, handled, err)
 	}
@@ -608,7 +610,7 @@ func TestReadDocForRoomOwnerTokenFallbackGate(t *testing.T) {
 	}
 
 	// 2. Arbitrary URL (allowOwnerFallback=false) that the bot CAN read succeeds without the owner token.
-	doc, handled, err = svc.readDocForRoom(ctx, srvURL+"/docx/doxcnBotReadable", false)
+	doc, handled, err = svc.readDocForRoom(ctx, recordingwire.CaptureDocRead{URL: srvURL + "/docx/doxcnBotReadable", Owner: "ou_owner"})
 	if err != nil || !handled || doc.Title != "Public Spec" || !strings.Contains(doc.Content, "Bot-readable spec body.") || doc.UsedOwnerToken {
 		t.Fatalf("bot-readable doc: doc=%+v handled=%v err=%v", doc, handled, err)
 	}
@@ -617,7 +619,7 @@ func TestReadDocForRoomOwnerTokenFallbackGate(t *testing.T) {
 	}
 
 	// 3. Meeting-captured URL (allowOwnerFallback=true) falls back to the owner token and flags UsedOwnerToken.
-	doc, handled, err = svc.readDocForRoom(ctx, srvURL+"/docx/doxcnOwnerOnly", true)
+	doc, handled, err = svc.readDocForRoom(ctx, recordingwire.CaptureDocRead{URL: srvURL + "/docx/doxcnOwnerOnly", Owner: "ou_owner", AllowOwnerFallback: true})
 	if err != nil || !handled || doc.Title != "Shared Q4 Roadmap" || !strings.Contains(doc.Content, "Owner-visible roadmap body.") || !doc.UsedOwnerToken {
 		t.Fatalf("captured doc with owner fallback: doc=%+v handled=%v err=%v", doc, handled, err)
 	}
@@ -627,7 +629,7 @@ func TestReadDocForRoomOwnerTokenFallbackGate(t *testing.T) {
 
 	// 4. Non-Feishu URL is not handled.
 	userTokenCalls.Store(0)
-	_, handled, err = svc.readDocForRoom(ctx, "https://example.com/external-page", true)
+	_, handled, err = svc.readDocForRoom(ctx, recordingwire.CaptureDocRead{URL: "https://example.com/external-page", Owner: "ou_owner", AllowOwnerFallback: true})
 	if err != nil || handled || userTokenCalls.Load() != 0 {
 		t.Fatalf("external url: handled=%v err=%v ownerCalls=%d", handled, err, userTokenCalls.Load())
 	}
@@ -685,6 +687,7 @@ func TestPersistChatMaterialOwnerTokenFallbackRestrictedToOwnerSender(t *testing
 		capture:     capPort,
 		recordingID: "rec_chat_owner_gate",
 		meetingID:   "7000999",
+		owner:       "ou_owner",
 		startedAt:   baseTime,
 		clock:       newCaptionClock(baseTime),
 	}
@@ -805,5 +808,34 @@ func TestPersistChatMaterialOwnerTokenFallbackRestrictedToOwnerSender(t *testing
 	}, baseTime.Add(45*time.Second))
 	if got := userTokenCalls.Load(); got != callsBeforeDup {
 		t.Fatalf("duplicate owner post refetched (%d -> %d)", callsBeforeDup, got)
+	}
+}
+
+func TestLinkFallbackTitlePreservesUTF8Runes(t *testing.T) {
+	// 22 runes (62 UTF-8 bytes): byte 48 falls inside a 3-byte UTF-8 sequence.
+	shortPath := "a/" + strings.Repeat("\u4e2d", 20)
+	gotShort := linkFallbackTitle("https://example.com/" + shortPath)
+	if !utf8.ValidString(gotShort) {
+		t.Fatalf("linkFallbackTitle produced invalid UTF-8: %q", gotShort)
+	}
+	if want := "example.com/" + shortPath; gotShort != want {
+		t.Fatalf("short multi-byte path = %q, want %q", gotShort, want)
+	}
+
+	// Percent-encoded UTF-8 path longer than 48 runes must truncate on a rune boundary.
+	longPath := "p/" + strings.Repeat("\u4e2d", 50)
+	gotLong := linkFallbackTitle("https://example.com/" + url.PathEscape(longPath))
+	if !utf8.ValidString(gotLong) {
+		t.Fatalf("linkFallbackTitle produced invalid UTF-8 on percent-encoded path: %q", gotLong)
+	}
+	wantLong := "example.com/" + string([]rune(longPath)[:48]) + "…"
+	if gotLong != wantLong {
+		t.Fatalf("long multi-byte path = %q, want %q", gotLong, wantLong)
+	}
+
+	// Plain ASCII paths over 48 runes keep the existing 48-char truncation.
+	gotASCII := linkFallbackTitle("https://example.com/" + strings.Repeat("x", 50))
+	if want := "example.com/" + strings.Repeat("x", 48) + "…"; gotASCII != want {
+		t.Fatalf("ascii path = %q, want %q", gotASCII, want)
 	}
 }

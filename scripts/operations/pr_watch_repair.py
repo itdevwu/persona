@@ -6,10 +6,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ci"))
+from go_failure_compare import failed_go_tests, failed_test_names  # noqa: E402
 from pr_watch_common import CLAUDE_NON_VERBOSE_SETTINGS, RepairAttemptError, WatchError, SHA, bounded, checked, gh_json, github_time, parse_json_object, pr_snapshot, run, temporary_verification_env, test_or_fix
 from pr_watch_merge import linked_issue
 from pr_watch_review import argv_with_prefix
@@ -17,6 +20,30 @@ from pr_watch_verify import verify
 
 TEST_FIX_TITLE = re.compile(r"^(?:test|fix)(?:\([^)]*\))?:\s+", re.I)
 TEST_PARTS = {"test", "tests", "testdata", "fixtures", "__tests__", "e2e"}
+TEST_FILE_SUFFIXES = (
+    "_test.go", "_test.py",
+    ".test.ts", ".test.tsx", ".test.js", ".test.jsx", ".test.mjs", ".test.cjs", ".node-test.mjs",
+    ".spec.ts", ".spec.tsx", ".spec.js", ".spec.jsx",
+)
+CONFLICT_MARKER = re.compile(r"^(?:<{7}(?: |\r?$)|\|{7}(?: |\r?$)|={7}[ \t]*\r?$|>{7}(?: |\r?$))", re.M)
+
+
+def _is_test_input_path(path):
+    name = Path(path).name
+    if (name.startswith("test_") and name.endswith(".py")) or name.endswith(TEST_FILE_SUFFIXES):
+        return True
+    return any(part.lower() in TEST_PARTS for part in Path(path).parts[:-1])
+
+
+def _changed_test_files(pr, worktree):
+    output = checked(["git", "diff", "--name-only", "--no-renames", "-z",
+                      pr["baseRefOid"] + "..." + pr["headRefOid"]], cwd=worktree)
+    return [path for path in output.split("\0") if path and _is_test_input_path(path)]
+
+
+def has_conflict_markers(text):
+    """Whether text contains an unresolved Git merge conflict marker line."""
+    return bool(CONFLICT_MARKER.search(text))
 
 
 def privacy_scanner_environment(worktree):
@@ -49,14 +76,6 @@ def repair_command(config, arguments):
     return argv_with_prefix(config.get("repair_command", config.get("command", "claude")), arguments)
 
 
-def failed_test_names(text):
-    """Extract reproducible Go test names without treating passing logs as failures."""
-    names = set()
-    for match in re.finditer(r"(?m)^--- FAIL: ([A-Za-z0-9_./-]+)", text or ""):
-        names.add(match.group(1).split("/")[0])
-    return sorted(names)
-
-
 def failure_signature(text):
     """Compare failed lane labels and specific diagnostics, not test names alone."""
     signatures = []
@@ -77,31 +96,17 @@ def failure_test_ids(text):
     return ids
 
 
-def failed_go_tests(worktree, text):
-    """Associate each failed test with its package for an exact main comparison."""
-    failures = {}
-    package = None
-    for line in (text or "").splitlines():
-        match = re.match(r"^--- FAIL: [^ ]+ \(([^,]+),", line)
-        if match and "/server/" in match.group(1):
-            package = match.group(1).split("/server/", 1)[1]
-            test = line.split("--- FAIL: ", 1)[1].split(" ", 1)[0]
-            failures.setdefault(package, set()).add(test.split("/")[0])
-    return {name: sorted(tests) for name, tests in failures.items() if list(Path(worktree, "server", name).glob("*.go"))}
-
-
-def main_failure_comparison(repo, pr, worktree, failure, timeout=600, git_root=None, command=None, failures=None, environ=None):
+def main_failure_comparison(repo, pr, worktree, failure, timeout=600, git_root=None, command=None, failures=None, environ=None, _checked_tests=False):
     """Rerun every failed lane independently before calling anything base-owned."""
+    if not _checked_tests and _changed_test_files(pr, worktree):
+        return {"reproduced": False, "reason": "The PR changes test inputs, so a same-named main failure is not enough for base attribution."}
     if failures:
-        changed_tests = checked(["git", "diff", "--name-only", "--no-renames", pr["baseRefOid"] + "..." + pr["headRefOid"],
-                                 "--", "*_test.go", "*_test.py", "*.test.ts", "*.test.tsx"], cwd=worktree).splitlines()
-        if changed_tests:
-            return {"reproduced": False, "reason": "The PR changes test inputs, so a same-named main failure is not enough for base attribution."}
         evidence = []
         for item in failures:
             try:
                 result = main_failure_comparison(repo, pr, worktree, item["output"], timeout=timeout,
-                                                 git_root=git_root, command=item["command"], environ=environ)
+                                                 git_root=git_root, command=item["command"], environ=environ,
+                                                 _checked_tests=True)
             except WatchError as error:
                 result = {"reproduced": False, "reason": str(error), "command": item["command"]}
             evidence.append(result)
@@ -128,10 +133,6 @@ def main_failure_comparison(repo, pr, worktree, failure, timeout=600, git_root=N
         finally:
             run(["git", "worktree", "remove", "--force", str(base_worktree)], cwd=git_root or worktree, timeout=90)
     base_worktree = Path(str(worktree) + "-base-check")
-    changed_tests = checked(["git", "diff", "--name-only", "--no-renames", pr["baseRefOid"] + "..." + pr["headRefOid"],
-                             "--", "*_test.go", "*_test.py", "*.test.ts", "*.test.tsx"], cwd=worktree).splitlines()
-    if changed_tests:
-        return {"reproduced": False, "reason": "The PR changes test inputs, so a same-named main failure is not enough for base attribution."}
     names = failed_test_names(failure)
     grouped = failed_go_tests(worktree, failure)
     packages = sorted(grouped)
@@ -385,7 +386,7 @@ def repair_merge_conflict(repo, pr, worktree, base, config):
                 if not source.is_file() or source.is_symlink():
                     raise WatchError("conflict workspace contains an unsupported file type")
                 text = source.read_text(errors="replace")
-                if "<<<<<<<" in text or "=======" in text and ">>>>>>>" in text:
+                if has_conflict_markers(text):
                     raise WatchError("conflict worker left unresolved conflict markers")
             if not source.exists():
                 if originals[path] is None:
@@ -404,7 +405,7 @@ def repair_merge_conflict(repo, pr, worktree, base, config):
             if not Path(isolated, safe_checkout_path(path)).exists():
                 continue
             text = Path(isolated, safe_checkout_path(path)).read_text(errors="replace")
-            if "<<<<<<<" in text or "=======" in text and ">>>>>>>" in text:
+            if has_conflict_markers(text):
                 raise WatchError("conflict worker left unresolved conflict markers")
         untracked = [path for path in checked(["git", "ls-files", "--others", "--exclude-standard", "-z"], cwd=isolated).split("\0")
                      if path and not (Path(isolated, path) == Path(edits) or Path(edits) in Path(isolated, path).parents)]

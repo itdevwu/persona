@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/routeowner/routeownertest"
 	"github.com/nwverse/persona/server/internal/link"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -78,6 +79,19 @@ func pathsHub(t *testing.T, answerA, answerB func(string, json.RawMessage) (any,
 
 func quiet(string, json.RawMessage) (any, error) { return map[string]any{}, nil }
 
+// The execution checks that name a computer go to its manager, as /machines/{mid}/… do (#33685).
+func TestExecutionChecksGoToTheMachinesManager(t *testing.T) {
+	h, _, _ := pathsHub(t, routeownertest.Answer(assistantwire.AssistantID), routeownertest.Answer("m-0b0b0b"))
+	routeownertest.ExecutionChecks(t, routeownertest.Fixture{URL: newHubServer(t, h).URL, Token: h.cfg.Token,
+		Default: assistantwire.AssistantID, DefaultMachine: "ma", Other: "m-0b0b0b", OtherMachine: "mb"})
+}
+
+func TestExtensionAPIMethodPathDelegation(t *testing.T) {
+	h, receipts, _ := newReceiptHub(t)
+	routeownertest.MethodPathChecks(t, routeownertest.MethodPathFixture{Token: h.cfg.Token,
+		ExtensionAPIs: h.extensionAPIs, Report: h.keepExtReport, Store: receipts})
+}
+
 // notify.request is only about the caller's own: a card's push for a pending card it reported (the hub pushes its own
 // copy: what the request claims of the card is not used), a turn's push for a session of its own. The extensions'
 // agent.needs_you and agent.finished go to that manager only.
@@ -116,12 +130,8 @@ func TestAPushOnlyAboutItsOwn(t *testing.T) {
 		t.Fatalf("B's push of its own session: %v", err)
 	}
 	// A: its own card and its own session's turn.
-	if err := push(a, assistantwire.Notification{ID: "n8", Kind: assistantwire.NotifyInput, Interaction: &proto.Interaction{ID: "ix_a"}}); err != nil {
-		t.Fatal(err)
-	}
-	if err := push(a, assistantwire.Notification{ID: "n9", Kind: assistantwire.NotifyDone, DeviceID: "ma", SessionID: "s3", Title: "A's title"}); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, push(a, assistantwire.Notification{ID: "n8", Kind: assistantwire.NotifyInput, Interaction: &proto.Interaction{ID: "ix_a"}}))
+	requireNoError(t, push(a, assistantwire.Notification{ID: "n9", Kind: assistantwire.NotifyDone, DeviceID: "ma", SessionID: "s3", Title: "A's title"}))
 	eventually(t, 5*time.Second, "the extensions' events", func() bool {
 		return strings.Contains(aHeard(), "A's title") && strings.Contains(bHeard(), "B's title")
 	})
@@ -279,9 +289,7 @@ func TestAppCallOnlyOnItsOwn(t *testing.T) {
 	var list struct {
 		Settings []assistantwire.Setting `json:"settings"`
 	}
-	if err := b.call(t, assistantwire.MethodApp, assistantwire.AppCall{AppID: assistantwire.AppSettings, Method: assistantwire.SettingsList}, &list); err != nil {
-		t.Fatal(err)
-	}
+	requireNoError(t, b.call(t, assistantwire.MethodApp, assistantwire.AppCall{AppID: assistantwire.AppSettings, Method: assistantwire.SettingsList}, &list))
 	if !slices.ContainsFunc(list.Settings, func(s assistantwire.Setting) bool { return s.Title == "B's mail" }) ||
 		slices.ContainsFunc(list.Settings, func(s assistantwire.Setting) bool { return s.Title == "A's mail" }) {
 		t.Fatalf("B's settings list: %+v", list.Settings)

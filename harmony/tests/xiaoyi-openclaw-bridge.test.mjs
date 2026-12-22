@@ -194,6 +194,8 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
         method: req.method,
         url: req.url,
         auth: req.headers.authorization,
+        protocol: req.headers['x-persona-client-protocol'],
+        minHub: req.headers['x-persona-min-hub-protocol'],
         manager: req.headers['x-persona-manager'] || '',
         body
       });
@@ -232,9 +234,11 @@ function createMockHubServer({ recordingEnabled = true, rejectAuth = false, wate
             { id: 'dec-1', kind: 'permission', status: 'open', summary: 'Run deploy script' }
           ]
         }));
-      } else if (req.url === '/api/v1/todos' && req.method === 'POST') {
+      } else if ((req.url === '/api/v1/todos' || req.url === '/api/v1/tasks') && req.method === 'POST') {
         const parsed = JSON.parse(body);
-        res.end(JSON.stringify({ todo: { id: 'todo-9', title: parsed.title } }));
+        // The Core twin answers {"task": …}; the legacy route answers {"todo": …}.
+        const record = { id: 'todo-9', title: parsed.title };
+        res.end(JSON.stringify(req.url === '/api/v1/tasks' ? { task: record } : { todo: record }));
       } else if (req.url === '/api/v1/assistant/health/intake?space=health' && req.method === 'GET') {
         res.end(JSON.stringify({
           items: waterEnabled ? ['water', 'protein'] : ['protein'],
@@ -488,6 +492,10 @@ test('handleOpenClawRpc handles bare JSON-RPC status, todos, water, agent task, 
       params: { message: { parts: [{ text: 'Log water 350 ml' }] } }
     }, hubClient, (f) => waterOut.push(f));
     assert.equal(waterOut[0].result.status.message.parts[0].text, 'Logged 350 ml. Today: 850 / 2000 ml.');
+    for (const req of hub.requests.filter((r) => r.url !== '/api/v1/health')) {
+      assert.equal(req.protocol, '2');
+      assert.equal(req.minHub, '1');
+    }
     const waterPost = hub.requests.find((r) => r.url.includes('/health/intake') && r.method === 'POST');
     assert.equal(waterPost.manager, '');
 
@@ -796,4 +804,79 @@ test('runPreflightCheck validates Hub + live WS stay-open handshake, catches pos
   } finally {
     await badAuthHub.close();
   }
+});
+
+test('PersonaHubClient.sendAgentTask skips archived/non-sendable sessions and falls back across online machines when machineName is omitted', async () => {
+  const posted = [];
+  const fetchImpl = async (url, init = {}) => {
+    const path = new URL(url).pathname;
+    if (path === '/api/v1/machines') {
+      return Response.json({
+        machines: [
+          { id: 'm-idle', name: 'IdleLaptop', online: true, trust: 'trusted' },
+          { id: 'm-work', name: 'DevBox', online: true, trust: 'trusted' }
+        ]
+      });
+    }
+    if (path === '/api/v1/sessions') {
+      return Response.json({
+        sessions: [
+          {
+            id: 's-archived',
+            machine_id: 'm-idle',
+            title: 'OldArchived',
+            status: 'idle',
+            archived: true,
+            updated_at: '2026-12-21T12:00:00Z'
+          },
+          {
+            id: 's-nosend',
+            machine_id: 'm-idle',
+            title: 'NoSendFlag',
+            status: 'idle',
+            capabilities: { send: false },
+            updated_at: '2026-12-21T11:55:00Z'
+          },
+          {
+            id: 's-ro-reason',
+            machine_id: 'm-work',
+            title: 'LockedSession',
+            status: 'idle',
+            read_only_reason: 'another_owner',
+            updated_at: '2026-12-21T11:50:00Z'
+          },
+          {
+            id: 's-live',
+            machine_id: 'm-work',
+            title: 'ActiveCoder',
+            status: 'idle',
+            updated_at: '2026-12-21T11:00:00Z'
+          }
+        ]
+      });
+    }
+    if (init.method === 'POST' && path.endsWith('/messages')) {
+      posted.push({ path, body: JSON.parse(init.body) });
+      return Response.json({ ok: true });
+    }
+    return new Response('not found', { status: 404 });
+  };
+
+  const client = new PersonaHubClient(
+    { hubUrl: 'https://hub.example.test', hubToken: 'tok' },
+    fetchImpl
+  );
+
+  // Without explicit machineName: skips non-sendable/archived sessions on m-idle and m-work and picks DevBox/s-live.
+  const receipt = await client.sendAgentTask('run unit tests');
+  assert.equal(receipt, 'Sent to ActiveCoder (DevBox).');
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0].path, '/api/v1/sessions/m-work/s-live/messages');
+  assert.equal(posted[0].body.text, 'run unit tests');
+
+  // With explicit machineName targeting the idle machine: must NOT silently switch to DevBox.
+  await assert.rejects(
+    () => client.sendAgentTask('run unit tests', 'IdleLaptop'),
+    /No active session found on IdleLaptop/
+  );
 });

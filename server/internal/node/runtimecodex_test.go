@@ -1,7 +1,8 @@
+//go:build !node_shard || node_runtime
+
 package node
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,39 +11,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// codexRollouts gives n a Codex home with a rollout per thread (its session_meta line only), registered as the node's
-// own scan would; meta is what each thread's session_meta says beyond its id. It returns the home.
-func codexRollouts(t *testing.T, n *Node, threads map[string]map[string]any) string {
-	t.Helper()
-	n.codices = newCodexRegistry()
-	n.codices.scan = func() []codexProcess { return nil }
-	n.dir = filepath.Join(n.home, ".persona")
-	n.configureCodex(proto.CodexConfig{})
-	home := canonicalCodexHome(t.TempDir(), n.home)
-	for id, meta := range threads {
-		payload := map[string]any{"id": id, "originator": "codex_cli_rs", "cwd": "/w/app"}
-		for k, v := range meta {
-			payload[k] = v
-		}
-		raw, err := json.Marshal(map[string]any{"type": "session_meta", "payload": payload})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := filepath.Join(home, id+".jsonl")
-		if err := os.WriteFile(path, append(raw, '\n'), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		n.registerCodex(home, id, path)
-	}
-	return home
-}
-
-// spawnedBy is the session_meta of a Codex subagent thread: the thread that spawned it and the chat it belongs to.
-func spawnedBy(parent, root string) map[string]any {
-	return map[string]any{"session_id": root, "forked_from_id": parent, "parent_thread_id": parent, "thread_source": "subagent",
-		"source": map[string]any{"subagent": map[string]any{"thread_spawn": map[string]any{"parent_thread_id": parent, "depth": 1}}}}
-}
 
 // A runtime's session that is a Codex thread on this machine (codex_thread: Paseo runs the Codex) is listed once, as
 // the runtime's session: the thread's own history row is not listed, and the thread's subagents hang off the session
@@ -57,6 +25,16 @@ func TestRuntimeSessionIsItsCodexThread(t *testing.T) {
 		deep:   spawnedBy(sub, thread),
 		other:  {"originator": "codex-tui", "cwd": "/w/else"},
 	})
+	path := filepath.Join(home, thread+".jsonl")
+	rollout, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = rollout.WriteString(`{"timestamp":"2026-12-21T09:00:00Z","type":"event_msg","payload":{"type":"plan_update","plan":[{"step":"Inspect parser","status":"completed"},{"step":"Run tests","status":"in_progress"}]}}` + "\n")
+	closeErr := rollout.Close()
+	if err != nil || closeErr != nil {
+		t.Fatalf("append synthetic plan: %v / %v", err, closeErr)
+	}
 	host := dialRuntime(t, n, paseoHello())
 	if f, _ := host.helloR["features"].([]any); !slices.Contains(f, any("codex_thread")) {
 		t.Fatalf("features %v", host.helloR["features"])
@@ -102,6 +80,9 @@ func TestRuntimeSessionIsItsCodexThread(t *testing.T) {
 	}
 	if s := all["paseo-c1"]; s.SourceKind != proto.SourceRuntime || s.Title != "Review the plan" || s.ParentSessionID != "paseo-o1" || s.RootSessionID != "paseo-o1" {
 		t.Fatalf("the runtime's session: %+v", s)
+	}
+	if plan := all["paseo-c1"].Plan; plan == nil || plan.Done != 1 || plan.Total != 2 || plan.Current != "Run tests" {
+		t.Fatalf("the runtime's Codex plan = %+v", plan)
 	}
 	for id, parent := range map[string]string{sub: "paseo-c1", deep: got[sub].SessionID} {
 		s := got[id]

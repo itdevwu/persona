@@ -3,16 +3,13 @@ package node
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/extension"
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/localext"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-var digestPattern = lazyre.New(`^[0-9a-f]{64}$`)
 
 func (ph *pluginHost) loadIdentities() error {
 	if ph.identityLoaded {
@@ -178,14 +175,5 @@ func (ph *pluginHost) checkIdentity(id, slot string, revision int64) error {
 }
 
 func checkProgram(p proto.PluginNodeProgram) error {
-	if !extension.ValidID(p.ID.String()) {
-		return fmt.Errorf("plugin id %q", p.ID)
-	}
-	if _, err := extension.ParseVersion(p.Version); err != nil {
-		return fmt.Errorf("plugin %s version %q", p.ID, p.Version)
-	}
-	if p.Digest != "" && !digestPattern.MatchString(p.Digest) {
-		return fmt.Errorf("plugin %s digest", p.ID)
-	}
-	return nil
+	return localext.CheckPluginProgram(p)
 }

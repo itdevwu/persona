@@ -16,10 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 type fakeClock struct {
@@ -222,13 +225,13 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 	st := NewMemStore(nil, 64)
 	d := New()
 
-	// 1. Pre-start retryable failure (503 node_unreachable, delivered: none, retryable: true) releases receipt.
+	// 1. Pre-start retryable failure (503 offline, delivered: none, retryable: true) releases receipt.
 	const retryOp = "33333333-3333-4333-8333-333333333333"
 	var retryRuns atomic.Int32
 	w1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, w1, startReq(retryOp, "extension", "lark", ""), samplePayload("retry"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		retryRuns.Add(1)
-		return ClassifyHTTP(http.StatusServiceUnavailable, []byte(`{"code":"node_unreachable","delivered":"none","retryable":true}`), false)
+		return dispatchError(t.Context(), apierr.ErrOffline)
 	})
 	if w1.Code != http.StatusServiceUnavailable {
 		t.Fatalf("retryable first = %d %s", w1.Code, w1.Body.String())
@@ -242,6 +245,26 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 		t.Fatalf("retry after node_unreachable = %d %s runs=%d", w2.Code, w2.Body.String(), retryRuns.Load())
 	}
 
+	// 1b. Pre-start deadline refusal (504 deadline, delivered: none, retryable: true) also releases receipt.
+	const deadlineOp = "34343434-3434-4343-8343-343434343434"
+	var deadlineRuns atomic.Int32
+	wd1 := httptest.NewRecorder()
+	d.ServeStart(t.Context(), st, wd1, startReq(deadlineOp, "extension", "lark", ""), samplePayload("deadline"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
+		deadlineRuns.Add(1)
+		return dispatchError(t.Context(), &rpc.Error{Code: "deadline", Data: json.RawMessage(`{"delivered":"none","retryable":true,"stage":"preparation_timeout"}`)})
+	})
+	if wd1.Code != http.StatusGatewayTimeout {
+		t.Fatalf("deadline first = %d %s", wd1.Code, wd1.Body.String())
+	}
+	wd2 := httptest.NewRecorder()
+	d.ServeStart(t.Context(), st, wd2, startReq(deadlineOp, "extension", "lark", ""), samplePayload("deadline"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
+		deadlineRuns.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"s-after-deadline"}}`))
+	})
+	if wd2.Code != http.StatusOK || deadlineRuns.Load() != 2 {
+		t.Fatalf("retry after pre-start deadline = %d %s runs=%d", wd2.Code, wd2.Body.String(), deadlineRuns.Load())
+	}
+
 	// 2. Definite non-retryable failure (409 conversation_busy) stays recorded and replays verbatim.
 	const busyOp = "44444444-4444-4444-8444-444444444444"
 	var busyRuns atomic.Int32
@@ -249,7 +272,7 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 		w := httptest.NewRecorder()
 		d.ServeStart(t.Context(), st, w, startReq(busyOp, "extension", "lark", ""), samplePayload("busy"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 			busyRuns.Add(1)
-			return ClassifyHTTP(http.StatusConflict, []byte(`{"code":"conversation_busy","delivered":"none","retryable":false}`), false)
+			return dispatchError(t.Context(), &rpc.Error{Code: "conversation_busy", Data: json.RawMessage(`{"delivered":"none","retryable":false}`)})
 		})
 		if w.Code != http.StatusConflict {
 			t.Fatalf("busy = %d %s", w.Code, w.Body.String())
@@ -266,7 +289,7 @@ func TestRetryableFailureForgetsReceiptWhileDefiniteAndUnknownStayRecorded(t *te
 		w := httptest.NewRecorder()
 		d.ServeStart(t.Context(), st, w, startReq(unknownOp, "extension", "lark", ""), samplePayload("uncertain"), 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 			unknownRuns.Add(1)
-			return ClassifyHTTP(http.StatusBadGateway, []byte(`{"code":"timeout","delivered":"unknown","retryable":false}`), true)
+			return dispatchError(t.Context(), &rpc.Error{Code: "timeout", Data: json.RawMessage(`{"delivered":"unknown","retryable":false}`)})
 		})
 		if w.Code != http.StatusBadGateway {
 			t.Fatalf("uncertain = %d %s", w.Code, w.Body.String())
@@ -306,6 +329,9 @@ func TestSlotSwitchLateFinishGraceAndExpiry(t *testing.T) {
 	}); err != nil || !claimed {
 		t.Fatalf("seed claim: claimed=%v err=%v", claimed, err)
 	}
+	if ok, err := sharedDB.BindAssistantStartTarget(t.Context(), opLate, "m1"); err != nil || !ok {
+		t.Fatalf("bind target = %v, %v", ok, err)
+	}
 	if err := sharedDB.RecoverAssistantStartOps(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -326,8 +352,11 @@ func TestSlotSwitchLateFinishGraceAndExpiry(t *testing.T) {
 
 	w := httptest.NewRecorder()
 	d.ServeStart(t.Context(), hookedDB, w, startReq(opLate.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
-		t.Fatal("slot 2 must wait for slot 1 instead of executing twice")
+		t.Error("slot 2 must wait for slot 1 instead of executing twice")
 		return Outcome{}
+	}, func(context.Context, i18n.Lang, proto.StartOpID, wireids.MachineID) (Outcome, bool) {
+		t.Error("queried the node before the late finish grace elapsed")
+		return Outcome{}, false
 	})
 	if w.Code != http.StatusOK || w.Body.String() != `{"session":{"session_id":"s-slot1"}}` {
 		t.Fatalf("slot 2 reply = %d %s", w.Code, w.Body.String())
@@ -416,7 +445,10 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	w1 := httptest.NewRecorder()
 	d.ServeStart(t.Context(), st, w1, startReq(opID.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		runs.Add(1)
-		return ClassifyHTTP(http.StatusBadGateway, []byte(`{"code":"node_unreachable","delivered":"unknown"}`), true)
+		if ok, err := st.BindAssistantStartTarget(t.Context(), opID, "m1"); err != nil || !ok {
+			t.Errorf("bind target = %v, %v", ok, err)
+		}
+		return dispatchError(t.Context(), &rpc.Error{Code: "node_unreachable", Data: json.RawMessage(`{"delivered":"unknown"}`)})
 	})
 	if w1.Code != http.StatusBadGateway {
 		t.Fatalf("first = %d %s", w1.Code, w1.Body.String())
@@ -425,8 +457,8 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	// Retry 1: node reports start.status == pending -> returns 502 assistant_in_doubt so hub permits another retry.
 	nodeState := proto.StartStatusPending
 	var finalizeCount atomic.Int32
-	reconcile := func(ctx context.Context, lang i18n.Lang, id proto.StartOpID) (Outcome, bool) {
-		return ReconcileNodeStart(ctx, lang, "m1", id, "", "lark_agent", "lark", "lark",
+	reconcile := func(ctx context.Context, lang i18n.Lang, id proto.StartOpID, target wireids.MachineID) (Outcome, bool) {
+		return ReconcileNodeStart(ctx, lang, target.String(), id, "", "lark_agent", "lark", "lark",
 			func(_ context.Context, _ string, p proto.StartStatusParams, out *proto.StartStatus) error {
 				if p.OpID != opID {
 					t.Errorf("start.status op_id = %q, want %q", p.OpID, opID)
@@ -437,12 +469,14 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 				}
 				return nil
 			},
+			func(id string) bool { return id == "sess-reconciled-99" },
 			func(context.Context, string, string) (proto.Session, bool) { return proto.Session{}, false },
-			func(_ context.Context, sess proto.Session) {
+			func(_ context.Context, sess proto.Session) proto.Session {
 				finalizeCount.Add(1)
 				if sess.SessionID != "sess-reconciled-99" || sess.MachineID != "m1" || sess.OpenedBy != "lark" {
 					t.Errorf("reconciled session = %+v", sess)
 				}
+				return sess
 			},
 			func(sess proto.Session) any { return map[string]any{"session": sess} },
 		)
@@ -481,7 +515,7 @@ func TestUnknownReceiptReconcilesViaNodeStartStatus(t *testing.T) {
 	d.ServeStart(t.Context(), st, w4, startReq(opID.String(), "extension", "lark", ""), payload, 5*time.Second, func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
 		runs.Add(1)
 		return Outcome{}
-	}, func(context.Context, i18n.Lang, proto.StartOpID) (Outcome, bool) {
+	}, func(context.Context, i18n.Lang, proto.StartOpID, wireids.MachineID) (Outcome, bool) {
 		t.Fatal("reconcile must not run after receipt is done")
 		return Outcome{}, false
 	})
@@ -550,4 +584,152 @@ func TestStartPanicEndsTheProcessAfterCleanup(t *testing.T) {
 	if !strings.Contains(stdout.String(), "receipt "+opID.String()+" unknown") {
 		t.Fatalf("the child ended before marking its receipt unknown; stdout: %s", stdout.String())
 	}
+}
+
+func TestKeyedStartRequiresStore(t *testing.T) {
+	const id = "11111111-1111-4111-8111-111111111111"
+	w := httptest.NewRecorder()
+	New().ServeStart(t.Context(), nil, w, startReq(id, "full", "", "phone"), samplePayload("hello"), time.Second,
+		func(context.Context, i18n.Lang, proto.StartOpID) Outcome {
+			t.Error("executed a keyed start without a receipt store")
+			return Outcome{}
+		})
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), codeReceiptTempFail) {
+		t.Fatalf("missing store = %d %s", w.Code, w.Body)
+	}
+}
+
+func TestStartRecoveredBeforeBinding(t *testing.T) {
+	st := NewMemStore(nil, 1)
+	const id = "11111111-1111-4111-8111-111111111111"
+	var runs atomic.Int32
+	for range 2 {
+		w := httptest.NewRecorder()
+		New().ServeStart(t.Context(), st, w, startReq(id, "full", "", "phone"), samplePayload("hello"), time.Second,
+			func(ctx context.Context, lang i18n.Lang, opID proto.StartOpID) Outcome {
+				runs.Add(1)
+				ctx, attempt := Track(ctx, st)
+				if err := st.RecoverAssistantStartOps(ctx); err != nil {
+					t.Error(err)
+				}
+				err := BindTarget(ctx, opID, "first")
+				if err == nil {
+					t.Error("recovered claim authorized a send")
+				}
+				return attempt.EncodeResult(lang, nil, 0, err)
+			})
+	}
+	row, err := st.AssistantStartOp(t.Context(), id)
+	if err != nil || row == nil || row.State != db.AssistantStartOpUnknown || row.TargetMachineID != "" || runs.Load() != 1 {
+		t.Fatalf("receipt %+v, err %v, runs %d", row, err, runs.Load())
+	}
+}
+
+func TestDoAlreadyDoneContextSkipsClaimStartAndWaiterBump(t *testing.T) {
+	st := NewMemStore(nil, 64)
+	d := New()
+	const cancelOp proto.StartOpID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	const expireOp proto.StartOpID = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	const flightOp proto.StartOpID = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+	digest, err := Digest(samplePayload("skip-done-ctx"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Already-canceled context on a fresh opID must not register a flight, claim opID, or run.
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+	var runs atomic.Int32
+	_, err = d.Do(canceledCtx, st, i18n.En, cancelOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"phantom"}}`))
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Do err = %v, want context.Canceled", err)
+	}
+	d.mu.Lock()
+	leaked := d.inflight[cancelOp]
+	d.mu.Unlock()
+	if leaked != nil {
+		select {
+		case <-leaked.done:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("canceled Do registered detached flight (runs=%d)", runs.Load())
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("canceled Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.AssistantStartOp(t.Context(), cancelOp); lookupErr != nil || row != nil {
+		t.Fatalf("canceled Do left receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// 2. Already-expired context on a fresh opID must return DeadlineExceeded without starting.
+	expiredCtx, expireCancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer expireCancel()
+	_, err = d.Do(expiredCtx, st, i18n.En, expireOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"phantom-expired"}}`))
+	}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expired Do err = %v, want context.DeadlineExceeded", err)
+	}
+	d.mu.Lock()
+	leakedExpired := d.inflight[expireOp]
+	d.mu.Unlock()
+	if leakedExpired != nil {
+		select {
+		case <-leakedExpired.done:
+		case <-time.After(2 * time.Second):
+		}
+		t.Fatalf("expired Do registered detached flight (runs=%d)", runs.Load())
+	}
+	if runs.Load() != 0 {
+		t.Fatalf("expired Do executed %d times, want 0", runs.Load())
+	}
+	if row, lookupErr := st.AssistantStartOp(t.Context(), expireOp); lookupErr != nil || row != nil {
+		t.Fatalf("expired Do left receipt %+v (err=%v), want nil", row, lookupErr)
+	}
+
+	// 3. A live retry on cancelOp still succeeds cleanly once.
+	liveOut, err := d.Do(t.Context(), st, i18n.En, cancelOp, "ext:lark", digest, time.Second, func(context.Context) Outcome {
+		runs.Add(1)
+		return Done(http.StatusOK, []byte(`{"session":{"session_id":"live-ok"}}`))
+	}, nil)
+	if err != nil || liveOut.status != http.StatusOK || string(liveOut.body) != `{"session":{"session_id":"live-ok"}}` || runs.Load() != 1 {
+		t.Fatalf("live retry = (%+v, %v), runs=%d", liveOut, err, runs.Load())
+	}
+
+	// 4. On an active in-flight opID, an already-canceled caller must not increment existing.waiters.
+	started := make(chan struct{})
+	release := make(chan struct{})
+	leaderDone := make(chan struct{})
+	go func() {
+		defer close(leaderDone)
+		_, _ = d.Do(t.Context(), st, i18n.En, flightOp, "ext:lark", digest, 5*time.Second, func(context.Context) Outcome {
+			close(started)
+			<-release
+			return Done(http.StatusOK, []byte(`{"session":{"session_id":"leader"}}`))
+		}, nil)
+	}()
+	<-started
+
+	d.mu.Lock()
+	active := d.inflight[flightOp]
+	d.mu.Unlock()
+	if active == nil {
+		t.Fatal("expected active flight")
+	}
+	_, err = d.Do(canceledCtx, st, i18n.En, flightOp, "ext:lark", digest, 5*time.Second, func(context.Context) Outcome {
+		t.Error("canceled caller must not run")
+		return Outcome{}
+	}, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled waiter err = %v, want context.Canceled", err)
+	}
+	if gotWaiters := active.waiters.Load(); gotWaiters != 0 {
+		t.Fatalf("canceled caller incremented existing flight waiters to %d, want 0", gotWaiters)
+	}
+	close(release)
+	<-leaderDone
 }

@@ -53,9 +53,9 @@ class FakeAudio implements VoiceAudio {
   cues: string[] = [];
   cancelsEcho: boolean | undefined = true;
   failWith: VoiceAudioError | null = null;
-  frame: ((f: Int16Array, rate: number) => void) | null = null;
+  frame: ((f: Int16Array, rate: number, rms?: number) => void) | null = null;
   event: ((e: VoiceAudioEvent) => void) | null = null;
-  async start(o: { inputRate: number; muted: boolean; onFrame: (f: Int16Array, rate: number) => void; onEvent: (e: VoiceAudioEvent) => void }) {
+  async start(o: { inputRate: number; muted: boolean; onFrame: (f: Int16Array, rate: number, rms?: number) => void; onEvent: (e: VoiceAudioEvent) => void }) {
     if (this.failWith) throw this.failWith;
     this.started = true;
     this.rate = o.inputRate;
@@ -75,6 +75,11 @@ class FakeAudio implements VoiceAudio {
   reply(open: boolean) {
     this.replies.push(open);
   }
+  /** Seconds still to be heard, set by hand (playout reports). */
+  pendingS = 0;
+  pending() {
+    return this.pendingS;
+  }
   clear() {
     this.clears++;
   }
@@ -90,6 +95,10 @@ class FakeAudio implements VoiceAudio {
   /** 20 ms of the microphone at the rate it records at. */
   speak(n = 1) {
     for (let i = 0; i < n; i++) this.frame?.(new Int16Array(this.rate / 50), this.rate);
+  }
+  /** n frames of 20 ms at level `rms` (0…1 of full scale), as the capture worklet measures it. */
+  talk(n: number, rms: number) {
+    for (let i = 0; i < n; i++) this.frame?.(new Int16Array(this.rate / 50), this.rate, rms);
   }
 }
 
@@ -230,6 +239,130 @@ describe("a voice call", () => {
     call.interruptSpeech();
     expect(last().texts().at(-1)).toEqual({ type: "interrupt" });
     expect(audio.clears).toBe(1);
+  });
+
+  it("cuts the voice off locally once the user talks over it for 300 ms with echo cancelled (#33179)", async () => {
+    const { call, audio, last } = await connected();
+    audio.event?.({ kind: "playing", on: true });
+    audio.talk(14, 0.05); // 280 ms: not yet
+    expect(audio.clears).toBe(0);
+    expect(last().texts().some((t) => t.type === "interrupt")).toBe(false);
+    audio.talk(1, 0.05); // 300 ms
+    expect(audio.clears).toBe(1);
+    expect(last().texts().filter((t) => t.type === "interrupt")).toHaveLength(1);
+    expect(call.getSnapshot().phase).toEqual({ kind: "live", state: "speaking" }); // until audio says it stopped
+  });
+
+  it("does not cut in locally without echo cancellation, while muted, when the voice is quiet, or on short sounds", async () => {
+    const noAEC = await connected();
+    noAEC.audio.cancelsEcho = false;
+    noAEC.audio.event?.({ kind: "playing", on: true });
+    noAEC.audio.talk(30, 0.05);
+    expect(noAEC.audio.clears).toBe(0);
+
+    const idle = await connected();
+    idle.audio.talk(30, 0.05); // nothing plays
+    expect(idle.audio.clears).toBe(0);
+
+    const muted = await connected();
+    muted.call.setMuted(true);
+    muted.audio.event?.({ kind: "playing", on: true });
+    muted.audio.talk(30, 0.05);
+    expect(muted.audio.clears).toBe(0);
+
+    const short = await connected();
+    short.audio.event?.({ kind: "playing", on: true });
+    for (let i = 0; i < 5; i++) {
+      short.audio.talk(10, 0.05); // 200 ms of voice
+      short.audio.talk(8, 0); // a 160 ms pause ends the stretch
+    }
+    short.audio.talk(30, 0.001); // under the voice level
+    expect(short.audio.clears).toBe(0);
+  });
+
+  it("drops the PCM of a reply cut here until the extension's clear or the next reply (#33179)", async () => {
+    const { call, audio, clock, last } = await connected();
+    last().pcm(960);
+    call.interruptSpeech();
+    last().pcm(960); // still on its way when the interrupt went
+    last().pcm(960);
+    expect(audio.played).toEqual([960]);
+    last().frame({ type: "clear" }); // the extension's answer to the interrupt
+    last().pcm(480);
+    expect(audio.played).toEqual([960, 480]);
+
+    call.interruptSpeech();
+    last().pcm(960);
+    last().frame({ type: "reply", state: "start" }); // a new reply without a clear first
+    last().pcm(240);
+    expect(audio.played).toEqual([960, 480, 240]);
+
+    call.interruptSpeech();
+    last().pcm(960);
+    clock.advance(2000); // no clear came: not dropped for ever
+    last().pcm(120);
+    expect(audio.played).toEqual([960, 480, 240, 120]);
+  });
+
+  describe("playout reports (#33179)", () => {
+    const playoutReady = { ...READY, features: [...READY.features, "reply", "playout"] };
+    const reports = (sock: FakeSocket) => sock.texts().filter((f) => f.type === "playout" || f.type === "interrupt");
+    async function playing() {
+      const t = setup();
+      await t.call.begin();
+      t.last().open();
+      t.last().frame(playoutReady);
+      t.last().frame({ type: "reply", state: "start", id: 3 });
+      t.last().pcm(48000); // 1 s at 24 kHz
+      return t;
+    }
+
+    it("reports what the speaker played of the reply while it plays, and once played out", async () => {
+      const { audio, clock, last } = await playing();
+      audio.pendingS = 0.8;
+      clock.advance(500);
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 200 }]);
+      clock.advance(500); // nothing moved: nothing sent
+      expect(reports(last())).toHaveLength(1);
+      audio.pendingS = 0;
+      clock.advance(500);
+      expect(reports(last())).toEqual([
+        { type: "playout", reply_id: 3, played_ms: 200 },
+        { type: "playout", reply_id: 3, played_ms: 1000 },
+      ]);
+      clock.advance(5000); // played out: no more reports
+      expect(reports(last())).toHaveLength(2);
+    });
+
+    it("says what was heard just before an interrupt, and nothing of the cut reply after it", async () => {
+      const { call, audio, clock, last } = await playing();
+      audio.pendingS = 0.75;
+      call.interruptSpeech();
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 250 }, { type: "interrupt" }]);
+      clock.advance(2000);
+      expect(reports(last())).toHaveLength(2);
+    });
+
+    it("says what was heard before applying the extension's clear", async () => {
+      const { audio, last } = await playing();
+      audio.pendingS = 0.4;
+      last().frame({ type: "clear" });
+      expect(reports(last())).toEqual([{ type: "playout", reply_id: 3, played_ms: 600 }]);
+    });
+
+    it("sends none to an extension without the feature, or for a reply without an id", async () => {
+      const { audio, clock, last } = await connected();
+      last().frame({ type: "reply", state: "start", id: 1 });
+      last().pcm(48000);
+      clock.advance(1000);
+      const t = await playing();
+      t.last().frame({ type: "reply", state: "start" });
+      t.last().pcm(48000);
+      t.clock.advance(1000);
+      audio.pendingS = 0;
+      expect(reports(last())).toEqual([]);
+      expect(reports(t.last())).toEqual([]);
+    });
   });
 
   it("keeps captions in the order said, and hears the user while their line is open", async () => {

@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -35,26 +36,21 @@ func (s *Service) screenMechanicalSignals(ctx context.Context, list []superviseS
 	}
 	var kept []superviseSignal
 	for _, g := range list {
-		if actionable[g.Todo] {
-			// An actionable sibling keeps the to-do out of mechanical parking, but its idle still needs the read-only wake check.
-			if g.Kind == sigIdle {
-				if _, retry := s.mechanicalCheck(ctx, g, now, true); !retry.IsZero() {
-					s.restoreScreened(g, now, prev)
-					continue
-				}
-			}
+		// An actionable sibling permits only a read-only idle check, never automatic parking.
+		if actionable[g.Todo] && g.Kind != sigIdle {
 			kept = append(kept, g)
 			continue
 		}
-		handled, retry := s.mechanicalSignal(ctx, g, now)
+		handled, retry := s.mechanicalCheckAt(ctx, &g, now, actionable[g.Todo], "first")
 		switch {
 		case !retry.IsZero():
+			g.hold = g.hold.Defer(now, retry, "")
 			s.restoreScreened(g, now, prev)
 		case handled:
 			s.turnsTold(ctx, []superviseSignal{g})
 			s.logf("supervise: task %s %s handled without a model", g.Todo, g.Kind)
 		default:
-			if t, ok := s.todoNow(g.Todo); ok {
+			if t, ok := s.todoNow(g.Todo); ok && !actionable[g.Todo] {
 				if a := lastAutomatic(t.Supervision); a != nil && a.Count >= maxAutomaticParks {
 					g.Detail += " Automatic-parking limit reached (three unchanged attempts)."
 				}
@@ -82,13 +78,14 @@ func (s *Service) screenFinalWakeSignals(ctx context.Context, list []superviseSi
 	return kept
 }
 
-// partitionFinalWakeSignals separates deferred idles without restoring them. Queue drain restores only after its
+// partitionFinalWakeSignals separates deferred idles, held (hold), without restoring them. Queue drain restores only after its
 // rewritten durable queue no longer contains those idles; ordinary final delivery restores them immediately.
 func (s *Service) partitionFinalWakeSignals(ctx context.Context, list []superviseSignal, now time.Time, boundary string) (kept, deferred []superviseSignal) {
 	kept = list[:0]
 	for _, g := range list {
 		if g.Kind == sigIdle {
-			if _, retry := s.mechanicalCheckAt(ctx, g, now, true, boundary); !retry.IsZero() {
+			if _, retry := s.mechanicalCheckAt(ctx, &g, now, true, boundary); !retry.IsZero() {
+				g.hold = g.hold.Defer(now, retry, "")
 				deferred = append(deferred, g)
 				continue
 			}
@@ -104,60 +101,18 @@ func (s *Service) restoreScreened(g superviseSignal, now, prev time.Time) {
 	s.restoreDigest([]superviseSignal{g}, now, prev)
 }
 
-// futureNativeWake returns the earliest live native wakeup when every current agent has one and a stopped-state
-// conflict would otherwise hide it. Queued input, offline and read-only agents always fail open. Clean stops keep the
-// ordinary Work and delivery checks. The conflict is diagnostic: it names why this idle would have needed supervision.
-func futureNativeWake(agents []proto.Session, now time.Time) (time.Time, string, bool) {
-	var wake time.Time
-	conflict := "none"
-	suppress := false
-	for _, c := range agents {
-		if c.Status != proto.StatusDone || c.ReadOnlyReason != "" || len(c.Queued) > 0 ||
-			c.Loop == nil || c.Loop.Kind != "wakeup" || !c.Loop.NextAt.After(now) {
-			return time.Time{}, "none", false
-		}
-		if c.State == proto.StateNeedsYou || c.PendingInteractions > 0 || c.TurnError != "" {
-			suppress = true
-			if conflict == "none" {
-				conflict = nativeWakeConflict(c)
-			}
-		}
-		if wake.IsZero() || c.Loop.NextAt.Before(wake) {
-			wake = c.Loop.NextAt
-		}
-	}
-	return wake, conflict, suppress
-}
-
-func nativeWakeConflict(c proto.Session) string {
-	switch {
-	case c.State == proto.StateNeedsYou || c.PendingInteractions > 0:
-		return "needs_you"
-	case c.TurnError != "":
-		return "turn_error"
-	case len(c.Queued) > 0:
-		return "queued"
-	default:
-		return "none"
-	}
-}
-
 // Unknown, actionable and conflicting evidence deliberately falls through to ordinary supervision.
 func (s *Service) mechanicalSignal(ctx context.Context, g superviseSignal, now time.Time) (bool, time.Time) {
-	return s.mechanicalCheckAt(ctx, g, now, false, "first")
+	return s.mechanicalCheckAt(ctx, &g, now, false, "first")
 }
 
-// mechanicalCheck is the first-boundary form used by mixed actionable batches.
-func (s *Service) mechanicalCheck(ctx context.Context, g superviseSignal, now time.Time, wakeOnly bool) (bool, time.Time) {
-	return s.mechanicalCheckAt(ctx, g, now, wakeOnly, "first")
-}
-
-func (s *Service) logWakeWithheld(g superviseSignal, boundary string, wake time.Time, conflict string) {
+func (s *Service) logWakeWithheld(g *superviseSignal, boundary string, wake time.Time, conflict string) {
 	s.logf("supervise: idle withheld task=%s boundary=%s wake=%s conflict=%s", g.Todo, boundary, wake.Format(time.RFC3339Nano), conflict)
 }
 
 // mechanicalCheckAt is mechanicalSignal; wakeOnly stops before delivery reads, writes or automatic parking.
-func (s *Service) mechanicalCheckAt(ctx context.Context, g superviseSignal, now time.Time, wakeOnly bool, boundary string) (bool, time.Time) {
+func (s *Service) mechanicalCheckAt(ctx context.Context, g *superviseSignal, now time.Time, wakeOnly bool, boundary string) (bool, time.Time) {
+	g.stalledShell = ""
 	switch g.Kind {
 	case sigIdle, sigStalled, sigOrphaned, sigAllStopped:
 	default:
@@ -179,18 +134,19 @@ func (s *Service) mechanicalCheckAt(ctx context.Context, g superviseSignal, now 
 	if !reached {
 		return false, time.Time{}
 	}
-	agents = currentTaskAgents(agents, supersededAgents(t, agents))
-	for _, c := range agents {
-		if g.Kind == sigIdle && c.Loop != nil && c.Loop.Kind == "wakeup" &&
-			(c.Status == proto.StatusWorking || c.State == proto.StateWorking) {
-			s.logWakeWithheld(g, boundary, c.Loop.NextAt, nativeWakeConflict(c))
-			return false, now // the wakeup's turn is running; its end will judge the stop afresh
-		}
-	}
+	gone := supersededAgents(t, agents)
+	agents = currentTaskAgents(agents, gone)
 	if g.Kind == sigIdle {
-		if wake, conflict, ok := futureNativeWake(agents, now); ok {
+		if retry, wake, conflict := supervisequeue.NativeIdleRetry(agents, now); !retry.IsZero() {
 			s.logWakeWithheld(g, boundary, wake, conflict)
-			return false, wake
+			return false, retry
+		}
+		if g.Unfinished && !g.UserStopped && !g.P0 && len(agents) == 1 && len(activeUnsupersededAgents(t, gone)) == 1 && !stoppedOnPerson(agents[0]) {
+			stalled, live := supervisequeue.IdleShell(agents[0], g.At)
+			if live {
+				return false, now
+			}
+			g.stalledShell = stalled
 		}
 	}
 	agents, wake, ok := s.mechanicalAgents(ctx, t, agents, now)
@@ -230,13 +186,7 @@ func (s *Service) mechanicalAgents(ctx context.Context, t Todo, agents []proto.S
 	if len(agents) == 0 {
 		return nil, time.Time{}, false
 	}
-	for _, c := range agents {
-		if c.Status != proto.StatusDone || c.State == proto.StateWorking || c.State == proto.StateNeedsYou ||
-			c.PendingInteractions > 0 || len(c.Queued) > 0 || c.TurnError != "" || c.ReadOnlyReason != "" {
-			return nil, time.Time{}, false
-		}
-	}
-	if !s.loadWork(ctx) {
+	if !supervisequeue.SafelyStopped(agents) || !s.loadWork(ctx) {
 		return nil, time.Time{}, false
 	}
 	for _, c := range agents {

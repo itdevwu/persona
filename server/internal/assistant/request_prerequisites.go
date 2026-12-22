@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
@@ -214,7 +213,8 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 	current := &plan.Tasks[index]
 	expected, _ := json.Marshal(task.Queue)
 	actual, _ := json.Marshal(current.Queue)
-	if current.TodoID != task.TodoID || current.RequestGate != task.RequestGate || policy == queueOwnerStart && !current.OwnerStarted || string(expected) != string(actual) {
+	if current.TodoID != task.TodoID || current.RequestGate != task.RequestGate || policy == queueOwnerStart && !current.OwnerStarted ||
+		policy == queueReconnectWait && !sameStartSettlement(*current, task) || string(expected) != string(actual) {
 		return false
 	}
 	current.Queue = next
@@ -253,10 +253,16 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 		plan.UpdatedAt = time.Now().UTC()
 		replacement, _ := json.Marshal(next)
 		run := task.run
-		if policy == queueReconnectWait {
-			run = current.run
+		if policy == queueReconnectWait && current.run == nil {
+			run = nil
 		}
-		changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, plan.UpdatedAt, gate)
+		if attemptStore, ok := st.(interface {
+			CompareTaskQueueAttempt(context.Context, string, int, string, json.RawMessage, json.RawMessage, json.RawMessage, *db.TodoRun, string, time.Time, *db.TodoDispatchGate) (bool, error)
+		}); policy == queueReconnectWait && ok {
+			changed, err = attemptStore.CompareTaskQueueAttempt(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, task.startAttempt.KeyString(), plan.UpdatedAt, gate)
+		} else {
+			changed, err = store.CompareTaskQueue(ctx, plan.ID, index, task.TodoID, expected, replacement, decision, run, plan.UpdatedAt, gate)
+		}
 	} else {
 		if policy == queueQuotaStart {
 			ready, err := s.gatewayTaskReadyAt(ctx, task, task.Queue.Gateway.Since)
@@ -274,7 +280,7 @@ func (s *Service) replaceTaskQueue(ctx context.Context, task PlanTask, next *Tas
 		if next != nil {
 			s.savePlacement(ctx, current.Placement)
 		}
-		s.broadcastEvent(ctx, assistantwire.TaskPlanEvent[*TaskPlan]{Type: assistantwire.TaskPlanChanged, Plan: s.planWithSpace(ctx, plan)})
+		s.publishTaskPlan(ctx, plan)
 	}
 	return changed
 }

@@ -18,7 +18,9 @@ func Read(current Record, recommendation assistantwire.UIPlacementRecommendation
 	}
 	state := assistantwire.UIPlacementState{
 		Layout: row.Value().receipt(current.EntryPresentation), Recommendation: recommendation, Effective: []assistantwire.UIPlacementBucket{},
+		ProtectedUndo: ProtectedUndoProjection(row.Value()),
 	}
+	projectTimelineMembership(&state.Layout, current.IncludeTimeline)
 	for _, scope := range projectionScopes(state.Layout, recommendation) {
 		view, failure := outcome.Unpack(uiplacements.Project(layout, rec, uiplacements.ParseScope(string(scope))))
 		if failure == nil {
