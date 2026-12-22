@@ -140,7 +140,7 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	share.mu.Unlock()
 	probe, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
 	if err != nil {
-		return archived && incomplete && !claiming && !resuming
+		return ctx.Err() == nil && archived && !claiming && !resuming
 	}
 	return !claiming && !resuming && !probe.Exists
 }
