@@ -5,9 +5,9 @@ import { basename, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime, interactionId, light, page, RpcError } from '../../runtime-sdk/index.js'
 import { extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
-import { KiroAcp } from './acp.js'
+import { acpArgs, KiroAcp } from './acp.js'
 import { assistantMcpServers, hasCommandField, isAssistantCwd, isMemoryWrite, isReadOnlyKind, isShellKind, isWriteKind, personadBinary, shellCommand } from './assistant.js'
-import { listModels, listNativeSessions } from './catalog.js'
+import { effortsFor, listModels, listNativeSessions } from './catalog.js'
 import { identities, nativeID, personaID, stateHome } from './identity.js'
 import { addItem, applyUpdate, creditNotice, flush, insertCreditNotices, isUserText, reconcileReplay, restoreFailures, toolInput, toolName, transcript } from './items.js'
 import { usageReport } from './usage.js'
@@ -220,12 +220,43 @@ export function createKiroRuntime({
     return turns.reduce((sum, credit) => sum + (credit ?? 0), 0)
   }
 
+  // Kiro saves the last turn's context usage in the session file; old sessions may have none.
+  async function savedContextUsage(raw) {
+    let text
+    try {
+      text = await readFile(join(nativeSessionsDir, raw + '.json'), 'utf8')
+    } catch {
+      return undefined
+    }
+    try {
+      const usage = JSON.parse(text)?.session_state?.conversation_metadata?.last_context_usage
+      const percentage = usage?.percentage
+      if (typeof percentage !== 'number' || !Number.isFinite(percentage) || percentage < 0) return undefined
+      return {
+        percentage,
+        model: typeof usage?.model_id === 'string' && usage.model_id ? usage.model_id : undefined,
+      }
+    } catch {
+      return undefined
+    }
+  }
+
+  function restoreContextUsage(s, usage) {
+    if (!usage) return
+    s.contextPercent = usage.percentage
+    s.contextModel = usage.model
+  }
+
   function onNotify(s, method, params) {
     if (method !== '_kiro.dev/metadata' || params?.sessionId !== s.raw) return
     const turn = s.turn
     if (!turn?.dispatched) return
     const credit = meteredCredits(params.meteringUsage)
     if (credit !== undefined) turn.credit = credit
+    const percentage = params.contextUsagePercentage
+    if (typeof percentage === 'number' && Number.isFinite(percentage) && percentage >= 0) {
+      turn.contextPercent = percentage
+    }
   }
 
   function usageCode(error) {
@@ -268,9 +299,19 @@ export function createKiroRuntime({
     return flight
   }
 
-  function worker(cwd, s) {
+  // Kiro's `--effort` is fixed for the life of the ACP process, so a worker
+  // only gets it when the session's model accepts the recorded level.
+  function effectiveEffort(model, effort) {
+    return typeof effort === 'string' && effort && effortsFor(model)?.includes(effort) ? effort : ''
+  }
+
+  function sessionEffort(s) {
+    return effectiveEffort(s.wantedModel || s.model, s.effort)
+  }
+
+  function worker(cwd, s, effort = sessionEffort(s)) {
     const acp = new KiroAcp({
-      bin: executable, cwd, env: childEnv(env),
+      bin: executable, args: acpArgs(effort), cwd, env: childEnv(env),
       onUpdate: (params) => {
         if (s.acp === acp && params?.sessionId === s.raw && params.update) onUpdate(s, params.update, params)
       },
@@ -305,19 +346,33 @@ export function createKiroRuntime({
     return {
       raw, cwd, title: info.title || basename(cwd) || LABEL,
       updated: timestamp(info.updatedAt), status: 'idle', history: randomUUID(), rev: 0,
-      seen: new Set(), failures: [], startedHere: false, persisted: false, model: '',
-      mode: 'default', available: new Set(), wantedModel: '',
+      seen: new Set(), failures: [], startedHere: false, persisted: false, stale: false, model: '',
+      mode: 'default', effort: '', available: new Set(), wantedModel: '',
       assistant: false, memoryDir: '', pendingPermissions: 0,
     }
   }
 
+  function contextFields(s) {
+    const percent = s.contextPercent
+    if (typeof percent !== 'number' || !Number.isFinite(percent) || percent < 0) return {}
+    const model = s.contextModel || s.model
+    const entry = catalog.find((item) => item.id === model)
+    const window = entry?.context_window
+    if (typeof window !== 'number' || !Number.isFinite(window) || window <= 0) return {}
+    const tokens = Math.round((percent / 100) * window)
+    if (!Number.isFinite(tokens) || tokens <= 0) return {}
+    return { context_tokens: tokens, context_window: window }
+  }
+
   function row(s) {
+    const effort = sessionEffort(s)
     return {
       session_id: s.id, cwd: s.cwd, title: s.title, status: s.turn ? 'working' : s.status,
       ...(s.updated ? { updated_at: s.updated } : {}), history: s.history, rev: s.rev, last_text: s.content?.lastText,
-      model: s.model, started_by_persona: s.startedHere, turn_error: s.turnError,
+      model: s.model, ...(effort ? { effort } : {}), started_by_persona: s.startedHere, turn_error: s.turnError,
       permission_mode: s.mode, launcher: RUNTIME,
       capabilities: { permission_modes: s.assistant ? ASSISTANT_MODES : PERMISSION_MODES },
+      ...contextFields(s),
     }
   }
 
@@ -362,12 +417,17 @@ export function createKiroRuntime({
           if (sessions.has(s.id)) continue
           nativeSessions.set(s.raw, s)
           sessions.set(s.id, s)
+          restoreContextUsage(s, await savedContextUsage(s.raw))
         }
         s.persisted = true
         if (!s.turn) {
           s.title = info.title || s.title
           const updated = timestamp(info.updatedAt)
-          if (updated && (!s.updated || updated > s.updated)) s.updated = updated
+          if (updated && (!s.updated || updated > s.updated)) {
+            s.updated = updated
+            if (s.loading || (s.content && !s.acp?.writable)) s.stale = true
+            if (!s.acp?.writable) restoreContextUsage(s, await savedContextUsage(s.raw))
+          }
           scheduleIdle(s)
         }
       }
@@ -388,14 +448,14 @@ export function createKiroRuntime({
   }
 
   function scheduleIdle(s) {
-    if (!s.acp || !s.persisted || s.turn || s.pendingPermissions || s.loading || s.starting || s.idleTimer || stopped) return
+    if (!s.acp || !s.persisted || s.turn || s.pendingPermissions || s.loading || s.starting || s.modeChange || s.idleTimer || stopped) return
     const target = s.acp
     // An assistant conversation keeps its dedicated worker warm for five minutes; an
     // active turn or an unanswered permission keeps it alive regardless.
     const wait = s.assistant ? assistantIdleMs : idleMs
     s.idleTimer = setTimeout(() => {
       s.idleTimer = undefined
-      if (s.acp === target && !s.turn && !s.pendingPermissions && !s.loading && !s.starting && !stopped) discardWorker(s, target)
+      if (s.acp === target && !s.turn && !s.pendingPermissions && !s.loading && !s.starting && !s.modeChange && !stopped) discardWorker(s, target)
     }, wait)
     s.idleTimer.unref()
   }
@@ -445,9 +505,12 @@ export function createKiroRuntime({
 
   function loaded(s) {
     if (s.loading) return s.loading
-    if (s.acp?.writable) return Promise.resolve(s.acp)
+    if (s.acp?.writable && !s.stale) return Promise.resolve(s.acp)
     keepWorker(s)
     if (s.acp) discardWorker(s, s.acp)
+    const wasStale = s.stale
+    const loadUpdated = s.updated
+    s.stale = false
     s.loading = (async () => {
       if (stopped) throw new Error('Kiro runtime has stopped')
       if (!s.persisted) await scan()
@@ -478,8 +541,12 @@ export function createKiroRuntime({
           throw error
         }
         adoptModels(s, result.models)
+        restoreContextUsage(s, await savedContextUsage(s.raw))
         flush(s.replay)
-        if (insertCreditNotices(s.replay, await turnCredits(s.raw)) === false) {
+        const credits = await turnCredits(s.raw)
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
+        if (insertCreditNotices(s.replay, credits) === false) {
           log('Kiro skipped credit notices: the saved turn count does not match the native transcript')
         }
         const previous = s.content
@@ -495,8 +562,12 @@ export function createKiroRuntime({
             !(await applyModel(s, acp, s.wantedModel))) {
           log('Kiro could not restore the selected model')
         }
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
+        s.effort = effectiveEffort(s.model, s.effort)
         return acp
       } catch (error) {
+        if (wasStale || (s.updated && (!loadUpdated || s.updated > loadUpdated))) s.stale = true
         discardWorker(s, acp)
         throw error
       } finally {
@@ -510,8 +581,10 @@ export function createKiroRuntime({
   }
 
   async function content(s) {
-    if (s.loading) await s.loading
-    if (!s.content) await loaded(s)
+    while (s.loading || !s.content || (s.stale && !s.turn && !s.modeChange)) {
+      if (s.loading) await s.loading
+      else await loaded(s)
+    }
     return s.content.items
   }
 
@@ -629,7 +702,7 @@ export function createKiroRuntime({
     const turn = s.turn
     const call = params?.toolCall
     const options = params?.options
-    if (params?.sessionId !== s.raw || !turn || !call?.toolCallId || !Array.isArray(options)) return cancelled
+    if (params?.sessionId !== s.raw || !turn || turn.abort.signal.aborted || stopped || !call?.toolCallId || !Array.isArray(options)) return cancelled
     // Allow all never grants Kiro's Always: each request is answered once.
     if (!s.assistant) {
       if (s.mode === 'bypassPermissions') return allowOnce(options)
@@ -637,7 +710,6 @@ export function createKiroRuntime({
       const named = call.kind ? call : { ...call, kind: s.content?.activeTools.get(call.toolCallId)?.kind }
       return askPermission(s, turn, named, call, {}, options)
     }
-    if (turn.abort.signal.aborted) return cancelled
     const tracked = s.content?.activeTools.get(call.toolCallId)
     const kind = typeof call.kind === 'string' && call.kind ? call.kind : tracked?.kind
     const named = kind ? { ...call, kind } : call
@@ -649,12 +721,16 @@ export function createKiroRuntime({
     // Persona command gates deny first, in every mode, so a gated Lark command can never
     // be run through the shell. If the tool list is unavailable the command is not
     // auto-approved; it falls through to the phone.
-    if (command && await shellGatesReady()) {
-      const gate = matchShellGate(command, gates.shell)
-      if (gate) {
-        const reason = `Use the Persona tool ${gate.name} for this command instead of the shell.`
-        log(`Kiro assistant denied a gated shell command: ${reason}`)
-        return denyOnce(options, reason)
+    if (command) {
+      const ready = await shellGatesReady()
+      if (turn.abort.signal.aborted || stopped || s.turn !== turn) return cancelled
+      if (ready) {
+        const gate = matchShellGate(command, gates.shell)
+        if (gate) {
+          const reason = `Use the Persona tool ${gate.name} for this command instead of the shell.`
+          log(`Kiro assistant denied a gated shell command: ${reason}`)
+          return denyOnce(options, reason)
+        }
       }
     }
     if (s.mode === 'plan') {
@@ -705,13 +781,18 @@ export function createKiroRuntime({
     const s = state('', cwd, { updatedAt: now() })
     s.assistant = assistant
     s.id = personaId
+    const requestedModel = typeof params.model === 'string' && params.model ? params.model : ''
+    // Without a requested model Kiro starts on its own default, which the launcher
+    // catalog names; `--effort` has to be decided before the worker exists.
+    const startModel = requestedModel || catalog.find((model) => model.default)?.id || ''
+    s.effort = effectiveEffort(startModel, params.effort)
     const requestedMode = typeof params.mode === 'string' ? params.mode : params.permission_mode
     if (assistant && ASSISTANT_MODES.includes(requestedMode)) s.mode = requestedMode
     else if (!assistant && requestedMode === 'bypassPermissions') s.mode = 'bypassPermissions'
     if (assistant && typeof params.memory_dir === 'string' && params.memory_dir) s.memoryDir = params.memory_dir
     // Resolved before the worker exists: a missing personad fails the start clearly.
     const mcpServers = mcpServersFor(s)
-    const acp = worker(cwd, s)
+    const acp = worker(cwd, s, s.effort)
     s.acp = acp
     try {
       await acp.initialize()
@@ -735,6 +816,10 @@ export function createKiroRuntime({
         if (await applyModel(s, acp, wanted)) s.wantedModel = wanted
         else log('Kiro does not offer the requested model; using its default')
       }
+      if (stopped || !acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected during startup')
+      // A model that cannot switch leaves the session on Kiro's default, whose
+      // efforts may differ from the requested model's.
+      if (s.effort && !effortsFor(s.wantedModel || s.model)?.includes(s.effort)) s.effort = ''
       s.startedHere = true
       s.starting = false
       markDriven?.(s.id)
@@ -751,9 +836,12 @@ export function createKiroRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      const hadSession = sessions.get(s.id) === s
+      const wasPublished = hadSession && !s.starting
+      if (hadSession) sessions.delete(s.id)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+      if (wasPublished && !stopped) rt.sessionsChanged()
       await acp.stop()
       throw error
     }
@@ -791,11 +879,16 @@ export function createKiroRuntime({
   }
 
   // The chat switches permission mode and model on a session that already
-  // exists. Effort has no Kiro equivalent and is ignored.
-  async function modes({ session_id, permission_mode, model }) {
+  // exists. Reasoning effort is chosen when the session starts, so a request to
+  // change it in a running chat is refused rather than silently ignored.
+  async function modes({ session_id, permission_mode, model, effort }) {
     const s = await requireSession(session_id)
+    if (stopped) throw new Error('Kiro runtime has stopped')
     if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
     // Validate everything before changing anything, so a refused request leaves the session as it was.
+    if (effort && effort !== sessionEffort(s)) {
+      throw new RpcError('Kiro reasoning effort can only be chosen when starting a session', 'unsupported')
+    }
     if (permission_mode) {
       const allowed = s.assistant ? ASSISTANT_MODES : PERMISSION_MODES
       if (!allowed.includes(permission_mode)) {
@@ -806,12 +899,33 @@ export function createKiroRuntime({
     }
     if (typeof model === 'string' && model) {
       const acp = await loaded(s)
-      if (!(await applyModel(s, acp, model))) {
-        throw new RpcError('Kiro does not offer this model', 'invalid_params')
+      while (s.modeChange) await s.modeChange
+      if (stopped) throw new Error('Kiro runtime has stopped')
+      if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
+      if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
+      keepWorker(s)
+      let finishMode
+      const switching = new Promise((resolve) => { finishMode = resolve })
+      s.modeChange = switching
+      try {
+        if (!(await applyModel(s, acp, model))) {
+          throw new RpcError('Kiro does not offer this model', 'invalid_params')
+        }
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        s.wantedModel = model
+        s.effort = effectiveEffort(s.model, s.effort)
+        if (permission_mode) s.mode = permission_mode
+      } finally {
+        if (s.modeChange === switching) s.modeChange = undefined
+        finishMode()
+        scheduleIdle(s)
       }
-      s.wantedModel = model
+    } else if (permission_mode) {
+      while (s.modeChange) await s.modeChange
+      if (stopped) throw new Error('Kiro runtime has stopped')
+      if (s.turn) throw new RpcError('Kiro is processing a message', 'turn_running')
+      s.mode = permission_mode
     }
-    if (permission_mode) s.mode = permission_mode
     rt.sessionsChanged()
     scheduleIdle(s)
   }
@@ -864,13 +978,9 @@ export function createKiroRuntime({
     const prompt = [...(context ? [{ type: 'text', text: context }] : []), ...(text ? [{ type: 'text', text }] : []), ...blocks]
     if (prompt.length === 0) throw new RpcError('A message is required', 'invalid_params')
     if (s.turn) throw new RpcError('Kiro is already processing a message', 'turn_running', { delivered: 'none' })
-    if (options.mode) {
-      if (!(s.assistant ? ASSISTANT_MODES : PERMISSION_MODES).includes(options.mode)) {
-        throw new RpcError('Kiro does not support this permission mode', 'invalid_params')
-      }
-      s.mode = options.mode
+    if (options.mode && !(s.assistant ? ASSISTANT_MODES : PERMISSION_MODES).includes(options.mode)) {
+      throw new RpcError('Kiro does not support this permission mode', 'invalid_params')
     }
-    if (options.memoryDir) s.memoryDir = options.memoryDir
     keepWorker(s)
     let settle
     const turn = { key: key || randomUUID(), abort: new AbortController(), livePrefix: '',
@@ -892,14 +1002,22 @@ export function createKiroRuntime({
       settle()
     }
     try {
-      turn.acp = await Promise.race([loaded(s), interrupted])
-      if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      while (s.modeChange) {
+        await Promise.race([s.modeChange, interrupted])
+        if (signal.aborted || stopped) throw notDelivered()
+      }
+      do {
+        turn.acp = await Promise.race([loaded(s), interrupted])
+        if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      } while (s.stale)
       // Loading may have restored the ID from a previously failed turn.
       if (seen(s, key)) return release()
       // Read the session's earlier credits before this turn lands in the file, so the
       // notice can show the session total without double counting the current turn.
       turn.creditBefore = await previousCredits(s.raw)
       if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
+      if (options.mode) s.mode = options.mode
+      if (options.memoryDir) s.memoryDir = options.memoryDir
       if (key) s.seen.add(key)
       if (s.seen.size > 500) s.seen.delete(s.seen.values().next().value)
       const from = s.content.items.length
@@ -958,6 +1076,10 @@ export function createKiroRuntime({
     if (stopReason === 'end_turn' && credit > 0) {
       const total = Number.isFinite(turn.creditBefore) ? turn.creditBefore + credit : undefined
       addItem(s.content, { role: 'system', kind: 'notice', text: creditNotice(credit, total) })
+    }
+    if (stopReason === 'end_turn' && Number.isFinite(turn.contextPercent)) {
+      s.contextPercent = turn.contextPercent
+      s.contextModel = s.model
     }
     s.turn = undefined
     s.status = stopReason ? 'done' : 'offline'

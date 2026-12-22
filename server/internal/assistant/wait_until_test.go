@@ -5,26 +5,74 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/callerror"
+	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/bgjob"
+	"github.com/nwverse/persona/server/internal/assistant/dispatch/dispatchcontrol/waitcheck"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/seam"
+	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-type waitErrStore struct{ failingSupervisionStore }
-
-func (waitErrStore) ConversationDeletion(context.Context, string, string) (json.RawMessage, bool, error) {
-	return nil, false, nil
+type waitDeploymentVerifier struct {
+	*guestExt
+	state wire.DeployState
 }
 
-func newWaitUntilFixture(t *testing.T) (*Service, *fakeHub, Todo) {
+func (*waitDeploymentVerifier) DeploymentVerifiers() []extwire.DeploymentVerifierInfo { return nil }
+
+func (*waitDeploymentVerifier) DeploymentVerifierFor(env, repo string) (extwire.DeploymentVerifierInfo, bool) {
+	return extwire.DeploymentVerifierInfo{ID: "ext:deploy/check", On: true, Available: true}, env == "production" && repo == "forge.example/team/app"
+}
+
+func (v *waitDeploymentVerifier) CheckDeployment(context.Context, extwire.DeployCheckRequest) extwire.DeployCheckOutcome {
+	return extwire.DeployCheckOutcome{Verifier: "ext:deploy/check", State: v.state, RunningVersion: "build-42"}
+}
+
+func TestWaitUntilExternalDeploymentWakesExactWorker(t *testing.T) {
+	s, hub, task := newSupervisedService(t)
+	holdDigest(s)
+	enableWaitUntilForTest(t, s)
+	hub.setSessions("box", reviewWorker(proto.StatusIdle))
+	s.deploy.hubBuild = func(context.Context) (string, string, error) { return "", "", errors.New("local health unavailable") }
+	ext := &waitDeploymentVerifier{state: wire.DeployStateOut}
+	s.SetExtensions(ext)
+	args := json.RawMessage(`{"reason":"Production serves the merge","deploy_contains":{"environment":"production","repository":"forge.example/team/app","commit":"0123456789abcdef0123456789abcdef01234567"}}`)
+	if r := s.agentTool(t.Context(), "box", "s1", "wait_until", args); !r.IsError || !strings.Contains(resultText(r), "local_hub, nwverse/persona") {
+		t.Fatalf("external deployment did not get the default local-only refusal: %+v", r)
+	}
+	setSettings(t, s, func(v *Settings) { v.ExternalDeployVerifiers = ptr(true) })
+	if r := s.agentTool(t.Context(), "box", "s1", "wait_until", args); r.IsError {
+		t.Fatalf("external wait: %s", resultText(r))
+	}
+	now := time.Now()
+	s.sweepDeploys(now)
+	s.sweepAgentWaits(t.Context(), now)
+	if p := todoNow(s, task.ID).Supervision.parking(); p == nil || p.AgentWait.Outcome != "" {
+		t.Fatalf("out ended the wait: %+v", p)
+	}
+	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool { v.parking().Until = time.Time{}; return true })
+	ext.state = wire.DeployStateIn
+	s.sweepDeploys(now.Add(2 * time.Minute))
+	s.sweepAgentWaits(t.Context(), time.Now())
+	got := todoNow(s, task.ID)
+	r := latestAgentWaitReview(got)
+	if r == nil || r.AgentWait.Outcome != agentWaitOutcomeHit || r.AgentWait.WakeSentAt.IsZero() || len(sentWakes(hub, "wait_until")) != 1 {
+		t.Fatalf("deployment was not delivered to the exact waiting worker: %+v", r)
+	}
+}
+
+func newWaitUntilFixture(t *testing.T, devs Devices) (*Service, *fakeHub, Todo) {
 	t.Helper()
-	s, f, task := newSupervisedService(t)
+	s, f, task := newSupervisedServiceWithOpts(t, nil, Options{Devices: devs})
 	holdDigest(s)
 	enableWaitUntilForTest(t, s)
 	f.setSessions("box", reviewWorker(proto.StatusIdle))
@@ -68,12 +116,10 @@ func enableWaitUntilForTest(t *testing.T, s *Service) {
 		t.Fatal(err)
 	}
 }
-
 func waitUntilTestArgs(until string) json.RawMessage {
 	b, _ := json.Marshal(until)
-	return json.RawMessage(`{"reason":"PR 42 merges","until":` + string(b) + `,"url":"https://github.com/acme/widgets/pull/42","pr_event":"merged"}`)
+	return json.RawMessage(`{"reason":"PR 12 merges","until":` + string(b) + `,"url":"` + externalPRSource + `","pr_event":"merged"}`)
 }
-
 func TestWaitUntilDisabledAndCallerBound(t *testing.T) {
 	s, _, task := newSupervisedService(t)
 	ctx := context.Background()
@@ -117,51 +163,59 @@ func TestWaitUntilResolvesWatchMachineAndDefaultsToCaller(t *testing.T) {
 	}
 }
 
+func waitSubmit(t *testing.T, s *Service) func(json.RawMessage) proto.ToolResult {
+	enableWaitUntilForTest(t, s)
+	return func(args json.RawMessage) proto.ToolResult {
+		return s.agentTool(t.Context(), "box", "s1", "wait_until", args)
+	}
+}
+
 func TestWaitUntilRejectsAmbiguousCondition(t *testing.T) {
 	s, _, _ := newSupervisedService(t)
-	enableWaitUntilForTest(t, s)
-	for _, rawText := range []string{
-		`{"reason":"x"}`,
-		`{"reason":"x","url":"https://github.com/acme/widgets/pull/1","pr_event":"merged","watch":{"machine":"box","command":"git status","trigger":"changed"}}`,
-		`{"reason":"x","watch":{"machine":"box","command":"rm -rf /","trigger":"changed"}}`,
-	} {
-		if res := s.agentTool(context.Background(), "box", "s1", "wait_until", json.RawMessage(rawText)); !res.IsError {
-			t.Fatalf("invalid condition admitted: %+v", res)
-		}
-	}
+	waitcheck.Ambiguous(t, waitSubmit(t, s))
 }
 
 func TestWaitUntilDefaultsTimeoutAndExplainsRegistrationErrors(t *testing.T) {
 	s, _, task := newSupervisedService(t)
-	enableWaitUntilForTest(t, s)
-	for _, tc := range []struct{ raw, example string }{
-		{`{"watch":{"command":"gh run list","trigger":"changed"}}`, callerror.WaitWatchChangedExample},
-		{`{"reason":"CI","watch":{"trigger":"changed"}}`, callerror.WaitWatchChangedExample},
-		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"match","match":"succeeded|failed"}}`, callerror.WaitWatchAnyExample},
-		{`{"reason":"CI","watch":{"command":"gh run list","trigger":"changed"},"pr_event":"merged"}`, callerror.WaitWatchAnyExample},
-		{`{"reason":"PR","pr_event":"merged"}`, callerror.WaitPRExample},
-		{`{"reason":"deploy","deploy_contains":{"environment":"local_hub"}}`, callerror.WaitDeployExample},
-	} {
-		res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(tc.raw))
-		if !res.IsError || !strings.Contains(resultText(res), tc.example) || !json.Valid([]byte(tc.example)) {
-			t.Fatalf("%s: %s", tc.raw, resultText(res))
+	waitcheck.Defaults(t, waitSubmit(t, s), resultText, func() time.Time {
+		if park := todoNow(s, task.ID).Supervision.parking(); park != nil {
+			return park.Until
 		}
-	}
-	before := time.Now()
-	res := s.agentTool(t.Context(), "box", "s1", "wait_until", json.RawMessage(callerror.WaitPRExample))
-	if res.IsError {
-		t.Fatal(resultText(res))
-	}
-	park := todoNow(s, task.ID).Supervision.parking()
-	if park == nil || park.Until.Before(before.Add(2*time.Hour)) || park.Until.After(time.Now().Add(2*time.Hour)) {
-		t.Fatalf("missing two-hour default: %+v", park)
-	}
+		return time.Time{}
+	})
+}
+
+func TestDispatchBackgroundRealProbePollToAgentSend(t *testing.T) {
+	database := taskRecoveryDatabase(t)
+	waitcheck.WriterLease(t, database)
+	s, f, task := newSupervisedServiceOn(t, database)
+	f.setSessions("box", reviewWorker(proto.StatusIdle))
+	setSettings(t, s, func(v *Settings) {
+		v.Main = "conv1"
+		v.MachineID = "server"
+		v.MainMachineID = "server"
+	})
+	reg := seam.NewRegistry(seamRoutes{s}, seamAccess{}, seamBodies{}, seamDefects{s})
+	history := waitcheck.NewHistory()
+	reg.Register(bgjob.New(s, history))
+	reg.Seal()
+	waitcheck.Probe(t, database, task.ID, reg, history, withToolCaller(t.Context(), "server", "conv1"),
+		waitSubmit(t, s), s.agentWaitWg.Wait, waitFor, func() bool {
+			r := todoNow(s, task.ID).Supervision
+			return r == nil || r.parking() == nil
+		}, func() []map[string]any {
+			return sentWakes(f, "ended (hit)")
+		}, func() int {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.modelRequests
+		})
 }
 
 func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {
 	for _, outcome := range []string{agentWaitOutcomeHit, agentWaitOutcomeTimeout} {
 		t.Run(outcome, func(t *testing.T) {
-			s, f, task := newWaitUntilFixture(t)
+			s, f, task := newWaitUntilFixture(t, nil)
 			f.setSessions("box", reviewWorker(proto.StatusDone))
 			if outcome == agentWaitOutcomeHit {
 				mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
@@ -244,7 +298,7 @@ func TestWaitUntilDialogRetryKeepsOriginalWake(t *testing.T) {
 }
 
 func TestAgentWaitSuppressesFollowUpNudges(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	got := todoNow(s, task.ID)
 	agent := proto.Session{SessionID: "s1", MachineID: "box", Status: proto.StatusIdle, State: proto.StateIdle, UpdatedAt: time.Now().Add(-time.Hour)}
 	if signals := supervisorFollowUpSignals(got, []proto.Session{agent}, time.Now()); len(signals) != 0 {
@@ -258,16 +312,28 @@ func TestAgentWaitSuppressesFollowUpNudges(t *testing.T) {
 func TestWaitUntilDiscoveryIsOptInAndSessionBound(t *testing.T) {
 	s, _, _ := newSupervisedService(t)
 	ctx := context.Background()
-	check := func(m, sid string, asst, want bool) {
+	check := func(m, sid string, asst, want bool) string {
 		t.Helper()
 		tools, err := s.sessionMCPToolsVisible(ctx, m, sid, asst, false, s.toolVisibilityDecision(ctx, m, sid, true), "en")
 		if err != nil || toolListed(tools, "wait_until") != want {
 			t.Fatalf("wait_until visible(%s,%s)=%v err=%v want %v", m, sid, toolListed(tools, "wait_until"), err, want)
 		}
+		for _, tool := range tools {
+			if tool.Name == "wait_until" {
+				return string(tool.InputSchema)
+			}
+		}
+		return ""
 	}
 	check("box", "s1", false, false)
 	enableWaitUntilForTest(t, s)
-	check("box", "s1", false, true)
+	if !strings.Contains(check("box", "s1", false, true), `"const":"local_hub"`) {
+		t.Fatal("default discovery lost the local-only deployment schema")
+	}
+	setSettings(t, s, func(v *Settings) { v.ExternalDeployVerifiers = ptr(true) })
+	if !strings.Contains(check("box", "s1", false, true), `"pattern":"^[a-z][a-z0-9_-]{0,63}$"`) {
+		t.Fatal("external deployment setting did not expose external wait targets")
+	}
 	check("box", "other-session", false, false)
 	check("server", "conv1", true, false)
 }
@@ -288,7 +354,7 @@ func TestWaitUntilRealMCPDispatchAndSecondWorkerRefused(t *testing.T) {
 }
 
 func TestAgentWaitCancelledByOtherWork(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	s.cancelAgentWaitOnWork(context.Background(), todoNow(s, task.ID))
 	got := todoNow(s, task.ID)
 	if r := latestAgentWaitReview(got); r != nil {
@@ -300,7 +366,7 @@ func TestAgentWaitCancelledByOtherWork(t *testing.T) {
 }
 
 func TestAgentWaitExpiredBelowNewerReviewStillWakes(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	expireWaitUntil(t, s, task.ID)
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		v.State = reviewRework
@@ -319,7 +385,7 @@ func TestAgentWaitExpiredBelowNewerReviewStillWakes(t *testing.T) {
 }
 
 func TestAgentWaitCancelledByOtherWorkStillWakesOriginalSession(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	s.cancelAgentWaitOnWork(context.Background(), todoNow(s, task.ID))
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		v.State = reviewRework
@@ -339,7 +405,7 @@ func TestAgentWaitCancelledByOtherWorkStillWakesOriginalSession(t *testing.T) {
 }
 
 func TestAgentWaitSkipsGenericPRRouter(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	cur := todoNow(s, task.ID)
 	routes, err := s.routePREvents(context.Background(), cur, todoStage{}, cur.Supervision.parking(), TodoPRStatus{URL: "https://github.com/acme/widgets/pull/42", State: "closed", Conflicts: true})
 	if err != nil {
@@ -356,7 +422,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 		hit  bool
 	}{{"hit", true}, {"timeout", false}} {
 		t.Run(tc.name, func(t *testing.T) {
-			s, f, task := newWaitUntilFixture(t)
+			s, f, task := newWaitUntilFixture(t, nil)
 			ctx := context.Background()
 			if tc.hit {
 				mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
@@ -370,7 +436,7 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 				expireWaitUntil(t, s, task.ID)
 				s.sweepAgentWaits(ctx, time.Now())
 			}
-			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), waitErrStore{}) }) }
+			f.beforeSend = func() { s.setStore(func() Store { return overrideDB(new(db.DB), platformtest.WaitErrStore{}) }) }
 			s.sweepAgentWaits(ctx, time.Now())
 			s.setStore(nil)
 			s.sweepAgentWaits(ctx, time.Now())
@@ -381,8 +447,63 @@ func TestSweepAgentWaitsReleasesWakeMutexOnStoreError(t *testing.T) {
 	}
 }
 
+// A wake refused for a permanent cause is reported once and not replayed (#32334): the same request cannot get past it,
+// so the wait records the cause and stops instead of looping on it.
+func TestAgentWaitPermanentWakeRefusalIsNotReplayed(t *testing.T) {
+	s, f, task := newWaitUntilFixture(t, nil)
+	expireWaitUntil(t, s, task.ID)
+	sends := 0
+	f.beforeNodeCall("session.send", func(context.Context, DeviceCall) error {
+		sends++
+		return errors.New("400 INVALID_ARGUMENT: messages: text content blocks must be non-empty")
+	})
+	s.sweepAgentWaits(context.Background(), time.Now()) // records the timeout outcome
+	s.agentWaitWg.Wait()
+	s.sweepAgentWaits(context.Background(), time.Now()) // the wake itself
+	s.agentWaitWg.Wait()
+	park := todoNow(s, task.ID).Supervision.parking()
+	if park == nil || park.AgentWait == nil {
+		t.Fatalf("wait gone: %+v", park)
+	}
+	if !park.AgentWait.Fallback || !park.AgentWait.NextAttemptAt.IsZero() {
+		t.Fatalf("a permanent refusal still retries: %+v", park.AgentWait)
+	}
+	if !strings.Contains(park.AgentWait.LastError, "INVALID_ARGUMENT") {
+		t.Fatalf("last error = %q", park.AgentWait.LastError)
+	}
+	s.sweepAgentWaits(context.Background(), time.Now().Add(2*time.Minute))
+	s.agentWaitWg.Wait()
+	if sends != 1 {
+		t.Fatalf("replayed a permanent refusal: %d sends", sends)
+	}
+}
+
+// The ordinary retry stays: a transient upstream refusal keeps its one-minute retry (#32334).
+func TestAgentWaitTransientWakeRefusalKeepsRetrying(t *testing.T) {
+	s, f, task := newWaitUntilFixture(t, nil)
+	expireWaitUntil(t, s, task.ID)
+	sends := 0
+	f.beforeNodeCall("session.send", func(context.Context, DeviceCall) error {
+		sends++
+		return errors.New("429 rate limit exceeded")
+	})
+	s.sweepAgentWaits(context.Background(), time.Now()) // records the timeout outcome
+	s.agentWaitWg.Wait()
+	s.sweepAgentWaits(context.Background(), time.Now()) // the wake itself
+	s.agentWaitWg.Wait()
+	park := todoNow(s, task.ID).Supervision.parking()
+	if park == nil || park.AgentWait == nil || park.AgentWait.Fallback || park.AgentWait.NextAttemptAt.IsZero() {
+		t.Fatalf("a transient refusal stopped retrying: %+v", park.AgentWait)
+	}
+	s.sweepAgentWaits(context.Background(), time.Now().Add(2*time.Minute))
+	s.agentWaitWg.Wait()
+	if sends != 2 {
+		t.Fatalf("transient wake attempts = %d, want 2", sends)
+	}
+}
+
 func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
+	s, _, task := newWaitUntilFixture(t, nil)
 	ctx := context.Background()
 	first := todoNow(s, task.ID).Supervision.parking()
 	expireWaitUntil(t, s, task.ID)
@@ -391,6 +512,7 @@ func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
 	if got := todoNow(s, task.ID).Supervision.parking(); got.AgentWait.WakeSentAt.IsZero() {
 		t.Fatalf("timeout wake was not committed: %+v", got.AgentWait)
 	}
+	s.deploy.forge = &externalPRForge{terminal: "closed"} // re-registering the wait on the now closed PR is not refused (#30524)
 	if res := s.agentTool(ctx, "box", "s1", "wait_until", waitUntilTestArgs("2h")); res.IsError {
 		t.Fatalf("new wait after timeout: %s", resultText(res))
 	}
@@ -401,7 +523,7 @@ func TestWaitUntilAfterTimeoutRegistersANewRound(t *testing.T) {
 }
 
 func TestWaitUntilSupersedingDecidedWaitFencesOldWake(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	ctx := context.Background()
 	expireWaitUntil(t, s, task.ID)
 	s.sweepAgentWaits(ctx, time.Now()) // outcome=timeout, wake not committed yet
@@ -448,14 +570,13 @@ func TestWaitUntilWorkerAdoptsSupervisorPark(t *testing.T) {
 	if old == nil || old.ParkEndedAt.IsZero() {
 		t.Fatalf("supervisor park was not closed: %+v", old)
 	}
-	p := cur.Supervision.parking()
-	if p == nil || p.AgentWait == nil || p.AgentWait.Session != "s1" || !p.AgentWait.NotifySupervisor {
+	if p := cur.Supervision.parking(); p == nil || p.AgentWait == nil || p.AgentWait.Session != "s1" || !p.AgentWait.NotifySupervisor {
 		t.Fatalf("adopted wait = %+v", p)
 	}
 }
 
 func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
-	s, f, task := newWaitUntilFixture(t)
+	s, f, task := newWaitUntilFixture(t, nil)
 	mustUpdateSup(t, s, task.ID, func(v *Supervision) bool {
 		p := v.parking()
 		p.AgentWait.NotifySupervisor = true
@@ -482,7 +603,7 @@ func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
 	}
 
 	// An ordinary worker-owned wait keeps the existing silent-on-hit behavior.
-	s2, _, task2 := newWaitUntilFixture(t)
+	s2, _, task2 := newWaitUntilFixture(t, nil)
 	mustUpdateSup(t, s2, task2.ID, func(v *Supervision) bool {
 		p := v.parking()
 		p.ExternalPR = &externalPRObservation{URL: p.Evidence.URL, State: "merged", CheckedAt: time.Now()}
@@ -497,12 +618,10 @@ func TestLinkedAgentWaitNotifiesSupervisorOnce(t *testing.T) {
 }
 
 func TestWaitUntilCanonicalMachineAndConcurrentSupervisorGuard(t *testing.T) {
-	s, _, task := newWaitUntilFixture(t)
 	ctx := context.Background()
-	d := newFleetDevs()
-	d.add("box", "Box")
+	d := newOwnerDeliveryDevs()
 	d.add("box2", "Box 2")
-	s.devs = &aliasDevs{fleetDevs: d, alias: map[string]string{"old-box": "box"}}
+	s, _, task := newWaitUntilFixture(t, &aliasDevs{fleetDevs: d, alias: map[string]string{"old-box": "box"}})
 	if err := s.linkTodoAgentWithSource(ctx, task.ID, "box", "leader-1", "Leader", "/code/app", "claude", "", sourceLeader, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -515,7 +634,7 @@ func TestWaitUntilCanonicalMachineAndConcurrentSupervisorGuard(t *testing.T) {
 	if res := s.agentTool(ctx, "box2", "s1", "wait_until", waitUntilTestArgs("1h")); !res.IsError {
 		t.Errorf("cross-machine s1 got non-error: %s", resultText(res))
 	}
-	p, err := s.waitUntilPark(waitUntilArgs{Reason: "pr", Until: "1h", URL: "https://github.com/acme/widgets/pull/42", PREvent: "merged"}, time.Now().UTC())
+	p, err := s.waitUntilPark(t.Context(), waitUntilArgs{Reason: "pr", Until: "1h", URL: "https://github.com/acme/widgets/pull/42", PREvent: "merged"}, time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}

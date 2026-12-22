@@ -12,6 +12,8 @@ registerHooks({
     if (specifier === '@kit.AccessibilityKit') return {url:'native-environment:accessibility',shortCircuit:true};
     if (specifier === '@kit.ArkUI') return { url: 'native-environment:display', shortCircuit: true };
     if (specifier.endsWith('/core/FoldPosture')) return { url: new URL('../core/FoldPosture.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/VisualMorphMatrix')) return { url: new URL('../core/VisualMorphMatrix.ts', context.parentURL).href, shortCircuit: true };
+    if (specifier.endsWith('/core/RuntimeMemoryBudget')) return { url: new URL('../core/RuntimeMemoryBudget.ts', context.parentURL).href, shortCircuit: true };
     return next(specifier, context);
   },
   load(url, context, next) {
@@ -124,13 +126,16 @@ test('phone form sheets follow the attached portrait window and retain native si
     on: (key, fn) => handlers.set(key, fn), off: key => handlers.delete(key)
   };
   const source = readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url), 'utf8');
-  const first = source.indexOf('  private compactFormHeight()');
-  const last = source.indexOf('  private compactNavigationInset()', first);
-  const end = source.indexOf('\n  }', last);
+  assert.match(source,/this\.phone\.compactFormHeight\(\)/);
+  assert.match(source,/this\.phone\.compactNavigationInset\(\)/);
+  const phone = readFileSync(new URL('../entry/src/main/ets/models/ShellPhoneNavigation.ets', import.meta.url), 'utf8');
+  const first = phone.indexOf('  compactFormHeight()');
+  const last = phone.indexOf('  compactNavigationInset()', first);
+  const end = phone.indexOf('\n  }', last);
   assert.ok(first >= 0 && last > first && end > last);
-  const declaration = source.slice(first, end + 4);
+  const declaration = phone.slice(first, end + 4);
   const Form = new Function('SheetSize', 'Tokens', 'return '+stripTypeScriptTypes('class Form {'+declaration+'}'))({ LARGE:'native' }, { compactStatusInset:62 });
-  const form = Object.assign(new Form(), { environment:env, model:{profile:{id:'paired'}}, getUIContext:() => ({ px2vp:px => px/3 }) });
+  const form = Object.assign(new Form(), { host:{ environment:env, model:{profile:{id:'paired'}}, getUIContext:() => ({ px2vp:px => px/3 }) } });
   env.bindWindow(owner); assert.equal(form.compactFormHeight(), 812); assert.equal(form.compactNavigationInset(), 23);
   inset = 270; handlers.get('avoidAreaChange')({}); assert.equal(form.compactFormHeight(), 776); assert.equal(form.compactNavigationInset(), 0);
   status = 2; handlers.get('windowRectChange')({}); assert.equal(form.compactFormHeight(), 'native');
@@ -287,4 +292,28 @@ test('keyboardWillShow/keyboardWillHide populate animation metrics and unsubscri
   assert.equal(events.has('keyboardWillShow'), false);
   assert.equal(events.has('keyboardWillHide'), false);
   assert.equal(events.has('keyboardHeightChange'), false);
+});
+
+test('NativeEnvironment caches morphMetrics reference within identical morph/fontBand/compact/theme key', () => {
+  const env = new NativeEnvironment();
+  env.foldPosture = 'straight';
+  env.isTriFold = false;
+  env.fontScale = 1.0;
+  env.dark = false;
+  env.windowWidthVp = 390;
+  const slab390 = env.morphMetrics;
+  assert.equal(slab390.morph, 'slab');
+  env.windowWidthVp = 410;
+  assert.equal(env.morphMetrics, slab390, 'resize within same morph/band must reuse cached metrics reference');
+  env.windowWidthVp = 360;
+  const compact360 = env.morphMetrics;
+  assert.notEqual(compact360, slab390);
+  assert.equal(compact360.pagePaddingVp, 12);
+  env.windowWidthVp = 720;
+  const dual720 = env.morphMetrics;
+  assert.notEqual(dual720, compact360);
+  assert.equal(dual720.morph, 'dual_unfolded');
+  env.dark = true;
+  assert.notEqual(env.morphMetrics, dual720);
+  assert.equal(env.morphMetrics.dark, true);
 });

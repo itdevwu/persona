@@ -4,11 +4,19 @@
 // wire schema types from `CardActionsWire.ets` (`PendingCard`, `PendingCardAction`, `PendingCardActionKey`, `PendingCardClass`).
 
 export type CardContractClass = 'answer' | 'approve' | 'confirm_send' | 'tell';
-export type CardContractActionKey = 'later' | 'dismiss' | 'ask_in_main' | 'skip' | 'hand_back' | 'write_other';
+export type CardContractActionKey =
+  | 'later'
+  | 'dismiss'
+  | 'ask_in_main'
+  | 'ask_in_direction'
+  | 'skip'
+  | 'hand_back'
+  | 'write_other';
 
 export interface DeclaredCardActionItem {
   readonly key: CardContractActionKey;
   readonly disabled?: boolean;
+  readonly target?: string;
 }
 
 export interface DeclaredPendingCard {
@@ -31,6 +39,8 @@ export interface DecisionCardActions {
   readonly later?: CardActionState;
   readonly dismiss?: CardActionState;
   readonly askInMain?: CardActionState;
+  readonly askInDirection?: CardActionState;
+  readonly askInDirectionTarget?: string;
   readonly writeOther?: CardActionState;
   readonly isBlockedRound: boolean;
 }
@@ -132,6 +142,7 @@ const KNOWN_ACTION_KEYS: readonly string[] = [
   'later',
   'dismiss',
   'ask_in_main',
+  'ask_in_direction',
   'skip',
   'hand_back',
   'write_other'
@@ -203,22 +214,32 @@ export function declaredCardActions(rawCard?: Object | null): DeclaredPendingCar
       if (!entry) return undefined;
       const key = readStr(entry, 'key');
       if (!key || !isKnownActionKey(key)) return undefined;
+      const target = readStr(entry, 'target');
       parsedActions.push({
         key: key as CardContractActionKey,
-        disabled: readBool(entry, 'disabled')
+        disabled: readBool(entry, 'disabled'),
+        target: target || undefined
       });
     }
   }
   return { cardClass, actions: parsedActions };
 }
 
-function findDeclaredAction(actions: readonly DeclaredCardActionItem[], key: CardContractActionKey): CardActionState | undefined {
+function findDeclaredActionItem(
+  actions: readonly DeclaredCardActionItem[],
+  key: CardContractActionKey
+): DeclaredCardActionItem | undefined {
   for (let i = 0; i < actions.length; i++) {
     if (actions[i].key === key) {
-      return { disabled: !!actions[i].disabled };
+      return actions[i];
     }
   }
   return undefined;
+}
+
+function findDeclaredAction(actions: readonly DeclaredCardActionItem[], key: CardContractActionKey): CardActionState | undefined {
+  const item = findDeclaredActionItem(actions, key);
+  return item ? { disabled: !!item.disabled } : undefined;
 }
 
 function enabledAction(): CardActionState {
@@ -312,6 +333,7 @@ export function resolveDecisionCardActions(input: DecisionCardInput): DecisionCa
     const rawLater = findDeclaredAction(declared.actions, 'later');
     const rawDismiss = findDeclaredAction(declared.actions, 'dismiss');
     const rawAskInMain = findDeclaredAction(declared.actions, 'ask_in_main');
+    const rawAskInDir = findDeclaredActionItem(declared.actions, 'ask_in_direction');
     const rawWriteOther = findDeclaredAction(declared.actions, 'write_other');
 
     const later = inTray && rawLater ? enabledAction() : undefined;
@@ -319,12 +341,18 @@ export function resolveDecisionCardActions(input: DecisionCardInput): DecisionCa
       ? { disabled: blockedInfo.blocked ? false : rawDismiss.disabled }
       : undefined;
     const askInMain = hasOptions && !blockedInfo.blocked ? rawAskInMain : undefined;
+    const askInDirTarget = rawAskInDir && rawAskInDir.target ? rawAskInDir.target.trim() : '';
+    const askInDirection = hasOptions && !blockedInfo.blocked && rawAskInDir && askInDirTarget
+      ? { disabled: !!rawAskInDir.disabled }
+      : undefined;
     const writeOther = hasOptions && canApprove && !blockedInfo.blocked ? rawWriteOther : undefined;
 
     return {
       later,
       dismiss,
       askInMain,
+      askInDirection,
+      askInDirectionTarget: askInDirection ? askInDirTarget : undefined,
       writeOther,
       isBlockedRound: blockedInfo.blocked
     };
@@ -547,12 +575,19 @@ export function resolveQuestionHeading(input: QuestionHeadingInput): QuestionHea
   };
 }
 
-/** Extract the visible host (and port when explicit) for an outward link or picture (#24195/#24269). */
+/** Extract the visible host (and non-default port when explicit) for an outward link or picture (#24195/#24269). */
 export function outwardPlace(address: string): string {
   const trimmed = (address || '').trim();
-  const match = /^(https?):\/\/([^/?#\s@]+)(?:[/?#]|$)/i.exec(trimmed);
+  const match = /^(https?):\/\/(?:[^/?#\s@]*@)?(\[[0-9a-fA-F:.]+\]|[^/?#\s@:]+)(?::(\d+))?(?:[/?#]|$)/i.exec(trimmed);
   if (!match) return trimmed;
-  return match[2] || trimmed;
+  const scheme = match[1].toLowerCase();
+  const host = match[2];
+  const port = match[3] || '';
+  if (!host) return trimmed;
+  if (!port || (scheme === 'https' && port === '443') || (scheme === 'http' && port === '80')) {
+    return host;
+  }
+  return host + ':' + port;
 }
 
 interface MarkdownFenceInfo {
@@ -582,39 +617,105 @@ function escapeLt(text: string): string {
   return text.replace(/</g, '\\<');
 }
 
-function rewriteOutwardWords(text: string, formatPictureLabel: (host: string) => string): string {
-  if (!text) return text;
-  const pattern = /(!?)\[([^\]\n]*)\]\(\s*<?([^\s<>()]+)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
-  let out = '';
-  let lastIndex = 0;
-  let match: RegExpExecArray | null = pattern.exec(text);
-  while (match !== null) {
-    out += escapeLt(text.slice(lastIndex, match.index));
-    const isPicture = match[1].length > 0;
-    const words = match[2] || '';
-    const address = match[3] || '';
-    const host = outwardPlace(address);
-    const trimmedWords = words.trim();
-    if (isPicture) {
-      const picLabel = formatPictureLabel(host) + (trimmedWords ? ' · ' + trimmedWords : '');
-      out += '[' + escapeLt(picLabel) + '](' + address + ')';
-    } else {
-      const hostSuffix = trimmedWords === address || trimmedWords === host ? '' : ' (' + escapeLt(host) + ')';
-      out += '[' + escapeLt(words) + '](' + address + ')' + hostSuffix;
-    }
-    lastIndex = match.index + match[0].length;
-    match = pattern.exec(text);
-  }
-  out += escapeLt(text.slice(lastIndex));
-  return out;
+interface ParsedOutwardLink {
+  readonly isPicture: boolean;
+  readonly words: string;
+  readonly address: string;
+  readonly end: number;
 }
 
-function rewriteOutwardLine(line: string, formatPictureLabel: (host: string) => string): string {
-  if (/^ {0,3}\[[^\]\n]+\]:/.test(line)) {
-    let i = 0;
-    while (i < line.length && line[i] === ' ') i++;
-    return '\\' + line.slice(i);
+function parseOutwardLinkAt(text: string, start: number): ParsedOutwardLink | undefined {
+  const len = text.length;
+  let isPicture = false;
+  let i = start;
+  if (text[i] === '!') {
+    if (i + 1 >= len || text[i + 1] !== '[') return undefined;
+    isPicture = true;
+    i += 2;
+  } else if (text[i] === '[') {
+    i += 1;
+  } else {
+    return undefined;
   }
+
+  const labelStart = i;
+  while (i < len && text[i] !== '\n') {
+    if (text[i] === '\\' && i + 1 < len) {
+      i += 2;
+      continue;
+    }
+    if (text[i] === ']') break;
+    i++;
+  }
+  if (i >= len || text[i] !== ']') return undefined;
+  const words = text.slice(labelStart, i);
+  i++;
+  if (i >= len || text[i] !== '(') return undefined;
+  i++;
+
+  while (i < len && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i >= len) return undefined;
+
+  let address = '';
+  if (text[i] === '<') {
+    i++;
+    const addrStart = i;
+    while (i < len && text[i] !== '>' && text[i] !== '<' && text[i] !== '\n' && text[i] !== '\r') {
+      i++;
+    }
+    if (i >= len || text[i] !== '>') return undefined;
+    address = text.slice(addrStart, i);
+    i++;
+  } else {
+    const addrStart = i;
+    let depth = 0;
+    while (i < len) {
+      const ch = text[i];
+      if (ch === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '<' || ch === '>') {
+        break;
+      }
+      if (ch === '(') {
+        depth++;
+        i++;
+        continue;
+      }
+      if (ch === ')') {
+        if (depth === 0) break;
+        depth--;
+        i++;
+        continue;
+      }
+      i++;
+    }
+    if (depth !== 0) return undefined;
+    address = text.slice(addrStart, i);
+  }
+  if (!address) return undefined;
+
+  while (i < len && (text[i] === ' ' || text[i] === '\t')) i++;
+  if (i < len && (text[i] === '"' || text[i] === "'")) {
+    const quote = text[i];
+    i++;
+    while (i < len && text[i] !== quote && text[i] !== '\n') {
+      if (text[i] === '\\' && i + 1 < len) {
+        i += 2;
+        continue;
+      }
+      i++;
+    }
+    if (i >= len || text[i] !== quote) return undefined;
+    i++;
+    while (i < len && (text[i] === ' ' || text[i] === '\t')) i++;
+  }
+  if (i >= len || text[i] !== ')') return undefined;
+  return { isPicture, words, address, end: i + 1 };
+}
+
+function mapOutsideInlineCode(line: string, transform: (chunk: string) => string): string {
   const len = line.length;
   let out = '';
   let flushed = 0;
@@ -643,7 +744,7 @@ function rewriteOutwardLine(line: string, formatPictureLabel: (host: string) => 
         scan++;
       }
       if (close >= 0) {
-        out += rewriteOutwardWords(line.slice(flushed, pos), formatPictureLabel);
+        out += transform(line.slice(flushed, pos));
         out += line.slice(pos, close + run);
         flushed = close + run;
         pos = flushed;
@@ -654,8 +755,52 @@ function rewriteOutwardLine(line: string, formatPictureLabel: (host: string) => 
     }
     pos++;
   }
-  out += rewriteOutwardWords(line.slice(flushed), formatPictureLabel);
+  out += transform(line.slice(flushed));
   return out;
+}
+
+function rewriteOutwardWords(text: string, formatPictureLabel: (host: string) => string): string {
+  if (!text) return text;
+  let out = '';
+  let lastIndex = 0;
+  let pos = 0;
+  while (pos < text.length) {
+    if (text[pos] === '\\' && pos + 1 < text.length) {
+      pos += 2;
+      continue;
+    }
+    if (text[pos] === '!' || text[pos] === '[') {
+      const parsed = parseOutwardLinkAt(text, pos);
+      if (parsed) {
+        out += escapeLt(text.slice(lastIndex, pos));
+        const host = outwardPlace(parsed.address);
+        const trimmedWords = parsed.words.trim();
+        if (parsed.isPicture) {
+          const picLabel = formatPictureLabel(host) + (trimmedWords ? ' · ' + trimmedWords : '');
+          out += '[' + escapeLt(picLabel) + '](' + parsed.address + ')';
+        } else {
+          const hostSuffix = trimmedWords === parsed.address || trimmedWords === host ? '' : ' (' + escapeLt(host) + ')';
+          out += '[' + escapeLt(parsed.words) + '](' + parsed.address + ')' + hostSuffix;
+        }
+        lastIndex = parsed.end;
+        pos = parsed.end;
+        continue;
+      }
+    }
+    pos++;
+  }
+  out += escapeLt(text.slice(lastIndex));
+  return out;
+}
+
+function rewriteOutwardLine(line: string, formatPictureLabel: (host: string) => string): string {
+  const refMatch = /^((?: {0,3}> ?)*)( {0,3})\[[^\]\n]+\]:/.exec(line);
+  if (refMatch) {
+    const quotePrefix = refMatch[1] || '';
+    const leadingSpaces = refMatch[2] || '';
+    return quotePrefix + '\\' + line.slice(quotePrefix.length + leadingSpaces.length);
+  }
+  return mapOutsideInlineCode(line, (chunk: string): string => rewriteOutwardWords(chunk, formatPictureLabel));
 }
 
 /**
@@ -699,25 +844,33 @@ export function outwardSafeMarkdown(
 
 function rewritePlainOutwardWords(text: string, formatPictureLabel: (host: string) => string): string {
   if (!text) return text;
-  const pattern = /(!?)\[([^\]\n]*)\]\(\s*<?([^\s<>()]+)>?(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g;
   let out = '';
   let lastIndex = 0;
-  let match: RegExpExecArray | null = pattern.exec(text);
-  while (match !== null) {
-    out += text.slice(lastIndex, match.index);
-    const isPicture = match[1].length > 0;
-    const words = (match[2] || '').trim();
-    const address = match[3] || '';
-    const host = outwardPlace(address);
-    if (isPicture) {
-      out += formatPictureLabel(host) + (words ? ' · ' + words : '');
-    } else if (!words || words === address || words === host) {
-      out += address;
-    } else {
-      out += words + ' (' + host + ')';
+  let pos = 0;
+  while (pos < text.length) {
+    if (text[pos] === '\\' && pos + 1 < text.length) {
+      pos += 2;
+      continue;
     }
-    lastIndex = match.index + match[0].length;
-    match = pattern.exec(text);
+    if (text[pos] === '!' || text[pos] === '[') {
+      const parsed = parseOutwardLinkAt(text, pos);
+      if (parsed) {
+        out += text.slice(lastIndex, pos);
+        const words = parsed.words.trim();
+        const host = outwardPlace(parsed.address);
+        if (parsed.isPicture) {
+          out += formatPictureLabel(host) + (words ? ' · ' + words : '');
+        } else if (!words || words === parsed.address || words === host) {
+          out += parsed.address;
+        } else {
+          out += words + ' (' + host + ')';
+        }
+        lastIndex = parsed.end;
+        pos = parsed.end;
+        continue;
+      }
+    }
+    pos++;
   }
   out += text.slice(lastIndex);
   return out;
@@ -754,7 +907,7 @@ export function outwardPlainText(
       out.push(line);
       continue;
     }
-    out.push(rewritePlainOutwardWords(line, formatPictureLabel));
+    out.push(mapOutsideInlineCode(line, (chunk: string): string => rewritePlainOutwardWords(chunk, formatPictureLabel)));
   }
   return out.join('\n');
 }
@@ -931,4 +1084,38 @@ export function projectFixtureCase(input: CardFixtureProjectionInput): Projected
   if (resolved.writeOther) list.push(resolved.writeOther.disabled ? { key: 'write_other', disabled: true } : { key: 'write_other' });
 
   return { cardClass, actions: list };
+}
+
+export interface BlockedDecisionControlInput {
+  readonly blocked: boolean;
+  readonly canApprove: boolean;
+  readonly busy: boolean;
+  readonly sending: boolean;
+  readonly hasDismiss: boolean;
+  readonly dismissDisabled: boolean;
+  readonly hasTerminal: boolean;
+}
+
+export interface BlockedDecisionControlState {
+  readonly showInlineDismiss: boolean;
+  readonly canResend: boolean;
+  readonly canDismiss: boolean;
+  readonly showTerminal: boolean;
+}
+
+/**
+ * Resolves inline controls for a blocked decision card in Needs You (#34432).
+ * Resend and Dismiss share mutual exclusion (`busy` / `sending`) and `canApprove`.
+ */
+export function resolveBlockedDecisionControls(input: BlockedDecisionControlInput): BlockedDecisionControlState {
+  if (!input.blocked) {
+    return { showInlineDismiss: false, canResend: false, canDismiss: false, showTerminal: false };
+  }
+  const active = input.canApprove && !input.busy && !input.sending;
+  return {
+    showInlineDismiss: input.hasDismiss,
+    canResend: active,
+    canDismiss: active && input.hasDismiss && !input.dismissDisabled,
+    showTerminal: input.hasTerminal
+  };
 }

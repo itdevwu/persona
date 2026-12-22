@@ -167,8 +167,8 @@ launch writes the end). Find what spun from the system's CPU report: symbolicate
 and when the UUID differs (other build paths), check that every return address follows a `bl` to the next frame's
 function before trusting it.
 
-- Work the screen alone needs doesn't run in the background (`RowMemo.prewarms(in:)`): a recording may be what keeps the
-  app alive there.
+- Start row prewarming with `tabActiveTask` so hiding a retained tab or leaving the active scene cancels the work.
+  A recording can keep the process alive after both events.
 - `NSRegularExpression` has no time limit and a cancelled task doesn't stop a running match; text from messages goes
   through `BoundedRegex`, whose `.reportProgress` enumeration stops at a deadline.
 - A killed app can't end its Live Activity, so a running recording's activity has to be told it is still running.
@@ -257,6 +257,21 @@ the fix and 448 KB after; the Assistant page went from 906 to 573 KB and a conve
   and the shell, which draws it in its drawer, from 619 to 716 KB; its run had no `MainPagesStackTests`. The row as a
   view of its own (it holds only its two values in the list's chain) and the section ending its segment brought them to
   669 and 622 KB (#28975).
+- Growth spread over many changes has no culprit commit to bisect (#36129: the session page crept from 511 to 574 KB
+  and the sidebar from 670 to 688 KB). Measure the frames instead: re-arm the guard page one step deeper on every hit
+  and keep the last walk, which is the deepest path. The sidebar's list held every section unerased (its `body`,
+  `whole` and their builders 55–157 KB each); `ChatView.mainFooter`'s column read `session` about twenty times, and
+  unoptimized each read of a property returning a big struct (`Session` has some 150 fields) keeps its own copy.
+  Reading it once, with two closure-making items moved out, took that frame from 224 to 153 KB. Ending each list
+  section's segment, reading the session once and moving the footer's closure-making branches into functions of their
+  own brought the sidebar to 252, the shell to 498 and the session to 496 KB. The
+  deepest path moves as one is cut (here to the composer's notes, then to `ChatLines.flatLines`): probe after each round.
+
+## The async `URLSession.download(for:delegate:)` never reports progress (2026-12-21, #37542)
+
+- **What happened**: every download of a file to the iPhone read its progress from the task delegate it gave the async `download(for:delegate:)` (`urlSession(_:downloadTask:didWriteData:…)`). The bar of a 300 MB video stood at its start until the whole file was there. A standalone 40 MB download with a Content-Length got 0 calls on the iOS 27.0 simulator and on macOS; the same delegate on a session's own `downloadTask(with:)` got 179.
+- **Rule**: the delegate passed to the async `download(for:delegate:)` is documented for life-cycle and authentication callbacks, and the download callbacks never reach it (measured; the other async methods were not). For progress, make the task yourself (`session.dataTask(with:)`, `task.delegate = …`, `resume()`: a task delegate set that way gets every `didReceive data`, and challenges still reach the session's delegate), or watch `countOfBytesReceived` of the task `urlSession(_:didCreateTask:)` hands you.
+- **Testing it**: a URLProtocol stub that calls `didFailWithError` right after `didLoad` loses those bytes before the delegate sees them; let it pause first, as a network would.
 
 ## A closure as a lock's whole state grows on every read (2026-11-22, #12624)
 
@@ -417,6 +432,17 @@ steady typing.
   test that first waited for Needs You saw one row without the fix: the query had made the cards, and their fold capped
   it. `testNeedsYouAtTheLargestTextSize` lets the page settle without asking for anything, and counts the rows at its
   first look.
+
+## A grid's cards are only as tall as what they hold (#38461)
+
+- `LazyVGrid` sizes a row to its tallest cell but leaves every cell at its own height, at the row's top (`GridItem`'s
+  alignment). More's cards ended up 5 pt apart in a row at the default size and 6 pt at xxxLarge.
+- SF Symbols at one font are not one height: Meetings' people were 5 pt taller than Overview's grid at `Font.title`. A
+  count's capsule (`CountBadge`) hangs below a title's line in a first-baseline `HStack`: with the symbols in one
+  frame, the cards with a count were still 1 pt taller.
+- Equal rows: a layout that offers each cell its row's height (`ExtensionColumnsLayout`, `EqualColumns`), and a cell
+  that fills it (`.frame(maxHeight: .infinity)`, a `Spacer` between head and foot). Equal cards across rows: a symbol in
+  a fixed `scaledFrame`, a capsule that hangs over its line (negative vertical padding as big as its own).
 
 ## A split's posture belongs to SwiftUI (#4206)
 
@@ -963,6 +989,14 @@ A frozen transcript can reveal its withheld rows during Jump to Latest and move 
 A shell can keep a chat mounted after switching tabs: `onDisappear` alone does not release its transcript subscription or visible/read owner. Use paired `onTabVisibility` edges on iPhone as well as Mac, keep the store and scroll state, and resume with `since_seq` on return. This pauses client display traffic, not the Agent's work on the hub. Test hidden initial mounts, duplicate visibility notifications, shared subscription owners and returning after missed items. Linux source checks cannot establish SwiftUI frame times; compile, profile both directions and inspect light/dark simulator screenshots on a Mac before publishing the Apple build.
 
 Releasing the socket subscription is not enough if a background prefetch then applies HTTP items into the same hidden store (#1159). Keep disk prefetch for unseen recent chats, but defer retained stores to their next visible subscription. Recheck queued work and fence responses that outlive their last visible owner or store identity. Validate the actual HTTP journal and covered-sequence replay as well as zero delta deliveries: an empty replay after a hidden HTTP update does not prove that visibility owns transcript synchronization.
+
+A reading checkpoint needs the order of the rows the user saw. Index eligible IDs when the transcript commits and
+select the first of the visible IDs as the viewport changes. Hiding earlier history drops its items before the new
+blocks are ready. Check the published window's history and first sequence before saving a line across a clear (#32105).
+Keep the measured viewport even if it arrives before scene activation. SwiftUI can keep the same frame on activation,
+so dropping that measurement leaves visible replies outside the recorded viewport in `StreamingScrollTests`.
+Read tab visibility in the lifecycle callback. Observing the selected tab in the transcript doubled its body evaluations
+per regular-width tab round in `RenderBudgetTests`.
 
 ## Cached Agent-list projections (#1231)
 
@@ -1967,6 +2001,9 @@ Many mock / real-hub attempts failed until replaying that turn's real items (loc
 - **SecureField on pairing triggers Save Password?** when leaving for SSH connection, blocking later taps (UI test "Neither element nor any descendant has keyboard focus"). Tokens are one-time credentials; `.textContentType(.oneTimeCode)` prevents it.
 - **URLSessionWebSocketTask.sendPing needs an outstanding `receive()`**; ping without receive never yields pong (tests hung for minutes, falsely blaming tunnels). `LiveConnection` always receives and is unaffected.
 - **Adding a Swift package triggers resolution failure**: `Revision … for swift-markdown-ui … does not match previously recorded value`. Upstream moved 2.4.1 tag while shared `~/Library/org.swift.swiftpm/security/fingerprints` retained old data; adding any package re-resolves all. Do not modify shared fingerprints: copy existing `Package.resolved` from another generated worktree into `Persona.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/`, merge the new pin, use `xcodebuild -disableAutomaticPackageResolution`. Restore after `xcodegen generate` regenerates the project.
+- **A Swift package's binary targets are all downloaded, used or not** (#35649): Swift Package Manager fetches every `binaryTarget` a dependency's manifest declares for each new DerivedData. sentry-cocoa 9.37.1 declares seven (about 914 MB of zips, plus a 149 MB clone); the first build spent its whole build slot resolving. The app takes only the static `Sentry.xcframework` through `apple/Packages/SentrySDK`, a manifest with that one target (Sentry's URL and checksum). Check a binary SDK's manifest before adding it.
+- **An SDK's start can hold the first frame back** (#35649): `SentrySDK.start` takes the main thread for about 150 ms (simulator, `-O`) and has to run there; called in `didFinishLaunching` it put about 250 ms before the first frame. Turning its features off one by one saved at most a quarter of it. Measure a new SDK's start before placing it at launch: the app starts the Sentry SDK right after the first frame and covers the moments before with its own reports.
+- **The Sentry SDK deletes an envelope on any HTTP status** (#35649): it keeps one on disk only when there was no answer, so `SDKTelemetry.answer` turns the server's 502, other 5xx and 401/403/404 into no answer. A `URLProtocol` gets a POST's body as `httpBodyStream`, not `httpBody` (`EnvelopeProtocol.body`).
 - **swift-nio-ssh is ready only after `UserAuthSuccessEvent`**: TCP / handshake completion is insufficient for channels. Login result arrives as user event; failures through `errorCaught`. NIOSSH obscures host-key / public-key rejection; record verdict in your own delegate before classifying.
 - **Both Glue sides share one event loop**: local child connection and SSH child channel write to each other; use single-thread `NIOTSEventLoopGroup`. listener `childChannelInitializer` prevents reads until its future completes, so it may await SSH dial / channel without losing initial request bytes.
 
@@ -2249,6 +2286,7 @@ Formulas / diagrams (`MarkdownRenderer`, `docs/apple/ios.md` ("Math and diagrams
 - **`file://` cannot load bundled fonts**: CORS with opaque file origin blocked KaTeX woff 2; text invisible during font block (Mermaid system fonts worked). Inline fonts as data URLs in CSS (`font-src data:`). KaTeX relatively positions numerator / scripts outside their own boxes; crop the union of all descendant rectangles and avoid drawing against page top-left.
 - **Offscreen Mac windows have no `requestAnimationFrame`**: waiting two frames before measuring never finishes, leaving spinners. Race frame waits against short `setTimeout`; snapshots use `afterScreenUpdates = false`.
 - Version snapshot cache keys (`MarkdownRenderer.version`): bad images already in simulator caches persist unless key changes.
+- **A picture in a line of `Text` stands on the baseline by its bottom** (2026-12-20, #36057): the descendant-union crop above is the page's line box, so every inline formula rode about half an em high and stretched its line; the export's fixed "0.2 of its height" offset was a guess that still left it high. Measure instead: an empty inline-block's bottom is the baseline, the `.strut` rects are the TeX box. Then the one that cost three rounds: SwiftUI ignores `UIImage.withBaselineOffset(fromBottom:)` and `withAlignmentRectInsets` in `Text(Image)`, and an `Image(size:renderer:)` drawing below its own size is cut off. What works through MarkdownUI's bare `Text(image)` is a `TextRenderer` that draws the formula's run lower (`InlineFormulaBaselines`), found by its size, with `displayPadding` for what lands under the line; only on messages that hold a formula, since any custom `TextRenderer` made a long paragraph about 2.5 times as slow to draw. A pixel test through `ImageRenderer` (an upright `H` in front of the formula against the words' `H`) caught the ignored baseline before any screenshot did.
 
 ## Live-view invalid token: `URLComponents.fragment` double-encodes percent (2026-11-04, #1498)
 
@@ -2298,6 +2336,8 @@ Formulas / diagrams (`MarkdownRenderer`, `docs/apple/ios.md` ("Math and diagrams
 
 - **Content-rule `url-filter` does not support |**: `^(about|data):` fails whole-list compilation, silently through `try?`, falling back to Cannot isolate networking. Use one `ignore-previous-rules` per protocol.
 - **`loadHTMLString(_, baseURL: nil)` uses `applewebdata://…`, not about:**: about-only rules / navigation checks block the page itself. Supply `about:blank` `baseURL` and allow both protocols.
+- **A page loaded at about:blank cannot run a script that builds it (2026-12-22, #38241)**: with scripts on, `fetch("data.json")`, `img.src = "shots/a.png"` and a module's relative `import` resolve against `about:blank` and never reach the computer, and `localStorage` throws (an opaque origin), so a page that builds its tables from a JSON file beside it stays empty while the top line says scripts and network are on. Inlining what the markup names (`HTMLResources`) cannot cover what a script asks for at run time. The file preview now loads the page from its own `WKURLSchemeHandler` address (`persona-page://file/<path>`), which gives it an origin and answers relative reads from the page's folder; a `data:` module script would break its own relative imports, so module scripts are not inlined. Answer a `WKURLSchemeTask` only while it is still open: after `stop` it must not be answered.
+- **Switches kept on a page's model reset with it**: Refresh and reopening build a new `FileViewerModel`, so the scripts / network choice went back to off; a choice the user makes for a file belongs in a store keyed by the file (`HTMLPreviewChoices`), read when the file loads.
 
 ## Token / key fields trigger Save Password? despite oneTimeCode (2026-11-04, #1512)
 
@@ -2989,6 +3029,28 @@ HTTP failures live in `Shared/APIClient.swift`, not PersonaKit's model-response 
   `.soft` draws `soft` over the same region. A header counted as floating while it is not stuck therefore takes the film down to it.
 - So a title with a `Menu` and nothing under it is a row, not a section header (Done's title in `InboxView`; it never stuck anyway).
   `InboxScrollEdgeTests` measures both the rows and that title. Look for the region in the lldb dump first when a list blurs as a whole.
+- The film can outlive what it covered (2026-12-20). Reported from an iPhone (TestFlight): after scrolling Collapsed (by source) and
+  Clear All from a stuck group title, the film and its hairline, about three quarters down the screen, stayed over the empty page
+  (section bar, chips, empty state). The iOS 27.0 simulator never drew it (Separate and Tab Bar layouts, light and dark, the group
+  title's menu and the section's button): read with lldb, its top edge was back to the bar's 156 pt at alpha 0 after the clear. The
+  edge is the list's own (`UIKit.ScrollEdgeEffectView` under `UpdateCoalescingCollectionView`): the same view lives on through a clear
+  and pull to refresh, and only a rebuilt list (History and back, a relaunch) has a new one, so `InboxView` gives the list a new
+  identity whenever it empties. A group title drew as light with a plain `Button` in place of its `Menu` (0.231 both ways), so a title's
+  contrast is no proxy for the edge there. The probe: a run-lock ticket attaches `xcrun lldb -p` to the app while the UI test waits on
+  a file and dumps `[[[UIApplication sharedApplication] keyWindow] recursiveDescription]`.
+- Rows left do not save it either (2026-12-21, #36577). From an iPhone on a build with that rebuild: two group titles' Mark All Seen,
+  rows still listed, and the film covered the page from under the search field to a hairline above the toast; the two group
+  titles left (each with its `Menu`) were drawn sharp over it, FYI's own title (a plain button) under it. Read the edge's model,
+  not only its frame: the edge view's `_ivarDescription` names its `elementModel` (`PocketElementModel`), and
+  `expr -l objc -O -- (id)<model>` prints `elementCount`, `elementsByStyle` and `cachedRegion`, its `_ivarDescription` each
+  element's view and screen rect. With a group title stuck the iOS 27.0 simulator registered three floating elements: the
+  title's content and two from inside its `Menu`'s UIKit button (`HostingUIButton`: the words and the chevron). After each batch
+  it dropped them (the window's inset left, the edge back to 156 pt at alpha 0) while the cleared titles stayed in the
+  collection view as hidden header cells still holding those views; the iPhone kept the film, so the device keeps something
+  the simulator drops (inferred: the simulator never draws it). So a list title holds no `Menu` (its choices are the page's dialog: the stuck title then
+  registers its content and its button, both in the header cell), and every batch from the list rebuilds it, as History and
+  back did on the iPhone. Rebuilt, the probe reads a new edge view and model each time. Addresses get reused after a rebuild
+  (the new collection view can take the old one's), so compare the edge view and its model, not the collection view alone.
 
 ## Rolling recording
 
@@ -3855,3 +3917,21 @@ Live Activity for calls: the Dynamic Island there is the system's call, not an a
   head hidden under the video stayed a second "Interrupt Voice" button beside the box's own (the real-path UI test's tap
   found two). What held: one element decided with the pictures over the whole box, the box's contents hidden as a whole,
   and the inner button losing its button trait (`accessibilityRemoveTraits(.isButton)`) and taking its own identifier.
+
+## An extension page cannot attest to a tap (#31301)
+
+An isolated WebKit content world can see the DOM event that page scripts see, while keeping its native message
+handler private. Check the trusted click in that world during dispatch and spend it once. A Boolean in the guest
+message or a recent timestamp would let a scripted action claim the same tap. Exercise both sides with a real
+XCTest tap on the page and a scripted `button.click()` that must never reach the action endpoint.
+
+## iOS Settings has no Notifications switch until the app asks (2026-12-15)
+
+iOS Settings › Persona shows no Notifications row until the app has called `requestAuthorization` once. A page that
+treated `.notDetermined` like `.denied` said notifications were off and deep-linked to iOS Settings, where there was
+nothing to turn on; once the main screen's ask was closed, nothing could show the system's prompt any more. Treat never
+asked apart from denied everywhere: the page offers Turn On (`NotificationSettingsView.permissionCard`), Background Push
+says Not Turned On, and the main screen shows no outage notice (`PushHealth.status`). Read the push route only once the
+device has registered (`PushRegistrar.refreshRoute` waits for an APNs token and no registration on its way): a
+never-asked device has none, and the read records a missing route that shows as an outage the moment the user allows.
+The first Allow also forgets a missing route read before, which an older version's Settings page wrote.

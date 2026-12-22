@@ -5,6 +5,7 @@
  * Want routing for `EntryAbility.receiveWant()`.
  */
 
+import { conflictingCardUris, parseCardUri, validCardId } from './CardRoutes.ts';
 import { parseShortcutWant, resolveShortcutRoute } from './NativeShortcuts.ts';
 
 export const SHORTCUT_ACTION_OPEN_CHAT: string = 'persona.shortcut.OPEN_CHAT';
@@ -28,7 +29,8 @@ export type HomeShortcutRouteDest =
   | 'machines'
   | 'recording'
   | 'dictate'
-  | 'search';
+  | 'search'
+  | 'meetings';
 
 export interface HomeShortcutRoute {
   dest: HomeShortcutRouteDest;
@@ -37,6 +39,7 @@ export interface HomeShortcutRoute {
   machine: string;
   session: string;
   todoId: string;
+  meetingId: string;
   autoStart: boolean;
   source: 'shortcut' | 'widget';
 }
@@ -72,7 +75,8 @@ export interface ShortcutVisibilityItem {
 const SENSITIVE_SHORTCUT_PATTERNS: readonly RegExp[] = [
   /\bBearer\s+[A-Za-z0-9._\-]{8,}/i,
   /\bsk-[A-Za-z0-9_\-]{8,}/i,
-  /\b(?:token|password|secret|apikey|api_key|cookie)\s*[:=]\s*\S+/i,
+  /\b(?:ghp|gho|github_pat)_[A-Za-z0-9_]{8,}/i,
+  /["']?(?:token|password|pwd|passcode|secret|apikey|api_key|access_token|refresh_token|client_secret|cookie)["']?\s*[:=]\s*\S+/i,
   /https?:\/\/[^/\s:@]+:[^/\s@]+@/i,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/i
 ];
@@ -109,15 +113,6 @@ function sanitizeTitle(raw: Object | string | undefined, maxLen: number = 48): s
   return clean.slice(0, maxLen - 1).trimEnd() + '…';
 }
 
-function readBoolParam(raw: Object | undefined): boolean {
-  if (typeof raw === 'boolean') return raw;
-  if (typeof raw === 'string') {
-    const lowered = raw.trim().toLowerCase();
-    return lowered === '1' || lowered === 'true' || lowered === 'yes';
-  }
-  return false;
-}
-
 function makeRoute(dest: HomeShortcutRouteDest, source: 'shortcut' | 'widget'): HomeShortcutRoute {
   return {
     dest: dest,
@@ -126,6 +121,7 @@ function makeRoute(dest: HomeShortcutRouteDest, source: 'shortcut' | 'widget'): 
     machine: '',
     session: '',
     todoId: '',
+    meetingId: '',
     autoStart: false,
     source: source
   };
@@ -284,9 +280,33 @@ export function computeShortcutVisibilityPlan(
 export function parseHomeLaunchWant(
   wantAction: string | undefined,
   parameters: Record<string, Object> | undefined,
-  recentChats: readonly RecentChatShortcutItem[] = []
+  recentChats: readonly RecentChatShortcutItem[] = [],
+  verifyQuickRecord?: () => boolean,
+  wantUri: string = ''
 ): HomeShortcutRoute | undefined {
   const params = parameters || {};
+  if (conflictingCardUris(wantUri, params)) return undefined;
+
+  const cardUri = params['personaCardUri'] ?? params['uri'] ?? params['deep_link'];
+  if (params['personaCardUri'] !== undefined || (typeof cardUri === 'string' && cardUri.startsWith('persona://open/widget'))) {
+    if (typeof cardUri !== 'string' || params['personaWidgetDest'] !== undefined || params['personaShortcutAction'] !== undefined ||
+      params['personaShortcut'] !== undefined || params['personaDest'] !== undefined ||
+      (params['uri'] !== undefined && params['uri'] !== cardUri) || (params['deep_link'] !== undefined && params['deep_link'] !== cardUri)) return undefined;
+    const parsed = parseCardUri(cardUri, 'widget');
+    if (!parsed) return undefined;
+    for (const key of ['profile', 'manager', 'meetingId', 'todoId', 'machine', 'session', 'autoStart', 'dest', 'personaTodoId']) {
+      if (params[key] !== undefined) return undefined;
+    }
+    // The separate FormKit action is never derived from a public URI. EntryAbility verifies the caller.
+    const autoStart = parsed.dest === 'recording' && cardUri.startsWith('persona://open/widget/QuickRecordWidget?') &&
+      params['personaWidgetAction'] === 'quick_record' &&
+      params['personaCardUri'] === cardUri && params['uri'] === undefined && params['deep_link'] === undefined &&
+      params['personaXiaoYiUri'] === undefined && !wantAction?.startsWith('persona.shortcut.') && verifyQuickRecord?.() === true;
+    return { dest: parsed.dest, profile: parsed.profile, manager: parsed.manager, machine: parsed.machine,
+      session: parsed.session, todoId: parsed.todoId, meetingId: parsed.meetingId, autoStart: autoStart, source: 'widget' };
+  }
+  if (params['personaWidgetDest'] !== undefined && (cardUri !== undefined || params['personaShortcut'] !== undefined ||
+    params['personaShortcutAction'] !== undefined || wantAction?.startsWith('persona.shortcut.'))) return undefined;
 
   // 1. Legacy Wave 17 `personaShortcut` parameter
   const legacyId = parseShortcutWant(params);
@@ -305,7 +325,8 @@ export function parseHomeLaunchWant(
     }
     if (rawAction === SHORTCUT_ACTION_QUICK_RECORD) {
       const route = makeRoute('recording', 'shortcut');
-      route.autoStart = true;
+      route.autoStart = cardUri === undefined && params['personaXiaoYiUri'] === undefined &&
+        wantAction === SHORTCUT_ACTION_QUICK_RECORD && verifyQuickRecord?.() === true;
       return route;
     }
     if (rawAction === SHORTCUT_ACTION_OPEN_TODOS) {
@@ -355,6 +376,13 @@ export function parseHomeLaunchWant(
   // 3. Multi-card FormKit widget `router` Want (`personaWidgetDest`)
   const widgetDest = sanitizeId(params['personaWidgetDest']);
   if (widgetDest) {
+    if (widgetDest !== params['personaWidgetDest']) return undefined;
+    const profile = params['profile'];
+    if ((typeof profile !== 'string' || !profile.trim()) && (params['manager'] || params['machine'] ||
+      params['session'] || params['meetingId'] || params['todoId'] || params['personaTodoId'])) return undefined;
+    for (const key of ['profile', 'manager', 'machine', 'session', 'meetingId', 'todoId', 'personaTodoId']) {
+      if (!validCardId(params[key], key)) return widgetDest === 'meetings' ? makeRoute('meetings', 'widget') : undefined;
+    }
     if (
       widgetDest === 'assistant' ||
       widgetDest === 'new_chat' ||
@@ -364,11 +392,18 @@ export function parseHomeLaunchWant(
       widgetDest === 'machines' ||
       widgetDest === 'recording' ||
       widgetDest === 'dictate' ||
-      widgetDest === 'search'
+      widgetDest === 'search' ||
+      widgetDest === 'meetings'
     ) {
       const route = makeRoute(widgetDest, 'widget');
-      route.todoId = sanitizeId(params['personaTodoId'] || params['todoId']);
-      route.autoStart = readBoolParam(params['autoStart']);
+      if (widgetDest === 'todos') route.todoId = sanitizeId(params['personaTodoId'] || params['todoId']);
+      route.profile = sanitizeId(params['profile']);
+      route.manager = sanitizeId(params['manager']);
+      route.meetingId = widgetDest === 'meetings' ? sanitizeId(params['meetingId']) : '';
+      if (widgetDest === 'meetings' && !route.meetingId) {
+        route.profile = '';
+        route.manager = '';
+      }
       return route;
     }
     if (widgetDest === 'session') {
@@ -396,11 +431,13 @@ export function parseHomeLaunchWant(
 export function encodeHomeShortcutRoute(route: HomeShortcutRoute): string {
   const payload: Record<string, Object> = {};
   payload['dest'] = route.dest;
+  if (route.source === 'widget') payload['cardRoute'] = true;
   if (route.profile) payload['profile'] = route.profile;
   if (route.manager) payload['manager'] = route.manager;
   if (route.machine) payload['machine'] = route.machine;
   if (route.session) payload['session'] = route.session;
   if (route.todoId) payload['todoId'] = route.todoId;
+  if (route.meetingId) payload['meetingId'] = route.meetingId;
   if (route.autoStart) payload['autoStart'] = true;
   return JSON.stringify(payload);
 }

@@ -3,7 +3,6 @@ package hub
 import (
 	"cmp"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/webpush"
@@ -87,7 +87,7 @@ func (h *Hub) notifyDoneUnder(owner, kind, machineID, machine, sessionID, title,
 	if !h.sessionHiddenFromExtensions(machineID, sessionID) { // only of a session the extensions are shown (extension_private.go)
 		h.emitToExtensions(owner, "agent.finished", map[string]any{"machine_id": machineID, "machine": machine, "session_id": sessionID, "title": title})
 	}
-	policy.manager, policy.title, policy.body = owner, title, text
+	policy.manager, policy.machineID, policy.sessionID, policy.title, policy.body = owner, machineID, sessionID, title, text
 	out := h.notifyAcrossTransports(owner, kind, build, policy, collapseID, card, wants)
 	if policy.scheduledBriefing && out.held == "" {
 		out.gradingBasis = assistantwire.GradingBasisScheduledBriefing
@@ -105,15 +105,16 @@ func (h *Hub) notifyAcrossTransports(owner, kind string, build localized, policy
 		}
 	}
 	fn, quiet := wants.fn(), wants.quiet()
-	selected, reachable, held, tracker := h.push.sendFromPolicyTracked(owner, policy, build, collapse, fn, quiet, nil, sent, true, h.pushZeroAccepted)
-	return h.finishNotify(owner, kind, build, fn, quiet, selected, reachable, held, tracker)
+	selected, reachable, held, tracker, burstRes := h.push.sendFromPolicyTracked(owner, policy, build, collapse, fn, quiet, nil, sent, true, h.pushZeroAccepted)
+	return h.finishNotify(owner, kind, build, fn, quiet, selected, reachable, held, tracker, burstRes)
 }
 
-func (h *Hub) finishNotify(owner, kind string, build localized, fn func(NotifyPrefs) bool, quiet quietRule, selected, reachable int, held string, tracker *pushDeliveryTracker, features ...string) pushOutcome {
+func (h *Hub) finishNotify(owner, kind string, build localized, fn func(NotifyPrefs) bool, quiet quietRule, selected, reachable int, held string, tracker *pushDeliveryTracker, burstRes pushburst.Reservation, features ...string) pushOutcome {
 	var ws wsReach
 	if held == "" {
 		ws = h.notifyWSFrom(owner, kind, build, fn, quiet, features...)
 		tracker.setLiveDelivered(ws.liveDelivered)
+		h.push.settleBurst(burstRes, selected+ws.selected > 0)
 	}
 	return pushOutcome{devices: selected + ws.selected, reachable: reachable + ws.reachable, kept: ws.kept, held: held}
 }
@@ -123,13 +124,7 @@ func managerPushCollapseID(manager, id string) string {
 	if id == "" {
 		return ""
 	}
-	manager = cmp.Or(manager, assistantwire.AssistantID)
-	sum := sha256.New()
-	sum.Write([]byte("push\x00"))
-	sum.Write(binary.AppendUvarint(nil, uint64(len(manager))))
-	sum.Write([]byte(manager))
-	sum.Write([]byte(id))
-	return "push:" + hex.EncodeToString(sum.Sum(nil)[:16])
+	return pushburst.CollapseID("push", cmp.Or(manager, assistantwire.AssistantID), id)
 }
 
 func (h *Hub) notifyReplyFor(owner, notificationID, machineID, machine, sessionID, title, text, key string) string {
@@ -213,9 +208,19 @@ func (h *Hub) notifyInteractionFor(owner, notificationID string, ix proto.Intera
 	} else {
 		fn = alertWanted(fn, linkCovered && h.linkDesktopOnline(owner))
 	}
+	var claim pushburst.ScreenReservation
+	if h.push != nil && pushburst.SynthesizedScreen(ix) {
+		var ring bool
+		claim, ring = h.push.burst.ReserveScreen(h.push.now(), owner, ix, level)
+		only = func(Device) bool {
+			current, ok := h.pendingInteraction(ix.ID)
+			return ring && ok && current.CreatedAt.Equal(ix.CreatedAt)
+		}
+	}
 	policy := pushPolicy{kind: assistantwire.NotifyInput, level: level, relatedKey: key, notificationID: notificationID, title: summary, depth: depth, track: track, gateClass: gateClass}
-	selected, reachable, held, tracker := h.push.sendCardTracked(owner, policy, build, ix.ID, fn, quiet, only, true, h.pushZeroAccepted)
-	return h.finishNotify(owner, "interaction", build, fn, quiet, selected, reachable, held, tracker, features...)
+	selected, reachable, held, tracker, burstRes := h.push.sendCardTracked(owner, policy, build, ix.ID, fn, quiet, only, true, h.pushZeroAccepted)
+	claim.Settle(selected > 0)
+	return h.finishNotify(owner, "interaction", build, fn, quiet, selected, reachable, held, tracker, burstRes, features...)
 }
 
 // notifyWSFrom applies per-device preferences to sockets, offline rings and Web Push.

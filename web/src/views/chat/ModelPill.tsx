@@ -12,15 +12,15 @@
 // (#5033): the same pill over what the assistant's computer can run Persona chats on, its panel saying whether the chat
 // follows the default.
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode, type Ref } from "react";
-import { ComposerLayout } from "./composer-layout/host";
+import { ComposerLayout } from "../shell/chat/composer-layout/host";
 import { catalogSnapshot, subscribeCatalogs, t } from "../../i18n";
 import { agentName } from "../../lib/agent-kind";
-import { onModelPicker, requestModelPicker, sessionLauncher } from "../../lib/model-switch";
-import { effortVariantBase, withoutEffortQualifier } from "../../lib/launcher-models";
+import { onModelPicker, requestModelPicker, sessionLauncher, type ModelPickerIntent } from "../../lib/model-switch";
+import { effortVariantBase, withoutEffortQualifier } from "../../lib/launcher-model-reads";
 import { effortTitle } from "../../lib/session-actions";
 import { dropPick, launcherOffered, pickServiceTier, usePickedEffort, usePickedLauncher, usePickedModel, usePickedServiceTier, usePickedStartMachine } from "../../lib/assistant-chat";
 import { isBackgroundSupervisor } from "../../lib/background-supervisor";
-import { launcherTitle } from "../../lib/provider-names";
+import { launcherTitle } from "../../lib/provider-titles";
 import { executionMachineId } from "../../lib/mesh";
 import { ASSISTANT_MODEL_PICK_FEATURE, ASSISTANT_START_SERVICE_TIER_FEATURE, assistantModelHost, assistantPickKey, assistantPillView, assistantSetup, canonicalLauncher, findAssistantLauncher, isExternalAssistantLauncher, resolveSpaceDispatchDefault, type AssistantChat } from "../../lib/assistant-models";
 import type { TrackDispatchDefaults } from "../../lib/tracks";
@@ -32,8 +32,9 @@ import {
 import { turnErrorFix, type TurnFix } from "../../lib/readiness";
 import { launchModelForSession } from "../../lib/new-agent";
 import { speedId, startSpeedTier } from "../../lib/session-speed";
+import { LazyComposerQuotaRing } from "./LazyComposerQuotaRing";
 import { getSession, hubHas, useStore } from "../../lib/store";
-import { CODEX_ULTRA, ultracodeOn } from "../../lib/ultracode";
+import { CODEX_ULTRA, ultracodeOn } from "../../lib/ultracode-reads";
 import type { AssistantInfo, Session } from "../../lib/types";
 import { cx, Spinner, toast } from "../../ui/atoms";
 import { Icon } from "../../ui/icons";
@@ -45,7 +46,7 @@ import { UltraMark } from "./Ultracode";
 // the panel (and what it is built from) loads on the pill's first tap, not with every chat's composer
 const SessionModelPanel = lazyOverlay(() => import("./SessionModelPanel").then((m) => m.SessionModelPanel));
 
-function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
+export function pillDisplayName({ model, effort, engine }: PillSetup): string | undefined {
   if (!model || !effort) return model;
   // Before the catalog arrives, Antigravity can report only the variant ID and its effort: by its id
   // ("gemini-3-pro-high") or by its name for people ("Gemini 3 Pro High", #26534), the effort is said once.
@@ -127,15 +128,18 @@ export function ModelPill({
     const provider = x.launcherName || x.provider;
     return [engine, pillDisplayName(x) ?? name, provider && provider !== engine ? provider : "", x.effort && effortTitle(x.effort), pillSpeedLabel(x.speed)].filter(Boolean).join(" · ");
   };
+  // a model picked while the Agent works waits for its turn to end (pending_model), not for the next message
   const title = pending
-    ? t("chat-modelpill.current_and_next", { current: describe(current), next: describe(pending) })
+    ? t(pending.queued ? "chat-modelpill.current_and_queued" : "chat-modelpill.current_and_next", { current: describe(current), next: describe(pending) })
     : [describe(current), failed && !unknown ? t("chat-modelpill.failed") : ""].filter(Boolean).join(" · ");
   const short = pillShortName(name);
   const effort = effortTitle(shown.effort);
   // An explicit Agent launcher matches the panel even across engines; other pills keep the existing pending label.
-  const target = launcher || (pending ? (pending.engine !== current.engine ? agentName(pending.engine, pending.engineLabel) : pending.provider) : "");
+  const target = launcher || (pending && !pending.queued ? (pending.engine !== current.engine ? agentName(pending.engine, pending.engineLabel) : pending.provider) : "");
   const label = t(
-    pending
+    pending?.queued
+      ? (effort ? "chat-modelpill.aria_queued_effort" : "chat-modelpill.aria_queued")
+      : pending
       ? (effort ? "chat-modelpill.aria_pending_effort" : "chat-modelpill.aria_pending")
       : (effort ? "chat-modelpill.aria_effort" : "chat-modelpill.aria"),
     { agent: target, model: !pending && launcher ? `${launcher} · ${name}` : name, effort },
@@ -150,7 +154,7 @@ export function ModelPill({
       <span aria-hidden data-pill-engine={shown.engine} className="mr-1 flex shrink-0 items-center @max-[520px]/composer:scale-[0.933]">
         <ProviderMark engine={shown.engine} label={shown.engineLabel} className={failed && !unknown ? "text-red" : "text-ink-2"} />
       </span>
-      {!compact && (launcher || pending) && (
+      {!compact && (launcher || (pending && !pending.queued)) && (
         <>
           <span data-pill-target title={target} className={cx("max-w-[96px] truncate text-ink-3", launcher ? "min-w-[3ch] shrink" : "shrink-0 @max-[600px]/composer:hidden")}>{target}</span>
           <span aria-hidden className={cx("shrink-0 text-ink-3", !launcher && "@max-[600px]/composer:hidden")}>·</span>
@@ -272,12 +276,14 @@ export const AgentModelPill = memo(function AgentModelPill({ session }: { sessio
   }, [namesLauncher, mid, scope]);
 
   const launchers = machineLauncherList(mid);
-  const waiting = pendingView(session, (name) => modelList(mid, name));
-  const pending = waiting ? { ...waiting, launcherName: launcherTitle(waiting.provider, launchers) } : null;
+  // the session's own launcher is read on its host (a model that waits for the turn is named from that list)
+  const waiting = pendingView(session, (name) => (name === own ? modelList(mid, own, undefined, ownHost) : modelList(mid, name)));
+  const pending = waiting ? { ...waiting, launcherName: !waiting.queued || session.launcher ? launcherTitle(waiting.provider, launchers) : undefined } : null;
   if (!opens && !view.model) return null;
   const workflow = ultracodeOn(session) ? {} : view.engine === "codex" && session.effort === CODEX_ULTRA ? { label: t("ultracode.codex_ultra_title"), title: t("ultracode.codex_ultra_title") } : undefined;
   return (
     <>
+      {opens && <LazyComposerQuotaRing machineId={mid} selection={pending ?? view} />}
       <ModelPill
         current={{ ...view, launcherName: session.launcher ? launcherTitle(session.launcher, launchers) : undefined }}
         pending={pending}
@@ -321,7 +327,7 @@ export function useAssistantTurnFix(session: Session | undefined, on: boolean): 
     // the four dimensions' last working setup (#17368); the hub says when it keeps none
     fix.restore = {
       label: t("chat-modelpill.restore_last_good"),
-      run: () => void import("../../lib/execution-restore").then((m) => m.restoreLastGood(getSession(mid, sid) ?? session)),
+      run: () => void import("../../lib/execution-restore").then((m) => m.restoreLastGood(getSession(mid, sid) ?? session, assistantPickerKey(mid, sid))),
     };
   }
   if (kept && session.model_pick) {
@@ -467,12 +473,16 @@ export const AssistantModelPill = memo(function AssistantModelPill({
     });
   }, [mid, scope, catalogLauncher, realCatalogLauncher, modelHost, useDefaultManager]);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [intent, setIntent] = useState<ModelPickerIntent>();
   const button = useRef<HTMLButtonElement>(null);
-  const close = useCallback(() => setAnchor(null), []);
+  const close = useCallback(() => { setAnchor(null); setIntent(undefined); }, []);
   useEffect(close, [close, scope]);
   // a model error's "Fix it" opens it (useAssistantTurnFix): the chat's own pick, not a new provider
   const sid = session?.session_id;
-  useEffect(() => (sid && logicalMid ? onModelPicker(assistantPickerKey(logicalMid, sid), () => setAnchor(button.current)) : undefined), [logicalMid, sid]);
+  useEffect(() => (sid && logicalMid ? onModelPicker(assistantPickerKey(logicalMid, sid), request => {
+    setIntent(request);
+    setAnchor(button.current);
+  }) : undefined), [logicalMid, sid]);
   const shown = Boolean(anchor) && Boolean(mid);
   // every list again behind the one shown, once per opening
   useEffect(() => {
@@ -501,9 +511,12 @@ export const AssistantModelPill = memo(function AssistantModelPill({
   const workflow = view.engine === "codex" && view.effort === CODEX_ULTRA ? { label: t("ultracode.codex_ultra_title"), title: t("ultracode.codex_ultra_title") } : undefined;
   return (
     <>
+      <LazyComposerQuotaRing machineId={mid} selection={pendingSwitch ?? { ...view, provider: catalogLauncher }} />
       <ModelPill current={view} pending={pendingSwitch} loading={view.loading} failed={view.failed} open={Boolean(anchor)} onOpen={(el) => setAnchor((a) => (a ? null : el))} onPreload={preloadPanel} workflow={workflow} buttonRef={button} />
       {shown && anchor && (
         <AssistantModelPanel
+          key={`${mid}:${intent?.launcher ?? ""}`}
+          intent={intent}
           chat={chat}
           pendingSwitch={pendingSwitch}
           onSwitchRequested={(target) => setRequest({ source, target })}

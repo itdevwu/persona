@@ -129,8 +129,7 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 	// A delayed tool call or scheduled completion must not copy a deleted
 	// transcript into a new or existing Inbox row. Keep the check and save
 	// together with respect to deletion, while preserving already saved rows.
-	s.conversationWrites.RLock()
-	defer s.conversationWrites.RUnlock()
+	defer s.conversationGuard.HoldRead()()
 	if err := s.conversationAvailable(ctx, machine, session); err != nil {
 		return inboxPosted{}, err
 	}
@@ -175,12 +174,17 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 		if a.folder != "" {
 			row.Folder, row.FolderBy, row.FolderOf = a.folder, FolderByUser, ""
 		}
+		if row.DoneAt != nil {
+			row.detachTurn()
+			row.retireTurn(false)
+		}
 		row.DoneAt, row.DoneBy, row.Read = nil, "", false
 		b.noteReceived(row, prev, said)
 		row.Summary, row.Body, row.TriagedBy, row.Urgent = summary, body, "rules", false
 		b.noteTriaged(row)
 		b.applyPolicyTier(row)
 	}
+	syncExtRuleVis(ctx, s)
 	writeCtx := context.WithValue(ctx, inboxPostConversation{}, [2]string{machine, session})
 	failed := s.saveInboxPrepared(writeCtx, []*InboxItem{it}, func(row *InboxItem) *InboxItem {
 		// Saving is serialized before selecting the target, so concurrent posts
@@ -210,8 +214,9 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 			if b.items[it.ID] != nil {
 				return
 			}
-			b.items[it.ID] = it
-		} else if b.items[it.ID] == live && reflect.DeepEqual(*live, before) {
+			b.publishItem(it.ID, it)
+		} else if b.items[it.ID] == live && live.timing == before.timing && reflect.DeepEqual(*live, before) {
+			// The identity check above keeps reflection out of distinct live timers.
 			*live = *it // publish the exact committed snapshot when no concurrent edit needs rebasing
 		} else if b.items[it.ID] == live {
 			// Rebase the committed post on the live item: notes added while IO
@@ -252,6 +257,7 @@ func (s *Service) postToInbox(ctx context.Context, machine, session string, a in
 // while the post's IO was pending (latest differs from before) stays the live row's; otherwise live keeps what the
 // post's apply gave it. A new unexported field of InboxItem belongs here (TestInboxPostRebaseCoversUnexportedFields).
 func rebaseInboxBookkeeping(live, before, latest *InboxItem) {
+	live.timing = latest.timing // Posting never starts a draft. The next version check retires a stale observation.
 	if !reflect.DeepEqual(latest.externalMoves, before.externalMoves) {
 		live.externalMoves = latest.externalMoves
 	}

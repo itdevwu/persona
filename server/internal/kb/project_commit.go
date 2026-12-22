@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"strings"
-	"time"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/prompts"
 )
@@ -47,12 +47,29 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 		prompts.RenderKBProjectInput(currentInput.KBProjectInput) != prompts.RenderKBProjectInput(input.KBProjectInput) {
 		return nil
 	}
+	if input.reuseSummary {
+		if !canReuseProject(current, input) {
+			return nil
+		}
+		reuseProjectSummary(current, input)
+		if err = s.writeProjectReplayMetadata(current); err != nil {
+			return err
+		}
+		metadataChanged = true
+		return nil
+	}
 	wroteOneLine := oneLine(d.OneLine) != "" && !taggingFieldLocked(&current.Tagging, "one_line")
 	if wroteOneLine {
 		current.OneLine = oneLine(d.OneLine)
 	}
 	if d.Goal != "" && !taggingFieldLocked(&current.Tagging, "goal") {
 		current.Goal = oneLine(d.Goal)
+	}
+	if role := []rune(oneLine(d.MyRole)); len(role) > 0 && !taggingFieldLocked(&current.Tagging, "my_role") {
+		if len(role) > 80 {
+			role = role[:80]
+		}
+		current.MyRole = string(role)
 	}
 	if (d.Kind == "short" || d.Kind == "long") && !taggingFieldLocked(&current.Tagging, "project_kind") {
 		current.Kind = d.Kind
@@ -63,7 +80,7 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 		current.Status = d.Status
 	}
 	protected := current.Tagging
-	now := time.Now().UTC()
+	now := e.now().UTC()
 	applyTags(&current.Tagging, d.Importance, int(d.Relevance), d.Tags, now)
 	if taggingFieldLocked(&protected, "importance") {
 		current.Importance = protected.Importance
@@ -77,12 +94,18 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 	if kw := cleanKeywords(d.Keywords); len(kw) > 0 && !taggingFieldLocked(&current.Tagging, "keywords") {
 		current.Keywords = kw
 	}
-	current.Dirty = false
-	current.Updated = now
+	current.Dirty, current.RefreshAsked = false, false
+	current.Updated, current.RewrittenAt = now, now
 	summary := input.Summary
 	if strings.TrimSpace(d.Summary) != "" && !taggingFieldLocked(&current.Tagging, "summary") {
 		path := s.path(KindProject, current.Slug, "summary.md")
-		next := []byte(strings.TrimSpace("# "+current.Name+"\n\n"+stripLeadingH1(d.Summary)) + "\n")
+		body := stripLeadingH1(d.Summary)
+		limit := projectSummaryLimit(current.Kind)
+		if size := utf8.RuneCountInString(body); size > limit {
+			e.logf("event=project_summary_truncated project=%q kind=%q runes=%d limit=%d", current.Slug, current.Kind, size, limit)
+			body = clip(body, limit-1) // Reserve one rune for the ellipsis.
+		}
+		next := []byte(strings.TrimSpace("# "+current.Name+"\n\n"+body) + "\n")
 		old, _, err := readRegularFileStrict(path)
 		if err != nil {
 			return err
@@ -100,7 +123,11 @@ func (e *Engine) commitProject(snapshot *Project, input projectInput, d projectD
 			}
 		}
 		summary = string(next)
+		current.SummaryOrigin = OriginAgent
 		current.recordProjectField("summary", summary, "persona", "kb.project", &input)
+		rec := current.FieldCoverage["summary"]
+		rec.EffectiveInputHash = effectiveProjectInput(current, input, summary)
+		current.FieldCoverage["summary"] = rec
 	}
 	if wroteOneLine {
 		current.recordProjectField("one_line", current.OneLine, "persona", "kb.project", &input)

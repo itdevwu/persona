@@ -127,11 +127,15 @@ var runningPIDsFrom = 200 // a variable so tests can take the list for a few fil
 // read again only once it changed (claudefiles.go). Most files there are left by claudes that exited; on Linux those
 // whose pid no process has are passed over by name (runningPIDs), so a pass costs what the running claudes cost.
 func (n *Node) liveClaudes() []claudeProc {
+	return n.liveClaudesInDirs(n.existingClaudeDirs())
+}
+
+func (n *Node) liveClaudesInDirs(configDirs []string) []claudeProc {
 	n.liveClaudeScans.Add(1)
 	var out []claudeProc
 	seen := map[int]bool{}
 	var dirs []string
-	for _, dir := range n.existingClaudeDirs() {
+	for _, dir := range configDirs {
 		dirs = append(dirs, filepath.Join(dir, "sessions"))
 	}
 	names := make([][]string, len(dirs))
@@ -185,7 +189,7 @@ func (n *Node) liveClaudesIn(pass *codexListPass) []claudeProc {
 		return n.liveClaudes()
 	}
 	if !pass.liveClaudesSet {
-		pass.liveClaudes = n.liveClaudes()
+		pass.liveClaudes = n.liveClaudesInDirs(n.existingClaudeDirsIn(pass))
 		pass.liveClaudesSet = true
 	}
 	return pass.liveClaudes
@@ -302,10 +306,10 @@ func desktopEntrypoint(entrypoint string) bool {
 	return strings.HasPrefix(entrypoint, "claude-desktop")
 }
 
-// openElsewhereRefusal is the refusal for a resume of a session open in another client, nil when none has it open.
-// Its words name no device: the send may have come from the phone, the web or a computer.
-func (n *Node) openElsewhereRefusal(id string) error {
-	pid, where, ok := n.claudeOpenElsewhere(id)
+// openElsewhereRefusal is the refusal for a resume of a session open in another client, nil when none has it open,
+// passing over the processes in excludePids (claudeOpenElsewhereExcept). Its words name no device.
+func (n *Node) openElsewhereRefusal(id string, excludePids ...int) error {
+	pid, where, ok := n.claudeOpenElsewhereExcept(id, excludePids...)
 	if !ok {
 		return nil
 	}
