@@ -1081,10 +1081,10 @@ func (h *Manager) CallTool(ctx context.Context, machine, session, name string, a
 		}
 		return h.callWorkspace(ctx, asker{machine, session}, name, args, operation), true
 	}
-	if assistant && h.memoryWithheld(name) { // memory_sources.go
+	_, callerGuest, _ := connector.ToolCallScopeOf(ctx)
+	if (assistant || callerGuest) && h.memoryWithheld(name) { // memory_sources.go
 		return memoryWithheldResult(name), true
 	}
-	_, callerGuest, _ := connector.ToolCallScopeOf(ctx)
 	if h.connectors.Offers(name) && (assistant || h.connectors.ForAgents(name) || (callerGuest && h.connectors.ReadOnly(name))) {
 		if !assistant {
 			ctx = connector.WithoutOwnerCaller(ctx)

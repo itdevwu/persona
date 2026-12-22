@@ -412,10 +412,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 	if name == fileTransferTool { // Agents' and assistant conversations' alike (file_transfer.go)
 		return s.fileTransferToolCall(ctx, machine, session, args, assistant)
 	}
-	if name == expandEventTool {
-		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
-	}
-	if knowledge.IsFolderTool(name) && !assistant {
+	if name == expandEventTool || knowledge.IsFolderTool(name) && !assistant {
 		return s.logicalHistory().Tool(ctx, ToolCall{Name: name, Arguments: args, MachineID: machine, SessionID: session})
 	}
 	if slices.Contains(agentKnowledgeToolNames, name) {
@@ -424,19 +421,21 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		}
 		cfg := s.settings(ctx)
 		background := cfg.AgentBackgroundSearch != nil && *cfg.AgentBackgroundSearch
-		typed := (background || s.settings(ctx).NotesEnabled()) && s.agentKnowledgeDestination(ctx, machine)
+		typed := (background || cfg.NotesEnabled()) && s.agentKnowledgeDestination(ctx, machine)
 		return s.knowledge.AgentKnowledgeCall(ctx, name, args, typed, background)
 	}
 	callerSpace := s.agentCallerSpace(ctx, machine, session)
+	// Attach caller-space/guest policy so extmgr enforces it atomically with offer resolution (extmgr/serve.go),
+	// preventing a registry rebind from racing discovery-time lookup against dispatch authorization.
 	_, callerGuest, guestErr := s.guestOf(ctx, machine, session)
 	ctx = connector.WithToolCallScope(ctx, callerSpace == "" && !callerGuest && visitor == "", callerGuest)
 	extTool, extResult, extRefused := exttools.BeforeCall(s.ext, assistant, name, callerSpace)
 	if extRefused {
 		tooltelemetry.RecognizeTool(ctx, name)
-		return extResult
+		return extResult // NotOfferedResult is already an error result with the exact sentence
 	}
-	if s.ext != nil {
-		if s.ext.ConnectorTool(name) || extTool || name == secondopinionadapt.Alias {
+	if s.ext != nil { // the connectors', Cua's, ego's: ctx is the node's call (its caller going away withdraws a card)
+		if s.ext.ConnectorTool(name) || extTool || name == secondopinionadapt.Alias { // a connector or an extension mcp_tools call is told where it comes from (connector_context.go)
 			cc := s.connectorCallContext(ctx, session)
 			if assistant && machine != "" && session != "" && !s.isRoom(session) && guestErr == nil && !callerGuest && visitor == "" {
 				if !s.isBackgroundSession(ctx, session) && (ctx.Value(asideCallerKey{}) == nil || connector.WorkspaceOperation(name) == "") {
@@ -465,6 +464,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 		if delegated {
 			callerMachine = s.canonical(machine)
 		} else if name == "browser_fetch_download" {
+			// The file belongs on the machine running this turn. Approval still belongs to the logical conversation.
 			if caller, ok := ctx.Value(logicalhistory.LogicalAuthenticatedKey{}).(logicalhistory.LogicalAuthenticated); ok && caller.Machine == machine && caller.Session == session && caller.Current() {
 				callerMachine = caller.PhysicalMachine
 			}

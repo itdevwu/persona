@@ -1466,6 +1466,12 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		s.PrivateOutput = true
 	}
+	if claimsFeishuDocs(m) {
+		if ps.h == nil || !ps.h.trustedFeishuDocsExtension(ctx, p) {
+			return s, extension.ErrIdentity
+		}
+		s.PrivateOutput = true
+	}
 	if st := ps.stats.of(id); st != nil {
 		s.Observe = st
 	}
@@ -2082,6 +2088,9 @@ func (ps *extensions) remoteManifest(ctx context.Context, r extension.Remote) (*
 // addExtensionConnector registers a plugin's connector: built-in ones start switched off until the user turns them on,
 // installed ones on; the user's switches and settings apply.
 func (h *Manager) addExtensionConnector(ctx context.Context, c *proc.Conn, off bool) error {
+	if c.ID() == feishuDocsConnectorID && !h.trustedFeishuDocsConnector(ctx, c) {
+		return extension.ErrIdentity
+	}
 	ch := h.connectorChange(c.ID())
 	ch.mu.Lock()
 	defer ch.mu.Unlock()

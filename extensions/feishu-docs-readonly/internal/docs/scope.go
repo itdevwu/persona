@@ -3,7 +3,6 @@ package docs
 import (
 	"encoding/json"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,6 +20,8 @@ const (
 	ErrNotFound = "not_found"
 	// ErrAuthExpiredTag signals to the hub that the bearer token was rejected as expired/invalid so it may refresh or fail closed.
 	ErrAuthExpiredTag = "feishu_docs_auth_expired"
+	// ErrScopeMissingPrefix signals to the hub (for owner-side logging only) that a Feishu read failed due to missing user scope.
+	ErrScopeMissingPrefix = "feishu_docs_scope_missing:"
 	// ErrSanitizedAuth is the fixed sanitized error message returned when authorization is unavailable or fails.
 	ErrSanitizedAuth = "Feishu document access is temporarily unavailable. Please ask the group owner to check Feishu authorization."
 	// ErrTurnLimit is returned when the 7th document call is attempted in one turn.
@@ -195,21 +196,20 @@ func TruncateRunes(s string, maxRunes int) (string, bool) {
 	return s, false
 }
 
-var (
-	untrustedCloseRe = regexp.MustCompile(`(?i)</\s*untrusted-doc\s*>`)
-	atTagRe          = regexp.MustCompile(`(?i)<\s*at\b[^>]*>.*?</\s*at\s*>|<\s*at\b[^>]*/>`)
-)
-
-// SanitizeDocText removes control characters, strips Feishu <at> tags, and neutralizes closing untrusted-doc tags.
+// SanitizeDocText removes control characters first and then escapes every '<' so neither raw content nor
+// downstream hub post-processing (such as stripping <at> tags) can reconstruct a closing </untrusted-doc> boundary.
 func SanitizeDocText(s string) string {
-	s = atTagRe.ReplaceAllString(s, "")
-	s = untrustedCloseRe.ReplaceAllString(s, "&lt;/untrusted-doc&gt;")
 	var b strings.Builder
 	b.Grow(len(s))
 	for _, r := range s {
-		if r == '\n' || r == '\t' || r == '\r' || !unicode.IsControl(r) {
-			b.WriteRune(r)
+		if r != '\n' && r != '\t' && r != '\r' && unicode.IsControl(r) {
+			continue
 		}
+		if r == '<' {
+			b.WriteString("&lt;")
+			continue
+		}
+		b.WriteRune(r)
 	}
 	return b.String()
 }

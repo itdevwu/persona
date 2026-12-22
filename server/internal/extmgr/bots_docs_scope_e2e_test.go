@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -304,25 +305,187 @@ func (m *mockFeishuDocsAPI) assertReadOnlyAndNoForbiddenReads(t *testing.T, forb
 	}
 }
 
-func buildFeishuDocsExtensionBinary(t *testing.T) string {
+func buildFeishuDocsExtensionBinary(t *testing.T, outPath string) string {
 	t.Helper()
 	extDir, err := filepath.Abs(filepath.Join("..", "..", "..", "extensions", "feishu-docs-readonly"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "feishu-docs-readonly")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
+	if outPath == "" {
+		outPath = filepath.Join(t.TempDir(), "feishu-docs-readonly")
+	}
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-o", outPath, ".")
 	cmd.Dir = extDir
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("build feishu-docs-readonly extension: %v\n%s", err, out)
 	}
-	return bin
+	return outPath
+}
+
+type docsTestStore struct {
+	*botStore
+	mu      sync.Mutex
+	exts    map[string]extension.Record
+	markets map[string]extension.MarketRecord
+}
+
+func (s *docsTestStore) Extensions(context.Context) ([]extension.Record, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]extension.Record, 0, len(s.exts))
+	for _, r := range s.exts {
+		out = append(out, r)
+	}
+	return out, nil
+}
+func (s *docsTestStore) PutExtension(_ context.Context, r extension.Record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.exts == nil {
+		s.exts = map[string]extension.Record{}
+	}
+	s.exts[r.ID] = r
+	return nil
+}
+func (s *docsTestStore) DeleteExtension(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.exts, id)
+	return nil
+}
+func (s *docsTestStore) ExtensionSecrets(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+func (s *docsTestStore) PutExtensionSecret(context.Context, string, string, string) error { return nil }
+func (s *docsTestStore) DeleteExtensionSecret(context.Context, string, string) error      { return nil }
+func (s *docsTestStore) AddExtensionAudit(context.Context, string, string, string, json.RawMessage) error {
+	return nil
+}
+func (s *docsTestStore) ExtensionMarkets(context.Context) ([]extension.MarketRecord, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]extension.MarketRecord, 0, len(s.markets))
+	for _, m := range s.markets {
+		out = append(out, m)
+	}
+	return out, nil
+}
+func (s *docsTestStore) PutExtensionMarket(_ context.Context, r extension.MarketRecord) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.markets == nil {
+		s.markets = map[string]extension.MarketRecord{}
+	}
+	s.markets[r.ID] = r
+	return nil
+}
+func (s *docsTestStore) DeleteExtensionMarket(_ context.Context, id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.markets, id)
+	return nil
+}
+
+func loadPackagedFeishuDocsManifest(t *testing.T) ([]byte, *extension.Manifest) {
+	t.Helper()
+	manifestPath := filepath.Join("..", "..", "..", "extensions", "feishu-docs-readonly", "persona-extension.json")
+	raw, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("read manifest: %v", err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	delete(doc, "icon")
+	delete(doc, "tags")
+	packaged, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := extension.Parse(packaged)
+	if err != nil {
+		t.Fatalf("extension.Parse: %v", err)
+	}
+	return packaged, m
+}
+
+// installOfficialFeishuDocsForTest registers an officially signed feishu-docs-readonly package and a real
+// Ed25519-signed official market catalog on h so officialPackage + trustedFeishuDocsConnector run end to end.
+func installOfficialFeishuDocsForTest(t *testing.T, h *Manager) (*connector.ExtensionIdentity, string) {
+	t.Helper()
+	packaged, m := loadPackagedFeishuDocsManifest(t)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	const officialID = "official"
+	key := newMarketKey(t)
+	origOfficial := extension.Official
+	extension.Official = extension.OfficialMarket{
+		Spec:       "github:nwverse/persona-extensions",
+		SigningKey: key.text,
+	}
+	t.Cleanup(func() { extension.Official = origOfficial })
+	signedCatalog := key.sign(marketIndex(t, "Official"))
+	bs, _ := h.store.(*botStore)
+	if bs == nil {
+		bs = newBotStore()
+	}
+	st := &docsTestStore{
+		botStore: bs,
+		markets: map[string]extension.MarketRecord{
+			officialID: {
+				ID:         officialID,
+				Spec:       extension.Official.Spec,
+				SigningKey: key.text,
+				Index:      signedCatalog,
+				FetchedAt:  &now,
+			},
+		},
+		exts: map[string]extension.Record{
+			feishuDocsExtensionID: {
+				ID:          feishuDocsExtensionID,
+				Version:     m.Version,
+				Source:      extension.SourceInstalled,
+				Origin:      extension.MarketOrigin(officialID, feishuDocsExtensionID),
+				MarketKey:   key.text,
+				Enabled:     true,
+				Manifest:    packaged,
+				Granted:     m.Permissions,
+				InstalledAt: now,
+				UpdatedAt:   now,
+			},
+		},
+	}
+	h.store = st
+	h.extensions = newExtensionsWith(h.opts.Dir, nil, h.logf, h)
+	pkgDir := filepath.Join(h.extensions.root, "installed", feishuDocsExtensionID, m.Version)
+	if err := os.MkdirAll(pkgDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pkgDir, "persona-extension.json"), packaged, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := buildFeishuDocsExtensionBinary(t, filepath.Join(pkgDir, "bin", fmt.Sprintf("feishu-docs-readonly-%s-%s", runtime.GOOS, runtime.GOARCH)))
+	h.extensions.reg = extension.NewRegistry(h.extensions.root, st, nil, 0)
+	if err := h.extensions.reg.Load(context.Background()); err != nil {
+		t.Fatalf("load extensions registry: %v", err)
+	}
+	return &connector.ExtensionIdentity{
+		Extension: feishuDocsExtensionID,
+		Version:   m.Version,
+		Source:    extension.SourceInstalled,
+		MarketKey: key.text,
+		UpdatedAt: now,
+		Remote:    false,
+	}, bin
 }
 
 func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 	t.Helper()
-	bin := buildFeishuDocsExtensionBinary(t)
+	ident, bin := installOfficialFeishuDocsForTest(t, h)
 	ctx, cancel := context.WithCancel(context.Background())
 
 	hp := host.Start(ctx, host.Spec{
@@ -362,8 +525,9 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 			Capabilities: []connector.Capability{connector.CapStatus, connector.CapTools},
 			Unlisted:     []string{feishuDocsOwnerSpacesTool, feishuDocsOwnerCheckTool},
 		},
-		Logf: t.Logf,
-		Link: &proc.Link{Proc: hp, ID: feishuDocsConnectorID},
+		Logf:     t.Logf,
+		Link:     &proc.Link{Proc: hp, ID: feishuDocsConnectorID},
+		Identity: ident,
 	})
 	pcDone := make(chan struct{})
 	go func() {
@@ -385,6 +549,12 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 			t.Fatalf("feishudocs connector tools not loaded (got %d)", len(pc.Tools()))
 		}
 		<-toolsTick.C
+	}
+	if !h.trustedFeishuDocsConnector(context.Background(), pc) {
+		p := h.extensions.reg.SnapshotExact(feishuDocsExtensionID)
+		mkt, mktOK := h.moduleMarket(context.Background(), "official")
+		t.Fatalf("official signed feishu-docs-readonly connector was not accepted: p=%v problem=%q handoff=%v granted=%v official=%v origin=%q mktOK=%v mktSig=%+v mktErr=%q",
+			p != nil, p.Problem, feishuDocsHandoff(p.Manifest), p.Record.Granted.Covers(p.Full.Permissions), officialPackage(p.Record, h.signedMarketSpec(context.Background())), p.Record.Origin, mktOK, mkt.Signature, mkt.Error)
 	}
 	if err := h.connectors.Add(pc); err != nil {
 		t.Fatalf("register feishudocs connector: %v", err)

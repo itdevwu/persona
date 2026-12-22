@@ -390,3 +390,68 @@ func TestSubtreeMaxHopsCycleAndCachedTextSearch(t *testing.T) {
 	}
 	mock.assertReadOnlyNoGlobalSearch(t)
 }
+
+func TestReview1HardeningPartialTreeCacheEvictionAndShortcutOrigin(t *testing.T) {
+	mock := newMockFeishu("tok-h")
+	mock.nodes["wikcnRoot"] = docs.WikiNode{SpaceID: "spc_1", NodeToken: "wikcnRoot", ObjType: "docx", ObjToken: "doxRoot", NodeType: "origin", HasChild: true, Title: "Root"}
+	mock.nodes["wikcnOrig"] = docs.WikiNode{SpaceID: "spc_1", NodeToken: "wikcnOrig", ParentNodeToken: "wikcnRoot", ObjType: "docx", ObjToken: "doxRealOrigin", NodeType: "origin", Title: "Real Origin"}
+	// Shortcut with mismatched obj_token pointing to in-scope wikcnOrig: must read orig's obj_token (doxRealOrigin), not the shortcut's own obj_token.
+	mock.nodes["wikcnShortInScope"] = docs.WikiNode{
+		SpaceID: "spc_1", NodeToken: "wikcnShortInScope", ParentNodeToken: "wikcnRoot",
+		ObjType: "docx", ObjToken: "doxShortcutSpoof", NodeType: "shortcut",
+		OriginSpaceID: "spc_1", OriginNodeToken: "wikcnOrig", Title: "In-Scope Shortcut",
+	}
+	mock.docxMeta["doxRealOrigin"] = "Real Origin"
+	mock.docxBody["doxRealOrigin"] = "ORIGIN BODY " + strings.Repeat("Ⱥ", 300) + " needleword"
+	mock.docxMeta["doxShortcutSpoof"] = "Spoof"
+	mock.docxBody["doxShortcutSpoof"] = "SHOULD NEVER BE READ"
+	mock.children["spc_1|wikcnRoot"] = []docs.WikiNode{mock.nodes["wikcnOrig"], mock.nodes["wikcnShortInScope"]}
+
+	srv := mock.server(t)
+	svc := docs.NewService(docs.NewClient(srv.Client()))
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	svc.SetClock(func() time.Time { return now })
+	policy, _ := json.Marshal(docs.ScopePolicy{
+		Enabled:    true,
+		WikiSpaces: []docs.WikiSpaceScope{{SpaceID: "spc_1", RootNodeTokens: []string{"wikcnRoot"}}},
+	})
+	call := func(turn, name, args string) (string, error) {
+		return svc.Call(context.Background(), docs.CallRequest{
+			Name: name, Args: json.RawMessage(args), CallerScope: "group:oc_1/omt_1",
+			CallerTurn: turn, PolicyRaw: policy, BearerToken: "tok-h", APIBase: srv.URL,
+		})
+	}
+
+	// Small 10: verified in-scope shortcut reads origin's obj_token, never the shortcut's own obj_token.
+	out, err := call("t1", "feishudocs_read", `{"token":"wikcnShortInScope"}`)
+	if err != nil || !strings.Contains(out, "ORIGIN BODY") || strings.Contains(out, "SHOULD NEVER BE READ") {
+		t.Fatalf("shortcut origin read: (%q, %v)", out, err)
+	}
+	// M6: search on lowercase-growing Unicode text ('Ⱥ') does not panic and finds hit.
+	hit, err := call("t1", "feishudocs_search", `{"query":"needleword"}`)
+	if err != nil || !strings.Contains(hit, "wikcnOrig") {
+		t.Fatalf("search on lowercase-growing text: (%q, %v)", hit, err)
+	}
+	// Small 2: auth_expired error refunds the turn counter so 6 valid calls still succeed.
+	if _, err := svc.Call(context.Background(), docs.CallRequest{
+		Name: "feishudocs_read", Args: json.RawMessage(`{"token":"wikcnOrig"}`),
+		CallerScope: "group:oc_1/omt_1", CallerTurn: "turn-refund", PolicyRaw: policy, BearerToken: "expired-tok", APIBase: srv.URL,
+	}); err == nil || err.Error() != docs.ErrAuthExpiredTag {
+		t.Fatalf("expected auth expired, got %v", err)
+	}
+	for i := 1; i <= 6; i++ {
+		if _, err := call("turn-refund", "feishudocs_list", `{}`); err != nil {
+			t.Fatalf("call %d after refunded auth retry failed: %v", i, err)
+		}
+	}
+	if _, err := call("turn-refund", "feishudocs_list", `{}`); err == nil || err.Error() != docs.ErrTurnLimit {
+		t.Fatalf("7th valid call expected turn limit, got %v", err)
+	}
+	// Small 4: expired cached text is evicted after 5 minutes.
+	now = now.Add(6 * time.Minute)
+	miss, err := call("t3", "feishudocs_search", `{"query":"needleword"}`)
+	if err != nil || strings.Contains(miss, "wikcnOrig") {
+		t.Fatalf("expired text cache still returned stale hit: (%q, %v)", miss, err)
+	}
+	mock.assertReadOnlyNoGlobalSearch(t)
+}

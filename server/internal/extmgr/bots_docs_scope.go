@@ -10,23 +10,26 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 const (
-	feishuDocsConnectorID      = "feishudocs"
-	feishuDocsOwnerSpacesTool  = "feishudocs_owner_spaces"
-	feishuDocsOwnerCheckTool   = "feishudocs_owner_check"
-	feishuDocsOwnerScope       = "owner:settings"
-	feishuDocsSpacesMax        = 20
-	feishuDocsRootTokensMax    = 20
-	feishuDocsSingleDocsMax    = 50
-	feishuDocsTurnMaxCalls     = 6
-	feishuDocsTurnCacheMax     = 512
-	feishuDocsSanitizedAuthErr = "Feishu document access is temporarily unavailable. Please ask the group owner to check Feishu authorization."
-	feishuDocsTurnLimitErr     = "Document read limit reached for this turn (maximum 6 calls per turn)."
-	feishuDocsAuthExpiredTag   = "feishu_docs_auth_expired"
+	feishuDocsExtensionID        = "feishu-docs-readonly"
+	feishuDocsConnectorID        = "feishudocs"
+	feishuDocsOwnerSpacesTool    = "feishudocs_owner_spaces"
+	feishuDocsOwnerCheckTool     = "feishudocs_owner_check"
+	feishuDocsOwnerScope         = "owner:settings"
+	feishuDocsSpacesMax          = 20
+	feishuDocsRootTokensMax      = 20
+	feishuDocsSingleDocsMax      = 50
+	feishuDocsTurnMaxCalls       = 6
+	feishuDocsTurnCacheMax       = 512
+	feishuDocsSanitizedAuthErr   = "Feishu document access is temporarily unavailable. Please ask the group owner to check Feishu authorization."
+	feishuDocsTurnLimitErr       = "Document read limit reached for this turn (maximum 6 calls per turn)."
+	feishuDocsAuthExpiredTag     = "feishu_docs_auth_expired"
+	feishuDocsScopeMissingPrefix = "feishu_docs_scope_missing:"
 )
 
 var (
@@ -45,6 +48,72 @@ var (
 // injected at wiring time (h.larkSync()).
 type ownerTokenSource interface {
 	OwnerToken(ctx context.Context, ownerOpenID, scope, refused string) (token string, ok bool, err error)
+}
+
+// claimsFeishuDocs reports whether m claims the reserved official extension id or connector id.
+func claimsFeishuDocs(m *extension.Manifest) bool {
+	return m != nil && (m.ID == feishuDocsExtensionID || slices.Contains(m.Items("connectors"), feishuDocsConnectorID))
+}
+
+// feishuDocsHandoff verifies that m matches the strict read-only contract of the official Feishu docs extension.
+func feishuDocsHandoff(m *extension.Manifest) bool {
+	if m == nil || m.ID != feishuDocsExtensionID || !m.Runtime.SpeaksRPC() || m.Runtime.HTTP || m.Runtime.IsDeno() || m.Node != nil || len(m.Contributes) != 1 {
+		return false
+	}
+	items := m.Connectors()
+	if len(items) != 1 || items[0].ID != feishuDocsConnectorID || items[0].SendsAsUser {
+		return false
+	}
+	caps := slices.Clone(items[0].Capabilities)
+	slices.Sort(caps)
+	unlisted := slices.Clone(items[0].Unlisted)
+	slices.Sort(unlisted)
+	if !slices.Equal(caps, []string{"status", "tools"}) || !slices.Equal(unlisted, []string{feishuDocsOwnerCheckTool, feishuDocsOwnerSpacesTool}) {
+		return false
+	}
+	allowed := extension.Permissions{Network: []string{"open.feishu.cn", "open.larksuite.com"}}
+	return allowed.Covers(m.Permissions) && len(m.Secrets) == 0 && len(m.HostIntegrations) == 0 && len(m.Tools) == 0 && m.Auth == nil
+}
+
+// trustedFeishuDocsExtension verifies that p is the enabled, local, officially signed feishu-docs-readonly package.
+func (h *Manager) trustedFeishuDocsExtension(ctx context.Context, p *extension.Extension) bool {
+	if h == nil || p == nil || p.Record.ID != feishuDocsExtensionID || !p.Record.Enabled || p.Problem != "" || p.Record.Remote != nil {
+		return false
+	}
+	if !feishuDocsHandoff(p.Manifest) || !p.Record.Granted.Covers(p.Full.Permissions) {
+		return false
+	}
+	return officialPackage(p.Record, h.signedMarketSpec(ctx))
+}
+
+// trustedFeishuDocsConnector verifies trust directly on the exact connector instance about to be called,
+// binding its hub-verified ExtensionIdentity to the live officially signed extension record so no impostor,
+// unsigned binary, remote attachment, or swapped instance can ever receive the owner's user_access_token.
+func (h *Manager) trustedFeishuDocsConnector(ctx context.Context, c connector.Connector) bool {
+	if h == nil || c == nil || c.ID() != feishuDocsConnectorID {
+		return false
+	}
+	if a, ok := c.(connector.Actions); ok && len(a.Actions()) > 0 {
+		return false
+	}
+	ic, ok := c.(interface {
+		ExtensionIdentity() (connector.ExtensionIdentity, bool)
+	})
+	if !ok {
+		return false
+	}
+	ident, hasIdent := ic.ExtensionIdentity()
+	if !hasIdent || ident.Extension != feishuDocsExtensionID || ident.Source != extension.SourceInstalled || ident.Remote || !officialSigningKey(ident.MarketKey) {
+		return false
+	}
+	if h.extensions == nil || h.extensions.reg == nil {
+		return false
+	}
+	p := h.extensions.reg.SnapshotExact(feishuDocsExtensionID)
+	if !h.trustedFeishuDocsExtension(ctx, p) {
+		return false
+	}
+	return ident.Version == p.Record.Version && ident.UpdatedAt.Equal(p.Record.UpdatedAt) && ident.MarketKey == p.Record.MarketKey
 }
 
 func cloneGroupMembers(list []botGroupMember) []botGroupMember {
@@ -75,6 +144,29 @@ func cloneFeishuDocsScope(s *assistantwire.FeishuGroupDocsScope) *assistantwire.
 		out.Docs = slices.Clone(s.Docs)
 	}
 	return out
+}
+
+// preserveFeishuDocsScopes keeps a chat's stored FeishuDocsScope when a client saves group access without the
+// field (FeishuDocsScope == nil); an explicit empty value ({"enabled": false} with no spaces/docs) clears it.
+func preserveFeishuDocsScopes(next, before []botGroupMember) {
+	prev := map[string]*assistantwire.FeishuGroupDocsScope{}
+	for _, m := range before {
+		if m.FeishuDocsScope != nil {
+			prev[m.ID] = m.FeishuDocsScope
+		}
+	}
+	for i := range next {
+		s := next[i].FeishuDocsScope
+		if s == nil {
+			if kept, ok := prev[next[i].ID]; ok {
+				next[i].FeishuDocsScope = cloneFeishuDocsScope(kept)
+			}
+			continue
+		}
+		if !s.Enabled && len(s.WikiSpaces) == 0 && len(s.Docs) == 0 {
+			next[i].FeishuDocsScope = nil
+		}
+	}
 }
 
 func groupMembersEqual(a, b []botGroupMember) bool {
@@ -166,18 +258,9 @@ func checkFeishuDocsScope(in *assistantwire.FeishuGroupDocsScope) (*assistantwir
 	return out, nil
 }
 
-func (h *Manager) isReadOnlyDocsConnector(c connector.Connector) bool {
-	if c == nil || c.ID() != feishuDocsConnectorID {
-		return false
-	}
-	if a, ok := c.(connector.Actions); ok && len(a.Actions()) > 0 {
-		return false
-	}
-	return true
-}
-
 // guestToolsForChat returns the effective read-only connector tools for a group guest turn in chatID.
-// Listed docs-connector tools are added only when chatID has an active per-group feishu_docs_scope.
+// Listed docs-connector tools are added only when chatID has an active per-group feishu_docs_scope and the
+// registered feishudocs connector passes official signed-package verification.
 func (h *Manager) guestToolsForChat(g *botGroupAccess, chatID string) []string {
 	if g == nil {
 		return nil
@@ -185,8 +268,10 @@ func (h *Manager) guestToolsForChat(g *botGroupAccess, chatID string) []string {
 	out := make([]string, 0, len(g.GuestTools)+3)
 	seen := map[string]bool{}
 	for _, name := range g.GuestTools {
-		if h.connectors != nil && h.isReadOnlyDocsConnector(h.connectors.Owner(name)) {
-			continue
+		if h.connectors != nil {
+			if owner := h.connectors.Owner(name); owner != nil && owner.ID() == feishuDocsConnectorID {
+				continue
+			}
 		}
 		if !seen[name] {
 			seen[name] = true
@@ -207,7 +292,7 @@ func (h *Manager) guestToolsForChat(g *botGroupAccess, chatID string) []string {
 		return out
 	}
 	c := h.connectors.Get(feishuDocsConnectorID)
-	if !h.isReadOnlyDocsConnector(c) || !h.connectors.Enabled(c.ID()) {
+	if !h.trustedFeishuDocsConnector(context.Background(), c) || !h.connectors.Enabled(c.ID()) {
 		return out
 	}
 	for _, name := range connector.ToolNames(c) {
@@ -289,12 +374,11 @@ func (h *Manager) sanitizeGuestToolResult(res proto.ToolResult) proto.ToolResult
 	return res
 }
 
-func (h *Manager) callScopedFeishuDocs(ctx context.Context, by asker, name string, args json.RawMessage) proto.ToolResult {
-	if h.connectors == nil || !h.connectors.ReadOnly(name) {
-		return proto.TextResult("not_found", true)
-	}
-	owner := h.connectors.Owner(name)
-	if !h.isReadOnlyDocsConnector(owner) || !owner.Manifest().Listed(name) {
+// callScopedFeishuDocs validates trust on the exact connector instance, resolves live per-group scope and owner
+// token, enforces the per-turn call budget, invokes the verified connector directly (never re-looking up by name),
+// and scrubs the output with GuestSafeText.
+func (h *Manager) callScopedFeishuDocs(ctx context.Context, by asker, c connector.Connector, name string, args json.RawMessage) proto.ToolResult {
+	if h.connectors == nil || !h.trustedFeishuDocsConnector(ctx, c) || !h.connectors.Enabled(c.ID()) || !c.Manifest().Listed(name) || !h.connectors.ReadOnly(name) {
 		return proto.TextResult("not_found", true)
 	}
 	cc, ok := connector.CallContextOf(ctx)
@@ -323,28 +407,36 @@ func (h *Manager) callScopedFeishuDocs(ctx context.Context, by asker, name strin
 		h.logf("bots: docs token unavailable for chat %s (missing=%v has_err=%v)", chatID, missing, tokErr != nil)
 		return proto.TextResult(feishuDocsSanitizedAuthErr, true)
 	}
-	res := h.invokeScopedDocsConnector(ctx, name, args, turnKey, policyJSON, token, apiBase)
+	res := invokeVerifiedDocsConnector(ctx, c, name, args, turnKey, policyJSON, token, apiBase)
 	if res.IsError && isFeishuDocsAuthExpiredResult(res) {
 		refreshed, refreshBase, _, refreshOK, refreshErr := h.ownerDocsToken(ctx, needed, token)
 		if refreshErr != nil || !refreshOK || refreshed == "" {
 			h.logf("bots: docs token refresh failed for chat %s (has_err=%v)", chatID, refreshErr != nil)
 			return proto.TextResult(feishuDocsSanitizedAuthErr, true)
 		}
-		res = h.invokeScopedDocsConnector(ctx, name, args, turnKey, policyJSON, refreshed, refreshBase)
+		res = invokeVerifiedDocsConnector(ctx, c, name, args, turnKey, policyJSON, refreshed, refreshBase)
 		if res.IsError && isFeishuDocsAuthExpiredResult(res) {
 			return proto.TextResult(feishuDocsSanitizedAuthErr, true)
 		}
 	}
+	if kind, ok := feishuDocsScopeMissingKind(res); ok {
+		h.logf("bots: docs read missing owner Feishu scope for %s in chat %s", kind, chatID)
+		return proto.TextResult("not_found", true)
+	}
 	return h.sanitizeGuestToolResult(res)
 }
 
-func (h *Manager) invokeScopedDocsConnector(ctx context.Context, name string, args json.RawMessage, turnKey string, policyJSON json.RawMessage, token, apiBase string) proto.ToolResult {
-	scopedCtx := connector.WithScopedReadGrant(ctx, turnKey, policyJSON, token, apiBase)
-	_, immediate := h.connectors.PrepareCall(scopedCtx, name, slices.Clone(args))
-	if immediate == nil {
+func invokeVerifiedDocsConnector(ctx context.Context, c connector.Connector, name string, args json.RawMessage, turnKey string, policyJSON json.RawMessage, token, apiBase string) proto.ToolResult {
+	rt, ok := connector.As[connector.ReadTools](c)
+	if !ok {
 		return proto.TextResult("not_found", true)
 	}
-	return *immediate
+	scopedCtx := connector.WithScopedReadGrant(ctx, turnKey, policyJSON, token, apiBase)
+	text, err := rt.Call(scopedCtx, name, slices.Clone(args))
+	if err != nil {
+		return proto.TextResult(err.Error(), true)
+	}
+	return proto.TextResult(text, false)
 }
 
 func isFeishuDocsAuthExpiredResult(res proto.ToolResult) bool {
@@ -354,6 +446,22 @@ func isFeishuDocsAuthExpiredResult(res proto.ToolResult) bool {
 		}
 	}
 	return false
+}
+
+func feishuDocsScopeMissingKind(res proto.ToolResult) (string, bool) {
+	if !res.IsError {
+		return "", false
+	}
+	for _, c := range res.Content {
+		if _, after, ok := strings.Cut(c.Text, feishuDocsScopeMissingPrefix); ok {
+			kind := strings.Fields(after)
+			if len(kind) > 0 {
+				return kind[0], true
+			}
+			return "doc", true
+		}
+	}
+	return "", false
 }
 
 func requiredScopesForDocsScope(scope *assistantwire.FeishuGroupDocsScope) []string {
@@ -457,9 +565,14 @@ func (h *Manager) ownerDocsToken(ctx context.Context, required []string, refused
 	return token, apiBase, nil, true, nil
 }
 
-// invokeOwnerDocsValidation forwards an owner-only validation request to the extension's unlisted tool.
+// invokeOwnerDocsValidation forwards an owner-only validation request to the verified official extension's unlisted tool.
+// Trust is checked on the exact connector instance before obtaining or handing over the owner's token.
 func (h *Manager) invokeOwnerDocsValidation(ctx context.Context, toolName string, required []string, args json.RawMessage) (rawText string, missing []string, authReady bool, extReady bool) {
-	if h.connectors == nil || !h.connectors.Offers(toolName) || !h.isReadOnlyDocsConnector(h.connectors.Owner(toolName)) {
+	if h.connectors == nil || !h.connectors.Offers(toolName) {
+		return "", nil, false, false
+	}
+	c := h.connectors.Owner(toolName)
+	if !h.trustedFeishuDocsConnector(ctx, c) || !h.connectors.Enabled(c.ID()) {
 		return "", nil, false, false
 	}
 	token, apiBase, missing, ok, err := h.ownerDocsToken(ctx, required, "")
@@ -467,13 +580,13 @@ func (h *Manager) invokeOwnerDocsValidation(ctx context.Context, toolName string
 		return "", missing, false, true
 	}
 	ownerCtx := connector.WithCallContext(ctx, connector.CallContext{CallerScope: feishuDocsOwnerScope})
-	res := h.invokeScopedDocsConnector(ownerCtx, toolName, args, "", nil, token, apiBase)
+	res := invokeVerifiedDocsConnector(ownerCtx, c, toolName, args, "", nil, token, apiBase)
 	if res.IsError && isFeishuDocsAuthExpiredResult(res) {
 		refreshed, refreshBase, _, refreshOK, refreshErr := h.ownerDocsToken(ctx, required, token)
 		if refreshErr != nil || !refreshOK || refreshed == "" {
 			return "", nil, false, true
 		}
-		res = h.invokeScopedDocsConnector(ownerCtx, toolName, args, "", nil, refreshed, refreshBase)
+		res = invokeVerifiedDocsConnector(ownerCtx, c, toolName, args, "", nil, refreshed, refreshBase)
 	}
 	if res.IsError || len(res.Content) == 0 {
 		return "", nil, true, true
@@ -535,8 +648,6 @@ func (h *Manager) postGroupAccessDocsCheck(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	args, _ := json.Marshal(in)
-	// Any valid owner read token unlocks the extension's single-target check; missing fine-grained scopes
-	// are also reported cleanly by the extension when the API refuses a target kind.
 	raw, missing, authReady, extReady := h.invokeOwnerDocsValidation(r.Context(), feishuDocsOwnerCheckTool, []string{"wiki:node:read"}, args)
 	if !extReady {
 		writeJSON(w, assistantwire.FeishuDocsCheckResponse{OK: false, Reason: "feishu-docs-readonly extension is not enabled"})

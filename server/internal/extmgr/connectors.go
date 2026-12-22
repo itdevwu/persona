@@ -128,8 +128,8 @@ func (h *Manager) callConnector(ctx context.Context, by asker, name string, args
 	// Always strip any upstream scoped-read grant; only the manager attaches one for a verified scoped read-only call.
 	ctx = connector.WithoutScopedReadGrant(ctx)
 	if h.connectors != nil {
-		if owner := h.connectors.Owner(name); h.isReadOnlyDocsConnector(owner) {
-			return h.callScopedFeishuDocs(ctx, by, name, args)
+		if owner := h.connectors.Owner(name); owner != nil && owner.ID() == feishuDocsConnectorID {
+			return h.callScopedFeishuDocs(ctx, by, owner, name, args)
 		}
 	}
 	// Snapshot the authenticated call context before any card waits: Apply may run later under the owner-resolution

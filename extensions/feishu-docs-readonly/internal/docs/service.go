@@ -15,6 +15,8 @@ const (
 	treeCacheTTL    = 5 * time.Minute
 	maxTreeDepth    = 6
 	maxTreeNodes    = 300
+	maxCachedTrees  = 64
+	maxCachedTexts  = 128
 	turnCacheLimit  = 512
 	defaultLimit    = 10
 	maxSearchLimit  = 20
@@ -51,7 +53,9 @@ type Service struct {
 
 	mu        sync.Mutex
 	trees     map[string]cachedTree
+	treeOrder []string
 	texts     map[string]cachedText
+	textOrder []string
 	turnCalls map[string]int
 	turnOrder []string
 }
@@ -89,7 +93,12 @@ func (s *Service) clock() time.Time {
 }
 
 // Call executes one of the three strictly read-only tools.
-func (s *Service) Call(ctx context.Context, req CallRequest) (string, error) {
+func (s *Service) Call(ctx context.Context, req CallRequest) (out string, err error) {
+	defer func() {
+		if recover() != nil {
+			out, err = "", errors.New(ErrNotFound)
+		}
+	}()
 	// Never execute without a server-verified caller_scope and an active server-resolved scope policy.
 	if strings.TrimSpace(req.CallerScope) == "" {
 		return "", errors.New(ErrNotFound)
@@ -101,20 +110,29 @@ func (s *Service) Call(ctx context.Context, req CallRequest) (string, error) {
 	if strings.TrimSpace(req.BearerToken) == "" {
 		return "", errors.New(ErrAuthExpiredTag)
 	}
-	if req.CallerTurn != "" && !s.consumeTurn(req.CallerTurn) {
-		return "", errors.New(ErrTurnLimit)
+	consumedTurn := false
+	if req.CallerTurn != "" {
+		if !s.consumeTurn(req.CallerTurn) {
+			return "", errors.New(ErrTurnLimit)
+		}
+		consumedTurn = true
 	}
 
 	switch req.Name {
 	case "feishudocs_list":
-		return s.handleList(ctx, req, scope)
+		out, err = s.handleList(ctx, req, scope)
 	case "feishudocs_search":
-		return s.handleSearch(ctx, req, scope)
+		out, err = s.handleSearch(ctx, req, scope)
 	case "feishudocs_read":
-		return s.handleRead(ctx, req, scope)
+		out, err = s.handleRead(ctx, req, scope)
 	default:
-		return "", errors.New(ErrNotFound)
+		out, err = "", errors.New(ErrNotFound)
 	}
+	// Do not penalize the per-turn budget when the hub must transparently refresh an expired bearer token.
+	if consumedTurn && err != nil && err.Error() == ErrAuthExpiredTag {
+		s.refundTurn(req.CallerTurn)
+	}
+	return out, err
 }
 
 func (s *Service) consumeTurn(turnKey string) bool {
@@ -134,6 +152,14 @@ func (s *Service) consumeTurn(turnKey string) bool {
 	}
 	s.turnCalls[turnKey] = n + 1
 	return true
+}
+
+func (s *Service) refundTurn(turnKey string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if n := s.turnCalls[turnKey]; n > 0 {
+		s.turnCalls[turnKey] = n - 1
+	}
 }
 
 func (s *Service) handleList(ctx context.Context, req CallRequest, scope ScopePolicy) (string, error) {
@@ -180,7 +206,8 @@ func (s *Service) handleList(ctx context.Context, req CallRequest, scope ScopePo
 			if emitted >= limit {
 				break
 			}
-			if !nodeAllowedInSpace(ch, space.SpaceID) {
+			// Skip shortcuts consistently with walkSpaceTree so shortcuts to outside the subtree never leak titles.
+			if !nodeAllowedInSpace(ch, space.SpaceID) || ch.NodeType == "shortcut" {
 				continue
 			}
 			b.WriteString(formatNodeLine(ch))
@@ -269,6 +296,8 @@ func (s *Service) handleSearch(ctx context.Context, req CallRequest, scope Scope
 	seen := map[string]bool{}
 
 	// Search ONLY within the whitelisted trees (cached node titles + locally cached fetched text).
+	// Before returning any wiki hit, re-prove live membership with proveWikiNode so a node moved out of
+	// this group's whitelist never serves stale titles or snippets fetched by another group.
 	// Never calls global search APIs (search/v2/doc_wiki/search).
 	for _, sp := range scope.WikiSpaces {
 		nodes, err := s.cachedSpaceTree(ctx, req.APIBase, req.BearerToken, sp)
@@ -288,12 +317,28 @@ func (s *Service) handleSearch(ctx context.Context, req CallRequest, scope Scope
 			if title == "" && hasCached {
 				title = cached.title
 			}
-			score, snippet := matchTerms(terms, title, cached.text)
+			prelimScore, _ := matchTerms(terms, title, cached.text)
+			if prelimScore == 0 {
+				continue
+			}
+			proved, _, proveErr := s.proveWikiNode(ctx, req.APIBase, req.BearerToken, scope, n.NodeToken)
+			if proveErr != nil {
+				if isAuthExpired(proveErr) {
+					return "", errors.New(ErrAuthExpiredTag)
+				}
+				continue
+			}
+			liveTitle := proved.Title
+			liveCached, hasLiveCached := s.getCachedText(req.APIBase, normalizeObjType(proved.ObjType), proved.ObjToken)
+			if liveTitle == "" && hasLiveCached {
+				liveTitle = liveCached.title
+			}
+			score, snippet := matchTerms(terms, liveTitle, liveCached.text)
 			if score > 0 {
 				hits = append(hits, hit{
-					token:   n.NodeToken,
+					token:   proved.NodeToken,
 					objType: "wiki",
-					title:   title,
+					title:   liveTitle,
 					snippet: snippet,
 					score:   score,
 				})
@@ -383,6 +428,9 @@ func (s *Service) handleRead(ctx context.Context, req CallRequest, scope ScopePo
 			if isAuthExpired(err) {
 				return "", errors.New(ErrAuthExpiredTag)
 			}
+			if isScopeAPIError(err) {
+				return "", errors.New(ErrScopeMissingPrefix + "wiki")
+			}
 			return "", errors.New(ErrNotFound)
 		}
 		targetObjType = normalizeObjType(node.ObjType)
@@ -414,6 +462,9 @@ func (s *Service) handleRead(ctx context.Context, req CallRequest, scope ScopePo
 		if isAuthExpired(err) {
 			return "", errors.New(ErrAuthExpiredTag)
 		}
+		if isScopeAPIError(err) {
+			return "", errors.New(ErrScopeMissingPrefix + targetObjType)
+		}
 		return "", errors.New(ErrNotFound)
 	}
 	if strings.TrimSpace(title) == "" {
@@ -425,7 +476,8 @@ func (s *Service) handleRead(ctx context.Context, req CallRequest, scope ScopePo
 
 // proveWikiNode verifies via get_node that nodeToken belongs to a whitelisted wiki space and, if RootNodeTokens are
 // configured for that space, walks parent_node_token up at most MaxParentHops (16) hops to reach a whitelisted root.
-// Shortcuts pointing to another space or outside the whitelisted subtree are refused with ErrNotFound.
+// Shortcuts pointing to another space or outside the whitelisted subtree are refused with ErrNotFound; a verified
+// in-scope shortcut resolves to the proven origin node's obj_type and obj_token.
 func (s *Service) proveWikiNode(ctx context.Context, apiBase, bearerToken string, scope ScopePolicy, nodeToken string) (WikiNode, WikiSpaceScope, error) {
 	if len(scope.WikiSpaces) == 0 || !ValidToken(nodeToken) {
 		return WikiNode{}, WikiSpaceScope{}, errors.New(ErrNotFound)
@@ -457,6 +509,12 @@ func (s *Service) proveWikiNode(ctx context.Context, apiBase, bearerToken string
 			if err := s.verifySubtree(ctx, apiBase, bearerToken, space, orig); err != nil {
 				return WikiNode{}, WikiSpaceScope{}, err
 			}
+		}
+		// Use the proven origin node's obj_type and obj_token rather than the shortcut's own fields.
+		node.ObjType = orig.ObjType
+		node.ObjToken = orig.ObjToken
+		if node.Title == "" {
+			node.Title = orig.Title
 		}
 	}
 	if len(space.RootNodeTokens) > 0 {
@@ -522,24 +580,53 @@ func (s *Service) cachedSpaceTree(ctx context.Context, apiBase, bearerToken stri
 	key := treeCacheKey(apiBase, sp)
 	now := s.clock()
 	s.mu.Lock()
-	if entry, ok := s.trees[key]; ok && now.Sub(entry.fetchedAt) < treeCacheTTL {
-		nodes := slices.Clone(entry.nodes)
-		s.mu.Unlock()
-		return nodes, nil
+	if entry, ok := s.trees[key]; ok {
+		if now.Sub(entry.fetchedAt) < treeCacheTTL {
+			nodes := slices.Clone(entry.nodes)
+			s.mu.Unlock()
+			return nodes, nil
+		}
+		delete(s.trees, key)
 	}
 	s.mu.Unlock()
 
-	nodes, err := s.walkSpaceTree(ctx, apiBase, bearerToken, sp)
+	nodes, partial, err := s.walkSpaceTree(ctx, reqAPIBase(apiBase), bearerToken, sp)
 	if err != nil {
 		return nil, err
 	}
-	s.mu.Lock()
-	s.trees[key] = cachedTree{fetchedAt: now, nodes: slices.Clone(nodes)}
-	s.mu.Unlock()
+	if !partial {
+		s.mu.Lock()
+		s.evictTreesLocked(now)
+		if _, exists := s.trees[key]; !exists {
+			s.treeOrder = append(s.treeOrder, key)
+		}
+		s.trees[key] = cachedTree{fetchedAt: now, nodes: slices.Clone(nodes)}
+		for len(s.trees) > maxCachedTrees && len(s.treeOrder) > 0 {
+			old := s.treeOrder[0]
+			s.treeOrder = s.treeOrder[1:]
+			delete(s.trees, old)
+		}
+		s.mu.Unlock()
+	}
 	return nodes, nil
 }
 
-func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string, sp WikiSpaceScope) ([]WikiNode, error) {
+func reqAPIBase(apiBase string) string { return apiBase }
+
+func (s *Service) evictTreesLocked(now time.Time) {
+	kept := s.treeOrder[:0]
+	for _, k := range s.treeOrder {
+		entry, ok := s.trees[k]
+		if !ok || now.Sub(entry.fetchedAt) >= treeCacheTTL {
+			delete(s.trees, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	s.treeOrder = kept
+}
+
+func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string, sp WikiSpaceScope) ([]WikiNode, bool, error) {
 	type queueItem struct {
 		parent string
 		depth  int
@@ -547,6 +634,7 @@ func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string
 	var out []WikiNode
 	seen := map[string]bool{}
 	var queue []queueItem
+	partial := false
 
 	if len(sp.RootNodeTokens) == 0 {
 		queue = append(queue, queueItem{parent: "", depth: 0})
@@ -555,8 +643,9 @@ func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string
 			node, err := s.client.GetWikiNode(ctx, apiBase, bearerToken, rootTok)
 			if err != nil {
 				if isAuthExpired(err) {
-					return nil, err
+					return nil, true, err
 				}
+				partial = true
 				continue
 			}
 			if !nodeAllowedInSpace(node, sp.SpaceID) || node.NodeType == "shortcut" {
@@ -579,8 +668,9 @@ func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string
 		children, err := s.client.ListWikiNodes(ctx, apiBase, bearerToken, sp.SpaceID, cur.parent)
 		if err != nil {
 			if isAuthExpired(err) {
-				return nil, err
+				return nil, true, err
 			}
+			partial = true
 			continue
 		}
 		for _, ch := range children {
@@ -600,7 +690,7 @@ func (s *Service) walkSpaceTree(ctx context.Context, apiBase, bearerToken string
 			}
 		}
 	}
-	return out, nil
+	return out, partial, nil
 }
 
 func textCacheKey(apiBase, objType, objToken string) string {
@@ -616,7 +706,11 @@ func (s *Service) getCachedText(apiBase, objType, objToken string) (cachedText, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entry, ok := s.texts[key]
-	if !ok || now.Sub(entry.fetchedAt) >= treeCacheTTL {
+	if !ok {
+		return cachedText{}, false
+	}
+	if now.Sub(entry.fetchedAt) >= treeCacheTTL {
+		delete(s.texts, key)
 		return cachedText{}, false
 	}
 	return entry, true
@@ -630,7 +724,26 @@ func (s *Service) putCachedText(apiBase, objType, objToken, title, text string) 
 	key := textCacheKey(apiBase, objType, objToken)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.texts[key] = cachedText{fetchedAt: s.now(), title: title, text: clipped}
+	now := s.now()
+	kept := s.textOrder[:0]
+	for _, k := range s.textOrder {
+		entry, ok := s.texts[k]
+		if !ok || now.Sub(entry.fetchedAt) >= treeCacheTTL {
+			delete(s.texts, k)
+			continue
+		}
+		kept = append(kept, k)
+	}
+	s.textOrder = kept
+	if _, exists := s.texts[key]; !exists {
+		s.textOrder = append(s.textOrder, key)
+	}
+	s.texts[key] = cachedText{fetchedAt: now, title: title, text: clipped}
+	for len(s.texts) > maxCachedTexts && len(s.textOrder) > 0 {
+		old := s.textOrder[0]
+		s.textOrder = s.textOrder[1:]
+		delete(s.texts, old)
+	}
 }
 
 func formatNodeLine(n WikiNode) string {
@@ -675,17 +788,26 @@ func matchTerms(terms []string, title, text string) (int, string) {
 	}
 	snippet := ""
 	if lowerText != "" {
-		if idx := strings.Index(lowerText, terms[0]); idx >= 0 {
+		if idx := strings.Index(lowerText, terms[0]); idx >= 0 && idx < len(lowerText) {
+			// Slice from lowerText itself (same string idx was found in) with explicit bounds,
+			// so Unicode case-folding byte growth (e.g. 'Ⱥ' -> 'ⱥ') can never slice out of bounds.
 			start := max(0, idx-60)
-			end := min(len(text), idx+140)
-			// Align to UTF-8 rune boundaries.
-			for start > 0 && !utf8Start(text[start]) {
+			end := min(len(lowerText), idx+140)
+			for start > 0 && !utf8Start(lowerText[start]) {
 				start--
 			}
-			for end < len(text) && !utf8Start(text[end]) {
+			for end < len(lowerText) && !utf8Start(lowerText[end]) {
 				end++
 			}
-			snippet = strings.ReplaceAll(strings.TrimSpace(text[start:end]), "\n", " ")
+			if start < 0 {
+				start = 0
+			}
+			if end > len(lowerText) {
+				end = len(lowerText)
+			}
+			if start <= end {
+				snippet = strings.ReplaceAll(strings.TrimSpace(lowerText[start:end]), "\n", " ")
+			}
 		}
 	}
 	return score, snippet

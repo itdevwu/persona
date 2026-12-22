@@ -76,7 +76,12 @@ func requiredScopesForTargetKind(kind string) []string {
 
 // CallOwnerValidation handles the two unlisted owner-only settings validation tools.
 // Any call whose hub-verified CallerScope is not OwnerScopeSettings is refused with ErrNotFound.
-func (s *Service) CallOwnerValidation(ctx context.Context, req CallRequest) (string, error) {
+func (s *Service) CallOwnerValidation(ctx context.Context, req CallRequest) (out string, err error) {
+	defer func() {
+		if recover() != nil {
+			out, err = "", errors.New(ErrNotFound)
+		}
+	}()
 	if req.CallerScope != OwnerScopeSettings {
 		return "", errors.New(ErrNotFound)
 	}

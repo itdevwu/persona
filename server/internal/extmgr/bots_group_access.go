@@ -209,6 +209,11 @@ func (h *Manager) setGroupAccess(ctx context.Context, in assistantwire.FeishuGro
 		b.mu.Unlock()
 		return botGroupAccess{}, &groupAccessConflict{}
 	}
+	if before != nil {
+		preserveFeishuDocsScopes(next.AllowedChats, before.AllowedChats)
+	} else {
+		preserveFeishuDocsScopes(next.AllowedChats, nil)
+	}
 	next.Revision = in.Revision + 1
 	if groupAccessEqual(before, &next) {
 		next.Revision = before.Revision

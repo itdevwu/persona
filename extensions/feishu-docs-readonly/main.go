@@ -142,7 +142,12 @@ func (a *app) init(_ context.Context, _ *ext.Init, _ *ext.Hub) (map[string]any, 
 	return nil, nil
 }
 
-func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (any, error) {
+func (a *app) connector(ctx context.Context, method string, raw json.RawMessage) (resp any, err error) {
+	defer func() {
+		if recover() != nil {
+			resp, err = nil, &ext.Error{Code: "failed", Message: docs.ErrNotFound}
+		}
+	}()
 	var p struct {
 		Contribution      string          `json:"contribution"`
 		Name              string          `json:"name"`

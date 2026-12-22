@@ -263,6 +263,9 @@ func (h *Manager) guardExtensionPlan(ctx context.Context, previews []*extension.
 		if claimsGitHub(pv.Manifest) && (pv.Market == "" || !githubHandoff(pv.Manifest)) {
 			return nil, extension.ErrIdentity
 		}
+		if claimsFeishuDocs(pv.Manifest) && (pv.Market == "" || !feishuDocsHandoff(pv.Manifest)) {
+			return nil, extension.ErrIdentity
+		}
 	}
 	if !slices.ContainsFunc(previews, func(pv *extension.Preview) bool { return pv.Market != "" }) {
 		return nil, nil
