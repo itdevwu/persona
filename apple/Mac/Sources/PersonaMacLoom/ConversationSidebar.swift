@@ -153,9 +153,9 @@ public enum ConversationSidebar {
             for (index, item) in recent.enumerated() {
                 let isDirection = orthogonal && directionIDs.contains(item.id)
                 let group = (isDirection ? directionHomeByID[item.id] : nil) ?? groupByID[item.id] ?? ["id": .string(item.id)]
-                let counts = group["counts"]?.sidebarFields ?? [:]
-                let directionNeedsYou = isDirection && count(counts["needs_you"]) > 0
-                if index < 5 || item.id == current || running(group) || directionNeedsYou || item.chat["state"]?.asString == "working" {
+                // The Agents tree and its counts read these rows, so a chat with work that needs the user stays.
+                let attention = requests(group, agents: isDirection ? [] : sessionAgents(group), isDirection: isDirection) > 0
+                if index < 5 || item.id == current || running(group) || attention || item.chat["state"]?.asString == "working" {
                     if let value = row(group, chat: item.chat, kind: .recent, isDirection: isDirection) { recentRows.append(value) }
                 }
             }
@@ -217,14 +217,10 @@ public enum ConversationSidebar {
         let external = home["external"] == .bool(true)
         let path = external ? agentPath(home) : "/persona/\(AppRoute.segment(id))"
         let tasks = (home["tasks"]?.asList ?? []).compactMap { task($0.sidebarFields) }
-        let agents = (home["sessions"]?.asList ?? []).flatMap { agentRows($0.sidebarFields, depth: 0) }
+        let agents = sessionAgents(home)
         let counts = home["counts"]?.sidebarFields ?? [:]
-        let otherRequests = Set(agents.compactMap { agent -> String? in
-            let record = agent.sidebarFields
-            return record["state"]?.asString == "needs_you" ? record["id"]?.asString : nil
-        }).count
         let directionRow = isDirection || kind == .direction
-        let treeNeedsYou = count(counts["needs_you"]) + (directionRow ? 0 : otherRequests)
+        let treeNeedsYou = requests(home, agents: agents, isDirection: directionRow)
         let direct = count(chat?["pending_interactions"])
         // Session metadata exposes only a scalar. Its anonymous requests may already be counted in the tree.
         let needsYou = kind == .main ? max(treeNeedsYou, direct) : treeNeedsYou
@@ -242,6 +238,20 @@ public enum ConversationSidebar {
             "review": .int(max(0, review - userCheck)), "userCheck": .int(userCheck),
             "tasks": .list(tasks), "agents": .list(agents), "updated": .int(unixSeconds(chat ?? home)),
         ])
+    }
+
+    private static func sessionAgents(_ home: Fields) -> [Value] {
+        (home["sessions"]?.asList ?? []).flatMap { agentRows($0.sidebarFields, depth: 0) }
+    }
+
+    /// What needs the user in a home: its to-dos, and for a chat also the Agents under it outside any to-do.
+    private static func requests(_ home: Fields, agents: [Value], isDirection: Bool) -> Int {
+        let tasks = count(home["counts"]?.sidebarFields["needs_you"])
+        guard !isDirection else { return tasks }
+        return tasks + Set(agents.compactMap { agent -> String? in
+            let record = agent.sidebarFields
+            return record["state"]?.asString == "needs_you" ? record["id"]?.asString : nil
+        }).count
     }
 
     /// Last activity as Unix seconds (0 when unknown), for the sidebar's relative times.

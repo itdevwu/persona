@@ -75,6 +75,30 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(fields(project(expanded: nil, enabled: true))["chatTotal"], .null)
     }
 
+    func testRecentKeepsIdleChatsWhoseWorkNeedsTheUserBeyondTheWindow() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true}],"conversations":[
+            {"id":"asks-task","running":false,"counts":{"needs_you":1},"tasks":[{"id":"t1","state":"needs_you"}]},
+            {"id":"asks-agent","running":false,"counts":{"needs_you":0},"sessions":[
+                {"machine_id":"node","session_id":"lead","state":"","children":[{"machine_id":"node","session_id":"child","state":"needs_you"}]}]},
+            {"id":"quiet","running":false,"counts":{"needs_you":0,"waiting":1},"tasks":[{"id":"t2","state":"waiting"}],
+             "sessions":[{"machine_id":"node","session_id":"done","state":""}]}
+        ]}
+        """#)
+        let newer = (1...6).map { day in
+            Value.record(["session_id": .string("chat-\(day)"), "assistant": .bool(true),
+                          "updated_at": .string("2026-01-0\(day)T11:49:02Z")])
+        }
+        let older = ["asks-task", "asks-agent", "quiet", "bare"].map { id in
+            Value.record(["session_id": .string(id), "assistant": .bool(true), "state": .string("idle")])
+        }
+        let recent = rows(fields(project(expanded: tree, enabled: true, sessions: newer + older))["recent"])
+        XCTAssertEqual(recent.compactMap { $0["id"]?.asString },
+                       ["chat-6", "chat-5", "chat-4", "chat-3", "chat-2", "asks-agent", "asks-task"])
+        XCTAssertEqual(recent.suffix(2).map { $0["needsYou"] }, [.int(1), .int(1)])
+        XCTAssertEqual(rows(recent.last?["tasks"]).first?["state"], .string("needs_you"))
+    }
+
     func testManagerRosterKeepsOlderRunningChatAbsentFromTheMachineList() throws {
         let tree = try value(#"{"directions":[{"id":"main","secretary":true}],"conversations":[{"id":"older","name":"Old title","running":true,"tasks":[{"id":"work"}]},{"id":"archived","running":true},{"id":"scheduled","running":true}]}"#)
         let newer = (1...6).map { day in
