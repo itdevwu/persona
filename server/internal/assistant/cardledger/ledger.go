@@ -26,9 +26,9 @@ const (
 	SettledKey = "assistant.card_ledger_settled"
 	Days       = 8
 
-	// PendingMax bounds queued notification identities waiting for outbox replay. It matches the manager outbox's
-	// push capacity (assistant.outbox pushesKept) so a full outbox never has its oldest queued notification evicted
-	// from settlement tracking.
+	// PendingMax bounds queued notification identities from earlier managers waiting for outbox replay; new queued
+	// pushes carry their card identity in the durable outbox item. It matches the manager outbox's push capacity
+	// (assistant.outbox pushesKept).
 	PendingMax    = 1000
 	pendingMaxAge = Days * 24 * time.Hour
 )
@@ -129,19 +129,29 @@ func addCount(days map[string][]cardpolicy.LedgerCount, at time.Time, c cardpoli
 }
 
 // RecordResult attributes the outcome of a NotifyRequest to source/owner. A push counts only when a device route
-// took it (or an older hub did not report device counts); a hold counts as held; a queued push is remembered under
-// id for SettleOutbox and counts nothing yet; every other outcome counts neither.
+// took it (or an older hub did not report device counts); a hold counts as held; a queued push counts nothing yet
+// and its durable outbox item carries its identity for SettleOutbox; an unconfirmed result counts nothing. A final
+// result with a notification ID shares the same per-ID idempotent settlement as outbox replay: the ID is counted at
+// most once across direct retries and replays, including after restarts.
 func (l *Ledger) RecordResult(ctx context.Context, st Store, at time.Time, source, owner, id string, res assistantwire.NotifyResult, logf func(string, ...any)) {
 	source = cmp.Or(source, "untagged")
-	cat := cardpolicy.CategoryOf(source)
 	if res.Queued {
-		if id != "" {
-			if _, err := l.RegisterPending(ctx, st, at, id, source, owner, logf); err != nil && logf != nil {
-				logf("assistant: remember queued card: %v", err)
-			}
+		return
+	}
+	if id != "" {
+		if res.Unknown {
+			return
+		}
+		// A zero-value receipt is an older hub that did not report OK or device counts; it still counts as before.
+		res.OK = true
+		results := []assistantwire.OutboxNotificationResult{{ID: assistantwire.NotificationID(id), Result: res}}
+		identity := func(string) (string, string, bool) { return source, owner, true }
+		if err := l.SettleOutboxWithCards(ctx, st, at, results, identity, logf); err != nil && logf != nil {
+			logf("assistant: settle card result: %v", err)
 		}
 		return
 	}
+	cat := cardpolicy.CategoryOf(source)
 	switch {
 	case res.Held:
 		if logf != nil {
@@ -156,78 +166,20 @@ func (l *Ledger) RecordResult(ctx context.Context, st Store, at time.Time, sourc
 	}
 }
 
-// RegisterPending persists a queued notification's card identity by ID before the outbox replay may be woken.
-// It is idempotent: an existing pending entry or an already settled ID is left unchanged and created is false.
-// On a write error the in-memory ledger is unchanged and the caller must roll back or fail the enqueue.
-func (l *Ledger) RegisterPending(ctx context.Context, st Store, at time.Time, id, source, owner string, logf func(string, ...any)) (created bool, err error) {
-	if id == "" {
-		return false, nil
-	}
-	source = cmp.Or(source, "untagged")
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.loadLocked(ctx, st, logf) {
-		return false, errLedgerLoad
-	}
-	if _, done := l.settled[id]; done {
-		return false, nil
-	}
-	if _, exists := l.pending[id]; exists {
-		return false, nil
-	}
-	pending := clonePending(l.pending)
-	cutoff := at.Add(-pendingMaxAge)
-	for key, p := range pending {
-		if !p.At.IsZero() && p.At.Before(cutoff) {
-			delete(pending, key)
-		}
-	}
-	if len(pending) >= PendingMax {
-		oldestID := ""
-		var oldestAt time.Time
-		for key, p := range pending {
-			if oldestID == "" || p.At.Before(oldestAt) || p.At.Equal(oldestAt) && key < oldestID {
-				oldestID, oldestAt = key, p.At
-			}
-		}
-		delete(pending, oldestID)
-	}
-	pending[id] = pendingEntry{Source: source, Owner: owner, At: at}
-	if err := l.savePendingLocked(ctx, st, pending); err != nil {
-		return false, err
-	}
-	l.pending = pending
-	return true, nil
-}
-
-// UnregisterPending removes an ID whose enqueue failed after RegisterPending inserted it. A missing ID is a no-op.
-func (l *Ledger) UnregisterPending(ctx context.Context, st Store, id string, logf func(string, ...any)) error {
-	if id == "" {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.loadLocked(ctx, st, logf) {
-		return errLedgerLoad
-	}
-	if _, exists := l.pending[id]; !exists {
-		return nil
-	}
-	pending := clonePending(l.pending)
-	delete(pending, id)
-	if err := l.savePendingLocked(ctx, st, pending); err != nil {
-		return err
-	}
-	l.pending = pending
-	return nil
-}
-
 // SettleOutbox credits queued notifications by notification ID once their replay reaches a final result. Held
 // outcomes count as held; actual device deliveries count as pushed; missed outcomes neither. Settlement removes the
 // pending ID, records a settled tombstone, and updates the day's counts in one atomic persistent commit. A settled
-// ID is never counted again by repeated, stale or late re-registered replays; on a write error nothing changes in
-// memory or storage and the caller retries the same results.
+// ID is never counted again by repeated, stale or late replays; on a write error nothing changes in memory or
+// storage and the caller retries the same results.
 func (l *Ledger) SettleOutbox(ctx context.Context, st Store, at time.Time, results []assistantwire.OutboxNotificationResult, logf func(string, ...any)) error {
+	return l.SettleOutboxWithCards(ctx, st, at, results, nil, logf)
+}
+
+// SettleOutboxWithCards is SettleOutbox with each result's card identity taken from the durable outbox item that
+// produced it (identity returns source, owner, ok). Results without an identity fall back to the pending book kept
+// by older managers. Both paths share the same per-ID tombstone, so any combination of replay and direct retry
+// settles an ID at most once.
+func (l *Ledger) SettleOutboxWithCards(ctx context.Context, st Store, at time.Time, results []assistantwire.OutboxNotificationResult, identity func(id string) (source, owner string, ok bool), logf func(string, ...any)) error {
 	if len(results) == 0 {
 		return nil
 	}
@@ -249,25 +201,35 @@ func (l *Ledger) SettleOutbox(ctx context.Context, st Store, at time.Time, resul
 		if _, already := settled[id]; already {
 			continue
 		}
-		p, ok := pending[id]
-		if !ok {
-			continue
+		var source, owner string
+		var ok bool
+		if identity != nil {
+			source, owner, ok = identity(id)
+		}
+		if ok {
+			source = cmp.Or(source, "untagged")
+		} else {
+			p, found := pending[id]
+			if !found {
+				continue
+			}
+			source, owner = p.Source, p.Owner
 		}
 		delete(pending, id)
 		settled[id] = at
 		changed = true
-		cat := cardpolicy.CategoryOf(p.Source)
+		cat := cardpolicy.CategoryOf(source)
 		switch {
 		case res.Held:
 			if logf != nil {
-				logf("assistant: outbox card held: kind %d, source %s, owner %q, reason %q", cat, p.Source, p.Owner, res.Reason)
+				logf("assistant: card held by push grading: kind %d, source %s, owner %q, reason %q", cat, source, owner, res.Reason)
 			}
-			addCount(days, at, cardpolicy.LedgerCount{Source: p.Source, Category: cat, Owner: p.Owner, Held: 1})
+			addCount(days, at, cardpolicy.LedgerCount{Source: source, Category: cat, Owner: owner, Held: 1})
 		case pushgrade.Delivered(res):
 			if logf != nil {
-				logf("assistant: outbox card dispatched: kind %d, source %s, owner %q", cat, p.Source, p.Owner)
+				logf("assistant: card to the owner: kind %d, source %s, owner %q", cat, source, owner)
 			}
-			addCount(days, at, cardpolicy.LedgerCount{Source: p.Source, Category: cat, Owner: p.Owner, N: 1})
+			addCount(days, at, cardpolicy.LedgerCount{Source: source, Category: cat, Owner: owner, N: 1})
 		}
 	}
 	if !changed {
@@ -401,15 +363,6 @@ func (l *Ledger) saveDaysLocked(ctx context.Context, st Store, days map[string][
 		return err
 	}
 	return nil
-}
-
-func (l *Ledger) savePendingLocked(ctx context.Context, st Store, pending map[string]pendingEntry) error {
-	if st == nil {
-		return nil
-	}
-	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	return st.PutSetting(wctx, PendingKey, pending)
 }
 
 // saveStateLocked commits counts, pending removal and the settled tombstone in one batch transaction. A store that

@@ -99,6 +99,10 @@ type Hello struct {
 	// handed to the owner on a timeout, a P1 escalation and conclusion / progress cards post nothing. An older hub never
 	// sends it: off. A change of the switch sends manager.updated.
 	QuietPush bool `json:"quiet_push,omitempty"`
+	// UnverifiedP0Held: the hub enforces the notify_user unverified_p0 marker and holds such a push even when its
+	// push grading would push the downgraded P1 level. An older hub ignores the marker and could dispatch it; the
+	// manager then holds the notice locally instead of sending it.
+	UnverifiedP0Held bool `json:"unverified_p0_held,omitempty"`
 	// PushGradingCards is the effective cards section of the hub's push grading configuration for this manager when
 	// QuietPush is on. Nil from an older hub or while push grading is off for the manager.
 	PushGradingCards *PushGradingCards `json:"push_grading_cards,omitempty"`

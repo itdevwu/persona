@@ -39,6 +39,16 @@ func (m *ledgerOutbox) OutboxAdd(_ context.Context, it db.OutboxItem, keep int, 
 		it.CreatedAt = time.Now()
 	}
 	m.items = append(m.items, it)
+	if keep > 0 {
+		n := 0
+		for i := len(m.items) - 1; i >= 0; i-- {
+			if m.items[i].Kind == it.Kind {
+				if n++; n > keep {
+					m.items = slices.Delete(m.items, i, i+1)
+				}
+			}
+		}
+	}
 	return nil
 }
 
@@ -167,10 +177,22 @@ func TestOutboxQueuedNotificationSettlesCardLedgerOnce(t *testing.T) {
 		outbox.mu.Unlock()
 		t.Fatalf("outbox pushes = %d, want 1 queued push: %s", outbox.pushes(), detail)
 	}
+	outbox.mu.Lock()
+	queued := slices.Clone(outbox.items)
+	outbox.mu.Unlock()
+	var pushed []db.OutboxItem
+	for _, it := range queued {
+		if it.Kind == "push" {
+			pushed = append(pushed, it)
+		}
+	}
+	if len(pushed) != 1 || pushed[0].CardSource != "notify_scheduled" || pushed[0].CardOwner != "sub-conv" {
+		t.Fatalf("queued outbox push items = %+v, want durable card identity notify_scheduled/sub-conv", pushed)
+	}
 	var pending map[string]json.RawMessage
 	found, err := st.Setting(ctx, "assistant.card_ledger_pending", &pending)
-	if err != nil || !found || len(pending) != 1 {
-		t.Fatalf("pending card ledger entries found=%v len=%d err=%v, want 1", found, len(pending), err)
+	if err != nil || found && len(pending) != 0 {
+		t.Fatalf("pending card ledger entries found=%v len=%d err=%v, want none", found, len(pending), err)
 	}
 	var days map[string][]assistantwire.CardLedgerCount
 	found, err = st.Setting(ctx, "assistant.card_ledger", &days)

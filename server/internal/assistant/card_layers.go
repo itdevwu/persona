@@ -225,8 +225,7 @@ func (s *Service) noteCardOwnerResult(ctx context.Context, source, owner, id str
 	s.cards.RecordResult(ctx, s.cardStore(), time.Now().In(s.location(ctx)), source, owner, id, res, s.logf)
 }
 
-// withCardLedger tags ctx with the card source and owner recorded when a queued push is registered before its
-// outbox replay wakes.
+// withCardLedger tags ctx with the card source and owner recorded with a queued push's durable outbox item.
 func withCardLedger(ctx context.Context, source, owner string) context.Context {
 	if source != "" {
 		ctx = withCard(ctx, source)
@@ -234,18 +233,16 @@ func withCardLedger(ctx context.Context, source, owner string) context.Context {
 	return platform.WithCardLedger(ctx, source, owner)
 }
 
-// registerPendingCard persists a queued notification's card identity before the outbox wakes replay. It returns
-// created=true when a new entry was inserted, so an enqueue failure can roll it back.
-func (s *Service) registerPendingCard(ctx context.Context, id, sessionID string) (created bool, err error) {
-	source, owner, tracked := platform.CardLedgerFromContext(ctx)
-	if !tracked || id == "" {
-		return false, nil
-	}
-	return s.cards.RegisterPending(ctx, s.cardStore(), time.Now().In(s.location(ctx)), id, cmp.Or(source, cardUntagged), cmp.Or(owner, sessionID), s.logf)
-}
+// outboxCard is a queued push's card-ledger identity carried with its durable outbox item.
+type outboxCard struct{ source, owner string }
 
-func (s *Service) unregisterPendingCard(ctx context.Context, id string) error {
-	return s.cards.UnregisterPending(ctx, s.cardStore(), id, s.logf)
+// queuedCardIdentity returns the card-ledger identity for a push that may be queued in the manager outbox.
+func queuedCardIdentity(ctx context.Context, sessionID string) (source, owner string) {
+	source, owner, tracked := platform.CardLedgerFromContext(ctx)
+	if !tracked {
+		return "", ""
+	}
+	return cmp.Or(source, cardUntagged), cmp.Or(owner, sessionID)
 }
 
 // supervisingOwner is the owner of an Agent's push n (deliverCard): the conversation supervising the task of the
@@ -264,10 +261,18 @@ func (s *Service) countCard(ctx context.Context, at time.Time, c cardCount) {
 	s.cards.Count(ctx, s.cardStore(), at, c, s.logf)
 }
 
-// settleCardOutbox credits queued pushes from the hub's final replay answers once by notification ID. A write error
-// leaves both storage and memory unchanged so the outbox hand-over retries before removing the items.
-func (s *Service) settleCardOutbox(ctx context.Context, results []assistantwire.OutboxNotificationResult) error {
-	return s.cards.SettleOutbox(ctx, s.cardStore(), time.Now().In(s.location(ctx)), results, s.logf)
+// settleCardOutbox credits queued pushes from the hub's final replay answers once by notification ID, using the
+// card identity stored with the outbox items and falling back to legacy pending entries. A write error leaves both
+// storage and memory unchanged so the outbox hand-over retries before removing the items.
+func (s *Service) settleCardOutbox(ctx context.Context, results []assistantwire.OutboxNotificationResult, cards map[string]outboxCard) error {
+	var identity func(string) (string, string, bool)
+	if len(cards) > 0 {
+		identity = func(id string) (string, string, bool) {
+			c, ok := cards[id]
+			return c.source, c.owner, ok
+		}
+	}
+	return s.cards.SettleOutboxWithCards(ctx, s.cardStore(), time.Now().In(s.location(ctx)), results, identity, s.logf)
 }
 
 // cardStore is the database the counts are kept in, nil for none.

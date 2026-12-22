@@ -96,6 +96,17 @@ func Missed(res assistantwire.NotifyResult) string {
 // filtered and no-device outcomes did not reach a device and must not count as a pushed card.
 func Delivered(res assistantwire.NotifyResult) bool { return Missed(res) == "" }
 
+// LocalUnverifiedP0Hold returns the held receipt the manager synthesizes itself when its hub does not advertise
+// UnverifiedP0Held (an older hub in a rolling upgrade). An older hub ignores the marker and could dispatch the
+// downgraded P1 notice when its actions configure P1=push, so the manager holds it before calling the hub.
+func LocalUnverifiedP0Hold(n assistantwire.Notification, hubEnforces bool) (assistantwire.NotifyResult, bool) {
+	if !n.UnverifiedP0 || hubEnforces {
+		return assistantwire.NotifyResult{}, false
+	}
+	zero := 0
+	return assistantwire.NotifyResult{OK: true, Held: true, Reason: assistantwire.PushHeldDecisionGate, Devices: &zero}, true
+}
+
 // AnswerText is notify_user's result for the model, in the user's language l: dispatched to how many devices
 // (asynchronous delivery not yet confirmed), held by push grading or attention mode (not re-pushed or auto-added to
 // briefings), kept until a device or the hub is back, or received by nothing, and then where its copies to the chat

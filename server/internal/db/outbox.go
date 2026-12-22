@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -19,6 +20,10 @@ type OutboxItem struct {
 	Kind      string // push, broadcast
 	Body      []byte // as the live call would have sent it
 	CreatedAt time.Time
+	// CardSource and CardOwner are the push's card-ledger identity, written in the same transaction as the
+	// outbox item and bounded with it. Empty for untracked pushes and rows from older managers.
+	CardSource string
+	CardOwner  string
 }
 
 // OutboxAdd keeps it for the hub (made at it.CreatedAt; an id kept already is not kept twice). Live updates made
@@ -43,8 +48,9 @@ func boundOutbox(ctx context.Context, q execer, kind string, keep int) error {
 }
 
 func insertOutbox(ctx context.Context, q execer, it OutboxItem) error {
-	_, err := q.Exec(ctx, `INSERT INTO manager_outbox (id, kind, body, created_at) VALUES ($1, $2, $3, $4)
-		ON CONFLICT (id) DO NOTHING`, it.ID, it.Kind, it.Body, it.CreatedAt)
+	_, err := q.Exec(ctx, `INSERT INTO manager_outbox (id, kind, body, created_at, card_source, card_owner)
+		VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (id) DO NOTHING`,
+		it.ID, it.Kind, it.Body, it.CreatedAt, it.CardSource, it.CardOwner)
 	return err
 }
 
@@ -101,7 +107,8 @@ func (d *DB) OutboxItems(ctx context.Context, limit int) ([]OutboxItem, error) {
 
 // OutboxItemsAfter reads the next page without revisiting deferred rows.
 func (d *DB) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]OutboxItem, error) {
-	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at FROM manager_outbox WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
+	rows, err := d.pool.Query(ctx, `SELECT seq, id, kind, body, created_at, card_source, card_owner
+		FROM manager_outbox WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -109,7 +116,7 @@ func (d *DB) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]Ou
 	var out []OutboxItem
 	for rows.Next() {
 		var it OutboxItem
-		if err := rows.Scan(&it.Seq, &it.ID, &it.Kind, &it.Body, &it.CreatedAt); err != nil {
+		if err := rows.Scan(&it.Seq, &it.ID, &it.Kind, &it.Body, &it.CreatedAt, &it.CardSource, &it.CardOwner); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -151,4 +158,36 @@ func (d *DB) HandOverFirst(ctx context.Context, manager, id string, keep time.Du
 func (d *DB) HandOverForget(ctx context.Context, manager, id string) error {
 	_, err := d.pool.Exec(ctx, `DELETE FROM handed_over WHERE manager = $1 AND id = $2`, manager, id)
 	return err
+}
+
+// HandOverSaveResult stores the final notification receipt for an item already recorded by HandOverFirst, so a
+// duplicate after a hub restart replays the same outcome instead of losing it.
+func (d *DB) HandOverSaveResult(ctx context.Context, manager, id string, res assistantwire.NotifyResult) error {
+	raw, err := json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	_, err = d.pool.Exec(ctx, `UPDATE handed_over SET result = $3 WHERE manager = $1 AND id = $2`, manager, id, string(raw))
+	return err
+}
+
+// HandOverResult returns the stored final notification receipt for manager's item id. Found is false for an item
+// handed over by an older hub (whose result column is empty) or after its handover record expired.
+func (d *DB) HandOverResult(ctx context.Context, manager, id string) (assistantwire.NotifyResult, bool, error) {
+	var raw string
+	err := d.pool.QueryRow(ctx, `SELECT result FROM handed_over WHERE manager = $1 AND id = $2`, manager, id).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return assistantwire.NotifyResult{}, false, nil
+	}
+	if err != nil {
+		return assistantwire.NotifyResult{}, false, err
+	}
+	if raw == "" {
+		return assistantwire.NotifyResult{}, false, nil
+	}
+	var res assistantwire.NotifyResult
+	if err := json.Unmarshal([]byte(raw), &res); err != nil {
+		return assistantwire.NotifyResult{}, false, err
+	}
+	return res, true, nil
 }

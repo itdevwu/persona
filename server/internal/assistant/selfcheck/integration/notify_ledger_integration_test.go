@@ -79,7 +79,8 @@ func TestNotifyReceiptOutcomesReachCardLedger(t *testing.T) {
 	hub := &ledgerTestHub{
 		stubHub: &stubHub{hello: assistant.Hello{
 			Owner: "owner", Locale: "en", Assistant: assistantwire.Placement{MachineID: "m1"},
-			Notify: assistantwire.NotifyTimings{DoneDelayMS: 1, LongTurnMS: 60_000},
+			Notify:           assistantwire.NotifyTimings{DoneDelayMS: 1, LongTurnMS: 60_000},
+			UnverifiedP0Held: true,
 		}},
 		items: map[string][]proto.Item{
 			"quote-conv": {{Seq: 1, Role: "user", Kind: proto.KindText, Text: "Tell me when the build passes", TS: time.Now().UTC().Add(-2 * time.Minute)}},
@@ -171,5 +172,51 @@ func TestNotifyReceiptOutcomesReachCardLedger(t *testing.T) {
 	// Held category-0 pushes are not bugs; verified category-7 pushes are not bugs either.
 	if rep := fetchSelfCheck(t, svc); rep.Interventions.CardBugs != 0 {
 		t.Fatalf("self-check card bugs = %+v, want 0", rep.Interventions)
+	}
+}
+
+// Rolling upgrade: a new manager connected to an older hub that does not advertise UnverifiedP0Held must hold an
+// unverified P0 locally. The older hub would ignore unverified_p0 and dispatch the downgraded P1 when its grading
+// actions push P1, ringing the owner and counting a category-0 Pushed card.
+func TestUnverifiedP0HeldLocallyAgainstOlderHub(t *testing.T) {
+	ctx := context.Background()
+	st := &integrationStore{MemStore: &platformtest.MemStore{}}
+	if err := st.PutSetting(ctx, "assistant", map[string]any{"machine_id": "m1", "main": "conv-main", "timezone": "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	grading := assistantwire.DefaultPushGradingEffective()
+	grading.Actions.P1 = assistantwire.PushGradingActionPush
+	hub := &ledgerTestHub{
+		stubHub: &stubHub{hello: assistant.Hello{
+			Owner: "owner", Locale: "en", Assistant: assistantwire.Placement{MachineID: "m1"},
+			Notify:           assistantwire.NotifyTimings{DoneDelayMS: 1, LongTurnMS: 60_000},
+			PushGrading:      &assistantwire.PushGradingSnapshot{Effective: grading, Base: grading},
+			UnverifiedP0Held: false, // older hub without the marker contract
+		}},
+		results: map[string]assistant.NotifyResult{
+			"Unverified P0": {OK: true, Devices: func() *int { n := 1; return &n }()},
+		},
+	}
+	svc := assistant.New(assistant.Options{
+		Hub: hub, Store: func() assistant.Store { return st }, Logf: func(string, ...any) {},
+	})
+	raw, _ := json.Marshal(map[string]any{"title": "Unverified P0", "body": "Model claims urgency", "push_level": "P0"})
+	res := svc.Tool(ctx, assistant.ToolCall{Name: "notify_user", Arguments: raw, MachineID: "m1", SessionID: "conv-main"})
+	if res.IsError {
+		t.Fatalf("notify_user failed: %+v", res)
+	}
+	hub.mu.Lock()
+	sent := len(hub.notify)
+	hub.mu.Unlock()
+	if sent != 0 {
+		t.Fatalf("unverified P0 reached older hub %d times, want 0 (must be held locally)", sent)
+	}
+	got := ledgerCounts(t, st)["notify_user"]
+	if got.N != 0 || got.Held != 1 || got.Category != 0 {
+		t.Fatalf("notify_user ledger = %+v, want category 0 N=0 Held=1", got)
+	}
+	recs := fetchNotifications(t, svc)
+	if len(recs) != 1 || !recs[0].Held || recs[0].HeldReason != assistantwire.PushHeldDecisionGate {
+		t.Fatalf("notification records = %+v, want one held decision-gate record", recs)
 	}
 }

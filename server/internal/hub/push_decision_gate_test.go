@@ -418,8 +418,7 @@ func TestDecisionGateEndToEndAssistantAndHub(t *testing.T) {
 // With push grading ON, main-conversation notify_user must never be looser than when push grading is off:
 //   - unrequested progress/work reports from the main conversation do NOT ring (held into Held pushes + App notification list);
 //   - forged owner_quote in main conversation does NOT ring and surfaces the quote-unverified reason;
-//   - owner decision cards, owner-subscribed scheduled/watch tasks, and verified one-time owner_quote notices (in
-//     main or non-main chats, consumed once) STILL ring normally; a self-declared P0 without a verified source does not;
+//   - owner decision cards, owner-subscribed tasks, and verified one-time owner_quote notices STILL ring normally (not self-declared P0);
 //   - an explicit owner hub.push_grading override (notify_user.main = "P0") still takes precedence.
 func TestMainConversationNotifyUserGateWhenPushGradingOn(t *testing.T) {
 	h, f := gradingHub(t)
@@ -614,8 +613,8 @@ func TestMainConversationNotifyUserGateWhenPushGradingOn(t *testing.T) {
 			t.Fatalf("ringing notification %q unexpectedly marked Held=true (%q)", rang, rec.HeldReason)
 		}
 	}
-	if rec := byTitle["Service down"]; !rec.Held || rec.HeldReason != interceptReasonP1 {
-		t.Fatalf("Service down notification = %+v, want Held=true HeldReason=%q", rec, interceptReasonP1)
+	if rec := byTitle["Service down"]; !rec.Held || rec.HeldReason != assistantwire.PushHeldDecisionGate {
+		t.Fatalf("Service down notification = %+v, want Held=true HeldReason=%q", rec, assistantwire.PushHeldDecisionGate)
 	}
 
 	// 8. Explicit owner hub.push_grading override notify_user.main="P0" takes precedence over built-in P1 default.

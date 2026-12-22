@@ -131,36 +131,21 @@ func (b *BusHub) keep(ctx context.Context, id, kind string, body []byte) bool {
 	return true
 }
 
-// keepPush stores a queued notification for replay. For a push whose call site tracks the card ledger, its pending
-// identity is persisted before the item is inserted and before the outbox replay is woken, so a fast replay can
-// never settle before the pending entry exists; an enqueue failure rolls the pending entry back. The wake happens
-// only after both writes succeed.
+// keepPush stores a queued notification for replay. For a push whose call site tracks the card ledger, its card
+// identity is stored in the same outbox row and transaction as the item, so capacity eviction and replay settlement
+// stay bound to the durable queue even when enqueue fails.
 func (b *BusHub) keepPush(ctx context.Context, id string, n Notification, body []byte) bool {
 	o := b.out
 	if !json.Valid(body) {
 		b.opts.Logf("outbox: %s: not JSON, not kept", id)
 		return false
 	}
-	s := b.service()
-	created := false
-	if s != nil {
-		var err error
-		created, err = s.registerPendingCard(ctx, id, n.SessionID)
-		if err != nil {
-			b.opts.Logf("outbox: register pending card %s: %v", id, err)
-			return false
-		}
-	}
+	source, owner := queuedCardIdentity(ctx, n.SessionID)
 	now := time.Now().Round(0)
 	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxWrite)
 	defer cancel()
-	if err := o.store.OutboxAdd(wctx, db.OutboxItem{ID: id, Kind: outboxPush, Body: body, CreatedAt: now}, pushesKept, now.Add(-broadcastKeep)); err != nil {
+	if err := o.store.OutboxAdd(wctx, db.OutboxItem{ID: id, Kind: outboxPush, Body: body, CreatedAt: now, CardSource: source, CardOwner: owner}, pushesKept, now.Add(-broadcastKeep)); err != nil {
 		b.opts.Logf("outbox: keep %s: %v", id, err)
-		if created && s != nil {
-			if uerr := s.unregisterPendingCard(context.WithoutCancel(ctx), id); uerr != nil {
-				b.opts.Logf("outbox: roll back pending card %s: %v", id, uerr)
-			}
-		}
 		return false
 	}
 	o.waiting.Add(1)
@@ -345,7 +330,13 @@ func (b *BusHub) handOver(ctx context.Context) error {
 			if err := s.notifyLog().SettleOutbox(ctx, res.Notifications); err != nil {
 				return err
 			}
-			if err := s.settleCardOutbox(ctx, res.Notifications); err != nil {
+			cards := make(map[string]outboxCard, len(items))
+			for _, it := range items {
+				if it.CardSource != "" {
+					cards[it.ID] = outboxCard{source: it.CardSource, owner: it.CardOwner}
+				}
+			}
+			if err := s.settleCardOutbox(ctx, res.Notifications, cards); err != nil {
 				return err
 			}
 		}

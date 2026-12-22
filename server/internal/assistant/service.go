@@ -1495,6 +1495,10 @@ func (s *Service) pushResult(ctx context.Context, n Notification) (NotifyResult,
 		s.noteAsked(n.SessionID)
 	}
 	ctx = withCardLedger(ctx, src, n.SessionID)
+	if held, ok := pushgrade.LocalUnverifiedP0Hold(n, s.hello(ctx).UnverifiedP0Held); ok {
+		s.noteCardResult(ctx, src, n, held)
+		return held, nil
+	}
 	res, err := s.hub.NotifyRequest(ctx, NotifyRequest{Notification: n})
 	if err != nil {
 		s.logf("assistant: push: %v", err)

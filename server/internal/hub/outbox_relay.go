@@ -39,12 +39,11 @@ func init() {
 				}
 				if it.Notification != nil {
 					res := clientop.UnknownOutboxResult()
-					key := from + "\x00" + it.ID
 					if err == nil {
 						if first {
 							res = notifyAnswer(delivery)
-							h.handedOver.Settle(key, res)
-						} else if cached, ok := h.handedOver.Result(key, time.Now()); ok {
+							h.handedOver.RememberResult(ctx, h.store, from, it.ID, res, h.logf)
+						} else if cached, ok := h.handedOver.RecallResult(ctx, h.store, from, it.ID, h.logf); ok {
 							res = cached
 						}
 					}

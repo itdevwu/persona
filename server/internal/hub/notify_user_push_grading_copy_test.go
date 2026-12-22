@@ -20,9 +20,7 @@ import (
 // #8268 over the bus: notify_user's copy to the Feishu bot follows what the hub's low-distraction mode decided for the
 // same push. The hub's whole HTTP stack and push grading, the assistant manager over the bus with its state in
 // Postgres, a fake node for the assistant's machine, and the Feishu bot faked where the manager reaches it (app.call).
-// With the switch on: ordinary notices and self-declared P0 notices without a verified source are held and not
-// copied. With the switch off, unverified notices (including a self-declared P0) are held by the decision-rights gate
-// and not copied either.
+// Ordinary and unverified P0 notices are held and not copied with the switch on, and held by the decision gate with it off.
 func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	h, srv, hubDB := newBusHub(t)
 	store := managerDB(t, h)
