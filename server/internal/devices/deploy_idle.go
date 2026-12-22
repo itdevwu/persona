@@ -135,9 +135,9 @@ func (m *Machine) listForUpdate(ctx context.Context, handoff bool) (updateList, 
 // markStopped). The node writes no state on such a row, so the planned-switch rule (proto.BlocksPlannedSwitch) can
 // never see it as ended, and it held the update for as long as it was listed (#39198).
 //
-// It may be let past here, and only here, because of what a restart of this node cuts: the process of an Agent in a
-// terminal host is that host's, not the node's (outlivesNode), so the update cuts nothing even if the row is wrong and
-// the Agent still runs. Every other sign of work on the row still holds the update, and so does an interrupted row
+// It may be let past here, and only here, because of what a restart of this node cuts. A terminal host is an app or a
+// daemon of its own, whichever one the pane was in (the row no longer says), and the Agent's process is the host's, not
+// the node's: the update cuts nothing even if the row is wrong and the Agent still runs. Every other sign of work on the row still holds the update, and so does an interrupted row
 // without these marks: a runtime's, a conversation the node runs itself, or one the node could not judge.
 func stoppedInTerminal(s proto.Session) bool {
 	if s.Status != proto.StatusInterrupted || s.State != "" || s.PaneID != "" || s.SourceKind != "" ||
@@ -319,7 +319,8 @@ func holdReason(s proto.Session) string {
 // idleWaitLog writes one wait for idle (waitAutoDeployIdle) to the hub's log, which said nothing of it before (#24458:
 // a computer waited hours on end, the wait was cut by every hub restart, and nothing said on whom): what holds it when
 // it starts, again when that changes (at most once every Machine.deployIdleLogEvery) or has stayed the same for
-// Machine.deployIdleLogRepeat, and how long it waited and on whom when it ends. A wait that finds the machine idle at its first look writes nothing.
+// Machine.deployIdleLogRepeat, and how long it waited and on whom when it ends. A wait that finds the machine idle at
+// its first look writes nothing.
 type idleWaitLog struct {
 	m       *Machine
 	target  string
