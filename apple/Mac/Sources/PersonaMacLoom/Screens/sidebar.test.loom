@@ -4,6 +4,12 @@ test "a click selects the page and tells the host" {
     expectEvent("navigate", args: ["todos"])
 }
 
+test "the header's search opens All chats, whichever page is shown" {
+    set(current: "inbox")
+    tap("search")
+    expectEvent("openPath", args: ["/history"])
+}
+
 test "omitting an active entry keeps its page and the Settings route" {
     tap("nav-inbox")
     set(sidebarOmitted: ["inbox", "settings", "agents"])
