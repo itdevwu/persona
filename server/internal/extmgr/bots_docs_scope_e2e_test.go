@@ -344,13 +344,15 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 	})
 
 	deadline := time.Now().Add(10 * time.Second)
+	readyTick := time.NewTicker(15 * time.Millisecond)
+	defer readyTick.Stop()
 	for !hp.Ready() {
 		if time.Now().After(deadline) {
 			cancel()
 			hp.Stop()
 			t.Fatal("feishu-docs-readonly extension process did not become ready")
 		}
-		time.Sleep(15 * time.Millisecond)
+		<-readyTick.C
 	}
 
 	pc := proc.New(proc.Config{
@@ -373,11 +375,13 @@ func startRealFeishuDocsConnector(t *testing.T, h *Manager) *proc.Conn {
 
 	// Wait until proc.Conn loads tools.list from the real extension process.
 	deadline = time.Now().Add(10 * time.Second)
+	toolsTick := time.NewTicker(15 * time.Millisecond)
+	defer toolsTick.Stop()
 	for len(pc.Tools()) != 3 {
 		if time.Now().After(deadline) {
 			t.Fatalf("feishudocs connector tools not loaded (got %d)", len(pc.Tools()))
 		}
-		time.Sleep(15 * time.Millisecond)
+		<-toolsTick.C
 	}
 	if err := h.connectors.Add(pc); err != nil {
 		t.Fatalf("register feishudocs connector: %v", err)
