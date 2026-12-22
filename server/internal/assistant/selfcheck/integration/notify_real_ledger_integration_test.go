@@ -503,7 +503,7 @@ func TestRealHubManagerPostgresLedgerFailureThenHubRestartSettlesLocallyOnce(t *
 	if got := hubScalarInt(t, hubProc.dsn, `SELECT count(*) FROM handed_over WHERE id = $1`, noticeID); got != 0 {
 		t.Fatalf("local settlement contacted the Hub again for %s: handed_over rows = %d", noticeID, got)
 	}
-	time.Sleep(250 * time.Millisecond)
+	assertRealAppNotificationStays(t, "second app stays quiet after local settlement", secondApp, title, 0, 250*time.Millisecond)
 	if got := secondApp.count(title); got != 0 || firstApp.count(title) != 1 {
 		t.Fatalf("app notifications: first=%d second=%d, want first=1 second=0 (single dispatch)", firstApp.count(title), got)
 	}
@@ -721,7 +721,7 @@ func TestRealHubNonDefaultManagerUnverifiedP0Held(t *testing.T) {
 	if !strings.Contains(result, `"held":true`) || !strings.Contains(result, assistantwire.PushHeldDecisionGate) {
 		t.Fatalf("hub held receipt = %s, want held decision-gate receipt", result)
 	}
-	time.Sleep(400 * time.Millisecond)
+	assertRealAppNotificationStays(t, "unverified P0 held notification", app, title, 0, 400*time.Millisecond)
 	if got := app.count(title); got != 0 {
 		t.Fatalf("non-default manager unverified P0 rang %d devices", got)
 	}
@@ -754,6 +754,29 @@ func hubScalarInt(t *testing.T, dsn, sql string, args ...any) int {
 		t.Fatal(err)
 	}
 	return out
+}
+
+// assertRealAppNotificationStays observes the app through a bounded ticker window and fails as soon as the
+// notification count leaves want, so a negative assertion catches an unexpected late dispatch without a fixed sleep.
+func assertRealAppNotificationStays(t *testing.T, desc string, app *realApp, title string, want int, window time.Duration) {
+	t.Helper()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	deadline := time.NewTimer(window)
+	defer deadline.Stop()
+	for {
+		if got := app.count(title); got != want {
+			t.Fatalf("%s: %q notification count = %d, want %d", desc, title, got, want)
+		}
+		select {
+		case <-ticker.C:
+		case <-deadline.C:
+			if got := app.count(title); got != want {
+				t.Fatalf("%s: %q notification count = %d, want %d", desc, title, got, want)
+			}
+			return
+		}
+	}
 }
 
 func waitForConditionTimeout(t *testing.T, desc string, timeout time.Duration, cond func() bool) {
