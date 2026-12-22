@@ -12,6 +12,17 @@
   },
   "scenarios": {
     "loaded": {"actions": [{"handle": "appear"}, {"advance": 20}]},
+    "views": {"height": 1200, "libraries": {"hub.get": {"value": {"sessions": [
+      {"machine_id": "m", "session_id": "off", "title": "Off", "agent": "claude", "state": "offline", "updated_at": "2026-01-06T00:00:00Z", "view": {"phase": "idle", "reason": {"kind": "not_running"}, "counted": false, "rank": 42}},
+      {"machine_id": "m", "session_id": "seen", "title": "Seen", "agent": "claude", "state": "idle", "updated_at": "2026-01-05T00:00:00Z", "view": {"phase": "idle", "reason": {"kind": "seen"}, "counted": false, "rank": 40}},
+      {"machine_id": "m", "session_id": "busy", "title": "Busy", "agent": "claude", "state": "working", "updated_at": "2026-01-05T09:00:00Z", "state_since": "2026-01-05T01:00:00Z", "view": {"phase": "working", "reason": {"kind": "turn"}, "counted": false, "rank": 30}},
+      {"machine_id": "m", "session_id": "later", "title": "Later", "agent": "claude", "state": "working", "updated_at": "2026-01-05T08:00:00Z", "state_since": "2026-01-05T02:00:00Z", "view": {"phase": "working", "reason": {"kind": "turn"}, "counted": false, "rank": 30}},
+      {"machine_id": "m", "session_id": "fresh", "title": "Fresh", "agent": "", "launcher": "codex", "state": "unread", "view": {"phase": "done", "reason": {"kind": "unseen"}, "counted": false, "rank": 20}},
+      {"machine_id": "m", "session_id": "answered", "title": "Answered", "agent": "claude", "state": "idle", "view": {"phase": "done", "reason": {"kind": "asks", "question": "Ok?"}, "counted": false, "rank": 21}},
+      {"machine_id": "m", "session_id": "muted", "title": "Muted", "agent": "opencode", "state": "needs_you", "view": {"phase": "needs_you", "reason": {"kind": "cards", "n": 1}, "counted": false, "rank": 19}},
+      {"machine_id": "m", "session_id": "asks", "title": "Asks", "agent": "claude", "state": "needs_you", "view": {"phase": "needs_you", "reason": {"kind": "cards", "n": 1}, "counted": true, "rank": 10}},
+      {"machine_id": "m", "session_id": "broken", "title": "Broken", "agent": "pi", "state": "idle", "view": {"phase": "error", "reason": {"kind": "model", "code": "overloaded"}, "counted": false, "rank": 0}}
+    ]}, "delayMs": 5}}},
     "dark": {"theme": "dark", "actions": [{"handle": "appear"}, {"advance": 20}]}
   }
 }

@@ -17,13 +17,21 @@ state layout = ["search": "pinned", "filters": "pinned"]
 state showMore = false
 
 func agents() = filter(sessions, s => s.assistant != true && s.deleted != true && s.hidden_by_directory != true)
-// The web's order: what needs you, then what runs, then unread results, then the rest.
-func rank(s) = s.state == "needs_you" ? 0 : s.state == "working" ? 1 : s.state == "unread" ? 2 : s.state == "offline" ? 4 : 3
-func stateTone(s) = s.state == "needs_you" ? "accent" : s.state == "working" ? "orange" : s.state == "unread" ? "green" : "secondary"
-func stateTitle(s) = s.state == "needs_you" ? l10n("State.NeedsYou") : s.state == "working" ? l10n("State.Working") : s.state == "unread" ? l10n("State.Unread") : s.state == "offline" ? l10n("State.Offline") : l10n("State.Idle")
+// The manager's view of a session, drawn as it is (docs/protocol/agent-states.md "Five phases"); `state` only from a hub
+// without views. The sidebar has the same rules in Swift (ConversationSidebar.ListedAgent), as a screen reads the hub by
+// itself: change both, their tests share the cases.
+func isUnseen(reason) = reason.kind == "unseen" || (reason.kind == "asks" && reason.unseen == true)
+func stateOf(s) = s.view == nil ? (s.state ?? "") : s.view.phase == "done" ? (isUnseen(s.view.reason) ? "unread" : "idle") :
+    s.view.phase == "idle" ? (s.view.reason.kind == "not_running" ? "offline" : "idle") : s.view.phase
+func isCounted(s) = s.view == nil ? s.state == "needs_you" : s.view.counted == true
+func rank(s) = s.view != nil ? (s.view.rank ?? 40) : s.state == "needs_you" ? 10 : s.state == "unread" ? 20 : s.state == "working" ? 30 : s.state == "offline" ? 42 : 40
+func since(s) = stateOf(s) == "working" ? (s.state_since ?? s.updated_at ?? "") : (s.updated_at ?? "")
+func toneOf(state) = state == "needs_you" ? "accent" : state == "working" ? "orange" : state == "unread" ? "green" : state == "error" ? "red" : "secondary"
+func titleOf(state) = state == "needs_you" ? l10n("State.NeedsYou") : state == "working" ? l10n("State.Working") : state == "unread" ? l10n("State.Unread") : state == "error" ? l10n("State.Error") : state == "offline" ? l10n("State.Offline") : l10n("State.Idle")
+func runtimeOf(s) = lower((s.agent ?? "") != "" ? s.agent : (s.launcher ?? ""))
 func matches(s) = layout.search == "hidden" || query == "" || contains(lower(s.title ?? ""), lower(query)) || contains(lower(s.cwd ?? ""), lower(query))
-func inFilter(s, f) = f == 0 || (f == 1 && s.state == "needs_you") || (f == 2 && s.state == "working") || (f == 3 && s.state == "unread")
-func shown() = sortBy(filter(agents(), s => matches(s) && (layout.filters == "hidden" || inFilter(s, filterBy))), s => rank(s))
+func inFilter(s, f) = f == 0 || (f == 1 && isCounted(s)) || (f == 2 && stateOf(s) == "working") || (f == 3 && stateOf(s) == "unread")
+func shown() = filter(agents(), s => matches(s) && (layout.filters == "hidden" || inFilter(s, filterBy)))
 func hasMore() = layout.search == "more" || layout.filters == "more"
 func folder(s) = s.space_name ?? last(split(s.cwd ?? "", "/")) ?? ""
 
@@ -43,21 +51,23 @@ component DirectoryControls(placement) {
     }
 }
 
-component AgentGlyph(agent) {
+// Claude and Codex have marks of their own; any other runtime is a terminal, as in the sidebar.
+component AgentGlyph(runtime, id) {
     ZStack {
-        if agent == "codex" { Image("circle.hexagongrid").frame(width: 24, height: 24).color(cInk) }
-        else { Image("staroflife.fill").frame(width: 24, height: 24).color("#d97757|#e08a6c") }
+        if contains(runtime, "claude") { Image("staroflife.fill").frame(width: 24, height: 24).color("#d97757|#e08a6c").id("claude-\(id)") }
+        else if contains(runtime, "codex") { Image("circle.hexagongrid").frame(width: 24, height: 24).color(cInk).id("codex-\(id)") }
+        else { Image("terminal").frame(width: 24, height: 24).color(cInk2).id("terminal-\(id)") }
         Rect().fill("#4338ca|#6366f1").frame(width: 12, height: 12).cornerRadius(3).offset(x: 9, y: 9)
     }.frame(width: 27, height: 27)
 }
 
 component AgentCard(s) {
     HStack(spacing: 14, alignment: .top) {
-        AgentGlyph(agent: s.agent ?? "claude")
+        AgentGlyph(runtime: runtimeOf(s), id: s.session_id)
         VStack(spacing: 6, alignment: .leading) {
             HStack(spacing: 8) {
                 Text(s.title ?? s.session_id).font(size: 14.5, weight: .medium).color(cInk).lineLimit(1)
-                Pill(text: stateTitle(s), tone: stateTone(s))
+                Pill(text: titleOf(stateOf(s)), tone: toneOf(stateOf(s))).id("state-\(stateOf(s))-\(s.session_id)")
                 if (s.pending_interactions ?? 0) > 0 { Pill(text: l10n("Agents.Pending", s.pending_interactions), tone: "accent") }
                 if s.todo != nil { Pill(text: s.todo.title ?? "") }
             }
@@ -81,7 +91,11 @@ component AgentCard(s) {
 on appear() {
     try {
         let r = await hub.get("/api/v1/sessions")
-        sessions = r.sessions ?? []
+        // By rank, newest first, then session and machine id, once per load. Sorting keeps equal items in place, so the
+        // last key goes first, and the newest-first pass runs on the list turned round.
+        let byId = sortBy(sortBy(r.sessions ?? [], s => s.machine_id ?? ""), s => s.session_id ?? "")
+        let newest = reverse(sortBy(reverse(byId), s => since(s)))
+        sessions = sortBy(newest, s => rank(s))
         error = ""
     } catch err {
         error = str(err)

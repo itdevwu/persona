@@ -218,22 +218,55 @@ final class ConversationSidebarTests: XCTestCase {
         XCTAssertEqual(Set(counted), ["/s/m/asks", "/s/m/folds"])
     }
 
+    /// The Agents page works these out in Loom, so both read the cases of its mock (agent-list.mock.json, "views").
     func testTheManagersViewIsDrawnAndOrderedAsItIs() throws {
-        let sent = try value(#"""
-        [{"machine_id":"m","session_id":"seen","state":"idle","updated_at":"2026-01-05T00:00:00Z","view":{"phase":"idle","reason":{"kind":"seen"},"counted":false,"rank":40}},
-         {"machine_id":"m","session_id":"busy","state":"working","updated_at":"2026-01-05T09:00:00Z","state_since":"2026-01-05T01:00:00Z","view":{"phase":"working","reason":{"kind":"turn"},"counted":false,"rank":30}},
-         {"machine_id":"m","session_id":"later","state":"working","updated_at":"2026-01-05T08:00:00Z","state_since":"2026-01-05T02:00:00Z","view":{"phase":"working","reason":{"kind":"turn"},"counted":false,"rank":30}},
-         {"machine_id":"m","session_id":"fresh","state":"unread","view":{"phase":"done","reason":{"kind":"unseen"},"counted":false,"rank":20}},
-         {"machine_id":"m","session_id":"answered","state":"idle","view":{"phase":"done","reason":{"kind":"asks","question":"Ok?"},"counted":false,"rank":21}},
-         {"machine_id":"m","session_id":"quiet","state":"needs_you","view":{"phase":"needs_you","reason":{"kind":"cards","n":1},"counted":false,"rank":19}},
-         {"machine_id":"m","session_id":"asks","state":"needs_you","view":{"phase":"needs_you","reason":{"kind":"cards","n":1},"counted":true,"rank":10}},
-         {"machine_id":"m","session_id":"broken","state":"idle","view":{"phase":"error","reason":{"kind":"model","code":"overloaded"},"counted":false,"rank":0}}]
-        """#).asList ?? []
-        let agents = rows(fields(project(expanded: nil, enabled: true, sessions: sent))["agents"])
+        let mock = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/PersonaMacLoom/Screens/agent-list.mock.json").standardizedFileURL
+        var cases = try ValueJSON.value(data: Data(contentsOf: mock))
+        for key in ["scenarios", "views", "libraries", "hub.get", "value", "sessions"] { cases = fields(cases)[key] ?? .null }
+        let agents = rows(fields(project(expanded: nil, enabled: true, sessions: cases.asList ?? []))["agents"])
         XCTAssertEqual(agents.compactMap { $0["id"]?.asString },
-                       ["broken", "asks", "quiet", "fresh", "answered", "later", "busy", "seen"].map { "/s/m/\($0)" })
+                       ["broken", "asks", "muted", "fresh", "answered", "later", "busy", "seen", "off"].map { "/s/m/\($0)" })
         XCTAssertEqual(agents.compactMap { $0["state"]?.asString },
-                       ["error", "needs_you", "needs_you", "unread", "idle", "working", "working", "idle"])
+                       ["error", "needs_you", "needs_you", "unread", "idle", "working", "working", "idle", "idle"])
+        XCTAssertEqual(agents.filter { $0["counted"] == .bool(true) }.map { $0["id"] }, [.string("/s/m/asks")])
+        XCTAssertEqual(agents.first { $0["id"] == .string("/s/m/fresh") }?["agent"], .string("codex"))
+    }
+
+    func testAgentsInsideChatsTakeTheirSessionsView() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true,"counts":{"needs_you":0},
+            "tasks":[{"id":"t","state":"working","agents":[
+                {"machine_id":"m","session_id":"lead","state":"idle","children":[{"machine_id":"m","session_id":"muted","state":"needs_you"}]},
+                {"machine_id":"m","session_id":"held","state":"working"},
+                {"machine_id":"m","session_id":"unlisted","state":"needs_you"}]}],
+            "sessions":[{"machine_id":"m","session_id":"loosemuted","state":"needs_you","source":"leader"},
+                {"machine_id":"m","session_id":"looseasks","state":"needs_you","source":"leader"}]}]}
+        """#)
+        let waiting: LoomRecord = ["phase": .string("needs_you"), "counted": .bool(false), "rank": .int(19)]
+        let sessions = [agent("muted", state: "needs_you", view: waiting), agent("loosemuted", state: "needs_you", view: waiting),
+                        agent("held", state: "needs_you", view: ["phase": .string("needs_you"), "counted": .bool(false), "rank": .int(11)]),
+                        agent("looseasks", state: "needs_you", view: ["phase": .string("needs_you"), "counted": .bool(true), "rank": .int(10)])]
+        let main = fields(fields(project(expanded: tree, enabled: true, sessions: sessions))["main"])
+        let under = rows(rows(main["tasks"]).first?["agents"])
+        XCTAssertEqual(under.map { $0["state"] }, [.string("idle"), .string("needs_you"), .string("working"), .string("needs_you")])
+        XCTAssertEqual(under.map { $0["counted"] }, [.null, .bool(false), .null, .null])
+        // The row's number leaves out what the manager leaves out.
+        XCTAssertEqual(main["needsYou"], .int(1))
+    }
+
+    func testAMutedAgentAloneDoesNotKeepAnOlderChat() throws {
+        let tree = try value(#"""
+        {"directions":[{"id":"main","secretary":true}],"conversations":[
+            {"id":"older","counts":{"needs_you":0},"sessions":[{"machine_id":"m","session_id":"muted","state":"needs_you","source":"leader"}]}]}
+        """#)
+        let chats = (1...6).map { day in
+            Value.record(["session_id": .string("chat-\(day)"), "assistant": .bool(true), "updated_at": .string("2026-01-0\(day)T11:49:02Z")])
+        }
+        let muted = agent("muted", state: "needs_you", view: ["phase": .string("needs_you"), "counted": .bool(false), "rank": .int(19)])
+        let shown = fields(project(expanded: tree, enabled: true, sessions: chats + [try value(#"{"session_id":"older","assistant":true}"#), muted]))
+        XCTAssertFalse(rows(shown["recent"]).contains { $0["id"] == .string("older") })
+        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/muted")])
     }
 
     func testSessionsHiddenByDirectoryAreNeitherListedNorCounted() throws {

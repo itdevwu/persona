@@ -52,3 +52,27 @@ test "Archived stays in the header whatever the search and filter placements are
     tap("archived")
     expectCall("app.open", args: ["/agents/archived"], count: 1)
 }
+
+// ConversationSidebarTests.testTheManagersViewIsDrawnAndOrderedAsItIs holds the sidebar to the same cases.
+test "the manager's view decides each Agent's state, order and count" {
+    scenario("views")
+    handle("appear")
+    advance(20)
+    expect(state("sessions")[0].session_id == "broken" && state("sessions")[1].session_id == "asks" && state("sessions")[2].session_id == "muted")
+    expect(state("sessions")[3].session_id == "fresh" && state("sessions")[4].session_id == "answered" && state("sessions")[5].session_id == "later")
+    expect(state("sessions")[6].session_id == "busy" && state("sessions")[7].session_id == "seen" && state("sessions")[8].session_id == "off")
+    expect(element("state-error-broken").exists && element("state-needs_you-asks").exists && element("state-needs_you-muted").exists)
+    expect(element("state-unread-fresh").exists && element("state-idle-answered").exists && element("state-working-busy").exists && element("state-offline-off").exists)
+    select("filter", 1)
+    expect(element("agent-asks").exists && !element("agent-muted").exists && !element("agent-broken").exists)
+    select("filter", 3)
+    expect(element("agent-fresh").exists && !element("agent-answered").exists)
+}
+
+test "only Claude and Codex have marks of their own" {
+    scenario("views")
+    handle("appear")
+    advance(20)
+    expect(element("claude-asks").exists && element("codex-fresh").exists)
+    expect(element("terminal-broken").exists && element("terminal-muted").exists && !element("claude-broken").exists)
+}

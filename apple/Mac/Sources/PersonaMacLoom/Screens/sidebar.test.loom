@@ -132,6 +132,16 @@ test "an Agent that waits without being counted shows it and stays out of Needs 
     expect(element("agent-own-/s/m/a1").exists && !element("agent-own-/s/m/a2").exists)
 }
 
+test "an uncounted Agent does not put its to-do under Needs you" {
+    set(conversations: ["main": ["id": "main", "path": "/persona/main", "running": false, "needsYou": 0, "stuck": 0, "review": 0, "userCheck": 0, "agents": [],
+        "tasks": [["id": "t1", "title": "One", "path": "/todos/t1", "state": "working", "agents": [["id": "/s/m/a1", "path": "/s/m/a1", "title": "Muted", "state": "needs_you", "counted": false, "rank": 19]]],
+            ["id": "t2", "title": "Two", "path": "/todos/t2", "state": "working", "agents": [["id": "/s/m/a2", "path": "/s/m/a2", "title": "Asks", "state": "needs_you", "counted": true, "rank": 10]]]]],
+        "directions": [], "pinned": [], "recent": []])
+    expect(element("filter-needs_you-count").text == "1")
+    tap("filter-needs_you")
+    expect(element("task-chat-main-t2").exists && !element("task-chat-main-t1").exists)
+}
+
 test "Recent goes on past a dozen chats" {
     set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [
         ["id": "r1", "path": "/persona/r1", "title": "Chat 1", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],
