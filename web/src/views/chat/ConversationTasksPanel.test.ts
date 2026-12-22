@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Todo } from "../../lib/todos";
 import { conversationTasks } from "./ConversationTasksPanel";
+import { assistantEntries } from "../../lib/assistant-entries";
 
 function task(id: string, fields: Partial<Todo>): Todo {
   return { id, title: id, created_at: "", updated_at: "", ...fields };
@@ -18,6 +19,21 @@ describe("conversation tasks", () => {
     ];
     expect(conversationTasks(todos, "main", "home", "home").map((todo) => todo.id))
       .toEqual(["dispatched", "supervised", "both"]);
+  });
+
+  it("keeps a quiet task the main chat originated in its Needs you while another conversation supervises it (#38861)", () => {
+    const at = "2026-12-01T01:00:00Z";
+    const handedOff = task("handed-off", {
+      title: "Choose the launch date", origin: "main", quiet: true, created_at: at, updated_at: at,
+      supervision: { supervisor: "other", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+      ask: { outcome: "decide", verdict: "Needs your decision", asked_at: at },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    });
+    const forPanel = assistantEntries({ conversation: "main", main: "main", todos: [handedOff], sessions: [], interactions: [], plans: {}, feed: [], now: Date.parse(at), cards: [{ id: "task:handed-off", todo_id: "handed-off", at, updated_at: at, state: "not_started" }] });
+    expect(forPanel.needsYou.map((item) => item.key)).toEqual(["task:handed-off"]);
+    // the origin conversation still does not own it
+    const origin = assistantEntries({ conversation: "c1", main: "main", todos: [handedOff], sessions: [], interactions: [], plans: {}, feed: [], now: Date.parse(at) });
+    expect(origin.needsYou).toEqual([]);
   });
 
   it("homes an expired todo_ask_ question in its asking conversation only (#1617)", () => {
