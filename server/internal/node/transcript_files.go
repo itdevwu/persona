@@ -79,9 +79,6 @@ func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.Sess
 	var history *proto.Session
 	var missing bool
 	if !n.execution().ObserveIdle(ctx, id, func(ctx context.Context) bool {
-		if !n.stopInventoryClear(ctx, id) {
-			return false
-		}
 		st, saved := n.state.get(id)
 		path := n.transcriptPath(id)
 		src, registered := n.codexSource(id)
@@ -99,12 +96,20 @@ func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.Sess
 		} else if _, codex := n.codexArgv(st.Launcher); !missing && (st.StartedAt.IsZero() || !codex) {
 			return false
 		}
+		// Once a readable archive has identified this Codex thread, a concurrent
+		// session-list refresh is no longer the authority for this one thread.
+		// stopInventoryClear still checks the direct writer, app-server, runtime
+		// and claim evidence, and a fresh visible row still vetoes the probe.
+		archived := path != "" && codexPathArchived(src.home, path, nil)
+		if !n.stopInventoryClear(ctx, id, archived) {
+			return false
+		}
 		if n.refreshHostInventory(ctx, true) != nil || !n.codexThreadUnheld(ctx, id, src) {
 			return false
 		}
 		history = nodekit.StoppedHistory(id, path, st.StopCause, st.IsSubagent)
 		now, ok := n.state.get(id)
-		return saved == ok && now.StartedAt.Equal(st.StartedAt) && now.StopCauseAt == st.StopCauseAt && n.stopInventoryClear(ctx, id)
+		return saved == ok && now.StartedAt.Equal(st.StartedAt) && now.StopCauseAt == st.StopCauseAt && n.stopInventoryClear(ctx, id, archived)
 	}) {
 		return out, nil
 	}
@@ -116,10 +121,13 @@ func (n *Node) sessionStopCheck(ctx context.Context, id string) (devicewire.Sess
 }
 
 // Recheck after the slow host, process and app-server reads. The displayed
-// session inventory alone omits both archives and some active writers.
-func (n *Node) stopInventoryClear(ctx context.Context, id string) bool {
+// session inventory alone omits both archives and some active writers. An
+// archive is admitted through the direct per-thread evidence after the caller
+// already observed a complete list miss. A fresh visible row still vetoes it.
+func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool) bool {
+	incomplete := n.sessionListIncomplete(nil, false)
 	if !n.recordsLoaded() || !n.canPublishSessionList() || n.sessionScope != nil ||
-		n.sessionListIncomplete(nil, false) || n.runtimes.hasPreHelloConn() ||
+		incomplete && !archived || n.runtimes.hasPreHelloConn() ||
 		n.isAssistantSession(id) || n.runtimeAssistant(id) || n.desktopSession(id) ||
 		n.restarting(id) || n.uncertainResumes.settling(id, time.Now()) || n.startingSession(id) ||
 		n.freshFork(id) || n.paneFromMetadata(id) != "" || n.resolveAlias(id) != id || n.codexBlocked(id) ||
@@ -140,7 +148,10 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string) bool {
 	resuming := share.resumes[id] > 0
 	share.mu.Unlock()
 	probe, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
-	return !claiming && !resuming && err == nil && !probe.Exists
+	if err != nil {
+		return archived && incomplete && !claiming && !resuming
+	}
+	return !claiming && !resuming && !probe.Exists
 }
 
 // knownSession reports whether the node knows session id, which may have no transcript: a headless conversation, an
