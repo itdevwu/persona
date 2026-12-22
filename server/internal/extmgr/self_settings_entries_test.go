@@ -45,7 +45,7 @@ func (f *fakeEntrySettings) call(_ context.Context, ext, method string, params, 
 	}
 	entry := func(id, title string) map[string]any {
 		return map[string]any{"id": id, "title": title, "revision": fmt.Sprint(f.rev), "schema": json.RawMessage(fakeEntrySchema),
-			"values": map[string]any{"assistant_control": f.level, "inbox": f.inbox, "display_name": title, "api_token": "never"},
+			"values":               map[string]any{"assistant_control": f.level, "inbox": f.inbox, "display_name": title, "api_token": "never"},
 			"second_confirmations": []any{map[string]any{"field": "assistant_control", "value": "auto", "message": fakeRisk}}}
 	}
 	var res any

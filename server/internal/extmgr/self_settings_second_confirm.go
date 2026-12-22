@@ -18,14 +18,10 @@ import (
 // tool makes one. Declining, not answering, a restart or a change of the setting in between saves nothing, and the
 // next try starts at the first card.
 
-// cardStep is which card of a change is shown.
-type cardStep int
+// cardStep is a change's card: the nth of so many.
+type cardStep struct{ nth, of int }
 
-const (
-	onlyCard cardStep = iota
-	firstCard
-	secondCard
-)
+var onlyCard, firstCard, secondCard = cardStep{1, 1}, cardStep{1, 2}, cardStep{2, 2}
 
 // firstConfirmLife is how long an allowed first card waits for its second.
 const firstConfirmLife = 10 * time.Minute
