@@ -90,7 +90,7 @@ component WebItem(key, path, title, symbol) {
         .onTap { emit("openPath", path) }.accessibilityLabel(title).id("web-\(key)")
 }
 
-component RecentRow(row, symbol = "", badge = false) {
+component ConversationRow(row, symbol = "", badge = false) {
     let title = named(row.title, "Sidebar.UntitledChat")
     let attention = row.needsYou + row.stuck + row.review + row.userCheck
     let glyph = symbol != "" && !row.running && attention == 0
@@ -181,7 +181,8 @@ VStack(spacing: 0, alignment: .leading) {
         }.id("link")
         Image("chevron.down").frame(width: 12, height: 12).color(cInk3).margin(leading: 10)
         Spacer()
-        Button { Image("magnifyingglass").frame(width: 16, height: 16).color(cInk2) }.onTap { emit("search") }
+        // The Mac has no search palette: the web's All chats page searches every conversation.
+        Button { Image("magnifyingglass").frame(width: 16, height: 16).color(cInk2) }.onTap { emit("openPath", "/history") }
             .frame(width: 30, height: 30).cornerRadius(8).hoverColor(cHover).accessibilityLabel(l10n("Sidebar.Search")).tooltip(l10n("Sidebar.Search")).id("search")
         Button { Image("square.grid.2x2").frame(width: 15, height: 15).color(cInk2) }.onTap { current = "home"; emit("navigate", "home") }
             .frame(width: 30, height: 30).cornerRadius(8).hoverColor(cHover).accessibilityLabel(l10n("Nav.Overview")).tooltip(l10n("Nav.Overview")).id("overview")
@@ -239,17 +240,17 @@ VStack(spacing: 0, alignment: .leading) {
                     if count(directions) > 0 {
                         Text(l10n("Sidebar.Directions")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("directions-title")
                         VStack(spacing: 0, alignment: .leading) {
-                            for row in slice(directions, 0, 12) key row.id { RecentRow(row: row, symbol: "arrow.triangle.turn.up.right.diamond") }
+                            for row in slice(directions, 0, 12) key row.id { ConversationRow(row: row, symbol: "arrow.triangle.turn.up.right.diamond") }
                         }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
                     }
                     if count(pinned) > 0 {
                         Text(l10n("Sidebar.Pinned")).font(size: 11.5, weight: .medium).color(cInk3).lineLimit(1).margin(top: 10, leading: 8).id("pinned-title")
                         VStack(spacing: 0, alignment: .leading) {
-                            for row in slice(pinned, 0, 12) key row.id { RecentRow(row: row, symbol: "pin", badge: true) }
+                            for row in slice(pinned, 0, 12) key row.id { ConversationRow(row: row, symbol: "pin", badge: true) }
                         }.padding(v: 4).background(cSurface).cornerRadius(11).fillWidth().margin(top: 4)
                     }
                     VStack(spacing: 0, alignment: .leading) {
-                        for row in slice(recent, 0, 12) key row.id { RecentRow(row: row, badge: true) }
+                        for row in slice(recent, 0, 12) key row.id { ConversationRow(row: row, badge: true) }
                         HStack(spacing: 4) {
                             Text(l10n("Sidebar.ViewAllChats")).font(size: 12, weight: .medium).color(cInk3)
                             Image("chevron.right").frame(width: 9, height: 9).color(cInk3)
