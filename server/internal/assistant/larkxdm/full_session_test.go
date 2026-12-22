@@ -537,3 +537,18 @@ func TestFullSessionRefusedWhileTheRecordsCannotBeRead(t *testing.T) {
 		}
 	}
 }
+
+// A full session whose start is refused because whose tree it is cannot be told says so to the visitor (the other
+// refusals: TestVisitorFullSessionRefusalsReachTheirChat).
+func TestFullSessionOfAnUnknownTreeIsToldToTheVisitor(t *testing.T) {
+	s, h, _ := newTestService("auto")
+	h.lang = "en"
+	_, _, h.startErr = s.KeepStart(context.Background(), Unsure, "conv-of-the-todo", "mac", "assistant.send", map[string]any{"text": "hi"}, nil, nil)
+	turn := basePhase1Turn()
+	turn.FullSession, turn.RequestID = true, "om_unsure"
+	var refusal *rpc.Error
+	if err := s.Start(context.Background(), turn); !errors.As(err, &refusal) || refusal.Code != "guest_start_refused" ||
+		!strings.Contains(refusal.Message, "who each conversation belongs to") {
+		t.Fatalf("the visitor is told %v", err)
+	}
+}

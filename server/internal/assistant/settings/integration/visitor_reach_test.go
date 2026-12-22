@@ -358,8 +358,9 @@ func TestVisitorStartsListedBeforeTheyAnswerAreTheirs(t *testing.T) {
 	}
 }
 
-// While the conversations' origins (and the visitors' books) cannot be read, a Claude start a to-do makes is still sent
-// under the hub's id, the visitor's and the owner's alike, and one answered under it is kept. One its computer answers
+// While the conversations' origins cannot be read, a Claude start a visitor's to-do makes is still sent under the hub's
+// id (larkx's book tells whose it is), and one answered under it is kept; the owner's to-do's, which nothing read tells
+// from a visitor's, is refused with nothing started. One its computer answers
 // under another id is refused: under an id the hub knows (the owner's Agent) with nothing kept or stopped, under one
 // nothing it read names (listed before it answered) stopped too, nothing kept and nothing bound to the visitor's to-do.
 // While the to-dos cannot be read a visitor's start is not sent at all; the owner's is.
@@ -383,7 +384,7 @@ func TestVisitorStartsSentWhileTheOriginsCannotBeRead(t *testing.T) {
 	for _, title := range titles {
 		plans[title] = plan(map[bool]string{true: "owner-main", false: w.full}[title == "outage-owner"], title)
 	}
-	down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins", "assistant.larkx_dm_sessions"}}}
+	down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins"}}}
 	w.restart(down)
 	down.down.Store(true)
 	todo := func(title string) (db.TodoRow, []string) { // and the sessions bound to it
@@ -430,10 +431,12 @@ func TestVisitorStartsSentWhileTheOriginsCannotBeRead(t *testing.T) {
 	w.hub.vmu.Lock()
 	stopped := slices.Clone(w.hub.stopped)
 	w.hub.vmu.Unlock()
-	for _, title := range []string{"outage-same", "outage-owner"} { // sent under the hub's id, and kept so
-		if row, bound := todo(title); given[title] == "" || !slices.Equal(bound, []string{given[title]}) || book[given[title]] == "" || row.StartError != "" {
-			t.Errorf("%s during the outage: sent as %q, bound %v, kept as %q, refused %q", title, given[title], bound, book[given[title]], row.StartError)
-		}
+	// The visitor's, told by larkx's book, is sent under the hub's id and kept so; whose the owner's is cannot be told.
+	if row, bound := todo("outage-same"); given["outage-same"] == "" || !slices.Equal(bound, []string{given["outage-same"]}) || book[given["outage-same"]] == "" || row.StartError != "" {
+		t.Errorf("the visitor's during the outage: sent as %q, bound %v, kept as %q, refused %q", given["outage-same"], bound, book[given["outage-same"]], row.StartError)
+	}
+	if row, bound := todo("outage-owner"); given["outage-owner"] != "" || len(bound) != 0 || !strings.Contains(row.StartError, "try again") {
+		t.Errorf("the owner's during the outage: sent as %q, bound %v, refused %q", given["outage-owner"], bound, row.StartError)
 	}
 	if row, bound := todo("outage-known"); given["outage-known"] == "" || !strings.Contains(row.StartError, "already known") || len(bound) != 0 ||
 		book[w.ownAgent] != "" || slices.Contains(stopped, w.ownAgent) {
@@ -449,10 +452,8 @@ func TestVisitorStartsSentWhileTheOriginsCannotBeRead(t *testing.T) {
 	if c := w.on("the visitor's Agent started during the outage", given["outage-same"], false); !refusedMail(w, c) {
 		t.Errorf("%s %q ran mail_list", c.Who, given["outage-same"])
 	}
-	for _, id := range []string{given["outage-owner"], w.ownAgent} {
-		if !ranMail(w.on("the owner's Agent", id, false)) {
-			t.Errorf("the owner's Agent %s lost mail_list", id)
-		}
+	if !ranMail(w.on("the owner's Agent", w.ownAgent, false)) {
+		t.Errorf("the owner's Agent %s lost mail_list", w.ownAgent)
 	}
 
 	gone := &todosDown{DB: w.db}

@@ -338,8 +338,8 @@ const (
 	// StartIdempotency reserves session.start's idempotency_key on disk before dispatch.
 	StartIdempotency = "start_idempotency_v1"
 	// StartSessionID: a new Claude Code start in a terminal (session.start's session_id) and a new headless Claude
-	// conversation (assistant.send's new_session_id) run under the id the hub gives. Without it a session a private-DM
-	// visitor's tree starts there may run under another id, told by its answer (docs/assistant/assistant.md).
+	// conversation (assistant.send's new_session_id) run under the id the hub gives. Without it the hub starts no
+	// session a private-DM visitor's tree makes there: an older node may pick its own id (docs/assistant/assistant.md).
 	StartSessionID = "start_session_id.v1"
 	// OrcaBots: the node answers agentbot.roster and agentbot.items, and agentbot.describe / history / send take a
 	// bot_id they resolve to the bot's open Home Chat (docs/integrations/orca.md "Bots found on a computer",

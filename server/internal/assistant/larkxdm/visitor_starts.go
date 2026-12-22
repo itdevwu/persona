@@ -217,25 +217,22 @@ func (b *visitorStarts) wasStopped(h Host, session string) {
 // KeepStart readies p, the request of method starting a session on machine (session.start; assistant.send of a new
 // conversation), when root's tree makes it ("" none): it names the id the hub gives the session (session_id,
 // new_session_id), kept as root's before the computer is asked, and answers the root it is kept under ("" none: no
-// visitor's start). No start is refused for what it runs on. One that may run under an id of its own (any agent but
-// Claude Code, a runtime engine, or what runs says: the agent launcher runs on machine, the machine's engine, and
-// whether the launch picks its own id there: Claude's desktop app, an external or a runtime's launcher, a node from
-// before nodeproto.StartSessionID) is the visitor's by the id it answers under (KeepAnswer), so it is made only while
-// such an answer can be told of (untold). Else, or when its record cannot be saved, it is refused with nothing started.
-// A resume makes no session, and a guest's start is held by the guest's own record.
+// visitor's start). No start is refused for its runtime. One that may run under an id of its own (any agent but Claude
+// Code, a runtime engine, or what runs says: the agent launcher runs on machine, the machine's engine, and whether the
+// launch picks its own id there) is the visitor's by the id it answers under (KeepAnswer), so it is made only while such
+// an answer can be told of (untold). Else, or when its record cannot be saved, it is refused with nothing started. A
+// resume makes no session, and a guest's start is held by the guest's own record.
 //
-// While whose tree it is cannot be told (root Unsure: the books cannot be read), a start that comes from somewhere
-// (from: its to-do's origin, or the session that started it, machine/session) is kept as come from there, as is the id
-// it answers under, and VisitorOf walks on to it once the books read; one from nowhere waits, refused with nothing
-// started, as does one that may run under an id of its own while what its answer is told by is among what cannot be
-// read: an owner's too, until the books read again.
+// While whose tree it is cannot be told (root Unsure: the books cannot be read), a start is refused with nothing
+// started, wherever it comes from and an owner's too, until the books read again: made, it could be marked neither the
+// visitor's nor the owner's.
 //
 // A visitor's start also takes what the hub knows of machine's sessions before it is sent (before: listed, noted,
 // recorded), for its answer (KeepAnswer); while what its computer lists there, or its to-dos, cannot be read it is not
 // sent. The id any start is given is noted too, so no visitor's start answered under another start's id is kept as theirs;
 // and an owner's start (root "") is noted as under way on machine until it answers, under the id it answers (the func
 // answered: KeepAnswer), or until the func is answered "" (its call returned: a start not sent, or answered).
-func (s *Service) KeepStart(ctx context.Context, root, from, machine, method string, p map[string]any,
+func (s *Service) KeepStart(ctx context.Context, root, _, machine, method string, p map[string]any,
 	runs func(ctx context.Context, machine, launcher string) (agent, engine string, ownID bool),
 	before func(ctx context.Context, machine string) (func(id string) (bool, error), error)) (string, func(string) (bool, error), error) {
 	key := map[bool]string{true: "new_session_id", false: "session_id"}[method == assistantwire.DeviceAssistantSend]
@@ -248,7 +245,7 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		k := s.starts.ownerStarting(s.host, machine, false, "")
 		which := func(time.Time) int { return k }
 		return "", func(id string) (bool, error) { return s.starts.ownerAnswered(s.host, which, id), nil }, nil
-	} else if p == nil || root == Unsure && from == "" {
+	} else if p == nil || root == Unsure {
 		return "", nil, refusedFor(refusedOwnership, "whose conversation this start is for cannot be told yet (what says so cannot be read); nothing was started, try again shortly")
 	}
 	launcher, _ := p["launcher"].(string)
@@ -274,9 +271,6 @@ func (s *Service) KeepStart(ctx context.Context, root, from, machine, method str
 		}
 	}
 	p[key] = id
-	if root == Unsure {
-		root = startedFrom + from
-	}
 	if err := s.keepStart(ctx, root, id); err != nil {
 		return "", nil, refusedFor(refusedRecord, "a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
 	}
@@ -493,7 +487,8 @@ func refused(format string, a ...any) error {
 	return &rpc.Error{Code: "bad_request", Message: fmt.Sprintf(format, a...)}
 }
 
-// startedFrom marks a kept start whose tree could not be told when it was made: the rest is the session it came from.
+// startedFrom marks a start kept while its tree could not be told, which is refused now (KeepStart; the books hold older
+// ones): the rest is the session it came from.
 const startedFrom = "from:"
 
 // VisitorKept is the root of the visitor's tree session is as larkx's books keep it (a full session: itself; one a

@@ -154,10 +154,9 @@ func TestVisitorFullSessionRefusalsReachTheirChat(t *testing.T) {
 	}
 }
 
-// While the guests' records alone cannot be read, whose tree the owner's to-do is in cannot be told, but whose session
-// a start answers under can: the owner's Agent on a runtime that picks its own id starts, the id it answered under is
-// kept as come from the to-do, and it is the owner's once they read again.
-func TestStartsOfUnknownTreesRunOnAnyRuntime(t *testing.T) {
+// While the guests' records cannot be read, whose tree the owner's to-do is in cannot be told, so its Agent is refused
+// with nothing started, Codex as any other; a retry once they read starts it, the owner's.
+func TestStartsOfUnknownTreesWait(t *testing.T) {
 	w := newVisitorWorld(t)
 	down := &toggled{DB: w.db, keys: []string{"assistant.guests"}}
 	w.restart(down)
@@ -175,31 +174,34 @@ func TestStartsOfUnknownTreesRunOnAnyRuntime(t *testing.T) {
 	}
 	w.restart(down)
 	before := len(w.hub.agentStarts())
-	down.down.Store(true)
-	w.picking(true)
-	w.serve("POST", "/api/v1/task-plans/"+plan+"/start", nil)
-	failed := ""
-	if !pollGuidedUntil(time.Minute, func() bool {
+	todo := func() (id, failed string) {
 		todos, err := w.db.ListTodos(t.Context())
 		must(t, err)
 		for _, row := range todos {
 			if row.Title == "owner-codex" {
-				failed = row.StartError
+				id, failed = row.ID, row.StartError
 			}
 		}
-		return failed != "" || len(w.hub.agentStarts()) > before && w.keptStart(w.hub.last("server")) != ""
-	}) || failed != "" {
-		t.Fatalf("the owner's codex task did not start: %q", failed)
+		return id, failed
 	}
-	w.picking(false)
-	id := w.hub.last("server")
-	if !strings.HasPrefix(id, "picked-") || w.keptStart(id) != "from:"+w.chat {
-		t.Errorf("the Agent %s is kept as %q", id, w.keptStart(id))
+	down.down.Store(true)
+	w.serve("POST", "/api/v1/task-plans/"+plan+"/start", nil)
+	if !pollGuidedUntil(time.Minute, func() bool { _, failed := todo(); return failed != "" }) || len(w.hub.agentStarts()) != before {
+		t.Fatalf("the owner's codex task was started (%d starts) or never refused", len(w.hub.agentStarts())-before)
+	}
+	id, failed := todo()
+	if !strings.Contains(failed, "whose conversation this start is for cannot be told yet") {
+		t.Errorf("refused %q", failed)
 	}
 	down.down.Store(false)
 	w.restart(w.db)
-	if !ranMail(w.on("the owner's Agent once they read", id, false)) {
-		t.Errorf("the owner lost mail_list on %s", id)
+	w.serve("POST", "/api/v1/todos/"+id+"/retry", nil)
+	if !pollGuidedUntil(time.Minute, func() bool { return len(w.hub.agentStarts()) > before }) {
+		_, failed = todo()
+		t.Fatalf("the owner's codex task did not start once they read: %q", failed)
+	}
+	if agent := w.hub.last("server"); w.keptStart(agent) != "" || !ranMail(w.on("the owner's Agent", agent, false)) {
+		t.Errorf("the owner's Agent %s is kept as %q, or lost mail_list", agent, w.keptStart(agent))
 	}
 }
 

@@ -20,21 +20,9 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
-
-// oldNode is the fleet's devices where machine old runs a node from before nodeproto.StartSessionID: it does not say
-// it takes the session id the hub gives a start; the others do.
-type oldNode struct {
-	*fleetTestDevices
-	old string
-}
-
-func (d oldNode) NodeAnnounced(machine, capability string) bool {
-	return capability == nodeproto.StartSessionID && machine != d.old
-}
 
 // closeTodos marks done every to-do whose origin or title is one of these.
 func (w *visitorWorld) closeTodos(of ...string) {
@@ -61,7 +49,7 @@ func (w *visitorWorld) picking(on bool) {
 }
 
 // A visitor's conversations and Agents start on any runtime, as the owner's do: Codex, Claude's desktop app, a runtime's
-// launcher, a runtime engine, a node that does not say it takes the hub's id. Whatever id one answers under is kept as
+// launcher, a runtime engine. Whatever id one answers under is kept as
 // theirs, also after a restart with their to-dos closed, or stopped and not started; a conversation whose origin cannot
 // be noted once it answers is not started. The owner's starts there stay the owner's.
 func TestVisitorStartsRunOnAnyRuntime(t *testing.T) {
@@ -95,12 +83,6 @@ func TestVisitorStartsRunOnAnyRuntime(t *testing.T) {
 		for _, how := range []string{`"launcher":"codex"`, `"launcher":"claude-desktop"`, `"launcher":"paseo-claude"`, `"launcher":"claude","host":"paseo"`} {
 			starts(t, "server", how)
 		}
-	})
-	t.Run("a node that does not say it takes the hub's", func(t *testing.T) {
-		w.devices = func() assistant.Devices { return oldNode{&fleetTestDevices{hub: w.hub.fleetTestHub}, "box"} }
-		w.restart(w.db)
-		defer func() { w.devices = nil; w.restart(w.db) }()
-		starts(t, "box", `"launcher":"claude"`)
 	})
 	t.Run("an answer under another id", func(t *testing.T) {
 		w.restart(noCustody{w.db})
@@ -162,12 +144,10 @@ func TestVisitorStartsRunOnAnyRuntime(t *testing.T) {
 	})
 }
 
-// While the origins and larkx's book cannot be read, a start whose tree cannot be shown not to be a visitor's is made
-// only if it runs under the id the hub gives it, kept as come from its to-do: the owner's Start of a visitor's planned
-// task on Claude, the owner's own too, which are the visitor's and the owner's once they read. One on a runtime that
-// picks its own id is refused with nothing started, the visitor's and the owner's alike; the owner's starts once they
-// read again.
-func TestVisitorPlansStartedDuringAnOutageAreKeptOrRefused(t *testing.T) {
+// While the origins and larkx's book cannot be read, no start whose tree cannot be told is made, on Claude or on a
+// runtime that picks its own id: the owner's Start of a visitor's planned task and of their own is refused with nothing
+// started. Once they read, a retry starts each, the visitor's and the owner's as they are.
+func TestVisitorPlansWaitOutAnOutage(t *testing.T) {
 	w := newVisitorWorld(t)
 	plan := func(session, title, launcher string) string {
 		out, refused := w.on(session, session, true).Call("task_plan", `{"tasks":[{"title":"`+title+`","prompt":"Read the `+title+` report","machine":"server",`+
@@ -216,28 +196,30 @@ func TestVisitorPlansStartedDuringAnOutageAreKeptOrRefused(t *testing.T) {
 		}
 	}
 	for title := range plans {
-		codex := strings.HasSuffix(title, "codex")
-		if codex != (agents[title] == "") || codex && !strings.Contains(refusals[title], "try again") {
+		if agents[title] != "" || !strings.Contains(refusals[title], "try again") {
 			t.Errorf("%s during the outage: started %q, refused %q", title, agents[title], refusals[title])
 		}
 	}
 	down.down.Store(false)
+	w.restart(w.db)
+	for title := range plans {
+		w.serve("POST", "/api/v1/todos/"+todo(title).ID+"/retry", nil)
+		if !pollGuidedUntil(time.Minute, func() bool { agents[title] = started(title); return agents[title] != "" }) {
+			t.Fatalf("%s did not start once the books read: %q", title, todo(title).StartError)
+		}
+	}
 	w.closeTodos(w.full)
 	w.restart(w.db)
-	if c := w.on("the visitor's Agent started during the outage", agents["visitor-claude"], false); agents["visitor-claude"] == "" || !refusedMail(w, c) {
+	if c := w.on("the visitor's Agent", agents["visitor-claude"], false); !refusedMail(w, c) {
 		t.Errorf("%s %q ran mail_list", c.Who, agents["visitor-claude"])
 	}
-	if out, refused := w.on("the owner's Agent started during the outage", agents["owner-claude"], false).Call("mail_list", `{}`); refused {
-		t.Errorf("the owner's Agent started during the outage: %s", out)
-	}
-	w.serve("POST", "/api/v1/todos/"+todo("owner-codex").ID+"/retry", nil)
-	if !pollGuidedUntil(time.Minute, func() bool { return started("owner-codex") != "" }) {
-		t.Errorf("the owner's codex task did not start once the books read: %q", todo("owner-codex").StartError)
+	if !ranMail(w.on("the owner's Agent", agents["owner-claude"], false)) {
+		t.Errorf("the owner's Agent %q lost mail_list", agents["owner-claude"])
 	}
 }
 
 // A visitor's task leader whose only record is the one its start kept (its custody unwritten, its to-do done) is the
-// visitor's when its worker starts, the books readable or not: the worker is handed none of the owner's notes or
+// visitor's when its worker starts, the origins readable or not: the worker is handed none of the owner's notes or
 // projects, has none of the owner's tools while it starts, and is the visitor's once they read, after a restart.
 func TestVisitorLeadersKeptByTheirStartHandNothingOn(t *testing.T) {
 	for _, dark := range []bool{false, true} {
@@ -277,7 +259,7 @@ func TestVisitorLeadersKeptByTheirStartHandNothingOn(t *testing.T) {
 			}
 			w.hub.on(nil, nil)
 			w.closeTodos("Lead the visitor's review")
-			down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins", "assistant.larkx_dm_sessions"}}}
+			down := outage{&toggled{DB: w.db, keys: []string{"assistant.origins"}}}
 			w.restart(down)
 			down.down.Store(dark)
 			type start struct {

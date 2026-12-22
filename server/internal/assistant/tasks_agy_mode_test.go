@@ -789,10 +789,10 @@ func TestAgyModeSecurityGuardrails(t *testing.T) {
 				putTodo(s, Todo{ID: "todo_outage", Origin: "conv_any"})
 				task := agyDefaultsTask()
 				task.TodoID = "todo_outage"
-				// While the origins cannot be read, whose session an agy start (which picks its own id) answers under cannot
-				// be told, and it is refused with nothing started (larkxdm KeepStart); the guests alone do not stop it.
+				// While the origins or the guests cannot be read, whose tree the to-do is in cannot be told, and an agy
+				// start (which picks its own session id) is refused with nothing started (larkxdm.Service.KeepStart).
 				_, _, err := s.startTaskAgent(ctx, &task, false)
-				if unreadable := failKey == originsKey; unreadable != (err != nil) || unreadable && len(startsOf(f)) > 0 {
+				if unreadable := failKey != inboxMutesKey; unreadable != (err != nil) || unreadable && len(startsOf(f)) > 0 {
 					t.Fatalf("store outage on %s: start err=%v, starts %d", failKey, err, len(startsOf(f)))
 				}
 				if starts := startsOf(f); len(starts) > 0 && strings.HasPrefix(starts[0]["prompt"].(string), "/boost") {
