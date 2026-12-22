@@ -258,6 +258,9 @@ func (s *Service) prepareChannelTurn(ctx context.Context, binding threadBindingR
 // sendOnce sends a message to a conversation under the hub's once-only guard (session.send_once): a message id the
 // chat app delivers again is not sent twice.
 func (s *Service) sendOnce(ctx context.Context, machine string, params map[string]any) error {
+	if sid, _ := params["session_id"].(string); s.healthWriteDisabled(ctx, machine, sid) {
+		return badRequest(errHealthDisabled)
+	}
 	return s.call(ctx, machine, DeviceSessionSendOnce, params, nil)
 }
 

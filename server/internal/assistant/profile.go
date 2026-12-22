@@ -157,6 +157,7 @@ type Settings struct {
 	ApprovalInlinePreview         *bool `json:"approval_inline_preview,omitempty"`
 	ApprovalInlinePreviewMaxChars *int  `json:"approval_inline_preview_max_chars,omitempty"`
 	CrossSpaceBorrow              *bool `json:"cross_space_borrow_enabled,omitempty"` // spaceborrow (#29609); nil is off
+	RequireOwnerAcceptance        *bool `json:"require_owner_acceptance,omitempty"`   // tasks.require_owner_acceptance (#38708); nil is off
 	// ApprovalMirrorTools replaces the write-tool allowlist for new main-conversation and direct-bot
 	// copies. Nil uses the default; an empty list disables both routes. Existing copies still finish.
 	ApprovalMirrorTools    *[]string `json:"approval_mirror_tools,omitempty"`
@@ -1931,7 +1932,7 @@ func (s *Service) profileRoutes() {
 			out.BackgroundSeen = s.notifyLog().BackgroundSeen(ctx)
 		}
 		out.ConversationPinCapabilities = caps
-		if !isExt && fullRole(r) && space == SpaceHealth && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
+		if !isExt && fullRole(r) && space == SpaceHealth && s.healthOn() && featurechanneladapt.FromSettings(out.Channel(), out.Settings.UILabs, out.Record, featurechannel.ModuleHealth()).On(featurechannel.FeatureHealthMainChat()) {
 			out.Conversations, out.MainSessionID = s.healthTell().ProjectMainChat(ctx, out.Conversations, s.Session)
 		}
 		membership.Apply(out.Conversations, out.Manager, s.sameMachine)

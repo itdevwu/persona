@@ -189,7 +189,7 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 		if it.Agent != nil {
 			aMachine, aSession = it.Agent.MachineID, it.Agent.SessionID
 		}
-		if target, ok := inboxreconcile.ReusePendingTarget(g != nil, gSrc, suggestionReplyTarget(it), gConv, it.Agent != nil, aMachine, aSession, it.Handoffs); ok {
+		if target, ok := inboxreconcile.ReusePendingTarget(g != nil, gSrc, suggestionReplyTarget(it), gConv, it.Agent != nil, aMachine, aSession, it.currentHandoffs()); ok {
 			out := it.listed()
 			if in.reused != nil {
 				*in.reused = true
@@ -204,14 +204,14 @@ func (s *Service) handOff(ctx context.Context, id string, in handoffReq) (InboxI
 		return out, to, nil
 	}
 	title := clip(oneLine(it.Title), 80)
-	source := suggestionReplyTarget(it) // captured before I/O: a newer incoming message was not part of this request
+	source, generation := suggestionReplyTarget(it), it.ExternalReviewGen // capture authority before sending
 	b.mu.Unlock()
 	to, err := s.sendHandoff(ctx, prompts.RenderInboxHandoff(prompts.InboxHandoff{Language: answerLanguage(s.hello(ctx).Locale), ID: id, Title: title, Text: text}), op, in.Images...)
 	if err != nil {
 		return InboxItem{}, SessionRef{}, err
 	}
 	b.mu.Lock()
-	b.noteHandoff(it, to, op, time.Now())
+	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, time.Now(), generation)
 	if in.ReusePending {
 		if h := handoffOp(it, op); h != nil {
 			g := currentSuggestion(it)
@@ -252,6 +252,7 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 		}
 		return out, original, nil
 	}
+	generation := it.ExternalReviewGen
 	linkEligible := !it.VisibilityExcluded && !it.externallyRouted() && inboxTaskLinkEligible(it)
 	src, itemTitle, rawURL, prov := inboxItemLinkMeta(it)
 	b.mu.Unlock()
@@ -272,7 +273,12 @@ func (s *Service) recordHandoff(ctx context.Context, id string, in handoffReq) (
 		b.mu.Unlock()
 		return InboxItem{}, SessionRef{}, errNoInboxItem
 	}
-	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: to.MachineID, SessionID: to.SessionID, At: now, Op: op}, handoffsMax)
+	// A delivery receipt is not a second grant to decide an active review.
+	if it.externalChecking || it.ExternalReview != nil || generation != it.ExternalReviewGen {
+		b.mu.Unlock()
+		return InboxItem{}, SessionRef{}, errSuggestion{"the Inbox supervisor is reviewing this item"}
+	}
+	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: to.MachineID, SessionID: to.SessionID, At: now, Op: op, ReviewGeneration: generation}, handoffsMax)
 	isAgent, text := taskapp.HandoffRecordChainCopy(b.userLang(), in.Kind, in.Title)
 	chainKind := ChainHandling
 	if isAgent {
@@ -355,16 +361,14 @@ func (s *Service) sendHandoffTo(ctx context.Context, to SessionRef, text, op str
 	return err
 }
 
-// noteHandoff records that the main conversation to got the item (op: the request's client id), keeping the latest
-// handoffsMax, and puts it on the chain once per conversation. Under b.mu.
+// noteHandoff records a synchronous handoff to the main conversation under b.mu.
 func (b *inboxBook) noteHandoff(it *InboxItem, to SessionRef, op string, now time.Time) {
-	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, now)
+	b.noteHandoffTarget(it, inboxHandoffTarget{MachineID: to.MachineID, SessionID: to.SessionID, Main: true}, op, now, it.ExternalReviewGen)
 }
 
-// noteHandoffTarget records that conversation target got the item (op: the request's client id), keeping the latest
-// handoffsMax, and puts it on the chain once per conversation. Under b.mu.
-func (b *inboxBook) noteHandoffTarget(it *InboxItem, target inboxHandoffTarget, op string, now time.Time) {
-	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: target.MachineID, SessionID: target.SessionID, At: now.UTC(), Op: op}, handoffsMax)
+// Under b.mu, retain the last handoffsMax receipts at their send-time generation and one chain entry per session.
+func (b *inboxBook) noteHandoffTarget(it *InboxItem, target inboxHandoffTarget, op string, now time.Time, generation uint64) {
+	it.Handoffs = inboxreconcile.AppendHandoff(it.Handoffs, InboxHandoff{MachineID: target.MachineID, SessionID: target.SessionID, At: now.UTC(), Op: op, ReviewGeneration: generation}, handoffsMax)
 	for _, e := range it.Chain {
 		if e.Kind == ChainHandling && e.Link != nil && e.Link.SessionID == target.SessionID {
 			return
@@ -426,22 +430,28 @@ func handoffTo(it *InboxItem, sid string) *InboxHandoff {
 	return inboxreconcile.HandoffTo(it.Handoffs, sid)
 }
 
-func listedHandoffs(hs []InboxHandoff) []InboxHandoff { return inboxreconcile.ListedHandoffs(hs) }
+func (it *InboxItem) currentHandoffs() []InboxHandoff {
+	return inboxreconcile.CurrentHandoffs(it.Handoffs, it.hasExternalReviewHistory(), it.ExternalReviewGen)
+}
 
-// handedItem is the item inbox_suggest's item names for conversation sid, under b.mu: the item of its own processing
-// conversation, as without item (from nil), or one handed to sid (from: that conversation). A refusal is said so the
-// model answers in the chat instead.
+// Under b.mu, resolve inbox_suggest to its processing agent (nil ref) or a current handoff.
+// A rejection tells the conversation to answer in chat instead.
 func (b *inboxBook) handedItem(id, sid string) (*InboxItem, *SessionRef, error) {
 	it := b.items[id]
 	var h *InboxHandoff
 	if it != nil {
-		h = handoffTo(it, sid)
+		h = inboxreconcile.HandoffTo(it.currentHandoffs(), sid)
 	}
 	ref, errMsg := inboxreconcile.ResolveHandedItem(id, it != nil, it != nil && it.open(), it != nil && sid != "" && it.Agent != nil && it.Agent.SessionID == sid, h)
 	if errMsg != "" {
 		return nil, nil, errSuggestion{errMsg}
 	}
 	return it, ref, nil
+}
+
+// An external task offer can set ExternalAsked without starting a review.
+func (it *InboxItem) hasExternalReviewHistory() bool {
+	return it.externallyRouted() && it.ExternalAsked != ""
 }
 
 // clearDraft takes an earlier reply suggestion's mirror off the item's Agent (the old apps' draft): a hand-off
@@ -542,6 +552,10 @@ func (s *Service) actOnHandedSuggestion(ctx context.Context, it *InboxItem, g *I
 		b.chainAdd(it, rejectedEntry(l, g.Text, now))
 		note = &inboxNote{Name: prompts.NoteRejected, Text: g.Text}
 	case in.Action == suggestInstruct:
+		// The owner is asking this recipient to revise the suggestion. Keep its current receipt.
+		if it.ExternalReview != nil {
+			it.invalidateExternalReview()
+		}
 		words := strings.TrimSpace(*in.Text)
 		b.chainAdd(it, instructedEntry(l, words, now))
 		instruction := it.Chain[len(it.Chain)-1]
@@ -573,6 +587,9 @@ func (s *Service) actOnHandedSuggestion(ctx context.Context, it *InboxItem, g *I
 	}
 	if g.Kind == SuggestAgent {
 		return s.confirmHandedAgent(ctx, it, g, text, edited, in.StartNew, in.Readonly, to, title)
+	}
+	if g.Kind != SuggestReply {
+		return InboxItem{}, errSuggestionStale
 	}
 	return s.confirmHandedReply(ctx, it, g, text, edited, in.ClientID, to, title)
 }
@@ -702,6 +719,7 @@ func draftReplyWithAgent(s *Service, ctx context.Context, id string, in inboxcon
 		return InboxItem{}, SessionRef{}, gateErr
 	}
 	item, source, title := b.promptItemIn(it, language), suggestionReplyTarget(it), clip(oneLine(it.Title), 80)
+	generation := it.ExternalReviewGen
 	ref, styleTarget := b.agentSourceRefLocked(it, max(b.larkAccount, 1)), b.ownerStyleTargetLocked(it)
 	styleTarget.TargetLang = outboundvoice.InferTargetLang(it.Context, it.Summary, it.Title, in.Instruction())
 	draftSnap, policyApplied := b.richContextSnapshotLocked(it, styleTarget.KbChat), policy.appliesToItem(it)
@@ -798,7 +816,7 @@ func draftReplyWithAgent(s *Service, ctx context.Context, id string, in inboxcon
 		return InboxItem{}, SessionRef{}, liveErr
 	}
 	live.Handoffs = inboxreconcile.AppendHandoff(live.Handoffs, InboxHandoff{
-		MachineID: sess.MachineID, SessionID: sess.SessionID, At: now, PendingSuggestion: true, SourceOf: source,
+		MachineID: sess.MachineID, SessionID: sess.SessionID, At: now, PendingSuggestion: true, SourceOf: source, ReviewGeneration: generation,
 	}, handoffsMax)
 	b.chainAdd(live, InboxChainEntry{
 		Kind: ChainHandling, At: now, Detail: clip(in.Instruction(), 200), Via: ViaUser,

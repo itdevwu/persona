@@ -6,7 +6,7 @@
 // It is a pure library: it reads only the strong proto value types and standard-library data and
 // performs no process, filesystem, network or clock effect. The node root owns the *Node-coupled
 // orchestration, the locks and the persistence and delegates every decision here. The Antigravity
-// wire parsing lives in the sibling agentexec/agy/quota package; this package keeps the cross-source
+// wire parsing lives in the sibling node/agentexec/agy/quota package; this package keeps the cross-source
 // account reconciliation that state machine needs.
 //
 //persona:layer library

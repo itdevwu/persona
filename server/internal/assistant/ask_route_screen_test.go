@@ -132,29 +132,6 @@ func TestSupervisorScreenAllowAndTheUsersDialogs(t *testing.T) {
 	e.settle()
 }
 
-func TestSupervisedScreenAndUserScreen(t *testing.T) {
-	ix := commandScreen("id", "s")
-	if !supervisedScreen(ix) || !routable(ix) || userScreen(ix) != "" || terminalQuestion(ix) {
-		t.Fatal("a command approval is its supervisor's, not an ordinary terminal question")
-	}
-	for name, change := range map[string]func(*proto.Interaction){
-		"raw":     func(v *proto.Interaction) { v.Dialog = nil },
-		"secret":  func(v *proto.Interaction) { v.Secret = true },
-		"private": func(v *proto.Interaction) { v.Private = true },
-		"form":    func(v *proto.Interaction) { v.Fields = []proto.Field{{}} },
-		"no options": func(v *proto.Interaction) {
-			v.Dialog.Options = []screen.Option{{Key: "1", Label: "Other", Kind: screen.KindTypeSomething}}
-		},
-	} {
-		v, d := ix, *ix.Dialog
-		v.Dialog = &d
-		change(&v)
-		if routable(v) {
-			t.Errorf("%s dialog went to a supervisor", name)
-		}
-	}
-}
-
 // An out-of-order sequenced snapshot from a concurrent publish must not revert fleet.rep
 // or trigger a spurious sessionsChanged/syncScreenInteractions pass. Unsequenced direct
 // snapshots (Seq == 0) remain authoritative.

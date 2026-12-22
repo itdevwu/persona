@@ -1823,6 +1823,31 @@ every client shows the same numbers:
   or merged anything (`kb.Store.SearchIndexUpdated`; "Search index" below). Absent while there is no index; an index
   that is up to date with files that have not changed keeps the time of its last change.
 
+## Command line: `personad kb search` / `list` / `get`
+
+External Agents, Skills and local scripts can read the knowledge base without a hub token through the resident node on
+the same computer:
+
+```bash
+personad kb search --query "release plan" --limit 20
+personad kb list --kind docs --tag reading --limit 30 --offset 0
+personad kb get --kind docs --id release-plan --recent-chars 12000
+```
+
+`search` accepts `--messages=false`; `list` also accepts `--include-untitled`; `get --recent-chars 0` omits recent
+messages. Each successful command prints the existing `kb.search`, `kb.list` or `kb.get` RPC JSON object as one line:
+`hits`, `items` plus `tags` and pagination, or `detail`. These are the same hit, entry and detail shapes as the
+corresponding `kb.read` HTTP routes; `list` keeps the RPC's `total` and optional `next_offset` fields for paging.
+Failures go to stderr. Exit codes are `0` success, `1` rejected or a malformed reply, `2` bad flags or manager
+`invalid_params`, `3` the local node, hub link or knowledge base unavailable, and `130` interrupted. The commands do
+not write an output file or keep a local cache.
+
+The socket file is `0600` in the user's data directory, and the node applies the same local-owner check as
+`personad notify` and `personad kb put-doc`. The node has a closed whitelist for the three existing read RPCs and
+cannot turn one into `kb.update`, `kb.put_doc` or another write. No command reads `hub.json`, no extension scope is
+added, and the manager keeps applying its existing reader grants. An older node that does not know these kinds
+returns `unknown kind`, which the CLI reports as unavailable rather than retrying another path.
+
 ## Command line: `personad kb put-doc`
 
 Local scripts and scheduled automation on a computer write a controlled document as the owner with the official,

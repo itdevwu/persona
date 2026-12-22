@@ -342,6 +342,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 			func(v *Settings) **bool { return &v.ApprovalPlainExplain }),
 		s.offByDefaultBoolSetting("assistant.cross_space_borrow_enabled", "assistant-settings_tool.change_cross_space_borrow", getSet,
 			func(v *Settings) **bool { return &v.CrossSpaceBorrow }),
+		s.offByDefaultBoolSetting(settings.RequireOwnerAcceptanceKey, "assistant-settings_tool.change_require_owner_acceptance", getSet, func(v *Settings) **bool { return &v.RequireOwnerAcceptance }),
 		sidebarDerivedNavSetting(s, getSet),
 		// New key is absent from autonomy's autonomousOn map, so offByDefault stays off even under autonomous.
 		s.offByDefaultBoolSetting(settings.VisualEvidenceAnyPathKey, "assistant-settings_tool.change_visual_evidence_any_path", getSet,
@@ -614,10 +615,9 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 		{Setting: settings.ManagerEntry("assistant.rulebooks", getSet), get: s.rulebooks().GetRulebooks, set: s.setRulebooks},
 		{Setting: settings.ManagerEntry("assistant.factbooks", getSet), get: s.rulebooks().GetFactbooks, set: s.setFactbooks},
 		{Setting: settings.ManagerEntry("assistant.machine_fallbacks", getSet), get: s.getMachineFallbacks, set: s.setMachineFallbacks},
-		{Setting: settings.ManagerEntry("assistant.machine_fallback_minutes", getSet),
-			get: func(ctx context.Context) (string, error) {
-				return fmt.Sprint(machineFallbackMinutesOf(s.settings(ctx))), nil
-			},
+		{Setting: settings.ManagerEntry("assistant.machine_fallback_minutes", getSet), get: func(ctx context.Context) (string, error) {
+			return fmt.Sprint(machineFallbackMinutesOf(s.settings(ctx))), nil
+		},
 			set: s.setMachineFallbackMinutes},
 		{Setting: settings.ManagerEntry(modelProfileBindingsKey, getSet), get: s.getModelProfileBindings, set: s.setModelProfileBindings},
 		{Setting: settings.ManagerEntry("model_profiles.tiers", getSet), get: s.getModelTiers, set: s.setModelTiers},
@@ -627,23 +627,24 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 				if err != nil {
 					return nil, err
 				}
-				if !p.HasApply() {
+				if p.ApplyFunc() == nil {
 					return &ownChange{summary: p.Summary()}, nil
 				}
-				return &ownChange{
-					cardText: p.CardText, apply: p.Apply,
-					preview: &settingChangePreview{before: p.PreviewBefore(), after: p.PreviewAfter(), note: p.PreviewNote()},
-					cardDiff: func(l i18n.Lang) *settings.CardDiff {
-						return settings.NewCardDiff(l, []settings.CardDiffGroup{{
-							Title: i18n.T(l, "assistant-settings_tool.title_execution_discovered_opt_in"),
-							Note:  strings.TrimSpace(p.CardText(l) + "\n" + p.PreviewNote()),
-						}})
-					},
-				}, nil
+				return &ownChange{cardText: p.CardText, apply: p.ApplyFunc(), cardDiff: p.CardDiff, preview: &settingChangePreview{before: p.PreviewBefore(), after: p.PreviewAfter(), note: p.PreviewNote()}}, nil
+			}},
+		{Setting: settings.ManagerEntry(settings.LaunchersHiddenKey, []string{"get", "add", "remove"}), get: s.models().GetLaunchersHiddenSetting,
+			change: func(ctx context.Context, action string, raw json.RawMessage) (*ownChange, error) {
+				p, err := s.models().PrepareLaunchersHiddenSetting(ctx, action, raw)
+				if err != nil {
+					return nil, err
+				}
+				if p.ApplyFunc() == nil {
+					return &ownChange{summary: p.Summary()}, nil
+				}
+				return &ownChange{summary: p.Summary(), apply: p.ApplyFunc(), preview: &settingChangePreview{before: p.PreviewBefore(), after: p.PreviewAfter()}}, nil
 			}},
 		{Setting: settings.ManagerEntry(admissionSettingsKey, getSet), get: s.getAdmission, set: s.setAdmission},
-		// Dashboards (#15017, views/pages_tool.go): read only. The owner turns it on in Settings › Assistant; a change from
-		// here would be a phone card the card ledger counts as a bug.
+		// Dashboards (#15017, views/pages_tool.go): read only. The owner turns it on in Settings › Assistant; a change here would be a phone card the card ledger counts as a bug.
 		{Setting: settings.ManagerEntry(dashboardsSettingKey, []string{"get"}),
 			get: func(ctx context.Context) (string, error) { return fmt.Sprint(s.viewsComp().DashboardsOn(ctx)), nil }},
 		{Setting: settings.ManagerEntry(todosV2AutoSeenSettingKey, getSet),

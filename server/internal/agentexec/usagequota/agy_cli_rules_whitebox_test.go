@@ -1,6 +1,6 @@
 // `agy usage --json` CLI parser rule migrated from
 // internal/node/usagewindows_agy_cli_test.go (#33387, W10-1b1). The wire core lives in
-// internal/agentexec/agy/quota; the node shim maps its tri-state status onto the root
+// internal/node/agentexec/agy/quota; the node shim maps its tri-state status onto the root
 // agyUsageCLIResult sentinels, which this test mirrors with the quota status constants. The
 // process/state-machine tests stay in the node root.
 
@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 

@@ -1,7 +1,7 @@
 // Antigravity account reconciliation inside the cross-source quota state machine: provider
 // classification, opaque identity keys, title normalization, built-in runtime slot eviction,
 // timed-reset collision detection and newest-sample dedupe. The agy wire parsing and the wrapper
-// probe process live in agentexec/agy/quota and the node root respectively.
+// probe process live in node/agentexec/agy/quota and the node root respectively.
 
 package usagequota
 

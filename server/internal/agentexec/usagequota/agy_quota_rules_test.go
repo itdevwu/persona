@@ -5,13 +5,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/agy/quota"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // TestParseAgyUsageQuotaMigrated is the exact white-box case moved from the
 // node root's usagewindows_agy_test.go (#33387, W10-1b1). The wire parser
-// core lives in agentexec/agy/quota; this pins the window mapping the node
+// core lives in node/agentexec/agy/quota; this pins the window mapping the node
 // quota cluster relies on.
 func TestParseAgyUsageQuota(t *testing.T) {
 	now := time.Date(2026, 11, 20, 23, 0, 0, 0, time.UTC)
