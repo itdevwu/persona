@@ -2,10 +2,12 @@ package taskapp
 
 import (
 	"cmp"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -13,7 +15,15 @@ import (
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
 
-const findingDropQuestionPrefix = "Drop investigation finding "
+const (
+	findingDropQuestionPrefix     = "Drop investigation finding "
+	findingBulkDropQuestionPrefix = "Drop investigation findings "
+	// FindingOwnerDecisionPrefix, followed by the decision's own ID, is the source the manager
+	// writes only on a finding-drop decision a verified owner made.
+	FindingOwnerDecisionPrefix = "owner-finding-drop:"
+	// maxFindingDropIDs is the most findings one investigation report records.
+	maxFindingDropIDs = 30
+)
 
 // FindingsTakeoverEligible reports whether main-chat findings takeover may be evaluated
 // for a task with the given origin and recorded supervisor.
@@ -170,6 +180,51 @@ func FindingDropID(question string) (string, bool) {
 	return id, ValidInvestigationFindingID(id)
 }
 
+// FindingDropIDs extracts the findings an owner drop question names: one finding
+// ("Drop investigation finding <id>?") or an explicit list ("Drop investigation findings <id>, <id>?").
+// Every listed ID must be valid and appear once. No word stands for "all": a finding the
+// question does not name, including one reported later, stays protected.
+func FindingDropIDs(question string) ([]string, bool) {
+	question = strings.TrimSpace(question)
+	if id, ok := FindingDropID(question); ok {
+		return []string{id}, true
+	}
+	rest, ok := strings.CutPrefix(question, findingBulkDropQuestionPrefix)
+	if !ok || !strings.HasSuffix(rest, "?") {
+		return nil, false
+	}
+	parts := strings.Split(strings.TrimSuffix(rest, "?"), ",")
+	if len(parts) > maxFindingDropIDs {
+		return nil, false
+	}
+	ids := make([]string, 0, len(parts))
+	for _, part := range parts {
+		id := strings.TrimSpace(part)
+		if !ValidInvestigationFindingID(id) || slices.Contains(ids, id) {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// FindingDropNames recognizes a finding-drop question and names its findings for display.
+func FindingDropNames(question string) (string, bool) {
+	ids, ok := FindingDropIDs(question)
+	return strings.Join(ids, ", "), ok
+}
+
+// OwnerFindingDrop reports whether d is decision dropID, still in force, in which a verified
+// owner chose Drop with a reason for a question naming finding after it was reported at
+// reportedAt. One owner answer on a list covers each finding it names and no other.
+func OwnerFindingDrop(d db.TodoDecisionRow, dropID, finding string, reportedAt time.Time) bool {
+	ids, ok := FindingDropIDs(d.Question)
+	return ok && slices.Contains(ids, finding) && d.ID == dropID && d.SupersededBy == "" &&
+		d.Source == db.DecisionManual && d.SourceMessage == FindingOwnerDecisionPrefix+d.ID &&
+		d.SourceMachine == "" && d.SourceSession == "" && d.Choice == "Drop" &&
+		strings.TrimSpace(d.Reason) != "" && !d.CreatedAt.Before(reportedAt.Truncate(time.Microsecond))
+}
+
 // FindingTextBinding accepts an explicit finding reference, not an arbitrary substring.
 // A title must repeat the next action; a note may place it after Completes: or Finding:.
 func FindingTextBinding(text, next string) bool {
@@ -280,6 +335,32 @@ func CleanFindingDisposition(id, followUp string, followUps []string, waitTarget
 	return followUp, cleaned, waitTarget, done, drop, needsUser, count == 1, nil
 }
 
+// DecodeReportedFinding accepts alternate action names only at report ingress.
+// The ledger and the tool schema always use next.
+func DecodeReportedFinding(raw json.RawMessage, seen map[string]bool) (string, string, string, string, error) {
+	var f struct {
+		ID         string `json:"id"`
+		Summary    string `json:"summary"`
+		Next       string `json:"next"`
+		Source     string `json:"source"`
+		NextStep   string `json:"next_step"`
+		NextAction string `json:"next_action"`
+	}
+	if err := json.Unmarshal(raw, &f); err != nil {
+		return "", "", "", "", fmt.Errorf("findings require id, summary, next and source: %w", err)
+	}
+	for _, alias := range []string{f.NextStep, f.NextAction} {
+		if alias == "" {
+			continue
+		}
+		if f.Next != "" && strings.TrimSpace(f.Next) != strings.TrimSpace(alias) {
+			return "", "", "", "", fmt.Errorf("finding %q has conflicting next actions. Send only findings[].next", f.ID)
+		}
+		f.Next = alias
+	}
+	return CleanInvestigationFinding(f.ID, f.Summary, f.Next, f.Source, seen)
+}
+
 // CleanInvestigationFinding normalizes and validates one reported investigation finding.
 func CleanInvestigationFinding(id, summary, next, source string, seen map[string]bool) (string, string, string, string, error) {
 	id = strings.TrimSpace(id)
@@ -290,7 +371,7 @@ func CleanInvestigationFinding(id, summary, next, source string, seen map[string
 		return "", "", "", "", fmt.Errorf("a finding id must be 1–48 ASCII letters, digits, hyphens or underscores")
 	}
 	if seen[id] || summary == "" || next == "" || textfmt.Clip(next, 200) != next || source == "" {
-		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next action up to 200 characters, and source", id)
+		return "", "", "", "", fmt.Errorf("finding %q needs a unique id, summary, next (the action, up to 200 characters), and source", id)
 	}
 	seen[id] = true
 	return id, summary, next, source, nil

@@ -3,9 +3,11 @@ package feed
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/planproposal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -28,6 +30,12 @@ const (
 	feedInboxSuggestion = "inbox_suggestion" // inbox_handoff_card.go: ref: the inbox item id
 )
 
+// WithoutEmbeddedPlan strips a plan item's embedded plan for refs-only reads.
+func WithoutEmbeddedPlan(it assistantwire.FeedItem) assistantwire.FeedItem {
+	it.Body = planproposal.WithoutEmbeddedPlan(it.Body)
+	return it
+}
+
 // feedNotice is the feed's kind for a line the hub writes (ref: the to-do id of a task notice). It is
 // assistantwire.FeedNotice, which the root's schedule_ready.go forwards too.
 const feedNotice = assistantwire.FeedNotice
@@ -43,6 +51,18 @@ const routineContributionNoticePrefix = "feed_routine_contributions_"
 type interactionRecorder interface {
 	InteractionRecord(ctx context.Context, id string) (*db.InteractionRecord, error)
 }
+
+// interactionPager is a store that pages the cards' history by time (db.DB); one without it answers errNoTable (the
+// root's fleet.go).
+type interactionPager interface {
+	InteractionsPage(ctx context.Context, q db.InteractionQuery) (db.InteractionPage, error)
+}
+
+// errNoTable is a store's answer for what it does not keep (the root's fleet.go).
+var errNoTable = errors.New("the store does not keep this")
+
+// roleExtension is assistantwire.RoleHeader's value for an extension's token (the root's handler.go).
+const roleExtension = "extension"
 
 // parseLeaderRef is the machine and session a task leader's ref names (the root's task_leader.go).
 func parseLeaderRef(ref string) (machine, session string, ok bool) {

@@ -13,11 +13,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/turnrecovery"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/textfmt"
+	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
 const (
@@ -66,6 +68,54 @@ func SweepReasonKey(action SweepAction) string {
 	default:
 		return ""
 	}
+}
+
+// UpstreamFailureReasonKey returns the localized inbox agent error key for a classified
+// upstream failure class ("no_account", "overloaded", "rate_limit"), or "".
+func UpstreamFailureReasonKey(upstreamClass string) string {
+	switch upstreamClass {
+	case turnerr.UpstreamNoAccount:
+		return "assistant-inbox_agent.upstream_no_account"
+	case turnerr.UpstreamOverloaded:
+		return "assistant-inbox_agent.upstream_overloaded"
+	case turnerr.UpstreamRateLimit:
+		return "assistant-inbox_agent.upstream_rate_limit"
+	default:
+		return ""
+	}
+}
+
+// SweepFailureReasonKey returns the localized failure key for a Looking sweep outcome,
+// preferring specific upstream root-cause keys over generic turn_interrupted / turn_failed.
+func SweepFailureReasonKey(action SweepAction, sess proto.Session) string {
+	if action.kind == sweepRetryTurn || action.kind == sweepTurnFailed {
+		if key := UpstreamFailureReasonKey(turnerr.ClassifySessionUpstreamError(sess)); key != "" {
+			return key
+		}
+	}
+	return SweepReasonKey(action)
+}
+
+// SessionUpstreamFailureReasonKey returns the localized inbox agent error key when sess's
+// latest turn error is a classified upstream failure (503 no_account, 529 overloaded, 429 rate limit).
+func SessionUpstreamFailureReasonKey(sess proto.Session) string {
+	return UpstreamFailureReasonKey(turnerr.ClassifySessionUpstreamError(sess))
+}
+
+// SessionSendErrorGone resolves whether a DeviceSessionSend failure proves the target session
+// is permanently gone, checking direct wire/deletion evidence before probing the session.
+func SessionSendErrorGone(err error, deleted func() bool, probe func() (proto.Session, bool, bool)) bool {
+	if err == nil {
+		return false
+	}
+	if SessionSendGone(err) || (deleted != nil && deleted()) {
+		return true
+	}
+	if !ShouldProbeSessionAfterSendError(err) || probe == nil {
+		return false
+	}
+	sess, found, reachable := probe()
+	return reachable && (!found || SessionUnsendable(sess))
 }
 
 func (a SweepAction) String() string {
@@ -134,9 +184,26 @@ func isTransportOrOfflineError(err error) bool {
 		errors.Is(err, assistantwire.ErrStaleSnapshot)
 }
 
+func isLocalModelPickKey(key string) bool {
+	return key == "assistant-model_pick.err_unreadable" || key == "assistant-start.launcher_other_kind"
+}
+
+func isLocalModelPickError(err error) bool {
+	var msg *i18n.Message
+	if errors.As(err, &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	var carrier interface{ Message() error }
+	if errors.As(err, &carrier) && errors.As(carrier.Message(), &msg) && isLocalModelPickKey(msg.Key) {
+		return true
+	}
+	return false
+}
+
 func isExplicitNonGoneCode(code string) bool {
 	switch code {
 	case proto.CodeLauncherIncompatible,
+		assistantwire.CodeLauncherOtherKind,
 		"runtime_away",
 		assistantwire.CodeMachineOffline,
 		assistantwire.CodeNodeClosed,
@@ -170,7 +237,7 @@ func SessionSendGone(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, msg, ok := extractWireError(err); ok {
@@ -215,7 +282,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 	if errors.Is(err, db.ErrConversationDeleted) {
 		return true
 	}
-	if isTransportOrOfflineError(err) {
+	if isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	code, raw, _, ok := extractWireError(err)
@@ -244,7 +311,7 @@ func SessionInfoConfirmedMissing(err error) bool {
 // Explicit transient/offline/busy/away/incompatible refusals and already-classified gone errors
 // return false so a local cache miss never overrides an explicit non-gone send rejection.
 func ShouldProbeSessionAfterSendError(err error) bool {
-	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) {
+	if err == nil || SessionSendGone(err) || isTransportOrOfflineError(err) || isLocalModelPickError(err) {
 		return false
 	}
 	if code, raw, _, ok := extractWireError(err); ok {
@@ -394,7 +461,7 @@ func ClassifyLookingTurnError(sess proto.Session) SweepAction {
 		sess.TurnErrorResumes || (sess.TurnErrorResetsAt != nil && !sess.TurnErrorResetsAt.IsZero()) ||
 		code == proto.TurnErrorUpstreamInvalidArgument || isPermanentTurnErrorCode(code, text) ||
 		safetyrefusal.Text(text) ||
-		assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
+		assistantwire.InlineMediaBudgetErrorText(text) || assistantwire.ImageLimitErrorText(text) || assistantwire.ContextTooLongErrorText(text) || assistantwire.ToolSearchRefused(text) {
 		return SweepTurnFailed()
 	}
 	if code == proto.TurnErrorRuntimeStepDesync {
@@ -429,6 +496,7 @@ func isPermanentTurnErrorCode(code, text string) bool {
 		proto.TurnErrorAuthFailed,
 		proto.TurnErrorModelFallbackUnavailable,
 		proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorMediaBudgetExceeded,
 		proto.TurnErrorContextTooLong,
 		proto.TurnErrorToolSearchUnsupported,
 		proto.TurnErrorCompactionSealed:
@@ -646,6 +714,11 @@ func StartFailureDecision(err error, attempts, maxAttempts int, backoffs []time.
 	if IsLauncherIncompatibleError(err, launcherIncompat) {
 		return nil, "assistant-inbox_agent.launcher_incompatible"
 	}
+	if !definite && err != nil {
+		if key := UpstreamFailureReasonKey(turnerr.ClassifyUpstreamError("", "", err.Error())); key != "" {
+			return nil, key
+		}
+	}
 	if !definite && canRetry {
 		return nil, "assistant-inbox_agent.start_gave_up"
 	}
@@ -842,4 +915,71 @@ func MapKeySet[K comparable, V any](m map[K]V, keyOf func(V) string) map[string]
 		}
 	}
 	return out
+}
+
+// FormatProcessingPrompt adds the processing_turn write precondition and provenance wrapper to a
+// hub-generated Inbox handling prompt.
+func FormatProcessingPrompt(turn, text string, src *proto.MessageSource) string {
+	if turn != "" {
+		text += "\n\n[Persona Inbox processing turn: include processing_turn: \"" + turn +
+			"\" in inbox_suggest or inbox_draft calls for this prompt. If superseded, end this turn.]"
+	}
+	return prompts.MessageSourceText(text, src)
+}
+
+// ShouldRejectSuggestForPendingNewMessages reports whether an inbox_suggest call from the item's
+// own processing conversation must be rejected as stale because unseen NoteNewMessages is pending.
+// Under active reply policy, reply and agent suggestions cannot publish against superseded context;
+// conclusion(outcome="done") can never archive an item while newer messages are waiting unseen.
+func ShouldRejectSuggestForPendingNewMessages(kind, outcome string, replyPolicyActive, hasPendingNewMessages bool) bool {
+	if !hasPendingNewMessages {
+		return false
+	}
+	if kind == "conclusion" && outcome == "done" {
+		return true
+	}
+	return replyPolicyActive && (kind == "reply" || kind == "agent")
+}
+
+// FilterClosedPendingNotes retains only terminal closed notices on a committed closed item,
+// dropping all work-bearing notes (ready or deferred). It returns the retained notes and whether
+// any non-closed notes were dropped.
+func FilterClosedPendingNotes[T any](pending []T, isClosed func(T) bool) (kept []T, dropped bool) {
+	for _, n := range pending {
+		if isClosed(n) {
+			kept = append(kept, n)
+		} else {
+			dropped = true
+		}
+	}
+	return kept, dropped
+}
+
+// ClosedAgentNeedsCleanup reports whether a committed closed item's agent holds stale pending notes
+// or orphaned wake/debounce bookkeeping that deliverNotes should drain and persist without sending
+// work. When pendingCount == 0 and handled is true (e.g., concurrent newer handling preserved across
+// a superseded filing), cleanup leaves the newer handling's wake flag untouched.
+func ClosedAgentNeedsCleanup(pendingCount int, hasNonClosed, handled, wake, wakeSlot, hasDeferredAt, hasDebounce bool) bool {
+	if hasNonClosed {
+		return true
+	}
+	dirtyBookkeeping := wake || wakeSlot || hasDeferredAt || hasDebounce
+	if pendingCount > 0 {
+		return dirtyBookkeeping
+	}
+	return !handled && dirtyBookkeeping
+}
+
+// DeliverPendingEligible reports whether an item with an established processing session should be
+// passed to deliverNotes during deliverPending. Closed items enter when they need stale-state
+// cleanup (ignoring backoff) or hold a ready closed notice; open items require ready pending notes,
+// satisfied delivery backoff, and either an expired/disabled debounce or a non-new-messages note.
+func DeliverPendingEligible(open bool, pendingCount int, hasReadyPending, hasNonClosed, hasReadyNonNewMsg, handled, wake, wakeSlot, hasDeferredAt, hasDebounce, deliveryReady, debounceReady bool) bool {
+	if !open {
+		if ClosedAgentNeedsCleanup(pendingCount, hasNonClosed, handled, wake, wakeSlot, hasDeferredAt, hasDebounce) {
+			return true
+		}
+		return hasReadyPending && deliveryReady
+	}
+	return hasReadyPending && deliveryReady && (debounceReady || hasReadyNonNewMsg)
 }

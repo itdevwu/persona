@@ -14,9 +14,9 @@ import { promisify } from 'node:util'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import {
   AUTO_ACCEPT, AUTO_ACCEPT_ROOTS, CHECK_LABEL, EFFORTS, KEPT, KEPT_LABEL, RUNTIME, SESSION_ID, SESSION_LABEL, WORKSPACE_ID, agentRoot, agentRow,
-  appAgent, archivedUnderOwnId, asksForTool, autoAcceptOf, claudeId, codexThreadOf, defaultProvider, effortFor, formModel, interactionOf,
-  launchersOf, linkedWorktree, parentAgentId, paseoCheckouts, paseoMode, projectSpaces, promptKey, providerRoots, responseOf, rewindOf,
-  sameKindProvider, sessionIdOf, slotNameOf, spaceIdOf, strayRecord, timelineItems, transcriptOf, workspacePinTime, workspaceRow,
+  agyConversationOf, appAgent, archivedUnderOwnId, asksForTool, autoAcceptOf, claudeId, codexThreadOf, defaultProvider, effortFor, formModel,
+  interactionOf, isAgyRoot, launchersOf, linkedWorktree, parentAgentId, paseoCheckouts, paseoMode, projectSpaces, promptKey, providerRoots,
+  responseOf, rewindOf, sameKindProvider, sessionIdOf, slotNameOf, spaceIdOf, strayRecord, timelineItems, transcriptOf, workspacePinTime, workspaceRow,
 } from './map.js'
 import { createLineage } from './lineage.js'
 import { createBackgroundWork } from './background-work.js'
@@ -57,6 +57,12 @@ const SWEEP_EVERY = 120_000 // ms
 // Whole timelines kept at most (the most recently read; a watched agent's stays whatever the count): each is an
 // agent's whole conversation, and the directory holds up to PAGES_MAX x PAGE agents.
 export const TIMELINES_MAX = 16
+// Timeline entries asked for in one page (Paseo's own default page). Paseo answers limit 0 with every entry in one
+// message, which a long conversation takes past the size Paseo can send (100 MiB, checked before it splits frames):
+// "Logical message too large" (#35026). A page that size is asked again smaller, down to one entry.
+export const TIMELINE_PAGE = 200
+const TOO_LARGE = 'Logical message too large'
+const TIMELINE_READS = 3 // whole reads of a timeline that changed while it was paged (a rewind), before giving up
 const EVENTS = ['agent_permission_request', 'agent_permission_resolved', 'providers_snapshot_update', 'status.daemon_config_changed']
 const TIMEOUT = Symbol('timeout')
 // workspace.create waits for git worktree add (Paseo gives it 2 minutes), not for the workspace's setup, within the node's
@@ -715,7 +721,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
     const own = new Set()
     for (const [id, u] of archived) {
       if (u.at < since) archived.delete(id)
-      else if (!u.transcript) continue // Codex rows name their thread, never a Claude transcript.
+      else if (!u.transcript) continue // Codex and Antigravity rows name their own conversation, never a Claude transcript.
       else if (archivedUnderOwnId(u.agent, roots)) own.add(u.transcript)
       else if (!listed.has(u.transcript)) out.add(u.transcript)
     }
@@ -734,11 +740,14 @@ export function createPaseoBridge(deps = {}, options = {}) {
   function archivedRows(s) {
     const transcripts = new Set()
     const threads = new Set()
+    const agys = new Set()
     for (const { agent } of agents.values()) {
       const t = transcriptOf(agent, roots)
       if (t) transcripts.add(t)
       const thread = codexThreadOf(agent, roots)
       if (thread) threads.add(thread)
+      const agy = agyConversationOf(agent, roots)
+      if (agy) agys.add(agy)
     }
     const ids = new Set()
     const rows = []
@@ -746,10 +755,12 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (!archivedUnderOwnId(u.agent, roots)) continue
       const sid = sessionIdOf(u.agent, roots)
       const thread = codexThreadOf(u.agent, roots)
-      if (bySession.has(sid) || ids.has(sid) || transcripts.has(u.transcript) || (thread && threads.has(thread))) continue
+      const agy = agyConversationOf(u.agent, roots)
+      if (bySession.has(sid) || ids.has(sid) || transcripts.has(u.transcript) || (thread && threads.has(thread)) || (agy && agys.has(agy))) continue
       ids.add(sid)
       if (u.transcript) transcripts.add(u.transcript)
       if (thread) threads.add(thread)
+      if (agy) agys.add(agy)
       const spaceId = s.idOf(u.project)
       const row = agentRow(u.agent, { project: u.project, roots, labels, spaceId, spaceName: s.names.get(spaceId), canon, archived: true })
       if (row) rows.push(row)
@@ -1150,9 +1161,11 @@ export function createPaseoBridge(deps = {}, options = {}) {
         ac.abort(new Error('answered elsewhere'))
       },
     }
-    card.used = true
     asks.set(request.id, entry)
     withPlan(agentId, request).then((r) => {
+      if (!started || ac.signal.aborted || asks.get(request.id) !== entry) return
+      entry.fresh = !card.used
+      card.used = true
       entry.askedAt = Date.now()
       entry.epoch = hubEpoch
       card.since ??= entry.askedAt
@@ -1476,18 +1489,36 @@ export function createPaseoBridge(deps = {}, options = {}) {
   }
 
   /**
+   * Stamp a history row with its real persisted time: active_at and updated_at from updatedAt when parseable,
+   * else updated_at from started_at for created-only rows (so node normalization never fills a zero UpdatedAt with
+   * time.Now()), else omit updated_at so rt.history drops completely undated rows.
+   */
+  function stampHistoryTime(row, agent) {
+    const at = Date.parse(agent?.updatedAt)
+    if (Number.isFinite(at)) {
+      const iso = new Date(at).toISOString()
+      row.active_at = iso
+      row.updated_at = iso
+    } else if (row.started_at) {
+      row.updated_at = row.started_at
+    } else {
+      delete row.updated_at
+    }
+  }
+
+  /**
    * One history row from an agent snapshot through the same mapping the live list uses. Archived rows carry the
    * archived mark the history contract asks for (agentRow only narrows their status/capabilities). active_at is the
-   * snapshot's real last-update time, so the window and the order never use the read moment; a record without a
-   * parseable time gets no active_at and rt.history leaves it out of the window rather than stamping now().
+   * snapshot's real last-update time, so the window and the order never use the read moment; a created-only record
+   * falls back updated_at to started_at, and a completely undated record gets no timestamp so rt.history omits it.
    */
   function historyRow(agent, project, archived, s) {
+    if (!agent?.id || deleted.has(agent.id) || agent.labels?.[CHECK_LABEL]) return undefined
     const spaceId = s.idOf(project)
     const row = agentRow(agent, { project, roots, labels, spaceId, spaceName: s.names.get(spaceId), canon, archived })
     if (!row) return undefined
     if (archived) row.archived = true
-    const at = Date.parse(agent?.updatedAt)
-    if (Number.isFinite(at)) row.active_at = new Date(at).toISOString()
+    stampHistoryTime(row, agent)
     return row
   }
 
@@ -1500,19 +1531,25 @@ export function createPaseoBridge(deps = {}, options = {}) {
   async function fetchHistoryCatalog() {
     const out = []
     let cursor
+    let complete = false
     for (let i = 0; i < HISTORY_PAGES_MAX; i++) {
       const p = await paseo.request('fetch_agents_request', {
         filter: { includeArchived: true },
         sort: [{ key: 'updated_at', direction: 'desc' }],
         page: cursor ? { limit: pageSize, cursor } : { limit: pageSize },
       }, { timeoutMs: 60_000 })
-      for (const e of p?.entries ?? []) {
+      if (!Array.isArray(p?.entries)) break
+      for (const e of p.entries) {
         if (e?.agent?.id) out.push({ agent: e.agent, project: e.project ?? undefined })
       }
-      if (!p?.pageInfo?.hasMore || !p.pageInfo.nextCursor) break
+      if (!p?.pageInfo?.hasMore) {
+        complete = true
+        break
+      }
+      if (!p.pageInfo.nextCursor) break
       cursor = p.pageInfo.nextCursor
     }
-    return out
+    return { entries: out, complete }
   }
 
   /**
@@ -1535,7 +1572,9 @@ export function createPaseoBridge(deps = {}, options = {}) {
     let complete = true
     let catalog
     try {
-      catalog = await fetchHistoryCatalog()
+      const fetched = await fetchHistoryCatalog()
+      catalog = fetched.entries
+      complete = fetched.complete
     } catch (err) {
       complete = false
       log(`paseo: list history catalog read failed: ${err?.message ?? err}`)
@@ -1550,8 +1589,12 @@ export function createPaseoBridge(deps = {}, options = {}) {
       const fam = family()
       for (const [sid, agentId] of bySession) {
         const a = agents.get(agentId)
-        const row = a && agentRow(a.agent, rowOptions(agentId, s, fam))
-        if (row && row.session_id === sid) addRow(row)
+        if (!a || deleted.has(agentId) || a.agent?.labels?.[CHECK_LABEL]) continue
+        const row = agentRow(a.agent, rowOptions(agentId, s, fam))
+        if (row && row.session_id === sid) {
+          stampHistoryTime(row, a.agent)
+          addRow(row)
+        }
       }
       for (const u of archived.values()) {
         addRow(historyRow(u.agent, u.project, true, s))
@@ -1562,13 +1605,103 @@ export function createPaseoBridge(deps = {}, options = {}) {
 
   const history = (agentId, epoch) => `paseo:${agentId}:${epoch ?? ''}`
 
-  /** A timeline page from Paseo: the whole of it (after: only from there on). Errors come back in the answer. */
-  async function fetchTimeline(agentId, after) {
-    const req = { agentId, limit: 0, direction: after ? 'after' : 'tail' }
-    if (after) req.cursor = after
-    const res = await paseo.request('fetch_agent_timeline_request', req, { timeoutMs: 60_000 })
-    if (res?.error) throw new RpcError(`Paseo：${res.error}`, 'paseo')
-    return res
+  const tooLarge = (message) => typeof message === 'string' && message.includes(TOO_LARGE)
+
+  /**
+   * One page of an agent's timeline (req: its direction and cursor), at most size.limit entries. A page Paseo cannot
+   * send (TOO_LARGE) is asked again from the same cursor with half as many, as Paseo's CLI reads (agent logs), and the
+   * smaller size holds for the rest of the read; an entry Paseo cannot send even alone ends the read with an error
+   * saying so, never a page without it. Paseo's other errors come back in the answer.
+   */
+  async function timelinePage(agentId, req, size) {
+    for (;;) {
+      let res
+      try {
+        res = await paseo.request('fetch_agent_timeline_request', { agentId, ...req, limit: size.limit }, { timeoutMs: 60_000 })
+      } catch (err) {
+        if (!tooLarge(err?.message)) throw err
+        res = { error: err.message }
+      }
+      if (tooLarge(res?.error)) {
+        if (size.limit > 1) {
+          size.limit = Math.max(1, Math.floor(size.limit / 2))
+          continue
+        }
+        throw new RpcError(`Paseo：one entry of this conversation is too large for Paseo to send (${TOO_LARGE}); it was not skipped, reading stopped there`, 'paseo')
+      }
+      if (res?.error) throw new RpcError(`Paseo：${res.error}`, 'paseo')
+      return res
+    }
+  }
+
+  /** Timeline pages as one list in seq order, each entry once: a later page's copy of an entry (its tool done since) wins. */
+  function joinPages(pages) {
+    const out = new Map()
+    for (const entries of pages) {
+      for (const e of entries ?? []) {
+        if (Number.isSafeInteger(e?.seqStart)) out.set(e.seqStart, e)
+      }
+    }
+    return [...out.values()].sort((a, b) => a.seqStart - b.seqStart)
+  }
+
+  const movedPage = (res, epoch) => Boolean(res.reset || res.staleCursor || res.gap || res.epoch !== epoch)
+  const badCursor = () => new RpcError("Paseo：its timeline's page cursor did not move on; nothing was read", 'paseo')
+
+  /**
+   * An agent's whole timeline, in pages from its end back (#35026): its tail, then pages before it until none is
+   * older. A timeline that became another history meanwhile (a rewind) is read again from its end.
+   */
+  async function fetchTimeline(agentId) {
+    const size = { limit: TIMELINE_PAGE }
+    for (let read = 1; ; read++) {
+      const tail = await timelinePage(agentId, { direction: 'tail' }, size)
+      const pages = [tail.entries]
+      let page = tail
+      let from = Infinity
+      let changed = false
+      while (page.hasOlder) {
+        const at = page.startCursor
+        if (!at || at.epoch !== tail.epoch || !(at.seq < from)) throw badCursor()
+        from = at.seq
+        page = await timelinePage(agentId, { direction: 'before', cursor: at }, size)
+        if (movedPage(page, tail.epoch)) {
+          changed = true
+          break
+        }
+        pages.push(page.entries)
+      }
+      if (!changed) return { ...tail, entries: joinPages(pages.reverse()) }
+      if (read >= TIMELINE_READS) throw new RpcError('Paseo：the conversation kept changing while it was read; nothing was read', 'paseo')
+    }
+  }
+
+  /**
+   * What an agent's timeline has after cursor, in pages until none is newer (#35026). moved: Paseo cannot go on from
+   * the cursor (another epoch, a gap, a stale cursor), for a whole read. stopped: an entry Paseo cannot send ended the
+   * read; the entries before it are there, window.maxSeq the seq they cover, where the next read starts again.
+   */
+  async function fetchTimelineAfter(agentId, cursor) {
+    const size = { limit: TIMELINE_PAGE }
+    const pages = []
+    let at = cursor
+    let last
+    for (;;) {
+      let page
+      try {
+        page = await timelinePage(agentId, { direction: 'after', cursor: at }, size)
+      } catch (err) {
+        if (!last || !tooLarge(err?.message)) throw err
+        return { ...last, entries: joinPages(pages), window: { ...last.window, maxSeq: at.seq }, stopped: err }
+      }
+      if (movedPage(page, cursor.epoch)) return { ...page, moved: true }
+      last = page
+      pages.push(page.entries)
+      if (!page.hasNewer) return { ...page, entries: joinPages(pages) }
+      const end = page.endCursor
+      if (!end || end.epoch !== cursor.epoch || !(end.seq > at.seq)) throw badCursor()
+      at = end
+    }
   }
 
   /**
@@ -1645,10 +1778,19 @@ export function createPaseoBridge(deps = {}, options = {}) {
     const res = page(t.tl.items, params, { history: t.history, toSeq: t.tl.toSeq })
     const w = watches.get(params.session_id)
     if (w && !w.transcript && params.after_seq !== undefined && typeof res.to_seq === 'number') {
-      // The SDK catching a watch up: live pushes go on from here.
-      w.last = Math.max(w.last, res.to_seq)
-      w.safe = Math.min(w.safe ?? Infinity, t.tl.safeSeq, w.last)
-      w.epoch = t.epoch
+      // The SDK catching a watch up: live pushes go on from here. When the timeline crossed into a new epoch
+      // (a rewind), reset the watch cursor to the new epoch instead of keeping the pre-rewind high-water mark,
+      // and notify active watchers of the history replacement (the SDK deduplicates this during watch catch-up).
+      if (w.epoch !== undefined && w.epoch !== t.epoch) {
+        w.last = res.to_seq
+        w.safe = Math.min(t.tl.safeSeq, w.last)
+        w.epoch = t.epoch
+        rt.append(params.session_id, { items: [], toSeq: res.to_seq, history: t.history })
+      } else {
+        w.last = Math.max(w.last, res.to_seq)
+        w.safe = Math.min(w.safe ?? Infinity, t.tl.safeSeq, w.last)
+        w.epoch = t.epoch
+      }
     }
     return res
   }
@@ -1928,7 +2070,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
   /** The thinking options of an agent's model ([] when Paseo has not said). */
   function thinkingOptions(agent) {
     const list = modelsOf(agent.provider)
-    const m = list.find((x) => x?.id === agent.model) ?? list.find((x) => x?.isDefault)
+    const m = (agent.model ? list.find((x) => x?.id === agent.model || (x?.aliases ?? []).includes(agent.model)) : undefined) ?? list.find((x) => x?.isDefault)
     return (m?.thinkingOptions ?? []).map((t) => t?.id).filter(Boolean)
   }
 
@@ -1950,24 +2092,21 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (known.length && !known.some((m) => m.id === model || (m.aliases ?? []).includes(model))) {
         throw new RpcError(`Paseo's ${agent.provider} has no model ${model}. Nothing was changed.`, 'bad_request')
       }
-      const res = await paseo.request('set_agent_model_request', { agentId: agent.id, modelId: model })
-      if (res?.accepted === false) throw new RpcError(`Paseo did not switch the model: ${res.error ?? 'no reason given'}`, 'rejected')
     }
     const mode = params.permission_mode
+    let modeAction
     if (mode) {
       const root = agentRoot(agent, roots)
       const modeId = paseoMode(root, mode) ?? (root === 'codex' && mode === 'default' ? ownMode(agent) : undefined)
       const autoAccept = autoAcceptOf(agent) !== undefined || AUTO_ACCEPT_ROOTS.has(root)
       if (!modeId && autoAccept && (mode === 'bypassPermissions' || mode === 'default')) {
-        const res = await paseo.request('set_agent_feature_request', { agentId: agent.id, featureId: AUTO_ACCEPT, value: mode === 'bypassPermissions' })
-        if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+        modeAction = { type: 'feature', value: mode === 'bypassPermissions' }
       } else {
         if (!modeId) throw new RpcError('这个 Agent 没有这个权限模式', 'unsupported')
         if ((agent.availableModes ?? []).length && !agent.availableModes.some((m) => m?.id === modeId)) {
           throw new RpcError(`Paseo 里这个 Agent 没有「${mode}」模式`, 'bad_request')
         }
-        const res = await paseo.request('set_agent_mode_request', { agentId: agent.id, modeId })
-        if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+        modeAction = { type: 'mode', modeId }
       }
     }
     const effort = params.effort
@@ -1976,6 +2115,19 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (!EFFORTS.includes(effort) || (opts.length && !opts.includes(effort))) {
         throw new RpcError(`${model || agent.model || '这个模型'} 没有「${effort}」这一档思考强度`, 'bad_request')
       }
+    }
+    if (model) {
+      const res = await paseo.request('set_agent_model_request', { agentId: agent.id, modelId: model })
+      if (res?.accepted === false) throw new RpcError(`Paseo did not switch the model: ${res.error ?? 'no reason given'}`, 'rejected')
+    }
+    if (modeAction?.type === 'feature') {
+      const res = await paseo.request('set_agent_feature_request', { agentId: agent.id, featureId: AUTO_ACCEPT, value: modeAction.value })
+      if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+    } else if (modeAction?.type === 'mode') {
+      const res = await paseo.request('set_agent_mode_request', { agentId: agent.id, modeId: modeAction.modeId })
+      if (res?.accepted === false) throw new RpcError(`Paseo 没有换模式：${res.error ?? '原因不明'}`, 'rejected')
+    }
+    if (effort) {
       const res = await paseo.request('set_agent_thinking_request', { agentId: agent.id, thinkingOptionId: effort })
       if (res?.accepted === false) throw new RpcError(`Paseo 没有换思考强度：${res.error ?? '原因不明'}`, 'rejected')
     }
@@ -2861,7 +3013,8 @@ export function createPaseoBridge(deps = {}, options = {}) {
     // when it runs Claude Code, else the one this machine's Claude agents use most lately.
     const own = from?.persistence?.provider ?? from?.provider
     let provider = own && entries.some((e) => e.provider === own && e.enabled) ? own : undefined
-    if (kept && agentRoot(kept, roots) === 'codex' && !provider) throw new RpcError('Provider unavailable', 'unavailable')
+    const keptRoot = kept ? agentRoot(kept, roots) : ''
+    if (kept && (keptRoot === 'codex' || isAgyRoot(keptRoot)) && !provider) throw new RpcError('Provider unavailable', 'unavailable')
     provider ??= launchers.some((l) => l.name === params.launcher && roots[l.name] === 'claude') ? params.launcher : undefined
     if (!provider) {
       let latest
@@ -2874,7 +3027,9 @@ export function createPaseoBridge(deps = {}, options = {}) {
     if (!provider) throw new RpcError('Paseo 里没有跑 Claude Code 的 provider，接不了这个会话', 'unavailable')
     const transcript = kept ? transcriptOf(kept, roots) : id
     const thread = kept ? codexThreadOf(kept, roots) : undefined
-    const imp = { provider, sessionId: transcript ?? thread, cwd, labels: { [SESSION_LABEL]: id } }
+    const agy = kept ? agyConversationOf(kept, roots) : undefined
+    const agyRaw = agy ? (kept.persistence?.sessionId || kept.runtimeInfo?.sessionId || agy) : undefined
+    const imp = { provider, sessionId: transcript ?? thread ?? agyRaw, cwd, labels: { [SESSION_LABEL]: id } }
     const workspaceId = workspaceFor(from?.workspaceId, cwd)
     if (workspaceId) imp.workspaceId = workspaceId
     // The import has no limit of the node's call (a long conversation, a provider slow to start, #8130): past the
@@ -2897,7 +3052,8 @@ export function createPaseoBridge(deps = {}, options = {}) {
     const rowPlaceholder = {
       session_id: id, cwd, title: (from?.title ?? '').trim() || basename(cwd), status: 'idle', starting: true,
       updated_at: new Date().toISOString(), rev: Date.now(), ...placeOf(workspaceId, cwd), agent: appAgent(roots[provider] ?? provider),
-      launcher: provider, started_by_persona: true, ...(transcript ? { transcript } : thread ? { codex_thread: thread } : {}),
+      launcher: provider, started_by_persona: true,
+      ...(transcript ? { transcript } : thread ? { codex_thread: thread } : agy ? { agy_conversation: agy } : {}),
     }
     let markOpDone
     const opDone = new Promise((resolve) => { markOpDone = resolve })
@@ -3060,14 +3216,23 @@ export function createPaseoBridge(deps = {}, options = {}) {
       if (unloaded(agent) && !w.switched) return
       // Another agent's timeline (switched) is read whole, whatever a page read of it set meanwhile.
       const incremental = !w.switched && w.epoch !== undefined && w.safe !== undefined
-      let res = await fetchTimeline(agent.id, incremental ? { epoch: w.epoch, seq: w.safe } : undefined)
+      // Both in bounded pages (#35026): from the cursor until caught up, or whole from the end back.
+      let res = incremental ? await fetchTimelineAfter(agent.id, { epoch: w.epoch, seq: w.safe }) : await fetchTimeline(agent.id)
       if (watches.get(sessionId) !== w) return
-      const moved = !incremental || res.reset || res.staleCursor || res.gap || res.epoch !== w.epoch
+      const moved = !incremental || Boolean(res.moved)
       if (moved && incremental) {
         res = await fetchTimeline(agent.id)
         if (watches.get(sessionId) !== w) return
       }
       const tl = timelineItems(res.entries, { maxSeq: res.window?.maxSeq, running: isRunning(res.agent ?? agent), echoes })
+      if (res.stopped) {
+        // Read up to an entry Paseo cannot send: nothing past what was read is pushed or counted read, so the next
+        // read starts there again, never past it.
+        const through = res.window.maxSeq
+        tl.items = tl.items.filter((it) => it.seq <= through)
+        tl.toSeq = Math.min(tl.toSeq, through)
+        tl.safeSeq = Math.min(tl.safeSeq, through)
+      }
       const h = history(agent.id, res.epoch)
       if (moved && (w.switched || (w.epoch !== undefined && w.epoch !== res.epoch))) {
         // Another history: the phone takes the whole conversation again.
@@ -3084,6 +3249,7 @@ export function createPaseoBridge(deps = {}, options = {}) {
       w.switched = false
       w.safe = Math.min(tl.safeSeq, w.last)
       if (tl.lastText) lastTexts.set(agent.id, tl.lastText)
+      if (res.stopped) log(`paseo: timeline of ${w.agentId}: ${res.stopped.message}`)
     } catch (err) {
       log(`paseo: timeline of ${w.agentId}: ${err.message}`)
     } finally {

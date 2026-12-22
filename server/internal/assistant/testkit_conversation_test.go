@@ -22,13 +22,16 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
+	"github.com/nwverse/persona/server/internal/assistant/livesnapshot/snapshottest"
+	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/readiness"
 	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
 	"github.com/nwverse/persona/server/internal/assistant/tonecards"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog"
+	"github.com/nwverse/persona/server/internal/conversationlog/logread"
+	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/nodeproto"
@@ -79,49 +82,7 @@ var scopeSnapshot = livesnapshot.Scope
 
 func fitSnapshot(s prompts.Snapshot) string { return livesnapshot.Fit(s, snapshotBudget) }
 
-// bigSnapshot fills every section the snapshot can carry, in Chinese as the real one is (a character is three bytes,
-// the budget counts characters), with lines as long as the sources let them be (#3203).
-func bigSnapshot(now time.Time) prompts.Snapshot {
-	line := strings.Repeat("构建在等评审结论", 20) // 160 characters, the agents' line limit
-	agents := func(n int, machine string) []prompts.SnapshotAgent {
-		out := make([]prompts.SnapshotAgent, n)
-		for i := range out {
-			out[i] = prompts.SnapshotAgent{Label: "assistant › 整理发布说明", Machine: machine, Session: "01a1c3f3", Line: line,
-				Link: "http://hub.example:18660/s/hub-1/01a1c3f3", Plan: &prompts.SnapshotAgentPlan{Done: 2, Total: 5, Current: "跑全量测试"}}
-		}
-		return out
-	}
-	tasks := make([]prompts.SnapshotTask, 12)
-	for i := range tasks {
-		tasks[i] = prompts.SnapshotTask{ID: "todo_1", Title: "落一份很长的报告", State: "在做", Last: line[:80*3], Doing: line[:80*3]}
-	}
-	unaccepted := make([]prompts.SnapshotAccept, 8)
-	for i := range unaccepted {
-		unaccepted[i] = prompts.SnapshotAccept{Title: "上线了", Verdict: line[:120*3], Changed: line[:60*3], Since: now}
-	}
-	followups := make([]prompts.SnapshotFollowup, 8)
-	for i := range followups {
-		followups[i] = prompts.SnapshotFollowup{At: now.Add(time.Hour), Label: "看一眼构建结果"}
-	}
-	return prompts.Snapshot{
-		Now: now, Zone: "Asia/Shanghai",
-		Machines: []prompts.SnapshotMachine{{Name: "the hub machine", ID: "hub-1", Online: true}},
-		Needs:    agents(6, "hub-1"), Unread: agents(6, "build-1"), Awaiting: agents(4, "build-1"),
-		Waiting: agents(6, "build-2"), Done: agents(20, "build-3"), Muted: agents(4, "build-4"),
-		Working:  agents(12, "hub-1"),
-		Chats:    &prompts.SnapshotChats{AtMe: []prompts.SnapshotChat{{Name: "发布群", Unread: 3, Preview: line[:40*3]}}, Other: []prompts.SnapshotChat{{Name: "运维群", Unread: 9}}},
-		Calendar: &prompts.SnapshotCalendar{Events: []prompts.SnapshotEvent{{Start: now, End: now.Add(time.Hour), Title: "周会"}}},
-		KB:       strings.Repeat("知识库条目很长很长。\n", 30), Tasks: tasks, Unaccepted: unaccepted, UnacceptedTotal: 12,
-		Approvals: []prompts.SnapshotApproval{{ID: "todo_2", Title: "合并", Stage: "CI 绿", Gate: "等你点头"}},
-		Plans:     []prompts.SnapshotPlan{{At: now, Titles: []string{"a", "b"}, Tasks: 2}},
-		Asked:     []prompts.SnapshotAsked{{TodoID: "todo_3", Question: "先发哪个？", At: now}},
-		Followups: followups, FollowupsTotal: 11, FollowingEnabled: true,
-		Following: []prompts.SnapshotFollowing{{Title: "跟进的报价", Where: "项目群", Who: "评审", Next: "再问一次", CheckAt: now}}, FollowingTotal: 1,
-		Routines: []prompts.SnapshotRoutine{{Label: "早报", Rule: "每天 09:00"}}, RoutinesTotal: 1,
-		Missed: []prompts.SnapshotMiss{{At: now, Label: "清单", Why: line[:60*3]}}, MissedTotal: 1,
-		Notified: []prompts.SnapshotNotified{{At: now, Level: "P1", Title: "构建完成了"}, {At: now, Level: "P0", Title: "发布卡住了", Held: true}}, NotifiedTotal: 2,
-	}
-}
+var bigSnapshot = snapshottest.BigSnapshot
 
 var fitNow = time.Date(2026, 11, 10, 9, 30, 0, 0, time.UTC)
 
@@ -411,13 +372,13 @@ type memHistoryStore struct {
 	*fleetMem
 	mu      sync.Mutex
 	history map[searchKey]*db.ConversationHistory
-	items   map[searchKey]map[string]conversationlog.Item
+	items   map[searchKey]map[string]logwire.Item
 }
 
 func newMemHistoryStore() *memHistoryStore {
 	return &memHistoryStore{
 		fleetMem: newFleetMem(), history: map[searchKey]*db.ConversationHistory{},
-		items: map[searchKey]map[string]conversationlog.Item{},
+		items: map[searchKey]map[string]logwire.Item{},
 	}
 }
 
@@ -429,7 +390,7 @@ func (m *memHistoryStore) ConversationHistory(_ context.Context, machine, sid st
 		return nil, nil
 	}
 	cp := *h
-	cp.Coverage = append([]conversationlog.Range(nil), h.Coverage...)
+	cp.Coverage = append([]logwire.Range(nil), h.Coverage...)
 	if h.TailSeq != nil {
 		v := *h.TailSeq
 		cp.TailSeq = &v
@@ -448,16 +409,16 @@ func (m *memHistoryStore) PutConversationPage(_ context.Context, p db.Conversati
 		}
 		h = &db.ConversationHistory{MachineID: p.MachineID, SessionID: p.SessionID, History: p.History}
 		m.history[k] = h
-		m.items[k] = map[string]conversationlog.Item{}
+		m.items[k] = map[string]logwire.Item{}
 	}
 	h.Revision = p.Revision
-	h.Coverage = conversationlog.MergeRanges(h.Coverage, conversationlog.Range{From: p.FromSeq, Through: p.ThroughSeq})
+	h.Coverage = logread.MergeRanges(h.Coverage, logwire.Range{From: p.FromSeq, Through: p.ThroughSeq})
 	if p.Tail {
 		v := p.ThroughSeq
 		h.TailSeq = &v
 	}
 	for _, it := range p.Items {
-		row, err := conversationlog.Bound(it)
+		row, err := logread.Bound(it)
 		if err != nil {
 			return err
 		}
@@ -466,7 +427,7 @@ func (m *memHistoryStore) PutConversationPage(_ context.Context, p db.Conversati
 	return nil
 }
 
-func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, history string, from, through, limit int, newest bool) ([]logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -474,7 +435,7 @@ func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, his
 	if h == nil || h.History != history {
 		return nil, nil
 	}
-	out := make([]conversationlog.Item, 0, len(m.items[k]))
+	out := make([]logwire.Item, 0, len(m.items[k]))
 	for _, row := range m.items[k] {
 		if row.Item.Seq > from && row.Item.Seq <= through {
 			out = append(out, row)
@@ -491,7 +452,7 @@ func (m *memHistoryStore) ConversationItems(_ context.Context, machine, sid, his
 	return out, nil
 }
 
-func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine, sid, history string, after, through int, needle []byte, limit int) ([]logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -502,7 +463,7 @@ func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine
 	if len(needle) == 0 || through <= after || limit <= 0 {
 		return nil, nil
 	}
-	var out []conversationlog.Item
+	var out []logwire.Item
 	for _, row := range m.items[k] {
 		if row.Item.Seq <= after || row.Item.Seq > through {
 			continue
@@ -527,7 +488,7 @@ func (m *memHistoryStore) ConversationItemsContaining(_ context.Context, machine
 	return out, nil
 }
 
-func (m *memHistoryStore) ConversationItem(_ context.Context, machine, sid, history, itemID string) (*conversationlog.Item, error) {
+func (m *memHistoryStore) ConversationItem(_ context.Context, machine, sid, history, itemID string) (*logwire.Item, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	k := searchKey{machine, sid}
@@ -646,23 +607,26 @@ func askConversations(t *testing.T, s *Service, method, params string, out any) 
 	return json.Unmarshal(b, out)
 }
 
-func convCode(err error) string {
-	var re *rpc.Error
-	if errors.As(err, &re) {
-		return re.Code
-	}
-	return ""
-}
+func convCode(err error) string { return codeOf(err) }
 
 // conversationSwitchTestSettle waits until no sweep goroutine is advancing a conversation, so a test can change
 // logicalSwitchPrepareLimit without racing one.
 func conversationSwitchTestSettle(t *testing.T, s *Service) {
 	t.Helper()
 	waitFor(t, "segment sweeps to finish", func() bool {
-		s.logical.mu.Lock()
-		defer s.logical.mu.Unlock()
-		return len(s.logical.running) == 0
+		return s.logicalHistory().SweepIdle()
 	})
+}
+
+// logicalTestDevices wraps physical devices with the logical projection bound to the service's singleton component,
+// replacing the old root-package logicalDevices literal the moved wrapper no longer names.
+func logicalTestDevices(d Devices, s *Service) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, s.logicalHistory())
+}
+
+// logicalTestDevicesBare wraps devices without a component for capability-only assertions that never read the index.
+func logicalTestDevicesBare(d Devices) *logicalhistory.LogicalDevices {
+	return logicalhistory.NewLogicalDevices(d, nil)
 }
 
 type memConvSwitchTerminalStore struct {
@@ -680,6 +644,10 @@ type memConvSwitchTerminalStore struct {
 	feedMu   sync.Mutex
 	feedByID map[string]db.FeedRow
 	feed     map[string][]db.FeedRow
+}
+
+func (s *memConvSwitchTerminalStore) UpdateSetting(ctx context.Context, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
+	return s.Store.(*memStore).UpdateSetting(ctx, key, edit)
 }
 
 func (m *memConvSwitchTerminalStore) AppendFeed(_ context.Context, row db.FeedRow) error {
@@ -734,7 +702,7 @@ func (m *memConvSwitchTerminalStore) AdoptConversationAliases(_ context.Context,
 	}
 	m.convs[[2]string{machine, session}] = &db.LogicalConversation{
 		MachineID: machine, SessionID: session, Epoch: 1,
-		Segments: []conversationlog.Segment{
+		Segments: []logwire.Segment{
 			reloadSegment(segID, 1, session, engine, "sub", "active"),
 		},
 	}
@@ -994,31 +962,8 @@ var (
 	_ logicalSegmentInputStore = (*memConvSwitchTerminalStore)(nil)
 )
 
-type conversationSwitchTestExecution struct {
-	Machine        string `json:"machine"`
-	Launcher       string `json:"launcher"`
-	Model          string `json:"model"`
-	Effort         string `json:"effort"`
-	PermissionMode string `json:"permission_mode"`
-}
-
-type conversationSwitchTestItem struct {
-	Machine        string                          `json:"machine"`
-	ConversationID string                          `json:"conversation_id"`
-	ExpectedEpoch  int64                           `json:"expected_epoch"`
-	Before         conversationSwitchTestExecution `json:"before"`
-	Target         conversationSwitchTestExecution `json:"target"`
-	OperationID    string                          `json:"operation_id"`
-	Outcome        string                          `json:"outcome"`
-	Reason         string                          `json:"reason"`
-}
-
-type conversationSwitchTestReport struct {
-	BatchID   string                       `json:"batch_id"`
-	Preview   bool                         `json:"preview"`
-	RestoreOf string                       `json:"restore_of"`
-	Items     []conversationSwitchTestItem `json:"items"`
-}
+type conversationSwitchTestItem = convswitch.ConversationSwitchItem
+type conversationSwitchTestReport = convswitch.ConversationSwitchReport
 
 type conversationSwitchTestRig struct {
 	s *Service
@@ -1235,57 +1180,20 @@ func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTes
 	return found[0]
 }
 
-// guestExt is the extensions' tools for the guest tests: a connector's two (lark_agent_reply, lark_chats) and Cua's.
-// mail.attachment requests it is asked are kept in attachments.
-type guestExt struct {
-	called, sent []string
-	attachments  []proto.MailAttachmentRequest
+// guestExt is the extensions' tools for the guest tests: a connector's two (lark_agent_reply, lark_chats) and Cua's (platformtest.GuestExt).
+type guestExt = platformtest.GuestExt
+
+// callAssistantMCP is conversation session's mcp.call of name with args on machine.
+func callAssistantMCP(t *testing.T, ctx context.Context, s *Service, machine, session, name, args string) proto.ToolResult {
+	return platformtest.MCPCall(t, ctx, s.NodeRequest, machine, session, name, args, true)
 }
 
-func (e *guestExt) AgentTools(context.Context, bool) (agents, assistantOnly []proto.Tool) {
-	return nil, []proto.Tool{{Name: "computer_run"}, {Name: "lark_chats"}, {Name: "lark_agent_reply"}}
-}
-
-func (e *guestExt) CallTool(_ context.Context, _, _, name string, _ json.RawMessage, _ bool) (proto.ToolResult, bool) {
-	if name == "lark_chats" || name == "lark_agent_reply" || name == "computer_run" {
-		e.called = append(e.called, name)
-		return proto.TextResult("ok "+name, false), true
+// settingsToolAs is persona_settings as conversation session on the server calls it: its text, and whether it refused.
+func settingsToolAs(ctx context.Context, s *Service, session string) func(args string) (string, bool) {
+	return func(args string) (string, bool) {
+		r := s.Tool(ctx, ToolCall{Name: "persona_settings", Arguments: json.RawMessage(args), MachineID: "server", SessionID: session})
+		return r.Content[0].Text, r.IsError
 	}
-	return proto.ToolResult{}, false
-}
-
-func (e *guestExt) ConnectorTool(name string) bool {
-	return name == "lark_chats" || name == "lark_agent_reply"
-}
-
-func (e *guestExt) ToolAccess(name string) (known, readOnly bool) {
-	switch name {
-	case "lark_chats":
-		return true, true
-	case "lark_agent_reply", "computer_run":
-		return true, false
-	}
-	return false, false
-}
-
-func (e *guestExt) AssistantSummary(context.Context, string, string) (string, bool) { return "", false }
-
-func (e *guestExt) AssistantLark(context.Context) (proto.AssistantLark, error) {
-	return proto.AssistantLark{}, nil
-}
-
-func (e *guestExt) AnswerComputerElicit(context.Context, string, json.RawMessage) (map[string]any, error) {
-	return nil, nil
-}
-
-func (e *guestExt) RecordNodeSent(_ context.Context, machine string, params json.RawMessage) (any, error) {
-	e.sent = append(e.sent, machine+" "+string(params))
-	return struct{}{}, nil
-}
-
-func (e *guestExt) MailAttachment(_ context.Context, req proto.MailAttachmentRequest) (proto.MailAttachment, error) {
-	e.attachments = append(e.attachments, req)
-	return proto.MailAttachment{Filename: "statement.pdf", Mime: "application/pdf", Size: 4, Data: []byte("%PDF")}, nil
 }
 
 func guestService(t *testing.T) (*fakeHub, *Service, *guestExt) {
@@ -1421,8 +1329,8 @@ func newNoticeBus(t *testing.T, s *Service) *noticeBus {
 
 func (n *noticeBus) hello() {
 	n.t.Helper()
-	n.b.client.OnConnecting()
-	if err := n.b.onHello(json.RawMessage(`{}`)); err != nil {
+	_, hello := n.b.client.OnConnecting()
+	if err := hello(json.RawMessage(`{}`)); err != nil {
 		n.t.Fatal(err)
 	}
 }
@@ -1475,6 +1383,98 @@ func planArgsWithOverrides(t *testing.T, overrides map[string]any) json.RawMessa
 		t.Fatal(err)
 	}
 	return raw
+}
+
+// storeOver is a Store with some methods replaced, the shared type of the tests' failing, held or watched stores (each
+// type that embeds Store costs the test binary a compiled wrapper per method): a func field set runs instead of the
+// method of its name, and passes through by calling the store itself; a nil one runs the Store's own.
+type storeOver struct {
+	Store
+	setting    func(ctx context.Context, key string, out any) (bool, error)
+	putSetting func(ctx context.Context, key string, v any) error
+	appendFeed func(ctx context.Context, row db.FeedRow) error
+}
+
+func (o *storeOver) Setting(ctx context.Context, key string, out any) (bool, error) {
+	if o.setting != nil {
+		return o.setting(ctx, key, out)
+	}
+	return o.Store.Setting(ctx, key, out)
+}
+func (o *storeOver) PutSetting(ctx context.Context, key string, v any) error {
+	if o.putSetting != nil {
+		return o.putSetting(ctx, key, v)
+	}
+	return o.Store.PutSetting(ctx, key, v)
+}
+func (o *storeOver) AppendFeed(ctx context.Context, row db.FeedRow) error {
+	if o.appendFeed != nil {
+		return o.appendFeed(ctx, row)
+	}
+	return o.Store.AppendFeed(ctx, row)
+}
+
+// devicesOver is a Devices whose CallNode a test replaces, as storeOver is for a Store: a nil callNode runs its own.
+type devicesOver struct {
+	Devices
+	callNode func(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error)
+}
+
+func (o *devicesOver) CallNode(ctx context.Context, id, method string, params json.RawMessage) (json.RawMessage, error) {
+	if o.callNode != nil {
+		return o.callNode(ctx, id, method, params)
+	}
+	return o.Devices.CallNode(ctx, id, method, params)
+}
+
+// hubOver is a Hub with some methods replaced, as storeOver is for a Store: the shared type of the tests' failing, held
+// or watched hubs. A func field set runs instead of the method of its name; a nil one runs the Hub's own.
+type hubOver struct {
+	Hub
+	hello         func(ctx context.Context) (Hello, error)
+	deviceCall    func(ctx context.Context, p DeviceCall) (json.RawMessage, error)
+	appCall       func(ctx context.Context, p AppCall) (json.RawMessage, error)
+	notifyRequest func(ctx context.Context, p NotifyRequest) (NotifyResult, error)
+	broadcast     func(ctx context.Context, b Broadcast)
+	tell          func(event string, params any) error
+}
+
+func (o *hubOver) Hello(ctx context.Context) (Hello, error) {
+	if o.hello != nil {
+		return o.hello(ctx)
+	}
+	return o.Hub.Hello(ctx)
+}
+func (o *hubOver) DeviceCall(ctx context.Context, p DeviceCall) (json.RawMessage, error) {
+	if o.deviceCall != nil {
+		return o.deviceCall(ctx, p)
+	}
+	return o.Hub.DeviceCall(ctx, p)
+}
+func (o *hubOver) AppCall(ctx context.Context, p AppCall) (json.RawMessage, error) {
+	if o.appCall != nil {
+		return o.appCall(ctx, p)
+	}
+	return o.Hub.AppCall(ctx, p)
+}
+func (o *hubOver) NotifyRequest(ctx context.Context, p NotifyRequest) (NotifyResult, error) {
+	if o.notifyRequest != nil {
+		return o.notifyRequest(ctx, p)
+	}
+	return o.Hub.NotifyRequest(ctx, p)
+}
+func (o *hubOver) Broadcast(ctx context.Context, b Broadcast) {
+	if o.broadcast == nil {
+		o.Hub.Broadcast(ctx, b)
+		return
+	}
+	o.broadcast(ctx, b)
+}
+func (o *hubOver) Tell(event string, params any) error {
+	if o.tell != nil {
+		return o.tell(event, params)
+	}
+	return o.Hub.Tell(event, params)
 }
 
 type switchGateMemStore struct {
@@ -2041,8 +2041,8 @@ func triesOf(f *fakeHub, ids *[]string) []string {
 }
 
 func (s *Service) deliverRelay(ctx context.Context, machine, to string, msg relayMsg) error {
-	if s.holdMainBackground(ctx, to, msg) {
-		return nil
+	if held, err := s.holdMainBackground(ctx, to, msg); held {
+		return err
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
 	if err != nil || res.Queued {
@@ -2102,93 +2102,71 @@ func savedRelay(t *testing.T, store *memStore, to string) relayMsg {
 	return state.Queue[to][0]
 }
 
-var testTimerServices struct {
-	mu sync.Mutex
-	m  map[testing.TB][]*Service
+// Timings can be set before constructing a service (including restarts),
+// or after it. Only this test's fixtures receive the immutable snapshots.
+// Callbacks never consult testing.TB or the registry.
+type testRelayFixtures struct {
+	mu     sync.Mutex
+	limits relayTimings
+	books  []*relayBook
 }
 
-// trackTestTimers records a Service whose background timers read package-level relay timing globals so
-// presenceTimes/ownerTurnTimes cleanups drain those timers before restoring globals even if registered later.
-func trackTestTimers(t testing.TB, s *Service) {
-	testTimerServices.mu.Lock()
-	if testTimerServices.m == nil {
-		testTimerServices.m = map[testing.TB][]*Service{}
+var relayFixtures sync.Map // testing.TB -> *testRelayFixtures
+
+func relayFixturesFor(t testing.TB) *testRelayFixtures {
+	v, loaded := relayFixtures.LoadOrStore(t, &testRelayFixtures{limits: defaultRelayTimings()})
+	if !loaded {
+		t.Cleanup(func() { relayFixtures.Delete(t) })
 	}
-	testTimerServices.m[t] = append(testTimerServices.m[t], s)
-	testTimerServices.mu.Unlock()
-	t.Cleanup(func() {
-		testTimerServices.mu.Lock()
-		list := slices.DeleteFunc(testTimerServices.m[t], func(cur *Service) bool { return cur == s })
-		if len(list) == 0 {
-			delete(testTimerServices.m, t)
-		} else {
-			testTimerServices.m[t] = list
-		}
-		testTimerServices.mu.Unlock()
-	})
+	return v.(*testRelayFixtures)
 }
 
-func stopTrackedTimers(t testing.TB) {
-	testTimerServices.mu.Lock()
-	services := slices.Clone(testTimerServices.m[t])
-	testTimerServices.mu.Unlock()
-	for _, s := range services {
-		s.stopSuperviseTimers()
-		s.stopQuietTimers()
-		waitAnsweredCardHooks(t, s)
+func bindRelayTimings(t testing.TB, b *relayBook) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	limits := f.limits
+	b.timingOverride.Store(&limits)
+	f.books = append(f.books, b)
+}
+
+func updateRelayTimings(t testing.TB, change func(*relayTimings)) {
+	f := relayFixturesFor(t)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	change(&f.limits)
+	limits := f.limits
+	for _, b := range f.books {
+		b.timingOverride.Store(&limits)
 	}
 }
 
-// presenceTimes sets how long the owner counts as present and the longest a decision waits, for a test.
 func presenceTimes(t testing.TB, present, decision time.Duration) {
 	t.Helper()
-	oldPresent, oldDecision := ownerPresentFor, relayDecisionMax
-	ownerPresentFor, relayDecisionMax = present, decision
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerPresentFor, relayDecisionMax = oldPresent, oldDecision
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.present, l.decision = present, decision })
 }
 
-// ownerTurnTimes sets the owner-turn gate's safety limits for a test (#6394).
 func ownerTurnTimes(t *testing.T, startWait, max time.Duration) {
 	t.Helper()
-	oldStart, oldMax := ownerTurnStartWait, ownerTurnMax
-	ownerTurnStartWait, ownerTurnMax = startWait, max
-	t.Cleanup(func() {
-		stopTrackedTimers(t)
-		ownerTurnStartWait, ownerTurnMax = oldStart, oldMax
-	})
+	updateRelayTimings(t, func(l *relayTimings) { l.start, l.maxTurn = startWait, max })
 }
 
-// stopHolds stops the timers a test's held queues left.
 func stopHolds(t *testing.T, s *Service) {
 	t.Helper()
-	t.Cleanup(func() {
-		b := &s.relays
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		for id, tm := range b.holds {
-			tm.Stop()
-			delete(b.holds, id)
-		}
-	})
+	t.Cleanup(func() { stopRelayCallbacks(&s.relays) })
 }
 
-// quiesceRelaysBeforeRestore, at the test's end, waits for s's relay drains to end and stops the timers they and the test
-// armed (holds), so no drain of s runs on into the package vars a later cleanup or test writes.
+func stopRelayCallbacks(b *relayBook) {
+	b.holdCallbacks.Close(&b.mu, &b.holds)
+}
+
 func quiesceRelaysBeforeRestore(t testing.TB, s *Service) {
 	t.Helper()
 	t.Cleanup(func() {
+		stopRelayCallbacks(&s.relays)
 		waitFor(t, "relay drains to finish", func() bool {
 			s.relays.mu.Lock()
 			defer s.relays.mu.Unlock()
-			for id, timer := range s.relays.holds {
-				if timer != nil {
-					timer.Stop()
-				}
-				delete(s.relays.holds, id)
-			}
 			for _, active := range s.relays.draining {
 				if active {
 					return false
@@ -2685,28 +2663,6 @@ func elapse(d time.Duration) {
 	synctest.Wait()
 }
 
-// The switch book's names (internal/assistant/convswitch) as the root's direction-machine test still spells them,
-// which keeps that test's file as it is.
-
-// conversationsSwitchArgs is a batch switch's arguments (convswitch.ConversationsSwitchArgs).
-type conversationsSwitchArgs convswitch.ConversationsSwitchArgs
-
-// validate trims a's fields and checks them (convswitch.ValidateArgs).
-func (a *conversationsSwitchArgs) validate(status bool) error {
-	return convswitch.ValidateArgs((*convswitch.ConversationsSwitchArgs)(a), status)
-}
-
-// conversationSwitchReport is a batch's report (convswitch.ConversationSwitchReport).
-type conversationSwitchReport = convswitch.ConversationSwitchReport
-
-// conversationSwitchReady is an item that can switch now (convswitch.Ready).
-const conversationSwitchReady = convswitch.Ready
-
-// conversationSwitchSummary is what the owner confirms for items (convswitch.SwitchSummary).
-func conversationSwitchSummary(items []convswitch.ConversationSwitchItem, a conversationsSwitchArgs) string {
-	return convswitch.SwitchSummary(items, convswitch.ConversationsSwitchArgs(a))
-}
-
 // toneTestHost is a tone cards Host and store over one fixed set, for the tone card tests: only what resolving a place
 // reads.
 type toneTestHost struct {
@@ -2759,4 +2715,9 @@ type styleNodes struct {
 
 func (d *styleNodes) NodeAnnounced(_, capability string) bool {
 	return !d.old.Load() && capability == nodeproto.AssistantStyleInstructions
+}
+
+// leadID is one of the synthetic conversation IDs used by the approval test.
+func leadID(i int) string {
+	return fmt.Sprintf("%08d-0000-4000-8000-%012d", i+1, i+1)
 }

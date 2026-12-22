@@ -40,7 +40,8 @@ test('offline photos stay in the chat, and leaving the owner closes the overlay'
 });
 test('opening a transcript photo uses a modal over the active conversation and both group titles fit one line',()=>{
   assert.doesNotMatch(component('TranscriptImage'),/previewMessageImageGallery|filePreview\.openPreview/);
-  assert.match(component('Conversation'),/presentCustomDialog\(\(\) => this\.photoContent/);
+  assert.match(component('Conversation'), /presentConversationPhotoDialog\([\s\S]*this\.photoContent/);
+  assert.match(component('ConversationControllers'), /presentCustomDialog\(\(\) => onContent\(dialog\)/);
   assert.doesNotMatch(component('Conversation'),/bindContentCover\(/);
   assert.match(component('ConversationWork'),/Text\(this\.group\.title\)[^\n]*\n\s*\.maxLines\(1\)\.textOverflow/);
   assert.match(component('RunningToolTitle'),/maxLines\(1\)\.textOverflow/);
@@ -54,11 +55,11 @@ test('returning from a photo preserves the reading position and ignores a retire
   let closed = 0;
   const first = { close() { closed++; } };
   const second = { close() { closed++; } };
-  Object.assign(owner, { photoDialog:first, photoOpen:true, atEnd:true, unseenLatest:true });
+  Object.assign(owner, { photoDialog:first, photoOpen:true, reading:{atEnd:true}, unseenLatest:true });
   owner.retirePhoto();
   assert.equal(closed, 1);
   assert.equal(owner.photoOpen, false);
-  assert.equal(owner.atEnd, false);
+  assert.equal(owner.reading.atEnd, false);
   owner.photoDialog = second;
   owner.photoOpen = true;
   owner.finishPhoto(first);

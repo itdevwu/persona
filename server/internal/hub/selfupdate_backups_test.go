@@ -1,3 +1,5 @@
+//go:build !hub_shard || hub_update
+
 package hub
 
 import (
@@ -97,7 +99,7 @@ func TestDevelopmentBackupBrowseRoutesRequireCredentialsAndAvailableConfig(t *te
 			r := httptest.NewRequest(http.MethodGet, path, nil)
 			r.RemoteAddr = "127.0.0.1:1234"
 			if tc.token != "" {
-				r.Header.Set("Authorization", "Bearer "+tc.token)
+				r.Header = http.Header{"Authorization": {"Bearer " + tc.token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
 			}
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, r)

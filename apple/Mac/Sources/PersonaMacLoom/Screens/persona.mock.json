@@ -5,6 +5,7 @@
     "app.savedPromptDraft": "Review the plan.",
     "app.selectPromptConversation": null,
     "hub.clientID": "c-1",
+    "hub.followUpSteer": null,
     "hub.get": {
       "sequence": [
         {
@@ -90,6 +91,12 @@
           "value": {
             "items": [],
             "has_more": false
+          },
+          "delayMs": 5
+        },
+        {
+          "value": {
+            "collaboration_roles": false
           },
           "delayMs": 5
         }

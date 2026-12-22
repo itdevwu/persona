@@ -31,6 +31,7 @@ from urllib.request import ProxyHandler, Request as HTTPRequest, build_opener
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import mock_domains  # noqa: E402
+import mock_process  # noqa: E402
 
 LOOPBACK = "127.0.0.1"
 OPENER = build_opener(ProxyHandler({}))  # loopback, never through a proxy in the shell's environment
@@ -152,6 +153,21 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(nokeys["options"], [])
         self.assertNotIn("deliver", nokeys["held"])
         self.assertEqual(held.HELD["held"]["from"], "发布指挥")  # each card a copy: the template keeps its sender
+
+    def test_screen_plugin_ask_mock_cards(self):
+        """MOCK_SCREEN_PLUGIN (#38023): the plugin question's card as an older hub and as this one reads it."""
+        import types
+        import screen_plugin_ask_mock as plugin
+        hub = types.SimpleNamespace(REVIEW="review", ago=lambda **_: "then", later=lambda **_: "soon")
+        before = plugin.card(hub, "before")
+        after = plugin.card(hub, "after")
+        self.assertEqual(before["session_id"], "review")
+        self.assertEqual([o.get("kind", "") for o in before["dialog"]["options"]], ["", "type_something", "chat"])
+        self.assertEqual(before["dialog"]["options"][1]["text"], "Turn it on")
+        self.assertEqual([(o["label"], o.get("kind", "")) for o in after["dialog"]["options"]],
+                         [("Not now", ""), ("Turn it on", ""), ("Chat about this", "chat")])
+        self.assertNotEqual(before["id"], after["id"])  # the revisions differ: two cards, never one replacing the other
+        self.assertIn("  2. Turn it on\n", after["screen"])
 
     def test_link_press_mock_items(self):
         """MOCK_LINK_PRESS (#26211): the two messages that end the main conversation, as mock_hub.py appended them."""
@@ -409,7 +425,7 @@ class RegistryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, line in (("domain_one", "d.help('one')"), ("domain_two", "d.help('two')"), ("domain_bad", "x = 1")):
                 body = "def register(d):\n    " + line + "\n" if name != "domain_bad" else line + "\n"
-                Path(tmp, name + ".py").write_text(body)
+                Path(tmp, name + ".py").write_text(body, encoding="utf-8")
             sys.path.insert(0, tmp)
             try:
                 r = mock_domains.load({}, ["domain_two", "domain_one"])
@@ -417,7 +433,7 @@ class RegistryTests(unittest.TestCase):
                 with self.assertRaises(TypeError):
                     mock_domains.load({}, ["domain_bad"])
                 # A second load runs the module again, as a second run of mock_hub.py makes its globals anew (runpy).
-                Path(tmp, "domain_state.py").write_text("SEEN = []\n\ndef register(d):\n    SEEN.append(d.name)\n")
+                Path(tmp, "domain_state.py").write_text("SEEN = []\n\ndef register(d):\n    SEEN.append(d.name)\n", encoding="utf-8")
                 # Earlier imports may have cached this directory before the new module existed.
                 importlib.invalidate_caches()
                 mock_domains.load({}, ["domain_state"])
@@ -430,6 +446,58 @@ class RegistryTests(unittest.TestCase):
         for name in mock_domains.DOMAINS:
             self.assertTrue(callable(getattr(importlib.import_module(name), "register", None)), name)
         self.assertEqual(len(set(mock_domains.DOMAINS)), len(mock_domains.DOMAINS))
+
+    def test_swarm_opt_in_paging_and_reset(self):
+        import swarm_mock
+
+        main = '/api/v1/assistant/conversations/main/swarm'
+        worker = '/api/v1/sessions/macbook/widget/swarm'
+        advance = '/mock/swarm/advance'
+        widget = {'machine_id': 'macbook', 'session_id': 'widget'}
+        namespace = {'ASK1': 'main', 'WIDGET': 'widget', 'TESTS': 'tests', 'SESSIONS': [widget]}
+        for env in ({}, {'MOCK_SWARM': '0'}):
+            disabled, domain = registry(namespace)
+            with patch.dict(os.environ, env, clear=True):
+                swarm_mock.register(domain)
+            self.assertTrue(any(line.startswith('MOCK_SWARM=1') for line in disabled.help_lines))
+            for method, path in [('GET', main), ('GET', worker), ('POST', advance)]:
+                self.assertFalse(disabled.http(FakeHandler(path), method, path))
+            disabled.reset()
+            self.assertNotIn('swarm', widget)
+
+        enabled, domain = registry(namespace)
+        with patch.dict(os.environ, {'MOCK_SWARM': '1'}):
+            swarm_mock.register(domain)
+
+        def request(path, method='GET', expected=200):
+            h = FakeHandler(path)
+            self.assertTrue(enabled.http(h, method, path.partition('?')[0]))
+            status, body = h.sent.pop()
+            self.assertEqual(status, expected)
+            return body
+
+        first = request(main + '?machine_id=server')
+        self.assertEqual(first['swarm']['swarm_id'], widget['swarm']['swarm_id'])
+        first['members'].clear()
+        first['messages'][0]['seq'] = -1
+        snapshot = request(worker)
+        self.assertEqual(len(snapshot['members']), 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        self.assertEqual(request(main + '?summary=1')['messages'], [])
+        self.assertEqual(request(main + '?limit=0')['messages'], [])
+        self.assertEqual(request(main + '?limit=1')['messages'], snapshot['messages'][1:])
+        request(main + '?machine_id=other', expected=404)
+        for query in ('limit=-1', 'since_seq=invalid', 'summary=maybe'):
+            request(main + '?' + query, expected=400)
+        for _ in range(2):
+            self.assertEqual(request(advance, 'POST')['latest_seq'], 3)
+        self.assertEqual([m['seq'] for m in snapshot['messages']], [1, 2])
+        page = request(worker + '?since_seq=1&limit=1')
+        self.assertTrue(page['has_more'])
+        self.assertEqual(page['messages'], snapshot['messages'][1:])
+        self.assertEqual([m['seq'] for m in request(main + '?since_seq=2')['messages']], [3])
+        enabled.reset()
+        self.assertEqual(request(worker), snapshot)
 
     def test_feishu_group_access_mock_modes_conflict_and_reset(self):
         import feishu_group_access_mock
@@ -555,6 +623,7 @@ class RegistryTests(unittest.TestCase):
 # goldens): mock_hub.py then has the domain a second time, the module's routes answer first, the old copy's state goes
 # its own way, and nothing fails. A domain that moves out of mock_hub.py lists its names here.
 MOVED = {
+    "math_inline_mock": ("#36131", ("MATH_INLINE", "MATH_INLINE_REPLY", "mock_math_inline", "MOCK_MATH_INLINE")),
     "task_plans_mock": ("#29669", ("TASKPLANS", "mock_task_plans")),  # MOCK_TASK_PLANS
     "machine_resources_mock": ("#29746", ("machine_resources",)),  # MOCK_RESOURCES
     "voice_extension_mock": ("#29133", ("VOICE_EXTENSION", "MOCK_VOICE_EXTENSION", "_VOICE_FORM", "_VOICE_SECRETS",
@@ -564,6 +633,7 @@ MOVED = {
     "assistant_archived_mock": ("#25970", ()),  # MOCK_ASSISTANT_ARCHIVED: its help line stays out of mock_hub.py
     "screen_held_mock": ("#25941", ("_held_screen", "_held_after", "_held_card")),  # MOCK_SCREEN_HELD
     "quiet_run_mock": ("#21047", ()),  # MOCK_QUIET_RUN: its help line stays out of mock_hub.py
+    "schedule_outcomes_mock": ("#32067", ()),  # MOCK_SCHEDULE_OUTCOMES: the env read; apply_schedule_outcomes_mode stays in mock_hub.py
     "health_intake_mock": ("#13176", ("HEALTH_INTAKE_ENABLED", "HEALTH_INTAKE_LOCK", "HEALTH_INTAKE_ENTRIES",
                                       "health_intake_seed", "health_intake_snapshot", "health_intake_route")),
     "desktops_mock": ("#11053", ("DESKTOPS", "DESKTOP_LOG", "DESKTOP_LOCK", "desktop_registration", "desktops_state",
@@ -614,6 +684,7 @@ MOVED = {
     "answered_via_mock": ("#22663", ()),  # MOCK_ANSWERED_VIA: its records and help line stay out of mock_hub.py
     "model_roles_mock": ("#31065", ("MODEL_ROLES_FIXTURE", "model_roles_catalog")),  # MOCK_MODEL_ROLES
     "sent_ledger_mock": ("#31065", ()),  # MOCK_AUTO_ALLOW card; the MOCK_SENT ledger routes stay in this module too
+    "telemetry_sdk_mock": ("#35954", ("MOCK_TELEMETRY_SDK", "MOCK_TELEMETRY_RUM", "TELEMETRY_ENVELOPES", "telemetry_envelope")),  # its routes too
 }
 
 
@@ -663,7 +734,7 @@ class MovedBlocksTests(unittest.TestCase):
         self.assertEqual([m for m in MOVED if m not in mock_domains.DOMAINS], [])
 
     def test_mock_hub_has_none_of_the_moved_blocks(self):
-        found = moved_back((HERE / "mock_hub.py").read_text())
+        found = moved_back((HERE / "mock_hub.py").read_text(encoding="utf-8"))
         if found:
             self.fail("\n" + moved_back_report(found))
 
@@ -773,9 +844,9 @@ class EndToEndTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = tempfile.TemporaryDirectory()
-        Path(cls.tmp.name, "probe_domain.py").write_text(PROBE)
+        Path(cls.tmp.name, "probe_domain.py").write_text(PROBE, encoding="utf-8")
         cls.launch = Path(cls.tmp.name, "launch.py")
-        cls.launch.write_text(LAUNCH)
+        cls.launch.write_text(LAUNCH, encoding="utf-8")
         cls.port = free_port()
         cls.base = "http://%s:%d" % (LOOPBACK, cls.port)
         cls.log = tempfile.TemporaryFile()
@@ -801,12 +872,7 @@ class EndToEndTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
-        cls.process.terminate()
-        try:
-            cls.process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            cls.process.kill()
-            cls.process.wait(timeout=5)
+        mock_process.stop(cls.process)
         cls.log.close()
         cls.tmp.cleanup()
         deadline = time.monotonic() + 5
@@ -917,7 +983,8 @@ class EndToEndTests(unittest.TestCase):
 
     def test_help_lists_the_domains(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("MOCK_")}
-        out = subprocess.run(self.command("--help"), env=env, capture_output=True, text=True, timeout=120).stdout
+        out = subprocess.run(self.command("--help"), env=env, capture_output=True, text=True,
+                             encoding="utf-8", timeout=120).stdout
         self.assertIn("MOCK_PROBE=1  the test's probe domain", out)
         self.assertIn("MOCK_DESKTOPS=1  features list desktops", out)
         self.assertIn("MOCK_KB_SELECTION=missing|future|fail  Settings › Knowledge selection", out)

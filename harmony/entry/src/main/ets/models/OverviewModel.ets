@@ -3,6 +3,8 @@ import { ClientModel } from './ClientModel';
 import { Wire } from './Wire';
 import { HttpFailure } from '../platform/HubTransport';
 import { NativeCalendarEvents } from '../platform/NativeCalendarEvents';
+import { nativeLiveView } from '../platform/NativeLiveView';
+import { projectOverviewMeetingsForLiveView } from '../core/FleetLiveState';
 import { parseActiveRecordingsNow } from '../core/SupervisionFleet';
 import { parseUsageHoursResponse } from '../core/TokenUsage';
 import type { UsageHoursResponse } from '../core/TokenUsage';
@@ -250,8 +252,15 @@ export class OverviewModel {
     if (!force && this.loading) return;
 
     const rev = ++this.loadRevision;
+    const meetingRevision = nativeLiveView.reserveMeetingRevision();
     this.loading = true;
     const stillCurrent = (): boolean => this.loadRevision === rev && client.owns(generation, scope);
+    const requestWidgetScope = typeof client.currentWidgetOwnerScope === 'function'
+      ? client.currentWidgetOwnerScope()
+      : `${client.profile?.id || ''}\0${client.profile?.manager || ''}\0${client.demo ? '1' : '0'}`;
+    const requestWidgetEpoch: number = typeof client.currentWidgetMeetingEpoch === 'function'
+      ? client.currentWidgetMeetingEpoch()
+      : 0;
     const owners = client.directoryOwners();
     const activeOwners = owners.length > 0 ? owners : [client];
 
@@ -270,6 +279,7 @@ export class OverviewModel {
     let liveRoutines: OverviewRawRoutine[] = [];
     let routinesOk = false;
     let liveMeetings: OverviewRawMeeting[] = [];
+    let meetingsLoaded = false;
     let nextKnowledge: OverviewKnowledgeSummary | null = this.knowledge;
     let nextKnowledgeLoaded = this.knowledgeLoaded;
     let nextKnowledgeError = false;
@@ -437,6 +447,7 @@ export class OverviewModel {
 
     const calendarAndRecordingsTask = (async (): Promise<void> => {
       const meetings: OverviewRawMeeting[] = await this.readSystemMeetings(hostContext);
+      let loaded = true;
       try {
         const rawRec = await client.repo().call('/api/v1/recordings?now=1', 'GET');
         if (stillCurrent()) {
@@ -452,9 +463,12 @@ export class OverviewModel {
             });
           }
         }
-      } catch (_) {}
+      } catch (_) {
+        if (meetings.length === 0) loaded = false;
+      }
       if (stillCurrent()) {
         liveMeetings = meetings;
+        meetingsLoaded = loaded;
       }
     })();
 
@@ -545,6 +559,19 @@ export class OverviewModel {
     }
     if (todosOk || routinesOk || liveMeetings.length > 0 || this.lastLoadedMs === 0) {
       this.calendar = buildOverviewScheduleAndCalendar(liveMeetings, liveTodos, liveRoutines, Date.now());
+    }
+    if (meetingsLoaded && !client.isDetached() && client.profile.id) {
+      const projectedMeetings = projectOverviewMeetingsForLiveView(liveMeetings);
+      nativeLiveView.syncMeetingsFromSchedule(
+        projectedMeetings,
+        Date.now(),
+        client.profile.id,
+        client.profile.manager,
+        meetingRevision
+      ).catch(() => {});
+      if (typeof client.updateWidgetMeetings === 'function') {
+        client.updateWidgetMeetings(projectedMeetings, requestWidgetScope, requestWidgetEpoch);
+      }
     }
     this.recentNotificationsCount = nextNotifCount;
     if (digestSettledOk) {

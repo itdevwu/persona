@@ -2,10 +2,9 @@ package hub
 
 import (
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -14,8 +13,8 @@ import (
 
 	"github.com/bytemare/opaque"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/passwordpake"
 )
 
@@ -129,9 +128,6 @@ func (h *Hub) passwordLimited(w http.ResponseWriter, r *http.Request, count bool
 	return false
 }
 
-var pkceChallenge = lazyre.New(`^[A-Za-z0-9_-]{43}$`)
-var pkceVerifier = lazyre.New(`^[A-Za-z0-9._~-]{43,128}$`)
-
 type passwordStateResponse struct {
 	Enabled  bool   `json:"enabled"`
 	Suite    string `json:"suite"`
@@ -179,11 +175,11 @@ func (h *Hub) passwordLoginHandler() http.Handler {
 			return
 		}
 		in.Replaces = strings.TrimSpace(in.Replaces)
-		if in.Challenge != "" && !pkceChallenge.MatchString(in.Challenge) {
+		if in.Challenge != "" && !httpauth.PKCEChallengePattern.MatchString(in.Challenge) {
 			writeErrCode(w, 400, "bad_request", i18n.Err("hub-password_login.invalid_authorization"))
 			return
 		}
-		if in.Kind != "web" && in.Kind != "phone" && in.Kind != "desktop" {
+		if !httpauth.ValidPasswordLoginKind(in.Kind) {
 			writeErrCode(w, 400, "bad_request", i18n.Err("hub-password_login.invalid_kind"))
 			return
 		}
@@ -279,9 +275,8 @@ func (h *Hub) passwordLoginHandler() http.Handler {
 			return
 		}
 		f, ok := h.passwordLogin.take(in.Code)
-		sum := sha256.Sum256([]byte(in.Verifier))
-		challenge := base64.RawURLEncoding.EncodeToString(sum[:])
-		if !ok || f.mac != nil || f.challenge == "" || !pkceVerifier.MatchString(in.Verifier) || subtle.ConstantTimeCompare([]byte(f.challenge), []byte(challenge)) != 1 {
+		challenge := httpauth.PKCEChallenge(in.Verifier)
+		if !ok || f.mac != nil || f.challenge == "" || !httpauth.PKCEVerifierPattern.MatchString(in.Verifier) || subtle.ConstantTimeCompare([]byte(f.challenge), []byte(challenge)) != 1 {
 			passwordInvalid(w)
 			return
 		}
@@ -297,7 +292,7 @@ func (h *Hub) passwordLoginHandler() http.Handler {
 		}
 		if r.Method != http.MethodGet {
 			if forwarded {
-				if code, err := adminForwardedWriteCheck(r); err != nil {
+				if code, err := httpauth.ForwardedWriteCheck(r); err != nil {
 					writeErrCode(w, 403, code, err)
 					return
 				}
@@ -305,8 +300,12 @@ func (h *Hub) passwordLoginHandler() http.Handler {
 				writeErrCode(w, 403, code, err)
 				return
 			}
-			// Signing in writes a device token in the hub's database: a snapshot
-			// must not see it, and the sign-in succeeds again after the update.
+			// Signing in writes a device token in the hub's database: refuse writes
+			// while the hub is in DR quarantine safe mode or paused for a snapshot.
+			if h.drQuarantined() {
+				writeErrCode(w, http.StatusServiceUnavailable, h.admin.dr.ErrorCode(), errors.New("hub is in disaster-recovery quarantine safe mode"))
+				return
+			}
 			if !h.quiesce.begin() {
 				writeErr(w, http.StatusServiceUnavailable, i18n.Err("hub-selfupdate.err_quiesced"))
 				return
@@ -382,7 +381,7 @@ func (h *Hub) adminPasswordLoginRoutes(mux *http.ServeMux) {
 			writeErr(w, 503, err)
 			return
 		}
-		writeJSON(w, map[string]any{"enabled": p != nil && p.Enabled, "configured": p != nil, "revision": passwordRevision(p)})
+		writeJSON(w, map[string]any{"enabled": p != nil && p.Enabled, "configured": p != nil, "revision": httpauth.PasswordRevision(p)})
 	})
 	mux.HandleFunc("POST /api/v1/admin/password-login/register/start", func(w http.ResponseWriter, r *http.Request) {
 		if h.memberRefuses(w) {
@@ -478,13 +477,6 @@ func (h *Hub) adminPasswordLoginRoutes(mux *http.ServeMux) {
 		p.Enabled, p.Revision = in.Enabled, randomToken()
 		h.savePasswordLogin(w, r, *p, in.Revision, in.Revoke)
 	})
-}
-
-func passwordRevision(p *db.ClientPassword) string {
-	if p == nil {
-		return ""
-	}
-	return p.Revision
 }
 
 func (h *Hub) savePasswordLogin(w http.ResponseWriter, r *http.Request, p db.ClientPassword, previous string, revoke bool) {

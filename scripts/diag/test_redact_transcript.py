@@ -9,6 +9,9 @@ import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "test"))
+import file_modes  # noqa: E402
+
 spec = importlib.util.spec_from_file_location("redact_transcript", Path(__file__).with_name("redact_transcript.py"))
 redact = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(redact)
@@ -127,8 +130,39 @@ class KeptAsIsTests(unittest.TestCase):
         self.assertEqual(r.text(f'<note at="{stamp}">msg_12345678 192.0.2.99 192.0.2.98</note>'),
                          f'<note at="{message["timestamp"]}">{message["id"]} {address} 192.0.2.2</note>')
 
+    def test_remapped_uuid_starting_with_fc_is_not_corrupted_by_prefixed_id_pass(self):
+        r = redact.Redactor()
+        orig = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        mapped = "11111111-2222-3333-4444-fc0123456789"
+        r.ids[orig] = mapped
+        out = r.obj({"uuid": orig, "message": {"content": f"session {orig} ok"}})
+        self.assertEqual(out["uuid"], mapped)
+        self.assertEqual(out["message"]["content"].split()[1], mapped)
+        self.assertIsNotNone(redact.UUID_RE.fullmatch(out["message"]["content"].split()[1]))
+
+    def test_malformed_rfc3339_timestamps_are_redacted_without_crashing(self):
+        r = redact.Redactor()
+        text = r.text("bad 0000-00-00T00:00:00Z and 2026-02-30T12:00:00Z and 2026-01-01T00:00:00+25:00")
+        self.assertNotIn("2026-02-30", text)
+        self.assertNotIn("+25:00", text)
+        out = r.obj({"timestamp": "2026-02-30T12:00:00Z", "created_at": "0000-00-00T00:00:00Z"})
+        self.assertNotIn("2026-02-30", out["timestamp"])
+        self.assertNotIn("0000-00-00", out["created_at"])
+
 
 class RangeTests(unittest.TestCase):
+    def test_utf8_bom_keeps_the_first_selected_line(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source, output = Path(directory) / "source.jsonl", Path(directory) / "output.jsonl"
+            original = '{"type":"user","line":1}\r\n{"type":"assistant","line":2}\r\n'.encode("utf-8-sig")
+            source.write_bytes(original)
+            output.write_bytes(b"previous\n")
+            run = subprocess.run([sys.executable, "-B", redact.__file__, "-o", str(output), f"{source}:1"],
+                                 capture_output=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"type": "user", "line": 1})
+            self.assertEqual(source.read_bytes(), original)
+
     def test_parse_keeps_sorted_intervals(self):
         path, ranges = redact.parse_spec("fixture.jsonl:8000,1-5000,2-7")
         self.assertEqual(path, "fixture.jsonl")
@@ -232,7 +266,7 @@ class OutputTests(unittest.TestCase):
                                  capture_output=True, text=True, timeout=10)
             self.assertEqual(run.returncode, 0, run.stderr)
             self.assertTrue(link.is_symlink())
-            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            file_modes.assert_mode(self, target, 0o600)
             self.assertEqual(json.loads(target.read_text()), {"line": 1})
 
     def test_skips_non_record_lines_and_keeps_later_valid_entries(self):
