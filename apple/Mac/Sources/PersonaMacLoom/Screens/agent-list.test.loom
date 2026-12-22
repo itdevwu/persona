@@ -2,7 +2,7 @@ test "lists Agents but not Persona chats" {
     handle("appear")
     advance(20)
     expect(element("agent-s-1").exists && element("agent-s-2").exists)
-    expect(!element("agent-main-1").exists)
+    expect(!element("agent-main-1").exists && !element("agent-s-hidden").exists)
 }
 
 test "the Needs you filter keeps the waiting Agent" {

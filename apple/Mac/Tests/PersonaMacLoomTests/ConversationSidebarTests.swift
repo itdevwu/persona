@@ -161,11 +161,11 @@ final class ConversationSidebarTests: XCTestCase {
         sessions.append(try value(#"{"machine_id":"m","session_id":"gone","deleted":true,"state":"unread"}"#))
         let off = fields(project(classic: tree, expanded: nil, enabled: false, sessions: sessions))
         XCTAssertEqual(off["main"], .null)
-        XCTAssertEqual(rows(off["agents"]).map { $0["id"] }, [.string("/s/m/compare"), .string("/s/m/photos"), .string("/s/m/cover")])
-        XCTAssertEqual(rows(off["agents"]).map { $0["state"] }, [.string("needs_you"), .string("working"), .string("unread")])
+        XCTAssertEqual(rows(off["agents"]).map { $0["id"] }, [.string("/s/m/compare"), .string("/s/m/cover"), .string("/s/m/photos")])
+        XCTAssertEqual(rows(off["agents"]).map { $0["state"] }, [.string("needs_you"), .string("unread"), .string("working")])
         XCTAssertEqual(rows(off["agents"]).first?["agent"], .string("codex"))
         let on = fields(project(classic: tree, expanded: tree, enabled: true, sessions: sessions))
-        XCTAssertEqual(rows(on["agents"]).map { $0["id"] }, [.string("/s/m/photos"), .string("/s/m/cover")])
+        XCTAssertEqual(rows(on["agents"]).map { $0["id"] }, [.string("/s/m/cover"), .string("/s/m/photos")])
     }
 
     func testAgentsUnderAnyRowOrChildAreNotListedAgain() throws {
@@ -213,7 +213,53 @@ final class ConversationSidebarTests: XCTestCase {
         let states = Dictionary(uniqueKeysWithValues: rows(shown["agents"]).compactMap { row in
             row["id"]?.asString.map { ($0, row["state"]?.asString ?? "") }
         })
-        XCTAssertEqual(states, ["/s/m/asks": "needs_you", "/s/m/held": "working", "/s/m/muted": "", "/s/m/folds": "needs_you"])
+        XCTAssertEqual(states, ["/s/m/asks": "needs_you", "/s/m/held": "working", "/s/m/muted": "needs_you", "/s/m/folds": "needs_you"])
+        let counted = rows(shown["agents"]).filter { $0["counted"] == .bool(true) }.compactMap { $0["id"]?.asString }
+        XCTAssertEqual(Set(counted), ["/s/m/asks", "/s/m/folds"])
+    }
+
+    func testTheManagersViewIsDrawnAndOrderedAsItIs() throws {
+        let sent = try value(#"""
+        [{"machine_id":"m","session_id":"seen","state":"idle","updated_at":"2026-01-05T00:00:00Z","view":{"phase":"idle","reason":{"kind":"seen"},"counted":false,"rank":40}},
+         {"machine_id":"m","session_id":"busy","state":"working","updated_at":"2026-01-05T09:00:00Z","state_since":"2026-01-05T01:00:00Z","view":{"phase":"working","reason":{"kind":"turn"},"counted":false,"rank":30}},
+         {"machine_id":"m","session_id":"later","state":"working","updated_at":"2026-01-05T08:00:00Z","state_since":"2026-01-05T02:00:00Z","view":{"phase":"working","reason":{"kind":"turn"},"counted":false,"rank":30}},
+         {"machine_id":"m","session_id":"fresh","state":"unread","view":{"phase":"done","reason":{"kind":"unseen"},"counted":false,"rank":20}},
+         {"machine_id":"m","session_id":"answered","state":"idle","view":{"phase":"done","reason":{"kind":"asks","question":"Ok?"},"counted":false,"rank":21}},
+         {"machine_id":"m","session_id":"quiet","state":"needs_you","view":{"phase":"needs_you","reason":{"kind":"cards","n":1},"counted":false,"rank":19}},
+         {"machine_id":"m","session_id":"asks","state":"needs_you","view":{"phase":"needs_you","reason":{"kind":"cards","n":1},"counted":true,"rank":10}},
+         {"machine_id":"m","session_id":"broken","state":"idle","view":{"phase":"error","reason":{"kind":"model","code":"overloaded"},"counted":false,"rank":0}}]
+        """#).asList ?? []
+        let agents = rows(fields(project(expanded: nil, enabled: true, sessions: sent))["agents"])
+        XCTAssertEqual(agents.compactMap { $0["id"]?.asString },
+                       ["broken", "asks", "quiet", "fresh", "answered", "later", "busy", "seen"].map { "/s/m/\($0)" })
+        XCTAssertEqual(agents.compactMap { $0["state"]?.asString },
+                       ["error", "needs_you", "needs_you", "unread", "idle", "working", "working", "idle"])
+    }
+
+    func testSessionsHiddenByDirectoryAreNeitherListedNorCounted() throws {
+        let sent = try value(#"""
+        [{"machine_id":"m","session_id":"hidden","state":"needs_you","hidden_by_directory":true,"view":{"phase":"needs_you","counted":true,"rank":10}},
+         {"machine_id":"m","session_id":"child","state":"working","folded_under":"hidden"},
+         {"machine_id":"m","session_id":"parent","state":"idle"},
+         {"machine_id":"m","session_id":"hiddenchild","state":"needs_you","hidden_by_directory":true,"folded_under":"parent"}]
+        """#).asList ?? []
+        let agents = rows(fields(project(expanded: nil, enabled: true, sessions: sent))["agents"])
+        XCTAssertEqual(agents.map { $0["id"] }, [.string("/s/m/child"), .string("/s/m/parent")])
+        XCTAssertEqual(agents.map { $0["state"] }, [.string("working"), .string("idle")])
+    }
+
+    @MainActor
+    func testEveryUrgentAgentTheChipCountsIsDrawn() throws {
+        let sessions = (0..<70).map { agent("w\($0)", state: "working") }
+        let profile = try loadBundledProfile()
+        let libraries = profile.libraries()
+        let document = try Document(data: profile.compile("sidebar", libraries: libraries).encoded())
+        let sidebar = LoomRuntime(document: document, libraries: libraries, trust: .app)
+        sidebar.set("conversations", project(expanded: nil, enabled: true, sessions: sessions))
+        _ = sidebar.flush()
+        var drawn = 0
+        sidebar.root.forEachDescendant { node in if node.style.id.hasPrefix("agent-own-") { drawn += 1 } }
+        XCTAssertEqual(drawn, 70)
     }
 
     func testQuietAgentsStopAtWhatTheSectionDrawsAndUrgentOnesDoNot() throws {
@@ -497,8 +543,8 @@ final class ConversationSidebarTests: XCTestCase {
          {"machine_id":"m","session_id":"orphan","state":"unread","folded_under":"gone"}]
         """#).asList ?? []
         let shown = fields(project(expanded: nil, enabled: true, sessions: rowsSent))
-        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/lead"), .string("/s/m/orphan")])
-        XCTAssertEqual(rows(shown["agents"]).map { $0["state"] }, [.string("working"), .string("unread")])
+        XCTAssertEqual(rows(shown["agents"]).map { $0["id"] }, [.string("/s/m/orphan"), .string("/s/m/lead")])
+        XCTAssertEqual(rows(shown["agents"]).map { $0["state"] }, [.string("unread"), .string("working")])
         // A parent a chat already carries shows only itself there, so its helper keeps a row.
         let tree = try value(#"{"directions":[{"id":"main","secretary":true,"sessions":[{"machine_id":"m","session_id":"lead","state":"working"}]}]}"#)
         let held = fields(project(expanded: tree, enabled: true, sessions: Array(rowsSent.prefix(2))))

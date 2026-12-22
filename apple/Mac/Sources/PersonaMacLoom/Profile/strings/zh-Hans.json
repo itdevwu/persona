@@ -291,6 +291,7 @@
   "Sidebar.RowDisplay": "对话行显示选项",
   "Setup.Title": "连接到你的中枢",
   "Starred.Empty": "在对话中给消息加星标，即可保存在这里。",
+  "State.Error": "出错",
   "State.Idle": "空闲",
   "State.NeedsYou": "需要你",
   "State.Offline": "离线",

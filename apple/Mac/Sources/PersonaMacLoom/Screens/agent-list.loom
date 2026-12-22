@@ -16,7 +16,7 @@ state error = ""
 state layout = ["search": "pinned", "filters": "pinned"]
 state showMore = false
 
-func agents() = filter(sessions, s => s.assistant != true && s.deleted != true)
+func agents() = filter(sessions, s => s.assistant != true && s.deleted != true && s.hidden_by_directory != true)
 // The web's order: what needs you, then what runs, then unread results, then the rest.
 func rank(s) = s.state == "needs_you" ? 0 : s.state == "working" ? 1 : s.state == "unread" ? 2 : s.state == "offline" ? 4 : 3
 func stateTone(s) = s.state == "needs_you" ? "accent" : s.state == "working" ? "orange" : s.state == "unread" ? "green" : "secondary"

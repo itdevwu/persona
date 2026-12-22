@@ -123,6 +123,15 @@ test "Agents outside every chat are counted, listed and filtered" {
     expectEvent("openPath", args: ["/s/m/a3"])
 }
 
+test "an Agent that waits without being counted shows it and stays out of Needs you" {
+    set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [], "agents": [
+        ["id": "/s/m/a1", "path": "/s/m/a1", "title": "Asks", "state": "needs_you", "counted": true, "rank": 10, "depth": 0, "updated": 0],
+        ["id": "/s/m/a2", "path": "/s/m/a2", "title": "Muted", "state": "needs_you", "counted": false, "rank": 19, "depth": 0, "updated": 0]]])
+    expect(element("filter-needs_you-count").text == "1" && element("agent-own-/s/m/a2").exists)
+    tap("filter-needs_you")
+    expect(element("agent-own-/s/m/a1").exists && !element("agent-own-/s/m/a2").exists)
+}
+
 test "Recent goes on past a dozen chats" {
     set(conversations: ["main": nil, "directions": [], "pinned": [], "recent": [
         ["id": "r1", "path": "/persona/r1", "title": "Chat 1", "running": false, "needsYou": 1, "stuck": 0, "review": 0, "userCheck": 0, "tasks": [], "agents": []],

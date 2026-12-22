@@ -291,6 +291,7 @@
   "Sidebar.RowDisplay": "行の表示オプション",
   "Setup.Title": "ハブに接続",
   "Starred.Empty": "チャットのメッセージにスターを付けるとここに残ります。",
+  "State.Error": "エラー",
   "State.Idle": "待機中",
   "State.NeedsYou": "要対応",
   "State.Offline": "オフライン",

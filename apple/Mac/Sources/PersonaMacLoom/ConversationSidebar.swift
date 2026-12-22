@@ -244,9 +244,9 @@ public enum ConversationSidebar {
     }
 
     /// The fleet's Agents the rows given do not carry, whatever the work setting is: as on the web, the Agents section is
-    /// about every Agent. The same sessions as the Agents page, most urgent and newest first.
-    /// Every Agent in a state the section counts is here; the quiet ones stop at the 30 rows it draws. A session the
-    /// manager folds under another one listed here is part of that row, as on the web.
+    /// about every Agent. The same sessions as the Agents page, in the manager's order. Every Agent in a state the section
+    /// counts is here; the quiet ones stop at 30. A session the manager folds under another one listed here is part of that
+    /// row, and one the owner's folder rules hide (`hidden_by_directory`) is in no list or count.
     private static func ownAgents(_ sessions: [Value], besides rows: [Value]) -> [Value] {
         var seen = Set<String>()
         for row in rows.map(\.sidebarFields) {
@@ -255,30 +255,68 @@ public enum ConversationSidebar {
                 if let id = agent.sidebarFields["id"]?.asString { seen.insert(id) }
             }
         }
-        let listed = sessions.map(\.sidebarFields).filter { $0["assistant"] != .bool(true) && $0["deleted"] != .bool(true) }
+        let listed = sessions.map(\.sidebarFields).filter {
+            $0["assistant"] != .bool(true) && $0["deleted"] != .bool(true) && $0["hidden_by_directory"] != .bool(true)
+        }
         let own = Set(listed.map(agentPath)).subtracting(seen)
-        let ranks = ["needs_you": 0, "working": 1, "unread": 2]
-        var agents: [(rank: Int, date: Date, fields: Fields)] = []
-        for var fields in listed {
+        var agents: [ListedAgent] = []
+        for fields in listed {
             if let parent = nonblank(fields["folded_under"]), let machine = nonblank(fields["folded_under_machine_id"]) ?? nonblank(fields["machine_id"]),
                own.contains(AppRoute.sessionPath(machineID: machine, sessionID: parent)) { continue }
             guard seen.insert(agentPath(fields)).inserted else { continue }
-            let state = listedState(fields)
-            fields["state"] = .string(state)
-            agents.append((ranks[state] ?? 3, activityDate(fields), fields))
+            agents.append(ListedAgent(fields))
         }
-        agents.sort { $0.rank == $1.rank ? $0.date > $1.date : $0.rank < $1.rank }
-        return agents.enumerated().filter { $0.offset < 30 || $0.element.rank < 3 }.flatMap { agentRows($0.element.fields, depth: 0) }
+        agents.sort { $0.goesBefore($1) }
+        return agents.enumerated().filter { $0.offset < 30 || $0.element.state != "idle" }.compactMap { $0.element.row }
     }
 
-    /// A session's state as the Agents lists count it. The manager decides what needs the user (`view.counted`): a session
-    /// its task's supervisor answers for is at work, and a muted one waits without being counted. No view: an older hub.
-    private static func listedState(_ session: Fields) -> String {
-        let state = foldedState(session)
-        guard let view = session["view"]?.sidebarFields, !view.isEmpty else { return state }
-        if view["counted"] == .bool(true) { return "needs_you" }
-        guard state == "needs_you" else { return state }
-        return view["phase"] == .string("working") ? "working" : ""
+    /// One session as the Agents lists draw it: the manager's `view` as it is (docs/protocol/agent-states.md "Five
+    /// phases"), its phase, rank and whether it counts in Needs you. Only a hub without views has them worked out here.
+    private struct ListedAgent {
+        let state: String
+        private let fields: Fields
+        private let rank: Int
+        private let counted: Bool
+        private let since: Date
+
+        init(_ session: Fields) {
+            fields = session
+            if let view = session["view"]?.sidebarFields, let phase = view["phase"]?.asString {
+                let reason = view["reason"]?.sidebarFields ?? [:]
+                let unseen = reason["kind"] == .string("unseen") || reason["kind"] == .string("asks") && reason["unseen"] == .bool(true)
+                state = switch phase {
+                case "needs_you", "working", "error": phase
+                case "done" where unseen: "unread"
+                default: "idle"
+                }
+                rank = view["rank"]?.asInt ?? 40
+                counted = view["counted"] == .bool(true)
+            } else {
+                let folded = foldedState(session)
+                state = ["needs_you", "working", "unread"].contains(folded) ? folded : "idle"
+                rank = ["needs_you": 10, "unread": 20, "working": 30][state] ?? 40
+                counted = state == "needs_you"
+            }
+            // A working session's updated_at moves with every step.
+            since = state == "working" && nonblank(session["state_since"]) != nil
+                ? activityDate(["updated_at": session["state_since"] ?? .null]) : activityDate(session)
+        }
+
+        /// The order every client shares: rank, newest first, then session and machine id.
+        func goesBefore(_ other: ListedAgent) -> Bool {
+            if rank != other.rank { return rank < other.rank }
+            if since != other.since { return since > other.since }
+            let ids = (fields["session_id"]?.asString ?? "", fields["machine_id"]?.asString ?? "")
+            return ids < (other.fields["session_id"]?.asString ?? "", other.fields["machine_id"]?.asString ?? "")
+        }
+
+        var row: Value? {
+            guard var row = agentRows(fields, depth: 0).first?.sidebarFields else { return nil }
+            row["state"] = .string(state)
+            row["rank"] = .int(rank)
+            row["counted"] = .bool(counted)
+            return .record(row)
+        }
     }
 
     /// One state for a session and the ones folded under it (docs/protocol/protocol.md "Session hierarchy", Folded state).
