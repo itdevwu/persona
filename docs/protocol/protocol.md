@@ -508,7 +508,8 @@ approval. Older nodes keep their ordinary per-command confirmations. No approval
   - `tasks_contracts_v1` signals that the default manager and every other connected manager offer the Core Task wire contract when the hub creates the hello (#19908). Use the manager roster to negotiate with an explicit target or set of targets.
   - `tasks_write_routes_v1` signals that the default manager and every other connected manager offer the Core Task command routes (#19908). Check the target manager's roster entry before sending a command.
   - `tasks_search_v1` signals that the default manager and every other connected manager filter `GET /api/v1/tasks` by `q`, the words in a task's title or notes, before paging (#24893). Without it clients search only the rows they have loaded and say so; a read with `q` that would ask a manager without it gets `409 task_search_unavailable`.
-  - `tasks_summary_v2` signals that the default manager and every other connected manager project the additive `quiet` and `priority` scalars on each `TaskSummary` of `GET /api/v1/tasks` (#34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent rather than hiding or dropping the rows.
+  - `tasks_conversation_filter_v1` signals that the default manager and every other connected manager accept `related_conversation_id` on `GET /api/v1/tasks` and apply the same origin, conversation, supervision and parent/child relation rule as the legacy to-do list before counts and pagination (#34745). A cursor binds the conversation scope; a read asking a manager without it gets `409 task_conversation_filter_unavailable`.
+  - `tasks_summary_v2` signals that the default manager and every other connected manager project the additive `quiet` and `priority` scalars on each `TaskSummary` of `GET /api/v1/tasks` (#34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent rather than hiding or dropping the rows. A row with `start_error` also carries `failed_start_superseded`, the manager's authoritative superseded state for that failed start, so a cold row with both `done_at` and `start_error` needs no legacy detail read; older managers omit it and clients retain that fallback.
   - `tasks_rounds_v1` signals that the default manager and every other connected manager serve `GET /api/v1/tasks/{id}/rounds`, the conversation-round page `{rounds,more}` (the same pager as `GET /api/v1/todos/{id}/timeline`, #34745). The lifecycle event stream stays at `GET /api/v1/tasks/{id}/timeline` with `{id,manager,events}`; the rounds route resolves to the manager that owns the task id like the legacy to-do route.
   - `tasks_write_ack_v2` signals that the default manager and every other connected manager return the additive `due_at`, `priority`, `project` and `cancelled_at` scalars on the committed `TaskWritten` receipt of the Core Task write routes (`POST`/`PATCH`/`seen`/Inbox commit/external-run, #34745). The fields stay optional and omitted when unset or from an older manager; without the flag clients treat them as absent and keep reading the detail projection. The personal `due_date`, `someday_until`, `remind_at` and `item_type` fields are not part of this Core receipt.
   - The assistant's cards, always listed since #5509 (an older hub lists them only with its `assistant.persona_view` / `assistant.html_views` switches on): `assistant_views` (declarative actions carry `expected_version`, live cards, and the APIs registered by in-body cards are available), `assistant_html_bridge` (`…/html-actions` is available; whether a client runs HTML still depends on its own security sign-off, and it does not run JS based on this flag). See the card APIs in the REST table and [assistant-views.md](../assistant/assistant-views.md).
@@ -1571,8 +1572,8 @@ Provider responses carry only the description and `has_key`, never secrets. Defa
  "pane_index":0,   // optional (#2320): this pane's positional index within its tab, from 0, top-left is 0 (the other panes were all split from it; with Agents, it's the group's initiator);
                    // the herdr node computes it from the snapshot's layouts; omitted when the host gives no layout, on old nodes, or when the pane isn't in the layout (0 is still sent; only absence means unknown). See docs/protocol/agent-states.md "Several panes in one tab"
  "agent":"claude","agent_label":"",   // agent_label only on Agents the App doesn't know: the runtime's name for it ("DSH", see "Runtime ↔ node")
- "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app) or "cli" (its command line), read off its record
-                          // (Claude Code's entrypoint, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). The apps badge the command line's mark with </>
+ "agent_surface":"cli",   // optional (#6390): the client the agent runs in, "desktop" (Claude's or Codex's desktop app), "cli" (its command line), or "t3code" (T3 Code), read off its record
+                          // (Claude Code's entrypoint or structured host attachments, a Codex rollout's originator); omitted when it does not say (an SDK, a runtime, older nodes). Unknown values fall back safely to Other; the apps badge the command line's mark with </>
  "launcher":"cc_ds","model":"deepseek/v4.1-flash-chain","started_by_persona":true,"assistant":false,
  "ultracode":false,"ultracode_note":"…","ultracode_pending":true,"ultracode_lost_at":"...", // Optional; see "Claude Code ultracode". Omitted ultracode means unknown
  "pending_switch":{"launcher":"work","model":"opus","effort":"high","agent":"codex","at":"..."}, // Optional (#5035): a switch to another provider waiting for the next message; see "Switching a running Agent to another provider".
@@ -7335,7 +7336,8 @@ The roster records `host`, `machine_uid` (the host's `~/.persona/machine-uid` wh
 
 A manager names `tasks_contracts_v1` in `manager.hello.capabilities` when it supports the Core Task wire contract.
 It names `tasks_read_routes_v1` and `tasks_write_routes_v1` when it serves the respective HTTP routes,
-`tasks_search_v1` when its `GET /api/v1/tasks` takes `q`, `tasks_summary_v2` when its `TaskSummary` projects
+`tasks_search_v1` when its `GET /api/v1/tasks` takes `q`, `tasks_conversation_filter_v1` when it accepts
+`related_conversation_id`, `tasks_summary_v2` when its `TaskSummary` projects
 `quiet` and `priority` (#34745), and `tasks_rounds_v1` when it serves `GET /api/v1/tasks/{id}/rounds`. It names
 `tasks_write_ack_v2` when its committed `TaskWritten` write receipt carries `due_at`, `priority`, `project` and
 `cancelled_at` (#34745).
@@ -8983,29 +8985,40 @@ in the next 12 hours, those going on first, then by start, at most 5. `calendar`
 - `needs_grant`: the owner has not let the bot's app read their calendar. `events` is empty. While an authorization
   they were asked for is still open, `grant_pending` is true and `grant_link` is its page: show that Persona waits for
   them to allow it, with that page to open again. A reload or another device reads the page here and never sends
-  `calendar-grant` for it: near its end that would start a new authorization and stop following the page the owner
-  may be on.
+  `calendar-grant` for it: that can start a new authorization and stop following the page the owner may be on.
 - `unavailable`: it cannot be asked for here.
 - `ready`: `events` lists the meetings.
 
 `private: true` marks an event private in the owner's calendar. Its title may be shown on the owner's own screens in
 the app, but never in a notification, a lock-screen or widget surface, a Live Activity or anything shared with others.
 
-`calendar-grant` starts, or joins, the owner's authorization of `calendar:calendar:readonly` on the bot's app (one-tap
-device flow when the hub holds the app secret, or browser OAuth completing at `/lark-oauth` when tokens come from an
-extension), and answers its page. `redirect_uri` is optional on the request (used for browser OAuth; when omitted, the
-hub derives `public_url + /lark-oauth`). Send it only when the owner taps Allow and `upcoming` says `needs_grant`
-without `grant_pending`. The client opens the link from the owner's tap: a page opened after an await is blocked by
-Safari and iOS, so render it as a link or button.
+`calendar-grant` starts or joins the owner's calendar authorization on the bot's app and answers with its page.
+The page uses the device flow when the hub holds the app secret, or browser OAuth completing at `/lark-oauth` when
+an extension supplies tokens. An open page requesting `calendar:calendar:readonly` or both `calendar:calendar:read`
+and `calendar:calendar.event:read` can satisfy a calendar request, including after a restart. A fresh device request
+starts a new page when the existing one has two minutes or less left. An explicit calendar authorization request
+also replaces a pending coarse page when the owner has yet to grant that scope and the app has opened only the
+fine-grained set. The replacement keeps the other scopes on the previous page, including any meeting scope.
+For browser OAuth, `redirect_uri` is optional and defaults to `public_url + /lark-oauth`. Send the request when the
+owner taps Allow and `upcoming` says `needs_grant` without `grant_pending`. The client opens the link from the
+owner's tap: a page opened after an await is blocked by Safari and iOS, so render it as a link or button.
+
+When starting a new page, Persona preserves the owner's existing scopes and prefers a calendar set the owner already
+holds or can complete with the app's granted user permissions. Otherwise it prefers the fine-grained pair when both
+are open, then the coarse scope. If the app's scope list is unavailable, Persona falls back to the coarse scope.
+If neither set is open, the device flow also falls back to the coarse scope and an admin may need to open a set by hand.
+In browser OAuth, app configuration attempts to add and publish the fine-grained pair. Scopes that require admin
+approval become usable after approval.
 
 The calendar is read with the owner's user access token for the bot's app (`POST
 /open-apis/calendar/v4/calendars/primary`, then `GET …/calendars/{id}/events/instance_view`, repeating events
 expanded). This is the grant the daily sync uses, under its one refresh lock (`larksync` `OwnerToken`), never
 lark-cli's. A token Feishu refused is refreshed only for the owner the read began for, while they are still the one
-paired with Join online meetings on; otherwise the read fails and nobody's token is used. A grant holding `calendar:calendar:readonly`, or `calendar:calendar:read` with
-`calendar:calendar.event:read` or `calendar:calendar`, reads it. An authorization under way is shared only by callers
-whose scope it asks for. A newer one that covers an older one replaces it: the older one's callers wait for the newer
-one, and its page no longer completes anything.
+paired with Join online meetings on; otherwise the read fails and nobody's token is used.
+A grant holding `calendar:calendar:readonly`, or `calendar:calendar:read` with `calendar:calendar.event:read` or
+`calendar:calendar`, reads it. A pending device authorization is shared when it asks for a full set the caller can use.
+If a newer device authorization covers the older page's scope requirements, its waiters move to the newer page,
+and the older page no longer completes anything.
 
 The meeting number is the last 9 digits of the event's `vchat.meeting_url`, as the open platform defines a meeting
 number. That a calendar's links always have that shape is still to be confirmed against a live calendar.

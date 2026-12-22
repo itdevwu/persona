@@ -99867,6 +99867,29 @@
       },
       "extractionState": "manual"
     },
+    "Findings to drop": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Findings to drop"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "取り下げる指摘"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "将放弃的发现项"
+          }
+        }
+      }
+    },
     "Finish Review": {
       "localizations": {
         "en": {
@@ -230223,6 +230246,29 @@
           "stringUnit": {
             "state": "translated",
             "value": "督办者处理中"
+          }
+        }
+      }
+    },
+    "The Supervisor Is Handling This Request [Supervisor Held]": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The Supervisor Is Handling This Request"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "監督者がこのリクエストに対応しています"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "督办在处理这个请求"
           }
         }
       }
