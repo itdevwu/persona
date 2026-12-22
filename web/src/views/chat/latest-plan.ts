@@ -72,6 +72,8 @@ export interface SessionPlanFallbackOptions {
   hasMore?: boolean;
   /** True when the turn is actively working (a live `Session.plan` can arrive before its transcript item). */
   working?: boolean;
+  /** True when the owner has an outgoing/pending send not yet echoed into `segs`. */
+  pendingOwner?: boolean;
 }
 
 function sessionPlanTodos(info: PlanInfo): Todo[] {
@@ -86,14 +88,22 @@ function isSupervisionSegment(seg: Segment | undefined): boolean {
   return Boolean(seg.supervision || seg.user?.source?.kind === "supervision" || seg.user?.injected?.state === "supervise");
 }
 
+function isSourcedLaterRound(seg: Segment): boolean {
+  const u = seg.user;
+  if (!u || u.from || u.queued || u.injected?.kind === "task_notice") return false;
+  if (u.injected?.kind === "system" && u.injected.state === "lost_tasks") return true;
+  if (u.source?.kind === "notice") return Boolean(u.source.owner_subscribed || u.source.owner_quoted);
+  return Boolean(u.source);
+}
+
 function segmentStartMs(seg: Segment): number {
   const raw = seg.user?.ts ?? seg.start ?? seg.answer?.ts ?? "";
   return raw ? Date.parse(raw) : NaN;
 }
 
-function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment[]): LatestPlan {
+function activeDuringFollowUp(plan: LatestPlan, working: boolean, segs?: Segment[], pendingOwner = false): LatestPlan {
   if (!working || !plan.superseded || plan.done >= plan.total) return plan;
-  if (segs?.length && isSupervisionSegment(segs[segs.length - 1])) return plan;
+  if (!pendingOwner && segs?.length && isSupervisionSegment(segs[segs.length - 1])) return plan;
   if (plan.todos.some((todo) => todo.status === "in_progress") || plan.done > 0) {
     return { ...plan, superseded: false };
   }
@@ -112,7 +122,8 @@ export function withSessionPlan(
   opts?: SessionPlanFallbackOptions,
 ): LatestPlan | undefined {
   const working = Boolean(opts?.working);
-  if (plan && !plan.session) return activeDuringFollowUp(plan, working, opts?.segs);
+  const pendingOwner = Boolean(opts?.pendingOwner);
+  if (plan && !plan.session) return activeDuringFollowUp(plan, working, opts?.segs, pendingOwner);
   if (!plan) {
     if (!info || !opts || !(opts.hasMore || working)) return undefined;
     if (opts.segs && hasPlanCallInSegments(opts.segs)) return undefined;
@@ -120,20 +131,23 @@ export function withSessionPlan(
     const todos = sessionPlanTodos(info);
     const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
     if (!isPlanOfTwo(list)) return undefined;
-    // If earlier unloaded turns exist and the loaded tail shows a user turn, a supervision round, or a later
-    // non-user segment timestamp past `info.at`, treat the fallback plan as superseded rather than single-turn tail.
+    // If earlier unloaded turns exist and the loaded tail shows a user turn, a supervision round, or a wake/sourced
+    // round (lost_tasks restart wake, owner-subscribed ask_user notice, or non-notice sourced round) strictly past `info.at`,
+    // mark the off-window plan superseded while leaving informational notices and other-session/queued rows open.
     const plannedAt = info.at ? Date.parse(info.at) : NaN;
     const tailHasLaterRound = Boolean(opts.segs?.some((seg) => {
-      if (startsTurn(seg) || isSupervisionSegment(seg)) return true;
-      return Boolean(seg.user) && Number.isFinite(plannedAt) && segmentStartMs(seg) > plannedAt;
+      if (startsTurn(seg)) return true;
+      const segMs = segmentStartMs(seg);
+      if (isSupervisionSegment(seg)) return !Number.isFinite(plannedAt) || !Number.isFinite(segMs) || segMs > plannedAt;
+      return isSourcedLaterRound(seg) && Number.isFinite(plannedAt) && Number.isFinite(segMs) && segMs > plannedAt;
     }));
     const superseded = Boolean(opts.hasMore && tailHasLaterRound);
-    return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working, opts.segs);
+    return activeDuringFollowUp({ id: "session-plan", ...list, superseded, session: true }, working, opts.segs, pendingOwner);
   }
   if (!info) return undefined;
   const todos = sessionPlanTodos(info);
   const list = { todos, done: info.done, total: info.total, step: Math.min(info.done + 1, info.total) };
-  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working, opts?.segs) : undefined;
+  return isPlanOfTwo(list) ? activeDuringFollowUp({ ...plan, ...list }, working, opts?.segs, pendingOwner) : undefined;
 }
 
 /** A message the user wrote starts a turn of their own; what Persona typed in, another session sent, a supervision round

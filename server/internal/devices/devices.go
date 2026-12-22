@@ -183,6 +183,8 @@ type Options struct {
 	// WriterEpoch returns the manager's current writer lease epoch (0 when unleased).
 	// Propagated on node.info handshakes and outbound RPC frames (W5-1 Hook #8).
 	WriterEpoch func() int64
+	// IsProbation reports whether the manager's current writer lease is in Stage-A handover probation.
+	IsProbation func() bool
 	// SideEffectGate fences outbound side-effecting node calls/notifications when the
 	// manager's writer lease is fenced, frozen, or in probation. Nil disables gating.
 	SideEffectGate *rpc.SideEffectGate
@@ -268,6 +270,11 @@ type Devices struct {
 	desktopsRep desktopsReporter
 	ringMu      sync.Mutex
 	ring        chan struct{}
+
+	// usageTaskCache holds short-TTL read-only task-outcome and coverage replies
+	// with singleflight coalescing (usage_task_cache.go). Checked only after
+	// usageTaskOutcomesEnabled succeeds.
+	usageTaskCache usageTaskCache
 
 	packages nodePackages // the node builds for the machines' platforms (packages.go)
 	switches linkSwitches // the switches of ssh computers to Persona Link (link_switch.go)

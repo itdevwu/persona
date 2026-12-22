@@ -95,10 +95,9 @@ func (s *Service) Run(ctx context.Context) {
 }
 
 // Close stops background timers and drains in-flight work for callers/tests that did not drive Run: the supervision
-// of tasks stops for good first, and the receipt rechecks and settle timers under way are waited for.
+// of tasks stops for good first, and the drain waits with a timeout for receipt rechecks, settle timers and reports.
 func (s *Service) Close() {
 	stopTasks(s)
-	s.stopReceiptRechecks()
 	shutdown(s, 2*time.Second)
 	_ = spendcap.Default().FlushWithTimeout(2 * time.Second)
 }
@@ -117,6 +116,8 @@ func stopTasks(s *Service) {
 // audit's retry, and the drain of the work under way.
 func shutdown(s *Service, budget time.Duration) {
 	s.todoViewsStop()
+	s.directionsStop()
+	s.directionTreeStop()
 	s.stopIdleArchiveAuditRetry()
 	s.drainInflight(budget)
 }

@@ -97,9 +97,7 @@ const (
 
 const (
 	a2aComputerOfflineWaitingReason  = relaypriority.ComputerOfflineWaitingReason
-	a2aNonAssistantOfflineReason     = relaypriority.NonAssistantOfflineReason
 	a2aAssistantStoppedWaitingReason = relaypriority.AssistantStoppedWaitingReason
-	a2aSessionStoppedWaitingReason   = relaypriority.SessionStoppedWaitingReason
 	a2aOwnerTurnWaitingReason        = relaypriority.OwnerTurnWaitingReason
 	a2aWakingWaitingReason           = relaypriority.WakingWaitingReason
 	a2aWakeCoalescedWaitingReason    = relaypriority.WakeCoalescedWaitingReason
@@ -119,7 +117,7 @@ const (
 
 // toHopConv projects a root relay message into the engine's neutral shape.
 // Raw retains the original value so queue/deliver/restore calls preserve the
-// unexported laterID and exact identity.
+// non-persisted LaterID and exact identity.
 func toHopConv(m relayMsg) a2ahop.Conv {
 	// A nil concrete pointer must stay a nil interface: assigning it straight
 	// into an `any` projection field boxes a non-nil interface carrying a nil
@@ -460,6 +458,10 @@ func (d *a2aHopDeps) CommitCardShownInTurnWake(to, id string, at time.Time) {
 
 func (d *a2aHopDeps) UndoCardShownInTurn(to, id string, at, prevSince, prevInTurn time.Time) bool {
 	return d.s.undoCardShownInTurn(to, id, at, prevSince, prevInTurn)
+}
+
+func (d *a2aHopDeps) RelayCanExpandEvent(ctx context.Context, machine, session string) bool {
+	return d.s.relayCanExpandEvent(ctx, machine, session)
 }
 
 func (d *a2aHopDeps) BudgetSystemEvent(ctx context.Context, machine, session string, event a2ahop.SystemEventView) (string, error) {

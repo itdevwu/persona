@@ -258,8 +258,9 @@ type SettingsMemoKey struct{}
 // settingsMemo is what one read-only request has read of the settings, by key: Settings › Model configuration
 // resolves every purpose against the same provider list and records, which would otherwise be read again for each.
 type settingsMemo struct {
-	mu   sync.Mutex
-	vals map[string]memoVal
+	mu      sync.Mutex
+	vals    map[string]memoVal
+	managed *managedLaunchersSnapshot
 }
 
 type memoVal struct {
@@ -315,6 +316,9 @@ func (c *Component) StoredLaunchers(ctx context.Context) []StoredLauncher {
 func (c *Component) StoredLaunchersKnown(ctx context.Context) ([]StoredLauncher, bool) {
 	if list, ok := ctx.Value(ManagedSnapshotKey{}).([]StoredLauncher); ok {
 		return list, true
+	}
+	if c == nil || c.host == nil {
+		return nil, true
 	}
 	view, known := c.managedLaunchersView(ctx)
 	return slices.Clone(view.list), known

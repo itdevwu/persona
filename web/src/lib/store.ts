@@ -36,7 +36,7 @@ import { timeMs, timeNs } from "./times";
 import { agentKey, NO_PINS, pinsOf, type AgentPins } from "./pins";
 import { holdNotedSeen, recordMarkedSeen, releaseOpenSeen, releaseSeen, resetSeenVisit } from "./seen-rows";
 import type { TodoBoardProjection, TodoBoardRead, TodoClosedCursor, TodoReadMetadata, TodoWriteDelta } from "./todo-board-wire";
-import { isBlockingBackground, type AssistantInfo, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
+import { isBlockingBackground, type AssistantInfo, type ConversationPin, type Interaction, type Item, type Machine, type MeshHub, type Session } from "./types";
 import type { Resolution } from "./answered";
 import type { DelegatedAnswer, Reanswer } from "./delegate";
 import { answersIn } from "./delegate-reads";
@@ -921,7 +921,7 @@ const hubListeners = new Map<string, Set<HubListener>>();
 // Private UI trees retain their original JSON for strict numeric/schema validation.
 const privateStreamListeners = new Set<(raw: string) => void>();
 const uiPlacementListeners = new Set<HubListener>();
-const socketListeners = new Set<(connected: boolean) => void>();
+const socketListeners = new Set<(connected: boolean, code?: number) => void>();
 export function onPrivateUIStream(listener: (raw: string) => void) {
   privateStreamListeners.add(listener);
   return () => { privateStreamListeners.delete(listener); };
@@ -931,14 +931,15 @@ export function onUIPlacementMessage(listener: HubListener) {
   uiPlacementListeners.add(listener);
   return () => { uiPlacementListeners.delete(listener); };
 }
-export function onAppSocket(listener: (connected: boolean) => void) {
+/** Called at each hello (true) and when the socket goes down (false, with its close event's code when it closed). */
+export function onAppSocket(listener: (connected: boolean, code?: number) => void) {
   socketListeners.add(listener);
   return () => { socketListeners.delete(listener); };
 }
 let receiptOwner: string | undefined;
-function socketChanged(connected: boolean) {
+function socketChanged(connected: boolean, code?: number) {
   if (!connected) { authenticatedSocket = null; receiptOwner = undefined; }
-  socketListeners.forEach((listener) => listener(connected));
+  socketListeners.forEach((listener) => listener(connected, code));
 }
 /** A WebSocket open event or cached features cannot substitute for this connection's authenticated hello. */
 export function appSocketReady() { return authenticatedSocket !== null && authenticatedSocket === ws && socketToken === getToken() && isOpen(); }
@@ -1141,7 +1142,7 @@ export function connect() {
     const wasLive = authenticatedSocket === sock;
     ws = null;
     setCompatibilityFeatures([]);
-    socketChanged(false);
+    socketChanged(false, ev.code);
     if (ev.code === 1008 && isCompatCode(ev.reason)) {
       noteClientCompatRefusal(ev.reason);
       return;
@@ -2742,6 +2743,51 @@ export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations
   };
   cacheAssistant(assistant.manager || cacheKey(), assistant);
   set({ assistant });
+}
+
+/** Optimistically updates `listed_in_agents` across assistant and session rows (#37843). */
+export function patchConversationPlacement(
+  machineId: string,
+  sessionId: string,
+  listedInAgents: boolean,
+  restorePin?: { pin: ConversationPin; index: number },
+) {
+  const patchRow = (row: Session): Session =>
+    row.session_id === sessionId && (!machineId || !row.machine_id || row.machine_id === machineId)
+      ? { ...row, listed_in_agents: listedInAgents || undefined }
+      : row;
+  const next: Parameters<typeof set>[0] = {};
+  const a = state.assistant;
+  if (a) {
+    const convs = a.conversations.map(patchRow);
+    let pins = listedInAgents && a.pinned_conversations
+      ? a.pinned_conversations.filter((p) => p.conversation_id !== sessionId)
+      : a.pinned_conversations;
+    if (!listedInAgents && restorePin) {
+      const cur = pins ?? [];
+      if (!cur.some((p) => p.conversation_id === restorePin.pin.conversation_id)) {
+        const idx = Math.max(0, Math.min(restorePin.index, cur.length));
+        pins = [...cur.slice(0, idx), restorePin.pin, ...cur.slice(idx)];
+      }
+    }
+    const assistant = { ...a, conversations: convs, ...(pins !== undefined ? { pinned_conversations: pins } : {}) };
+    cacheAssistant(assistant.manager || cacheKey(), assistant);
+    next.assistant = assistant;
+  }
+  const sessions = { ...state.sessions };
+  let sessionsChanged = false;
+  for (const [mid, rows] of Object.entries(sessions)) {
+    if (machineId && mid !== machineId) continue;
+    if (rows.some((r) => r.session_id === sessionId)) {
+      sessions[mid] = rows.map(patchRow);
+      sessionsChanged = true;
+    }
+  }
+  if (sessionsChanged) next.sessions = sessions;
+  if (state.sessionSummaries.some((r) => r.session_id === sessionId)) {
+    next.sessionSummaries = state.sessionSummaries.map(patchRow);
+  }
+  if (Object.keys(next).length > 0) set(next);
 }
 
 const labsSeenByManager = new Map<string, string[]>();

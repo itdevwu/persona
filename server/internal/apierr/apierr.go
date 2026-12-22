@@ -983,6 +983,8 @@ var reasonKeys = map[string]map[string]string{
 	"agent_busy": {"terminal_changed": "rpc-errors.agent_busy_terminal_changed"},
 	// an Antigravity send whose Persona tools did not load because agy could not reach Google (#31745)
 	proto.CodeAgyMCPUnavailable: {"google_unreachable": "rpc-errors.agy_google_unreachable"},
+	// a model or thinking effort change (each effort is a model variant) while Antigravity replies (#37054)
+	"busy": {"agy_turn_running": "assistant-conversation_segments.agy_turn_running"},
 	"codex_launch_preferences": {
 		"unreadable": "rpc-errors.codex_launch_preferences_unreadable",
 		"custom":     "rpc-errors.codex_launch_preferences_custom",
@@ -995,7 +997,7 @@ var reasonKeys = map[string]map[string]string{
 		"agent_exited":   "rpc-errors.not_running_agent_exited",
 	},
 	"pane_foreground_unknown":  {"unreadable": "rpc-errors.pane_foreground_unreadable"},
-	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported"},
+	"unsupported":              {"engine_unsupported": "rpc-errors.engine_unsupported", "terminal_unsupported": "rpc-errors.terminal_unsupported"},
 	proto.CodeModesUnsupported: {"session_modes_unavailable": "rpc-errors.session_modes_unavailable"},
 	proto.CodeLauncherIncompatible: {
 		"agy_companion_launcher_unsupported":  "rpc-errors.agy_companion_launcher_unsupported",

@@ -261,16 +261,47 @@ func (s *Slot) Failed(reason string) { s.send(Msg{T: MsgFailed, Reason: reason})
 // Confirmed says the update this slot is the result of is confirmed: the edge's own check of it ends.
 func (s *Slot) Confirmed() { s.send(Msg{T: MsgConfirmed}) }
 
-func (s *Slot) RefreshEdge(ctx context.Context, control string) error {
-	status, err := Status(control)
+// RefreshStatus retries only the read on the control socket. Once a refresh is
+// sent, only the Edge can say whether the program is safe to try again.
+func RefreshStatus(ctx context.Context, control string) (Msg, error) {
+	return readRefreshStatus(ctx, control, Status)
+}
+
+func readRefreshStatus(ctx context.Context, control string, read func(string) (Msg, error)) (Msg, error) {
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return Msg{}, err
+		}
+		status, err := read(control)
+		if err == nil || attempt == 2 {
+			return status, err
+		}
+		select {
+		case <-ctx.Done():
+			return Msg{}, ctx.Err()
+		case <-time.After(time.Duration(1<<attempt) * 100 * time.Millisecond):
+		}
+	}
+}
+
+// RefreshEdge checks readiness before sending the request. Older Edges spend
+// their one attempt for this image even when their own preflight rejects it.
+func (s *Slot) RefreshEdge(ctx context.Context, control string, ready func(context.Context) bool) error {
+	status, err := RefreshStatus(ctx, control)
 	if err != nil {
 		return err
 	}
-	if !status.EdgeRefresh || !status.EdgeReplaced || status.ExternalSlots || status.PID != os.Getpid() {
+	if status.T != MsgStatus || status.Proto != Proto || status.Slot != s.Name || !status.EdgeRefresh || !status.EdgeReplaced || status.ExternalSlots || status.Held || status.PID != os.Getpid() {
 		return nil
 	}
 	if err := s.idleReason(); err != nil {
 		return fmt.Errorf("%w: %s", ErrBusy, err)
+	}
+	if ready == nil || !ready(ctx) {
+		return ErrBusy
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return s.switchRequest(ctx, Msg{T: MsgRefreshEdge})
 }
@@ -302,6 +333,32 @@ func (s *Slot) SwitchIfIdle(ctx context.Context, binary, prev, kind string, expe
 // SwitchControlled holds the Edge's route through the candidate's stopped backup and migration.
 func (s *Slot) SwitchControlled(ctx context.Context, binary string, expect int64, idle bool) error {
 	return s.switchRequest(ctx, Msg{T: MsgSwitch, Binary: binary, Kind: KindUpdate, Expect: expect, Controlled: true, Idle: idle})
+}
+
+// SwitchWithHandover requests a slot switch carrying an optional child-mode hot-handover generation.
+func (s *Slot) SwitchWithHandover(ctx context.Context, binary, prev, kind string, expect, handoverGen int64, idle bool) error {
+	return s.switchRequest(ctx, Msg{
+		T:           MsgSwitch,
+		Binary:      binary,
+		Prev:        prev,
+		Kind:        kind,
+		Expect:      expect,
+		Idle:        idle,
+		HandoverGen: handoverGen,
+	})
+}
+
+// SwitchRollbackHandover requests an early KindRollback slot switch carrying <gen>:takeback for child-mode handover.
+func (s *Slot) SwitchRollbackHandover(ctx context.Context, binary, prev string, expect, handoverGen int64) error {
+	return s.switchRequest(ctx, Msg{
+		T:                MsgSwitch,
+		Binary:           binary,
+		Prev:             prev,
+		Kind:             KindRollback,
+		Expect:           expect,
+		HandoverGen:      handoverGen,
+		HandoverTakeBack: handoverGen > 0,
+	})
 }
 
 type switchReceipt struct {

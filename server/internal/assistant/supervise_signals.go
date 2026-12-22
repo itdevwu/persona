@@ -3,6 +3,7 @@ package assistant
 import (
 	"cmp"
 	"context"
+	"github.com/nwverse/persona/server/internal/assistant/agentwait"
 	"github.com/nwverse/persona/server/internal/assistant/bgjob"
 	"github.com/nwverse/persona/server/internal/assistant/closeoutgate"
 	"github.com/nwverse/persona/server/internal/assistant/codereview"
@@ -131,18 +132,6 @@ type mergeTrainTurnWake struct {
 	QueuedAt      time.Time `json:"queued_at,omitzero"`
 }
 
-// agentSendWakeTarget is the structured target snapshot persisted on a sigAgentSendReplies wake so
-// restarts, partial reads, in-flight retirement, and tried-queue rechecks can identify targets
-// without parsing rendered Detail text.
-type agentSendWakeTarget struct {
-	MachineID string    `json:"machine_id"`
-	SessionID string    `json:"session_id"`
-	Label     string    `json:"label,omitempty"`
-	Outcome   string    `json:"outcome,omitempty"`
-	SentAt    time.Time `json:"sent_at,omitzero"`
-	SettledAt time.Time `json:"settled_at,omitzero"`
-}
-
 // superviseSignal is one thing about one task the supervisor should know. Key names the stretch of state it is about:
 // the same signal with the same key is told once.
 type superviseSignal struct {
@@ -204,9 +193,11 @@ type superviseSignal struct {
 	failedClaim string
 	Detail, Ask string
 	// AgentSendIncomplete records whether any target settled without a reply.
-	AgentSendIncomplete bool                  `json:"agent_send_incomplete,omitempty"`
-	AgentSendTargets    []agentSendWakeTarget `json:"agent_send_targets,omitempty"`
-	agentSendTracked    bool                  // created by this manager's live reply tracker
+	AgentSendIncomplete        bool                   `json:"agent_send_incomplete,omitempty"`
+	AgentSendTargets           []agentSendWakeTarget  `json:"agent_send_targets,omitempty"`
+	AgentSendReplyWake         agentSendReplyWakeMode `json:"agent_send_reply_wake,omitzero"`
+	AgentSendReplyWakeInterval time.Duration          `json:"agent_send_reply_wake_interval_ns,omitempty"`
+	agentSendTracked           bool                   // created by this manager's live reply tracker
 	// Unlinked identifies the unreadable panes. Candidate conversations are resolved only for the final recipient.
 	Unlinked []unlinkedPane `json:"unlinked,omitempty"`
 	Minutes  int
@@ -241,9 +232,10 @@ type superviseSignal struct {
 	Thread *TodoThread
 	// Optional routine batching keeps these in memory only, after routing and before delivery. They are never part of
 	// a persisted relay payload: once admitted, the existing queue owns delivery.
-	batchTo    string
-	batchUntil time.Time
-	hold       supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
+	batchTo      string
+	batchUntil   time.Time
+	stalledShell string              // current stall identity, recomputed at final screening only
+	hold         supervisequeue.Hold // a put-back's wait before it is taken again; the same Key raised again keeps it
 	// digestUrgency is the in-memory fail-open urgency verdict for an optional digest Notice. Empty means not judged;
 	// routine permits the window, immediate releases at once. It is deliberately not persisted or sent to briefings.
 	digestUrgency string
@@ -258,7 +250,8 @@ type superviseSignal struct {
 	Outage *superviseOutage `json:"outage,omitempty"`
 	// JudgeDown: an unjudged stop because the judge itself failed (no model set up, or the service kept failing), not
 	// because it read the turn and could not tell. It is a notice (custodyClass): such stops are told together.
-	JudgeDown bool `json:"judge_down,omitempty"`
+	JudgeDown  bool `json:"judge_down,omitempty"`
+	Unfinished bool `json:"unfinished,omitempty"` // ordinary not_done judgment, never a decision or delivery failure
 	// DriftCheck carries a sanitized, read-only stage drift advisory attached during model_led supervision
 	// (supervise_drift.go), persisted on queued digests so rechecks render identically without extra model calls.
 	// DriftCheckRound and DriftCheckReopenedAt bind the advisory to the exact supervision round/reopen generation.
@@ -645,6 +638,13 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 			}
 		}
 	}
+	legacyWakeKeys := agentwait.MigrateLegacyReplyWakeIDs(r.st.SupervisePending, func(g superviseSignal) (string, string, string) { return g.id(), g.Key, g.AgentSendReplyWake.String() },
+		func(old, current superviseSignal) superviseSignal {
+			return s.mergeAgentSendReplyPoliciesLocked(old, current)
+		})
+	if len(legacyWakeKeys) > 0 {
+		s.saveRelayBestEffortLocked()
+	}
 	before := len(r.st.SupervisePending)
 	ackSupervisePendingLocked(r.st.SupervisePending, queued)
 	if len(r.st.SupervisePending) != before {
@@ -658,6 +658,15 @@ func (s *Service) restoreSupervisePending(ctx context.Context) {
 		persisted[id] = g
 	}
 	r.mu.Unlock()
+	w := &s.tasks.agentSendWaits
+	w.mu.Lock()
+	for _, g := range slices.Concat(queued, slices.Collect(maps.Values(persisted))) {
+		if g.Kind == sigAgentSendReplies {
+			w.handled.ObserveWakeKey(g.Key)
+		}
+	}
+	w.handled.ObserveWakeKeys(legacyWakeKeys)
+	w.mu.Unlock()
 	b.mu.Lock()
 	b.init()
 	now := time.Now()
@@ -708,7 +717,7 @@ func (s *Service) updateSupervisePending(change func(map[string]superviseSignal)
 // outbox entry. A failed initial write must never turn into a successful send and told receipt before a retry lands it.
 func (s *Service) supervisePendingDurably(list []superviseSignal) bool {
 	for _, g := range list {
-		if !s.agentSendReplyWakeCurrent(g) {
+		if _, valid := s.agentSendReplyStillValid(g, false); !valid {
 			return false
 		}
 	}
@@ -1373,7 +1382,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	b := &s.supervise
 	b.mu.Lock()
 	b.init()
-	if !s.agentSendReplyWakeCurrent(g) {
+	if _, valid := s.agentSendReplyStillValid(g, false); !valid {
 		b.mu.Unlock()
 		return false // a newer send registered before this completed batch reached the gather
 	}
@@ -1386,6 +1395,7 @@ func (s *Service) queueSignalReplacing(old *superviseSignal, g superviseSignal) 
 	}
 	var absorbedIDs []string
 	if cur, ok := b.pending[g.id()]; ok {
+		g = s.mergeAgentSendReplyPoliciesLocked(cur, g)
 		if g.Kind == sigOutageRecovery && g.Outage != nil {
 			g = joinOutageRecovery(cur, g)
 		} else if g.Kind == sigFailed {
@@ -1988,6 +1998,18 @@ func SetSuperviseTimings(gather, every, urgent time.Duration) (restore func()) {
 func sameJobWake(a, b superviseSignal) bool {
 	return a.BgJob == b.BgJob || a.BgJob != nil && b.BgJob != nil && *a.BgJob == *b.BgJob
 }
+
+// A sweep may have read its tasks before the park committed. Recheck the
+// live ledger both when queuing its result and when rendering a queued wake.
+func (s *Service) parkedMatter(id string, now time.Time) bool {
+	t, ok := s.todoNow(id)
+	if !ok {
+		return false
+	}
+	p := t.Supervision.parking()
+	return p != nil && (now.Before(p.Until) || s.matterReviewActive(t, now))
+}
+
 func (s *Service) sweepMatters(ctx context.Context, now time.Time, lists machineSessions) {
 	st, ok := s.store().(truth.MatterWriter)
 	if !ok || !s.autoSupervisionOn(ctx) || !s.todosLoaded() {
@@ -2067,6 +2089,9 @@ taskLoop:
 		sweep.Observe(t.ID, working, until, t.WaitState, t.After)
 	}
 	if err := sweep.Apply(ctx, st, cfg.Main, func(id, kind, key, to string) {
+		if kind == truth.Unattended && s.parkedMatter(id, now) {
+			return
+		}
 		s.signal(superviseSignal{Todo: id, Kind: kind, Key: key, To: to, At: now})
 	}); err != nil {
 		s.logf("matter watch: %v", err)

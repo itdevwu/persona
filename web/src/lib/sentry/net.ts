@@ -8,9 +8,13 @@
 //    does not have, and takes resource timing for its request spans' times only, and those only for a request
 //    without a query; for one with a query the times come from here too;
 //  - two of a response's headers: how it was encoded, and the Persona server's request id (the same id as its own log
-//    lines for that request).
+//    lines for that request);
+//  - how much of a request the page was hidden or frozen and the computer asleep (lib/rum/page-life.ts, #38414), so a
+//    request of a background tab is told from one held up on the network.
 //
 // Numbers and closed sets only; never a host, an address, a header's other values or a body. Never throws.
+
+import { pageLife, type PageLife } from "../rum/page-life";
 
 /** Response headers a request span carries, as `http.response.header.<name>`. */
 export const SPAN_RESPONSE_HEADERS = ["content-encoding", "x-request-id"];
@@ -39,6 +43,38 @@ export function connectionAttributes(nav: { onLine?: boolean; connection?: unkno
   if (typeof c.rtt === "number" && Number.isFinite(c.rtt)) out["network.connection.rtt"] = c.rtt;
   if (typeof c.downlink === "number" && Number.isFinite(c.downlink)) out["network.connection.downlink"] = c.downlink;
   if (typeof c.saveData === "boolean") out["network.connection.save_data"] = c.saveData;
+  return out;
+}
+
+interface PerfLike {
+  getEntriesByType?(type: string): { name: string; startTime: number; type?: string }[];
+}
+
+/** How the page loaded, for its page load's span: whether it was visible then (`document.visibility_at_load`, from the
+ *  browser's visibility-state entries, which start with the page), when it was first shown if it loaded hidden
+ *  (`document.visible_after_ms`: a tab opened or restored in the background paints only once shown, and its page load
+ *  and first paint then include the wait), whether the browser had discarded the tab and loaded it again on return
+ *  (`document.was_discarded`) and how it came (`navigation.type`: navigate, reload, back_forward, prerender; #36787). Read when
+ *  the span leaves, so a page shown in the meantime says when. Whatever the browser does not tell is left out. */
+export function loadAttributes(
+  perf: PerfLike | undefined = typeof performance === "undefined" ? undefined : performance,
+  doc: { wasDiscarded?: unknown } | undefined = typeof document === "undefined" ? undefined : (document as { wasDiscarded?: unknown }),
+): Attrs {
+  const out: Attrs = {};
+  try {
+    const states = perf?.getEntriesByType?.("visibility-state") ?? [];
+    const first = states[0];
+    if (first && (first.name === "visible" || first.name === "hidden")) out["document.visibility_at_load"] = first.name;
+    if (first?.name === "hidden") {
+      const shown = states.find((e) => e.name === "visible");
+      if (shown && Number.isFinite(shown.startTime)) out["document.visible_after_ms"] = Math.round(shown.startTime);
+    }
+    const nav = perf?.getEntriesByType?.("navigation")?.[0];
+    if (nav?.type && /^(?:navigate|reload|back_forward|prerender)$/.test(nav.type)) out["navigation.type"] = nav.type;
+  } catch {
+    // a browser without these entries: nothing said
+  }
+  if (typeof doc?.wasDiscarded === "boolean") out["document.was_discarded"] = doc.wasDiscarded;
   return out;
 }
 
@@ -210,4 +246,15 @@ function protocol(p: string | undefined): [string, string] | null {
   const m = /^(\D*)(\d.*)$/.exec(p);
   if (m) return [m[1] === "h" ? "http" : m[1], m[2]];
   return [p, "unknown"];
+}
+
+/** How much of a request, from start to end on the page's clock (performance.now()), the page was hidden or frozen and
+ *  the computer asleep, as `persona.page.hidden_ms`, `persona.page.frozen_ms` and `persona.page.slept_ms`; nothing
+ *  outside a browser or for a request whose start is not known. The page's clock, not the SDK's Unix times: the SDK
+ *  moves its time origin when it finds the clocks drifted (after a sleep), and a span's times then no longer say when
+ *  on the page's clock it ran. */
+export function awayAttributes(start: number | undefined, end: number, life: PageLife | null = pageLife()): Attrs {
+  if (!life || typeof start !== "number" || !Number.isFinite(start) || !Number.isFinite(end)) return {};
+  const away = life.away(start, end);
+  return { "persona.page.hidden_ms": away.hidden_ms, "persona.page.frozen_ms": away.frozen_ms, "persona.page.slept_ms": away.slept_ms };
 }

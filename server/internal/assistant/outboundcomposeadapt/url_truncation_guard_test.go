@@ -312,8 +312,8 @@ func TestCheckMessageSendURLTruncationSourcesAndFailOpen(t *testing.T) {
 			}
 		}
 
-		// Default account ("") must reject explicit non-default accounts (acct-b, ol_account=2, chat:acct2:...)
-		// AND must query B3 with AccountScope="default" + AllowDefaultAccount=true.
+		// Default account ("") on Lark family must reject explicit non-default accounts (acct-b, ol_account=2, chat:acct2:...)
+		// AND must query B3 with AccountScope="1" + AllowDefaultAccount=true (covering "", "default", and primary Lark "1").
 		for _, nonDefaultURL := range []string{
 			"https://otheracct.example.com/doc",
 			"https://olacct2.example.com/doc",
@@ -323,8 +323,8 @@ func TestCheckMessageSendURLTruncationSourcesAndFailOpen(t *testing.T) {
 				t.Fatalf("default account must reject non-default item %s, got %v", nonDefaultURL, err)
 			}
 		}
-		if fakeSt.lastSendQuery.AccountScope != "default" || len(fakeSt.lastSendQuery.Targets) == 0 || !fakeSt.lastSendQuery.Targets[0].AllowDefaultAccount {
-			t.Fatalf("default account B3 query must use AccountScope=default + AllowDefaultAccount=true: %+v", fakeSt.lastSendQuery)
+		if fakeSt.lastSendQuery.AccountScope != "1" || len(fakeSt.lastSendQuery.Targets) == 0 || fakeSt.lastSendQuery.Targets[0].AccountScope != "1" || !fakeSt.lastSendQuery.Targets[0].AllowDefaultAccount {
+			t.Fatalf("default Lark account B3 query must use AccountScope=1 + AllowDefaultAccount=true: %+v", fakeSt.lastSendQuery)
 		}
 	})
 
@@ -663,6 +663,111 @@ func TestCheckMessageSendURLTruncationSourcesAndFailOpen(t *testing.T) {
 		acctForms := urlGuardTargetForms("lark", "oc_feed_42", "acct2")
 		if !slices.Contains(acctForms, "chat:acct2:oc_feed_42") || slices.Contains(acctForms, "chat:1:oc_feed_42") || slices.Contains(acctForms, "chat:default:oc_feed_42") {
 			t.Fatalf("explicit account urlGuardTargetForms unexpected: %v", acctForms)
+		}
+	})
+
+	t.Run("excludes merged and undone inbox survivors fail-closed while keeping ordinary unmerged items", func(t *testing.T) {
+		activeSurvivor, _ := json.Marshal(map[string]any{
+			"source":                  "lark",
+			"kind":                    "group",
+			"lark":                    map[string]any{"feed_id": "oc_survivor_chat", "is_group": true},
+			"merged_from":             []map[string]any{{"id": "mail:hidden_thread", "source": "mail"}},
+			"visibility_content_refs": []map[string]any{{"id": "mail:hidden_thread", "source": "mail"}},
+			"preview":                 "Preview from other chat https://mergedpreview.example.com/item?id=10",
+			"context":                 "Alice: see https://mergedctx.example.com/item?id=11",
+		})
+		undoneSurvivor, _ := json.Marshal(map[string]any{
+			"source":                  "lark",
+			"kind":                    "group",
+			"lark":                    map[string]any{"feed_id": "oc_survivor_chat", "is_group": true},
+			"visibility_content_refs": []map[string]any{{"id": "lark:other_hidden_chat", "source": "lark"}},
+			"context":                 "Bob: see https://undonectx.example.com/item?id=12",
+		})
+		legacyChainSurvivor, _ := json.Marshal(map[string]any{
+			"source":  "lark",
+			"kind":    "group",
+			"lark":    map[string]any{"feed_id": "oc_survivor_chat", "is_group": true},
+			"chain":   []map[string]any{{"kind": "merged", "text": "Merged from 2 rows"}},
+			"context": "Carol: see https://legacychain.example.com/item?id=13",
+		})
+		foreignSourceRow, _ := json.Marshal(map[string]any{
+			"source":                "lark",
+			"kind":                  "group",
+			"lark":                  map[string]any{"feed_id": "oc_survivor_chat", "is_group": true},
+			"reply_content_sources": []string{"lark", "mail"},
+			"context":               "Dave: see https://foreignsrc.example.com/item?id=14",
+		})
+		normalUnmerged, _ := json.Marshal(map[string]any{
+			"source":                "lark",
+			"kind":                  "group",
+			"lark":                  map[string]any{"feed_id": "oc_survivor_chat", "is_group": true},
+			"reply_content_sources": []string{"lark"},
+			"context":               "Eve: see https://normalitem.example.com/item?id=15&tab=info",
+		})
+		fakeSt := &urlGuardFakeStore{
+			inboxRows: [][]byte{activeSurvivor, undoneSurvivor, legacyChainSurvivor, foreignSourceRow, normalUnmerged},
+		}
+		comp := New(newURLGuardHost(t, nil, fakeSt), WithClock(func() time.Time { return now }))
+
+		for _, mergedURL := range []string{
+			"https://mergedpreview.example.com/item",
+			"https://mergedctx.example.com/item",
+			"https://undonectx.example.com/item",
+			"https://legacychain.example.com/item",
+			"https://foreignsrc.example.com/item",
+		} {
+			if err := comp.CheckMessageSendURLTruncation(t.Context(), nil, nil, false, "m1", "s1", "lark", "oc_survivor_chat", "", "", "Check "+mergedURL); err != nil {
+				t.Fatalf("merged/undone survivor URL %s must NEVER leak or block, got %v", mergedURL, err)
+			}
+		}
+		// Ordinary unmerged item on the same target chat MUST still block truncation!
+		if err := comp.CheckMessageSendURLTruncation(t.Context(), nil, nil, false, "m1", "s1", "lark", "oc_survivor_chat", "", "", "Check https://normalitem.example.com/item"); !errors.Is(err, outboundvoice.ErrURLQueryTruncated) {
+			t.Fatalf("ordinary unmerged item must still block truncation, got %v", err)
+		}
+	})
+
+	t.Run("B3 default account scoping includes primary Lark account 1 only on Lark-family channels and isolates non-Lark and explicit accounts", func(t *testing.T) {
+		fakeSt := &urlGuardFakeStore{}
+		comp := New(newURLGuardHost(t, nil, fakeSt), WithClock(func() time.Time { return now }))
+
+		// 1. Lark-family channels with empty sourceAccount -> AccountScope="1", AllowDefaultAccount=true.
+		for _, ch := range []string{"lark", "larkcli", "larksync", "feishu", "larkx"} {
+			if err := comp.CheckMessageSendURLTruncation(t.Context(), nil, nil, false, "m1", "s1", ch, "oc_chat_1", "", "", "See https://tracker.example.com/item"); err != nil {
+				t.Fatalf("channel %s unexpected err: %v", ch, err)
+			}
+			q := fakeSt.lastSendQuery
+			if q.AccountScope != "1" || len(q.Targets) == 0 {
+				t.Fatalf("channel %s default query = %+v, want AccountScope=1 with targets", ch, q)
+			}
+			for _, tgt := range q.Targets {
+				if tgt.AccountScope != "1" || !tgt.AllowDefaultAccount {
+					t.Fatalf("channel %s target filter = %+v, want AccountScope=1 + AllowDefaultAccount=true", ch, tgt)
+				}
+			}
+		}
+
+		// 2. Explicit non-default Lark account ("2") -> AccountScope="2", AllowDefaultAccount=false (strictly excludes "", "default", "1").
+		if err := comp.CheckMessageSendURLTruncation(t.Context(), nil, nil, false, "m1", "s1", "lark", "oc_chat_1", "2", "", "See https://tracker.example.com/item"); err != nil {
+			t.Fatalf("explicit acct 2 unexpected err: %v", err)
+		}
+		if q := fakeSt.lastSendQuery; q.AccountScope != "2" || len(q.Targets) == 0 || q.Targets[0].AccountScope != "2" || q.Targets[0].AllowDefaultAccount {
+			t.Fatalf("explicit Lark acct 2 query must stay isolated: %+v", q)
+		}
+
+		// 3. Non-Lark channels with empty sourceAccount -> AccountScope="default", AllowDefaultAccount=true (must NOT include "1").
+		for _, ch := range []string{"mail", "github", "imessage"} {
+			if err := comp.CheckMessageSendURLTruncation(t.Context(), nil, nil, false, "m1", "s1", ch, "thread_1", "", "", "See https://tracker.example.com/item"); err != nil {
+				t.Fatalf("channel %s unexpected err: %v", ch, err)
+			}
+			q := fakeSt.lastSendQuery
+			if q.AccountScope != "default" || len(q.Targets) == 0 {
+				t.Fatalf("non-Lark channel %s default query = %+v, want AccountScope=default", ch, q)
+			}
+			for _, tgt := range q.Targets {
+				if tgt.AccountScope != "default" || !tgt.AllowDefaultAccount {
+					t.Fatalf("non-Lark channel %s target filter = %+v, want AccountScope=default + AllowDefaultAccount=true", ch, tgt)
+				}
+			}
 		}
 	})
 }

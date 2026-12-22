@@ -18,6 +18,12 @@ func TestRecentInboxItemsBoundedTargetScopedAndNoStarvation(t *testing.T) {
 		{ID: "item-other-src", Data: []byte(`{"id":"item-other-src","source":"mail","kind":"mail","mail":{"thread":"oc_target"},"context":"https://tracker.example.com/item?id=mail"}`), UpdatedAt: now.Add(-1 * time.Hour)},
 		{ID: "item-vis-excl", Data: []byte(`{"id":"item-vis-excl","source":"lark","kind":"group","visibility_excluded":true,"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=hidden"}`), UpdatedAt: now.Add(-1 * time.Minute)},
 		{ID: "item-merged", Data: []byte(`{"id":"item-merged","source":"lark","kind":"group","merged_into":"item-new","lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=merged"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-merged-survivor", Data: []byte(`{"id":"item-merged-survivor","source":"lark","kind":"group","merged_from":[{"id":"mail:other","source":"mail"}],"visibility_content_refs":[{"id":"mail:other","source":"mail"}],"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=survivor"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-undone-survivor", Data: []byte(`{"id":"item-undone-survivor","source":"lark","kind":"group","visibility_content_refs":[{"id":"lark:hidden_chat","source":"lark"}],"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=undone"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-legacy-merged-chain", Data: []byte(`{"id":"item-legacy-merged-chain","source":"lark","kind":"group","chain":[{"kind":"merged","text":"Merged from 2 rows"}],"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=legacychain"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-malformed-chain", Data: []byte(`{"id":"item-malformed-chain","source":"lark","kind":"group","chain":{"kind":"merged"},"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=malformedchain"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-foreign-reply-src", Data: []byte(`{"id":"item-foreign-reply-src","source":"lark","kind":"group","reply_content_sources":["lark","mail"],"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=foreignsrc"}`), UpdatedAt: now.Add(-1 * time.Minute)},
+		{ID: "item-clean-unmerged-member", Data: []byte(`{"id":"item-clean-unmerged-member","source":"lark","kind":"group","reply_content_sources":["lark"],"lark":{"feed_id":"oc_target"},"context":"https://tracker.example.com/item?id=cleanmember"}`), UpdatedAt: now.Add(-3 * time.Hour)},
 		{ID: "item-bot", Data: []byte(`{"id":"item-bot","source":"larkcli","kind":"bot","connector":{"thread":"larkcli:chat:oc_target"},"context":"https://tracker.example.com/item?id=bot"}`), UpdatedAt: now.Add(-1 * time.Minute)},
 		{ID: "item-bot-handoff", Data: []byte(`{"id":"item-bot-handoff","source":"larkcli","kind":"bot_handoff","connector":{"thread":"larkcli:chat:oc_target"},"context":"https://tracker.example.com/item?id=handoff"}`), UpdatedAt: now.Add(-1 * time.Minute)},
 		{ID: "item-mid", Data: []byte(`{"id":"item-mid","source":"larkcli","kind":"group","connector":{"thread":"larkcli:chat:oc_target:om_t1"},"context":"https://tracker.example.com/item?id=2"}`), UpdatedAt: now.Add(-2 * time.Hour)},
@@ -51,8 +57,8 @@ func TestRecentInboxItemsBoundedTargetScopedAndNoStarvation(t *testing.T) {
 		}
 		ids = append(ids, m.ID)
 	}
-	// Ordered by updated_at DESC, id DESC; excludes old, other-source, visibility_excluded, merged_into, bot, bot_handoff, and busy unrelated chats.
-	if want := []string{"item-tie-b", "item-tie-a", "item-mid"}; !slices.Equal(ids, want) {
+	// Ordered by updated_at DESC, id DESC; excludes old, other-source, visibility_excluded, merged members/survivors, bot, bot_handoff, and busy unrelated chats, while keeping a clean post-undo member whose sole reply_content_source matches its own source.
+	if want := []string{"item-tie-b", "item-tie-a", "item-mid", "item-clean-unmerged-member"}; !slices.Equal(ids, want) {
 		t.Fatalf("RecentInboxItems ids = %v, want %v", ids, want)
 	}
 

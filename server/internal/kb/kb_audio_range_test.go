@@ -89,8 +89,8 @@ func TestAudioRangeAppendSyncReadRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Spans()) != 1 || state.Spans()[0] != [2]int64{0, 100} || state.ConfirmedTo() != 100 {
-		t.Fatalf("state before sync = %+v", state)
+	if len(state.Spans()) != 1 || state.Spans()[0] != [2]int64{0, 100} || state.ConfirmedTo() != 0 {
+		t.Fatalf("state before sync = %+v, want held bytes but no confirmation", state)
 	}
 	if state.Final() || len(state.Gaps()) != 0 {
 		t.Fatalf("state before sync = %+v, want no gaps and not final", state)
@@ -400,12 +400,23 @@ func TestAudioRangeSyncFaultInjection(t *testing.T) {
 	if _, err := st.AudioAppend(id, 100, audioPCM(100, 20)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.AudioSync(id); !errors.Is(err, dirFault) {
-		t.Fatalf("Sync with dir fault: %v, want %v", err, dirFault)
+	beforeDirFailure, err := st.AudioState(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeDirFailure.ConfirmedTo() != 50 {
+		t.Fatalf("unsynced append advanced confirmation: %+v", beforeDirFailure)
+	}
+	if failed, err := st.AudioSync(id); !errors.Is(err, dirFault) || failed.ConfirmedTo() != 50 {
+		t.Fatalf("Sync with dir fault: state=%+v err=%v, want confirmed_to=50 and %v", failed, err, dirFault)
 	}
 	st.audioRangeSyncDir = nil
-	if _, err := st.AudioSync(id); err != nil {
+	synced, err := st.AudioSync(id)
+	if err != nil {
 		t.Fatalf("retry Sync after dir fault: %v", err)
+	}
+	if synced.ConfirmedTo() != 120 {
+		t.Fatalf("retry Sync confirmed_to = %d, want 120", synced.ConfirmedTo())
 	}
 	checkAudioPCM(t, mustReadRange(t, st, id, 0, 100), 0, 50)
 	checkAudioPCM(t, mustReadRange(t, st, id, 100, 40), 100, 20)
@@ -1024,6 +1035,65 @@ func TestAudioRangeMarkFinalPreservesDayAudioSeal(t *testing.T) {
 	}
 	if !staging.UploadComplete || !staging.SealedAt.Equal(sealed.SealedAt) {
 		t.Fatalf("AudioStaging after MarkFinal = %+v, want complete at %v", staging, sealed.SealedAt)
+	}
+}
+
+// TestAudioRangeLateChunkReopensDayAudioSeal covers the residual P2: after a
+// day recording is sealed, a late appended chunk changes the held coverage and
+// must clear upload_complete/sealed_at so AudioStaging reopens and sealing can
+// report changed=true again.
+func TestAudioRangeLateChunkReopensDayAudioSeal(t *testing.T) {
+	st := newAudioRangeTestStore(t)
+	id := audioRangeTestID
+	if _, err := st.AudioPutRange(id, 0, audioPCM(0, 40)); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	marker := filepath.Join(st.dayAudioDir(recordingwire.ID(id)), recordingwire.DayAudioDeadlineFile)
+	if err := os.WriteFile(marker, []byte(now.Add(time.Hour).Format(time.RFC3339Nano)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, changed, err := st.sealDayAudioState(recordingwire.ID(id), now); err != nil || !changed {
+		t.Fatalf("first seal changed=%v err=%v", changed, err)
+	}
+
+	if _, err := st.AudioAppend(id, 40, audioPCM(40, 10)); err != nil {
+		t.Fatalf("late append: %v", err)
+	}
+	if _, err := st.AudioSync(id); err != nil {
+		t.Fatalf("sync late chunk: %v", err)
+	}
+	indexPath := st.audioRangePath(id, audioRangeIndexFile)
+	raw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["upload_complete"]; ok {
+		t.Fatalf("upload_complete survived late coverage: %s", raw)
+	}
+	if _, ok := fields["sealed_at"]; ok {
+		t.Fatalf("sealed_at survived late coverage: %s", raw)
+	}
+	staging, err := st.readDayAudioState(recordingwire.ID(id), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if staging.UploadComplete || !staging.SealedAt.IsZero() {
+		t.Fatalf("AudioStaging did not reopen: %+v", staging)
+	}
+
+	resealAt := now.Add(time.Minute)
+	_, resealed, changed, err := st.sealDayAudioState(recordingwire.ID(id), resealAt)
+	if err != nil || !changed || !resealed.UploadComplete || !resealed.SealedAt.Equal(resealAt) {
+		t.Fatalf("reseal = %+v changed=%v err=%v", resealed, changed, err)
+	}
+	_, again, changed, err := st.sealDayAudioState(recordingwire.ID(id), resealAt)
+	if err != nil || changed || !again.SealedAt.Equal(resealAt) {
+		t.Fatalf("idempotent reseal = %+v changed=%v err=%v", again, changed, err)
 	}
 }
 

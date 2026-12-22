@@ -224,9 +224,11 @@ func (d *DB) StoredInboxSourceLabels(ctx context.Context) ([]InboxSourceLabel, e
 }
 
 // RecentInboxItems returns up to limit (1..200) raw inbox_items payloads for sources updated at or
-// after since, newest first (tie-broken by id DESC), excluding visibility_excluded, merged-away,
-// and bot/bot_handoff items. When targetForms is non-empty, SQL filters to items targeting one of
-// targetForms before applying LIMIT so high-volume unrelated chats cannot starve the target chat.
+// after since, newest first (tie-broken by id DESC), excluding visibility_excluded, merged members
+// and merged/undone survivors (whose combined context/preview can contain text from other chats,
+// sources, or accounts), and bot/bot_handoff items. When targetForms is non-empty, SQL filters to
+// items targeting one of targetForms before applying LIMIT so high-volume unrelated chats cannot
+// starve the target chat.
 // Note: inbox_items_source narrows by source (acting as a bitmap/seq scan on high-cardinality
 // sources), so callers must still enforce a short context timeout and fail open.
 func (d *DB) RecentInboxItems(ctx context.Context, sources, targetForms []string, since time.Time, limit int) ([][]byte, error) {
@@ -245,6 +247,38 @@ func (d *DB) RecentInboxItems(ctx context.Context, sources, targetForms []string
 		  AND updated_at >= $2
 		  AND COALESCE(data->>'visibility_excluded', '') <> 'true'
 		  AND COALESCE(data->>'merged_into', '') = ''
+		  AND COALESCE(data->>'pre_merge_tier', '') = ''
+		  AND COALESCE(data->>'merge_title', '') = ''
+		  AND COALESCE(data->>'title_by', '') <> 'merged'
+		  AND CASE
+		        WHEN data->'merged_from' IS NULL OR json_typeof(data->'merged_from') = 'null' THEN 0
+		        WHEN json_typeof(data->'merged_from') = 'array' THEN json_array_length(data->'merged_from')
+		        ELSE 1
+		      END = 0
+		  AND CASE
+		        WHEN data->'visibility_content_refs' IS NULL OR json_typeof(data->'visibility_content_refs') = 'null' THEN 0
+		        WHEN json_typeof(data->'visibility_content_refs') = 'array' THEN json_array_length(data->'visibility_content_refs')
+		        ELSE 1
+		      END = 0
+		  AND CASE
+		        WHEN data->'reply_content_sources' IS NULL OR json_typeof(data->'reply_content_sources') = 'null' THEN FALSE
+		        WHEN json_typeof(data->'reply_content_sources') = 'array' THEN (
+		          json_array_length(data->'reply_content_sources') > 1
+		          OR EXISTS (
+		            SELECT 1 FROM json_array_elements_text(data->'reply_content_sources') AS s(val)
+		            WHERE btrim(s.val) <> '' AND btrim(s.val) <> COALESCE(data->>'source', '')
+		          )
+		        )
+		        ELSE TRUE
+		      END = FALSE
+		  AND CASE
+		        WHEN data->'chain' IS NULL OR json_typeof(data->'chain') = 'null' THEN FALSE
+		        WHEN json_typeof(data->'chain') = 'array' THEN EXISTS (
+		          SELECT 1 FROM json_array_elements(data->'chain') AS c
+		          WHERE json_typeof(c) = 'object' AND c->>'kind' = 'merged'
+		        )
+		        ELSE TRUE
+		      END = FALSE
 		  AND COALESCE(data->>'kind', '') NOT IN ('bot', 'bot_handoff')
 		  AND (
 		    COALESCE(cardinality($3::text[]), 0) = 0

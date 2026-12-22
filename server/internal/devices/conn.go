@@ -369,6 +369,7 @@ func (m *Machine) establishViaOnce(ctx context.Context, p *nodePath, via string,
 			Replay:           replay,
 			ManagerEpoch:     mgrEpoch,
 			ManagerScope:     mgrScope,
+			Probation:        m.d.opts.IsProbation != nil && m.d.opts.IsProbation(),
 		})
 		if err != nil {
 			m.d.putBackReplay(m.cfg.ID, replay) // the node may never have seen it: the next connection asks again

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { connectionAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
+import { awayAttributes, connectionAttributes, loadAttributes, ResourceSizes, responseHeaderAttributes } from "./net";
 
 describe("connectionAttributes", () => {
   it("says the connection under the SDK's names, and online or not where that is all the browser says", () => {
@@ -13,6 +13,31 @@ describe("connectionAttributes", () => {
     });
     expect(connectionAttributes({ onLine: false })).toEqual({ "network.online": false });
     expect(connectionAttributes({ connection: { type: "Wi Fi <x>", effectiveType: "fast", rtt: NaN } })).toEqual({ "network.online": true });
+  });
+});
+
+describe("loadAttributes", () => {
+  const perf = (entries: Record<string, { name: string; startTime: number; type?: string }[]>) => ({ getEntriesByType: (t: string) => entries[t] ?? [] });
+
+  it("says a page loaded in the background, and when it was first shown", () => {
+    const p = perf({
+      "visibility-state": [{ name: "hidden", startTime: 0 }, { name: "visible", startTime: 31_402.6 }],
+      navigation: [{ name: "https://p.example/", startTime: 0, type: "navigate" }],
+    });
+    expect(loadAttributes(p, { wasDiscarded: true })).toEqual({
+      "document.visibility_at_load": "hidden",
+      "document.visible_after_ms": 31_403,
+      "navigation.type": "navigate",
+      "document.was_discarded": true,
+    });
+  });
+
+  it("says a visible load as visible, and nothing the browser does not tell", () => {
+    expect(loadAttributes(perf({ "visibility-state": [{ name: "visible", startTime: 0 }], navigation: [{ name: "x", startTime: 0, type: "reload" }] }), {}))
+      .toEqual({ "document.visibility_at_load": "visible", "navigation.type": "reload" });
+    expect(loadAttributes(perf({ navigation: [{ name: "x", startTime: 0, type: "something" }] }), undefined)).toEqual({});
+    expect(loadAttributes({}, { wasDiscarded: false })).toEqual({ "document.was_discarded": false });
+    expect(loadAttributes(undefined, undefined)).toEqual({});
   });
 });
 
@@ -113,5 +138,25 @@ describe("ResourceSizes", () => {
     const far: Record<string, unknown> = { "sentry.op": "http.client", "url.full": "/api/v1/x" };
     r.fill(far, 1_005, "https://p.example");
     expect(far).toEqual({ "sentry.op": "http.client", "url.full": "/api/v1/x" });
+  });
+});
+
+describe("awayAttributes", () => {
+  it("says how long the page was away in a request, on the page's clock", () => {
+    const asked: number[][] = [];
+    const life = {
+      mark: () => 0,
+      away: (from: number, to: number) => (asked.push([from, to]), { hidden_ms: 1200, frozen_ms: 300, slept_ms: 0 }),
+      stop() {},
+    };
+    expect(awayAttributes(10_000, 12_500, life)).toEqual({
+      "persona.page.hidden_ms": 1200,
+      "persona.page.frozen_ms": 300,
+      "persona.page.slept_ms": 0,
+    });
+    expect(asked).toEqual([[10_000, 12_500]]);
+    // no page life (not a browser), or a request whose start is not known: nothing said
+    expect(awayAttributes(1, 2, null)).toEqual({});
+    expect(awayAttributes(undefined, 2, life)).toEqual({});
   });
 });

@@ -24,6 +24,7 @@ const (
 	PromptContextDedupKey        = "assistant.prompt_context_dedup"
 	ParkWatchAutoApproveKey      = "assistant.park_watch_auto_approve"
 	DeliveryGateKey              = "assistant.delivery_gate"
+	ExternalDeployVerifiersKey   = "assistant.delivery.external_deploy_verifiers"
 	DoneNeedsDeliveryKey         = "assistant.done_needs_delivery"
 	CapabilityPinningKey         = "assistant.capability_pinning"
 	CapabilityUsageKey           = "assistant.capability_usage"
@@ -163,7 +164,7 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		"assistant.outbound_privacy": {
 			Title: "Outbound privacy screening",
 			About: "how Persona checks content before using an existing external send authorization",
-			Value: `"rules_only", "model_only" or "rules_and_model" (default)`,
+			Value: `"off", "rules_only", "model_only" or "rules_and_model" (default)`,
 		},
 		"assistant.outbound_identity": {
 			Title: "Outward-message identity",
@@ -633,6 +634,11 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"off: no global requirement. Stricter task commitments still apply. Tasks without code delivery are unaffected. Changes require owner confirmation.",
 			Value: "off, merged or live",
 		},
+		ExternalDeployVerifiersKey: {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_external_deploy_verifiers"),
+			About: "Use installed deployment verifier extensions for live delivery reviews and to wait for external deployments. Live reviews require a single matching environment. External waits name their environment explicitly.",
+			Value: "true or false (default false)",
+		},
 		DoneNeedsDeliveryKey: {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_done_needs_delivery"),
 			About: "Legacy alias for assistant.delivery_gate: true sets live, false sets off. Prefer assistant.delivery_gate for merged. Changes require owner confirmation.",
@@ -802,6 +808,14 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"summarizes durable preferences and explicit corrections from recent user messages into an editable dreaming.md note in Memory, " +
 				"excluding Health, other chats, tool output, and automated messages. Turning off stops future passes while keeping existing notes. " +
 				"Applies from the next idle check",
+			Value: "true or false",
+		},
+		"assistant.memory_dreaming_leaders": {
+			Title: "Also learn from direction-leader chats",
+			About: "off by default. When assistant.memory_dreaming is on, turning this on lets the same background consolidation also read the " +
+				"owner's explicit corrections in active direction-leader conversations on the assistant's computer (at most a few leaders per idle " +
+				"tick, each with its own daily watermark). The distilled rules still go into the assistant's single dreaming.md note; leader chats " +
+				"are only a source and are never written. Applies from the next idle check.",
 			Value: "true or false",
 		},
 		"assistant.done_close_minutes": {
@@ -1031,9 +1045,9 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 		},
 		"assistant.urgent_relay": {
 			Title: "Urgent inter-conversation messages",
-			About: "off (the default): conversation_send messages keep standard FIFO queueing and the 2-minute post-user quiet wait. " +
-				"on: urgent and p0 conversation_send messages jump ahead of normal queued relays and skip the 2-minute quiet window; " +
-				"authorized interrupt: true requests (from main or carrying verified owner words) reuse native Interject preemption on " +
+			About: "off (the default): conversation_send messages keep standard FIFO queueing and no mid-turn interruption. " +
+				"on: main or verified-owner urgent and p0 messages jump ahead of routine queued relays, with aging to prevent starvation; " +
+				"authorized interrupt: true requests also reuse native Interject preemption on " +
 				"busy non-owner turns while keeping active owner turns protected. Applies from the next send",
 			Value: "true or false",
 		},
@@ -1327,6 +1341,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.recording_audio_days":                "title_recording_audio_days",
 	"assistant.recording_text_days":                 "title_recording_text_days",
 	DeliveryGateKey:                                 "title_delivery_gate",
+	ExternalDeployVerifiersKey:                      "title_external_deploy_verifiers",
 	DoneNeedsDeliveryKey:                            "title_done_needs_delivery",
 	"assistant.review_sample_percent":               "title_review_sample_percent",
 	"assistant.leaders":                             "title_leaders",
@@ -1351,6 +1366,7 @@ var CardTitleKeys = map[string]string{
 	"assistant.accept_unlanded_followup_required":   "title_accept_unlanded_followup_required",
 	"assistant.handoff_requires_structure":          "title_handoff_requires_structure",
 	"assistant.memory_dreaming":                     "title_memory_dreaming",
+	"assistant.memory_dreaming_leaders":             "title_memory_dreaming_leaders",
 	"assistant.outbound_voice_gate":                 "title_outbound_voice_gate",
 	"assistant.outbound_compose_mode":               "title_outbound_compose_mode",
 	"assistant.outbound_doc_brief_mode":             "title_outbound_doc_brief_mode",

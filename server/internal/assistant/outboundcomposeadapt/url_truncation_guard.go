@@ -286,13 +286,22 @@ func (c *Component) recentInboxItemURLs(
 			break
 		}
 		var item struct {
-			Source             string `json:"source"`
-			Kind               string `json:"kind"`
-			Account            string `json:"account"`
-			Preview            string `json:"preview"`
-			Context            string `json:"context"`
-			MergedInto         string `json:"merged_into"`
-			VisibilityExcluded bool   `json:"visibility_excluded"`
+			Source                string            `json:"source"`
+			Kind                  string            `json:"kind"`
+			Account               string            `json:"account"`
+			Preview               string            `json:"preview"`
+			Context               string            `json:"context"`
+			MergedInto            string            `json:"merged_into"`
+			MergedFrom            []json.RawMessage `json:"merged_from"`
+			VisibilityContentRefs []json.RawMessage `json:"visibility_content_refs"`
+			ReplyContentSources   []string          `json:"reply_content_sources"`
+			PreMergeTier          string            `json:"pre_merge_tier"`
+			MergeTitle            string            `json:"merge_title"`
+			TitleBy               string            `json:"title_by"`
+			Chain                 []struct {
+				Kind string `json:"kind"`
+			} `json:"chain"`
+			VisibilityExcluded bool `json:"visibility_excluded"`
 			Lark               *struct {
 				AccountID int    `json:"account_id"`
 				OLAccount int    `json:"ol_account"`
@@ -314,7 +323,11 @@ func (c *Component) recentInboxItemURLs(
 		if json.Unmarshal(raw, &item) != nil {
 			continue
 		}
-		if item.VisibilityExcluded || item.MergedInto != "" ||
+		if item.VisibilityExcluded ||
+			inboxItemHasMergedProvenance(
+				item.Source, item.MergedInto, item.PreMergeTier, item.MergeTitle, item.TitleBy,
+				item.MergedFrom, item.VisibilityContentRefs, item.ReplyContentSources, item.Chain,
+			) ||
 			item.Kind == "bot" || item.Kind == "bot_handoff" || item.Source == "assistant" {
 			continue
 		}
@@ -403,14 +416,22 @@ func (c *Component) recentSentAsUserURLs(
 	}
 
 	// Fail-closed multi-account isolation:
-	//   - Default account ("") queries AccountScope="default" with AllowDefaultAccount=true,
-	//     which maps to IN ('', 'default') in db.QuerySendFacts and strictly excludes non-default accounts.
-	//   - Explicit non-default account requires an exact match (AllowDefaultAccount=false).
+	//   - Default account ("") on Lark-family channels queries AccountScope="1" with
+	//     AllowDefaultAccount=true, mapping to (= '1' OR IN ('', 'default')) in
+	//     db.QuerySendFacts so primary-account Lark sends (scoped as "1" per send_settle.go)
+	//     and empty/default rows are included while non-default accounts ("2", ...) stay excluded.
+	//   - Default account ("") on non-Lark channels queries AccountScope="default" with
+	//     AllowDefaultAccount=true (IN ('', 'default') only, excluding "1").
+	//   - Explicit account requires an exact match (AllowDefaultAccount=false).
 	acctScope := trimmedAcct
 	allowDefault := false
 	if acctScope == "" {
-		acctScope = "default"
 		allowDefault = true
+		if isLarkFamilyChannel(channel) {
+			acctScope = "1"
+		} else {
+			acctScope = "default"
+		}
 	}
 	var filters []db.SendFactTargetFilter
 	for _, src := range sources {
@@ -648,6 +669,43 @@ func matchesChatTargetScoped(candidate, target, wantAccount string) bool {
 		return candFeed == target || (tgtFeed != "" && candFeed == tgtFeed)
 	}
 	return cand == target || (tgtFeed != "" && cand == tgtFeed)
+}
+
+// inboxItemHasMergedProvenance reports whether an inbox item is a merged member, an active
+// merged survivor, or an undone/legacy survivor whose stored context/preview may still retain
+// text from other chats, sources, accounts, or visibility-excluded members.
+func inboxItemHasMergedProvenance(
+	source, mergedInto, preMergeTier, mergeTitle, titleBy string,
+	mergedFrom, visContentRefs []json.RawMessage,
+	replyContentSources []string,
+	chain []struct {
+		Kind string `json:"kind"`
+	},
+) bool {
+	if mergedInto != "" || len(mergedFrom) > 0 || len(visContentRefs) > 0 ||
+		preMergeTier != "" || mergeTitle != "" || titleBy == "merged" {
+		return true
+	}
+	if len(replyContentSources) > 1 {
+		return true
+	}
+	trimmedSrc := strings.TrimSpace(source)
+	for _, src := range replyContentSources {
+		if s := strings.TrimSpace(src); s != "" && s != trimmedSrc {
+			return true
+		}
+	}
+	for _, entry := range chain {
+		if entry.Kind == "merged" {
+			return true
+		}
+	}
+	return false
+}
+
+func isLarkFamilyChannel(channel string) bool {
+	ch := strings.ToLower(strings.TrimSpace(channel))
+	return larkfamily.IsSource(ch) || ch == "feishu" || ch == "larkx"
 }
 
 func urlGuardChannelSources(channel string) []string {

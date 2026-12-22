@@ -115,7 +115,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}) // after the items that came before it
 		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle || taskapp.ProvenStoppedRow(sess)) && (reconnectStop || taskapp.ProvenStoppedRow(sess)):
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
-		case wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle):
+		case wasWorking && fleetstate.TurnEnded(&sess):
 			// After its finished push is decided against the mark; held while its background work runs.
 			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
@@ -127,7 +127,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { s.scheduleTaskTurnSettle(context.Background(), ref.MachineID, ref.SessionID) })
 		}
-		if !wasWorking && prev != "" && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle) && !was.LateRecovery && lateRecovery {
+		if !wasWorking && prev != "" && fleetstate.TurnEnded(&sess) && !was.LateRecovery && lateRecovery {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { go s.workTurnEnded(context.Background(), ref.MachineID, ref.SessionID) })
 		}
@@ -148,7 +148,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				})
 			}
 		}
-		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && (sess.Status == proto.StatusDone || sess.Status == proto.StatusIdle)) {
+		if sess.Status != prev && sess.Status != proto.StatusWorking && !(wasWorking && fleetstate.TurnEnded(&sess)) {
 			// An interruption can stop the node without a done edge.
 			if wasWorking && sess.Status == proto.StatusInterrupted {
 				s.endSupervisionTurn(context.Background(), sess.SessionID, now, false)
@@ -385,7 +385,7 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 		p := turnPrev{Status: sess.Status, NativeLoop: sess.Loop != nil, GoalTurn: sess.GoalTurn(), WokeByTask: sess.WokeByTask, Rev: sess.Rev, CapacityTurn: models.SessionTurnOutcomeOf(sess),
 			LastText: sess.LastText, UpdatedAt: sess.UpdatedAt, Launcher: sess.Launcher, LastNonPlanMode: lastNonPlan, ReadOnly: ro, A2AIdle: a2aIdle(*sess),
 			LateRecovery: models.TurnErrorTransient(*sess) || models.UpstreamInvalidArgument(*sess) || sess.TurnErrorKind == proto.TurnErrorUsageLimit}
-		if sess.Status == proto.StatusUnknown {
+		if sess.Status == proto.StatusUnknown && !fleetstate.TurnEnded(sess) {
 			if was := before[sess.SessionID]; was.Status == proto.StatusWorking || was.WorkingBeforeUnknown {
 				p.WorkingBeforeUnknown = true
 				p.ReconnectedBeforeUnknown = reconnected || was.ReconnectedBeforeUnknown
@@ -658,6 +658,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	if complete {
 		list = s.addHeldRows(machine, list, held)
+		list = s.preserveOfflineConversations(context.Background(), s.settings(context.Background()), machine, list)
 	}
 	// A done turn nobody has seen is Just finished when it ended after this (#9751).
 	finishedSince := time.Now().Add(-justFinishedFor(s.triageCfg(context.Background())))
@@ -706,10 +707,11 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		fleetinventory.NormalizeAssistantSubagent(&list[i], dir, m.manager, v.Origin == OriginSubagent)
 		if list[i].Assistant {
 			list[i].Archived, list[i].Tags = v.Archived, convtags.RowTags(v.Tags)
+			list[i].SetListedInAgents(v.ListedInAgents && list[i].Space == "" && list[i].Origin != OriginAside)
 			fleetinventory.RestoreAsideParent(&list[i])
 			list[i].ModelPick = v.ModelPick // what its next messages run on (model_pick.go)
 			models.FillRequestedModel(&list[i])
-			reconcileFoldedEffort(&list[i])
+			models.ReconcileFoldedEffort(&list[i])
 			// Messages from other conversations wait in the assistant while it runs: shown like typed-ahead input, after the user's own (the node's), and counted so the apps leave them alone: the assistant delivers them when the turn ends, and the queue's actions are claude's (#4342).
 			if q := v.Queued; len(q) > 0 {
 				list[i].Queued = append(slices.Clip(list[i].Queued), q...) // the node's slice is shared: never write into it
@@ -725,7 +727,9 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 			kept := u // an Agent's, fresh from HeldMessages; its own variable, so only a row with some is allocated
 			list[i].Undelivered = &kept
 		}
-		list[i].SeenAt = seen[list[i].SessionID]
+		if t := seen[list[i].SessionID]; !t.IsZero() || !list[i].LogicalPlaceholder {
+			list[i].SeenAt = t
+		}
 		logicalrow.ApplySeenFallback(&list[i])
 		fleetview.LocalizeSession(lang, &list[i])
 		if list[i].StartErrorCode != "" {
@@ -769,18 +773,7 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 		decorateLimit(&list[i]) // a subscription's usage limit and when it resets (limitwait)
 		list[i].TurnErrorCode = sessionTurnErrorCode(list[i])
 		putUpstreamTurn(&list[i], upstream)
-		if list[i].TurnError != "" {
-			if proto.UnrecoverableTurnErrorCode(list[i].TurnError) != "" {
-				list[i].TurnErrorKind = proto.TurnErrorUnrecoverable
-			}
-			if list[i].TurnErrorCode == proto.TurnErrorModelFallbackUnavailable {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-			// Not worth a "Continue": the user signs in, fixes the key or the model; agents_work already retries the other transient 5xx.
-			if list[i].TurnErrorKind == "" && userTurnError(list[i].TurnErrorCode) && !models.TransientError(list[i].TurnError) {
-				list[i].TurnErrorKind = proto.TurnErrorUser
-			}
-		}
+		fleetstate.ClassifyTurnError(&list[i], userTurnError, models.TransientError)
 		if staleBlockedTerminal {
 			list[i].Status = proto.StatusIdle // mask for workOf/decorateAwaits only; restored below
 		}
@@ -827,8 +820,6 @@ func (s *Service) decorateInventory(machine string, list []proto.Session, comple
 	}
 	return s.deletionRows(context.Background(), machine, list, false)
 }
-
-func reconcileFoldedEffort(row *proto.Session) { models.ReconcileFoldedEffort(row) }
 
 // decoratedSession decorates one row alone: a live row via listedSession, or an archived row from its growing record (archivedRow), rather than rebuilding the machine's whole list for each finished turn.
 func (s *Service) decoratedSession(machine, sid string) (proto.Session, bool) {
