@@ -40,7 +40,6 @@ component DirectoryControls(placement) {
             if layout.search == placement {
                 SearchField(l10n("Agents.Search"), text: $query).frame(width: 220).id("search")
             }
-            SecondaryButton(title: l10n("Agents.Archived"), symbol: "archivebox").onTap { app.open("/agents/archived") }.id("archived")
         }.padding(h: 38, top: 20, bottom: 16)
     }
 }
@@ -98,6 +97,7 @@ Page(title: l10n("Nav.Agents")) {
     slot actions {
         HStack(spacing: 4) {
             if hasMore() { QuietButton(title: l10n("Settings.More")).onTap { showMore = !showMore }.id("agents-more") }
+            SecondaryButton(title: l10n("Agents.Archived"), symbol: "archivebox").onTap { app.open("/agents/archived") }.id("archived")
             IconButton(symbol: "arrow.clockwise", label: l10n("Action.Refresh")).onTap { emit("appear") }.id("refresh")
         }
     }
