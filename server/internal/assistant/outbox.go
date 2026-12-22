@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -36,7 +37,8 @@ const (
 
 var (
 	// pushesKept and broadcastsKept bound the outbox, each kind on its own: a hub away for long gets the newest.
-	pushesKept     = 1000
+	// pushesKept stays aligned with the card ledger's pending capacity so every queued push can be settled.
+	pushesKept     = cardledger.PendingMax
 	broadcastsKept = 200
 	// outboxBatch and outboxBatchBytes bound one manager.outbox.
 	outboxBatch      = 100
@@ -129,6 +131,43 @@ func (b *BusHub) keep(ctx context.Context, id, kind string, body []byte) bool {
 	return true
 }
 
+// keepPush stores a queued notification for replay. For a push whose call site tracks the card ledger, its pending
+// identity is persisted before the item is inserted and before the outbox replay is woken, so a fast replay can
+// never settle before the pending entry exists; an enqueue failure rolls the pending entry back. The wake happens
+// only after both writes succeed.
+func (b *BusHub) keepPush(ctx context.Context, id string, n Notification, body []byte) bool {
+	o := b.out
+	if !json.Valid(body) {
+		b.opts.Logf("outbox: %s: not JSON, not kept", id)
+		return false
+	}
+	s := b.service()
+	created := false
+	if s != nil {
+		var err error
+		created, err = s.registerPendingCard(ctx, id, n.SessionID)
+		if err != nil {
+			b.opts.Logf("outbox: register pending card %s: %v", id, err)
+			return false
+		}
+	}
+	now := time.Now().Round(0)
+	wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxWrite)
+	defer cancel()
+	if err := o.store.OutboxAdd(wctx, db.OutboxItem{ID: id, Kind: outboxPush, Body: body, CreatedAt: now}, pushesKept, now.Add(-broadcastKeep)); err != nil {
+		b.opts.Logf("outbox: keep %s: %v", id, err)
+		if created && s != nil {
+			if uerr := s.unregisterPendingCard(context.WithoutCancel(ctx), id); uerr != nil {
+				b.opts.Logf("outbox: roll back pending card %s: %v", id, uerr)
+			}
+		}
+		return false
+	}
+	o.waiting.Add(1)
+	b.wakeOutbox()
+	return true
+}
+
 func (b *BusHub) wakeOutbox() {
 	o := b.out
 	select {
@@ -165,7 +204,7 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 	if o != nil && id != "" {
 		raw, _ = json.Marshal(p.Notification)
 	}
-	if raw != nil && b.queued() && b.keep(ctx, id, outboxPush, raw) {
+	if raw != nil && b.queued() && b.keepPush(ctx, id, p.Notification, raw) {
 		return NotifyResult{OK: true, Queued: true}, nil
 	}
 	var res NotifyResult
@@ -178,7 +217,7 @@ func (b *BusHub) sendPush(ctx context.Context, p NotifyRequest) (NotifyResult, e
 		res, err = buswire.Call(ctx, peer, assistantwire.NotifyMethod, p)
 	}
 	err = busError(err)
-	if err != nil && !answered(err) && raw != nil && b.keep(ctx, id, outboxPush, raw) {
+	if err != nil && !answered(err) && raw != nil && b.keepPush(ctx, id, p.Notification, raw) {
 		return NotifyResult{OK: true, Queued: true}, nil
 	}
 	return res, err
@@ -306,7 +345,9 @@ func (b *BusHub) handOver(ctx context.Context) error {
 			if err := s.notifyLog().SettleOutbox(ctx, res.Notifications); err != nil {
 				return err
 			}
-			s.settleCardOutbox(ctx, res.Notifications)
+			if err := s.settleCardOutbox(ctx, res.Notifications); err != nil {
+				return err
+			}
 		}
 		if err := o.store.OutboxDone(ctx, append(stale, res.Done...)); err != nil {
 			return err

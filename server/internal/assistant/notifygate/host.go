@@ -46,9 +46,6 @@ type Host interface {
 	QuoteConsumed(ctx context.Context, token string, now time.Time) bool
 	// Schedule is the assistant's schedule: its tasks, live rounds and run history.
 	Schedule() *schedule.Component
-	// ScheduledBriefingTurn says whether the turn under way in session on machine is a verified scheduled
-	// briefing's own first turn.
-	ScheduledBriefingTurn(ctx context.Context, machine, session string) bool
 	// TaskOrigin is the scheduled task conversation session was opened for, when it was recorded on machine (or
 	// either machine is unknown); "" otherwise and while the origins cannot be read.
 	TaskOrigin(machine, session string) string

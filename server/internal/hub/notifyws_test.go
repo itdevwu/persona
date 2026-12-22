@@ -354,7 +354,7 @@ func (h *Hub) notifyReply(owner, machineID, machine, sessionID, title, text stri
 }
 
 func (h *Hub) notifyReplyKeyed(owner, machineID, machine, sessionID, title, text, key string) string {
-	return h.notifyReplyFor(owner, "", machineID, machine, sessionID, title, text, key)
+	return h.notifyReplyFor(owner, "", machineID, machine, sessionID, title, text, key).held
 }
 
 func (h *Hub) notifyDecide(owner, machineID, machine, sessionID, title, text string, todo assistantwire.NotifyTodo) {
@@ -362,7 +362,7 @@ func (h *Hub) notifyDecide(owner, machineID, machine, sessionID, title, text str
 }
 
 func (h *Hub) notifyDecideKeyed(owner, machineID, machine, sessionID, title, text string, todo assistantwire.NotifyTodo, relatedKey string) string {
-	return h.notifyDecideFor(owner, "", machineID, machine, sessionID, title, text, todo, relatedKey)
+	return h.notifyDecideFor(owner, "", machineID, machine, sessionID, title, text, todo, relatedKey).held
 }
 
 func (h *Hub) notifyInteraction(owner string, ix proto.Interaction, machine string, linkCovered bool) {

@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -215,5 +216,175 @@ func TestOutboxQueuedNotificationSettlesCardLedgerOnce(t *testing.T) {
 	pending = map[string]json.RawMessage{}
 	if found, err := st.Setting(ctx, "assistant.card_ledger_pending", &pending); err != nil || found && len(pending) != 0 {
 		t.Fatalf("pending card ledger after settlement found=%v len=%d err=%v, want empty", found, len(pending), err)
+	}
+}
+
+// settleSignalStore signals when the card ledger commits a settlement batch.
+type settleSignalStore struct {
+	*integrationStore
+	settled chan struct{}
+	once    sync.Once
+}
+
+func (s *settleSignalStore) PutSettings(ctx context.Context, values map[string]any) error {
+	if err := s.integrationStore.PutSettings(ctx, values); err != nil {
+		return err
+	}
+	if _, ok := values["assistant.card_ledger"]; ok {
+		s.once.Do(func() { close(s.settled) })
+	}
+	return nil
+}
+
+// blockingOutbox blocks the first outbox read until the test releases it, so a new push is queued behind an older
+// item and its outbox replay cannot start until after the enqueue returns.
+type blockingOutbox struct {
+	*ledgerOutbox
+	gate    chan struct{}
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (m *blockingOutbox) seedPush(id string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.seq++
+	m.items = append(m.items, db.OutboxItem{
+		Seq: m.seq, ID: id, Kind: "push",
+		Body: []byte(`{"id":"` + id + `","kind":"assistant","title":"seed"}`), CreatedAt: time.Now(),
+	})
+}
+
+func (m *blockingOutbox) OutboxItemsAfter(ctx context.Context, after int64, limit int) ([]db.OutboxItem, error) {
+	m.once.Do(func() {
+		close(m.entered)
+		select {
+		case <-m.gate:
+		case <-ctx.Done():
+		}
+	})
+	return m.ledgerOutbox.OutboxItemsAfter(ctx, after, limit)
+}
+
+// replayBeforeReturnHub lets the real BusHub enqueue the push and wake replay, then releases the blocked hand-over
+// and waits until the card ledger has committed the replay settlement before NotifyRequest returns to pushResult.
+// This deterministically forces the "replay settles before the call returns and the caller records Queued" sequence.
+type replayBeforeReturnHub struct {
+	*assistant.BusHub
+	release chan struct{}
+	settled <-chan struct{}
+	once    sync.Once
+}
+
+func (h *replayBeforeReturnHub) NotifyRequest(ctx context.Context, p assistant.NotifyRequest) (assistant.NotifyResult, error) {
+	res, err := h.BusHub.NotifyRequest(ctx, p)
+	if err == nil && res.Queued {
+		h.once.Do(func() { close(h.release) })
+		select {
+		case <-h.settled:
+		case <-time.After(5 * time.Second):
+			return assistant.NotifyResult{}, errors.New("outbox replay did not settle before NotifyRequest returned")
+		}
+	}
+	return res, err
+}
+
+// Deterministic race regression: a queued notification's replay settles before the call returns and before the
+// caller runs noteCardResult(Queued). The pending identity must be registered before the wake, the settled
+// tombstone must stop the late Queued registration from reviving the ID, and the ledger must count exactly once.
+func TestOutboxReplaySettlesBeforeQueuedCallReturns(t *testing.T) {
+	ctx := context.Background()
+	idx := func(n int) *int { return &n }
+	baseStore := &integrationStore{MemStore: &platformtest.MemStore{}}
+	if err := baseStore.PutSetting(ctx, "assistant", map[string]any{"machine_id": "m1", "main": "conv-main", "timezone": "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseStore.PutSetting(ctx, "assistant.tasks", []schedule.Task{{
+		ID: "rt_sub", Title: "Build watch", Prompt: "Watch the build", Repeat: schedule.RepeatInterval, EveryMinutes: 15,
+		Enabled: true, Push: assistantwire.PushAsked, RunMachineID: "m1", RunSessionID: "sub-conv",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	store := &settleSignalStore{integrationStore: baseStore, settled: make(chan struct{})}
+
+	var mu sync.Mutex
+	var replayed []assistantwire.OutboxItem
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.CloseNow()
+		conn := bus.NewConn(r.Context(), ws)
+		p := rpc.New("h", conn)
+		p.OnRequest = func(_ context.Context, method string, params json.RawMessage) (any, error) {
+			switch method {
+			case assistantwire.MethodHello, assistantwire.MethodSnapshot:
+				return map[string]any{}, nil
+			case assistantwire.MethodOutbox:
+				var o assistantwire.Outbox
+				if err := json.Unmarshal(params, &o); err != nil {
+					return nil, &rpc.Error{Code: bus.CodeInvalidParams, Message: err.Error()}
+				}
+				res := assistantwire.OutboxResult{Done: []string{}}
+				for _, it := range o.Items {
+					mu.Lock()
+					replayed = append(replayed, it)
+					mu.Unlock()
+					res.Done = append(res.Done, it.ID)
+					if it.Notification != nil {
+						res.Notifications = append(res.Notifications, assistantwire.OutboxNotificationResult{
+							ID: assistantwire.NotificationID(it.Notification.ID), Result: assistantwire.NotifyResult{OK: true, Devices: idx(1)},
+						})
+					}
+				}
+				return res, nil
+			}
+			return nil, &rpc.Error{Code: "not_found", Message: method}
+		}
+		_ = p.Serve(r.Context(), conn)
+	}))
+	t.Cleanup(srv.Close)
+
+	outbox := &blockingOutbox{ledgerOutbox: &ledgerOutbox{}, gate: make(chan struct{}), entered: make(chan struct{})}
+	outbox.seedPush("ntf_seed")
+	b := assistant.NewBusHub(assistant.BusOptions{Hub: srv.URL, Token: "jb_x", Logf: t.Logf, Backoff: 20 * time.Millisecond, Outbox: outbox})
+	hub := &replayBeforeReturnHub{BusHub: b, release: outbox.gate, settled: store.settled}
+	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Logf: t.Logf})
+	runCtx, cancel := context.WithCancel(ctx)
+	served := make(chan error, 1)
+	go func() { served <- b.Serve(runCtx, svc) }()
+	t.Cleanup(func() {
+		cancel()
+		<-served
+	})
+	select {
+	case <-outbox.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("outbox hand-over never reached OutboxItemsAfter")
+	}
+
+	raw, _ := json.Marshal(map[string]any{"title": "Race notice", "body": "Replay before return"})
+	res := svc.Tool(ctx, assistant.ToolCall{Name: "notify_user", Arguments: raw, MachineID: "m1", SessionID: "sub-conv"})
+	if res.IsError {
+		t.Fatalf("notify_user under replay race failed: %+v", res)
+	}
+	waitForCondition(t, "outbox to drain", func() bool { return outbox.len() == 0 })
+	if got := ledgerCounts(t, baseStore)["notify_scheduled"]; got.N != 1 || got.Held != 0 || got.Category != 7 {
+		t.Fatalf("settled notify_scheduled ledger = %+v, want category 7 N=1 Held=0", got)
+	}
+	var pending map[string]json.RawMessage
+	if found, err := baseStore.Setting(ctx, "assistant.card_ledger_pending", &pending); err != nil || found && len(pending) != 0 {
+		t.Fatalf("pending after replay-before-return found=%v len=%d err=%v, want empty (late Queued must not revive)", found, len(pending), err)
+	}
+	var settled map[string]time.Time
+	if found, err := baseStore.Setting(ctx, "assistant.card_ledger_settled", &settled); err != nil || !found || len(settled) != 1 {
+		t.Fatalf("settled tombstones found=%v len=%d err=%v, want one", found, len(settled), err)
+	}
+	mu.Lock()
+	items := slices.Clone(replayed)
+	mu.Unlock()
+	if len(items) != 2 {
+		t.Fatalf("replayed items = %d, want seed and queued notification", len(items))
 	}
 }

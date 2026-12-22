@@ -41,6 +41,7 @@ type Decision struct {
 	HeldReason        string
 	ConsumeQuoteKey   string
 	ScheduledBriefing bool
+	UnverifiedP0      bool
 	Hush              bool
 	Decay             *assistantwire.AttentionDecayPolicyResult `json:"-"`
 }
@@ -206,32 +207,51 @@ func (c *Component) verifyOwnerNotifyQuote(ctx context.Context, machine, session
 	return "", assistantwire.PushHeldDecisionGateQuoteUnverified
 }
 
-// Classify computes the server-authoritative decision-rights gate class for notify_user and phone_notify.
-// It applies track push_cap first and never trusts model self-report for owner-subscribed or decision claims.
-// A self-declared P0 without a verified subscription, verified scheduled briefing, or verified owner_quote is
-// downgraded to P1 and held by the gate instead of ringing.
+// Classify computes the server-authoritative decision-rights gate class for notify_user.
+// It applies track push_cap and never trusts model self-report for owner-subscribed or decision claims.
+// A verified scheduled briefing's own first turn is checked before the P2 track cap so its grading
+// exemption is never lost. A self-declared P0 without a verified subscription, verified scheduled
+// briefing, or verified owner_quote is downgraded to P1, marked UnverifiedP0, and held by the gate
+// instead of ringing.
 func (c *Component) Classify(ctx context.Context, machine, session, rawLevel, ownerQuote, defaultSource string, now time.Time) Decision {
+	return c.classify(ctx, machine, session, rawLevel, ownerQuote, defaultSource, now, true)
+}
+
+// classify is Classify with the notify_user-only verified scheduled-briefing check gated by
+// includeScheduledBriefing. phone_notify must not gain the briefing authorization boundary.
+func (c *Component) classify(ctx context.Context, machine, session, rawLevel, ownerQuote, defaultSource string, now time.Time, includeScheduledBriefing bool) Decision {
 	capped := c.cappedNotifyLevel(ctx, session, rawLevel)
-	// A track explicitly capped at P2 (silent background) never rings under the default gate either.
-	if capped == assistantwire.LevelP2 {
-		return Decision{
-			GateClass:   assistantwire.PushGateSilent,
-			CardSource:  defaultSource,
-			CappedLevel: capped,
-			HeldReason:  assistantwire.PushHeldDecisionGate,
-		}
-	}
-	// 1. Server-verified owner-subscribed scheduled or watch task (category 7): a schedule task/run, a verified
-	// scheduled briefing turn, an external watch wake, or a real hit of a parked command/condition watch.
-	briefing := c.host.ScheduledBriefingTurn(ctx, machine, session)
-	if _, ok := c.ownerSubscribedScheduledTask(ctx, machine, session, now); ok || briefing ||
-		c.host.OwnerSubscribedExternalWatch(ctx, machine, session, now) ||
-		c.ownerSubscribedParkWatch(ctx, machine, session, now) {
+	// A verified scheduled briefing turn is a category-7 subscribed source. Check it before the P2 track cap
+	// so a capped track cannot strip its push-grading exemption on the notify_user path.
+	briefing := includeScheduledBriefing && c.host.Schedule().ScheduledBriefingTurn(ctx, machine, session)
+	if briefing {
 		return Decision{
 			GateClass:         assistantwire.PushGateSubscribed,
 			CardSource:        c.scheduledCard,
 			CappedLevel:       capped,
-			ScheduledBriefing: briefing,
+			ScheduledBriefing: true,
+		}
+	}
+	unverifiedP0 := rawLevel == assistantwire.LevelP0
+	// A track explicitly capped at P2 (silent background) never rings under the default gate either.
+	if capped == assistantwire.LevelP2 {
+		return Decision{
+			GateClass:    assistantwire.PushGateSilent,
+			CardSource:   defaultSource,
+			CappedLevel:  capped,
+			HeldReason:   assistantwire.PushHeldDecisionGate,
+			UnverifiedP0: unverifiedP0,
+		}
+	}
+	// 1. Server-verified owner-subscribed scheduled or watch task (category 7): a schedule task/run, an external
+	// watch wake, or a real hit of a parked command/condition watch.
+	if _, ok := c.ownerSubscribedScheduledTask(ctx, machine, session, now); ok ||
+		c.host.OwnerSubscribedExternalWatch(ctx, machine, session, now) ||
+		c.ownerSubscribedParkWatch(ctx, machine, session, now) {
+		return Decision{
+			GateClass:   assistantwire.PushGateSubscribed,
+			CardSource:  c.scheduledCard,
+			CappedLevel: capped,
 		}
 	}
 	// 2. Server-verified one-time owner request in the conversation ("tell me when X is ready", category 7).
@@ -259,17 +279,20 @@ func (c *Component) Classify(ctx context.Context, machine, session, rawLevel, ow
 		level = assistantwire.LevelP1
 	}
 	return Decision{
-		GateClass:   assistantwire.PushGateSilent,
-		CardSource:  defaultSource,
-		CappedLevel: level,
-		HeldReason:  reason,
+		GateClass:    assistantwire.PushGateSilent,
+		CardSource:   defaultSource,
+		CappedLevel:  level,
+		HeldReason:   reason,
+		UnverifiedP0: unverifiedP0,
 	}
 }
 
 // EvaluatePhoneNotify applies the same push_cap, decision-rights gate, effective
 // push-grading configuration, and attention-mode verdict to phone_notify as notify_user.
 func (c *Component) EvaluatePhoneNotify(ctx context.Context, machine, session, space, rawLevel, ownerQuote string, now time.Time) (allow bool, heldReason string, decision Decision) {
-	decision = c.Classify(ctx, machine, session, rawLevel, ownerQuote, "phone_notify", now)
+	// phone_notify keeps its original authorization boundary: it never gains the notify_user scheduled-briefing
+	// exemption merely by sharing the gate.
+	decision = c.classify(ctx, machine, session, rawLevel, ownerQuote, "phone_notify", now, false)
 	hello := c.host.Hello(ctx)
 	attn := c.host.AttentionNow(ctx)
 	if !hello.QuietPush && !attn.Active() {
@@ -290,7 +313,8 @@ func (c *Component) EvaluatePhoneNotify(ctx context.Context, machine, session, s
 	result := assistantwire.DecidePhoneNotify(assistantwire.PhoneNotifyDecisionInput{
 		Effective: cfg, Base: baseCfg, Attention: attn,
 		GateClass: decision.GateClass, CappedLevel: decision.CappedLevel, HeldReason: decision.HeldReason,
-		Track: space, MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), IsMain: c.host.IsMain(ctx, session),
+		UnverifiedP0: decision.UnverifiedP0,
+		Track:        space, MachineID: wireids.MachineID(machine), SessionID: wireids.SessionID(session), IsMain: c.host.IsMain(ctx, session),
 	})
 	decision.CappedLevel, decision.Hush = result.Level, result.Hush
 	return c.applyAttentionDecay(ctx, rawLevel, now, result.Allow, result.HeldReason, decision)

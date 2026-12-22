@@ -60,10 +60,6 @@ func (h notifyGateHost) QuoteConsumed(ctx context.Context, token string, now tim
 
 func (h notifyGateHost) Schedule() *schedule.Component { return h.s.schedule() }
 
-func (h notifyGateHost) ScheduledBriefingTurn(ctx context.Context, machine, session string) bool {
-	return h.s.schedule().ScheduledBriefingTurn(ctx, machine, session)
-}
-
 // TaskOrigin reads the conversations' origins: session's, when it is OriginTask and its machine matches.
 func (h notifyGateHost) TaskOrigin(machine, session string) string {
 	origins, ok := h.s.conversationOrigins()

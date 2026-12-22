@@ -122,12 +122,8 @@ func TestNotifyQuestionPreviewHasNoOneTapOptionsAcrossHubVersions(t *testing.T) 
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.current {
-				if out == nil || out.devices != 1 {
-					t.Fatalf("input push outcome = %+v, want one device", out)
-				}
-			} else if out != nil {
-				t.Fatalf("allowed reminder outcome = %+v, want nil", out)
+			if out == nil || out.devices != 1 {
+				t.Fatalf("allowed reminder push outcome = %+v, want one device", out)
 			}
 			var payload map[string]any
 			raw := phone.calls(t, 1)[0].Body
@@ -161,9 +157,9 @@ func must[T any](v T, err error) T {
 	return v
 }
 
-// NotifyInput, NotifyDecide, and NotifyReply return &pushOutcome{held} when suppressed so notify.request reports
-// held/reason consistently across all notification kinds. A decision or reply that was not held returns nil (no
-// devices key); a card that was not held reports where its push went (#14736).
+// NotifyInput, NotifyDecide, and NotifyReply always return a non-nil outcome so notify.request reports held/reason
+// and the devices pointer (including zero) consistently across all notification kinds; a held outcome reports zero
+// devices with held/reason, while a delivered card, decision or reply reports where its push went (#14736).
 func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 	h, f := gradingHub(t)
 	if err := h.push.setPushGrading(context.Background(), true); err != nil {
@@ -219,15 +215,19 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 		t.Fatalf("allowed NotifyInput attempts = %d, want 1", *attempts)
 	}
 
-	// NotifyDecide: first push delivers (nil outcome), duplicate within 12h returns held=ln_dedup_12h over the bus.
+	// NotifyDecide: first push delivers with a nonzero device count; duplicate within 12h returns held=ln_dedup_12h
+	// over the bus with a zero device count.
 	askedAt := time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC)
 	dec1 := todoDecision("td_outcome", askedAt, assistantwire.TodoPushDecide)
 	outDec1, err := h.deliverPushFrom(assistantwire.AssistantID, dec1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outDec1 != nil {
-		t.Fatalf("allowed NotifyDecide outcome = %+v, want nil", outDec1)
+	if outDec1 == nil || outDec1.held != "" || outDec1.devices != 1 {
+		t.Fatalf("allowed NotifyDecide outcome = %+v, want one device and not held", outDec1)
+	}
+	if res := notifyAnswer(outDec1); res.Devices == nil || *res.Devices != 1 || res.Held || res.Reason != "" {
+		t.Fatalf("allowed NotifyDecide answer = %s, want ok with one device", must(json.Marshal(res)))
 	}
 	if *attempts != 2 {
 		t.Fatalf("allowed NotifyDecide attempts = %d, want 2", *attempts)
@@ -241,7 +241,8 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 		t.Fatalf("deduped NotifyDecide alerted, attempts = %d, want 2", *attempts)
 	}
 
-	// NotifyReply: normal reply delivers (nil outcome); when held by immersive attention mode, returns held/reason.
+	// NotifyReply: normal reply delivers with a nonzero device count; when held by immersive attention mode, returns
+	// held/reason with zero devices.
 	outReplyOK, err := h.deliverPushFrom(assistantwire.AssistantID, assistantwire.Notification{
 		ID:         "ntf_reply_ok",
 		Kind:       assistantwire.NotifyReply,
@@ -253,8 +254,11 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if outReplyOK != nil {
-		t.Fatalf("allowed NotifyReply outcome = %+v, want nil", outReplyOK)
+	if outReplyOK == nil || outReplyOK.held != "" || outReplyOK.devices != 1 {
+		t.Fatalf("allowed NotifyReply outcome = %+v, want one device and not held", outReplyOK)
+	}
+	if res := notifyAnswer(outReplyOK); res.Devices == nil || *res.Devices != 1 || res.Held || res.Reason != "" {
+		t.Fatalf("allowed NotifyReply answer = %s, want ok with one device", must(json.Marshal(res)))
 	}
 	if *attempts != 3 {
 		t.Fatalf("allowed NotifyReply attempts = %d, want 3", *attempts)
@@ -280,4 +284,58 @@ func TestNotifyInputAndDecideReturnHeldOutcome(t *testing.T) {
 		t.Fatalf("held reply/decide alerted, attempts = %d, want 3", *attempts)
 	}
 	f.calls(t, 3)
+}
+
+// NotifyReply and NotifyDecide always return a non-nil outcome with an explicit Devices pointer, including 0 for
+// zero devices, filtered devices and offline-kept devices; the bus receipt must never degrade to the old-hub nil
+// Devices compatibility branch on a current hub.
+func TestNotifyReplyAndDecideReceiptsAlwaysCarryDevices(t *testing.T) {
+	h := ringHub(t)
+	reply := assistantwire.Notification{ID: "ntf_reply_zero", Kind: assistantwire.NotifyReply, Subtitle: "box", Title: "Agent", Body: "Question?", RelatedKey: "reply:zero:1"}
+	decide := todoDecision("td_zero", time.Date(2026, 11, 14, 10, 0, 0, 0, time.UTC), assistantwire.TodoPushDecide)
+
+	check := func(name string, n assistantwire.Notification, wantDevices int, wantReason string, wantKept int) {
+		t.Helper()
+		out, err := h.deliverPushFrom(assistantwire.AssistantID, n)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if out == nil {
+			t.Fatalf("%s: outcome is nil, want non-nil with explicit devices pointer", name)
+		}
+		res := notifyAnswer(out)
+		if res.Devices == nil {
+			t.Fatalf("%s: answer Devices is nil: %s", name, must(json.Marshal(res)))
+		}
+		if *res.Devices != wantDevices || res.Reason != wantReason || res.Kept != wantKept {
+			t.Fatalf("%s: answer = devices=%d reason=%q kept=%d, want %d/%q/%d", name, *res.Devices, res.Reason, res.Kept, wantDevices, wantReason, wantKept)
+		}
+	}
+
+	check("reply no device", reply, 0, "no_device", 0)
+	replyRouted := reply
+	replyRouted.ID += "_routed"
+	decideRouted := decide
+	decideRouted.ID += "_routed"
+	phone := ringConnect(t, h, "phone", "ws_notify")
+	check("reply delivered", replyRouted, 1, "", 0)
+	check("decide delivered", decideRouted, 1, "", 0)
+
+	ringDisconnect(h, phone)
+	replyOffline := reply
+	replyOffline.ID += "_offline"
+	check("reply offline kept", replyOffline, 0, "no_device", 1)
+
+	// A connected device that muted the assistant can take it but filters it out: filtered, 0 devices.
+	if err := h.push.setPrefs("phone", NotifyPrefs{Input: true, Done: DoneAlways, MutedManagers: []string{assistantwire.AssistantID}}); err != nil {
+		t.Fatal(err)
+	}
+	ringConnect(t, h, "phone", "ws_notify")
+	replyFiltered := reply
+	replyFiltered.ID += "_filtered"
+	decideFiltered := decide
+	decideFiltered.ID += "_filtered"
+	decideFiltered.Todo.ID += "_filtered"
+	check("reply filtered", replyFiltered, 0, "filtered", 0)
+	check("decide filtered", decideFiltered, 0, "filtered", 0)
 }

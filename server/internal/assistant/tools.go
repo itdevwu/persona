@@ -466,7 +466,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		suppressWake := s.inDeliveryFollowupTurn(self)
 		res, err := s.pushResult(withCard(ctx, decision.CardSource), Notification{ID: notifID, Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
 			Asked: true, Level: decision.CappedLevel, RelatedKey: clip(strings.TrimSpace(a.RelatedKey), 200), Track: space, GateClass: decision.GateClass,
-			ScheduledBriefing: decision.ScheduledBriefing})
+			ScheduledBriefing: decision.ScheduledBriefing, UnverifiedP0: decision.UnverifiedP0})
 		if res.Held && decision.HeldReason != "" &&
 			(res.Reason == assistantwire.PushHeldDecisionGate ||
 				decision.HeldReason == assistantwire.PushHeldDecisionGateQuoteUnverified ||

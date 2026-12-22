@@ -195,6 +195,9 @@ type pushPolicy struct {
 	// scheduledBriefing marks a scheduled briefing's own delivery (its first-turn notify_user, or the routine's
 	// finished push with its counts), which push grading must let through so the briefing reaches the owner.
 	scheduledBriefing bool
+	// unverifiedP0 marks a model-filled P0 notify_user the manager could not verify as owner-subscribed,
+	// owner-requested or an urgent call; the hub hard-holds it regardless of grading actions or attention mode.
+	unverifiedP0 bool
 	// link is the page the push opens (assistantwire.Notification.Link, checked): the payload carries it as `link`.
 	link string
 	// gateClass is the server-determined decision-rights gate class used when push grading and attention modes are off.

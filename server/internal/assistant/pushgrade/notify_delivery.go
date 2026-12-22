@@ -24,6 +24,7 @@ const (
 	MissedKept          = "kept"           // only offline devices keep it for their next connection
 	MissedHeld          = "held"           // push grading or attention mode held it back, and no connected device took it
 	MissedHubAway       = "hub_away"       // the hub was away: the manager's outbox keeps it until the hub is back
+	MissedUnknown       = "unknown"        // the hub could not say whether an already-seen duplicate was released
 	MissedRequestFailed = "request_failed" // the push request itself returned an error
 )
 
@@ -66,11 +67,14 @@ func SuppressesCopies(res assistantwire.NotifyResult) bool {
 // Missed is why no device took the notice res answers for, "" when one did or the hub did not say (a hub before it
 // reported devices: counted as before, an interruption). A notice the hub deliberately suppressed is missed whatever
 // its device count says: a hold that still reports devices, or a hold or delivery drop from a hub that reports no
-// device count at all, never interrupted the owner (SuppressesCopies), so it is never counted as one.
+// device count at all, never interrupted the owner (SuppressesCopies), so it is never counted as one. An explicit
+// Unknown receipt is never treated as the old-hub nil-Devices compatibility branch: its outcome is unconfirmed.
 func Missed(res assistantwire.NotifyResult) string {
 	switch {
 	case res.Queued:
 		return MissedHubAway
+	case res.Unknown:
+		return MissedUnknown
 	case res.Held:
 		return MissedHeld
 	case res.Reason == ReasonMuted || res.Reason == ReasonNotifyCooldown:
@@ -109,7 +113,7 @@ func AnswerText(l i18n.Lang, res assistantwire.NotifyResult, copies []Copy) stri
 		lead = i18n.T(l, "assistant-notify.hub_away_copied")
 	case res.Reason == ReasonMuted || res.Reason == ReasonNotifyCooldown:
 		lead = DevicesText(l, res)
-	case res.Held, res.Devices == nil, *res.Devices > 0:
+	case res.Unknown, res.Held, res.Devices == nil, *res.Devices > 0:
 		lead = DevicesText(l, res)
 	case res.Kept > 0:
 		lead = i18n.T(l, "assistant-notify.kept_copied", i18n.Args{"count": res.Kept})
@@ -163,6 +167,8 @@ func DevicesText(l i18n.Lang, res assistantwire.NotifyResult) string {
 		// ln mode kept it off the phone (a non-main conversation's ordinary notice): say so, so the model does not
 		// believe the user was alerted.
 		return i18n.T(l, "assistant-notify.ln_held_notice")
+	case res.Unknown:
+		return i18n.T(l, "assistant-notify.not_alerted")
 	case res.Devices == nil:
 		return i18n.T(l, "assistant-notify.dispatched_notice")
 	case *res.Devices > 0:

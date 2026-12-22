@@ -59,6 +59,7 @@ type policy struct {
 	DerivedLevel      bool
 	MainConv          bool
 	ScheduledBriefing bool
+	UnverifiedP0      bool
 	GateClass         assistantwire.PushGateClass
 }
 
@@ -96,8 +97,19 @@ func LevelFor(kind, given string) string {
 // notifyUserP0Unverified reports whether p claims P0 urgency from model self-report rather than a server-verified
 // decision, subscription, urgent source, system alert, or scheduled briefing. Such a claim is downgraded to P1 and
 // held by the gate instead of bypassing the decision-rights gate or push grading.
+//
+// The explicit UnverifiedP0 marker is authoritative for a current manager, including when its gate class is silent
+// or when grading actions would push the downgraded P1. Older managers omit it: the compatibility heuristic below
+// still catches a bare notify_user P0, but an older manager's P0 that already carries GateClass=urgent is
+// indistinguishable on the wire from a server-produced urgent_call fallback P0, so it stays trusted as urgent.
 func notifyUserP0Unverified(p Policy) bool {
-	if p.Kind != assistantwire.NotifyPush || !p.Asked || p.System || p.ScheduledBriefing || p.Level != assistantwire.LevelP0 {
+	if p.Kind != assistantwire.NotifyPush || !p.Asked || p.System || p.ScheduledBriefing {
+		return false
+	}
+	if p.UnverifiedP0 {
+		return true
+	}
+	if p.DerivedLevel || p.Level != assistantwire.LevelP0 {
 		return false
 	}
 	switch p.GateClass {
@@ -126,6 +138,9 @@ func policyInputLevel(p Policy) string {
 func DecisionGateHeldReason(p Policy) string {
 	if p.System {
 		return ""
+	}
+	if notifyUserP0Unverified(p) {
+		return assistantwire.PushHeldDecisionGate
 	}
 	switch p.GateClass {
 	case assistantwire.PushGateDecision, assistantwire.PushGateSubscribed, assistantwire.PushGateUrgent:
@@ -162,12 +177,24 @@ func evaluateGradingWithLevel(
 	lastAlert map[string]time.Time,
 ) GradingOutcome {
 	outcome := GradingOutcome{Allow: true, Level: level}
+	if policy.UnverifiedP0 && notifyUserP0Unverified(policy) {
+		outcome.Allow = false
+		outcome.Reason = OutcomeHeld
+		return outcome
+	}
 	if policy.System || policy.ScheduledBriefing || !cfg.Enabled {
 		return outcome
 	}
 
 	action := assistantwire.PushGradingActionForLevel(WireGradingEffective(cfg), level)
 	if action == assistantwire.PushGradingActionPush {
+		// A model-filled P0 without a verified source is downgraded to P1, but even a configured P1=push action
+		// must not dispatch it. This is the final interception for managers without the explicit marker too.
+		if notifyUserP0Unverified(policy) {
+			outcome.Allow = false
+			outcome.Reason = OutcomeHeld
+			return outcome
+		}
 		return outcome
 	}
 
@@ -318,6 +345,7 @@ func EvaluateGradingDecision(
 	policy Policy,
 ) GradingEvaluation {
 	inputLevel := policyInputLevel(policy)
+	unverifiedP0 := notifyUserP0Unverified(policy)
 
 	// A scheduled briefing's first-turn notify_user or its finished push is the delivery of the
 	// briefing itself: push grading, including active attention modes, must not hold or silence it.
@@ -330,6 +358,24 @@ func EvaluateGradingDecision(
 			EffectiveLevel: inputLevel,
 			Action:         "push",
 			Source:         "scheduled_briefing",
+		}
+	}
+
+	// An explicit unverified-P0 marker is a hard hold: no grading action, extension layer, or attention mode may
+	// dispatch it. The manager still overrides the held reason with its quote rejection reason when applicable.
+	if policy.UnverifiedP0 && notifyUserP0Unverified(policy) {
+		src := cfg.By["enabled"]
+		if src == "" {
+			src = "default"
+		}
+		return GradingEvaluation{
+			Allow:          false,
+			InputLevel:     assistantwire.LevelP1,
+			EffectiveLevel: assistantwire.LevelP1,
+			Reason:         assistantwire.PushHeldDecisionGate,
+			LiveReason:     assistantwire.PushHeldDecisionGate,
+			Action:         "hold",
+			Source:         src,
 		}
 	}
 
@@ -426,6 +472,10 @@ func EvaluateGradingDecision(
 			evalPolicy := policy
 			evalPolicy.Level = effectiveLevel
 			outcome := evaluateGradingWithLevel(now, cfg, evalPolicy, effectiveLevel, lastAlert)
+			if outcome.Allow && unverifiedP0 {
+				outcome.Allow = false
+				outcome.Reason = OutcomeHeld
+			}
 			if !outcome.Allow {
 				return GradingEvaluation{
 					Allow:          false,
@@ -437,6 +487,16 @@ func EvaluateGradingDecision(
 					Source:         DecisionSource(cfg, outcome),
 					DedupHit:       outcome.Reason == OutcomeDeduped,
 				}
+			}
+		} else if unverifiedP0 {
+			return GradingEvaluation{
+				Allow:          false,
+				InputLevel:     inputLevel,
+				EffectiveLevel: effectiveLevel,
+				Reason:         assistantwire.PushHeldDecisionGate,
+				LiveReason:     assistantwire.PushHeldDecisionGate,
+				Action:         "hold",
+				Source:         DecisionSource(cfg, GradingOutcome{Level: effectiveLevel}),
 			}
 		}
 		hush := baseAttn.Hush || effAttn.Hush
@@ -467,6 +527,10 @@ func EvaluateGradingDecision(
 	evalPolicy := policy
 	evalPolicy.Level = effectiveLevel
 	outcome := evaluateGradingWithLevel(now, cfg, evalPolicy, effectiveLevel, lastAlert)
+	if outcome.Allow && unverifiedP0 {
+		outcome.Allow = false
+		outcome.Reason = OutcomeHeld
+	}
 	if outcome.Allow {
 		return GradingEvaluation{
 			Allow:          true,

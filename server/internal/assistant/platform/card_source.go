@@ -24,3 +24,24 @@ func CardSource(ctx context.Context) string {
 	source, _ := ctx.Value(cardSourceKey{}).(string)
 	return source
 }
+
+// cardLedgerKey carries the card-ledger tracking identity (source and owner) for a push that may be queued in the
+// manager outbox. Only call sites that settle through the card ledger tag it, so untracked pushes never create
+// pending ledger entries. The root's outbox reads it before waking replay.
+type cardLedgerKey struct{}
+
+type cardLedgerMeta struct {
+	source, owner string
+}
+
+// WithCardLedger returns ctx tagged as card-ledger tracked for a push at source to owner.
+func WithCardLedger(ctx context.Context, source, owner string) context.Context {
+	return context.WithValue(ctx, cardLedgerKey{}, cardLedgerMeta{source: source, owner: owner})
+}
+
+// CardLedgerFromContext returns the push's card-ledger source, owner and whether the call site tracks the push in
+// the card ledger.
+func CardLedgerFromContext(ctx context.Context) (source, owner string, tracked bool) {
+	meta, ok := ctx.Value(cardLedgerKey{}).(cardLedgerMeta)
+	return meta.source, meta.owner, ok
+}

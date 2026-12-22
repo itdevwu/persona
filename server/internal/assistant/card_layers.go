@@ -219,7 +219,33 @@ func (s *Service) noteCardResult(ctx context.Context, source string, n Notificat
 // noteCardOwnerResult is noteCardResult with an explicit owner and notification id.
 func (s *Service) noteCardOwnerResult(ctx context.Context, source, owner, id string, res NotifyResult) {
 	source = cmp.Or(source, cardSourceOf(ctx), cardUntagged)
+	if _, trackedOwner, tracked := platform.CardLedgerFromContext(ctx); tracked {
+		owner = cmp.Or(trackedOwner, owner)
+	}
 	s.cards.RecordResult(ctx, s.cardStore(), time.Now().In(s.location(ctx)), source, owner, id, res, s.logf)
+}
+
+// withCardLedger tags ctx with the card source and owner recorded when a queued push is registered before its
+// outbox replay wakes.
+func withCardLedger(ctx context.Context, source, owner string) context.Context {
+	if source != "" {
+		ctx = withCard(ctx, source)
+	}
+	return platform.WithCardLedger(ctx, source, owner)
+}
+
+// registerPendingCard persists a queued notification's card identity before the outbox wakes replay. It returns
+// created=true when a new entry was inserted, so an enqueue failure can roll it back.
+func (s *Service) registerPendingCard(ctx context.Context, id, sessionID string) (created bool, err error) {
+	source, owner, tracked := platform.CardLedgerFromContext(ctx)
+	if !tracked || id == "" {
+		return false, nil
+	}
+	return s.cards.RegisterPending(ctx, s.cardStore(), time.Now().In(s.location(ctx)), id, cmp.Or(source, cardUntagged), cmp.Or(owner, sessionID), s.logf)
+}
+
+func (s *Service) unregisterPendingCard(ctx context.Context, id string) error {
+	return s.cards.UnregisterPending(ctx, s.cardStore(), id, s.logf)
 }
 
 // supervisingOwner is the owner of an Agent's push n (deliverCard): the conversation supervising the task of the
@@ -238,9 +264,10 @@ func (s *Service) countCard(ctx context.Context, at time.Time, c cardCount) {
 	s.cards.Count(ctx, s.cardStore(), at, c, s.logf)
 }
 
-// settleCardOutbox credits queued pushes from the hub's final replay answers once by notification ID.
-func (s *Service) settleCardOutbox(ctx context.Context, results []assistantwire.OutboxNotificationResult) {
-	s.cards.SettleOutbox(ctx, s.cardStore(), time.Now().In(s.location(ctx)), results, s.logf)
+// settleCardOutbox credits queued pushes from the hub's final replay answers once by notification ID. A write error
+// leaves both storage and memory unchanged so the outbox hand-over retries before removing the items.
+func (s *Service) settleCardOutbox(ctx context.Context, results []assistantwire.OutboxNotificationResult) error {
+	return s.cards.SettleOutbox(ctx, s.cardStore(), time.Now().In(s.location(ctx)), results, s.logf)
 }
 
 // cardStore is the database the counts are kept in, nil for none.

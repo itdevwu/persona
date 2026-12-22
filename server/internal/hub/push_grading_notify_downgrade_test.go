@@ -364,3 +364,49 @@ func TestPushGradingNotifyUserSubscribedOmittedVsExplicitP1(t *testing.T) {
 		t.Fatalf("subscribed explicit P1: out=%+v attempts=%d, want held %q", outP1, *attempts, interceptReasonP1)
 	}
 }
+
+// With actions.P1=push, a current manager's explicit UnverifiedP0 marker is still hard-held by the hub, while an
+// unmarked server urgent_call P0 (GateClass=urgent) continues to ring as urgent.
+func TestPushGradingUnverifiedP0MarkerHardHeldWhenP1Pushes(t *testing.T) {
+	h, f := gradingHub(t)
+	mainGradingProfile(h)
+	ctx := context.Background()
+	base := parseGradingTestConfig(t, `{"version":1,"enabled":true,"actions":{"P1":"push"}}`, false)
+	if err := writePushGradingBase(ctx, h.push.store, base); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.push.setPushGrading(ctx, true); err != nil {
+		t.Fatal(err)
+	}
+	attempts := gradingAttempts(h)
+
+	unverified := gradingNotifyUserPush("main-conv", assistantwire.LevelP1)
+	unverified.ID = "ntf_marked_unverified_p0"
+	unverified.GateClass = assistantwire.PushGateSilent
+	unverified.UnverifiedP0 = true
+	out, err := h.deliverPushFrom(assistantwire.AssistantID, unverified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := heldOf(out); held != assistantwire.PushHeldDecisionGate {
+		t.Fatalf("explicit unverified P0 held reason = %q, want %q", held, assistantwire.PushHeldDecisionGate)
+	}
+	if *attempts != 0 {
+		t.Fatalf("explicit unverified P0 dispatched %d pushes, want 0", *attempts)
+	}
+
+	urgentCall := gradingNotifyUserPush("main-conv", assistantwire.LevelP0)
+	urgentCall.ID = "ntf_urgent_call"
+	urgentCall.GateClass = assistantwire.PushGateUrgent
+	out, err = h.deliverPushFrom(assistantwire.AssistantID, urgentCall)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if held := heldOf(out); held != "" {
+		t.Fatalf("urgent_call P0 held reason = %q, want allowed", held)
+	}
+	if *attempts != 1 {
+		t.Fatalf("urgent_call attempts = %d, want 1", *attempts)
+	}
+	f.calls(t, 1)
+}
