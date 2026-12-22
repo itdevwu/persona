@@ -614,7 +614,7 @@
       "surface": "conversation-row",
       "adapter": "loom",
       "binding": {
-        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["RecentRow"]}
+        "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom": {"bindings": ["ConversationRow"]}
       }
     },
     {
