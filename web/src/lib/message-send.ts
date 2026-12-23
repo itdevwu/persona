@@ -6,7 +6,7 @@ import { BASE } from "./base";
 import { activityOf } from "./format";
 import { MANAGER_HEADER, managerHeaderFor, onManagerChoice, shownManager } from "./manager-choice";
 import type { Item, Session } from "./types";
-import { sameMessage } from "./echo";
+import { normalizeWords, sameMessage, sameWords } from "./echo";
 import { timeNs } from "./times";
 
 interface FeedbackDeps {
@@ -23,7 +23,7 @@ export type SendFeedback = "sending" | "processing" | "unknown" | "";
 type Phase = "sending" | "processing" | "delivered" | "failed" | "unknown";
 interface Flight {
   mid: string; sid: string; id: string; scope: string; phase: Phase; feedback: SendFeedback;
-  at?: string; echoed?: boolean; queuedAccepted?: boolean; settled?: boolean; stopped?: boolean; handoff?: boolean; retry?: boolean; retired?: boolean; text?: string;
+  at?: string; echoed?: boolean; queuedAccepted?: boolean; settled?: boolean; stopped?: boolean; handoff?: boolean; retry?: boolean; retired?: boolean; text?: string; hasImages?: boolean;
   since?: string; state?: string; failure?: string; work?: string; baseSeq?: number; queued: string[]; timer?: ReturnType<typeof setTimeout>;
 }
 const observed = new Map<string, { scope: string; mid: string; sid: string; seq: number; done: boolean; wentIn?: boolean }>();
@@ -66,6 +66,15 @@ function wait(e: Flight) {
   e.timer = setTimeout(() => {
     if (!current(e) || !e.feedback) return;
     if (e.echoed) { e.settled = true; end(e); publish(); return; }
+    const row = deps.getSession(e.mid, e.sid);
+    const state = row ? activityOf(row) : undefined;
+    if (e.phase === "delivered" && (state === "working" || state === "needs_you")) {
+      e.settled = true;
+      end(e);
+      reconcile(e);
+      publish();
+      return;
+    }
     e.feedback = "unknown";
     reconcile(e); // read the transcript; never retry a message on the strength of a receipt
     publish();
@@ -92,13 +101,14 @@ function create(mid: string, sid: string, id: string, old = flights.get(key(mid,
  *  declares it, and a page whose socket is down has no client_hello to go by. */
 const SEND_HEADERS = { "X-Persona-Features": "agent_message_hold" };
 /** Capture the request owner before queuing, so quiet retries cannot move to another login or manager. */
-export function beginMessageSend(mid: string, sid: string, id: string, text?: string) {
+export function beginMessageSend(mid: string, sid: string, id: string, text?: string, opts?: { hasImages?: boolean }) {
   listenOwners();
   const k = key(mid, sid, id), previous = requests.get(k) ?? flights.get(k);
   if (previous) previous.retired = true;
   const e = create(mid, sid, id, flights.get(k) ?? previous);
   requests.set(k, e);
   e.text = text;
+  e.hasImages = Boolean(opts?.hasImages);
   wait(e);
   publish(); // local Sending precedes network and outbox work
   reconcile(e, true); // the target must be subscribed before POST, including sends from another page
@@ -243,8 +253,33 @@ export function messageFeedback(mid: string, sid: string, id?: string, exclude?:
   for (const e of entries) if (e && e.mid === mid && e.sid === sid && !exclude?.has(e.id) && current(e)) feedback = e.feedback || feedback || "";
   return feedback;
 }
+export function messageFeedbackDelivered(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>): boolean {
+  const entries = id !== undefined ? [flights.get(key(mid, sid, id))] : flights.values();
+  let delivered = false;
+  for (const e of entries) if (e && e.mid === mid && e.sid === sid && !exclude?.has(e.id) && current(e) && e.feedback) delivered = e.phase === "delivered";
+  return delivered;
+}
 export function useMessageFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
   return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedback(mid, sid, id, exclude), () => undefined);
+}
+export function useMessageFeedbackDelivered(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
+  return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedbackDelivered(mid, sid, id, exclude), () => false);
+}
+const ATTACHED_IMAGE_RE = /<attached_images>[\s\S]*?<\/attached_images>|\[Image #\d+\]/;
+function matchesUntaggedInput(e: Flight, item: Item): boolean {
+  if (e.baseSeq === undefined || item.seq <= e.baseSeq) return false;
+  if (item.role !== "user" || item.queued || item.withdrawn || item.injected || item.source || item.from) return false;
+  if (e.hasImages) {
+    if (item.kind === "image") return true;
+    if (item.kind === "text") {
+      const text = item.text ?? "";
+      const expected = e.text ?? "";
+      if (normalizeWords(expected)) return sameMessage(text, expected) || sameWords(text, expected);
+      return ATTACHED_IMAGE_RE.test(text) && !normalizeWords(text);
+    }
+    return false;
+  }
+  return Boolean(e.text) && item.kind === "text" && sameMessage(item.text ?? "", e.text!);
 }
 export function observeMessageItems(mid: string, sid: string, items: Item[]) {
   const owner = scope();
@@ -270,8 +305,22 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
   while (observed.size > 256) observed.delete(observed.keys().next().value!);
   let changed = false;
   for (const e of flights.values()) {
-    const input = e.text && e.baseSeq !== undefined ? items.find(i => i.seq > e.baseSeq! && i.role === "user" && i.kind === "text" && sameMessage(i.text ?? "", e.text!)) : undefined;
-    if (current(e) && e.mid === mid && e.sid === sid && e.feedback && (scopedObservation(key(mid, sid, e.id), owner)?.done || (e.state !== "working" && input && assistant > input.seq))) { e.settled = true; end(e); changed = true; }
+    if (!current(e) || e.mid !== mid || e.sid !== sid || !e.feedback) continue;
+    const input = items.find((i) => matchesUntaggedInput(e, i));
+    if (input && !e.echoed) {
+      e.echoed = true;
+      e.handoff = false;
+      changed = true;
+    }
+    if (scopedObservation(key(mid, sid, e.id), owner)?.done || (input && assistant > input.seq && (e.state !== "working" || e.hasImages))) {
+      e.settled = true;
+      end(e);
+      changed = true;
+    } else if (input && e.feedback === "unknown") {
+      e.feedback = "processing";
+      wait(e);
+      changed = true;
+    }
   }
   if (changed) publish();
 }
@@ -313,7 +362,7 @@ function handoffAuthority() {
     const queued = !e.handoff && !e.echoed && e.text && (row.queued ?? []).filter(q => sameMessage(q, e.text!)).length > e.queued.filter(q => sameMessage(q, e.text!)).length;
     if (queued) { end(e); changed = true; continue; }
     const fresh = e.state !== "working" && (row.state_since !== e.since || state !== e.state);
-    const executing = (fresh || (!e.handoff && e.phase === "delivered") || e.echoed) && (state === "working" || state === "needs_you");
+    const executing = (fresh || ((!e.handoff || e.feedback === "unknown") && e.phase === "delivered") || e.echoed) && (state === "working" || state === "needs_you");
     const completed = (e.handoff || e.state !== "working") && ((row.work?.phase === "done" && e.work !== "done") || (row.failure_reason && row.failure_reason !== e.failure) || ((e.handoff || fresh) && (state === "offline" || state === "unread")));
     if (executing || completed) { e.settled = true; end(e); changed = true; }
   }

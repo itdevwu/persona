@@ -6,7 +6,8 @@ import { conversationDeleted, conversationKeyDeleted, onConversationDeleted } fr
 // those that fails comes here (keepFailed), so its words stay in the chat and not in the box, as in the apps (#1122).
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
-import { api, ApiError, credentialOwner, errorText, getToken, isWriteBlockedByCompat, onCredentialChange, sessionPath } from "./api";
+import { api, ApiError, credentialOwner, errorText, getToken, isEdgeAuthError, isWriteBlockedByCompat, onCredentialChange, sessionPath } from "./api";
+import { EDGE_AUTH_ERROR_CODE } from "./edge-auth";
 import { conversationKey } from "./assistant-chat";
 import { showLauncherNote } from "./assistant-start";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
@@ -323,6 +324,11 @@ function failedWith(err: unknown): FailureDetails & Pick<OutboxEntry, "state" | 
  *  why, "Retry" and "Delete", where it was sent; the box stays empty (#1122). */
 export function keepFailed(mid: string, sid: string, sent: Pick<OutboxEntry, "id" | "text" | "images" | "at" | "launcher" | "model" | "editGroupId" | "reuseImagesFromItemId" | "afterRewind">, err: unknown) {
   const key = outboxKey(mid, sid);
+  if (isEdgeAuthError(err)) {
+    write(key, list(key).filter((e) => e.id !== sent.id));
+    forgetOutgoing(key, sent.id);
+    return;
+  }
   write(key, [...list(key).filter((e) => e.id !== sent.id), { ...sent, ...failedWith(err) }]);
 }
 
@@ -373,6 +379,10 @@ const lastRestore = new Map<string, { revision: number; entries: OutboxEntry[] |
  *  only as long as the page. */
 export function keepOutgoing(key: string, e: Outgoing) {
   if (conversationKeyDeleted(key)) return;
+  if (e.state === "failed" && e.code === EDGE_AUTH_ERROR_CODE) {
+    forgetOutgoing(key, e.id);
+    return;
+  }
   keptRevision++;
   const hasText = Boolean(e.text.trim());
   const hasImages = e.images.length > 0;
@@ -566,7 +576,7 @@ export function relayNotice(reply?: DeliveryReply): string | undefined {
   return undefined;
 }
 
-async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text)): Promise<boolean> {
+async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0 })): Promise<boolean> {
   const key = outboxKey(mid, sid);
   try {
     // stays sending through a gap (a hub restart); the client_msg_id is the op id
@@ -606,11 +616,18 @@ async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: st
     if (relayed) toast(relayed, "info");
     return true;
   } catch (err) {
+    if (flight.current() && flight.echoed()) return true;
+    if (isEdgeAuthError(err)) {
+      if (flight.current()) flight.finish("failed");
+      write(key, list(key).filter((x) => x.id !== e.id));
+      forgetOutgoing(key, e.id);
+      toast(failureText(err), "error");
+      return false;
+    }
     if (!flight.current()) {
       if (list(key).includes(e)) keepFailed(mid, sid, e, err);
       return false;
     }
-    if (flight.echoed()) return true;
     flight.finish("failed");
     update(key, e.id, failedWith(err));
     return false;
@@ -628,7 +645,7 @@ export function sendToSession(mid: string, sid: string, out: { text: string; ima
 export function queueToSession(mid: string, sid: string, out: { text: string; images?: OutboxImage[] }, opts: { launcher?: string; model?: string } = {}): { id: string; sent: Promise<boolean> } {
   const key = outboxKey(mid, sid);
   const e: OutboxEntry = { id: uuid(), text: out.text, images: out.images ?? [], at: Date.now(), state: "sending", launcher: opts.launcher, model: opts.model };
-  const flight = beginMessageSend(mid, sid, e.id, e.text);
+  const flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0 });
   noteWritten(e.id, e.at);
   write(key, [...list(key), e]);
   return { id: e.id, sent: deliver(mid, sid, e, undefined, flight) };
@@ -852,7 +869,7 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   // A gap the hub never answered is retried with the same id (the hub does it at most once). A definite answer stays
   // on the old receipt, so this ordinary Retry is a new operation.
   const next: OutboxEntry = { ...e, ...clearFailure, id: e.newId ? uuid() : e.id, newId: false, state: "sending", acceptedAt: undefined, at: Date.now() };
-  const flight = beginMessageSend(mid, sid, next.id, next.text);
+  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0 });
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));
   return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight) };

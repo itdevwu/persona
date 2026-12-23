@@ -34,6 +34,7 @@ vi.mock("./store", () => {
   };
 });
 vi.mock("./router", () => ({ navigate: vi.fn() }));
+vi.mock("./edge-auth", async (actual) => ({ ...(await actual<typeof import("./edge-auth")>()), reloadForSignIn: vi.fn(() => true) }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
 import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
@@ -41,6 +42,7 @@ import { askPersona as askPersonaLoaded, askPersonaOfWithContext } from "./ask-p
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
 import { ApiError, credentialOwner, setPairedToken, setToken } from "./api";
+import { reloadForSignIn } from "./edge-auth";
 import { pickedLauncher, pickedModel, pickLauncher, pickModel } from "./assistant-chat";
 import { chooseManager, resetManagerChoice } from "./manager-choice";
 import { navigate } from "./router";
@@ -1446,6 +1448,38 @@ describe("messages kept across a reload", () => {
     setPairedToken("test");
     restoreOutbox("m", "s");
     expect(outbox()["m/s"]).toMatchObject([{ id, state: "failed" }]);
+  });
+
+  it.each([
+    { label: "302 redirect", reply: () => new Response(null, { status: 302 }) },
+    { label: "511 HTML auth refusal", reply: () => new Response("<html>sign in</html>", { status: 511, headers: { "Content-Type": "text/html" } }) },
+  ])("does not persist a red failed outbox bubble across reload on edge auth $label", async ({ reply }) => {
+    setPairedToken("test");
+    vi.mocked(reloadForSignIn).mockClear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply()));
+    const ok = await sendToSession("m", "s", { text: "check status after login" });
+    expect(ok).toBe(false);
+    expect(reloadForSignIn).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith(t("lib-api.edge_auth_expired"), "error");
+    expect(outbox()["m/s"] ?? []).toEqual([]);
+    expect([...store.keys()].filter((k) => k.startsWith("outbox-msg:m/s/"))).toEqual([]);
+
+    reload();
+    restoreOutbox("m", "s");
+    expect(outbox()["m/s"]).toBeUndefined();
+  });
+
+  it("drops pre-saved outgoing entries when keepFailed or keepOutgoing receives edge_auth_required", () => {
+    const key = "m/s";
+    keepOutgoing(key, { id: "edge-1", text: "draft words", images: [], at: Date.now(), state: "sending" });
+    expect(store.has("outbox-msg:m/s/edge-1")).toBe(true);
+
+    keepFailed("m", "s", { id: "edge-1", text: "draft words", images: [], at: Date.now() }, new ApiError(302, t("lib-api.edge_auth_expired"), { code: "edge_auth_required", reloading: true }, false));
+    expect(outbox()[key] ?? []).toEqual([]);
+    expect(store.has("outbox-msg:m/s/edge-1")).toBe(false);
+
+    keepOutgoing(key, { id: "edge-2", text: "never persist", images: [], at: Date.now(), state: "failed", code: "edge_auth_required" });
+    expect(store.has("outbox-msg:m/s/edge-2")).toBe(false);
   });
 });
 

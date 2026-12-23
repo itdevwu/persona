@@ -12,7 +12,7 @@ import { decisionLaterKey } from "../../../lib/assistant-entries";
 import { usePromptCacheExpired } from "../../../lib/prompt-cache";
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { api, ApiError, errorText, sessionPath } from "../../../lib/api";
+import { api, ApiError, errorText, isEdgeAuthError, sessionPath } from "../../../lib/api";
 import type { TextAnchor } from "../../../lib/comments";
 import { attentionReason, copyableSessionId, externalLink, failureReason, isStoppedAgent, resumeCommand, sessionCan, sessionCanRename, sessionDisplayTab, sessionHasRenameTitle, sessionMenuActions, sourceSubtitle, sessionTitle, sessionTitleDetail, shortPath, activityOf, stateOf, tabLabel, uuid, viewOf } from "../../../lib/format";
 import { useHerdrTabName } from "../../../lib/agents-display";
@@ -57,12 +57,12 @@ import { lazyPage } from "../../../lib/lazy-page";
 import { acceptOutgoing, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../../lib/outbox";
 import { effectiveRequestedModel } from "../../../lib/model-change";
 import { apiOp } from "../../../lib/ops";
-import { beginMessageSend, markMessageQueued, messageWentIn, observeMessageItems, resumeMessageHandoff, settleMessageEcho, settleMessageWithdrawn, useMessageFeedback } from "../../../lib/message-send";
+import { beginMessageSend, markMessageQueued, messageWentIn, observeMessageItems, resumeMessageHandoff, settleMessageEcho, settleMessageWithdrawn, useMessageFeedback, useMessageFeedbackDelivered } from "../../../lib/message-send";
 import { claimRestore, noteOwnSend, withdrawnOwnSend } from "../../../lib/own-sends";
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../../lib/assistant-chat";
 import { splitSkillDraft } from "../../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../../lib/todos";
-import { sendDraft, type CommentImagePicker } from "../../../lib/drafts";
+import { sendDraft, storeDraft, storedPageDraft, type CommentImagePicker } from "../../../lib/drafts";
 import { backgroundSource, projectChatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, savedReply, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../../lib/turns";
 import { collectBlockedReviewIds } from "../../../lib/internal-card-review";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../../lib/background-fold";
@@ -196,6 +196,7 @@ import type { IndexedJump } from "../../chat/ChatNavRail";
 import { useChatScrollbar } from "../../chat/useChatScrollbar";
 import { ChatLineView, closedRecap, closeRecap, dismissedError, dismissError, ErrorBanner, errorKey, OpenRecapLine } from "../../chat/Lines";
 import { ItemsLoadErrorHint, ItemsLoadErrorNotice } from "../../chat/ItemsLoadErrorNotice";
+import { DeliveryStatusRow } from "../../chat/DeliveryStatusRow";
 import { useTranscript } from "../../chat/useTranscript";
 import { DIRECTION_CLEAR_FEATURE, useDirectionClear } from "../../chat/useDirectionClear";
 import { useTranscriptWindow } from "../../chat/useTranscriptWindow";
@@ -997,6 +998,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   );
   const feedbackExclude = inQueue.size ? inQueue : undefined;
   const sendFeedback = useMessageFeedback(mid, sid, undefined, feedbackExclude);
+  const sendFeedbackDelivered = useMessageFeedbackDelivered(mid, sid, undefined, feedbackExclude);
   const queueMemory = useRef<QueueSnapshot>(undefined);
   const hasQueue = Boolean(session?.queued?.length || optimisticQueue.length);
   useLayoutEffect(() => {
@@ -2657,7 +2659,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         noteOwnSend(`${mid}/${sid}`, id, out);
         setPinSendEpoch((n) => n + 1);
       }
-      const flight = beginMessageSend(mid, sid, id, out.text);
+      const flight = beginMessageSend(mid, sid, id, out.text, { hasImages: out.images.length > 0 });
       const controlOrEdit = Boolean(out.edit || meta?.afterRewind) ||
         (out.images.length === 0 && /^\/(compact|exit|quit)$/.test(out.text.trim()));
       const initialPlan = followUpSendPlan(row, {
@@ -2795,6 +2797,15 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           return true;
         }
         setPending((ps) => ps.filter((x) => x.id !== id));
+        // An upstream sign-in interception is not a hub outage and must not leave a red failed bubble across reload.
+        // Drop the outgoing record, preserve the normal draft text immediately, and let the composer restore its box.
+        if (isEdgeAuthError(e)) {
+          forgetOutgoing(key, id);
+          const recovered = parseUserText(out.text).text;
+          if (recovered.trim() && !storedPageDraft(draftKey).trim()) storeDraft(draftKey, recovered);
+          toast(errorText(e), "error");
+          return false;
+        }
         // an edit's send the node did not take (#4605): nothing went, so the words go back into the box with the node's
         // reason (a draft in Claude's box…), not into a failed bubble whose Retry would send them without the rewind's care.
         // So does a message that was to carry out a switch to another launcher first (#5035, `switch_*`: the launcher
@@ -3419,7 +3430,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
   const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
   const feedbackOwnedByLive = Boolean(liveSeg);
-  const sendFeedbackShown = sendFeedback === "unknown" ? sendFeedback : feedbackOwnedByLive ? "" : sendFeedback;
+  const suppressUnknownFeedback = feedbackOwnedByLive || (state === "working" && sendFeedbackDelivered);
+  const sendFeedbackShown = sendFeedback === "unknown"
+    ? (suppressUnknownFeedback ? "" : sendFeedback)
+    : feedbackOwnedByLive ? "" : sendFeedback;
   const hasFeedback = Boolean(
     (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||
     (sendFeedback !== undefined ? Boolean(sendFeedbackShown) : (!feedbackOwnedByLive && (postingPending || acceptedPending || outbox.some((e) => e.state === "sending") || (starting && outgoing > 0)))),
@@ -5593,7 +5607,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {!detached && !viewingHistory && !loadingChat && !pendingReply && (hasFeedback || processing) && (
               <div className="flex items-center gap-2.5" data-message-feedback={sendFeedbackShown || (feedbackProcessing ? "processing" : "sending")}>
                 {sendFeedbackShown === "unknown" ? (
-                  <span role="status" className="text-ink-3">{t("lib-outbox.delivery_unknown")}</span>
+                  <DeliveryStatusRow delivered={sendFeedbackDelivered} retrying={itemsRetrying} onRetry={retryItems} />
                 ) : (
                   <TurnStatusCapsule
                     mode={turnMode}

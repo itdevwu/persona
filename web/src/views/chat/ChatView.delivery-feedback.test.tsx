@@ -1,0 +1,260 @@
+// @vitest-environment jsdom
+import { act, useEffect, useReducer } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Outgoing } from "../shell/chat/Composer";
+import type { Item, Session } from "../../lib/types";
+
+vi.hoisted(() => {
+  const g = globalThis as Record<string, unknown>;
+  g.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+  g.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  g.IntersectionObserver = class { observe() {} unobserve() {} disconnect() {} takeRecords() { return []; } };
+});
+
+vi.mock("../../lib/edge-auth", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/edge-auth")>(),
+  reloadForSignIn: vi.fn(() => true),
+}));
+
+const captured = vi.hoisted(() => ({
+  onSend: undefined as ((out: Outgoing) => Promise<boolean>) | undefined,
+  session: { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", state: "idle", status: "idle" } as Session | undefined,
+}));
+
+vi.mock("../shell/chat/Composer", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shell/chat/Composer")>(),
+  Composer: ({ onSend, top }: { onSend: (out: Outgoing) => Promise<boolean>; top?: React.ReactNode }) => {
+    captured.onSend = onSend;
+    return top ?? null;
+  },
+}));
+
+const transcript = vi.hoisted(() => ({
+  items: [] as Item[],
+  loading: false,
+  firstRead: true,
+  error: "",
+  hasMore: false,
+  streaming: "",
+  reloading: false,
+  retrying: false,
+  reload: vi.fn(),
+  history: undefined as string | undefined,
+  clearFloorSeq: undefined as number | undefined,
+}));
+vi.mock("./useTranscript", () => ({ useTranscript: () => transcript }));
+
+vi.mock("../../lib/store", async (importOriginal) => {
+  const store = await importOriginal<typeof import("../../lib/store")>();
+  return {
+    ...store,
+    getSession: () => captured.session,
+    useStore: <T,>(select: (s: ReturnType<typeof store.getState>) => T) => {
+      const [, changed] = useReducer((n: number) => n + 1, 0);
+      useEffect(() => store.subscribe(changed), []);
+      return select({
+        ...store.getState(),
+        conn: "online" as const,
+        sessions: { hub: captured.session ? [captured.session] : [] },
+      });
+    },
+  };
+});
+
+vi.mock("../../lib/panel", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/panel")>(),
+  usePanel: () => null,
+}));
+const sessionRoute = { name: "session", mid: "hub", sid: "c1" } as const;
+vi.mock("../../lib/router", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../lib/router")>(),
+  useRoute: () => sessionRoute,
+}));
+vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }) }));
+vi.mock("../assistant/AssistantChat", () => ({
+  AssistantFace: () => null,
+  CompactionStrip: () => null,
+  useAssistantMenu: () => ({ items: [], dialogs: null }),
+}));
+vi.mock("../assistant/Tasks", () => ({
+  DayLine: () => null,
+  FeedLineView: () => null,
+  QuickResultCard: () => null,
+  RouteChip: () => null,
+  AssistantActionBar: () => null,
+}));
+vi.mock("../../ui/atoms", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../../ui/atoms")>(),
+  toast: vi.fn(),
+}));
+
+const { ChatView } = await import("../shell/chat/ChatView");
+const { toast } = await import("../../ui/atoms");
+const { t } = await import("../../i18n");
+const { reloadForSignIn } = await import("../../lib/edge-auth");
+const { setToken } = await import("../../lib/api");
+const { applyCompleteSessions, getSession, onHubEvent, send, setOutbox, subscribe } = await import("../../lib/store");
+const { outboxKey, resetOutboxClaimsForTests, resetRestoredForTests } = await import("../../lib/outbox");
+const { beginMessageSend, configureMessageFeedback, receiveMessageSend, resetMessageFeedback } = await import("../../lib/message-send");
+
+configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllowed: () => true });
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "Content-Type": "application/json" } });
+let host: HTMLDivElement;
+let root: Root;
+
+const flush = async () => {
+  for (let i = 0; i < 6; i++) await act(async () => { await Promise.resolve(); });
+};
+
+beforeEach(() => {
+  localStorage.clear();
+  sessionStorage.clear();
+  setToken("synthetic-token");
+  resetMessageFeedback();
+  resetOutboxClaimsForTests();
+  resetRestoredForTests();
+  setOutbox(outboxKey("hub", "c1"), []);
+  vi.mocked(toast).mockClear();
+  vi.mocked(reloadForSignIn).mockClear();
+  transcript.items = [];
+  transcript.streaming = "";
+  transcript.reloading = false;
+  transcript.retrying = false;
+  transcript.reload.mockClear();
+  captured.onSend = undefined;
+  captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", state: "idle", status: "idle" } as Session;
+  applyCompleteSessions([captured.session]);
+  vi.stubGlobal("fetch", vi.fn(() => Promise.resolve(json({}))));
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  setToken("");
+});
+
+describe("ChatView edge auth interception and delivery feedback", () => {
+  it.each([
+    { label: "302 redirect", reply: () => new Response(null, { status: 302 }) },
+    { label: "511 auth page", reply: () => new Response("<html>sign in</html>", { status: 511, headers: { "Content-Type": "text/html" } }) },
+  ])("handles edge auth $label without persisting a red failed bubble while preserving the draft", async ({ reply }) => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) =>
+      String(input).endsWith("/messages") ? Promise.resolve(reply()) : Promise.resolve(json({}))));
+
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    let ok!: boolean;
+    await act(async () => {
+      ok = await captured.onSend!({ text: "Keep this unsent draft", images: [] });
+    });
+    await flush();
+
+    expect(ok).toBe(false);
+    expect(reloadForSignIn).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith(t("lib-api.edge_auth_expired"), "error");
+    expect(host.querySelector("[data-outbox]")).toBeNull();
+    expect(Object.keys(localStorage).filter((k) => k.startsWith("outbox-msg:"))).toEqual([]);
+    expect(localStorage.getItem("draft:hub/c1")).toBe("Keep this unsent draft");
+  });
+
+  it("does not override active live streaming output with an unknown delivery banner", async () => {
+    vi.useFakeTimers();
+    transcript.items = [
+      { id: "u1", seq: 1, role: "user", kind: "text", text: "Please summarize" },
+    ];
+    transcript.streaming = "Streaming answer in progress";
+    captured.session = { machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code", state: "working", status: "working" } as Session;
+    applyCompleteSessions([captured.session]);
+
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    act(() => {
+      beginMessageSend("hub", "c1", "m-live", "Please summarize");
+      receiveMessageSend({ machine_id: "hub", session_id: "c1", client_msg_id: "m-live", state: "unknown", at: "2026-11-12T10:00:00Z" });
+    });
+    await flush();
+
+    expect(host.querySelector('[data-message-feedback="unknown"]')).toBeNull();
+    expect(host.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
+  });
+
+  it("does not show an unknown banner when the session is working and HTTP 200 OK already succeeded", async () => {
+    vi.useFakeTimers();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    const flight = beginMessageSend("hub", "c1", "m-delivered-working", "Run the check");
+    act(() => {
+      flight.finish("delivered");
+      vi.advanceTimersByTime(60_000);
+    });
+    await flush();
+    expect(host.querySelector('[data-message-feedback="unknown"]')).not.toBeNull();
+
+    // Once the session is working, the already-delivered turn must not keep showing an unknown alarm.
+    captured.session = { ...captured.session!, state: "working", status: "working" } as Session;
+    act(() => applyCompleteSessions([captured.session!]));
+    await flush();
+    expect(host.querySelector('[data-message-feedback="unknown"]')).toBeNull();
+  });
+
+  it("shows accurate delivered-waiting copy and a real Refresh button that reloads items", async () => {
+    vi.useFakeTimers();
+    const onRefresh = vi.fn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant onRefresh={onRefresh} />));
+    await flush();
+
+    const flight = beginMessageSend("hub", "c1", "m-quiet", "Waiting for echo");
+    act(() => {
+      flight.finish("delivered");
+      vi.advanceTimersByTime(60_000);
+    });
+    await flush();
+
+    const row = host.querySelector('[data-message-feedback="unknown"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain(t("chat-chatview.delivery_waiting_echo"));
+    expect(row?.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
+
+    const refresh = host.querySelector<HTMLButtonElement>('[data-testid="delivery-feedback-refresh"]');
+    expect(refresh).not.toBeNull();
+    expect(refresh?.textContent).toBe(t("chat-chatview.delivery_refresh"));
+
+    act(() => refresh!.click());
+    expect(transcript.reload).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows unconfirmed-refresh copy with Refresh button for an explicit hub unknown receipt", async () => {
+    const onRefresh = vi.fn();
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant onRefresh={onRefresh} />));
+    await flush();
+
+    act(() => {
+      beginMessageSend("hub", "c1", "m-hub-unknown", "Uncertain send");
+      receiveMessageSend({ machine_id: "hub", session_id: "c1", client_msg_id: "m-hub-unknown", state: "unknown", at: "2026-11-12T10:00:00Z" });
+    });
+    await flush();
+
+    const row = host.querySelector('[data-message-feedback="unknown"]');
+    expect(row).not.toBeNull();
+    expect(row?.textContent).toContain(t("chat-chatview.delivery_unconfirmed_refresh"));
+    expect(row?.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
+
+    const refresh = host.querySelector<HTMLButtonElement>('[data-testid="delivery-feedback-refresh"]');
+    expect(refresh).not.toBeNull();
+    act(() => refresh!.click());
+    expect(transcript.reload).toHaveBeenCalledTimes(1);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+});

@@ -8,6 +8,7 @@ import { contentTypeEssence } from "./error-hook";
 import { restoreImportLink } from "./import-link";
 
 export const RELOAD_GUARD_MS = 60_000;
+export const EDGE_AUTH_ERROR_CODE = "edge_auth_required";
 const KEY = "persona.edge-reload";
 export const HUB_AUTH_HEADER = "X-Persona-Auth";
 const HUB_AUTH_REJECTED = "rejected";
