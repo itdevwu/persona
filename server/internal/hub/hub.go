@@ -871,7 +871,7 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 		wireCall["autonomous"] = true
 	}
 	c.sendJSON(wireCall)
-	wait, confirmed := phoneCallWait, phoneConfirmedTools[name]
+	wait, confirmed := phoneCallWait, phoneConfirmedTools[name] || name == phonePlaylistTool
 	if confirmed {
 		wait = phoneConfirmWait
 	}
@@ -901,8 +901,12 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 	case <-ctx.Done():
 		if confirmed {
 			return proto.TextResult("Timed out waiting for the user to approve this on the phone. The approval may still be "+
-				"open there, or the change may already be saved: check first (list the events / reminders / alarms / contacts) "+
-				"and do not just call it again.", true)
+				"open there, or the change may already be saved: check first (list the events / reminders / alarms / contacts, or "+
+				"ask the user about a playlist) and do not just call it again.", true)
+		}
+		if phoneMediaActs(name, args) {
+			return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?). It may have been done "+
+				"already: check what is playing first (phone_media_control with action status) and do not just call it again.", true)
 		}
 		return proto.TextResult("Timed out waiting for the iPhone (is the Persona app still open?).", true)
 	}
@@ -916,6 +920,21 @@ var (
 	phoneCallWait    = 2 * time.Minute
 	phoneConfirmWait = 30 * time.Minute
 )
+
+// phonePlaylistTool asks on a card too, so it gets phoneConfirmWait (#38337): a playlist approved after a short wait was
+// still made, and made again when the agent asked again. It is not one of phoneConfirmedTools, which may also run
+// without a card under full autonomy and be queued for a phone that is away: a playlist does neither.
+const phonePlaylistTool = "phone_music_create_playlist"
+
+// phoneMediaActs says whether a call changes what plays (play, pause, next, previous) and does not only read it: past
+// its wait it may have been done, and "next" done again skips two songs (#38337).
+func phoneMediaActs(name string, args json.RawMessage) bool {
+	var in struct {
+		Action string `json:"action"`
+	}
+	_ = json.Unmarshal(args, &in)
+	return name == "phone_media_play" || name == "phone_media_control" && in.Action != "status"
+}
 
 // phoneConfirmedTools are the phone's tools that wait for the user before they finish (docs/apple/phone-tools.md
 // "Confirmation flow"): writes approved on a card, and the ones the user finishes in a system sheet (a message they

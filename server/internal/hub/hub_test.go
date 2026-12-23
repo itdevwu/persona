@@ -620,6 +620,41 @@ func TestCallPhoneWaitsForApproval(t *testing.T) {
 	}
 }
 
+// A media call that got no answer may have been done: the agent is told to check what plays before calling again, and
+// a playlist's card is waited for as long as any other (#38337). Reading what plays says nothing of the sort.
+func TestCallPhoneMediaTimeouts(t *testing.T) {
+	h := newTestHub(t)
+	saved, savedConfirm := phoneCallWait, phoneConfirmWait
+	phoneCallWait, phoneConfirmWait = 30*time.Millisecond, 300*time.Millisecond
+	t.Cleanup(func() { phoneCallWait, phoneConfirmWait = saved, savedConfirm })
+	phone := &client{hub: h, device: "credential-ios", role: roleFull, out: make(chan []byte, 8)}
+	addTestClient(h, phone)
+	h.onClientMessage(t.Context(), phone, []byte(`{"type":"register_phone","tools":[{"name":"phone_media_play"},{"name":"phone_media_control"},{"name":"phone_music_create_playlist"}]}`))
+	for _, tc := range []struct {
+		name, args, want string
+		acted, waits     bool
+	}{
+		{"phone_media_play", `{"query":"x"}`, "action status", true, false},
+		{"phone_media_control", `{"action":"next"}`, "action status", true, false},
+		{"phone_media_control", `{"action":"status"}`, "Timed out waiting for the iPhone", false, false},
+		{"phone_music_create_playlist", `{"name":"x"}`, "approval may still be", true, true},
+	} {
+		began := time.Now()
+		r := h.callPhone(t.Context(), tc.name, json.RawMessage(tc.args))
+		text := textOf(r)
+		if !r.IsError || !strings.Contains(text, tc.want) || strings.Contains(text, "do not just call it again") != tc.acted {
+			t.Errorf("%s %s = %q", tc.name, tc.args, text)
+		}
+		if waited := time.Since(began) >= phoneConfirmWait; waited != tc.waits {
+			t.Errorf("%s waited for the user: %v, want %v", tc.name, waited, tc.waits)
+		}
+		<-phone.out
+	}
+	if phoneToolAutonomousEligible(phonePlaylistTool, nil) {
+		t.Error("the longer wait made a playlist run without its card")
+	}
+}
+
 // Every phone tool that waits for the user (an approval card, or a system sheet the user finishes) gets the long wait;
 // a plain read or a tool that only opens another app does not (#2276–#2286).
 func TestPhoneToolsThatWaitForTheUser(t *testing.T) {
