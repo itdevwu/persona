@@ -2,6 +2,8 @@
 
 - Check quota against the model the relay will actually run (#38746). A refusal before the node write
   must preserve the reset time in both the relay queue and the pending signals that need revalidation.
+  Match family limits against the launcher's cached aliases in both the last turn and shared health.
+  A managed model ID can omit its tier name (#39409).
   Test a busy process too. It can otherwise accept the message using its previous model.
 
 - Test the Codex policy before the approval callback as well as the callback itself (#38497).

@@ -94,8 +94,6 @@ import { workspaceLab } from "../../../lib/labs";
 import { locateInSidebar, sidebarLocateTarget, type SidebarLocateTarget } from "../../../lib/sidebar-api";
 import { HOME_FEATURE } from "../../../lib/shell-entry";
 const ArchivedNotice = lazy(() => import("../../../ui/ArchivedNotice"));
-// The direction question outline (#38708): pinned above a direction's (or the main) conversation; closed, a slim bar reopens it.
-const PinnedOutline = lazyPage(() => import("../../../pages/direction-outline/PinnedOutline").then((m) => m.PinnedOutline));
 const TakeoverAction = lazy(() => import("../../chat/TakeoverAction"));
 const ClosedTaskNotice = lazy(() => import("../../chat/ClosedTaskNotice"));
 // Put in terminal on a reply's shell code blocks (ui/code-terminal.ts): its own chunk, loaded once one is drawn
@@ -752,6 +750,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the main conversation is titled with the current assistant's name once there are several
   const mainTitle = useAssistantTitle();
   const offlineLine = offline ?? ownerOffline;
+  const connOffline = useStore((s) => s.conn === "offline");
   const listed = useStore((s) => (s.sessions[mid] ?? []).find((x) => x.session_id === sid)?.subagents);
   // the same array while nothing a card shows changed (#5602): the context, and every exchange reading it, stay put
   const lastSubagents = useRef<Subagent[] | undefined>(undefined);
@@ -919,8 +918,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [mid, sid, sessionClearScope, clearPanelKind, live]);
   const isDirectionLeader = Boolean(assistant && !isMain && assistantInfo?.leaders?.includes(sid));
   const isPersistentAssistant = isMain || isDirectionLeader;
-  // A direction's conversation and the main one carry the direction question outline (#38708).
-  const outlineConversation = isPersistentAssistant && !embedded && !inPanel ? sid : undefined;
   const freshSession = Boolean(assistant && !embedded && !chrome && !readOnlySession && !isMain &&
     hubHas(hubFeatures, "assistant_new_segment") && canStartFreshSession(assistantInfo, session));
   const clears = clearsMain ? "main" : freshSession ? "fresh" : undefined;
@@ -3049,14 +3046,30 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [stopping, setStopping] = useState(false);
   const stopInFlight = useRef(false); // the press that comes before `stopping` has drawn
   const stopTimer = useRef(0); // an earlier stop's wait must not end a later stop's block
-  const stopDone = useCallback(() => {
+  const stopSeq = useRef(0); // generation guard so an earlier stop or its timer never settles a later stop or chat
+  const stopDone = useCallback((seq?: number) => {
+    if (seq !== undefined && seq !== stopSeq.current) return;
+    stopSeq.current += 1;
     clearTimeout(stopTimer.current);
+    stopTimer.current = 0;
     stopInFlight.current = false;
     setStopping(false);
   }, []);
+  useEffect(() => {
+    stopDone();
+    return () => {
+      stopSeq.current += 1;
+      clearTimeout(stopTimer.current);
+      stopTimer.current = 0;
+      stopInFlight.current = false;
+    };
+  }, [mid, sid, stopDone]);
   const interrupt = useCallback(async () => {
     const current = getSession(mid, sid);
     if (stopInFlight.current || !current || !canInterruptAgentRow(current, true)) return;
+    const seq = ++stopSeq.current;
+    clearTimeout(stopTimer.current);
+    stopTimer.current = 0;
     stopInFlight.current = true;
     setStopping(true);
     const waited = awaitingNow.current;
@@ -3068,13 +3081,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (cancelledQueuedIds.length) queuedRemoved(cancelledQueuedIds);
       toast(t("chat-chatview.interrupted"));
       if (waited) setStoppedInput({ chat: `${mid}/${sid}`, id: waited });
+      if (seq !== stopSeq.current) return;
       // The hub confirmed the turn ended: unlock now, even before its status push draws the idle row.
-      if (ack?.settled === true) stopDone();
-      else stopTimer.current = window.setTimeout(stopDone, STOP_SETTLE_MS);
+      if (ack?.settled === true) stopDone(seq);
+      else stopTimer.current = window.setTimeout(() => stopDone(seq), STOP_SETTLE_MS);
     } catch (e) {
       for (const qid of cancelledQueuedIds) queuedRemoving(qid, false);
       toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error");
-      stopDone();
+      stopDone(seq);
     }
   }, [mid, sid, queuedRemoving, queuedRemoved, stopDone]);
   // The chat slots modules fill (core/ChatSlots.tsx, core/module-host.ts ChatSlotComponents): what the page hands them.
@@ -3112,7 +3126,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     Boolean(!streaming && outgoing === 0 && !awaiting && session && (session.background_working || session.background_waiting || viewOf(session).reason?.kind === "background"));
   const foreground = !backgroundEnded && !backgroundRound;
   const foregroundWorking = !withdrawnTail && ((state === "working" && foreground) || awaiting);
-  const canInterrupt = sessionCan(session, "interrupt");
+  const canInterrupt = Boolean(!connOffline && sessionCan(session, "interrupt"));
   const canStopForeground = foreground && canInterrupt;
   const canStopBackgroundRound = working && backgroundRound && !backgroundEnded && !offlineLine && canInterrupt;
   const canStopWithEscape = canStopBackgroundRound || (foregroundWorking && canStopForeground);
@@ -3203,7 +3217,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const pushGrading = useStore((s) => s.pushGrading);
   const { foldBackground } = useMessageDisplayMode({ assistantInfo, sid, isMain }, fullLog);
   // The low-frequency ··· escape hatch is only meaningful where the default fold actually applies.
-  const foldLogToggle = foldPolicyOn ? { fullLog, onToggle: toggleFullLog } : undefined;
+  const foldLogToggle = useMemo(() => (foldPolicyOn ? { fullLog, onToggle: toggleFullLog } : undefined), [foldPolicyOn, fullLog, toggleFullLog]);
   const assistantPlans = useFeed((s) => (assistant ? s.plans : undefined));
   // Live to-do settlement status lets the background fold keep running/failed/attention dispatches visible (#36137).
   const assistantTodos = useStore((s) => s.todos);
@@ -4737,7 +4751,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         isChatActive={() => queueView.active}
         offline={offlineLine ? true : undefined}
         waitTasks={queuedWaitTasks.length > 0 ? queuedWaitTasks : undefined}
-        onStopWait={canStopForeground ? interrupt : undefined}
+        onStopWait={canStopForeground && !offlineLine ? interrupt : undefined}
         stoppingWait={stopping}
         onOpenBackgroundTask={embedded ? undefined : openBackgroundTask}
       />
@@ -5195,11 +5209,12 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     [stageEl, view, stageCompact, compactDock, syncStageScroll],
   );
 
-  // The main execution report is main-only. Directions get their state from the live conversation row.
+  // Runtime status portals into Header's title row via a stable ref callback so Header's memo stays intact on transcript updates.
+  const [runtimeSlot, setRuntimeSlot] = useState<HTMLSpanElement | null>(null);
   const persistentStatus = isPersistentAssistant && !embedded && !notFound && (
     <PersistentAssistantStatus sid={sid} manager={session?.manager ?? assistantManager}
       direction={isDirectionLeader ? session : undefined} section={section?.kind === "auto" ? section.ordinal : undefined}
-      showRuntime={chromePlacements.showRunningStatusBar} />
+      showRuntime={chromePlacements.showRunningStatusBar} runtimePortal={runtimeSlot} />
   );
 
   const queueAcceptance = !chromePlacements.showQueueStrip && session?.queued?.length ? (
@@ -5250,6 +5265,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         onContinueTakeover={footerTakeover && (!claudeTakeover || session?.can_fork) ? triggerContinueTakeover : undefined}
         takeoverBusy={takeoverPending}
         foldLogToggle={foldLogToggle}
+        runtimeSlot={isPersistentAssistant && !notFound ? setRuntimeSlot : undefined}
         swarmMid={!notFound ? mid : undefined}
         swarmSid={!notFound ? sid : undefined}
         swarmManager={session?.manager ?? assistantManager}
@@ -5268,7 +5284,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             <CheckpointForkBar key={`${mid}/${sid}`} mid={mid} sid={sid} />
           </Suspense>
         )}
-        {isMain && !embedded && <MainRuntimeSlot sid={sid} />}
+        {isMain && !embedded && <MainRuntimeSlot sid={sid} inline portal={runtimeSlot} />}
         {persistentStatus}
         {isAssistant && !embedded && <AssistantUpdateSlot mid={mid} manager={session?.manager ?? assistantManager} />}
         {embedded && !ownedByOuterSwarmHeader && !notFound && (
@@ -5370,7 +5386,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           extraActions={!inPanel && !embedded ? renderPinExtraActions : undefined}
         />
       )}
-      {outlineConversation && <Suspense fallback={null}><PinnedOutline conversation={outlineConversation} main={isMain} mainConversation={mainConversation} manager={session?.manager || assistantManager || activeManager} /></Suspense>}
       <div ref={setStageEl} data-chat-stage className="shrink-0 empty:hidden" />
       <div className="relative min-h-0 flex-1">
         <ChatActionsContext.Provider value={actions}>
@@ -6175,6 +6190,7 @@ export const Header = memo(function Header({
   onContinueTakeover,
   takeoverBusy = false,
   foldLogToggle,
+  runtimeSlot,
   swarmMid,
   swarmSid,
   swarmManager,
@@ -6238,6 +6254,8 @@ export const Header = memo(function Header({
   takeoverBusy?: boolean;
   /** Session-temporary full-log toggle for the ··· menu (only shown where default background folding applies). */
   foldLogToggle?: { fullLog: boolean; onToggle: () => void };
+  /** Stable ref callback hosting the inline runtime status portal inside the title row (keeps Header memo intact). */
+  runtimeSlot?: React.RefCallback<HTMLSpanElement>;
   /** Stable primitive inputs for the lazy Live Swarm Board header trigger (keeps Header memo stable). */
   swarmMid?: string;
   swarmSid?: string;
@@ -7033,7 +7051,7 @@ export const Header = memo(function Header({
             title={t(switchedMachineOffline ? "chat-chatview.running_on_computer_offline" : "chat-chatview.running_on_computer", { computer: machineName })}
             aria-label={t(switchedMachineOffline ? "chat-chatview.running_on_computer_offline" : "chat-chatview.running_on_computer", { computer: machineName })}
             className={cx(
-              "ml-1.5 inline-flex max-w-44 shrink-0 items-center gap-1 rounded-full bg-field px-2 py-0.5 text-label font-medium text-ink-2",
+              "ml-1.5 inline-flex min-w-0 max-w-44 shrink items-center gap-1 rounded-full bg-field px-2 py-0.5 text-label font-medium text-ink-2 @max-[460px]:max-w-20",
               switchedMachineOffline && "opacity-75",
             )}
           >
@@ -7041,6 +7059,7 @@ export const Header = memo(function Header({
             <span className="truncate">{machineName}</span>
           </span>
         )}
+        {!editing && runtimeSlot && <span ref={runtimeSlot} className="contents" />}
         {!editing && session && !assistant && <BackgroundStallHint session={session} className="ml-1.5 max-w-56 shrink rounded-full px-1.5 py-0.5 text-label @max-[800px]:hidden" />}
       </div>
       </EyebrowStack>

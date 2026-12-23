@@ -1993,10 +1993,9 @@ export class TodoWorkspace {
 
   private async clearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, submitted: TodoDraft, moved?: TodoDraft): Promise<void> {
     if (!this.owns(owner, false)) return;
-    const edits = this.editVersion;
     const lease = owner.client.captureView(this.draftStorageKey(owner, todo));
     const raw = await lease.read();
-    if (!raw || edits !== this.editVersion || !this.owns(owner, false)) return;
+    if (!raw || !this.owns(owner, false)) return;
     const saved = Wire.parse(raw);
     const matches = (draft: TodoDraft): boolean =>
       Wire.text(saved, 'title') === draft.title && Wire.text(saved, 'notes') === draft.notes;

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"testing"
 
@@ -101,27 +100,6 @@ func TestConnectorCallContextOriginDeviceLifecycle(t *testing.T) {
 	s.setConversationOriginDevice("qa-nowhere", "dev_android_a")
 	if got := s.connectorCallContext(ctx, "qa-nowhere"); got.Track != "" || got.OriginDeviceID != "" {
 		t.Fatalf("unknown conversation: %+v", got)
-	}
-}
-
-func TestSanitizeOriginDeviceID(t *testing.T) {
-	cases := []struct {
-		in, want string
-	}{
-		{"dev_0123456789ab", "dev_0123456789ab"},
-		{"  dev_trimmed  ", "dev_trimmed"},
-		{"", ""},
-		{"   ", ""},
-		{"dev with space", ""},
-		{"dev\nnewline", ""},
-		{"dev\x00nul", ""},
-		{strings.Repeat("a", 129), ""},
-		{strings.Repeat("a", 128), strings.Repeat("a", 128)},
-	}
-	for _, tc := range cases {
-		if got := sanitizeOriginDeviceID(tc.in); got != tc.want {
-			t.Errorf("sanitizeOriginDeviceID(%q) = %q, want %q", tc.in, got, tc.want)
-		}
 	}
 }
 

@@ -23,16 +23,47 @@ nonisolated enum WaterReminderActions {
         var reminder: String
         var action: String
         var amount: String?
+        var occurrenceRef: String? = nil
+
+        enum CodingKeys: String, CodingKey { case reminder, action, amount }
     }
 
     static func request(category: String, action: String, info: [AnyHashable: Any], text: String?) -> Request? {
-        guard category == self.category, let reminder = reminderID(info) else { return nil }
+        // A restricted extension payload owns its action routing; never let the built-in legacy path consume it first.
+        guard info["extension_notification"] == nil, category == self.category,
+              let reminder = reminderID(info) else { return nil }
+        let occurrence = occurrenceRef(info)
         switch action {
-        case drink: return Request(reminder: reminder, action: "drink")
-        case snooze: return Request(reminder: reminder, action: "snooze")
-        case log: return Request(reminder: reminder, action: "log", amount: text ?? "")
+        case drink: return Request(reminder: reminder, action: "drink", occurrenceRef: occurrence)
+        case snooze: return Request(reminder: reminder, action: "snooze", occurrenceRef: occurrence)
+        case log: return Request(reminder: reminder, action: "log", amount: text ?? "", occurrenceRef: occurrence)
         default: return nil
         }
+    }
+
+    /// The quick wire takes whole millilitres. Accept the same common unit suffixes as the text prompt, but never
+    /// send an unparsed localized string through the typed integer boundary.
+    static func quickAmount(_ text: String?) -> Int? {
+        guard let text,
+              let match = try? NSRegularExpression(pattern: #"^\s*([0-9]+(?:[.,][0-9]+)?)\s*(?:ml|毫升|ミリリットル)?\s*$"#, // i18n-ignore
+                                                   options: .caseInsensitive)
+                .firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let range = Range(match.range(at: 1), in: text) else { return nil }
+        var raw = String(text[range])
+        if raw.contains(",") {
+            let parts = raw.split(separator: ",")
+            if parts.count == 2, parts[1].count == 3 { raw.removeAll { $0 == "," } }
+            else { raw = raw.replacingOccurrences(of: ",", with: ".") }
+        }
+        guard let value = Double(raw), value.rounded() == value, (1.0...3000.0).contains(value) else { return nil }
+        return Int(value)
+    }
+
+    static func occurrenceRef(_ info: [AnyHashable: Any]) -> String? {
+        guard let health = info["health"] as? [String: Any],
+              let ref = health["occurrence_ref"] as? String, (8...192).contains(ref.utf8.count),
+              ref.allSatisfy({ $0.isLetter || $0.isNumber || "._:-".contains($0) }) else { return nil }
+        return ref
     }
 
     static func reminderID(_ info: [AnyHashable: Any]) -> String? {
@@ -45,22 +76,68 @@ nonisolated enum WaterReminderActions {
 
     static func run(_ request: Request, group: String) async {
         do {
-            let (api, credential) = try await Task.detached {
+            let (api, state) = try await Task.detached {
                 let api = try HubStore.client(group: group)
-                guard let credential = ExtensionSurfaceStore.shared.read().groups[group]?.credential,
-                      credential.serverConfig == api.config else { throw ExtensionSurfaceCapabilitiesUnknown() }
-                return (api, credential)
+                guard let state = ExtensionSurfaceStore.shared.read().groups[group],
+                      state.credential.serverConfig == api.config else { throw ExtensionSurfaceCapabilitiesUnknown() }
+                return (api, state)
             }.value
-            let features = try await ExtensionSurfaceClient(credential: credential).features()
+            let features = try await ExtensionSurfaceClient(credential: state.credential,
+                                                            managerID: api.managerID ?? api.shownManager).features()
             guard features.loadsHealth else { throw LogWaterFailure(message: String(localized: "Health is switched off.")) }
-            guard let toast = try await WaterReminderDelivery.shared.send(request, api: api) else { return }
-            await LogWaterRefresh.run(group: group)
-            await show(toast, id: request.reminder)
+            let manager = api.managerID ?? api.shownManager ?? ""
+            let toast: String?
+            if features.contains("quick_actions") {
+                guard let occurrence = request.occurrenceRef else { throw ExtensionQuickError(kind: .denied) }
+                let shortcut: String
+                var input: ExtensionQuickInput?
+                switch request.action {
+                case "drink": shortcut = "reminder_drink"
+                case "snooze": shortcut = "reminder_snooze"
+                case "log":
+                    shortcut = "reminder_log"
+                    guard let amount = quickAmount(request.amount), (1...3000).contains(amount) else {
+                        throw ExtensionQuickError(kind: .invalid)
+                    }
+                    input = .init(integer: Int64(amount))
+                default: throw ExtensionQuickError(kind: .invalid)
+                }
+                toast = try await runQuick(extension: "health", shortcut: shortcut, occurrence: occurrence,
+                                           input: input, group: group, state: state, manager: manager)
+            } else {
+                // The only legacy write path: /health explicitly reported that this Manager predates W.
+                toast = try await WaterReminderDelivery.shared.send(request, api: api)
+            }
+            if let toast {
+                await LogWaterRefresh.run(group: group)
+                await show(toast, id: request.reminder)
+            }
         } catch {
-            let message = (error as? APIError)?.status == 404
-                ? LogWaterFlow.failure(error) : IntentFailure.sentence(for: error)
+            let message: String
+            if let quick = error as? ExtensionQuickError {
+                message = quick.errorDescription ?? error.localizedDescription
+            } else if error is ExtensionSurfaceHTTPError {
+                message = ExtensionQuickActionClient.error(error, fallback: .unavailable).errorDescription ?? error.localizedDescription
+            } else {
+                message = (error as? APIError)?.status == 404
+                    ? LogWaterFlow.failure(error) : IntentFailure.sentence(for: error)
+            }
             await show(message, id: request.reminder)
         }
+    }
+
+    /// Generic restricted notification buttons. There is deliberately no page or legacy API fallback after an error.
+    static func runQuick(extension extensionID: String, shortcut: String, occurrence: String,
+                         input: ExtensionQuickInput? = nil, group: String, state: ExtensionSurfaceGroup,
+                         manager: String = "", surfaces: ExtensionSurfaceStore = .shared,
+                         store: ExtensionQuickActionStore = .shared,
+                         transport: ExtensionSurfaceClient.Transport? = nil) async throws -> String {
+        let client = ExtensionQuickActionClient(group: group, state: state, manager: manager,
+                                                transport: transport)
+        let receipt = try await client.perform(extension: extensionID, shortcut: shortcut, input: input,
+                                               occurrenceRef: occurrence)
+        if extensionID == "health" { await LogWaterRefresh.run(group: group) }
+        return receipt.healthConfirmation
     }
 
     static func show(_ text: String, id: String) async {

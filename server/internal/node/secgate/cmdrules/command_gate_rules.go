@@ -43,8 +43,12 @@ MODULE CHARTER: Node Custom Command Gate Rule Engine
      larkgate classification.
 
 4. Failure Modes & Security Invariants:
-   - Defense-in-depth validation: if a rule list fails proto.CommandGatePolicy.Validate
-     at compile time, evaluation fails closed and returns no match.
+   - Defense-in-depth validation, one rule at a time (#39325): a rule this node cannot
+     validate (an older node under a newer manager, or an over-limit field) never turns
+     off the others. An invalid allow rule is dropped. An invalid deny or confirm rule,
+     or one with an unknown action, keeps its place and fails closed: the conditions
+     that can be read still narrow it, the others may match anything, and a hit is a
+     conservative confirm. The invalid rules are reported once per compiled rule set.
    - Plan-mode guard: action "allow" never matches when permissionMode is "plan",
      even if the rule leaves Modes empty.
    - Non-shadowing invariant: when an allow rule is ineligible (e.g. connector
@@ -62,7 +66,8 @@ MODULE CHARTER: Node Custom Command Gate Rule Engine
 5. Verification & Rollback:
    - Verified by command_gate_rules_test.go (unit, concurrency -race, AST ANY/ALL
      anti-bypass, redirections, constant-var & dynamic-arg prefix hardening,
-     symlink ancestor resolution) and larkgate_custom_policy_test.go (Claude
+     symlink ancestor resolution), invalid_rules_test.go (rules that do not
+     validate) and larkgate_custom_policy_test.go (Claude
      Code, Antigravity, Codex end-to-end gate paths).
    - Safe to roll back by clearing assistant.command_gate.rules in manager.json
      (5s poll or SIGHUP); cached entries are bypassed immediately on empty rules.
@@ -83,12 +88,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/localpath"
@@ -96,6 +103,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/machineops/local/machinefile"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/shellcmd"
+	"github.com/nwverse/persona/server/internal/textfmt"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -103,6 +111,7 @@ import (
 const (
 	maxCompiledRuleCacheEntries = 64
 	maxCustomRuleParseDepth     = 16
+	maxInvalidRuleReasonBytes   = 256
 )
 
 type commandGateRuleRequest struct {
@@ -117,6 +126,8 @@ type commandGateRuleRequest struct {
 	allowEligible bool
 	// secretCheck optionally flags sensitive/credential paths (e.g. Node.inboxSecretPathDeniedIn).
 	secretCheck func(rawPath, cwd string) bool
+	// reportInvalid optionally logs the rules that did not validate, once per compiled rule set.
+	reportInvalid func(format string, args ...any)
 }
 
 type customRuleVerdict struct {
@@ -126,7 +137,9 @@ type customRuleVerdict struct {
 }
 
 type compiledCommandGateRule struct {
+	// rule is the operator's rule; when invalid, only the parts this node can read (readableRule).
 	rule            proto.CommandGateRule
+	invalid         bool
 	regex           *regexp.Regexp
 	modes           map[string]bool
 	execTargets     []string
@@ -136,46 +149,49 @@ type compiledCommandGateRule struct {
 
 type compiledCommandGateRules struct {
 	rules []compiledCommandGateRule
+	// invalidReport names every invalid rule and its reason; empty when the whole set is valid.
+	invalidReport string
+	// reportOnce holds for as long as the set stays in the cache.
+	reportOnce sync.Once
 }
 
 type commandGateRuleCache struct {
 	mu      sync.RWMutex
 	entries map[string]*compiledCommandGateRules
+	// onMiss is a test seam between a cache miss and the compile; nil outside tests.
+	onMiss func()
 }
 
 var sharedCommandGateRuleCache = &commandGateRuleCache{
 	entries: make(map[string]*compiledCommandGateRules),
 }
 
-func (c *commandGateRuleCache) getOrCompile(rules []proto.CommandGateRule) (*compiledCommandGateRules, error) {
-	if len(rules) == 0 {
-		return nil, nil
-	}
+func (c *commandGateRuleCache) getOrCompile(rules []proto.CommandGateRule) *compiledCommandGateRules {
 	fp, err := commandGateRulesFingerprint(rules)
 	if err != nil {
-		return nil, err
+		return compileCommandGateRules(rules)
 	}
 	c.mu.RLock()
 	compiled := c.entries[fp]
 	c.mu.RUnlock()
 	if compiled != nil {
-		return compiled, nil
+		return compiled
 	}
-	compiled, err = compileCommandGateRules(rules)
-	if err != nil {
-		return nil, err
+	if c.onMiss != nil {
+		c.onMiss()
 	}
+	compiled = compileCommandGateRules(rules)
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	// Concurrent first compiles share the entry stored first, so its invalid rules are reported once.
+	if existing := c.entries[fp]; existing != nil {
+		return existing
+	}
 	if c.entries == nil || len(c.entries) >= maxCompiledRuleCacheEntries {
 		c.entries = make(map[string]*compiledCommandGateRules, maxCompiledRuleCacheEntries)
 	}
-	if existing := c.entries[fp]; existing != nil {
-		c.mu.Unlock()
-		return existing, nil
-	}
 	c.entries[fp] = compiled
-	c.mu.Unlock()
-	return compiled, nil
+	return compiled
 }
 
 func commandGateRulesFingerprint(rules []proto.CommandGateRule) (string, error) {
@@ -187,12 +203,69 @@ func commandGateRulesFingerprint(rules []proto.CommandGateRule) (string, error) 
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func compileCommandGateRules(rules []proto.CommandGateRule) (*compiledCommandGateRules, error) {
-	if err := (proto.CommandGatePolicy{Rules: rules}).Validate(); err != nil {
-		return nil, err
+// readableRule keeps what this node can read of an invalid deny or confirm rule. A condition it cannot read is
+// left out, so the rule may cover more commands than the operator meant but never fewer.
+func readableRule(r proto.CommandGateRule) proto.CommandGateRule {
+	valid := func(probe proto.CommandGateRule) bool {
+		probe.Action = proto.CommandGateActionConfirm
+		return probe.Validate() == nil
 	}
+	unreadableExec := func(exec string) bool { return !valid(proto.CommandGateRule{Executable: exec}) }
+	// Executable and Executables are one either-or condition: one unreadable entry leaves it open.
+	if (r.Executable != "" && unreadableExec(r.Executable)) || slices.ContainsFunc(r.Executables, unreadableExec) {
+		r.Executable, r.Executables = "", nil
+	}
+	// The words before the first unreadable one still narrow the rule.
+	for i, word := range r.Prefix {
+		if (i == 0 && unreadableExec(word)) || !valid(proto.CommandGateRule{Prefix: []string{"x", word}}) {
+			r.Prefix = r.Prefix[:i]
+			break
+		}
+	}
+	if !valid(proto.CommandGateRule{PathGlob: r.PathGlob}) {
+		r.PathGlob = ""
+	}
+	if !valid(proto.CommandGateRule{Regex: r.Regex}) {
+		r.Regex = ""
+	}
+	// An unknown mode may be the current one.
+	if !valid(proto.CommandGateRule{Executable: "x", Modes: r.Modes}) {
+		r.Modes = nil
+	}
+	r.Name = singleLine(r.Name, proto.MaxCommandGateRuleNameBytes)
+	r.Reason = singleLine(r.Reason, proto.MaxCommandGateRuleReasonBytes)
+	return r
+}
+
+// singleLine makes unvalidated rule text safe for a card or a log line.
+func singleLine(s string, maxBytes int) string {
+	return textfmt.CutBytes(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s), maxBytes)
+}
+
+// compileCommandGateRules compiles each rule on its own, so an invalid one never affects the others. A set over
+// proto.MaxCommandGateRules keeps every rule for the same reason.
+func compileCommandGateRules(rules []proto.CommandGateRule) *compiledCommandGateRules {
+	var invalid []string
 	out := make([]compiledCommandGateRule, 0, len(rules))
-	for _, r := range rules {
+	for i, r := range rules {
+		err := r.Validate()
+		if err != nil {
+			effect := "asks for every command it might cover"
+			if r.Action == proto.CommandGateActionAllow {
+				effect = "dropped"
+			}
+			invalid = append(invalid, fmt.Sprintf("rules[%d] (%q) %s: %s", i,
+				singleLine(r.Name, proto.MaxCommandGateRuleNameBytes), effect, singleLine(err.Error(), maxInvalidRuleReasonBytes)))
+			if r.Action == proto.CommandGateActionAllow {
+				continue
+			}
+			r = readableRule(r)
+		}
 		var execTargets []string
 		if r.Executable != "" {
 			execTargets = append(execTargets, r.Executable)
@@ -202,15 +275,12 @@ func compileCommandGateRules(rules []proto.CommandGateRule) (*compiledCommandGat
 		}
 		cr := compiledCommandGateRule{
 			rule:            r.Clone(),
+			invalid:         err != nil,
 			execTargets:     execTargets,
 			hasExecOrPrefix: len(execTargets) > 0 || len(r.Prefix) > 0,
 		}
 		if r.Regex != "" {
-			re, err := regexp.Compile(r.Regex)
-			if err != nil {
-				return nil, err
-			}
-			cr.regex = re
+			cr.regex = regexp.MustCompile(r.Regex) // validated above, or cleared by readableRule
 		}
 		if len(r.Modes) > 0 {
 			cr.modes = make(map[string]bool, len(r.Modes))
@@ -242,7 +312,10 @@ func compileCommandGateRules(rules []proto.CommandGateRule) (*compiledCommandGat
 		}
 		out = append(out, cr)
 	}
-	return &compiledCommandGateRules{rules: out}, nil
+	if len(rules) > proto.MaxCommandGateRules {
+		invalid = append(invalid, fmt.Sprintf("%d rules exceed the maximum of %d, all still apply", len(rules), proto.MaxCommandGateRules))
+	}
+	return &compiledCommandGateRules{rules: out, invalidReport: strings.Join(invalid, "; ")}
 }
 
 type constShellVar struct {
@@ -801,15 +874,18 @@ func extractEnvSplitString(words []string, dyn []bool) (string, bool, bool) {
 
 // matchCommandGateRules evaluates ordered custom rules against req and returns the effective verdict.
 // Ineligible allow rules are skipped so they never shadow subsequent deny/confirm rules.
-// If an earlier tightening rule matches conservatively (e.g. due to dynamic prefix arguments or dynamic
-// redirection targets), it blocks any later allow rule while still letting a later exact deny escalate.
+// If an earlier tightening rule matches conservatively (e.g. due to dynamic prefix arguments, dynamic
+// redirection targets or a rule that did not validate), it blocks any later allow rule while still letting a
+// later exact deny escalate.
 func matchCommandGateRules(rules []proto.CommandGateRule, req commandGateRuleRequest) (customRuleVerdict, bool) {
 	if len(rules) == 0 {
 		return customRuleVerdict{}, false
 	}
-	compiled, err := sharedCommandGateRuleCache.getOrCompile(rules)
-	if err != nil || compiled == nil {
-		return customRuleVerdict{}, false
+	compiled := sharedCommandGateRuleCache.getOrCompile(rules)
+	if compiled.invalidReport != "" && req.reportInvalid != nil {
+		compiled.reportOnce.Do(func() {
+			req.reportInvalid("assistant.command_gate.rules: %s", compiled.invalidReport)
+		})
 	}
 	ambientPath := req.pathEnv
 	if ambientPath == "" {
@@ -887,6 +963,10 @@ func (cr *compiledCommandGateRule) matchVerdict(req commandGateRuleRequest, effe
 	}
 
 	overall := criterionExact
+	if cr.invalid {
+		// Part of the rule may be missing, so a hit only means the command might be covered.
+		overall = criterionConservative
+	}
 	if cr.regex != nil {
 		if !cr.regex.MatchString(req.rawCommand) && (req.analysisCommand == "" || !cr.regex.MatchString(req.analysisCommand)) {
 			return customRuleVerdict{}, false

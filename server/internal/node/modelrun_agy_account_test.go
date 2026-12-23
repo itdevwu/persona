@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -17,12 +18,31 @@ import (
 // (#20670). The pure sign-in identity and keychain resolution tests live with the extracted
 // server/internal/node/agentexec/agy package; these tests cover the warm-worker integration through the node shim.
 
+func TestAgyWarmKeyRequiresConfirmedKeychain(t *testing.T) {
+	fx := setupFakeAgyWarm(t, nil)
+	if err := os.Remove(filepath.Join(fx.realAgy, agy.LegacyTokenFile)); err != nil {
+		t.Fatal(err)
+	}
+	prevOS := agyRuntimeGOOS
+	t.Cleanup(func() { agyRuntimeGOOS = prevOS })
+	agyRuntimeGOOS = "darwin"
+	lookups := 0
+	agyWarmKeychain = func(context.Context) string { lookups++; return "" }
+	p := proto.ModelRunParams{Launcher: "agy"}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, _, _, ok, _ := fx.node.agyWarmKeyFor(ctx, p, false); ok || lookups != 0 {
+		t.Errorf("cancelled request eligible = %v, keychain lookups = %d", ok, lookups)
+	}
+	if _, _, _, ok, _ := fx.node.agyWarmKeyFor(t.Context(), p, false); ok {
+		t.Error("unconfirmed keychain identity allowed warm reuse")
+	}
+}
+
 func TestModelRunAgyWarmFollowsKeychainSignIn(t *testing.T) {
 	fx := setupFakeAgyWarm(t, nil)
 	stamp := "keychain:account:aaaa:bbbb"
-	prev := agy.KeychainStampFn
-	agy.KeychainStampFn = func() string { return stamp }
-	t.Cleanup(func() { agy.KeychainStampFn = prev })
+	agyWarmKeychain = func(context.Context) string { return stamp }
 
 	if _, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "before"}); err != nil {
 		t.Fatal(err)
@@ -77,16 +97,14 @@ func TestModelRunAgyWarmReuseAcrossStorageMoves(t *testing.T) {
 	acctA := agy.SignInIdentity(tokenJSON("alpha@example.com", "rt-a", "at-1"))
 	acctB := agy.SignInIdentity(tokenJSON("beta@example.com", "rt-b", "at-1"))
 
-	prevKC := agy.KeychainStampFn
-	t.Cleanup(func() { agy.KeychainStampFn = prevKC })
 	kc := "keychain:" + acctA
-	agy.KeychainStampFn = func() string { return kc }
 	t.Setenv(agy.FileSignInEnv, "")
 	if err := os.Unsetenv(agy.FileSignInEnv); err != nil {
 		t.Fatal(err)
 	}
 
 	fx := setupFakeAgyWarm(t, nil)
+	agyWarmKeychain = func(context.Context) string { return kc }
 	fxToken := filepath.Join(fx.realAgy, "antigravity-oauth-token")
 	if err := os.WriteFile(fxToken, []byte(tokenJSON("alpha@example.com", "rt-a", "at-1")), 0o600); err != nil {
 		t.Fatal(err)

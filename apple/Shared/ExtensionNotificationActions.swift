@@ -9,11 +9,39 @@ nonisolated enum ExtensionNotificationActions {
               let data = try? JSONSerialization.data(withJSONObject: raw),
               (try? JSONDecoder().decode(Shape.self, from: data)) != nil,
               let payload = try? JSONDecoder().decode(ExtensionNotification.self, from: data),
-              segment(payload.extension), payload.ui.map(segment) ?? true else { return nil }
+              segment(payload.extension), payload.ui.map(segment) ?? true, valid(payload) else { return nil }
         return payload
     }
 
+    /// Quick-only notifications have no page/state fallback. Traditional buttons keep the existing ui contract.
+    private static func valid(_ payload: ExtensionNotification) -> Bool {
+        guard let actions = payload.actions else { return true }
+        let quick = actions.filter { $0.quick != nil }
+        if !quick.isEmpty {
+            guard quick.count == actions.count, payload.ui == nil, payload.state?.isEmpty != false else { return false }
+        }
+        for action in actions {
+            guard let target = action.quick else { continue }
+            guard action.input == nil, validShortcut(target.shortcut) else { return false }
+            if let occurrence = target.occurrenceRef, !validOccurrence(occurrence) { return false }
+        }
+        return true
+    }
+
+    private static func validShortcut(_ value: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-")
+        return (1...32).contains(value.utf8.count)
+            && value.first?.isLowercase == true
+            && value.unicodeScalars.allSatisfy(allowed.contains)
+    }
+
+    private static func validOccurrence(_ value: String) -> Bool {
+        let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._:-")
+        return (8...192).contains(value.utf8.count) && value.unicodeScalars.allSatisfy(allowed.contains)
+    }
+
     static func category(identifier: String, payload: ExtensionNotification) -> UNNotificationCategory? {
+        guard valid(payload) else { return nil }
         let prefix = "ext." + payload.extension + "."
         guard identifier.hasPrefix(prefix), identifier.count > prefix.count, identifier.utf8.count <= 256,
               let actions = payload.actions, !actions.isEmpty, actions.count <= 3,
@@ -64,8 +92,14 @@ nonisolated enum ExtensionNotificationActions {
         var role: String?
         var foreground: Bool?
         var input: InputShape?
+        var quick: QuickShape?
     }
     private struct InputShape: Decodable { var placeholder: String? }
+    private struct QuickShape: Decodable {
+        var shortcut: String
+        var occurrenceRef: String?
+        enum CodingKeys: String, CodingKey { case shortcut, occurrenceRef = "occurrence_ref" }
+    }
 
     private static func segment(_ value: String) -> Bool {
         let characters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")

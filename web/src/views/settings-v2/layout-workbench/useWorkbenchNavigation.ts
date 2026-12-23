@@ -86,6 +86,7 @@ export function computeScopeMismatch(
   previewViewport: UIPlacementFormFactor,
   activeRegionId: string,
   focusedItemId: string | null,
+  scene?: WorkbenchScene,
 ): ScopeMismatchInfo | null {
   const raw = editingScope as string;
   const sep = raw.indexOf(":");
@@ -97,20 +98,22 @@ export function computeScopeMismatch(
         ? "regular"
         : null;
 
-  if (activeRegionId === "core/navigation.mobile-tab-bar" && editingViewport === "regular") {
-    return { reason: "region", suggestedScope: scopeForPreview(previewHost, "compact") };
-  }
-  if (
-    (activeRegionId.startsWith("core/navigation.sidebar") || activeRegionId === "core/usage.popover") &&
-    editingViewport === "compact"
-  ) {
-    return { reason: "region", suggestedScope: scopeForPreview(previewHost, "regular") };
-  }
-  if (focusedItemId) {
-    const found = getWorkbenchItem(focusedItemId);
-    const restricted = found?.item.formFactors;
-    if (restricted?.length === 1 && editingViewport && restricted[0] !== editingViewport) {
-      return { reason: "region", suggestedScope: scopeForPreview(previewHost, restricted[0]!) };
+  if (scene !== "timeline") {
+    if (activeRegionId === "core/navigation.mobile-tab-bar" && editingViewport === "regular") {
+      return { reason: "region", suggestedScope: scopeForPreview(previewHost, "compact") };
+    }
+    if (
+      (activeRegionId.startsWith("core/navigation.sidebar") || activeRegionId === "core/usage.popover") &&
+      editingViewport === "compact"
+    ) {
+      return { reason: "region", suggestedScope: scopeForPreview(previewHost, "regular") };
+    }
+    if (focusedItemId) {
+      const found = getWorkbenchItem(focusedItemId);
+      const restricted = found?.item.formFactors;
+      if (restricted?.length === 1 && editingViewport && restricted[0] !== editingViewport) {
+        return { reason: "region", suggestedScope: scopeForPreview(previewHost, restricted[0]!) };
+      }
     }
   }
   if (editingViewport && editingViewport !== previewViewport) {
@@ -204,8 +207,8 @@ export function useWorkbenchNavigation({ onNavigate }: InterfaceLayoutPageProps)
 
   const scopeMode = useMemo(() => scopeModeOf(editingScope), [editingScope]);
   const scopeMismatch = useMemo(
-    () => computeScopeMismatch(editingScope, previewHost, previewViewport, activeRegionId, focusedItemId),
-    [activeRegionId, editingScope, focusedItemId, previewHost, previewViewport],
+    () => computeScopeMismatch(editingScope, previewHost, previewViewport, activeRegionId, focusedItemId, scene),
+    [activeRegionId, editingScope, focusedItemId, previewHost, previewViewport, scene],
   );
 
   const closeMenu = useCallback((name: ToolbarMenu) => {

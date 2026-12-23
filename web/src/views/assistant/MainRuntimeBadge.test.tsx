@@ -125,4 +125,185 @@ describe("the main chat's runtime line", () => {
     expect(host.textContent).not.toContain("未上报");
     expect(host.textContent).not.toMatch(/Claude Code|example-host|example-box|容器/);
   });
+
+  it("renders inline with polite status semantics, truly hides tooltip on Escape while focused, and clamps tooltip inside narrow viewports", async () => {
+    hub.answer = () => Promise.resolve({ session_id: "main-1", state: "running" });
+    await act(async () => root.render(<MainRuntimeBadge sid="main-1" inline />));
+    await act(async () => { await Promise.resolve(); });
+    const status = host.querySelector<HTMLElement>('[role="status"]');
+    expect(status).not.toBeNull();
+    expect(status?.getAttribute("aria-live")).toBe("polite");
+    expect(status?.tagName).toBe("SPAN");
+    const btn = line() as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+    expect(status?.contains(btn)).toBe(true);
+    expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+
+    // Keyboard focus opens the tooltip; Escape must visually remove it even while focus remains on the button.
+    await act(async () => { btn!.focus(); });
+    expect(document.activeElement).toBe(btn);
+    const tipAfterFocus = document.querySelector<HTMLElement>("[data-main-runtime-tooltip]");
+    expect(tipAfterFocus).not.toBeNull();
+    expect(tipAfterFocus?.getAttribute("role")).toBe("tooltip");
+    expect(btn?.getAttribute("aria-describedby")).toBe(tipAfterFocus?.id);
+
+    await act(async () => { btn!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.activeElement).toBe(btn);
+    expect(btn?.getAttribute("aria-expanded")).toBe("false");
+    expect(btn?.getAttribute("aria-describedby")).toBeNull();
+    expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+
+    // Clicking re-opens the tooltip and clamps it within a 390px viewport when the anchor sits near the right edge.
+    const origWidth = window.innerWidth;
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) { return this.hasAttribute("data-main-runtime-tooltip") ? 220 : 0; },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) { return this.hasAttribute("data-main-runtime-tooltip") ? 28 : 0; },
+    });
+    btn!.getBoundingClientRect = () => ({ left: 310, right: 380, top: 12, bottom: 36, width: 70, height: 24, x: 310, y: 12, toJSON() {} });
+    try {
+      await act(async () => { btn!.click(); });
+      expect(btn?.getAttribute("aria-expanded")).toBe("true");
+      const tip = document.querySelector<HTMLElement>("[data-main-runtime-tooltip]");
+      expect(tip).not.toBeNull();
+      const left = parseFloat(tip!.style.left);
+      expect(left).toBeGreaterThanOrEqual(8);
+      expect(left + 220).toBeLessThanOrEqual(390 - 8);
+
+      await act(async () => { btn!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(btn?.getAttribute("aria-expanded")).toBe("false");
+      expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origWidth });
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origOffsetWidth);
+      else delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+      else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
+  });
+
+  it("keeps the tooltip hidden when pointer leaves after Escape while focus stays on the button", async () => {
+    hub.answer = () => Promise.resolve({ session_id: "main-1", state: "running" });
+    await act(async () => root.render(<MainRuntimeBadge sid="main-1" inline />));
+    await act(async () => { await Promise.resolve(); });
+    const btn = line() as HTMLButtonElement | null;
+    expect(btn).not.toBeNull();
+
+    // Sanity-check that pointerover/pointerout drive hover open/close in jsdom.
+    await act(async () => { btn!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+    expect(document.querySelector("[data-main-runtime-tooltip]")).not.toBeNull();
+    await act(async () => { btn!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
+    expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+
+    // Focus the button, hover it, dismiss with Escape, then move the pointer away while focus remains.
+    await act(async () => { btn!.focus(); });
+    expect(document.activeElement).toBe(btn);
+    expect(document.querySelector("[data-main-runtime-tooltip]")).not.toBeNull();
+
+    await act(async () => { btn!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+    await act(async () => { btn!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.activeElement).toBe(btn);
+    expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+
+    await act(async () => { btn!.dispatchEvent(new MouseEvent("pointerout", { bubbles: true, relatedTarget: document.body })); });
+    expect(document.activeElement).toBe(btn);
+    expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
+
+    // Hovering again or refocusing can re-open the tooltip normally.
+    await act(async () => { btn!.dispatchEvent(new MouseEvent("pointerover", { bubbles: true })); });
+    expect(document.querySelector("[data-main-runtime-tooltip]")).not.toBeNull();
+  });
+
+  it("recomputes tooltip coordinates when the anchor shifts inside the title row without resize or scroll", async () => {
+    hub.answer = () => Promise.resolve({ session_id: "main-1", state: "running" });
+    await act(async () => root.render(
+      <div data-chat-title-row>
+        <h1 data-title>Short</h1>
+        <MainRuntimeBadge sid="main-1" inline />
+      </div>,
+    ));
+    await act(async () => { await Promise.resolve(); });
+    const row = host.querySelector<HTMLElement>("[data-chat-title-row]");
+    const btn = line() as HTMLButtonElement | null;
+    expect(row).not.toBeNull();
+    expect(btn).not.toBeNull();
+
+    const origWidth = window.innerWidth;
+    const origOffsetWidth = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    const origResizeObserver = globalThis.ResizeObserver;
+    const roCallbacks: ResizeObserverCallback[] = [];
+    const observed = new Set<Element>();
+    const disconnect = vi.fn();
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) { roCallbacks.push(cb); }
+      observe(target: Element) { observed.add(target); }
+      unobserve(target: Element) { observed.delete(target); }
+      disconnect() { disconnect(); }
+    }
+    let anchorLeft = 80;
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 600 });
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) { return this.hasAttribute("data-main-runtime-tooltip") ? 140 : 0; },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) { return this.hasAttribute("data-main-runtime-tooltip") ? 28 : 0; },
+    });
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    btn!.getBoundingClientRect = () => ({
+      left: anchorLeft,
+      right: anchorLeft + 80,
+      top: 12,
+      bottom: 36,
+      width: 80,
+      height: 24,
+      x: anchorLeft,
+      y: 12,
+      toJSON() {},
+    });
+
+    try {
+      await act(async () => { btn!.click(); });
+      const tip = document.querySelector<HTMLElement>("[data-main-runtime-tooltip]");
+      expect(tip).not.toBeNull();
+      expect(parseFloat(tip!.style.left)).toBe(80);
+      expect(observed.has(btn!)).toBe(true);
+      expect(observed.has(row!)).toBe(true);
+
+      // 1) Title row DOM mutation (e.g., machine pill inserted) shifts the anchor horizontally.
+      anchorLeft = 210;
+      await act(async () => {
+        const pill = document.createElement("span");
+        pill.textContent = "example-host";
+        row!.append(pill);
+        await Promise.resolve();
+      });
+      expect(parseFloat(tip!.style.left)).toBe(210);
+
+      // 2) Anchor / title-row ResizeObserver callback shifts the anchor again without window resize/scroll.
+      anchorLeft = 320;
+      await act(async () => {
+        for (const cb of roCallbacks) cb([], {} as ResizeObserver);
+      });
+      expect(parseFloat(tip!.style.left)).toBe(320);
+
+      await act(async () => { btn!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(disconnect).toHaveBeenCalledOnce();
+    } finally {
+      globalThis.ResizeObserver = origResizeObserver;
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: origWidth });
+      if (origOffsetWidth) Object.defineProperty(HTMLElement.prototype, "offsetWidth", origOffsetWidth);
+      else delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+      if (origOffsetHeight) Object.defineProperty(HTMLElement.prototype, "offsetHeight", origOffsetHeight);
+      else delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+    }
+  });
 });

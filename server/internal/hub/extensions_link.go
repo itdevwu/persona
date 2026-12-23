@@ -278,6 +278,9 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthTell) {
 		out = append(out, assistantwire.CapabilityHealthTell)
 	}
+	if h.defaultManagerNames(assistantwire.CapabilityQuickActions) {
+		out = append(out, assistantwire.CapabilityQuickActions)
+	}
 	if h.defaultManagerNames(assistantwire.CapabilityHealthStrength) {
 		out = append(out, assistantwire.CapabilityHealthStrength)
 	}
@@ -342,7 +345,7 @@ func (h *Hub) features() []string {
 			assistantwire.CapabilityUIPlacementsTimelineV1,
 			assistantwire.CapabilityUIPlacementsComposerSlotsV1:
 			continue // only the public owner's current Manager capability enables the Hub contract
-		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskConversationFilter, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityAssistantTimelineV1:
+		case assistantwire.CapabilityNavigationSidebarVisibilityV1, assistantwire.CapabilityTaskContracts, assistantwire.CapabilityTaskWriteRoutes, assistantwire.CapabilityTaskSearch, assistantwire.CapabilityTaskSummaryV2, assistantwire.CapabilityTaskConversationFilter, assistantwire.CapabilityTaskRounds, assistantwire.CapabilityTaskWriteAckV2, assistantwire.CapabilityTodoListNotes, assistantwire.CapabilityTodoRelatedConversation, assistantwire.CapabilityModelRoles, assistantwire.CapabilityHandoffImages, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityQuickActions:
 			continue // reserved for negotiation with the live managers
 		case assistantwire.CapabilityExecutionPools, assistantwire.CapabilityEntityLinks,
 			assistantwire.CapabilityHealthTell, assistantwire.CapabilityHealthItems, assistantwire.CapabilityHealthStrength, assistantwire.CapabilityHealthIntake, assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, featureAgentSessionArchives, featureAgentSessionArchiveClose, featureAgentSessionIdleArchive, featureAgentAutoname, featureMeetingAttendance, featureMeetingConversation,

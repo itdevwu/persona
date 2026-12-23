@@ -71,7 +71,7 @@ func buildBuiltinPolicies() map[string]ToolPolicy {
 		"a2a_get", "a2a_read", "a2a_sessions",
 		"agent_autoname_receipt", "agent_read", "agents_list", "machines_list", "task_start_screen",
 		// assistant
-		"conversation_read", "conversations_list", "expand_event", "extension_discover",
+		"code_exec", "conversation_read", "conversations_list", "expand_event", "extension_discover",
 		"direction_get", "external_sources_read", "model_profile_get", "model_profiles_list", "owner_messages",
 		"repositories_list", "repository_get", "view_get",
 		// browser, cloud, computer, dispatch, entries, fold

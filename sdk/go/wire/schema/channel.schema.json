@@ -91,7 +91,8 @@
       "properties": {
         "kind": {"type": "string", "enum": ["main", "new", "conversation"]},
         "machine_id": {"type": "string", "x-id": "ChannelMachineID"},
-        "session_id": {"type": "string", "maxLength": 128}
+        "session_id": {"type": "string", "maxLength": 128},
+        "title": {"type": "string"}
       },
       "required": ["kind"]
     },

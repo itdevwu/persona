@@ -28,7 +28,7 @@
 #   file it copies.
 # - larkagentmodel/hooks.go, for the root's TestLarkAgentExistingBusyConversationQueuesOneSwitch: QueueSwitch (the
 #   component's larkAgentStartSwitch); the test calls it through r.s.larkAgentModel(), on the same line.
-# - The comments that named the moved file: convswitch_wire.go and convswitch/conversations_switch.go (the lists
+# - The comments that named the moved file: the original root shell and convswitch/conversations_switch.go (the lists
 #   commit does split_clusters_test.go's). models.map's stay lines and convswitch.map's header describe those moves'
 #   replays at their own commits and stay as they are.
 #

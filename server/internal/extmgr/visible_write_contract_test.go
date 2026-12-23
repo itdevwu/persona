@@ -89,6 +89,16 @@ func TestVisibleWriteContractAllPromptToolsClassified(t *testing.T) {
 	}
 }
 
+func TestCodeExecVisibleWritePolicyIsReadOnly(t *testing.T) {
+	policy, ok := visiblewrite.LookupBuiltin("code_exec")
+	if !ok {
+		t.Fatal("code_exec has no built-in visible-write policy")
+	}
+	if policy.Audience() != visiblewrite.AudienceReadOnly {
+		t.Fatalf("code_exec audience = %q, want read_only", policy.Audience())
+	}
+}
+
 // TestVisibleWriteContractBuiltinExtensionManifests enforces that every built-in extension mcp_tools
 // declaration carries an explicit closed audience, never marks a write tool read_only, and declares
 // valid visible_text_fields backed by input_schema.properties whenever audience is human_external.

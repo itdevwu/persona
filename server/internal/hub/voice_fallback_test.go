@@ -999,31 +999,6 @@ func TestMemberVoiceFallbackWhenCenterVoiceUnavailable(t *testing.T) {
 	})
 }
 
-func TestIsVoiceExtensionPath(t *testing.T) {
-	for _, tc := range []struct {
-		path, id, leaf string
-		ok             bool
-	}{
-		{"/api/v1/extensions/voice/info", "voice", "info", true},
-		{"/api/v1/extensions/voice/ws", "voice", "ws", true},
-		{"/api/v1/extensions/voice/avatar/ws", "voice", "avatar/ws", true},
-		{"/api/v1/plugins/voice/avatar/ws", "voice", "avatar/ws", true},
-		// The poster, other avatar paths and anything below the video socket are no call's voice route.
-		{"/api/v1/extensions/voice/avatar/poster", "", "", false},
-		{"/api/v1/extensions/voice/avatar", "", "", false},
-		{"/api/v1/extensions/voice/avatar/ws/x", "", "", false},
-		{"/api/v1/extensions/voice/avatar/", "", "", false},
-		{"/api/v1/extensions/-/avatar/ws", "", "", false},
-		{"/api/v1/extensions//avatar/ws", "", "", false},
-		{"/api/v1/sessions/voice/avatar/ws", "", "", false},
-	} {
-		id, leaf, ok := isVoiceExtensionPath(tc.path)
-		if id != tc.id || leaf != tc.leaf || ok != tc.ok {
-			t.Errorf("isVoiceExtensionPath(%q) = %q, %q, %v, want %q, %q, %v", tc.path, id, leaf, ok, tc.id, tc.leaf, tc.ok)
-		}
-	}
-}
-
 // dialAvatarVideo opens the voice extension's avatar video socket of call through baseURL (a member's public
 // address) and returns its first frame, or the status and body the upgrade was refused with.
 func dialAvatarVideo(t *testing.T, h1 *http.Client, baseURL, token, call string) (frame string, status int, body string) {

@@ -68,34 +68,10 @@ func (e *setupEnv) noManagerServiceWhy(ctx context.Context) string {
 	return i18n.T(e.l, "hub-setup.why_no_service", i18n.Args{"os": e.goos})
 }
 
-// freshManagerMode is a new install's assistant.mode: service when setup installs the built-in manager's service
-// (service true), else the default (child). A mode already in the file stays, but for --manager-service (force),
-// which asks for service over a child written there. assistant.external is left alone: the built-in manager runs
-// elsewhere then.
+// freshManagerMode is a new install's assistant.mode rule; its implementation lives in managerconf beside the
+// ordered JSON object it edits.
 func freshManagerMode(o *jsonObject, service, force bool) error {
-	a, err := o.Object("assistant")
-	if err != nil {
-		return err
-	}
-	if a == nil {
-		a = &jsonObject{}
-	}
-	var external bool
-	if raw, ok := a.Get("external"); ok && json.Unmarshal(raw, &external) == nil && external {
-		return nil
-	}
-	var mode string
-	if raw, ok := a.Get("mode"); ok {
-		_ = json.Unmarshal(raw, &mode)
-	}
-	if !service || mode == AssistantModeService || (mode != "" && !force) {
-		return nil
-	}
-	if err := a.Set("mode", AssistantModeService); err != nil {
-		return err
-	}
-	o.SetObject("assistant", a)
-	return nil
+	return managerconf.SetFreshAssistantMode(o, service, force)
 }
 
 // toManagerService sets an existing hub's assistant.mode to service (--manager-service); changed false when it was.

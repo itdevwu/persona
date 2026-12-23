@@ -14,8 +14,10 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	"github.com/nwverse/persona/server/internal/assistant/searchindex"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -366,6 +368,56 @@ func (s *Service) deleteConversation(ctx context.Context, machine, id string) er
 	}
 	s.directionTreeSoon()
 	return s.finishDeletedConversation(ctx, machine, id)
+}
+
+// searchIndex gets the chat search index on first use, including for a Service a test builds as a literal.
+func (s *Service) searchIndex() *searchindex.Component {
+	if c := s.search.Load(); c != nil {
+		return c
+	}
+	s.search.CompareAndSwap(nil, assembly.NewSearchIndex(s, s, assembly.SearchIndexPorts{
+		ConversationAvailable: s.conversationAvailable,
+		ConversationDeleted: func(ctx context.Context, machine, id string) (bool, error) {
+			_, deleted, err := s.deletedConversation(ctx, machine, id)
+			return deleted, err
+		},
+		Conversations: func(ctx context.Context) ([]proto.Session, string) {
+			return s.conversations(ctx, true, "")
+		},
+		DeletionFence:      func() sync.Locker { return s.conversationGuard.ReadLocker() },
+		DeletionLedger:     s.searchDeletionLedger,
+		LogicalIndexCached: s.logicalHistory().LogicalIndexCached,
+		MachineID: func(ctx context.Context) string {
+			return s.settings(ctx).MachineID
+		},
+		OwnerLines:      s.searchOwnerLines,
+		PhysicalAliases: s.physicalAliases,
+		StoreDurable:    func() bool { return s.todoDB() != nil },
+	}))
+	return s.search.Load()
+}
+
+// searchDeletionLedger reads the cached deleted-conversation rows and each computer's names once. A nil ledger means
+// there are no rows or the snapshot could not be read.
+func (s *Service) searchDeletionLedger(ctx context.Context) func(machine, session string) bool {
+	rows, err := s.deletedConversationsSnapshot(ctx)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	aliasesByMachine := map[string][]string{}
+	return func(machine, session string) bool {
+		aliases, ok := aliasesByMachine[machine]
+		if !ok {
+			aliases = s.physicalAliases(machine)
+			aliasesByMachine[machine] = aliases
+		}
+		for _, alias := range aliases {
+			if _, found := lookupRuntimeListID(rows, alias, session); found {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // finishDeletedConversation is what a deletion takes along once its tombstone is committed: the conversation's chat

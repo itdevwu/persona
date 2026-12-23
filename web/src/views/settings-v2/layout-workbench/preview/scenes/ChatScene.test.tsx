@@ -58,7 +58,7 @@ it.each(["regular", "compact"] as const)("uses the runtime's negotiated %s docks
   expect(scene.querySelector('[data-ui-placement="core/composer.status-quota"]')).toBeNull();
 });
 
-it("renders core/message.background-activity 1:1 folded (hidden) and expanded (pinned) previews and wires direct click toggle (#36137)", async () => {
+it("renders core/message.background-activity as a clean redirect anchor to the Background & Timeline scene without legacy expanded preview (#37328 Slice 3)", async () => {
   const { act } = await import("react");
   const { createRoot } = await import("react-dom/client");
   const { initI18n, t } = await import("../../../../../i18n");
@@ -99,57 +99,31 @@ it("renders core/message.background-activity 1:1 folded (hidden) and expanded (p
   try {
     for (const lang of ["zh-Hans", "en", "ja"] as const) {
       await initI18n(lang);
-      await act(async () => {
-        root.render(
-          <ChatScene
-            formFactor="regular"
-            chatLogicalWidth={820}
-            regionsById={buildRegions("hidden")}
-            activeRegionId={region_id}
-            focusedItemId={null}
-            showHidden={false}
-            onSelectZone={vi.fn()}
-            onSelectItem={onSelectItem}
-          />,
-        );
-      });
-      const foldedBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-preview-background-activity"]')!;
-      expect(foldedBtn, lang).not.toBeNull();
-      expect(foldedBtn.dataset.bgActivityState).toBe("folded");
-      expect(foldedBtn.getAttribute("aria-pressed")).toBe("false");
-      expect(foldedBtn.textContent).toContain(t("settings-ui-layout.sample_bg_folded_summary"));
-      expect(foldedBtn.textContent).toContain(t("settings-ui-layout.vis_background_hidden"));
-      expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).toBeNull();
+      for (const visibility of ["hidden", "pinned"] as const) {
+        await act(async () => {
+          root.render(
+            <ChatScene
+              formFactor="regular"
+              chatLogicalWidth={820}
+              regionsById={buildRegions(visibility)}
+              activeRegionId={region_id}
+              focusedItemId={null}
+              showHidden={false}
+              onSelectZone={vi.fn()}
+              onSelectItem={onSelectItem}
+            />,
+          );
+        });
+        const anchorBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-preview-background-activity"]')!;
+        expect(anchorBtn, `${lang}:${visibility}`).not.toBeNull();
+        expect(anchorBtn.dataset.bgActivityRedirect).toBe("true");
+        expect(anchorBtn.textContent).toContain(t("settings-ui-layout.timeline_redirect_anchor_label"));
+        expect(anchorBtn.textContent).toContain(t("settings-ui-layout.timeline_redirect_anchor_action"));
+        expect(host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')).toBeNull();
 
-      await act(async () => { foldedBtn.click(); });
-      expect(onSelectItem).toHaveBeenLastCalledWith("core/message.process-blocks", "core/message.background-activity", foldedBtn);
-
-      await act(async () => {
-        root.render(
-          <ChatScene
-            formFactor="regular"
-            chatLogicalWidth={820}
-            regionsById={buildRegions("pinned")}
-            activeRegionId={region_id}
-            focusedItemId={null}
-            showHidden={false}
-            onSelectZone={vi.fn()}
-            onSelectItem={onSelectItem}
-          />,
-        );
-      });
-      const expandedBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-preview-background-activity"]')!;
-      expect(expandedBtn.dataset.bgActivityState).toBe("expanded");
-      expect(expandedBtn.getAttribute("aria-pressed")).toBe("true");
-      expect(expandedBtn.textContent).toContain(t("settings-ui-layout.vis_background_pinned"));
-      const expandedBody = host.querySelector('[data-testid="uil-preview-background-activity-expanded"]')!;
-      expect(expandedBody).not.toBeNull();
-      expect(expandedBody.textContent).toContain(t("settings-ui-layout.sample_bg_supervision_role"));
-      expect(expandedBody.textContent).toContain(t("settings-ui-layout.sample_bg_dispatch_row"));
-      expect(expandedBody.textContent).toContain(t("settings-ui-layout.sample_bg_settled_row"));
-
-      await act(async () => { expandedBtn.click(); });
-      expect(onSelectItem).toHaveBeenLastCalledWith("core/message.process-blocks", "core/message.background-activity", expandedBtn);
+        await act(async () => { anchorBtn.click(); });
+        expect(onSelectItem).toHaveBeenLastCalledWith("core/message.process-blocks", "core/message.background-activity", anchorBtn);
+      }
     }
   } finally {
     act(() => root.unmount());

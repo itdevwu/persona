@@ -9,11 +9,17 @@ import (
 	"testing"
 )
 
-// startNamed starts a shell under argv0 that waits on its stdin with the extra arguments and exactly env, and stops it
-// when the test ends. Start returns once the child has exec'd.
+// macOS can hide the environment of platform binaries such as /bin/sh from
+// both ps and kern.procargs2. Use our own executable for the synthetic processes.
+func TestArgvFixture(t *testing.T) {
+	if os.Args[0] == "/no/such/dir/claude" || os.Args[0] == "/no/such/dir/codex" {
+		_, _ = os.Stdin.Read(make([]byte, 1))
+	}
+}
+
 func startNamed(t *testing.T, argv0 string, extra []string, env []string) int {
 	t.Helper()
-	cmd := &exec.Cmd{Path: "/bin/sh", Args: append([]string{argv0, "-c", "read x"}, extra...), Env: env}
+	cmd := &exec.Cmd{Path: os.Args[0], Args: append([]string{argv0, "-test.run=^TestArgvFixture$"}, extra...), Env: env}
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +36,7 @@ func startNamed(t *testing.T, argv0 string, extra []string, env []string) int {
 // (an option follows --mcp-config, as in Persona's command: from a ps line the value runs up to the next option, so a
 // last one would take the environment with it, psMCPConfigs); an exited process's environment is "not there".
 func TestDarwinProcessWalkMatchesPs(t *testing.T) {
-	claude := startNamed(t, "/no/such/dir/claude", []string{"--mcp-config", "/tmp/energy-probe-mcp.json", "--resume"},
+	claude := startNamed(t, "/no/such/dir/claude", []string{"fixture", "--mcp-config", "/tmp/energy-probe-mcp.json", "--resume"},
 		[]string{"CLAUDE_CONFIG_DIR=/tmp/energy-probe/claude", "ANTHROPIC_BASE_URL=http://127.0.0.1:9", "ANTHROPIC_MODEL=probe"})
 	codex := startNamed(t, "/no/such/dir/codex", []string{"app-server", "--listen", "unix:///tmp/energy-probe.sock"},
 		[]string{"CODEX_HOME=/tmp/energy-probe/codex", herdrPaneEnv + "=w9:p9"})
@@ -39,7 +45,7 @@ func TestDarwinProcessWalkMatchesPs(t *testing.T) {
 	if procs == nil {
 		t.Fatal("the process table could not be listed")
 	}
-	if got := strings.Join(procs[claude], " "); got != "/no/such/dir/claude -c read x --mcp-config /tmp/energy-probe-mcp.json --resume" {
+	if got := strings.Join(procs[claude], " "); got != "/no/such/dir/claude -test.run=^TestArgvFixture$ fixture --mcp-config /tmp/energy-probe-mcp.json --resume" {
 		t.Fatalf("claude's arguments = %q", got)
 	}
 	if _, ok := procs[os.Getpid()]; !ok {

@@ -24,7 +24,7 @@ import (
 
 // Host is what urgent calls take from the rest of the assistant: the platform's base and routes, and what they ask of
 // the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root package").
-// The root's urgentcall_wire.go implements it.
+// The root's construction ports live in urgent_call_rules.go, and kernel/assembly implements this interface.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -69,7 +69,7 @@ type Host interface {
 }
 
 // Component is urgent calls on a Host, with the state the Service held before the move: the loop's wake-up. A Service
-// gets it at its first use (the root's urgentcall_wire.go).
+// gets it at its first use through assembly.NewUrgentCall.
 type Component struct {
 	host Host
 	// urgentWake wakes Loop (urgent_call_loop.go): a call rang or a push-first escalation was scheduled.

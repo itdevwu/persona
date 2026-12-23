@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n, t } from "../../i18n";
+import { DIRECTION_OUTLINE_LAB_KEY } from "../../lib/labs";
 import type { Todo } from "../../lib/todos";
 
 vi.hoisted(() => {
@@ -75,6 +76,7 @@ afterEach(async () => {
   history.replaceState(null, "", "/");
   seed(initialState);
   resetDirectionTree();
+  localStorage.removeItem(DIRECTION_OUTLINE_LAB_KEY);
   vi.restoreAllMocks();
   await initI18n("zh-Hans");
 });
@@ -129,6 +131,29 @@ describe("Direction detail", () => {
     await flush();
     const summary = host.querySelector('[data-testid="direction-detail-todos-summary"]')!;
     expect([...summary.querySelectorAll("li")].map((row) => row.textContent)).toEqual([active.title]);
+  });
+
+  it("draws the direction's question outline only with its Labs switch on, and reads no outline while off", async () => {
+    const read = apiMock.getMockImplementation()!;
+    apiMock.mockImplementation((path, init) => path === DIRECTION_TREE_PATH
+      ? Promise.resolve({ directions: [{ id: "dir_core", name: "Core Platform", counts: { needs_you: 0 }, tasks: [] }] })
+      : read(path, init));
+    seed({ todos: [], assistant: { machine_id: "m1", main: "main", conversations: [] } });
+    await act(async () => root.render(<DirectionDetail id="dir_core" />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(host.querySelector("h1")?.textContent).toBe("Core Platform");
+    expect(host.querySelector("[data-direction-detail-outline]")).toBeNull();
+    expect(apiMock.mock.calls.some(([path]) => path.includes("overview-outline"))).toBe(false);
+
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    localStorage.setItem(DIRECTION_OUTLINE_LAB_KEY, "1");
+    await act(async () => root.render(<DirectionDetail id="dir_core" />));
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(host.querySelector("[data-direction-detail-outline]")).not.toBeNull();
+    expect(apiMock.mock.calls.some(([path]) => path.includes("overview-outline"))).toBe(true);
   });
 
   it("renders all projected direction tasks when the assistant profile omits todos_v2", async () => {

@@ -25,7 +25,7 @@ func TestSessionsExistsMatchesFreshRuntimeAndHostAliases(t *testing.T) {
 	n.rememberSessionProbeList([]proto.Session{runtimeRow, hostRow}, false)
 
 	for _, id := range []string{"runtime-current", "runtime-alias", "host-current", "host-alias", "shared-fork"} {
-		got, err := n.sessionsExists(t.Context(), devicewire.SessionsExistsParams{SessionID: wireID(id)})
+		got, err := n.sessionsExists(t.Context(), devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
 		if err != nil || !got.Exists {
 			t.Fatalf("sessionsExists(%q) = %+v, %v; want present", id, got, err)
 		}
@@ -38,14 +38,11 @@ func TestSessionsExistsMatchesFreshRuntimeAndHostAliases(t *testing.T) {
 func TestSessionsExistsRegisteredWithoutRebuildingInventory(t *testing.T) {
 	row := proto.Session{SessionID: "listed"}
 	row.SetAliases([]string{"listed-alias"})
-	n := staleSessionProbeNode(row)
+	n := &Node{sessionProbeList: []proto.Session{row}, sessionProbeAt: time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)}
 	if _, err := n.handle(t.Context(), devicewire.MethodSessionsExists, json.RawMessage(`{"session_id":"listed-alias"}`)); err == nil {
 		t.Fatal("stale sessions.exists incorrectly used an old alias as a public presence proof")
 	}
-	n.mu.Lock()
-	list := n.sessionProbeList
-	n.mu.Unlock()
-	if !sessionexec.InventoryContains(list, "listed-alias") {
+	if !sessionexec.InventoryContains(n.sessionProbeList, "listed-alias") {
 		t.Fatal("stop-check evidence lost the stale positive alias")
 	}
 	if !slices.Contains((&Node{}).capabilities(), nodeproto.SessionExists) {
@@ -53,54 +50,27 @@ func TestSessionsExistsRegisteredWithoutRebuildingInventory(t *testing.T) {
 	}
 }
 func TestSessionsExistsUnavailableOrCancelledFailsClosed(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		node *Node
-		id   string
-		ctx  func() context.Context
-	}{
-		{name: "empty id", node: &Node{}, id: ""},
-		{name: "no completed inventory", node: &Node{}, id: "worker"},
-		{name: "stale inventory", node: staleSessionProbeNode(), id: "worker"},
-		{name: "cancelled", node: freshSessionProbeNode(), id: "worker", ctx: cancelledContext},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			if tc.ctx != nil {
-				ctx = tc.ctx()
-			}
-			got, err := tc.node.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireID(tc.id)})
-			if err == nil || got.Exists {
-				t.Fatalf("sessionsExists = %+v, %v; want an error and no presence claim", got, err)
-			}
-		})
-	}
-}
-func freshSessionProbeNode() *Node {
-	n := &Node{}
-	n.rememberSessionProbeList([]proto.Session{{SessionID: "other"}}, false)
-	return n
-}
-func staleSessionProbeNode(rows ...proto.Session) *Node {
-	n := &Node{}
-	n.rememberSessionProbeList(rows, false)
-	n.mu.Lock()
-	n.sessionProbeAt = time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)
-	n.mu.Unlock()
-	return n
-}
-func cancelledContext() context.Context {
-	ctx, cancel := context.WithCancel(context.Background())
+	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	return ctx
+	check := func(n *Node, ctx context.Context, id wireids.SessionID) {
+		t.Helper()
+		if got, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: id}); err == nil || got.Exists {
+			t.Fatalf("sessionsExists(%q) = %+v, %v; want an error and no presence claim", id, got, err)
+		}
+	}
+	n := &Node{}
+	check(n, t.Context(), "")
+	check(n, t.Context(), "worker")
+	n.sessionProbeAt = time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)
+	check(n, t.Context(), "worker")
+	n.rememberSessionProbeList([]proto.Session{{SessionID: "other"}}, false)
+	check(n, cancelled, "worker")
 }
-
-func wireID(id string) wireids.SessionID { return wireids.SessionID(id) }
 
 func TestPartialInventoryInvalidatesPresenceUntilNextCompletePublish(t *testing.T) {
 	n := &Node{}
 	n.eng.botmuxSaid.Store(true)
-	id := devicewire.SessionsExistsParams{SessionID: wireID("present")}
+	id := devicewire.SessionsExistsParams{SessionID: "present"}
 	rows := []proto.Session{{SessionID: "present", Status: proto.StatusWorking}}
 	n.rememberSessionProbeList(rows, false)
 	n.publish(nil, true)

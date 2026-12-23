@@ -140,6 +140,16 @@ describe("ChatView Phase 2A top overlay Flex stack, fold_background routing, and
     expect(notLive!.className).toContain("pointer-events-auto");
   });
 
+  it("does not mount the removed conversation outline for a direction or the main chat", async () => {
+    await open(SID);
+    expect(host.querySelector("[data-pinned-outline]")).toBeNull();
+    expect(host.querySelector("[data-direction-outline]")).toBeNull();
+
+    await open(MAIN);
+    expect(host.querySelector("[data-pinned-outline]")).toBeNull();
+    expect(host.querySelector("[data-direction-outline]")).toBeNull();
+  });
+
   it("passes foldBackground=true for main and direction leader chats, respects main_background_folded=false, and disables it for ordinary chats", async () => {
     await open(MAIN);
     expect(transcript.lastOptions?.foldBackground).toBe(true);

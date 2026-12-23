@@ -385,29 +385,3 @@ func TestSetupFlagsConflict(t *testing.T) {
 		t.Fatalf("%v", err)
 	}
 }
-
-func TestFreshManagerMode(t *testing.T) {
-	for _, c := range []struct {
-		in             string
-		service, force bool
-		want           string
-	}{
-		{`{}`, true, false, `{"assistant":{"mode":"service"}}`},
-		{`{}`, false, false, `{}`},
-		{`{"assistant":{"mode":"service","owner":"me"}}`, false, false, `{"assistant":{"mode":"service","owner":"me"}}`},
-		{`{"assistant":{"mode":"child"}}`, true, false, `{"assistant":{"mode":"child"}}`},
-		{`{"assistant":{"mode":"child"}}`, true, true, `{"assistant":{"mode":"service"}}`},
-		{`{"assistant":{"external":true}}`, true, true, `{"assistant":{"external":true}}`},
-	} {
-		o, err := parseJSONObject([]byte(c.in))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := freshManagerMode(o, c.service, c.force); err != nil {
-			t.Fatal(err)
-		}
-		if got := string(o.Marshal()); got != c.want {
-			t.Errorf("%s service=%v force=%v: %s, want %s", c.in, c.service, c.force, got, c.want)
-		}
-	}
-}

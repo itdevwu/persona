@@ -85,7 +85,7 @@ func (s *meshStore) CleanupClientOps(context.Context, time.Time) error          
 func (s *meshStore) ReplacePhoneTools(context.Context, db.PhoneToolRegistration) error { return nil }
 func (s *meshStore) PhoneTools(context.Context) ([]db.PhoneToolRegistration, error)    { return nil, nil }
 func (s *meshStore) ClaimSend(context.Context, string, string, string) (string, error) {
-	return "new", nil
+	return "", nil
 }
 func (s *meshStore) SettleSend(context.Context, string, string) error { return nil }
 

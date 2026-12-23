@@ -1,7 +1,11 @@
 #!/bin/bash
 set -euo pipefail
 source "$(dirname "$0")/common.sh"
-ci_run 'Repository privacy' 180 python3 scripts/privacy_check.py
+# The full-tree scan grows with the tracked tree (60,423 files measured clean in
+# 628s on the 0.25.0-beta.3 source in the Android release lane; ~61.9k by
+# 2026-12-23) and the old 180s cap kills it deterministically (issue #39447).
+# 900s matches the container lane (#38947); the scan rules are unchanged.
+ci_run 'Repository privacy' 900 python3 scripts/privacy_check.py
 if [ -n "${CI_BASE_SHA:-}" ]; then
   ci_run 'Commit and changed-file privacy' 180 python3 scripts/privacy_check.py --range "${CI_BASE_SHA}..HEAD"
 fi

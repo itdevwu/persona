@@ -2,8 +2,19 @@ package codexrewrite
 
 import (
 	"context"
+	"slices"
 	"testing"
 )
+
+func TestLsofCommand(t *testing.T) {
+	wantArgs := []string{"-n", "-P", "-a", "-p", "101,202", "-Fn"}
+	if bin, args := lsofCommand("darwin", []string{"101", "202"}); bin != "/usr/sbin/lsof" || !slices.Equal(args, wantArgs) {
+		t.Fatalf("darwin lsofCommand = (%q, %v), want (%q, %v)", bin, args, "/usr/sbin/lsof", wantArgs)
+	}
+	if bin, args := lsofCommand("freebsd", []string{"101", "202"}); bin != "lsof" || !slices.Equal(args, wantArgs) {
+		t.Fatalf("non-darwin lsofCommand = (%q, %v), want (%q, %v)", bin, args, "lsof", wantArgs)
+	}
+}
 
 func TestLsofBatchCompleteIgnoresExitedPID(t *testing.T) {
 	ids := []string{"101", "202"}

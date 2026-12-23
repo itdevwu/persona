@@ -23,7 +23,6 @@ var tempNameAllowed = map[string]bool{
 	"internal/modules/screen-share/vncbench/scene.go vncbench-photos": true,
 	"internal/node/filemake.go persona-zips":                          true,
 	"internal/node/transfer_pack.go persona-transfers":                true,
-	"internal/node/usagewindows_agy.go persona-agy-*":                 true, // a read: the folders agy's own runs make
 }
 
 // No new production code joins a fixed name onto os.TempDir().

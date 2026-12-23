@@ -59,3 +59,41 @@ it("navigates to the session when the row is clicked", () => {
   act(() => link.click());
   expect(window.location.pathname).toBe("/s/m1/sess-1");
 });
+
+function renderWaiting(busy: typeof status.busy, onNow: () => void) {
+  act(() => root.render(
+    <HubUpdatePipeline
+      s={{ ...status, busy } as unknown as HubUpdateStatus}
+      run={{ restoringBackup: false }}
+      onNow={onNow}
+      onCancel={async () => {}}
+    />,
+  ));
+}
+
+function updateNowButton() {
+  return [...host.querySelectorAll("button")].find((b) => b.textContent === t("settings-hubsettings.update_now_ellipsis"));
+}
+
+it("keeps Update now available with a non-empty busy list", () => {
+  const onNow = vi.fn();
+  renderWaiting(status.busy, onNow);
+
+  const button = updateNowButton();
+  expect(button).not.toBeUndefined();
+  expect(button?.disabled).toBe(false);
+  act(() => button!.click());
+  expect(onNow).toHaveBeenCalledTimes(1);
+});
+
+it("still offers Update now and hides only the list when busy is empty", () => {
+  const onNow = vi.fn();
+  renderWaiting([], onNow);
+
+  expect(host.querySelector("ul[role='list']")).toBeNull();
+  const button = updateNowButton();
+  expect(button).not.toBeUndefined();
+  expect(button?.disabled).toBe(false);
+  act(() => button!.click());
+  expect(onNow).toHaveBeenCalledTimes(1);
+});

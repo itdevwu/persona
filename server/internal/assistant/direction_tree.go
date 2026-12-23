@@ -795,7 +795,7 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	ctx = roundread.With(ctx)
 	queueIDs := todoQueuedPlanIDs(all)
 	s.populateTodoReadiness(ctx, all, states, false, queueIDs)
-	s.populateTodoStartWaits(ctx, all, states, now, false, queueIDs)
+	startErr := s.populateTodoStartWaits(ctx, all, states, now, false, queueIDs)
 	asks := s.todoAsks(ctx) // once the to-dos are let go: it reads them itself
 	var undone []Todo
 	wantCards := map[string]map[string]bool{}
@@ -826,7 +826,7 @@ func (s *Service) directionTreeParts(ctx context.Context, now time.Time) (*treeB
 	loc := zoneOf(cfg.Timezone)
 	tb := newTreeBuild(s, cfg.Main, leads, all, lists, cards, heldOnly, reached, now, loc, cfg, states)
 	tb.result = directionTreeResult{projects: projects, names: projectNames, namesOK: namesOK,
-		partial: !settingsOK || leadersErr != nil || reviewErr != nil || stateErr != nil}
+		partial: !settingsOK || leadersErr != nil || reviewErr != nil || stateErr != nil || startErr != nil}
 	tb.effectiveDirs = effectiveDirs
 	return tb, cfg, names
 }

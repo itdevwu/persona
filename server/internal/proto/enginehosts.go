@@ -68,6 +68,15 @@ func NormalizeEngineChoice(hosts []string, def string) (EngineChoice, error) {
 	return out, nil
 }
 
+// Engine is the single engine a node reports: the default of its negotiated host set when it named one, else the
+// engine it runs now. Older nodes and nodes without a set report only Engine.
+func (n NodeInfo) EngineDefault() string {
+	if n.EngineHosts != nil && n.EngineHosts.Default != "" {
+		return n.EngineHosts.Default
+	}
+	return n.Engine
+}
+
 // LegacyEngine is the single engine closest to a set, for nodes and hubs that know only one: the set's own engine
 // when it is one (a host alone, herdr with herdr-core), else its default; herdr for the empty set (an old node
 // cannot run without a host and ran herdr before any choice).

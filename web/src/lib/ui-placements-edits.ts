@@ -11,20 +11,23 @@ import {
   type UIPlacementEntry, type UIPlacementEntryChoices, type UIPlacementID, type UIPlacementIndent,
   type UIPlacementLeaf, type UIPlacementOp, type UIPlacementPresetID, type UIPlacementRegionID,
   type UIPlacementRevision, type UIPlacementScope, type UIPlacementSetTimelinePosition,
-  type UIPlacementSetTimelineScene, type UIPlacementTarget, type UIPlacementUndoGroupedAdoption,
+  type UIPlacementSetTimelineScene, type UIPlacementTarget, type UIPlacementTimelineBucket,
+  type UIPlacementTimelineClassID, type UIPlacementTimelineLeaf, type UIPlacementUndoGroupedAdoption,
 } from "./ui-placements-wire";
 
 type LocalTarget = Omit<UIPlacementTarget, "scope"> & { scope?: UIPlacementScope };
 type ScopedEdit<Op extends UIPlacementOp> =
   Op extends UIPlacementAdoptRecommendation
     ? Omit<Op, "confirmed"> & { confirmed: readonly (Omit<UIPlacementConfirmation, "target"> & { target: LocalTarget })[] }
-    : Op extends UIPlacementUndoGroupedAdoption
+    : Op extends UIPlacementUndoGroupedAdoption | UIPlacementAdoptTimelineBaseline
       ? Op
       : Op extends { target: UIPlacementTarget }
         ? Omit<Op, "target"> & { target: LocalTarget }
-        : never;
+        : Op extends { scope: UIPlacementScope }
+          ? Omit<Op, "scope"> & { scope?: UIPlacementScope }
+          : never;
 
-/** The writer supplies the selected scope to every target in the atomic batch that omits an explicit scope. */
+/** The writer supplies the selected scope to every target or timeline op in the atomic batch that omits an explicit scope. */
 export type UIPlacementEdit = ScopedEdit<UIPlacementOp>;
 
 export function scopePlacementEdit(edit: UIPlacementEdit, scope: UIPlacementScope): UIPlacementOp {
@@ -34,8 +37,9 @@ export function scopePlacementEdit(edit: UIPlacementEdit, scope: UIPlacementScop
       confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: row.target.scope ?? scope } })),
     };
   }
-  if (edit.op === "undo_grouped_adoption") return edit;
-  return { ...edit, target: { ...edit.target, scope: edit.target.scope ?? scope } };
+  if ("target" in edit) return { ...edit, target: { ...edit.target, scope: edit.target.scope ?? scope } };
+  if ("revision" in edit) return edit;
+  return { ...edit, scope: edit.scope ?? scope };
 }
 
 type PatchConflictReason = Extract<PublicPlacementPatchResult, { status: "conflict" }>["reason"];
@@ -100,6 +104,57 @@ export function buildUndoGroupedAdoptionEdit(
   if (!snapshot?.protected_undo) return undefined;
   if (snapshot.protected_undo.revision !== snapshot.layout.revision) return undefined;
   return { op: "undo_grouped_adoption", revision: snapshot.layout.revision };
+}
+
+/** Return the atomic baseline adoption edit for the negotiated timeline recommendation, if offered. */
+export function buildAdoptTimelineBaselineEdit(
+  snapshot: PublicPlacements | undefined,
+): UIPlacementAdoptTimelineBaseline | undefined {
+  if (!snapshot?.recommendation.timeline || !snapshot.layout.revision || !snapshot.recommendation.digest) {
+    return undefined;
+  }
+  return {
+    op: "adopt_timeline_baseline",
+    revision: snapshot.layout.revision,
+    recommendation_digest: snapshot.recommendation.digest,
+  };
+}
+
+/** Build exact-scope `clear_timeline_override` operations for every recognized timeline override at `scope`. */
+export function buildResetTimelineScopeOps(
+  snapshot: PublicPlacements | undefined,
+  scope: UIPlacementScope,
+): UIPlacementEdit[] {
+  const timeline = snapshot?.layout.timeline;
+  const rec = snapshot?.recommendation.timeline;
+  if (!timeline || !rec) return [];
+  const catalogIds = new Set<string>(rec.catalog.map((entry) => entry.class_id));
+  const ops: UIPlacementEdit[] = [];
+  const clearedClasses = new Set<string>();
+  let clearedDisclosure = false;
+  let clearedGrouping = false;
+  let clearedStyle = false;
+  for (const bucket of timeline.overrides) {
+    if (bucket.scope !== scope) continue;
+    for (const entry of bucket.entries ?? []) {
+      if (entry.position === undefined || !catalogIds.has(entry.class_id) || clearedClasses.has(entry.class_id)) continue;
+      clearedClasses.add(entry.class_id);
+      ops.push({ op: "clear_timeline_override", scope, leaf: "position", class_id: entry.class_id });
+    }
+    if (bucket.initial_disclosure !== undefined && !clearedDisclosure) {
+      clearedDisclosure = true;
+      ops.push({ op: "clear_timeline_override", scope, leaf: "initial_disclosure" });
+    }
+    if (bucket.grouping !== undefined && !clearedGrouping) {
+      clearedGrouping = true;
+      ops.push({ op: "clear_timeline_override", scope, leaf: "grouping" });
+    }
+    if (bucket.style !== undefined && !clearedStyle) {
+      clearedStyle = true;
+      ops.push({ op: "clear_timeline_override", scope, leaf: "style" });
+    }
+  }
+  return ops;
 }
 
 function placementHostsMatchScope(scope: UIPlacementScope, hosts: readonly string[]): boolean {
@@ -225,11 +280,104 @@ function observedLeaf(state: PublicPlacements, edit: LeafEdit, leaf: UIPlacement
   return { values: JSON.stringify([values, entryBinding, anchor]), anchorAvailable };
 }
 
+type TimelineLeafEdit = UIPlacementSetTimelinePosition | UIPlacementSetTimelineScene | UIPlacementClearTimelineOverride;
+
+function observedTimelineLeaf(state: PublicPlacements, edit: TimelineLeafEdit): { values: string; available: boolean } {
+  const rec = state.recommendation.timeline;
+  const timeline = state.layout.timeline;
+  if (!rec || !timeline) return { values: "", available: false };
+  const scopes = scopeLayers(edit.scope);
+  if (!scopes.length) return { values: "", available: false };
+  const atScope = (sheet: readonly UIPlacementTimelineBucket[]) =>
+    scopes.map((layer) => sheet.find((bucket) => bucket.scope === layer));
+  const recLayers = atScope(rec.baseline);
+  const baseLayers = atScope(timeline.baseline);
+  const overrideLayers = atScope(timeline.overrides);
+  const effective = state.effective_timeline?.find((bucket) => bucket.scope === edit.scope);
+
+  if (edit.op === "set_timeline_position" || (edit.op === "clear_timeline_override" && edit.leaf === "position")) {
+    const classId: UIPlacementTimelineClassID | undefined = edit.class_id;
+    const catalogEntry = classId ? rec.catalog.find((item) => item.class_id === classId) : undefined;
+    if (!classId || !catalogEntry) return { values: "", available: false };
+    const positions = (layers: readonly (UIPlacementTimelineBucket | undefined)[]) =>
+      layers.map((bucket) => bucket?.entries?.find((entry) => entry.class_id === classId)?.position);
+    const effectivePosition = effective?.entries?.find((entry) => entry.class_id === classId)?.position;
+    return {
+      available: true,
+      values: JSON.stringify([
+        Boolean(timeline.adopted),
+        catalogEntry.default_position,
+        catalogEntry.hosts,
+        positions(baseLayers),
+        positions(overrideLayers),
+        effectivePosition,
+      ]),
+    };
+  }
+
+  const sceneLeaves: UIPlacementTimelineLeaf[] =
+    edit.op === "clear_timeline_override"
+      ? [edit.leaf]
+      : [
+          ...(edit.initial_disclosure !== undefined ? (["initial_disclosure"] as const) : []),
+          ...(edit.grouping !== undefined ? (["grouping"] as const) : []),
+          ...(edit.style !== undefined ? (["style"] as const) : []),
+        ];
+  if (!sceneLeaves.length) return { values: "", available: false };
+
+  const observed = sceneLeaves.map((leaf) => {
+    if (leaf === "initial_disclosure") {
+      return [
+        rec.disclosures,
+        recLayers.map((b) => b?.initial_disclosure),
+        baseLayers.map((b) => b?.initial_disclosure),
+        overrideLayers.map((b) => b?.initial_disclosure),
+        effective?.initial_disclosure,
+      ];
+    }
+    if (leaf === "grouping") {
+      return [
+        rec.groupings,
+        recLayers.map((b) => b?.grouping),
+        baseLayers.map((b) => b?.grouping),
+        overrideLayers.map((b) => b?.grouping),
+        effective?.grouping,
+      ];
+    }
+    if (leaf === "style") {
+      return [
+        rec.styles,
+        recLayers.map((b) => b?.style),
+        baseLayers.map((b) => b?.style),
+        overrideLayers.map((b) => b?.style),
+        effective?.style,
+      ];
+    }
+    return null;
+  });
+
+  const choicesValid =
+    edit.op !== "set_timeline_scene" ||
+    ((edit.initial_disclosure === undefined || rec.disclosures.includes(edit.initial_disclosure)) &&
+      (edit.grouping === undefined || rec.groupings.includes(edit.grouping)) &&
+      (edit.style === undefined || rec.styles.includes(edit.style)));
+
+  return {
+    available: choicesValid,
+    values: JSON.stringify([Boolean(timeline.adopted), observed]),
+  };
+}
+
 export function canReplayPlacementEdits(previous: PublicPlacements, latest: PublicPlacements, operations: readonly UIPlacementOp[]) {
   return operations.every((edit) => {
-    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption" ||
-        edit.op === "adopt_timeline_baseline" || edit.op === "set_timeline_position" ||
-        edit.op === "set_timeline_scene" || edit.op === "clear_timeline_override") return false;
+    if (edit.op === "adopt_recommendation" || edit.op === "undo_grouped_adoption" || edit.op === "adopt_timeline_baseline") {
+      return false;
+    }
+    if (edit.op === "set_timeline_position" || edit.op === "set_timeline_scene" || edit.op === "clear_timeline_override") {
+      const before = observedTimelineLeaf(previous, edit);
+      const now = observedTimelineLeaf(latest, edit);
+      return before.available && now.available && before.values === now.values;
+    }
     const leaf = edit.op === "clear_override" ? edit.leaf : editedLeaf[edit.op];
     if (leaf === "slot" || leaf === "entry_variant") return false;
     const before = observedLeaf(previous, edit, leaf);

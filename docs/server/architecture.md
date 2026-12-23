@@ -1630,15 +1630,17 @@ freezes and the rolling-upgrade gates — is recorded in
   the loop that rings a missed matter once more and then pushes and reminds, `urgent_call.go`, `urgent_call_loop.go`
   and `urgent_call_tool.go` moved with the codemod (`server/scripts/assistant_extract/urgentcall.map` has the replay
   command). Its state (the loop's wake-up) is the component's, held by the `Service` in one field in its place; the
-  root reaches it through `s.urgentcall()` (`urgentcall_wire.go`, with its `Host` over `platform.Base` and
-  `platform.Routes`), which makes it on first use. What the component asks of the rest stays behind the `Host` in
-  narrow words (whether a text or its track is redacted, the main conversation a test call rings for, the call's card
-  source, the hub's ring), so no root type is in its signatures; `BusHub.CallRing` stays in the wire file as a method
-  of the root's hub client. The owner's "what counts as urgent" list in `persona_settings` stays in
-  `urgent_call_rules.go`, because it is built from the settings tool's own types. The review meeting's call words the
-  calls share (its why, its review, how long it may last) moved into the component; the appointments adapter
-  uses them there. The root's integration tests stay in the root while they ring through a `Service`, and run
-  the loop's due steps, start from the default settings and count the day's matters through `hooks.go`; the live
+  root reaches it through `s.urgentcall()`, whose construction and narrow root ports live in
+  `urgent_call_rules.go`; `kernel/assembly` supplies the `Host` over `platform.Base` and `platform.Routes` and
+  registers its routes, `urgent_call` tool and background loop through `kernel/seam`. What the component asks of the
+  rest stays behind the `Host` in narrow function ports (whether a text or its track is redacted, the main
+  conversation a test call rings for, the call's card source, the hub's ring), so no root type is in its signatures;
+  `BusHub.CallRing` lives in `bus.go` as a method of the root's hub client. The owner's "what counts as urgent" list
+  in `persona_settings` stays in `urgent_call_rules.go`, because it is built from the settings tool's own types. The
+  review meeting's call words the calls share (its why, its review, how long it may last) moved into the component;
+  the appointments adapter uses them there. The root's integration tests stay in the root while they ring through a
+  `Service`, and run the loop's due steps, start from the default settings and count the day's matters through
+  `hooks.go`; the live
   judge's cases and checks (`urgentcall/testdata/judge/urgent_call.json`) and the owner-quote table, which need no
   root production code, are the component's own. No file of #19908's lane changed.
 - **The agent naming component** is `assistant/agentnaming` (#7891): the background pass that names a coding Agent's
@@ -1736,11 +1738,12 @@ freezes and the rolling-upgrade gates — is recorded in
   `conversations_switch.go` and the marks the automatic batches carry moved with the codemod
   (`server/scripts/assistant_extract/convswitch.map` has the replay command and the hand edits). Its book (the lock,
   the schedule and the idle `fresh_segment` rotation's cooldowns) is the component's, held by the `Service` in one
-  field in its place; the root reaches it through `s.convswitch()` (`convswitch_wire.go`, with its `Host` over
-  `platform.Base` and `platform.Routes`), which makes it on first use. What the book asks of the rest stays behind the
-  `Host` as values or single steps (the assistant's own machine rather than its settings, what a conversation runs on
-  now, the logical switch's refusal, whether a node link is down), and it reads the logical switch store as
-  `ports.LogicalSwitchStore`. The request a logical switch begins from moved down with it
+  field in its place; the root reaches it through `s.convswitch()`, whose construction and root ports live in
+  `logical_switch.go`. `kernel/assembly` supplies the `Host` over `platform.Base` and `platform.Routes` and registers
+  the batch and logical-switch routes together with the `conversations_switch` tool through `kernel/seam`. What the
+  book asks of the rest stays behind the `Host` as values or single steps (the assistant's own machine rather than its
+  settings, what a conversation runs on now, the logical switch's refusal, whether a node link is down), and it reads
+  the logical switch store as `ports.LogicalSwitchStore`. The request a logical switch begins from moved down with it
   (`convswitch.LogicalSwitchRequest`); the root keeps `logicalSwitchRequest` as an alias, so the logical switch and the
   direction clear read it as before. The root's automatic batches stay in the root (the usage-limit fallback, the
   cross-machine failover, the idle `fresh_segment` rotation and an existing Lark `/agent` conversation's runtime
@@ -1756,15 +1759,17 @@ freezes and the rolling-upgrade gates — is recorded in
   `GET /api/v1/assistant/search`, three files moved with the codemod (`server/scripts/assistant_extract/searchindex.map`
   has the replay command). Its state (the cursors, the retries, and the store and the reads a test fakes) is the
   component's, so the `Service`'s field holds one atomic pointer where it held the index; the root reaches it through
-  `s.searchIndex()` (`searchindex_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`), which makes it
-  on first use, also for a `Service` a test builds as a literal. The `Host` asks for values (the conversations,
-  whether one is available or deleted, the deletion ledger read once per sweep, the machine, whether the store is
-  durable) and for the read side of the lock a deletion takes, not for the settings or the store's to-dos. The root
-  keeps what a deletion takes along besides the index (`finishDeletedConversation` in `conversation_delete.go`).
-  The command that empties the index lives in `managercli/database_commands.go` (`searchReindexCommand`, which reads
-  `hub.json` through `managerhost.ReadHubConfigAt`; the emptying itself moved on to `assistant/owndb`), and the
-  `searchKey` and `searchTitleOf` that `supervise_owner_result.go` and
-  `investigation_findings.go`, which #19908's lane owns, read unchanged. The root's integration tests of the index stay
+  `s.searchIndex()`, whose construction and deletion-ledger read live in `conversation_delete.go`, also for a
+  `Service` a test builds as a literal. `kernel/assembly` supplies the `Host` over `platform.Base` and
+  `platform.Routes` and registers the search route and sweep through `kernel/seam`. The `Host` asks for values (the
+  conversations, whether one is available or deleted, the deletion ledger read once per sweep, the machine, whether
+  the store is durable) and for the read side of the lock a deletion takes, not for the settings or the store's
+  to-dos. The root keeps what a deletion takes along besides the index (`finishDeletedConversation` in
+  `conversation_delete.go`). The command that empties the index lives in `managercli/database_commands.go`
+  (`searchReindexCommand`, which reads `hub.json` through `managerhost.ReadHubConfigAt`; the emptying itself moved on
+  to `assistant/owndb`). The `searchKey` in `durablehistory_wire.go` keeps the spelling
+  `supervise_owner_result.go` needs, and `searchTitleOf` in `investigation_findings.go` stays beside its only root
+  caller, so the files #19908's lane owns remain unchanged. The root's integration tests of the index stay
   in the root while they build a `Service`, and take its fakes, sweeps, reads, cursors, retries and lock through
   `hooks.go`; the tests that need no root production code are the component's own.
 - **The readiness component** is `assistant/readiness` (#7891): the main conversation's readiness (its machine,
@@ -1964,11 +1969,12 @@ freezes and the rolling-upgrade gates — is recorded in
   cache (`persona_settings` `assistant.conversation_attention.v2`), the bounded scan of the conversation's tail that
   classifies a finished revision off the node's read loop (#16214), and the main row's decoration from the cached
   verdict. `conversation_attention.go` moved with the codemod (`server/scripts/assistant_extract/convattention.map`
-  has the replay command). The cache is the component's; the root reaches it through `s.conversationAttention()`
-  (`convattention_wire.go`, with its `Host` over `platform.Base` and `platform.SessionLookup`), which makes it on first
-  use in the `Service`'s own `convAttention` field, now an atomic pointer, so the move adds no field. The settings come
-  in as the two values the cache reads (the main conversation and its route's machine). `supervise_owner_result.go`
-  (#19908's lane) compiles unchanged through a one-line forwarder of the scan's page bound. The fan-out of
+  has the replay command). The cache is the component's; the root reaches it through `s.conversationAttention()`,
+  whose construction lives beside the session-list fan-out in `fleet_sessions.go` and makes it on first use in the
+  `Service`'s own `convAttention` atomic pointer. `kernel/assembly` supplies its `Host` over `platform.Base` and
+  `platform.SessionLookup` through narrow function ports. The settings come in as the two values the cache reads (the
+  main conversation and its route's machine). `supervise_owner_result.go` (#19908's lane) compiles unchanged through
+  the scan's page bound in `fleet_sessions.go`. The fan-out of
   `conversation_fanout.go` stays in the root: it reaches the relay book's types. The root's tests that run the scan
   through the session lists stay in the root and read a revision's verdict through `hooks.go`; the cache's, the
   scan's and the row decoration's own tests, which need no root production code, are the component's.
@@ -2344,9 +2350,10 @@ freezes and the rolling-upgrade gates — is recorded in
   (`livecalls_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`). Beyond those, the `Host` asks only
   for the apps' `live_calls` message, which the root's adapter builds and sends with the receiver `s`, where the hub's
   `TestBroadcastTypes` reads it; a device's name is the hub's `devices.describe`, through `AppCall`. `New` binds the
-  component's routes itself (`s.liveCallsOf().Routes()`), and `urgentcall_wire.go` compiles unchanged through a one-line
-  forwarder in the wire file (`reviewCallLive`). The root's `TestLiveReviewCall` answers a review call through the
-  urgent calls' state route on a whole `Service` and reads the registry through `hooks.go`; the registry and the routes
+  component's routes itself (`s.liveCallsOf().Routes()`), and the urgent-call assembly port reaches it through the
+  root's review-call callback in `urgent_call_rules.go`. The root's `TestLiveReviewCall` answers a review call through
+  the urgent calls' state route on a whole `Service` and reads the registry through `hooks.go`; the registry and the
+  routes
   are the component's own tests, on a `platformtest.FakeBase`.
 - **The saved places** are `assistant/savedplaces` (#7891, #1598): the places the user names (home, the office) with
   their coordinates and reminder radius, kept in the manager's settings (`assistant.places`), the routes the app adds,

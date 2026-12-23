@@ -255,46 +255,6 @@ func TestTodoViewWakeBounds(t *testing.T) {
 	}
 }
 
-// What a row is filed under follows its section, reason, asks, marks and steps, never its line, since,
-// next_change_at or rank.
-func TestTodoClassLeavesOutTheLine(t *testing.T) {
-	at := time.Date(2026, 4, 1, 9, 0, 0, 0, time.UTC)
-	working := func(text string) *assistantwire.TodoLine {
-		return &assistantwire.TodoLine{Key: "working", Args: map[string]string{"text": text}}
-	}
-	base := assistantwire.TodoSummary{Phase: assistantwire.TodoPhaseWorking, Section: assistantwire.TodoListSectionWorking,
-		Reason: assistantwire.TodoReasonAgentRunning, Line: working("a"), Since: at, NextChangeAt: at.Add(48 * time.Hour),
-		Rank: 2}
-	same := base
-	same.Line, same.Since, same.NextChangeAt, same.Rank = working("b"), at.Add(time.Minute), at.Add(49*time.Hour), 0
-	if todoClassOf(base) != todoClassOf(same) {
-		t.Error("the line, since, next_change_at or rank changed what the row is filed under")
-	}
-	for name, change := range map[string]func(*assistantwire.TodoSummary){
-		"section":  func(v *assistantwire.TodoSummary) { v.Section = assistantwire.TodoListSectionWaiting },
-		"reason":   func(v *assistantwire.TodoSummary) { v.Reason = assistantwire.TodoReasonBackground },
-		"asks":     func(v *assistantwire.TodoSummary) { v.Asks = []assistantwire.OwnerAsk{{ID: "run:server/s1@1"}} },
-		"inactive": func(v *assistantwire.TodoSummary) { v.Inactive = at },
-		"can_wait": func(v *assistantwire.TodoSummary) { v.CanWait = true },
-		"seen":     func(v *assistantwire.TodoSummary) { v.Seen = true },
-		"steps":    func(v *assistantwire.TodoSummary) { v.Steps = &assistantwire.TodoStepCount{Done: 1, Total: 2} },
-	} {
-		v := base
-		change(&v)
-		if todoClassOf(v) == todoClassOf(base) {
-			t.Errorf("%s: the row is filed alike", name)
-		}
-	}
-	// A run's ask whose card lands after it came to ask answers differently (its kind, its risk), with the same id.
-	asking := base
-	asking.Asks = []assistantwire.OwnerAsk{{ID: "run:server/s1@1", Kind: assistantwire.OwnerAskKindQuestion}}
-	carded := asking
-	carded.Asks = []assistantwire.OwnerAsk{{ID: "run:server/s1@1", Kind: assistantwire.OwnerAskKindTool, Interaction: "ix_1"}}
-	if todoClassOf(carded) == todoClassOf(asking) {
-		t.Error("a run's ask that got its card is filed alike")
-	}
-}
-
 // workingRun is a run on its way since began, its latest line activity.
 func workingRun(id string, began time.Time, activity string) proto.Session {
 	return proto.Session{SessionID: id, Title: "Hedge trimming", Status: proto.StatusWorking, State: proto.StateWorking,
@@ -455,7 +415,7 @@ func TestTodoViewOldReadKeepsTheClock(t *testing.T) {
 		clock.advance(time.Minute)
 		todoViewsNow(e)
 		ctx := context.Background()
-		gen := e.s.todoViewGen()
+		gen, writes := e.s.todoViewGen(), e.s.trevision.writes.Load()
 		list, err := e.s.listedTodos(ctx, false) // the slow read: it started while the to-do was open
 		if err != nil {
 			t.Fatal(err)
@@ -471,7 +431,7 @@ func TestTodoViewOldReadKeepsTheClock(t *testing.T) {
 			t.Fatalf("a closed to-do nobody saw: %+v", v)
 		}
 		sent := todosSent(e)
-		if e.s.todoViewsSeen(gen, old, nil) {
+		if e.s.todoViewsSeen(gen, writes, old, nil) {
 			t.Fatal("views from before the push read as a change")
 		}
 		clock.advance(v.NextChangeAt.Sub(clock.Now()) + todosSettle)

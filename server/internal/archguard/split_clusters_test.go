@@ -359,8 +359,8 @@ var movedClusters = []struct {
 	{"assistant", "assistant/durablehistory", []string{"conversation_history"}, nil},
 	// Urgent calls (#7891): the settings and their routes, the urgent_call tool and its gates, the ring, the phones'
 	// reports and the loop that rings again and reminds. urgent_call_rules.go (the owner's "what counts as urgent"
-	// list in persona_settings, built from the settings tool's types) and urgentcall_wire.go stay in the root and
-	// match none of these names.
+	// list in persona_settings, built from the settings tool's types, plus construction and presence) stays in the
+	// root and matches none of these names. kernel/assembly supplies the Host and registers routes, tool and loop.
 	{"assistant", "assistant/urgentcall", []string{"urgent_call.go", "urgent_call_loop", "urgent_call_tool"}, nil},
 	// The agent naming component (#7891): the background pass, a requested name, the agent_autoname tool and its
 	// receipt, a desktop start's name and the ledger. The naming settings stay in profile.go and profile_write.go;
@@ -393,14 +393,16 @@ var movedClusters = []struct {
 	// leader's rulebooks in its context) and rulebooks_wire.go stay in the root and match none of these prefixes.
 	{"assistant", "assistant/rulebooks", []string{"rulebook_", "rulebooks.go", "rulebooks_rpc"}, nil},
 	// The conversation switch book (#7891): the conversations_switch tool and routes, the durable batches of logical
-	// switches, restore and cancel, the wake, and the marks the automatic batches carry. convswitch_wire.go is the
-	// root's side of that boundary, and the automatic batches that stay in the root (limit_fallback.go,
+	// switches, restore and cancel, the wake, and the marks the automatic batches carry. logical_switch.go keeps the
+	// root construction and logical-switch binding; kernel/assembly supplies the Host and registers the routes and
+	// tool. The automatic batches that stay in the root (limit_fallback.go,
 	// machine_fallback.go; the idle rotation is assistant/autofresh's, an existing Lark /agent conversation's runtime
 	// change assistant/larkagentmodel's) match no prefix; the root's conversations_switch_*_test.go integration tests
 	// are tests, which this check does not read.
 	{"assistant", "assistant/convswitch", []string{"conversations_switch"}, nil},
 	// The chat search index (#7891): the index, its sweep and reads, the dropped conversations' rows and the search
-	// route. searchindex_wire.go matches none of these prefixes; emptying the index from the command line went to
+	// route. conversation_delete.go keeps construction and the deletion ledger, and kernel/assembly supplies the Host
+	// and registers the route and sweep; emptying the index from the command line went to
 	// assistant/owndb (its row below), and the root's integration tests keep their files' names.
 	{"assistant", "assistant/searchindex", []string{"search_deleted", "search_index", "search_routes"}, nil},
 	// The main conversation's readiness (#7891): its steps, the probe and its target, the evidence of a reply, the
@@ -549,9 +551,10 @@ var movedClusters = []struct {
 		"memoryMergeKey", "memoryMergeReportName", "memoryMergeEvery", "memoryMergeProgress", "memoryMergeConflict",
 		"memoryMergeRun", "memoryMergeReport", "memoryMergeFence"}},
 	// The main conversation's silent-round unread cache (#7891): the cache, the bounded scan of the conversation's tail
-	// off the node's read loop, and the main row's decoration from a verdict. convattention_wire.go (the Host, the
-	// accessor and the scan's page bound under the name supervise_owner_result.go reads) and conversation_fanout.go stay
-	// in the root and match no prefix here; the root's integration tests keep their files' names.
+	// off the node's read loop, and the main row's decoration from a verdict. fleet_sessions.go keeps the accessor and
+	// the scan's page bound under the name supervise_owner_result.go reads; kernel/assembly supplies the Host. The
+	// fan-out of conversation_fanout.go also stays in the root and matches no prefix here; the root's integration
+	// tests keep their files' names.
 	{"assistant", "assistant/convattention", []string{"conversation_attention"}, nil},
 	// The idle fresh_segment rotation (#7891): the minute loop and its sweep, the fences, the segment probe, the
 	// automatic switch batch, what a settled batch leaves and the last rotation's receipt. autofresh_wire.go (the Host,
@@ -703,8 +706,9 @@ var movedClusters = []struct {
 	{"assistant", "assistant/dbpools", []string{"health_deep"}, nil},
 	// The calls going on now on the owner's devices (#7891, #21320): the registry, its routes, the review meeting's call
 	// the urgent calls register and the sweep. livecalls_wire.go (the accessor whose routes service.go binds, the Host
-	// with the apps' live_calls message, the alias of the registry the Service keeps, and the forwarder
-	// urgentcall_wire.go calls) matches no prefix; the root's integration tests keep their file's name.
+	// with the apps' live_calls message, the alias of the registry the Service keeps, and the forwarder the
+	// urgent-call review callback in urgent_call_rules.go calls) matches no prefix; the root's integration tests keep
+	// their file's name.
 	{"assistant", "assistant/livecalls", []string{"live_calls"}, nil},
 	// The saved places (#7891, #1598): the places the user names with their coordinates and reminder radius, the routes
 	// the app keeps them with and the list_places and save_place tools. savedplaces_wire.go (the accessor whose routes

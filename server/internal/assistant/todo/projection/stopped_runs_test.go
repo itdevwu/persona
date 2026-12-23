@@ -22,6 +22,40 @@ func idleRecord() *assistantwire.TodoDisplayState {
 	return &assistantwire.TodoDisplayState{Section: "todo", Lifecycle: "open", ExecutionState: "idle"}
 }
 
+func TestProjectionNestedWaitKeepsSourceAndDirectStep(t *testing.T) {
+	list := []Facts{
+		{ID: "parent", Canonical: idleRecord()},
+		{ID: "child", PartOf: "parent", Title: "Prepare", Canonical: idleRecord()},
+		{ID: "leaf", PartOf: "child", Title: "Get approval", Canonical: idleRecord(),
+			ActiveBlockers: []assistantwire.TodoActiveBlocker{{ID: "edge", TargetRef: "Approval", State: assistantwire.TodoBlockerStateActive}}},
+	}
+	VisitReadRows(list, testNow, true, func(i int, v assistantwire.TodoSummary, wait *assistantwire.TodoWait, _ string, id assistantwire.TodoBlockerID) {
+		if id != "edge" {
+			t.Errorf("%s lost the wait's blocker: %q", list[i].ID, id)
+		}
+		if i < 2 && (wait == nil || wait.Step != list[i+1].Title || v.Line == nil || v.Line.Args["step"] != wait.Step) {
+			t.Errorf("%s must name its direct step: line=%+v wait=%+v", list[i].ID, v.Line, wait)
+		}
+	}, func(i int, _ assistantwire.TodoSummary, wait *assistantwire.TodoWait, _ string, id assistantwire.TodoBlockerID) {
+		if i < 2 && (wait != nil || id != "") {
+			t.Errorf("parent gained a blocker of its own: %s %+v", id, wait)
+		}
+	})
+}
+
+func TestProjectionDeliveredStepCountsBeforeSeen(t *testing.T) {
+	done := hours(-1)
+	for _, state := range []*assistantwire.TodoDisplayState{nil, idleRecord()} {
+		views := Views([]Facts{
+			{ID: "parent", Canonical: state},
+			{ID: "child", PartOf: "parent", DoneAt: &done, Canonical: &assistantwire.TodoDisplayState{Section: "done", Lifecycle: "delivered", ExecutionState: "idle"}},
+		}, testNow)
+		if steps := views[0].Steps; steps == nil || steps.Done != 1 || steps.Total != 1 || views[1].Section != assistantwire.TodoListSectionJustFinished {
+			t.Errorf("parent %v: steps=%+v delivered section=%s", state, steps, views[1].Section)
+		}
+	}
+}
+
 func linkedRun(id, state string, at time.Time) (Agent, proto.Session) {
 	status := proto.StatusDone
 	if state == proto.StateWorking {

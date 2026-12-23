@@ -1,8 +1,11 @@
 # The conversation attention's component mappings (internal/assistant/convattention, #7891): the main conversation's
 # silent-round unread cache (persona_settings assistant.conversation_attention.v2), the bounded scan of its tail that
 # classifies a finished revision off the node's read loop, and the main row's decoration from the cached verdict.
+# Current tree: the C2 shell removal moved construction and the scan bound to fleet_sessions.go and the Host adapter
+# to kernel/assembly/convattention.go. The replay instructions below are historical; the original shell filename is
+# not a current-tree dependency.
 # Replay it from server/ on the commit before the move, after the preparation commit (put the root's side in
-# convattention_wire.go, ask whether the assistant has its own device layer through nodeLayer, and take the row
+# the original root shell, ask whether the assistant has its own device layer through nodeLayer, and take the row
 # decoration no production code calls, decorateMainConversationAttention and the two functions under it, out of
 # conversation_attention.go into conversation_attention_test.go):
 #   go run ./scripts/assistant_extract -set conversation_attention.go -state convAttention \
@@ -10,9 +13,9 @@
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/convattention.map rewrite
 # Without -tests: the root's tests are hand edits (below), so the rewrite exports only what production code uses.
 # Then the hand edits, which the move's commit lists: s.zzconvattention.X becomes s.conversationAttention().X
-# (convattention_wire.go makes the component on first use, in the Service's own convAttention field, whose type becomes
+# (the original root shell makes the component on first use, in the Service's own convAttention field, whose type becomes
 # the atomic pointer convAttentionComponentRef, so the move adds no field and service.go changes that one line); the
-# generated zzconvattention_wire.go folds into convattention_wire.go, whose adapter answers SettingsMainRoute itself
+# the generated wire file folds into the original root shell, whose adapter answers SettingsMainRoute itself
 # (the preparation's root method settingsMainRoute goes) and embeds platform.SessionLookup; convattention/host.go (the
 # package doc, the layer, the Host over platform.Base and platform.SessionLookup, Component and New); the doc comments
 # of the exported names (ScanPages, MainRoute with its named results, Refresh, Candidate, Apply), and the comments that
@@ -25,7 +28,7 @@
 # root's tests that stay read the verdict through the hooks and look for the scan's frame under its new name
 # (convattention.(*Component).runConversationAttention).
 #
-# What stays in the root, and why: convattention_wire.go (the accessor, the Host, the forwarder), the fan-out of
+# What stays in the root, and why: the original root shell (the accessor, the Host, the forwarder), the fan-out of
 # conversation_fanout.go (it reaches the relay book's types), and the tests that run the scan through the whole
 # Service's session lists (conversation_attention_readloop_test.go, conversation_attention_scope_test.go's
 # TestMainConversationAttentionPrecomputedOnSessionList) on the hooks, and conversation_attention_scope_test.go's

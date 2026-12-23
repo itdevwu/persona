@@ -25,6 +25,39 @@ import (
 // reported here, to be copied in projectionFacts and dropped from this set.
 var projectionNotListedYet = map[string]bool{}
 
+func TestProjectionLateReadCannotRestoreUnlinkedRun(t *testing.T) {
+	f := newFakeHub().withMachine()
+	f.ownModels = true
+	e := &todoEnv{t: t, s: newServiceOn(t, f, nil), f: f}
+	clock := todoViewClock(e)
+	e.f.setSessions("box", workingRun("worker", clock.Now(), "preparing"))
+	id := e.create("Prepare the release").ID
+	path := "/api/v1/todos/" + id + "/agents/box/worker"
+	e.must("PUT", path, "")
+	clock.advance(time.Minute)
+	if v := todoViewsNow(e)[id]; v.Section != assistantwire.TodoListSectionWorking {
+		t.Fatalf("linked run: %+v", v)
+	}
+	gen := e.s.todoViewGen()
+	var unlinked projection.Class
+	e.f.mu.Lock()
+	e.f.afterList = map[string]func(){"box": func() {
+		e.must("DELETE", path, "")
+		v := todoViewsNow(e)[id]
+		if v.Section != assistantwire.TodoListSectionTodo {
+			t.Fatalf("after unlink: %+v", v)
+		}
+		unlinked = projection.ClassOf(v)
+	}}
+	e.f.mu.Unlock()
+	if _, err := e.s.readTodoList(listHooked(t.Context()), false); err != nil {
+		t.Fatal(err)
+	}
+	if v := e.s.tview.listed[id].view; gen != e.s.todoViewGen() || v != unlinked {
+		t.Fatalf("an older projection restored the unlinked run: %+v", v)
+	}
+}
+
 // Every field of a listed row, filled, reads the same through the adapter as through the row's JSON, and every JSON
 // field of projection.Facts is one the row writes: a field added to either side without the other fails here, field
 // by field.

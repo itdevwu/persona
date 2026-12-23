@@ -161,7 +161,7 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 	if limit <= 0 || limit > indexPageSessions {
 		limit = indexPageSessions
 	}
-	sessions, _ := loadSessions(w.state())
+	sessions, stats := loadSessions(w.state())
 	missing := make(map[string]bool, len(p.Known))
 	for _, id := range p.Known {
 		missing[id] = true
@@ -180,9 +180,11 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 		return cmp.Compare(a.SessionID, b.SessionID)
 	})
 	out := indexPage{Cursor: p.After, More: len(newer) > limit}
-	for _, id := range p.Known {
-		if missing[id] {
-			out.Removed = append(out.Removed, id)
+	if !stats.Incomplete {
+		for _, id := range p.Known {
+			if missing[id] {
+				out.Removed = append(out.Removed, id)
+			}
 		}
 	}
 	for _, s := range newer[:min(len(newer), limit)] {
@@ -198,20 +200,27 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 func compactSession(s *SessionRecord) *SessionRecord {
 	c := SessionRecord{
 		SessionID: s.SessionID, Project: s.Project, WorkspaceID: workspaceID(s), Harness: s.Harness, Model: s.Model,
-		UpdatedAt: s.UpdatedAt, Archived: s.Archived, EntryID: s.EntryID, ArchivedAt: s.ArchivedAt, Unconfirmed: s.Unconfirmed,
+		UpdatedAt: s.UpdatedAt, TurnCount: s.TurnCount, ToolCalls: s.ToolCalls, ErrorCount: s.ErrorCount,
+		Archived: s.Archived, EntryID: s.EntryID, ArchivedAt: s.ArchivedAt, Unconfirmed: s.Unconfirmed,
 	}
 	var turns []SessionTurn
 	for _, tr := range s.Turns {
 		if tr.IsTool || (tr.Role != "user" && tr.Role != "assistant") {
 			continue
 		}
-		turns = append(turns, SessionTurn{Line: tr.Line, Role: tr.Role, Text: clipRunes(strings.TrimSpace(tr.Text), maxCachedTurnRunes), At: tr.At})
+		turns = append(turns, SessionTurn{
+			Line: tr.Line, Role: tr.Role, Text: clipRunes(strings.TrimSpace(tr.Text), maxCachedTurnRunes),
+			IsError: tr.IsError, ErrorKind: tr.ErrorKind, At: tr.At,
+		})
 	}
 	if len(turns) > maxCachedTurns {
 		head := maxCachedTurns / 4
 		turns = append(turns[:head:head], turns[len(turns)-(maxCachedTurns-head):]...)
 	}
-	c.Turns, c.TurnCount = turns, len(turns)
+	c.Turns = turns
+	if c.TurnCount == 0 {
+		c.TurnCount = len(turns)
+	}
 	c.Title = conversationTitle(turns, s.SessionID)
 	return &c
 }

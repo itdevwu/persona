@@ -48,7 +48,7 @@ type RotationPolicy interface {
 
 // Host is what the switch book takes from the rest of the assistant: the platform's base and routes, and what it asks
 // of the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root
-// package"). The root's convswitch_wire.go implements it.
+// package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.Routes

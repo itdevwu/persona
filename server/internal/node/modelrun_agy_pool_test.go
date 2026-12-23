@@ -319,11 +319,15 @@ func runFakeAgyHelper(args []string) int {
 				continue
 			}
 			appendCap := mode != "no_cap"
+			version := 1
+			if mode == "wrong_protocol" {
+				version = 2
+			}
 			send(map[string]any{
 				"jsonrpc": "2.0",
 				"id":      req.ID,
 				"result": map[string]any{
-					"protocolVersion": 1,
+					"protocolVersion": version,
 					"agentInfo":       map[string]any{"name": "fake-agy", "version": "1.5.18-fake"},
 					"authMethods":     []map[string]any{{"id": "gemini-api-key"}},
 					"agentCapabilities": map[string]any{
@@ -1013,6 +1017,37 @@ func TestModelRunAgyWarmReuseAndSessionCleanup(t *testing.T) {
 		if _, err := os.Stat(firstWorkerDir); !os.IsNotExist(err) {
 			t.Fatalf("workerDir left behind after close: %s", firstWorkerDir)
 		}
+	}
+}
+
+func TestAgyWarmRejectsIncompatibleProtocol(t *testing.T) {
+	fx := setupFakeAgyWarm(t, map[string]string{"FAKE_ACP_MODE": "wrong_protocol"})
+	got, err := runModelWithNode(t, fx.node, proto.ModelRunParams{Launcher: "agy", Prompt: "version"})
+	if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "cold:version" {
+		t.Fatalf("incompatible initialize must fall back before session/new: %#v %v", got, err)
+	}
+	for _, ev := range readFakeTrace(t, fx.tracePath) {
+		if ev.Method == "session/new" {
+			t.Fatal("started a session on an incompatible worker")
+		}
+	}
+}
+
+func TestAgyWarmUnsupportedExpiresOnUpgrade(t *testing.T) {
+	fx := setupFakeAgyWarm(t, nil)
+	p := proto.ModelRunParams{Launcher: "agy", Prompt: "upgrade"}
+	t.Setenv("FAKE_ACP_MODE", "no_cap")
+	got, err := runModelWithNode(t, fx.node, p)
+	if a, ok := got.(proto.ModelRunAnswer); err != nil || !ok || a.Text != "cold:upgrade" {
+		t.Fatalf("unexpected fallback: %+v %v", got, err)
+	}
+	t.Setenv("FAKE_ACP_MODE", "")
+	updated := time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(fx.exePath, updated, updated); err != nil {
+		t.Fatal(err)
+	}
+	if a := mustAgyWarmRun(t, fx.node, p); a.Text != "warm(sys=):upgrade" {
+		t.Fatalf("upgraded binary did not reprobe: %+v", a)
 	}
 }
 

@@ -13,7 +13,8 @@ jobs:
   linux:
     name: Linux tests
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # desktop.sh now allows the full-tree privacy scan up to 900s (issue #39447).
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:

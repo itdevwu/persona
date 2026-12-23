@@ -915,7 +915,7 @@ func TestCommandGateRuleCacheConcurrentRace(t *testing.T) {
 			{Name: "confirm-kube", Executable: "kubectl", Regex: `\bapply\b`, Action: proto.CommandGateActionConfirm},
 		},
 		{
-			// Invalid rule set fails closed concurrently without panicking or corrupting cache.
+			// A set whose only rule is an invalid allow compiles to no rules and is cached like any other.
 			{Name: "broken", Regex: `[invalid(`, Action: proto.CommandGateActionAllow},
 		},
 	}

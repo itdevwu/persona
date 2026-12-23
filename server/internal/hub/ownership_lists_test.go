@@ -437,16 +437,6 @@ func (d discardWriter) Header() http.Header       { return d.header }
 func (discardWriter) Write(b []byte) (int, error) { return len(b), nil }
 func (discardWriter) WriteHeader(int)             {}
 
-func TestAppendJSONID(t *testing.T) {
-	for _, id := range []string{"", "assistant", "m-b", "m b~", "m<b", "a>b", "a&b", `a"b`, `a\b`, "a\nb", "a\x7fb", "a\x00b",
-		"\u00e9", "\u2028", "\xff", strings.Repeat("m", 100)} {
-		want, _ := json.Marshal(id)
-		if got := appendJSONID([]byte("x"), id); string(got) != "x"+string(want) {
-			t.Errorf("appendJSONID(%q) = %s, want x%s", id, got, want)
-		}
-	}
-}
-
 func FuzzWriteMerged(f *testing.F) {
 	for _, c := range mergeCases(f) {
 		if c.key == "items" && len(c.answers) == 1 && len(c.answers[0].body) < 4<<10 {

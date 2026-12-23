@@ -1,15 +1,19 @@
 # The urgent calls' component mappings (internal/assistant/urgentcall, #7891): the owner's urgent-call settings and
 # their routes, the urgent_call tool and its gates, the ring through the hub, the phones' reports, and the loop that
 # rings a missed call again and pushes the reminders. Replay it from server/ on the commit before the move, after the
-# two preparation commits (put the root's side of urgent calls in urgentcall_wire.go and bring the review meeting's
+# two preparation commits (put the root's side of urgent calls in the original root shell and bring the review meeting's
 # call words into the set; give the tests that need no Service files of their own):
+# Current tree: the C2 shell removal moved construction and presence to urgent_call_rules.go, CallRing to bus.go, and
+# the Host plus route/tool/loop registration to kernel/assembly/urgentcall.go. The replay instructions below are
+# historical; the original shell filename is not a current-tree dependency.
+#
 #   go run ./scripts/assistant_extract -tests -export-members -trim urgent \
 #     -set urgent_call.go,urgent_call_loop.go,urgent_call_tool.go,urgent_call_judge_test.go,urgent_call_quote_test.go \
 #     -state urgentWake -field zzurgentcall -to internal/assistant/urgentcall \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/urgentcall.map rewrite
-# Then the hand edits, which the move's commit lists: s.zzurgentcall.X becomes s.urgentcall().X (urgentcall_wire.go
+# Then the hand edits, which the move's commit lists: s.zzurgentcall.X becomes s.urgentcall().X (the original root shell
 # makes the component on first use, through the Service's urgentcallComponent pointer); the generated
-# zzurgentcall_wire.go folds into urgentcall_wire.go, whose adapter answers the narrow Host methods itself (the
+# the generated wire file folds into the original root shell, whose adapter answers the narrow Host methods itself (the
 # preparation's root methods urgentRinger, urgentToolsChanged, urgentExitRedacts, urgentTrackRedacts,
 # urgentMainConversation, urgentCard and urgentChannelsCopied go) and embeds platform.Routes; urgentcall/host.go (the
 # package doc, the layer, the Host over platform.Base and platform.Routes, and New making the loop's wake-up as the

@@ -349,7 +349,7 @@ func (r *reading) canonicalStepRollup(p *placement, finished bool) bool {
 	if lead.wait != nil {
 		p.wait = cloneWait(lead.wait)
 		p.wait.Step = lead.step.Title
-		p.wake = lead.wake
+		p.wake, p.blocker = lead.wake, lead.blocker
 	}
 	return true
 }

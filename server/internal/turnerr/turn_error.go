@@ -83,6 +83,28 @@ func ClassifySessionUpstreamError(sess proto.Session) string {
 	return ClassifyUpstreamError(sess.TurnErrorCode, kind, text)
 }
 
+// GatewayOrUpstreamTurnFailure returns the turn's gateway or upstream error, including an exhausted account pool.
+func GatewayOrUpstreamTurnFailure(c proto.Session) (string, bool) {
+	if proto.SilentTurnKind(c.TurnErrorKind) || c.TurnErrorKind == proto.TurnErrorUsageLimit ||
+		c.TurnErrorKind == proto.TurnErrorUnrecoverable {
+		return "", false
+	}
+	text, _ := LatestTurnError(c)
+	if text == "" || proto.UnrecoverableTurnErrorCode(text) != "" {
+		return "", false
+	}
+	switch TurnErrorCode(text) {
+	case proto.TurnErrorNotLoggedIn, proto.TurnErrorAuthFailed, proto.TurnErrorRateLimited,
+		proto.TurnErrorToolSearchUnsupported, proto.TurnErrorModelFallbackUnavailable, proto.TurnErrorImagesTooLarge,
+		proto.TurnErrorMediaBudgetExceeded, proto.TurnErrorContextTooLong:
+		return "", false
+	}
+	if !modelretry.GatewayOrUpstreamFailure(text) {
+		return "", false
+	}
+	return text, true
+}
+
 // LauncherTurnFailed identifies a stopped worker whose model request failed.
 // Explicit pending interactions still take precedence over an error from the turn.
 func LauncherTurnFailed(sess proto.Session) bool {

@@ -1,15 +1,18 @@
 # The chat search index's component mappings (internal/assistant/searchindex, #7891): the index of every assistant
 # conversation's messages in the manager's database, the sweep that keeps it current, a deleted conversation's way
-# out of it, and GET /api/v1/assistant/search. Replay it from server/ on the commit before the move, after the
-# preparation commit (put the root's side of the index in searchindex_wire.go: narrow root methods for what the index
-# reads of the rest of the assistant, finishDeletedConversation in conversation_delete.go, searchKey and searchTitleOf
-# as root names):
+# out of it, and GET /api/v1/assistant/search.
+# Current tree: the C2 shell removal moved construction and the deletion ledger to conversation_delete.go, the owner
+# lines to owner_agent_words.go, searchKey to durablehistory_wire.go, searchTitleOf to investigation_findings.go, and
+# the Host plus route/loop registration to kernel/assembly/searchindex.go. The replay instructions below are historical.
+# Replay it from server/ on the commit before the move, after the preparation commit (put the root's side of the index
+# in the original root shell: narrow root methods for what the index reads of the rest of the assistant,
+# finishDeletedConversation in conversation_delete.go, searchKey and searchTitleOf as root names):
 #   go run ./scripts/assistant_extract -export-members -set search_deleted.go,search_index.go,search_routes.go \
 #     -state search -field zzsearchindex -to internal/assistant/searchindex \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/searchindex.map rewrite
-# Then the hand edits, which the move's commit lists: s.zzsearchindex.X becomes s.searchIndex().X (searchindex_wire.go
-# makes the component on first use, through the Service's search field, now an atomic pointer); the generated
-# zzsearchindex_wire.go folds into searchindex_wire.go, whose adapter answers the narrow Host methods itself (the
+# Then the hand edits, which the move's commit lists: s.zzsearchindex.X becomes s.searchIndex().X (the original root
+# shell makes the component on first use, through the Service's search field, now an atomic pointer); the generated
+# wire file folds into the original root shell, whose adapter answers the narrow Host methods itself (the
 # preparation's root methods searchConversationList, searchFence, searchDeleted, searchDeletionLedger, searchDurable,
 # searchMachineID and searchOwnerLines go) and embeds platform.Routes; searchindex/host.go (the package doc, the layer,
 # the Host over platform.Base and platform.Routes, New); the component's own searchKey, declared where the root's was

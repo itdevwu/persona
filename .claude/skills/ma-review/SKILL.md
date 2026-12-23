@@ -54,9 +54,10 @@ extension points and granted scopes in `docs/extensions/capability-map.md`. Busi
 specifics stay in the extension. Repository tooling that governs Persona development is not a vertical product
 feature merely because it is a skill.
 
-If the main repository adds a vertical feature an external extension can deliver, especially a new vertical
-package under `server/internal/`, report P1 and explicitly recommend moving the business implementation to
-`nwverse/persona-extensions`. Bundling is not a shortcut around this first choice.
+If the main repository adds a vertical feature an external extension can deliver—whether as a new vertical
+package under `server/internal/` or by smuggling vertical/single-channel/vendor logic, routes, tools, or
+feature toggles into existing Core packages or files—report P1 and explicitly recommend moving the business
+implementation to `nwverse/persona-extensions`. Bundling is not a shortcut around this first choice.
 
 ### Rung 2: the thinnest domain-neutral Core seam plus external extension
 
@@ -104,12 +105,16 @@ A label or persuasive prose cannot make a misplaced vertical implementation admi
 
 ## Prevent feature sprawl and Core bypasses
 
-- Review new Core UI entries through `docs/architecture/core-ui-governance.md`,
+- Review new and modified UI entries through `docs/architecture/core-ui-governance.md`,
   `spec/ui-governance/slots.json`, and `spec/ui-governance/page-exemptions.json`. Verify unified placements,
-  hidden optional defaults, preserved reachability, and actual targets in both base and head. Respect audited
-  `page_roots`, their excludes, and exact standalone-page exemptions; launchers, shared shells, and conversation
-  surfaces remain governed. Modules/Settings/Labs have no blanket exemption. Renamed atomic callbacks, lazy
-  wrappers, or unregistered controls used to bypass governance are P1, not harmless renames.
+  **default-hidden optional entries**, preserved reachability, and actual targets in both base and head.
+  Report **P1** if a routine feature PR introduces an unrequested visible-by-default optional UI entry,
+  silently promotes an existing `hidden` entry or alters default primary layouts as an unrequested side effect,
+  or omits required light/dark before-and-after screenshots on visible UI changes (explicitly scoped default-visibility
+  or layout adjustment issues/PRs with clear rationale and screenshots are permitted). Respect audited `page_roots`,
+  their excludes, and exact standalone-page exemptions; launchers, shared shells, and conversation surfaces
+  remain governed. Modules/Settings/Labs have no blanket exemption. Renamed atomic callbacks, lazy wrappers, or
+  unregistered controls used to bypass governance are P1, not harmless renames.
 - Reject new root files or `Service` fields in `server/internal/assistant` outside the trusted root ratchet's
   explicit, verifiable allowance mechanism. Do not accept freshly manufactured allowance rows or raised limits.
   Use `server/internal/archguard/assistant_root_test.go` and `scripts/ci/merge_assistant_root.py`; prefer a
@@ -121,6 +126,22 @@ A label or persuasive prose cannot make a misplaced vertical implementation admi
   advanced settings. Identify the audience of every interaction change and require the applicable design rules.
 - Check ordinary correctness, security, data loss, compatibility, concurrency, and recovery in surrounding source.
   Do not report style preferences, speculative failures, or unrelated historical defects.
+
+## Test credibility and anti-bypass rules (P1 blocking)
+
+Apply these four checks to every PR diff; any newly introduced violation is **P1**:
+
+1. **No baseline inflation or test weakening:** raising any `baseline` / `ratchet` cap, deleting existing
+   boundary tests, or relaxing assertions to make a failing check pass is P1.
+2. **No vacuous tests, type downgrades, or guard bypasses:** tests whose assertions are shadowed by upstream
+   setup and can never fail, downgrading typed wire/domain contracts to `map[string]any`, or using inline
+   comment exemptions / renamed wrappers to evade guards are P1.
+3. **Fail-closed coverage on critical logic:** changes to state machines, permission/security boundaries,
+   upgrade/migration compatibility, or cross-client projections must include negative fail-closed and boundary
+   tests; happy-path-only tests are P1.
+4. **Verify claimed evidence against the diff:** if the PR description claims a boundary, invariant, or failure
+   path is tested or fixed, confirm the changed test code actually exercises that branch; false or unexercised
+   verification claims are P1.
 
 ## Findings and structured conclusion
 

@@ -49,10 +49,11 @@ func (c *Component) supervisionTurnWait(ctx context.Context, machine, model stri
 	if h, found := c.LauncherHealth(ctx, machine, sess.Launcher); found && c.QuotaRecoveredForSession(ctx, h, sess, multi) {
 		return nil
 	}
-	if limited := sessionQuotaModel(&sess, multi); limited != "" && !matchesModelAliases(limited, model, c.LauncherModelAliases(ctx, machine, sess.Launcher, model)) {
+	aliases := c.LauncherModelAliases(ctx, machine, sess.Launcher, model)
+	if limited := sessionQuotaModel(&sess, multi); limited != "" && !matchesModelAliases(limited, model, aliases) {
 		return nil
 	}
-	if !limitApplies(limitFamilies(lim.TurnError), model) {
+	if !limitApplies(limitFamilies(lim.TurnError), aliases) {
 		return nil
 	}
 	lifetime := time.Minute
@@ -77,8 +78,10 @@ func (c *Component) supervisionTurnWait(ctx context.Context, machine, model stri
 	return nil
 }
 
-func limitApplies(families []string, model string) bool {
-	return model == "" || len(families) == 0 || len(limitFamiliesLeft(families, model)) < len(families)
+// LauncherModelAliases includes the selected ID and any tier it represents.
+// An unknown model cannot rule out a family limit.
+func limitApplies(families, aliases []string) bool {
+	return len(families) == 0 || len(aliases) == 0 || matchesLimitFamily(families, aliases)
 }
 
 // Check the final execution, including a session limit that has not yet reached
@@ -106,7 +109,8 @@ func (c *Component) checkSupervisionQuota(ctx context.Context, machine, sid stri
 	if model == "" {
 		h, blocked = c.candidateHealth(ctx, machine, launcher, scope, model)
 	}
-	if blocked && h.Kind == ErrKindUsageLimit && (h.AgyQuota() || limitApplies(h.LimitFamilies(), model)) {
+	if blocked && h.Kind == ErrKindUsageLimit &&
+		(h.AgyQuota() || limitApplies(h.LimitFamilies(), c.LauncherModelAliases(ctx, machine, launcher, model))) {
 		reset, _ := h.LimitReset()
 		return waitForModel(reset, now)
 	}

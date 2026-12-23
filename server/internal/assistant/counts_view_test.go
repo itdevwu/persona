@@ -287,7 +287,7 @@ func TestCountsViewCountsTheToDosAsTheListDoes(t *testing.T) {
 				t.Fatalf("the list's counts say needs_you %d, the case %d", listed.NeedsYou, want)
 			}
 			s := newFleetTestNoStore(t).s
-			s.todosCounted(s.todoViewGen(), p, nil)
+			s.todosCounted(s.todoViewGen(), s.trevision.writes.Load(), p, nil)
 			var r fleetlive.FleetRound
 			_, v := r.LinkAndCounts("en", nil, nil, nil, nil, s.fleet.live.counts.todos.kept())
 			got := v.Counts.TodosNeedsYou

@@ -118,8 +118,14 @@ func (d *Devices) Feature() healthapi.Feature {
 // TellInbox exposes receive/deliver/execute orchestration.
 func (d *Devices) TellInbox() *HealthTell { return d.tells }
 
+// BindQuickInstallation pins the authenticated quick-action generation independently of the stable record ref.
+func (d *Devices) BindQuickInstallation(installation string) error {
+	return d.tells.BindQuickInstallation(installation)
+}
+
 // QuickCaller maps the Manager-authenticated quick-action source to the trusted tell caller. The installation is
-// the manager-resolved generation; the space is this service's fixed Health space, never a request field.
+// the manager-resolved generation, bound separately from the stable record pseudonym; the space is this service's
+// fixed Health space, never a request field.
 func (d *Devices) QuickCaller(installation, source string) (VerifiedCaller, error) {
 	var callerSource CallerSource
 	switch source {
@@ -130,7 +136,15 @@ func (d *Devices) QuickCaller(installation, source string) (VerifiedCaller, erro
 	default:
 		callerSource = SourceShortcut
 	}
-	return BindCaller(installation, d.spaceID, "", callerSource)
+	caller, err := BindCaller(installation, d.spaceID, "", callerSource)
+	if err != nil {
+		return VerifiedCaller{}, err
+	}
+	if err := d.BindQuickInstallation(caller.installationID); err != nil {
+		return VerifiedCaller{}, err
+	}
+	caller.quick = true
+	return caller, nil
 }
 
 // WorkoutReceipts exposes workout submission and reconciliation.
@@ -139,7 +153,7 @@ func (d *Devices) WorkoutReceipts() *Workouts { return d.workouts }
 func (d *Devices) now() time.Time { return d.clock.Now().UTC() }
 
 func (d *Devices) checkCaller(caller VerifiedCaller) error {
-	return caller.check(d.spaceID, d.tells.installationID)
+	return d.tells.checkCaller(caller)
 }
 
 // SelectedDevice returns the explicit routing binding, never an implicit

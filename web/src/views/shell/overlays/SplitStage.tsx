@@ -24,6 +24,7 @@ import { ago, sessionTitle, shortPath, stateOf } from "../../../lib/format";
 import { toggleSidebarColumn } from "../../../lib/layout";
 import { useShownManager } from "../../../lib/manager-choice";
 import { machineWithHub } from "../../../lib/mesh";
+import { noteArchived } from "../../../lib/agent-archives";
 import { agentKey } from "../../../lib/pins";
 import { navigate } from "../../../lib/router";
 import { composing } from "../../../lib/send-history";
@@ -67,7 +68,7 @@ import {
   useActiveSplitDrag,
   type SplitDragPayload,
 } from "../../../lib/split-drag";
-import { getState, useStore } from "../../../lib/store";
+import { getSession, getState, useStore } from "../../../lib/store";
 import type { Machine, Session } from "../../../lib/types";
 import { Button, cx, IconButton, Menu, useMenu } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
@@ -75,8 +76,8 @@ import { SEARCH_FOCUS } from "../../../ui/SearchField";
 import { StatusMark } from "../../../ui/StatusMark";
 import { ChatView } from "../chat/ChatView";
 import { SwarmBoardSlot } from "../../chat/SwarmBoardSlot";
-import { spaceLabel } from "../../../lib/space-name";
 import { sidebarConversations } from "../../SidebarDirections";
+import { useSplitPickerSearch, type PickerHit } from "./split-picker-search";
 
 const PRESETS: readonly { id: SplitPresetId; key: string }[] = [
   { id: "auto", key: "split-stage.preset_auto" },
@@ -89,6 +90,10 @@ const PRESETS: readonly { id: SplitPresetId; key: string }[] = [
 const NO_SESSIONS: readonly Session[] = [];
 
 const splitSessionTitle = (s: Session, preferTab: boolean) => s.assistant ? conversationTitle(s) : sessionTitle(s, preferTab);
+
+/** A Persona chat the picker found outside the loaded rows, as a row to route by until its own is read. */
+const hintedRow = (target: SplitSessionTarget): Session | undefined =>
+  target.assistant ? ({ machine_id: target.mid, session_id: target.sid, title: target.title ?? "", cwd: "", status: "idle", assistant: true } as Session) : undefined;
 
 function openFullSession({ mid, sid }: SplitSessionTarget, row?: Session) {
   const { sessions, assistant } = getState();
@@ -197,34 +202,24 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
     [onClose],
   );
 
-  const groups = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    const list = q
-      ? sessions.filter((s) => {
-          const hay = [
-            splitSessionTitle(s, preferTab),
-            s.title,
-            spaceLabel(s),
-            s.slot_name,
-            s.cwd,
-            machineWithHub(s.machine_id, machines as Machine[]),
-          ]
-            .filter(Boolean)
-            .join(" ")
-            .toLowerCase();
-          return hay.includes(q);
-        })
-      : sessions;
-    return [
-      { key: "sidebar.persona_chats", items: list.filter((s) => s.assistant).slice(0, 60) },
-      { key: "split-stage.coding_agents", items: list.filter((s) => !s.assistant).slice(0, 60) },
-    ].filter((group) => group.items.length > 0);
-  }, [filter, machines, preferTab, sessions]);
+  const agentRows = useMemo(() => sessions.filter((s) => !s.assistant), [sessions]);
+  const chatRows = useMemo(() => sessions.filter((s) => s.assistant), [sessions]);
+  const found = useSplitPickerSearch({ query: filter, agents: agentRows, chats: chatRows, machines, preferTab });
+  const groups = useMemo(() => [
+    { key: "sidebar.persona_chats", items: found.chats },
+    { key: "split-stage.coding_agents", items: found.agents },
+  ].filter((group) => group.items.length > 0), [found.agents, found.chats]);
   const options = useMemo(() => groups.flatMap((group) => group.items), [groups]);
-  const isCurrent = (s: Session) => current?.mid === s.machine_id && current?.sid === s.session_id;
-  const active = options.find((s) => agentKey(s) === activeKey) ?? (!filter.trim() ? options.find(isCurrent) : undefined) ?? options[0];
+  // each row's hit by its row: what its pane opens, the hub's evidence
+  const hitOf = useMemo(() => new Map(options.map((hit) => [hit.s, hit])), [options]);
+  const isCurrent = (hit: PickerHit) => current?.mid === hit.target.mid && current?.sid === hit.target.sid;
+  const active = options.find((hit) => hit.key === activeKey) ?? (!filter.trim() ? options.find(isCurrent) : undefined) ?? options[0];
+  // The highlight stays on the row it is on while the hub's finds are added below it: Enter picks what is seen.
+  useEffect(() => {
+    if (activeKey === undefined && active) setActiveKey(active.key);
+  }, [activeKey, active]);
   const optionId = (s: Session) => `${listId}-${encodeURIComponent(agentKey(s))}`;
-  const activeId = active && optionId(active);
+  const activeId = active && optionId(active.s);
   useLayoutEffect(() => {
     if (activeId) document.getElementById(activeId)?.scrollIntoView?.({ block: "nearest" });
   }, [activeId]);
@@ -234,20 +229,25 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
     setActiveKey(undefined);
   };
   const pick = (s: Session) => {
-    if (!s.assistant) recordSmartSessionFocus(s.machine_id, s.session_id);
-    onPick({ mid: s.machine_id, sid: s.session_id });
+    const target = hitOf.get(s)?.target ?? { mid: s.machine_id, sid: s.session_id };
+    // an archived Agent opens as one, with its Restore (as from ⌘K)
+    if (s.archived && !s.assistant) noteArchived(s, true);
+    if (!s.assistant) recordSmartSessionFocus(target.mid, target.sid);
+    // a row opened at a side session is titled by the side's own row, once read
+    const title = target.sid === s.session_id ? splitSessionTitle(s, preferTab) : "";
+    onPick({ ...target, ...(s.assistant ? { assistant: true } : {}), ...(title ? { title } : {}) });
     onClose();
   };
   const handleSearchKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (!active || composing(e.nativeEvent)) return;
     if (e.key === "Enter") {
       e.preventDefault();
-      pick(active);
+      pick(active.s);
     } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       const step = e.key === "ArrowDown" ? 1 : -1;
       const index = Math.max(0, Math.min(options.length - 1, options.indexOf(active) + step));
-      setActiveKey(agentKey(options[index]));
+      setActiveKey(options[index]!.key);
     }
   };
 
@@ -258,7 +258,7 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
       aria-label={t("split-stage.pick_session")}
       data-split-session-picker
       onKeyDown={handleDialogKeyDown}
-      className="absolute left-2 top-full z-30 mt-1 flex max-h-80 w-72 max-w-full flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
+      className="absolute inset-x-2 top-full z-30 mt-1 flex max-h-80 max-w-72 flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card"
     >
       <div className="flex items-center gap-1.5 border-b border-line px-2.5 py-1.5">
         <label className={cx("flex h-8 min-w-0 flex-1 items-center gap-1.5 rounded-chip bg-field px-2.5 pointer-coarse:h-11", SEARCH_FOCUS)}>
@@ -297,30 +297,42 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
         {groups.map(({ key, items }) => (
           <div key={key} role="group" aria-label={t(key)}>
             <div className="px-2 pt-2 pb-1 text-label font-semibold text-ink-3">{t(key)}</div>
-            {items.map((s) => {
-              const assigned = isCurrent(s);
+            {items.map((hit) => {
+              const { s, evidence } = hit;
+              const assigned = isCurrent(hit);
               return (
                 <button
                   key={agentKey(s)}
                   id={optionId(s)}
                   type="button"
                   role="option"
-                  aria-selected={s === active}
+                  aria-selected={hit === active}
                   aria-current={assigned || undefined}
                   onFocus={() => setActiveKey(agentKey(s))}
                   onClick={() => pick(s)}
                   className={cx(
                     "flex w-full items-center gap-2 rounded-control px-2 py-1.5 text-left transition-colors pointer-coarse:min-h-11",
-                    s === active ? "bg-hover-2" : "hover:bg-hover",
+                    hit === active ? "bg-hover-2" : "hover:bg-hover",
                   )}
                 >
                   <StatusMark state={stateOf(s)} size="sm" />
                   <div className="min-w-0 flex-1">
-                    <div className="truncate text-xs font-medium text-ink">{splitSessionTitle(s, preferTab)}</div>
-                    <div className="truncate text-xs text-ink-3">
-                      {machineWithHub(s.machine_id, machines as Machine[])}
-                      {s.cwd ? ` · ${shortPath(s.cwd)}` : ""}
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate text-xs font-medium text-ink">{splitSessionTitle(s, preferTab)}</span>
+                      {s.archived && <span data-archived-badge className="shrink-0 rounded-control bg-field px-1.5 text-xs text-ink-3">{t("palette.archived")}</span>}
                     </div>
+                    {evidence ? (
+                      <div className="truncate text-xs text-ink-3" data-evidence={evidence.role}>
+                        {evidence.before}
+                        <mark className="rounded bg-accent-tint text-ink">{evidence.match}</mark>
+                        {evidence.after}
+                      </div>
+                    ) : (
+                      <div className="truncate text-xs text-ink-3">
+                        {machineWithHub(s.machine_id, machines as Machine[])}
+                        {s.cwd ? ` · ${shortPath(s.cwd)}` : ""}
+                      </div>
+                    )}
                   </div>
                   {s.updated_at && <span className="shrink-0 text-xs text-ink-3">{ago(s.updated_at)}</span>}
                   {assigned && <Icon name="check" size={13} className="shrink-0 text-ink-3" />}
@@ -330,7 +342,11 @@ function SessionPickerPopover({ sessions, machines, current, preferTab, onPick, 
           </div>
         ))}
       </div>
-      {options.length === 0 && (
+      {found.failed ? (
+        <div role="status" data-split-picker-search-failed className={cx("px-2.5 text-xs text-ink-2", options.length ? "border-t border-line py-2" : "py-4 text-center")}>{found.failed}</div>
+      ) : found.searching ? (
+        <div role="status" data-split-picker-searching className={cx("px-2.5 text-xs text-ink-3", options.length ? "border-t border-line py-2" : "py-4 text-center")}>{t("split-stage.searching_all")}</div>
+      ) : options.length === 0 && (
         <div role="status" className="px-2.5 py-4 text-center text-xs text-ink-3">{t("split-stage.no_matching_sessions")}</div>
       )}
     </div>
@@ -365,9 +381,13 @@ const SplitPaneCard = memo(function SplitPaneCard({
   const activeDrag = useActiveSplitDrag();
   const cardRef = useRef<HTMLDivElement>(null);
 
-  const session = pane.target ? sessionIndex.get(`${pane.target.mid}\u0000${pane.target.sid}`) : undefined;
+  const listed = pane.target ? sessionIndex.get(`${pane.target.mid}\u0000${pane.target.sid}`) : undefined;
+  // a session outside the loaded rows (an older or archived one the picker found): its row once its chat has read it
+  const read = useStore(() => (pane.target && !listed ? getSession(pane.target.mid, pane.target.sid) : undefined));
+  const session = listed ?? read;
+  const assistant = session?.assistant ?? pane.target?.assistant;
   const hostLabel = pane.target ? machineWithHub(pane.target.mid, machines as Machine[]) : "";
-  const title = session ? splitSessionTitle(session, preferTab) : pane.target ? pane.target.sid.slice(0, 10) : t("split-stage.pick_session");
+  const title = session ? splitSessionTitle(session, preferTab) : pane.target ? pane.target.title || pane.target.sid.slice(0, 10) : t("split-stage.pick_session");
   const canSplitMore = totalPanes < MAX_SPLIT_PANES;
   const isSelfDragged = activeDrag?.kind === "pane" && activeDrag.paneId === pane.id;
   const isPaneMove = activeDrag?.kind === "pane";
@@ -471,11 +491,11 @@ const SplitPaneCard = memo(function SplitPaneCard({
       data-drop-region={dropRegion ?? undefined}
       onMouseDown={() => {
         setFocusedSplitPane(pane.id);
-        if (pane.target && !session?.assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
+        if (pane.target && !assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
       }}
       onFocusCapture={() => {
         setFocusedSplitPane(pane.id);
-        if (pane.target && !session?.assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
+        if (pane.target && !assistant) recordSmartSessionFocus(pane.target.mid, pane.target.sid);
       }}
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -509,7 +529,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
           className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden rounded-control px-1.5 py-1 text-left transition-colors hover:bg-hover"
         >
           {session ? <StatusMark state={stateOf(session)} size="sm" /> : <Icon name="plus" size={12} className="shrink-0 text-ink-3" />}
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{title}</span>
+          <span data-split-pane-title className="min-w-0 flex-1 truncate text-xs font-medium text-ink">{title}</span>
           {hostLabel && (
             <span className="hidden max-w-[36%] shrink-0 truncate text-xs text-ink-3 @[320px]:inline">{hostLabel}</span>
           )}
@@ -550,7 +570,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
             <SwarmBoardSlot
               mid={pane.target.mid}
               sid={pane.target.sid}
-              assistant={session?.assistant}
+              assistant={assistant}
               manager={session?.manager}
               session={session}
               working={session ? stateOf(session) === "working" : false}
@@ -572,7 +592,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
                 size={24}
                 iconSize={13}
                 label={t("split-stage.open_full_page")}
-                onClick={() => pane.target && openFullSession(pane.target, session)}
+                onClick={() => pane.target && openFullSession(pane.target, session ?? hintedRow(pane.target))}
               />
             </span>
           )}
@@ -604,7 +624,7 @@ const SplitPaneCard = memo(function SplitPaneCard({
               key={`${pane.target.mid}/${pane.target.sid}`}
               mid={pane.target.mid}
               sid={pane.target.sid}
-              assistant={session?.assistant}
+              assistant={assistant}
               assistantManager={session?.manager}
               embedded
               swarmInHeader
@@ -981,7 +1001,7 @@ export function SplitStage({ onToggleSidebar }: { onToggleSidebar: () => void })
   const handleExit = useCallback(() => {
     const active = allPanes.find((p) => p.id === stage.focusedPaneId)?.target ?? allPanes.find((p) => p.target)?.target;
     if (active) {
-      openFullSession(active, sessionIndex.get(`${active.mid}\u0000${active.sid}`));
+      openFullSession(active, sessionIndex.get(`${active.mid}\u0000${active.sid}`) ?? getSession(active.mid, active.sid) ?? hintedRow(active));
     } else {
       navigate({ name: "home" });
     }

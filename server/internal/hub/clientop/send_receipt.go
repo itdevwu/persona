@@ -23,30 +23,47 @@ type SendClaimer interface {
 // SendReceipt returns the previous outcome for this target. An empty result
 // permits preparation on a read and dispatch only after a successful claim.
 func SendReceipt(ctx context.Context, store SendClaimer, id, machine, session string, claim bool) (string, error) {
-	reader, ok := store.(SendReader)
-	if !ok {
-		return "", errors.New("send receipt reader unavailable")
-	}
-	if claim {
-		state, err := store.ClaimSend(ctx, id, machine, session)
-		if err != nil || state == "" {
+	reader, hasReader := store.(SendReader)
+	if !claim {
+		if !hasReader {
+			return "", nil
+		}
+		var mid, sid, state string
+		err := reader.QueryRow(ctx,
+			`SELECT machine_id, session_id, state FROM sent_messages WHERE client_msg_id = $1`, id).Scan(&mid, &sid, &state)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", nil
+		}
+		if err != nil {
 			return "", err
 		}
+		if machine != mid || session != sid {
+			return "", ErrSendTarget
+		}
+		return state, nil
+	}
+	state, err := store.ClaimSend(ctx, id, machine, session)
+	if err != nil || state == "" {
+		return "", err
+	}
+	if !hasReader {
+		// In-memory / claim-only stores (e.g. meshStore) do not expose SQL QueryRow.
+		if state == "new" {
+			return "", nil
+		}
+		return state, nil
 	}
 	// Read identity and state in one snapshot, including after a lost claim.
-	var mid, sid, state string
-	err := reader.QueryRow(ctx,
-		`SELECT machine_id, session_id, state FROM sent_messages WHERE client_msg_id = $1`, id).Scan(&mid, &sid, &state)
-	if !claim && errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
+	var mid, sid, readState string
+	err = reader.QueryRow(ctx,
+		`SELECT machine_id, session_id, state FROM sent_messages WHERE client_msg_id = $1`, id).Scan(&mid, &sid, &readState)
 	if err != nil {
 		return "", err
 	}
 	if machine != mid || session != sid {
 		return "", ErrSendTarget
 	}
-	return state, nil
+	return readState, nil
 }
 
 type SendLog struct {

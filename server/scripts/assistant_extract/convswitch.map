@@ -1,6 +1,9 @@
 # The conversation switch book's component mappings (internal/assistant/convswitch, #7891): batches of conversation
 # switches, their durable before-images and operations, restore and cancel, the conversation-switches routes, the
 # conversations_switch tool, the wake that runs queued items, and the marks the root's automatic batches carry.
+# Current tree: the C2 shell removal moved construction to logical_switch.go and the Host, route/tool registration to
+# kernel/assembly/convswitch.go. The replay instructions below are historical; the original shell filename is not a
+# current-tree dependency.
 # Replay it from server/ on the commit before the move, after the three preparation commits (put the root's side of
 # the book apart; reach the book through its own steps, with logicalSwitchRequest beside it; give its tests that
 # need no Service files of their own):
@@ -8,9 +11,9 @@
 #     -set conversations_switch.go,conversations_switch_fallback.go,conversations_switch_fallback_test.go,conversations_switch_tool_test.go,switch_level_test.go \
 #     -state conversationSwitches -field zzconvswitch -to internal/assistant/convswitch \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/convswitch.map rewrite
-# Then the hand edits, which the move's commit lists: s.zzconvswitch.X becomes s.convswitch().X (convswitch_wire.go
+# Then the hand edits, which the move's commit lists: s.zzconvswitch.X becomes s.convswitch().X (the original root shell
 # makes the component on first use, through the Service's convswitchComponent pointer, which takes the
-# conversationSwitches field's place); the generated zzconvswitch_wire.go folds into convswitch_wire.go, whose adapter
+# conversationSwitches field's place); the generated wire file folds into the original root shell, whose adapter
 # answers the narrow Host methods itself (the preparation's root methods switchMachineID, switchExecutionNow,
 # switchRefusal, switchLinkDown and switchFallbacksLocked go) and embeds platform.Routes; convswitch/host.go (the
 # package doc, the layer, the Host over platform.Base and platform.Routes, each method's doc); doc comments on the

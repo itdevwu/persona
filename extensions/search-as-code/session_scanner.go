@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -109,9 +110,10 @@ type SourceStats struct {
 	// ArchivedSessions counts sessions read from disklessly text indexes (已上云), included in TotalSessions;
 	// UnconfirmedSessions those of them whose upload is not confirmed (未确认上云), and ArchivedOmitted the
 	// archived indexes left out beyond the per-scan cap.
-	ArchivedSessions    int `json:"archived_sessions"`
-	UnconfirmedSessions int `json:"unconfirmed_sessions,omitempty"`
-	ArchivedOmitted     int `json:"archived_omitted,omitempty"`
+	ArchivedSessions    int  `json:"archived_sessions"`
+	UnconfirmedSessions int  `json:"unconfirmed_sessions,omitempty"`
+	ArchivedOmitted     int  `json:"archived_omitted,omitempty"`
+	Incomplete          bool `json:"incomplete,omitempty"`
 }
 
 var (
@@ -261,16 +263,29 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 		ByProject:   map[string]int{},
 	}
 
+	configured := map[string]bool{}
+	if st != nil {
+		for _, d := range st.SessionDirs {
+			if d = strings.TrimSpace(d); d != "" {
+				configured[filepath.Clean(d)] = true
+			}
+		}
+	}
+
 	var files []fileEntry
 	for _, root := range dirs {
 		if ctx.Err() != nil {
 			return nil, stats
 		}
-		_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		cleanRoot := filepath.Clean(root)
+		if walkErr := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			if err != nil {
+				if !(filepath.Clean(path) == cleanRoot && errors.Is(err, fs.ErrNotExist) && !configured[cleanRoot]) {
+					stats.Incomplete = true
+				}
 				return nil
 			}
 			if d.IsDir() {
@@ -284,12 +299,21 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 				return nil
 			}
 			fi, err := d.Info()
-			if err != nil || fi.Size() == 0 {
+			if err != nil {
+				stats.Incomplete = true
+				return nil
+			}
+			if fi.Size() == 0 {
 				return nil
 			}
 			files = append(files, fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()})
 			return nil
-		})
+		}); walkErr != nil {
+			if ctx.Err() != nil {
+				return nil, stats
+			}
+			stats.Incomplete = true
+		}
 	}
 	if ctx.Err() != nil {
 		return nil, stats
@@ -299,6 +323,7 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 		return b.mod.Compare(a.mod)
 	})
 	if len(files) > maxScannedSessionFiles {
+		stats.Incomplete = true
 		files = files[:maxScannedSessionFiles]
 	}
 
@@ -316,7 +341,11 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 		if ctx.Err() != nil {
 			return nil, stats
 		}
-		if rec == nil || len(rec.Turns) == 0 {
+		if rec == nil {
+			stats.Incomplete = true
+			continue
+		}
+		if len(rec.Turns) == 0 {
 			continue
 		}
 		sessions = append(sessions, rec)
@@ -325,7 +354,11 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 	if ctx.Err() != nil {
 		return nil, stats
 	}
-	for _, rec := range loadConnectorSessions(st) {
+	connSessions, connIncomplete := loadConnectorSessionsChecked(st)
+	if connIncomplete {
+		stats.Incomplete = true
+	}
+	for _, rec := range connSessions {
 		if ctx.Err() != nil {
 			return nil, stats
 		}
@@ -341,9 +374,12 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 	if ctx.Err() != nil {
 		return nil, stats
 	}
-	cold, restored, coldDirs, omitted := loadColdSessions(st)
+	cold, restored, coldDirs, omitted, coldIncomplete := loadColdSessionsChecked(st)
 	if ctx.Err() != nil {
 		return nil, stats
+	}
+	if omitted > 0 || coldIncomplete {
+		stats.Incomplete = true
 	}
 	stats.ColdTextDirs = coldDirs
 	stats.ArchivedOmitted = omitted
@@ -368,6 +404,9 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 		extra = append(extra, fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()})
 	}
 	slices.SortFunc(extra, func(a, b fileEntry) int { return b.mod.Compare(a.mod) })
+	if len(extra) > maxRestoredExtraFiles {
+		stats.Incomplete = true
+	}
 	for _, fe := range extra[:min(len(extra), maxRestoredExtraFiles)] {
 		if ctx.Err() != nil {
 			return nil, stats
@@ -378,7 +417,11 @@ func loadSessionsContext(ctx context.Context, st *State) ([]*SessionRecord, Sour
 			}
 		}
 		rec := cachedParseFileContext(ctx, fe)
-		if rec != nil && len(rec.Turns) > 0 && !liveIDs[rec.SessionID] {
+		if rec == nil {
+			stats.Incomplete = true
+			continue
+		}
+		if len(rec.Turns) > 0 && !liveIDs[rec.SessionID] {
 			livePaths[filepath.Clean(fe.path)] = true
 			liveIDs[rec.SessionID] = true
 			sessions = append(sessions, rec)
@@ -525,6 +568,9 @@ func parseSessionFileContext(ctx context.Context, path string, mod time.Time) *S
 		}
 	}
 
+	if err := sc.Err(); err != nil {
+		return nil
+	}
 	if rec.Project == "" {
 		rec.Project = inferProject(rec.CWD, path)
 	}

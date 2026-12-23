@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/repository"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -956,7 +957,7 @@ func TestTodosV2RepoGateHTTP(t *testing.T) {
 			t.Fatalf("bound gate did not keep its structured waiting evidence: %+v", wait)
 		}
 		if len(recheck.waits) != 1 || !reflect.DeepEqual(recheck.waits[0], wait) ||
-			todoClassOf(recheck.views[0]) != todoClassOf(full.views[i]) {
+			projection.ClassOf(recheck.views[0]) != projection.ClassOf(full.views[i]) {
 			t.Fatalf("recheck diverged from the bound gate in the list: %+v", recheck)
 		}
 	}

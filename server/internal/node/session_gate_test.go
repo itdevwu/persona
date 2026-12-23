@@ -15,10 +15,22 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/node/codexapptest"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+func dialGateRuntime(t *testing.T, path string) *fakeRuntime {
+	return dialRuntimeAt(t, path, map[string]any{
+		"runtime": agyRuntimeID, "agent": agyAgent, "name": "Antigravity", "version": "0.1.0", "launcher": "agy",
+		"caps": map[string]any{"start": true, "send": true, "interrupt": true, "rename": true},
+	})
+}
+
+func gateRow(id, status, title string) map[string]any {
+	return map[string]any{"session_id": id, "status": status, "cwd": "/tmp", "title": title, "agent": agyAgent, "started_by_persona": true}
+}
 
 // After a manager restart (a new Node attaches to a resident node's shared runtime host while
 // the external runtime connection stays up), sessions reported afterwards must be pushed once
@@ -27,26 +39,10 @@ func TestRuntimeNewSessionPushedAfterHubReconnect(t *testing.T) {
 	rh := sharedHost(t)
 	a, hubA := runtimeNodeOn(t, rh)
 	listed(t, a) // the manager's first sessions.list clears the listing gate
-	rt := dialRuntimeAt(t, rh.path, map[string]any{
-		"runtime":  agyRuntimeID,
-		"agent":    agyAgent,
-		"name":     "Antigravity",
-		"version":  "0.1.0",
-		"launcher": "agy",
-		"caps":     map[string]any{"start": true, "send": true, "interrupt": true, "rename": true},
-	})
+	rt := dialGateRuntime(t, rh.path)
 	old := "agy-11111111-1111-4111-8111-111111111111"
 	fresh := "agy-22222222-2222-4222-8222-222222222222"
-	row := func(id string) map[string]any {
-		return map[string]any{
-			"session_id":         id,
-			"status":             "idle",
-			"cwd":                "/tmp",
-			"title":              id[:12],
-			"agent":              agyAgent,
-			"started_by_persona": true,
-		}
-	}
+	row := func(id string) map[string]any { return gateRow(id, "idle", id[:12]) }
 	has := func(lists [][]proto.Session, id string) bool {
 		for _, l := range lists {
 			if slices.ContainsFunc(l, func(s proto.Session) bool { return s.SessionID == id }) {
@@ -96,14 +92,7 @@ func TestSessionGateClosedLogsRateLimitedWarning(t *testing.T) {
 	rh := sharedHost(t)
 	a, _ := runtimeNodeOn(t, rh)
 	listed(t, a)
-	rt := dialRuntimeAt(t, rh.path, map[string]any{
-		"runtime":  agyRuntimeID,
-		"agent":    agyAgent,
-		"name":     "Antigravity",
-		"version":  "0.1.0",
-		"launcher": "agy",
-		"caps":     map[string]any{"start": true, "send": true, "interrupt": true, "rename": true},
-	})
+	rt := dialGateRuntime(t, rh.path)
 	detachTestHub(rh, a)
 	b, hubB := runtimeNodeOn(t, rh)
 	logs := &lockedLogBuffer{}
@@ -115,16 +104,7 @@ func TestSessionGateClosedLogsRateLimitedWarning(t *testing.T) {
 
 	fresh := "agy-33333333-3333-4333-8333-333333333333"
 	pushFresh := func(title string) {
-		_ = rt.peer.Notify("runtime.sessions", map[string]any{
-			"sessions": []map[string]any{{
-				"session_id":         fresh,
-				"status":             "working",
-				"cwd":                "/tmp",
-				"agent":              agyAgent,
-				"started_by_persona": true,
-				"title":              title,
-			}},
-		})
+		_ = rt.peer.Notify("runtime.sessions", map[string]any{"sessions": []map[string]any{gateRow(fresh, "working", title)}})
 	}
 
 	// Burst of pushes inside one rate-limit window should produce at most one deferred log.
@@ -254,6 +234,46 @@ func TestSessionsListMarksIncompleteWhenCodexHomeUnavailable(t *testing.T) {
 		unblock()
 		if out := call(); out["incomplete"] != nil {
 			t.Fatalf("sessions.list after Codex home recovered should omit incomplete, got %v", out["incomplete"])
+		}
+	})
+}
+
+func TestWriterSnapshotListFences(t *testing.T) {
+	codexapptest.CheckWriterLists(t, func(t *testing.T, path string, advance codexapptest.WriterStep) (bool, uint64) {
+		n, f, _ := codexHistoryNode(t)
+		f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
+		n.stateReady = make(chan struct{})
+		close(n.stateReady)
+		n.runtimes = newRuntimeRegistry()
+		n.eng.botmuxSaid.Store(true)
+		n.resetSignals()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		r := n.codices
+		r.writerScan, r.writers = advance(0)
+		// Row decoration probes locks after the list has copied the writer maps.
+		n.takeovers.lockHeld = func(codexSource) bool {
+			r.mu.Lock()
+			r.writerScan, r.writers = advance(r.listSeq)
+			r.mu.Unlock()
+			if path == "poll" {
+				cancel()
+			}
+			return false
+		}
+		switch path {
+		case "switch":
+			return !n.verifySwitchIdle(ctx), r.listSeq
+		case "pull":
+			_, incomplete := n.sessionListWithCompleteness(ctx, false)
+			return incomplete, r.listSeq
+		default:
+			n.events.Poke(true)
+			n.pollAgents(ctx)
+			if n.lastList == "" || n.listIncomplete.Load() != n.sessionProbeAt.IsZero() {
+				t.Fatal("poll did not publish expected completeness")
+			}
+			return n.listIncomplete.Load(), r.listSeq
 		}
 	})
 }

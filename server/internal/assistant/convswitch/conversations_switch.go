@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
@@ -1089,8 +1090,12 @@ func writeConversationSwitchError(w http.ResponseWriter, err error) {
 }
 
 // Routes serves a batch's start (POST /api/v1/assistant/conversation-switches) and its status.
-func (c *Component) Routes() {
-	c.host.Handle("POST /api/v1/assistant/conversation-switches", func(w http.ResponseWriter, r *http.Request) {
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the batch routes through r. Production supplies the kernel-backed route port; component tests
+// supply their fake Host.
+func (c *Component) RoutesOn(routes platform.Routes) {
+	routes.Handle("POST /api/v1/assistant/conversation-switches", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
 			return
@@ -1146,7 +1151,7 @@ func (c *Component) Routes() {
 		}
 		apierr.WriteJSON(w, report)
 	})
-	c.host.Handle("GET /api/v1/assistant/conversation-switches/{batch}", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("GET /api/v1/assistant/conversation-switches/{batch}", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
 			return

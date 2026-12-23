@@ -26,7 +26,6 @@ import (
 
 const (
 	pairLifetime     = 10 * time.Minute
-	pairGrace        = 2 * time.Minute
 	pairViaPerMember = 2
 	pairViaMaxTotal  = 4
 )
@@ -363,11 +362,7 @@ func (h *Hub) pairViaCandidates() ([]string, []string, []string) {
 }
 
 func pairExpires(p *db.PairToken) time.Time {
-	until := p.ExpiresAt
-	if p.UsedAt != nil && p.UsedAt.Add(pairGrace).Before(until) {
-		until = p.UsedAt.Add(pairGrace)
-	}
-	return until
+	return httpauth.PairExpires(p)
 }
 
 // expiringContext returns a context canceled when until is reached (or immediately when already elapsed).

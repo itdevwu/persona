@@ -5,8 +5,10 @@ import { saveOverview } from "../../../lib/overview-card-more";
 import { getSidebarPrefs, resetSidebarPrefs } from "../../../lib/sidebar-pages";
 import { restoreSidebarPrefs } from "../../../lib/sidebar-page-more";
 import {
+  buildAdoptTimelineBaselineEdit,
   buildGroupedAdoptOperations,
   buildOverallAdoptOperations,
+  buildResetTimelineScopeOps,
   COMPACT_FOCUS_PRESET_ID,
   planOverallLayoutAdoption,
   planPresetApply,
@@ -22,6 +24,12 @@ import {
   type UIPlacementIndent,
   type UIPlacementPresetID,
   type UIPlacementScope,
+  type UIPlacementTimelineClassID,
+  type UIPlacementTimelineDisclosure,
+  type UIPlacementTimelineGrouping,
+  type UIPlacementTimelineLeaf,
+  type UIPlacementTimelinePosition,
+  type UIPlacementTimelineStyle,
   type UIPlacementVisibility,
 } from "../../../lib/ui-placements-wire";
 import { toast } from "../../../ui/atoms";
@@ -823,6 +831,70 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
     [privateResolved.liveEntryIds, runPrivatePlacementPatch],
   );
 
+  const handleSetTimelinePosition = useCallback(
+    (classId: UIPlacementTimelineClassID, position: UIPlacementTimelinePosition) => {
+      if (!snapshot || !canWritePlacements) return;
+      void runPlacementPatch(
+        [{ op: "set_timeline_position", scope: effectiveScope, class_id: classId, position }],
+        { skipUndo: true },
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleSetTimelineScene = useCallback(
+    (patch: {
+      initial_disclosure?: UIPlacementTimelineDisclosure;
+      grouping?: UIPlacementTimelineGrouping;
+      style?: UIPlacementTimelineStyle;
+    }) => {
+      if (!snapshot || !canWritePlacements) return;
+      if (patch.initial_disclosure === undefined && patch.grouping === undefined && patch.style === undefined) return;
+      void runPlacementPatch(
+        [{ op: "set_timeline_scene", scope: effectiveScope, ...patch }],
+        { skipUndo: true },
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleClearTimelineOverride = useCallback(
+    (leaf: UIPlacementTimelineLeaf, classId?: UIPlacementTimelineClassID) => {
+      if (!snapshot || !canWritePlacements) return;
+      void runPlacementPatch(
+        [{
+          op: "clear_timeline_override",
+          scope: effectiveScope,
+          leaf,
+          ...(leaf === "position" && classId ? { class_id: classId } : {}),
+        }],
+        { skipUndo: true },
+      );
+    },
+    [canWritePlacements, effectiveScope, runPlacementPatch, snapshot],
+  );
+
+  const handleAdoptTimelineBaseline = useCallback(() => {
+    if (!snapshot || !canWritePlacements) return;
+    const op = buildAdoptTimelineBaselineEdit(snapshot);
+    if (!op) return;
+    void runPlacementPatch([op], {
+      skipUndo: true,
+      skipOptimistic: true,
+      successToast: t("settings-ui-layout.tl_adopt_done"),
+    });
+  }, [canWritePlacements, runPlacementPatch, snapshot]);
+
+  const handleResetTimelineScope = useCallback(() => {
+    if (!snapshot || !canWritePlacements) return;
+    const ops = buildResetTimelineScopeOps(snapshot, effectiveScope);
+    if (!ops.length) return;
+    void runPlacementPatch(ops, {
+      skipUndo: true,
+      successToast: t("settings-ui-layout.tl_reset_scope_done", { scope: scopeLabelFor(effectiveScope) }),
+    });
+  }, [canWritePlacements, effectiveScope, runPlacementPatch, snapshot]);
+
   const handleResetPrivateSavedPrompts = useCallback(() => {
     if (!privateSnapshot) return;
     const recognized = new Set(privateResolved.items.map((item) => item.id as string));
@@ -908,6 +980,8 @@ export function useWorkbenchController(props: InterfaceLayoutPageProps = {}) {
       handleLimitChange, handleVariantChange, handleIndentChange, handleResetIndent,
       handleOverviewVisibilityChange, handleOverviewReorder, handleOverviewMoveItem, handleResetRegion, handleCopyToScope,
       handlePrivateVisibilityChange, handlePrivateReorder, handlePrivateMoveItem, handleResetPrivateSavedPrompts,
+      handleSetTimelinePosition, handleSetTimelineScene, handleClearTimelineOverride,
+      handleAdoptTimelineBaseline, handleResetTimelineScope,
     },
   };
 }

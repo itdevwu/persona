@@ -1163,6 +1163,84 @@ class ConninfoOption(ctypes.Structure):
     _fields_ = [(name, ctypes.c_char_p) for name in ("keyword", "envvar", "compiled", "val", "label", "dispchar")] + [("dispsize", ctypes.c_int)]
 
 
+def libpq_candidates():
+    names = ("libpq.5.dylib", "libpq.dylib") if sys.platform == "darwin" else ("libpq.so.5", "libpq.so")
+    seen = set()
+    candidates = []
+
+    def add_candidate(value):
+        if not value:
+            return
+        key = str(value)
+        if key not in seen:
+            seen.add(key)
+            candidates.append(key)
+
+    add_candidate(ctypes.util.find_library("pq"))
+    lib_dirs = []
+    seen_dirs = set()
+
+    def add_dir(directory):
+        if not directory.is_absolute() or directory in seen_dirs:
+            return
+        seen_dirs.add(directory)
+        lib_dirs.append(directory)
+
+    for tool in ("pg_dump", "pg_restore", "psql", "pg_config"):
+        found = shutil.which(tool)
+        if not found:
+            continue
+        raw = Path(found)
+        paths = []
+        try:
+            resolved = raw.resolve(strict=True)
+            paths.append(resolved)
+        except OSError:
+            resolved = None
+        if raw.is_absolute() and raw != resolved:
+            paths.append(raw)
+        for tool_path in paths:
+            prefix = tool_path.parent.parent
+            add_dir(prefix / "lib")
+            add_dir(prefix / "lib" / "postgresql")
+
+    if sys.platform == "darwin":
+        for prefix in ("/opt/homebrew/opt/libpq/lib", "/opt/homebrew/lib",
+                       "/usr/local/opt/libpq/lib", "/usr/local/lib"):
+            add_dir(Path(prefix))
+
+    seen_real = set()
+    for directory in lib_dirs:
+        for name in names:
+            path = directory / name
+            try:
+                if not path.is_file():
+                    continue
+                real = str(path.resolve(strict=True))
+            except OSError:
+                continue
+            if real in seen_real:
+                continue
+            seen_real.add(real)
+            add_candidate(real)
+    if sys.platform != "darwin":
+        for soname in names:
+            add_candidate(soname)
+    return candidates
+
+
+def load_libpq():
+    for candidate in libpq_candidates():
+        try:
+            pq = ctypes.CDLL(candidate)
+            for symbol in ("PQconninfoParse", "PQconninfoFree", "PQfreemem"):
+                getattr(pq, symbol)
+            return pq
+        except (OSError, AttributeError):
+            continue
+    raise BackupValidationError("missing", "development backups require libpq beside PostgreSQL tools")
+
+
 def database_environment(database):
     if not isinstance(database, str) or not database or "\x00" in database:
         raise BackupValidationError("database", "invalid database connection")
@@ -1172,10 +1250,7 @@ def database_environment(database):
         return env
     # Use the same libpq parser as PostgreSQL tools, including escaped passwords,
     # query options and keyword strings. Never put the connection string in argv.
-    library = ctypes.util.find_library("pq")
-    if not library:
-        raise BackupValidationError("missing", "development backups require libpq beside PostgreSQL tools")
-    pq = ctypes.CDLL(library)
+    pq = load_libpq()
     pq.PQconninfoParse.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
     pq.PQconninfoParse.restype = ctypes.POINTER(ConninfoOption)
     pq.PQconninfoFree.argtypes = [ctypes.POINTER(ConninfoOption)]

@@ -54,7 +54,11 @@ type todosList struct {
 // briefs also what was asked and who carried it (task_brief.go), which the view does not read. Without views: viewed
 // adds them. An error when the to-dos or their decision reviews cannot be read.
 func (s *Service) listedTodos(ctx context.Context, briefs bool) ([]listedTodo, error) {
-	return s.listedTodosOf(ctx, briefs, nil)
+	rows, err := s.listedTodosOf(ctx, briefs, nil)
+	if err == nil {
+		err = s.hydrateTodoRolePipelines(ctx, rows)
+	}
+	return rows, err
 }
 
 // listedTodosOf is listedTodos of the to-dos whose ids are in ids alone; nil is every to-do.
@@ -172,9 +176,6 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	slices.SortFunc(list, func(a, b listedTodo) int {
 		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), strings.Compare(a.ID, b.ID))
 	})
-	// The collaboration-role projection is one book read and at most one batch row read (zero while its Labs switch is
-	// off) and never one request per row.
-	s.hydrateTodoRolePipelines(ctx, list)
 	return list, nil
 }
 
@@ -282,7 +283,7 @@ func (s *Service) todoListSettings(ctx context.Context) Settings {
 // readTodoList collects and projects every to-do with one settings snapshot. Keep those settings with the rows for
 // the board and revision. What each row is filed under is held against what the apps were told (todoViewsSeen).
 func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapshot, error) {
-	gen := s.todoViewGen() // before the to-dos are read: a push from then on makes these views old
+	gen, writes := s.todoViewGen(), s.trevision.writes.Load()
 	sctx, read := telemetry.ListPhase(ctx, telemetry.ListTodos, telemetry.PhaseSettings)
 	cfg := s.todoListSettings(sctx)
 	read(-1)
@@ -299,10 +300,12 @@ func (s *Service) readTodoList(ctx context.Context, briefs bool) (todoListSnapsh
 	if p.err != nil {
 		return todoListSnapshot{}, p.err
 	}
-	if s.todoViewsSeen(gen, p, nil) {
+	if s.todoViewsSeen(gen, writes, p, nil) {
 		s.todoViewDiffers()
 	}
-	s.todosCounted(gen, p, list) // the counts view's to-dos and the trays' rows (counts_view.go)
+	if p.taskListErr == nil && writes == s.trevision.writes.Load() && gen == s.todoViewGen() {
+		s.todosCounted(gen, writes, p, list)
+	}
 	return todoListSnapshot{rows: list, projection: p, settings: cfg}, nil
 }
 
@@ -341,7 +344,8 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 	if i == -1 {
 		return listedTodo{}, nil, false, nil
 	}
-	p := s.projectTodoReads(ctx, list, s.todoViewNow(), s.todoSupersededFor(list, s.todoViewNow()), cfg, true, legacy)
+	now := s.todoViewNow()
+	p := s.projectTodoReads(ctx, list, now, s.todoSupersededFor(list, now), cfg, true, legacy)
 	if p.err != nil {
 		return listedTodo{}, nil, false, p.err
 	}
@@ -372,7 +376,7 @@ func (s *Service) viewedTodoRuns(ctx context.Context, id string, extension, lega
 	return t, p.facts[i].Sessions, true, nil
 }
 
-// todoDetailNeighborhood looks up the target and direct hierarchy. Sibling metadata participates only in
+// todoDetailNeighborhood looks up the target's subtree and parent. Sibling metadata participates only in
 // legacy umbrella direction inheritance. The siblings' execution facts and sessions are never projected.
 func (s *Service) todoDetailNeighborhood(id string, directions bool) (map[string]bool, []listedTodo) {
 	b := &s.todos
@@ -382,7 +386,10 @@ func (s *Service) todoDetailNeighborhood(id string, directions bool) (map[string
 	if t == nil {
 		return nil, nil
 	}
-	ids := b.todoNeighborIDsLocked(t)
+	ids := projection.StepSubtree(map[string]bool{id: true}, b.childrenByTodo)
+	if t.PartOf != "" && b.todos[t.PartOf] != nil {
+		ids[t.PartOf] = true
+	}
 	if !directions {
 		return ids, nil
 	}

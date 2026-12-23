@@ -31,8 +31,9 @@ Before any design decision, ask who it serves. See [the architecture](docs/serve
 
 ## How a change gets in
 
-Every change, code, docs or config, goes **issue → claim → branch → PR → merge after local verification passes**. Details
+Every change, code, docs or config, goes **issue → claim → branch → PR → verification → `ma-merge`**. Details
 and copyable `gh` commands: [`docs/operations/collaboration.md`](docs/operations/collaboration.md).
+New vertical features belong in external extensions (`nwverse/persona-extensions` via the extension SDK) by default rather than Persona Core.
 
 1. **Look for duplicates**: open and closed issues and PRs, so nobody redoes finished work.
 2. **Find or open an issue** that says what and why (`bug` or `enhancement`).
@@ -44,8 +45,10 @@ and copyable `gh` commands: [`docs/operations/collaboration.md`](docs/operations
    `origin/main` (preferred over a rebase), and never force-push.
 5. **Open one PR per issue**, in English, with `Fixes #N` / `Closes #N` (or `Refs #N`) in the body, and fill in
    [the PR template](.github/pull_request_template.md). A PR that links no issue is closed until it does.
-6. **Merge after local verification passes.** PR Fast Guards, Core UI Governance and the Android release compile cover
-   a subset of CI. Say what you ran locally and what you skipped. With write access, merge through `scripts/hooks/merge-pr.sh <number>`; otherwise a maintainer merges.
+6. **Verify locally and hand off to `ma-review` / `ma-merge`.** PR Fast Guards, Core UI Governance and the Android release
+   compile cover a subset of CI. Say what you ran locally and what you skipped. Normal merges go through the managed
+   `ma-merge` pipeline; do not merge directly around `ma-merge` (emergency bypasses via `scripts/hooks/merge-pr.sh` are
+   reserved for explicitly authorized maintainers).
 
 ## Changing Persona Core
 
@@ -77,8 +80,9 @@ change: add tests freely. `python3 scripts/test/core_paths.py --tiers` counts th
    no module references, no UI dependency, typed core values, careful data-model changes).
 
 **Checks.** PR Fast Guards checks the label and explanation against the merge parent’s Core paths. Editing the
-description or adding a label reruns the check. The local `scripts/hooks/core-change-check.py <PR number>` is advisory (#17195): it reports the tier-core files it saw and
-whether a label / reason section is present, but does not block a merge (panel-only PRs pass untouched); `scripts/hooks/merge-pr.sh` runs it before every merge. `scripts/test/test_core_paths.py`,
+description or adding a label reruns the check. The local `scripts/hooks/core-change-check.py <PR number>` stays advisory
+for visibility (#17195), while `ma-review` and `ma-merge` enforce the Extension-First ladder and Q1–Q3 admission rules
+semantically before merging. `scripts/test/test_core_paths.py`,
 `scripts/test/test_codeowners.py` (regenerate the block with `python3 scripts/hooks/codeowners.py --write` after editing the
 list) and `scripts/test/test_core_references_no_module.py` (core and panel never import a module) run in `scripts/ci/scripts.sh`.
 Run any of them locally with `python3 scripts/test/<name>.py`.
@@ -117,8 +121,11 @@ couldn't run (a missing toolchain, no device) rather than leaving them out.
 - **English** for everything people read in the repository. `README.md` and `README.zh-CN.md` change together.
 - **User-facing text goes through localization resources**, and every new string ships in `en`, `zh-Hans` and `ja`
   ([`docs/protocol/i18n.md`](docs/protocol/i18n.md)).
-- **UI uses only the design system's tokens and components**, and an existing screen's look doesn't change except for a
-  bug fix or a requested change; a new look is a new style or theme color ([`docs/design/DESIGN_SYSTEM.md`](docs/design/DESIGN_SYSTEM.md)).
+- **UI uses only the design system's tokens and components, and new optional UI entries ship hidden by default**: register
+  optional entries under `spec/ui-governance/slots.json`, do not change default visibility or layouts as an unrequested side
+  effect of another feature, and attach scrubbed light/dark before-and-after screenshots
+  ([`docs/architecture/core-ui-governance.md`](docs/architecture/core-ui-governance.md),
+  [`docs/design/DESIGN_SYSTEM.md`](docs/design/DESIGN_SYSTEM.md)).
 - **Server logic goes into the managers**, not the hub ([`docs/server/architecture.md`](docs/server/architecture.md)).
 - **New assistant code goes into a module or its component package**, never a new file or `Service` field in the root
   package `server/internal/assistant` ([`docs/server/architecture.md`](docs/server/architecture.md),

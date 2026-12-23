@@ -205,7 +205,7 @@ func TestMergeUsageForgetsSamplesOlderThanThreeDays(t *testing.T) {
 	}
 }
 
-func TestMergeUsageKeepsLauncherIdentityUntilStatusSucceeds(t *testing.T) {
+func TestMergeUsageKeepsAnonymousWrapperReadingsAnonymous(t *testing.T) {
 	now := time.Now().UTC()
 	sourceA, sourceB := AgyUsagePrefix+"agy-a", AgyUsagePrefix+"agy-b"
 	sample := func(source, name, plan, key string, at time.Time, used float64) proto.UsageNodeAccount {
@@ -226,9 +226,9 @@ func TestMergeUsageKeepsLauncherIdentityUntilStatusSucceeds(t *testing.T) {
 		sourceB: sample(sourceB, "Antigravity", "", "", now, 50),
 	}
 	refreshed := MergeUsage(kept, found, now)
-	if got := refreshed[sourceA]; got.Name != "alice@example.com" || got.Plan != "Pro" || got.AccountKey != aliceKey ||
+	if got := refreshed[sourceA]; got.Name != "Antigravity" || got.Plan != "" || got.AccountKey != "" ||
 		!got.SampledAt.Equal(now) || len(got.Windows) != 1 || got.Windows[0].UsedPercent != 30 {
-		t.Fatalf("expected previous identity with fresh windows, got %+v", got)
+		t.Fatalf("expected anonymous fresh windows, got %+v", got)
 	}
 	if got := refreshed[sourceB]; got.Name != "Antigravity" || got.Plan != "" || got.AccountKey != "" {
 		t.Fatalf("identity leaked to a different launcher: %+v", got)

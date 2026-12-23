@@ -204,3 +204,30 @@ export function workspaceLab(): boolean {
     return false;
   }
 }
+
+// Settings › Labs › Direction question outline (#38708). Local to this browser and off by default: off, Overview keeps
+// its follow-up list and digest, and no conversation, direction page or message bar draws the outline or asks the hub
+// for it. lib/labs-direction-outline.ts draws the switch.
+export const DIRECTION_OUTLINE_LAB_KEY = "persona.labs.direction_outline";
+const directionOutlineListeners = new Set<() => void>();
+
+/** Whether the direction outline lab is on in this browser; unset, unknown or unreadable values read as off. */
+export function directionOutlineLab(): boolean {
+  try {
+    return localStorage.getItem(DIRECTION_OUTLINE_LAB_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writeDirectionOutlineLab(on: boolean): boolean {
+  return storePreference(DIRECTION_OUTLINE_LAB_KEY, on ? "1" : null, directionOutlineListeners);
+}
+
+export function subscribeDirectionOutlineLab(listener: () => void): () => void {
+  return subscribePreference(DIRECTION_OUTLINE_LAB_KEY, directionOutlineListeners, () => listener());
+}
+
+export function useDirectionOutlineLab(): boolean {
+  return useSyncExternalStore(subscribeDirectionOutlineLab, directionOutlineLab, () => false);
+}

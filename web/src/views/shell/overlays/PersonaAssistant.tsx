@@ -4,6 +4,7 @@ import { api, errorText } from "../../../lib/api";
 // conversation, `/persona/<id>` one of them, `/persona/new` a new one-off conversation. With no main conversation yet, the first
 // message on `/` starts it.
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { MentionSource } from "../chat/ComposerPanel";
 import type { StartRetry } from "../../../lib/assistant-start";
 import { feedCacheScope, mainConversationMachine, readFeedCache } from "../../../lib/feed-cache";
@@ -60,12 +61,22 @@ const noop = () => {};
 
 /** The /persona/new page starts a standalone one-off conversation, so the top-right line must not report the main
  *  chat's runtime ("Main chat hasn't started yet", UX review G21): it names the fresh conversation instead. */
-function NewChatStatus() {
+function NewChatStatus({ inline, portal }: { inline?: boolean; portal?: Element | null }) {
+  const pill = (
+    <span
+      data-new-chat-status
+      className={inline
+        ? "ml-1.5 inline-flex min-w-0 max-w-44 shrink-[2] items-center truncate rounded-full bg-field px-2 py-0.5 text-label font-medium text-ink-3 @max-[460px]:max-w-24 @max-[460px]:px-1.5"
+        : "rounded-control px-2 py-1 text-xs text-ink-3"}
+    >
+      {t("personaassistant.new_chat_status")}
+    </span>
+  );
+  if (portal !== undefined) return portal ? createPortal(pill, portal) : null;
+  if (inline) return pill;
   return (
     <div className="flex shrink-0 justify-end px-3 pb-1 sm:px-4">
-      <span data-new-chat-status className="rounded-control px-2 py-1 text-xs text-ink-3">
-        {t("personaassistant.new_chat_status")}
-      </span>
+      {pill}
     </div>
   );
 }
@@ -398,6 +409,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
   );
   const setup = Boolean(gate.step);
   const mid = (!main && pickedStartMid) || assistant?.machine_id || "";
+  const [runtimeSlot, setRuntimeSlot] = useState<HTMLSpanElement | null>(null);
   return (
     // data-new-conversation: the page the shared sync scenarios start a conversation from (spec/fixtures/sync, #1382)
     <div className="flex h-full flex-col" data-new-conversation>
@@ -413,6 +425,7 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
           onInterrupt={noop}
           topCenter={main ? <ShellSwitch page="assistant" /> : undefined}
           actions={main ? <StartSessionButton compact /> : undefined}
+          runtimeSlot={setRuntimeSlot}
         />
       ) : (
       <header className="flex h-14 shrink-0 items-center gap-2 px-3 sm:px-4" data-chat-header>
@@ -429,7 +442,9 @@ function Starter({ main, cleared, onToggleSidebar }: { main?: boolean; cleared?:
         </button>
       </header>
       )}
-      {main ? <MainRuntimeSlot starting={Boolean(main && sending)} /> : <NewChatStatus />}
+      {main
+        ? <MainRuntimeSlot starting={Boolean(main && sending)} inline={docked} portal={docked ? runtimeSlot : undefined} />
+        : <NewChatStatus inline={docked} portal={docked ? runtimeSlot : undefined} />}
       {main && <MainRotationSlot manager={manager} />}
       <div className={docked ? "flex min-h-0 flex-1 flex-col" : "flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto px-5 pb-[10vh]"}>
         <div className={docked ? "contents" : "w-full max-w-[640px]"} style={docked ? undefined : { animation: `fade-up 160ms ${EASE} backwards` }}>

@@ -966,6 +966,22 @@ test('draft migration clears only the submitted create draft when newer typing i
   assert.equal(JSON.parse(state.views.get('hub:work:todo:draft:["profile-1","work","t1"]')).title, 'Later');
 });
 
+test('draft migration clears a new draft even when typing flushed before create settled', async () => {
+  const { workspace, state } = await opened();
+  const ack = deferred();
+  workspace.startCreate();
+  workspace.setTitleDraft('Submitted');
+  await workspace.flushSelectedDraft();
+  state.request = () => ack.promise;
+  const saving = workspace.save();
+  workspace.setTitleDraft('Later');
+  await workspace.flushSelectedDraft();
+  ack.resolve({ todo: todo('t1', { title: 'Submitted' }) });
+  await saving;
+  assert.equal(state.views.has('hub:work:todo:draft:["profile-1","work","new"]'), false);
+  assert.equal(JSON.parse(state.views.get('hub:work:todo:draft:["profile-1","work","t1"]')).title, 'Later');
+});
+
 test('draft clear compares stored bytes atomically with a concurrent window', async () => {
   const { workspace, state } = await opened();
   workspace.startCreate();

@@ -126,10 +126,13 @@ func TestProbeAgyWrapperUsagePrefersCLIWithCachedIdentity(t *testing.T) {
 		account.AccountLabel = identity.name
 		return account, identity, true
 	}
+	target := agyUsageLauncher{name: "agy-a", path: "/bin/agy-a"}
+	source := target.sourceKey()
+	var kept map[string]proto.UsageNodeAccount
 	round := func(name string, wantCalls string, wantName string) {
 		t.Helper()
 		calls = nil
-		account := probeAgyWrapperUsage(t.Context(), agyUsageLauncher{name: "agy-a", path: "/bin/agy-a"})
+		account := probeAgyWrapperUsage(t.Context(), target)
 		if got := strings.Join(calls, ","); got != wantCalls {
 			t.Errorf("%s: calls %q, want %q", name, got, wantCalls)
 		}
@@ -138,6 +141,10 @@ func TestProbeAgyWrapperUsagePrefersCLIWithCachedIdentity(t *testing.T) {
 				t.Errorf("%s: got windows %+v", name, account)
 			}
 			return
+		}
+		kept = mergeUsage(kept, map[string]proto.UsageNodeAccount{source: account}, now)
+		if got := kept[source]; got.AccountKey != account.AccountKey || got.AccountLabel != account.AccountLabel || got.Plan != account.Plan || !got.SampledAt.Equal(now) {
+			t.Errorf("%s: merged reading changed identity or time: %+v", name, got)
 		}
 		wantLabel, wantTitle := wantName, account.Plan
 		if wantName == "Antigravity" {
@@ -173,10 +180,11 @@ func TestProbeAgyWrapperUsagePrefersCLIWithCachedIdentity(t *testing.T) {
 	round("after a day the account is due first", "acp", identity.name)
 	round("and the subcommand is tried again", "cli", identity.name)
 
-	// ACP without an account: the identity is retried after agyWrapperIdentityRetry, the subcommand reads meanwhile.
-	agyWrapperState.reset()
+	// Anonymous readings after expiry cannot renew the last confirmed identity.
+	now = now.Add(agyWrapperIdentityTTL + time.Minute)
 	statusWorks = false
 	round("ACP quota without an account", "acp", "Antigravity")
+	now = now.Add(time.Minute)
 	round("anonymous subcommand reads until the retry", "cli", "Antigravity")
 	now = now.Add(agyWrapperIdentityRetry)
 	statusWorks = true
@@ -184,6 +192,7 @@ func TestProbeAgyWrapperUsagePrefersCLIWithCachedIdentity(t *testing.T) {
 
 	// A broken ACP worker on a new agy: the subcommand still reports the quota, without an account.
 	agyWrapperState.reset()
+	now = now.Add(time.Minute)
 	acpWorks = false
 	round("ACP failure falls back to the subcommand", "acp,cli", "Antigravity")
 	round("subcommand only until the retry", "cli", "Antigravity")

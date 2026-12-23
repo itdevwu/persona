@@ -1562,6 +1562,100 @@ else: raise SystemExit(3)
                 finally:
                     self.root = previous_root
 
+    def test_libpq_candidates_discovers_library_beside_symlinked_pg_dump(self):
+        cases = (
+            ("darwin", "lib/libpq.5.dylib"),
+            ("darwin", "lib/postgresql/libpq.5.dylib"),
+            ("linux", "lib/libpq.so.5"),
+            ("linux", "lib/postgresql/libpq.so.5"),
+        )
+        for platform, rel_lib in cases:
+            with self.subTest(platform=platform, rel_lib=rel_lib), tempfile.TemporaryDirectory(dir=self.root) as directory:
+                base = Path(directory)
+                cellar = base / "cellar/postgresql@18/18.7"
+                tool_bin = cellar / "bin/pg_dump"
+                tool_bin.parent.mkdir(parents=True)
+                tool_bin.write_text("#!/bin/sh\n")
+                tool_bin.chmod(0o755)
+                lib_file = cellar / rel_lib
+                lib_file.parent.mkdir(parents=True)
+                lib_file.write_bytes(b"fake-libpq")
+
+                shim_bin = base / "local/bin"
+                shim_bin.mkdir(parents=True)
+                (shim_bin / "pg_dump").symlink_to(tool_bin)
+
+                with patch.object(webdev.ctypes.util, "find_library", return_value=None), \
+                     patch.object(webdev.sys, "platform", platform), \
+                     patch.dict(os.environ, {"PATH": str(shim_bin)}, clear=False):
+                    candidates = webdev.libpq_candidates()
+                want = str(lib_file.resolve())
+                self.assertIn(want, candidates)
+                self.assertEqual(candidates[0], want)
+                if platform == "linux":
+                    self.assertIn("libpq.so.5", candidates)
+
+    def test_libpq_candidates_prefers_resolved_prefix_and_ignores_relative_path(self):
+        with tempfile.TemporaryDirectory(dir=self.root) as directory:
+            base = Path(directory)
+            cellar = base / "cellar/postgresql@18/18.7"
+            tool_bin = cellar / "bin/pg_dump"
+            tool_bin.parent.mkdir(parents=True)
+            tool_bin.write_text("#!/bin/sh\n")
+            tool_bin.chmod(0o755)
+            cellar_lib = cellar / "lib/postgresql/libpq.5.dylib"
+            cellar_lib.parent.mkdir(parents=True)
+            cellar_lib.write_bytes(b"cellar-libpq")
+
+            shim_prefix = base / "local"
+            shim_bin = shim_prefix / "bin"
+            shim_bin.mkdir(parents=True)
+            (shim_bin / "pg_dump").symlink_to(tool_bin)
+            unrelated_lib = shim_prefix / "lib/libpq.5.dylib"
+            unrelated_lib.parent.mkdir(parents=True)
+            unrelated_lib.write_bytes(b"unrelated-libpq")
+
+            with patch.object(webdev.ctypes.util, "find_library", return_value=None), \
+                 patch.object(webdev.sys, "platform", "darwin"), \
+                 patch.dict(os.environ, {"PATH": str(shim_bin)}, clear=False):
+                candidates = webdev.libpq_candidates()
+            self.assertEqual(candidates[0], str(cellar_lib.resolve()))
+            self.assertTrue(all(Path(c).is_absolute() for c in candidates))
+
+    def test_load_libpq_falls_through_broken_candidate_and_fails_cleanly_when_absent(self):
+        fake = type("FakePQ", (), {"PQconninfoParse": object(), "PQconninfoFree": object(), "PQfreemem": object()})()
+        calls = []
+
+        def fake_cdll(path):
+            calls.append(path)
+            if path == "/broken/libpq.dylib":
+                raise OSError("wrong architecture")
+            return fake
+
+        with patch.object(webdev, "libpq_candidates", return_value=["/broken/libpq.dylib", "/good/libpq.5.dylib"]), \
+             patch.object(webdev.ctypes, "CDLL", side_effect=fake_cdll):
+            self.assertIs(webdev.load_libpq(), fake)
+        self.assertEqual(calls, ["/broken/libpq.dylib", "/good/libpq.5.dylib"])
+
+        with patch.object(webdev, "libpq_candidates", return_value=[]):
+            with self.assertRaises(webdev.BackupValidationError) as ctx:
+                webdev.load_libpq()
+        self.assertEqual(ctx.exception.reason, "missing")
+
+    def test_database_environment_parses_dsn_when_find_library_returns_none(self):
+        with patch.object(webdev.ctypes.util, "find_library", return_value=None):
+            try:
+                webdev.load_libpq()
+            except webdev.BackupValidationError:
+                self.skipTest("host has no loadable libpq beside PostgreSQL tools")
+            env = webdev.database_environment("postgresql://alice:s%40cret@127.0.0.1:5432/persona?sslmode=disable")
+        self.assertEqual(env.get("PGUSER"), "alice")
+        self.assertEqual(env.get("PGPASSWORD"), "s@cret")
+        self.assertEqual(env.get("PGHOST"), "127.0.0.1")
+        self.assertEqual(env.get("PGPORT"), "5432")
+        self.assertEqual(env.get("PGDATABASE"), "persona")
+        self.assertEqual(env.get("PGSSLMODE"), "disable")
+
 
 if __name__ == "__main__":
     unittest.main()

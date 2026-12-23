@@ -97,7 +97,15 @@ export function extractLeafChangesFromOps(
   };
 
   for (const op of operations) {
-    if (op.op === "undo_grouped_adoption") continue;
+    if (
+      op.op === "undo_grouped_adoption" ||
+      op.op === "adopt_timeline_baseline" ||
+      op.op === "set_timeline_position" ||
+      op.op === "set_timeline_scene" ||
+      op.op === "clear_timeline_override"
+    ) {
+      continue;
+    }
     if (op.op === "adopt_recommendation") {
       for (const conf of op.confirmed) {
         if (conf.leaf !== "binding" || !conf.target.id) continue;

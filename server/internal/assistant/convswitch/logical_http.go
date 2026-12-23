@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -28,12 +29,18 @@ func (c *Component) SegmentsEnabled(ctx context.Context) bool {
 	return err == nil && (v.Enabled == nil || *v.Enabled)
 }
 
-// LogicalRoutes registers segment settings, explicit switches and operation receipts.
+// LogicalRoutes registers segment settings, explicit switches and operation receipts on the component Host.
 func (c *Component) LogicalRoutes(begin func(context.Context, string, string, LogicalSwitchRequest) (*Receipt, error)) {
-	c.host.Handle("GET /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
+	c.LogicalRoutesOn(c.host, begin)
+}
+
+// LogicalRoutesOn registers the logical-switch routes through r. Production supplies the kernel-backed route port;
+// component tests supply their fake Host.
+func (c *Component) LogicalRoutesOn(routes platform.Routes, begin func(context.Context, string, string, LogicalSwitchRequest) (*Receipt, error)) {
+	routes.Handle("GET /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
 		apierr.WriteJSON(w, map[string]any{"enabled": c.SegmentsEnabled(r.Context()), "feature": "assistant_segments", "routing": true})
 	})
-	c.host.Handle("PUT /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("PUT /api/v1/assistant/segments", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
 			return
@@ -67,7 +74,7 @@ func (c *Component) LogicalRoutes(begin func(context.Context, string, string, Lo
 			Epoch       int64  `json:"epoch,omitempty"`
 		}{op.id, op.phase, op.epoch})
 	}
-	c.host.Handle("POST /api/v1/assistant/conversations/{id}/new-segment", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("POST /api/v1/assistant/conversations/{id}/new-segment", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-model_pick.err_role"))
 			return
@@ -84,7 +91,7 @@ func (c *Component) LogicalRoutes(begin func(context.Context, string, string, Lo
 			OperationID: string(body.OperationID), ExpectedEpoch: body.ExpectedEpoch, FreshSegment: true, Carry: body.Carry,
 		})
 	})
-	c.host.Handle("POST /api/v1/assistant/conversations/{id}/switch", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("POST /api/v1/assistant/conversations/{id}/switch", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
 			return
@@ -111,7 +118,7 @@ func (c *Component) LogicalRoutes(begin func(context.Context, string, string, Lo
 		}
 		start(w, r, p.SourceMachine, p.LogicalSwitchRequest)
 	})
-	c.host.Handle("GET /api/v1/assistant/conversations/{id}/switch/{operation}", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("GET /api/v1/assistant/conversations/{id}/switch/{operation}", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, 403, i18n.Err("assistant-model_pick.err_role"))
 			return

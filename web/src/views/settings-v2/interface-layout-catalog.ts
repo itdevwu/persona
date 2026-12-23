@@ -16,6 +16,7 @@ import type { IconName } from "../../ui/icons";
 export type WorkbenchDomainId = "navigation" | "chat" | "workspace" | "agents";
 export type WorkbenchScene =
   | "chat"
+  | "timeline"
   | "files"
   | "terminal"
   | "inbox"

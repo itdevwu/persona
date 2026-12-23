@@ -18,6 +18,8 @@
   "search_sessions": "按标题、项目或机器筛选会话…",
   "coding_agents": "编程 Agent",
   "no_matching_sessions": "没有匹配的会话",
+  "searching_all": "正在搜索全部会话…",
+  "search_retrying": "没能搜索全部会话，正在重试…",
   "empty_pane_title": "从左侧拖入会话，或从下方选择放入此窗格",
   "split_horizontal": "左右拆分",
   "split_vertical": "上下拆分",

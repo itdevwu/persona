@@ -6972,6 +6972,28 @@ type SyncHealth struct {
 	LastP1At time.Time `json:"last_p1_at,omitzero"`
 }
 
+// ConnectorToolAccess: domain-neutral read/write classification projected by Persona's manager on the tool list from
+// extmgr.ToolAccess plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write).
+// A value this side does not know keeps its raw string and is not Valid.
+type ConnectorToolAccess string
+
+const (
+	ConnectorToolAccessRead  ConnectorToolAccess = "read"
+	ConnectorToolAccessWrite ConnectorToolAccess = "write"
+)
+
+// ConnectorToolAccesses are the values of ConnectorToolAccess, in order.
+var ConnectorToolAccesses = []ConnectorToolAccess{ConnectorToolAccessRead, ConnectorToolAccessWrite}
+
+// Valid reports whether v is one of ConnectorToolAccesses.
+func (v ConnectorToolAccess) Valid() bool {
+	switch v {
+	case ConnectorToolAccessRead, ConnectorToolAccessWrite:
+		return true
+	}
+	return false
+}
+
 // ConnectorTool: A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.
 type ConnectorTool struct {
 	Name        string `json:"name"`
@@ -6991,10 +7013,8 @@ type ConnectorTool struct {
 	// demand through the guide (#11078). A connector does not need to send it; the manager sets it on every list
 	// whatever a connector sent.
 	WorkGuideTool bool `json:"work_guide_tool,omitempty"`
-	// Domain-neutral read/write classification projected by Persona's manager on the tool list from extmgr.ToolAccess
-	// plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write). A connector does
-	// not need to send it; the manager sets it on every list.
-	Access string `json:"access,omitempty"`
+	// A connector does not need to send it; the manager sets it on every list.
+	Access ConnectorToolAccess `json:"access,omitempty"`
 }
 
 // ConnectorTools: tools.list and actions.list.
@@ -8723,6 +8743,7 @@ type ChannelTargetOverride struct {
 	Kind      string           `json:"kind"`
 	MachineID ChannelMachineID `json:"machine_id,omitempty"`
 	SessionID string           `json:"session_id,omitempty"`
+	Title     string           `json:"title,omitempty"`
 }
 
 // ChannelGuestIdentity: an opt-in private-DM visitor identity reported by larkx. The manager verifies it against

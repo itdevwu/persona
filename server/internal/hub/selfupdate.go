@@ -72,6 +72,7 @@ const (
 	busyConversationTurn     = "conversation_turn"      // a conversation is working on a turn
 	busyConversationNeedsYou = "conversation_needs_you" // a conversation waits for the owner
 	busyMachineRedeploying   = "machine_redeploying"    // a machine is being redeployed
+	busyOther                = "other"                  // a node-level idle refusal with no more specific code
 )
 
 // busyItem is something the restart would interrupt. It is an alias of the updateprogram wire shape so the

@@ -28,7 +28,15 @@ struct WatchIntakeProvider: AppIntentTimelineProvider {
 
     nonisolated func placeholder(in context: Context) -> Entry { .init(date: .now) }
     nonisolated func snapshot(for configuration: Intent, in context: Context) async -> Entry {
-        await WatchIntakeTimeline.cached(group: configuration.hub?.group)
+        if context.isPreview {
+            let now = Date.now
+            let reading = WatchIntakeReading(water: .init(today: 1250, goal: 2000),
+                                             protein: .init(today: 32.5, goal: 60),
+                                             nextDay: now.addingTimeInterval(3600), zone: "UTC",
+                                             validUntil: now.addingTimeInterval(300))
+            return .init(date: now, reading: reading, paired: true)
+        }
+        return await WatchIntakeTimeline.cached(group: configuration.hub?.group)
     }
     nonisolated func timeline(for configuration: Intent, in context: Context) async -> Timeline<Entry> {
         WatchIntakeTimeline.timeline(await WatchIntakeTimeline.load(group: configuration.hub?.group))

@@ -16,7 +16,7 @@ import (
 
 // Host is what the conversation attention takes from the rest of the assistant: the platform's base, the main
 // conversation's row as its node lists it, and what it asks of the other parts, each in its own words
-// (docs/server/architecture.md "The assistant root package"). The root's convattention_wire.go implements it.
+// (docs/server/architecture.md "The assistant root package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.SessionLookup

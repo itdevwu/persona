@@ -64,12 +64,19 @@ func writeAtomicDefault(path string, data []byte) error {
 
 // RestoreResult is what a restore produced.
 type restoreResult struct {
-	Accounts  map[string]proto.UsageNodeAccount
-	At        time.Time
-	Count     int
-	Removed   int
-	Sanitized bool
-	Usable    bool // the file parsed into a map (even if empty)
+	BuiltinAgyInferred bool
+	Accounts           map[string]proto.UsageNodeAccount
+	At                 time.Time
+	Count              int
+	Removed            int
+	Sanitized          bool
+	Usable             bool // the file parsed into a map (even if empty)
+}
+
+// An older cache carries no proof that a built-in identity came from the companion.
+type storedAccount struct {
+	proto.UsageNodeAccount
+	VerifiedAgy bool `json:"verified_agy,omitempty"`
 }
 
 // Restore reads and filters the cache. Unreadable/missing/corrupt files yield
@@ -80,27 +87,29 @@ func (s *store) Restore(now time.Time) RestoreResult {
 	if err != nil {
 		return res
 	}
-	var accounts map[string]proto.UsageNodeAccount
+	var accounts map[string]storedAccount
 	if json.Unmarshal(data, &accounts) != nil {
 		return res
 	}
 	res.Usable = true
 	res.Count = len(accounts)
-	for source, a := range accounts {
+	for source, entry := range accounts {
+		a := entry.UsageNodeAccount
 		if !SampleValid(a.SampledAt, now) {
-			delete(accounts, source)
 			res.Removed++
 			continue
 		}
+		if usagequota.IsBuiltinAgyRuntimeSource(source) && !entry.VerifiedAgy && usagequota.IsAgyUsageProvider(a.Provider) {
+			res.BuiltinAgyInferred = true
+		}
 		if s.SanitizeClaude != nil && s.SanitizeClaude(&a) {
-			accounts[source] = a
 			res.Sanitized = true
 		}
+		res.Accounts[source] = a
 		if a.SampledAt.After(res.At) {
 			res.At = a.SampledAt
 		}
 	}
-	res.Accounts = accounts
 	return res
 }
 
@@ -127,7 +136,15 @@ func (s *store) SetAccounts(kept map[string]proto.UsageNodeAccount, accounts map
 
 // Write marshals accounts and atomically writes them.
 func (s *store) Write(accounts map[string]proto.UsageNodeAccount) error {
-	data, err := json.Marshal(accounts)
+	return s.WriteWithAgyOrigin(accounts, false)
+}
+
+func (s *store) WriteWithAgyOrigin(accounts map[string]proto.UsageNodeAccount, inferred bool) error {
+	entries := make(map[string]storedAccount, len(accounts))
+	for source, a := range accounts {
+		entries[source] = storedAccount{a, !inferred && usagequota.IsBuiltinAgyRuntimeSource(source) && usagequota.IsAgyUsageProvider(a.Provider)}
+	}
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return err
 	}

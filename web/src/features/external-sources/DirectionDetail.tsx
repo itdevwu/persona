@@ -4,6 +4,7 @@ import { errorText } from "../../lib/api";
 import { lazyPage } from "../../lib/lazy-page";
 import type { DirectionDetailRead } from "../../lib/direction-sessions";
 import { useDirectionSessionsOn } from "../../lib/direction-sessions-gate";
+import { useDirectionOutlineLab } from "../../lib/labs";
 import { directionTitle, useDirectionTree } from "../../lib/direction-tree";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { navigate, type Route } from "../../lib/router";
@@ -17,7 +18,7 @@ import { readExternalDirections } from "./api";
 import { ExternalSourcesEntry } from "./ExternalSourcesEntry";
 import { useExternalRead } from "./useExternalRead";
 
-// The direction's question outline (#38708), as the daily feed (today / yesterday / earlier).
+// The direction's question outline (#38708), as the daily feed (today / yesterday / earlier), with its Labs switch on.
 const DirectionDetailOutline = lazyPage(() => import("../../pages/direction-outline/OverviewOutline").then((m) => m.DirectionDetailOutline));
 const DirectionFiledSessionsCard = lazy(() =>
   import("./DirectionFiledSessionsCard").then((m) => ({ default: m.DirectionFiledSessionsCard })),
@@ -34,6 +35,7 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar, backRoute
   const allTodos = useStore((s) => s.todos);
   const directionTree = useDirectionTree();
   const showFiledSessions = useDirectionSessionsOn();
+  const directionOutlineOn = useDirectionOutlineLab();
   const [filedDetail, setFiledDetail] = useState<DirectionDetailRead | null>(null);
   const directions = useExternalRead(useCallback((signal: AbortSignal) => readExternalDirections(manager, signal), [manager]));
   const direction = directions.data?.find((entry) => entry.id === id);
@@ -113,9 +115,11 @@ export function DirectionDetail({ id, manager: named, onToggleSidebar, backRoute
             </ul>
           </section>
         )}
-        <div data-direction-detail-outline className="mt-4">
-          <Suspense fallback={null}><DirectionDetailOutline direction={id} manager={manager} /></Suspense>
-        </div>
+        {directionOutlineOn && (
+          <div data-direction-detail-outline className="mt-4">
+            <Suspense fallback={null}><DirectionDetailOutline direction={id} manager={manager} /></Suspense>
+          </div>
+        )}
         {showFiledSessions && (
           <Suspense fallback={null}>
             <DirectionFiledSessionsCard id={id} manager={manager} onDetailLoaded={setFiledDetail} />

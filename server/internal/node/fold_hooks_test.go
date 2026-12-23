@@ -199,6 +199,27 @@ func TestFoldAlwaysGrantsInnerNameWithoutMetaRules(t *testing.T) {
 	}
 }
 
+func TestFoldGrantRevokedForGuest(t *testing.T) {
+	n := codexTestNode(t)
+	fh := withFakeHub(t, n)
+	fh.mu.Lock()
+	fh.answer = func(proto.Interaction) proto.Resolution { return proto.Resolution{Allow: new(false)} }
+	fh.mu.Unlock()
+	n.foldGrants.Grant(foldHookAgentSession, "todo_list")
+	n.state.put(foldHookAgentSession, sessionState{GuestKind: "guest", Guest: []string{"todo_list"}})
+	if guest, _, _, _, _ := n.guestSessionInfo(foldHookAgentSession, ""); !guest || n.isAssistantSession(foldHookAgentSession) {
+		t.Fatal("expected a restricted Agent session")
+	}
+	req := foldHookInput(t, foldHookAgentSession, "mcp__persona__"+compat.FoldCallTool,
+		foldEnvelope(t, "todo_list", map[string]any{}), "guest")
+	if got := hookDecisionBody(t, runFoldHook(t, n, req)); got["behavior"] != "deny" {
+		t.Fatalf("guest bypassed the permission decision: %v", got)
+	}
+	if n.foldGrants.Allow(foldHookAgentSession, "todo_list") {
+		t.Fatal("guest retained a previous grant")
+	}
+}
+
 // The historical persona_call alias under the legacy pre-rename namespace follows
 // the same grant semantics and canonical card name.
 func TestFoldHookLegacyAliasPersonaCall(t *testing.T) {

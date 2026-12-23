@@ -72,6 +72,24 @@ type CallContext struct {
 	OriginDeviceID string
 }
 
+const maxOriginDeviceIDLen = 128
+
+// SanitizeOriginDeviceID accepts one bounded printable ASCII device id, or "" when raw is empty or unsafe to carry
+// into connector call context.
+func SanitizeOriginDeviceID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > maxOriginDeviceIDLen {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c <= 0x20 || c >= 0x7f {
+			return ""
+		}
+	}
+	return s
+}
+
 type callContextKey struct{}
 
 // WithCallContext is ctx for a call from c.

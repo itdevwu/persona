@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -120,21 +121,7 @@ func (s *Service) boardFrom(l i18n.Lang, machine, session, title string) string 
 }
 
 // boardWait is how long something has waited, in l: "2 min", "1 h 20 min", "3 d".
-func boardWait(l i18n.Lang, d time.Duration) string {
-	switch {
-	case d < time.Minute:
-		return i18n.T(l, "assistant-feishu_cards.board_wait_now")
-	case d < time.Hour:
-		return i18n.T(l, "assistant-feishu_cards.board_wait_minutes", i18n.Args{"count": int(d / time.Minute)})
-	case d < 24*time.Hour:
-		h, m := int(d/time.Hour), int(d%time.Hour/time.Minute)
-		if m == 0 {
-			return i18n.T(l, "assistant-feishu_cards.board_wait_hours", i18n.Args{"count": h})
-		}
-		return i18n.T(l, "assistant-feishu_cards.board_wait_hours_minutes", i18n.Args{"hours": h, "minutes": m})
-	}
-	return i18n.T(l, "assistant-feishu_cards.board_wait_days", i18n.Args{"count": int(d / (24 * time.Hour))})
-}
+func boardWait(l i18n.Lang, d time.Duration) string { return briefingadapt.WaitDuration(l, d) }
 
 // awaitingAccept is a to-do waiting for the owner to verify it.
 type awaitingAccept struct {

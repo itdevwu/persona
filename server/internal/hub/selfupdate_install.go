@@ -375,6 +375,7 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 	// under the same limits (auto off, manualIdle ceiling).
 	waitStarted := time.Now()
 	firstWait, signed, retryBusy := true, false, false
+	var idleRefusal error
 	for {
 		for {
 			if err := ctx.Err(); err != nil {
@@ -382,10 +383,16 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 				return
 			}
 			busy := u.h.updateBusy()
+			shown := busy
+			if idleRefusal != nil {
+				shown = mergeBusyItems(shown, u.h.idleRefusalBusy(idleRefusal, busy))
+			}
 			u.mu.Lock()
-			u.busy = busy
+			u.busy = shown
 			now, autoOn := u.now, u.autoLocked()
 			u.mu.Unlock()
+			// Only restart interruptions decide whether the wait can end. A planned-switch refusal remains on
+			// display while the next native check runs, without preventing that check.
 			if now || (len(busy) == 0 && !retryBusy) {
 				break
 			}
@@ -462,9 +469,19 @@ func (u *updater) installCandidate(parent context.Context, auto bool, candidate 
 		}
 		// Don't replace files or close writer admission on display-only
 		// evidence. This first pass never reserves the nodes.
-		if !u.forceRequested() && u.h.verifyIdleRoster(false) != nil {
-			retryBusy = true
-			continue
+		if !u.forceRequested() {
+			if err := u.h.verifyIdleRoster(false); err != nil {
+				idleRefusal = err
+				retryBusy = true
+				continue
+			}
+		}
+		if idleRefusal != nil {
+			// The fleet is quiet again: drop the projected refusal before the switch proceeds.
+			idleRefusal = nil
+			u.mu.Lock()
+			u.busy = nil
+			u.mu.Unlock()
 		}
 		p := update.Pending{FromVersion: u.h.version, FromBuild: u.h.build.Number, ToVersion: m.Version, ToBuild: m.Build,
 			Target: target, Started: started, Online: u.onlineIDs(), Auto: auto, PID: os.Getpid(), Args: os.Args,
@@ -714,6 +731,92 @@ func (h *Hub) updateBusy() []busyItem {
 			h.slot != nil && !h.upd.nodesEnabled(), list, archived, unwaited, agentTitle)
 	}
 	return out
+}
+
+// mergeBusyItems appends gate-only blockers without repeating an item the ordinary
+// restart projection already names. A machine row and a conversation row differ.
+func mergeBusyItems(base, extra []busyItem) []busyItem {
+	for _, item := range extra {
+		duplicate := false
+		for _, have := range base {
+			if have.MachineID == item.MachineID && have.SessionID == item.SessionID &&
+				(item.SessionID != "" || have.Code == item.Code) {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			base = append(base, item)
+		}
+	}
+	return base
+}
+
+// idleRefusalBusy projects the exact verifyIdleRoster refusal into busy[]. The
+// ordinary updateBusy list deliberately omits session-hosted work that a restart
+// would not interrupt; the planned switch's native idle check still waits for it.
+// A node-level refusal becomes one machine row with the closed "other" code.
+func (h *Hub) idleRefusalBusy(err error, shown []busyItem) []busyItem {
+	device, reason, ok := updateprogram.IdleRefusalParts(err)
+	if !ok {
+		return nil
+	}
+	lang := h.userLang()
+	var m *Machine
+	if device != "" {
+		m = h.machineByID(device)
+	}
+	name := device
+	if m != nil {
+		name = m.name()
+	}
+	switch reason {
+	case busyConversationTurn, busyConversationNeedsYou, busyMachineRedeploying:
+		for _, b := range shown {
+			if b.MachineID == device {
+				return nil // the ordinary list already names this device's blocker
+			}
+		}
+	}
+	if reason == "session_busy_or_unknown" && m != nil {
+		cards := updateprogram.UnwaitedCards(h.pendingInteractions())
+		m.mu.Lock()
+		items := updateprogram.AppendSwitchBlockers(nil, device, name, m.sessions, cards, func(s proto.Session) string {
+			if title := agentTitle(s); title != "" {
+				return title
+			}
+			return su(lang, "broadcast_busy")
+		})
+		m.mu.Unlock()
+		if len(items) > 0 {
+			return items
+		}
+	}
+	code := busyOther
+	titleKey := idleRefusalTextKey(reason)
+	if reason == busyMachineRedeploying {
+		code, titleKey = busyMachineRedeploying, "busy_redeploying"
+	}
+	return []busyItem{{MachineID: device, Machine: name, Title: su(lang, titleKey), Code: code}}
+}
+
+// idleRefusalTextKey keeps node-level refusals understandable without exposing
+// their stable wire reason in the UI.
+func idleRefusalTextKey(reason string) string {
+	switch reason {
+	case "device_offline", "connection_unavailable":
+		return "busy_idle_offline"
+	case "native_idle_rpc_failed", "idle_check_timed_out":
+		return "busy_idle_no_response"
+	case "native_idle_unsupported":
+		return "busy_idle_update_node"
+	case "missing_from_device_roster", "device_roster_unavailable", "device_roster_changed":
+		return "busy_idle_roster"
+	case "duplicate_node_identity":
+		return "busy_idle_duplicate"
+	default:
+		return "busy_idle_unconfirmed"
+	}
 }
 
 // agentTitle is an agent's title for the update's busy list.

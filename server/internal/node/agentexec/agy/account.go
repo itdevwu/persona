@@ -139,7 +139,26 @@ func KeychainStamp() string {
 }
 
 func (c *keychainCache) read(program string) string {
-	out, missing, ok := runKeychain(program, false)
+	stamp, _ := c.readContext(context.Background(), program)
+	return stamp
+}
+
+// A cached answer after a failed read is useful for display, but cannot authorize worker reuse.
+func ConfirmedKeychainStamp(ctx context.Context) string {
+	if runtime.GOOS != "darwin" {
+		return ""
+	}
+	stamp, confirmed := keychainLast.readContext(ctx, KeychainProgram)
+	if !confirmed {
+		return ""
+	}
+	return stamp
+}
+
+func (c *keychainCache) readContext(parent context.Context, program string) (string, bool) {
+	ctx, cancel := context.WithTimeout(parent, KeychainWait)
+	defer cancel()
+	out, missing, ok := runKeychain(ctx, program, false)
 	dates := ""
 	if ok {
 		dates = parseKeychainStamp(out)
@@ -149,23 +168,25 @@ func (c *keychainCache) read(program string) string {
 	case missing:
 		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = "keychain:none", "", "", "", time.Time{}
 		c.Unlock()
-		return "keychain:none"
+		return "keychain:none", true
 	case dates == "":
 		defer c.Unlock()
-		return c.stamp
+		return c.stamp, false
 	case dates == c.dates && c.identity != "":
 		defer c.Unlock()
-		return c.stamp
+		return c.stamp, keychainHasResolvedIdentity(c.identity)
 	case dates == c.failedDate && keychainHasResolvedIdentity(c.identity) && keychainNow().Sub(c.failedAt) < keychainRetryWait:
 		defer c.Unlock()
-		return c.stamp
+		return c.stamp, false
 	}
 	c.Unlock()
 	// The item was written since the last read: see whose token it holds now. Only a hash of it is kept.
-	secret, missing, ok := runKeychain(program, true)
+	secret, missing, ok := runKeychain(ctx, program, true)
 	c.Lock()
 	defer c.Unlock()
 	switch {
+	case ctx.Err() != nil:
+		return c.stamp, false
 	case missing:
 		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = "keychain:none", "", "", "", time.Time{}
 	case ok:
@@ -177,12 +198,12 @@ func (c *keychainCache) read(program string) string {
 		// cdat matches without advancing c.dates, retrying after keychainRetryWait so a switch is not hidden (#22245).
 		if cdat := keychainCdat(dates); cdat != "" && cdat == keychainCdat(c.dates) && keychainHasResolvedIdentity(c.identity) {
 			c.failedDate, c.failedAt = dates, keychainNow()
-			return c.stamp
+			return c.stamp, false
 		}
 		fallback := keychainCdatFallback(dates)
 		c.stamp, c.dates, c.identity, c.failedDate, c.failedAt = fallback, dates, fallback, "", time.Time{}
 	}
-	return c.stamp
+	return c.stamp, ok || missing
 }
 
 func keychainHasResolvedIdentity(id string) bool {
@@ -205,14 +226,14 @@ func keychainCdatFallback(dates string) string {
 
 // runKeychain runs `security find-generic-password` for agy's item, with -w (the secret) when secret is set.
 // missing reports that the item does not exist; ok that out holds an answer.
-func runKeychain(program string, secret bool) (out []byte, missing, ok bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), KeychainWait)
-	defer cancel()
+func runKeychain(ctx context.Context, program string, secret bool) (out []byte, missing, ok bool) {
 	args := []string{"find-generic-password", "-s", KeychainService, "-a", KeychainAccount}
 	if secret {
 		args = append(args, "-w")
 	}
-	out, err := exec.CommandContext(ctx, program, args...).Output()
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.WaitDelay = 200 * time.Millisecond
+	out, err := cmd.Output()
 	var exitErr *exec.ExitError
 	switch {
 	case err == nil:

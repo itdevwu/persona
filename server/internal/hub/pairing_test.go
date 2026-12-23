@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/httpauth"
 )
 
 type pairStore struct {
@@ -389,7 +390,7 @@ func TestPairTokenLifecycle(t *testing.T) {
 	if pt.DeviceID != device["id"] || pt.UsedAt == nil {
 		t.Fatal("redemption not recorded")
 	}
-	past := time.Now().Add(-pairGrace - time.Second)
+	past := time.Now().Add(-httpauth.PairGrace - time.Second)
 	pt.UsedAt = &past
 	s.pairs[pt.Hash] = pt
 	s.mu.Unlock()
@@ -409,7 +410,7 @@ func TestPairTokenRevocationEndsGrace(t *testing.T) {
 		t.Fatalf("exchange %d %v", code, device)
 	}
 	pt, err := s.PairTokenByHash(context.Background(), hashToken(p.Token))
-	if err != nil || pt == nil || pt.UsedAt == nil || !time.Now().Before(pt.UsedAt.Add(pairGrace)) {
+	if err != nil || pt == nil || pt.UsedAt == nil || !time.Now().Before(pt.UsedAt.Add(httpauth.PairGrace)) {
 		t.Fatalf("expected redeemed token within grace: %+v %v", pt, err)
 	}
 	requireCode(t, securityRequest(mux, "GET", "/api/v1/machines", p.Token, "", "127.0.0.1:1", false), 200, "")
@@ -570,19 +571,6 @@ func TestPairContextExpires(t *testing.T) {
 	case <-ctx.Done():
 	case <-time.After(2 * time.Second):
 		t.Fatal("pair WS context did not expire")
-	}
-}
-
-func TestPairGraceDoesNotExtendExpiry(t *testing.T) {
-	now := time.Now()
-	used := now.Add(-pairGrace)
-	p := &db.PairToken{ExpiresAt: now.Add(time.Hour), UsedAt: &used}
-	if !pairExpires(p).Equal(now) {
-		t.Fatal("redemption grace ignored")
-	}
-	p.ExpiresAt = now.Add(-time.Second)
-	if !pairExpires(p).Equal(p.ExpiresAt) {
-		t.Fatal("grace extended original expiry")
 	}
 }
 

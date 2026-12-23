@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
@@ -32,9 +33,8 @@ func TestPipelineConsistencyConsecutiveParallelStages(t *testing.T) {
 	second := rolepipeline.Clone(p).Stages[1]
 	second.ID = "another-check"
 	p.Stages = append(p.Stages, second)
-	if _, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.saveRolePipeline(ctx, p, p.Revision, time.Now())
+	require(t, err == nil, "%v", err)
 	entered, gate, done := make(chan struct{}, 2), make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(gate) })
 	f.beforeNodeCall(DeviceSessionStart, func(context.Context, DeviceCall) error {
@@ -49,15 +49,12 @@ func TestPipelineConsistencyConsecutiveParallelStages(t *testing.T) {
 	}
 	f.beforeNodeCall(DeviceSessionStart, nil)
 	for _, role := range p.Stages[1].ParallelRoles {
-		if _, _, err := s.applyRolePipelineReceipt(ctx, todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 1, SeatRole: role, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: "pass"}, 0, time.Now()); err != nil {
-			t.Fatal(err)
-		}
+		_, _, err := s.applyRolePipelineReceipt(ctx, todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 1, SeatRole: role, Kind: assistantwire.RoleReceiptDone, Head: head, Verdict: "pass"}, 0, time.Now())
+		require(t, err == nil, "%v", err)
 	}
 	s.dispatchParallelVerify(ctx, todo.ID, 2)
 	for _, seat := range mustRolePipeline(t, s, todo.ID).Stages[2].VerifySeats {
-		if seat.SessionID == "" {
-			t.Fatalf("next stage suppressed during previous dispatch: %+v", seat)
-		}
+		require(t, seat.SessionID != "", "next stage suppressed during previous dispatch: %+v", seat)
 	}
 }
 
@@ -67,17 +64,14 @@ func TestPipelineConsistencyCachePublication(t *testing.T) {
 	h.SetCached("task", p)
 	p.Revision = 6
 	h.SetCached("task", p)
-	if got := h.Cached("task"); got.Revision != 7 {
-		t.Errorf("late read replaced revision 7 with %d", got.Revision)
-	}
+	require(t, h.Cached("task").Revision == 7, "late read replaced revision 7 with %d", h.Cached("task").Revision)
 	old := rolepipeline.Clone(p)
 	p.CreatedAt = p.CreatedAt.Add(time.Second)
 	p.Revision = 1
 	h.SetCached("task", p)
 	h.SetCached("task", old)
-	if got := h.Cached("task"); !got.CreatedAt.Equal(p.CreatedAt) || got.Revision != 1 {
-		t.Fatalf("late previous document replaced the new pipeline: %+v", got)
-	}
+	got := h.Cached("task")
+	require(t, got.CreatedAt.Equal(p.CreatedAt) && got.Revision == 1, "late previous document replaced the new pipeline: %+v", got)
 }
 
 func TestPipelineConsistencyBatchSettlement(t *testing.T) {
@@ -89,25 +83,24 @@ func TestPipelineConsistencyBatchSettlement(t *testing.T) {
 	for _, seat := range p.Stages[1].VerifySeats {
 		rolepipeline.SeatStarted(p, 1, seat.Role, "server", assistantwire.RolePipelineSessionID(seat.Role), time.Now().Add(-time.Hour))
 	}
-	if _, err := s.saveRolePipeline(t.Context(), p, p.Revision, time.Now()); err != nil {
-		t.Fatal(err)
-	}
+	_, err := s.saveRolePipeline(t.Context(), p, p.Revision, time.Now())
+	require(t, err == nil, "%v", err)
 	h := rolePipelineStoreHost{s}
 	h.DropCached(todo.ID)
 	list := []listedTodo{{Todo: todo}}
 	s.hydrateTodoRolePipelines(t.Context(), list)
 	latest := h.Cached(todo.ID)
-	if got := list[0].RolePipeline; latest.State != assistantwire.RolePipelineNeedsUser || got == nil || got.State != latest.State || int64(got.Revision) != latest.Revision {
-		t.Fatalf("projected %+v after settlement to %s at %d", got, latest.State, latest.Revision)
-	}
+	got := list[0].RolePipeline
+	require(t, latest.State == assistantwire.RolePipelineNeedsUser && got != nil && got.State == latest.State && int64(got.Revision) == latest.Revision, "projected %+v after settlement to %s at %d", got, latest.State, latest.Revision)
 }
 
 type pipelineFailureStore struct {
 	*pipelineTestStore
 	todoStore
 	roundbind.SupervisionStore
-	unlink func() error
-	review func(db.TodoSupervisionRow) error
+	unlink    func() error
+	review    func(db.TodoSupervisionRow) error
+	pipelines func() error
 }
 
 func (st *pipelineFailureStore) UnlinkTodoAgent(context.Context, string, string, string) error {
@@ -115,6 +108,21 @@ func (st *pipelineFailureStore) UnlinkTodoAgent(context.Context, string, string,
 }
 func (st *pipelineFailureStore) PutTodoSupervision(_ context.Context, row db.TodoSupervisionRow) error {
 	return st.review(row)
+}
+func (st *pipelineFailureStore) TodoRolePipelines(ctx context.Context, ids []string) ([]*db.TodoRolePipelineRow, error) {
+	if st.pipelines != nil {
+		return nil, st.pipelines()
+	}
+	return st.pipelineTestStore.TodoRolePipelines(ctx, ids)
+}
+func (st *pipelineFailureStore) FeedByRef(context.Context, string, []string, int) ([]db.FeedRow, error) {
+	return nil, nil
+}
+func (st *pipelineFailureStore) TaskPlansByID(context.Context, []string) ([]db.TaskPlanRow, error) {
+	return nil, nil
+}
+func (st *pipelineFailureStore) ListTodoDecisions(context.Context, string, bool) ([]db.TodoDecisionRow, error) {
+	return nil, nil
 }
 
 func TestPipelineConsistencyReviewGuard(t *testing.T) {
@@ -126,9 +134,7 @@ func TestPipelineConsistencyReviewGuard(t *testing.T) {
 			putTodo(s, todo)
 			p := saveTestPipeline(t, s, todo, []assistantwire.RolePipelineStage{{Role: "@codeinsight", Prompt: "investigate"}})
 			final, _, err := s.applyRolePipelineReceipt(t.Context(), todo.ID, assistantwire.RolePipelineReceipt{Kind: "done", ArtifactRef: "report.md"}, p.Revision, time.Now())
-			if err != nil {
-				t.Fatal(err)
-			}
+			require(t, err == nil, "%v", err)
 			live := todoNow(s, todo.ID)
 			switch change {
 			case "rework", "revision":
@@ -137,9 +143,8 @@ func TestPipelineConsistencyReviewGuard(t *testing.T) {
 					newer.State = assistantwire.RolePipelineStateRework
 					newer.ReworkRounds++
 				}
-				if _, err := s.saveRolePipeline(t.Context(), newer, newer.Revision, time.Now()); err != nil {
-					t.Fatal(err)
-				}
+				_, err := s.saveRolePipeline(t.Context(), newer, newer.Revision, time.Now())
+				require(t, err == nil, "%v", err)
 			case "owner":
 				live.Supervision.State = reviewNeedsUser
 			case "question":
@@ -149,9 +154,8 @@ func TestPipelineConsistencyReviewGuard(t *testing.T) {
 			}
 			putTodo(s, live)
 			s.markRolePipelineReview(t.Context(), todo, final, time.Now())
-			if v := todoNow(s, todo.ID).Supervision; v.State != live.Supervision.State || (v.Waits == nil) != (live.Supervision.Waits == nil) || len(pendingKinds(s, todo.ID)) != 0 {
-				t.Fatalf("stale review replaced supervision: %+v", v)
-			}
+			v := todoNow(s, todo.ID).Supervision
+			require(t, v.State == live.Supervision.State && (v.Waits == nil) == (live.Supervision.Waits == nil) && len(pendingKinds(s, todo.ID)) == 0, "stale review replaced supervision: %+v", v)
 		})
 	}
 }
@@ -171,24 +175,17 @@ func TestPipelineConsistencyReviewWriteFailure(t *testing.T) {
 		t.Errorf("reported success despite failed ledger: %+v", out)
 	}
 	saved := mustRolePipeline(t, s, todo.ID)
-	if saved.State != assistantwire.RolePipelinePendingReview || len(saved.Attempts) != 1 || todoNow(s, todo.ID).Supervision.State == reviewPending {
-		t.Fatal("receipt and ledger were not distinguished")
-	}
+	require(t, saved.State == assistantwire.RolePipelinePendingReview && len(saved.Attempts) == 1 && todoNow(s, todo.ID).Supervision.State != reviewPending, "receipt and ledger were not distinguished")
 	fail.review = func(row db.TodoSupervisionRow) error {
-		if guard := row.StateGuard.Pipeline; guard == nil || guard.ExpectedRevision != saved.Revision || len(guard.Pipeline) != 0 {
-			t.Error("ledger write did not check the saved pipeline revision")
-		}
+		guard := row.StateGuard.Pipeline
+		require(t, guard != nil && guard.ExpectedRevision == saved.Revision && len(guard.Pipeline) == 0, "ledger write did not check the saved pipeline revision")
 		return nil
 	}
 	out = s.rolePipelineReport(t.Context(), todo, "", "", "done", "", "other.md", "", "done", nil, nil, time.Now())
-	if out.WaitReview || todoNow(s, todo.ID).Supervision.State == reviewPending {
-		t.Fatal("a different receipt triggered a review")
-	}
+	require(t, !out.WaitReview && todoNow(s, todo.ID).Supervision.State != reviewPending, "a different receipt triggered a review")
 	out = s.rolePipelineReport(t.Context(), todo, "", "", "done", "", "report.md", "", "done", nil, nil, time.Now())
 	latest := mustRolePipeline(t, s, todo.ID)
-	if !out.WaitReview || todoNow(s, todo.ID).Supervision.State != reviewPending || len(latest.Attempts) != 1 || latest.Revision != saved.Revision {
-		t.Fatal("could not repair review without replaying the receipt")
-	}
+	require(t, out.WaitReview && todoNow(s, todo.ID).Supervision.State == reviewPending && len(latest.Attempts) == 1 && latest.Revision == saved.Revision, "could not repair review without replaying the receipt")
 }
 
 func TestPipelineConsistencyReviewReadFailure(t *testing.T) {
@@ -258,18 +255,15 @@ func TestPipelineConsistencyLateWorkerCleanup(t *testing.T) {
 		todo := roleTestTodo(t, s, "Handoff", "box", "previous", "claude", "/work")
 		host := rolePipelineManagerHost{s}.Delivery(todo.ID)
 		ss := assistantwire.RolePipelineStageSession{MachineID: "box", SessionID: "new", Cwd: "/work", Agent: "claude"}
-		if err := host.Link(t.Context(), ss); err != nil {
-			t.Fatal(err)
-		}
+		require(t, host.Link(t.Context(), ss) == nil, "link failed")
 		if relink {
 			cur := todoNow(s, todo.ID)
 			cur.Agents[1].LinkedAt = cur.Agents[1].LinkedAt.Add(time.Second)
 			putTodo(s, cur)
 		}
 		host.Release(t.Context(), ss.MachineID, ss.SessionID)
-		if got := todoNow(s, todo.ID).Agents[1]; (got.ReleasedAt == nil) != relink {
-			t.Fatalf("late cleanup with relink=%v: %+v", relink, got)
-		}
+		got := todoNow(s, todo.ID).Agents[1]
+		require(t, (got.ReleasedAt == nil) == relink, "late cleanup with relink=%v: %+v", relink, got)
 	}
 }
 
@@ -312,23 +306,23 @@ func TestPipelineConsistencyRouteReviewRepair(t *testing.T) {
 	fail := &pipelineFailureStore{pipelineTestStore: st, review: func(db.TodoSupervisionRow) error { return errors.New("ledger unavailable") }}
 	s.setStore(func() Store { return fail })
 	defer s.setStore(func() Store { return st })
-	path := "/api/v1/todos/" + todo.ID + "/pipeline/receipt"
-	const body = `{"receipt":{"kind":"done","artifact_ref":"report.md"}}`
-	if w := pipelinePost(t, s, path, body); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("missing ledger error: %d %s", w.Code, w.Body)
-	}
+	path, body := "/api/v1/todos/"+todo.ID+"/pipeline/receipt", `{"receipt":{"kind":"done","artifact_ref":"report.md"}}`
+	w := pipelinePost(t, s, path, body)
+	require(t, w.Code == http.StatusServiceUnavailable, "missing ledger error: %d %s", w.Code, w.Body)
 	saved := mustRolePipeline(t, s, todo.ID)
 	fail.review = func(db.TodoSupervisionRow) error { return nil }
-	if w := pipelinePost(t, s, path, `{"expected_revision":1,"receipt":{"kind":"done","artifact_ref":"report.md"}}`); w.Code != http.StatusConflict {
-		t.Fatalf("stale revision: %d %s", w.Code, w.Body)
-	}
-	if w := pipelinePost(t, s, path, `{"receipt":{"kind":"done","artifact_ref":"other.md"}}`); w.Code != http.StatusBadRequest {
-		t.Fatalf("different receipt: %d %s", w.Code, w.Body)
-	}
-	if w := pipelinePost(t, s, path, body); w.Code != http.StatusOK {
-		t.Fatalf("retry of recorded receipt: %d %s", w.Code, w.Body)
-	}
-	if latest := mustRolePipeline(t, s, todo.ID); latest.Revision != saved.Revision || len(latest.Attempts) != 1 || todoNow(s, todo.ID).Supervision.State != reviewPending {
-		t.Fatal("expected only the missing supervision write")
+	w = pipelinePost(t, s, path, `{"expected_revision":1,"receipt":{"kind":"done","artifact_ref":"report.md"}}`)
+	require(t, w.Code == http.StatusConflict, "stale revision: %d %s", w.Code, w.Body)
+	w = pipelinePost(t, s, path, `{"receipt":{"kind":"done","artifact_ref":"other.md"}}`)
+	require(t, w.Code == http.StatusBadRequest, "different receipt: %d %s", w.Code, w.Body)
+	w = pipelinePost(t, s, path, body)
+	require(t, w.Code == http.StatusOK, "retry of recorded receipt: %d %s", w.Code, w.Body)
+	latest := mustRolePipeline(t, s, todo.ID)
+	require(t, latest.Revision == saved.Revision && len(latest.Attempts) == 1 && todoNow(s, todo.ID).Supervision.State == reviewPending, "expected only the missing supervision write")
+	fail.pipelines = func() error { return errors.New("pipeline store unavailable") }
+	for _, p := range []string{"/api/v1/todos/" + todo.ID + "/timeline", "/api/v1/tasks/" + todo.ID + "/rounds"} {
+		rec := httptest.NewRecorder()
+		s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		require(t, rec.Code == http.StatusOK, "%s returned %d: %s", p, rec.Code, rec.Body.String())
 	}
 }

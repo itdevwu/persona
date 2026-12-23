@@ -98,6 +98,57 @@ struct LogWaterIntentTests {
         #expect(hub.sent("POST", path).count == 1)
     }
 
+    @Test func quickDrinkUsesTheAuthorizedCupOptionAndConfirmedProgress() async throws {
+        let hub = QuickHub(now: .now)
+        await hub.setReceiptStatus("committed")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!, token: "token", name: "Phone")
+        try surfaces.replaceCredentials(["": credential])
+        let state = try #require(surfaces.read().groups[""])
+        let store = ExtensionQuickActionStore(root: root.appendingPathComponent("Quick"))
+        let quick = ExtensionQuickActionClient(group: "", state: state, surfaces: surfaces, store: store,
+                                               transport: { request in try await hub.handle(request) })
+        let legacy = FakeHub()
+        legacy.on("GET", path, json: snapshot)
+
+        let text = try await LogWaterFlow.log(legacy.client, amount: nil,
+                                              features: ["modules", "module.health", "quick_actions"], quick: quick)
+        #expect(text == String(localized: "Logged a glass, today \(750) / \(2000) ml"))
+        let sent = await hub.snapshot()
+        #expect(sent.modes == ["discovery", "snapshot", "discovery", "prepare", "execute", "receipt", "discovery", "snapshot"])
+        #expect(sent.inputs.compactMap { $0?.optionId } == ["cup", "cup"])
+        #expect(Set(sent.operationIDs.filter { !$0.isEmpty }).count == 1)
+        #expect(legacy.sent("POST", path).isEmpty)
+    }
+
+    @Test func invalidQuickTicketNeverReadsANewDefaultOrFallsBackToTheLegacyWrite() async throws {
+        let hub = QuickHub(now: .now)
+        await hub.setExecuteStatus(403)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!, token: "token", name: "Phone")
+        try surfaces.replaceCredentials(["": credential])
+        let state = try #require(surfaces.read().groups[""])
+        let quick = ExtensionQuickActionClient(group: "", state: state, surfaces: surfaces,
+                                               store: ExtensionQuickActionStore(root: root.appendingPathComponent("Quick")),
+                                               transport: { request in try await hub.handle(request) })
+        let legacy = FakeHub()
+        legacy.on("GET", path, json: snapshot)
+        legacy.on("POST", path, json: change)
+
+        await #expect(throws: LogWaterFailure.self) {
+            _ = try await LogWaterFlow.log(legacy.client, amount: nil,
+                                           features: ["modules", "module.health", "quick_actions"], quick: quick)
+        }
+        let sent = await hub.snapshot()
+        #expect(sent.modes == ["discovery", "snapshot", "discovery", "prepare", "execute"])
+        #expect(sent.prepareCalls == 1 && sent.receiptCalls == 0)
+        #expect(legacy.sent("POST", path).isEmpty)
+    }
+
     @Test func credentialsKeepTheSelectedGroupAndNeverFallBackAfterRemoval() throws {
         let first = ExtensionSurfaceCredential(url: URL(string: "https://first.invalid")!, token: "sample-first", name: "First")
         let second = ExtensionSurfaceCredential(url: URL(string: "https://second.invalid")!, token: "sample-second", name: "Second", answerOnly: true)

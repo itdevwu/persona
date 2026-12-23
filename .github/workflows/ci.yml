@@ -70,7 +70,9 @@ jobs:
     name: Manual repository guards
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # The repository privacy scan alone may run up to 900s on the grown tree
+    # (issue #39447), plus the remaining fast ratchets.
+    timeout-minutes: 25
     steps:
       # The commit privacy range, the migration freeze and the ratchets read the base, but only a few of its files: Git
       # fetches each missing one on demand, without the token checkout has dropped by then (the repository is public).

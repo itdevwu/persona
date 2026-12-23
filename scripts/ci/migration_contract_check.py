@@ -413,13 +413,15 @@ class _TableState:
         match = re.match(r"^(?:add\s+)?(?:constraint\s+" + IDENT_RE + r"\s+)?primary\s+key\b",
                          clause, re.IGNORECASE)
         if not match:
-            return False
+            return None
         if match.group(1):
             self.pk_names.add(_ident(match.group(1)))
+        cols = []
         columns = re.match(r"\s*\(([^)]+)\)", clause[match.end():])
         if columns:
-            self.not_null.update(_ident(col) for col in split_top(columns.group(1)))
-        return True
+            cols = [_ident(col) for col in split_top(columns.group(1))]
+            self.not_null.update(cols)
+        return cols
 
     def take_dropped_check(self, col, cname):
         """Match a replacement once, preferring its name over the last drop on the same column."""
@@ -486,6 +488,9 @@ class _ContractChecker:
                     return True
             return False
 
+        def is_null_default(expr):
+            return re.match(r"\s*(?:\(\s*)*null\b", expr, re.IGNORECASE) is not None
+
         def record_column(table, definition, check_not_null, if_missing=False):
             match = re.match(r"^\s*" + IDENT_RE + r"\s+(.*)$", definition, re.DOTALL)
             if not match:
@@ -495,7 +500,7 @@ class _ContractChecker:
                 return
             unquoted = blank_quotes(rest)
             default = re.search(r"\bdefault\b", unquoted, re.IGNORECASE)
-            has_default = default is not None and not re.match(r"\s*null\b", rest[default.end():], re.IGNORECASE)
+            has_default = default is not None and not is_null_default(rest[default.end():])
             has_generated = re.search(r"\bgenerated\s+always\s+as\s*(?:\(|identity\b)", unquoted, re.IGNORECASE) is not None
             has_not_null = re.search(r"\bnot\s+null\b", unquoted, re.IGNORECASE) is not None
             table.defaults[col] = has_default or has_generated
@@ -551,6 +556,12 @@ class _ContractChecker:
                 if qualifier in ("temp", "temporary"):
                     temp_tables.add(tname)
                 is_new = tname not in self.tables
+                if not is_new and re.match(
+                    r"^\s*create\s+(?:(?:temporary|temp|unlogged)\s+)?table\s+if\s+not\s+exists\b",
+                    code,
+                    re.IGNORECASE,
+                ):
+                    return
                 table = self._table(tname)
                 if gap and is_new:
                     table.fresh = True
@@ -560,7 +571,7 @@ class _ContractChecker:
                     for item in split_top(code[open_idx + 1:close_idx]):
                         first = re.match(r"([A-Za-z_]*)", item).group(1).lower()
                         if first in TABLE_CONSTRAINT_WORDS:
-                            if table.record_primary_key(item):
+                            if table.record_primary_key(item) is not None:
                                 continue
                             chk = re.match(r"(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", item, re.IGNORECASE)
                             if chk:
@@ -711,7 +722,7 @@ class _ContractChecker:
                     col = _ident(m.group(1))
                     setting = m.group(2).lower() == "set"
                     if m.group(3).lower() == "default":
-                        has_default = setting and not re.match(r"\s*null\b", action[m.end():], re.IGNORECASE)
+                        has_default = setting and not is_null_default(action[m.end():])
                         if not has_default and table.defaults.get(col) and col in table.not_null:
                             required_changes.setdefault((table, col), "drop_default_not_null")
                         table.defaults[col] = has_default
@@ -751,7 +762,11 @@ class _ContractChecker:
                         add("add_check_constraint", "ALTER TABLE {0} ADD CHECK can reject N-1 writes".format(tname))
                     continue
                 # ADD CONSTRAINT / PRIMARY KEY / UNIQUE / FOREIGN KEY / EXCLUDE
-                if table.record_primary_key(action):
+                pk_cols = table.record_primary_key(action)
+                if pk_cols is not None:
+                    for col in pk_cols:
+                        if not table.defaults.get(col):
+                            required_changes.setdefault((table, col), "set_not_null_no_default")
                     continue
                 if re.match(r"^add\s+(?:constraint|unique|foreign|exclude)\b", unquoted, re.IGNORECASE):
                     if old_table(tname):

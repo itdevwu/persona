@@ -505,14 +505,10 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 			copies = s.channelsCopiedFor(notifID, machine, self, a.Title, a.Body)
 		}
 		return pushgrade.AnswerText(s.lang(ctx), res, copies.Answer()), nil
-	case "urgent_call":
-		return s.urgentcall().Tool(ctx, machine, self, args) // urgentcall/urgent_call_tool.go
 	case channelroute.ReplyTool:
 		return s.toolChannelReply(ctx, machine, self, args)
 	case "conversations_list":
 		return s.toolConversationsList(ctx, self, args)
-	case "conversations_switch":
-		return s.convswitch().Tool(ctx, machine, self, args)
 	case "conversation_read":
 		return s.toolConversationRead(ctx, self, args)
 	case expandEventTool:

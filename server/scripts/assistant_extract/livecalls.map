@@ -7,7 +7,7 @@
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/livecalls.map rewrite
 # It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
 # Then the hand edits, which the move's commit lists:
-# - service.go and urgentcall_wire.go come back from the commit before the move (git checkout): the Service's calls
+# - service.go and the original root shell come back from the commit before the move (git checkout): the Service's calls
 #   keeps its name and its type through the root's alias liveCalls of livecalls.Calls (the registry liveCalls,
 #   exported as Calls by hand: the codemod exports only what the rest of the package calls), and liveCallRoutes and
 #   reviewCallLive stay as one-line forwarders. So the Service gains no field and neither file is edited.
@@ -34,7 +34,7 @@
 # calls' state route on the whole Service, and TestLiveCallsMessageNamesTheEndedCalls, which holds the root adapter's
 # live_calls message; they reach the registry through hooks.go. The debt: the root's alias liveCalls of
 # livecalls.Calls, until service.go names livecalls.Calls itself; the two forwarders, until service.go and
-# urgentcall_wire.go call s.liveCallsOf() themselves; and the comments that still name live_calls.go: service.go's on
+# the original root shell call s.liveCallsOf() themselves; and the comments that still name live_calls.go: service.go's on
 # the field and on the routes' call, and hub/bus_broadcast.go's on the live_calls message (both files have open PRs),
 # and urgentcall/urgent_call.go's on the review call (left so this change does not edit the urgent calls).
 

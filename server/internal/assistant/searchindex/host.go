@@ -20,7 +20,7 @@ import (
 
 // Host is what the chat search index takes from the rest of the assistant: the platform's base and routes, and what it
 // asks of the conversations and the deletion ledger, each as narrow as the index needs it (docs/server/architecture.md
-// "The assistant root package"). The root's searchindex_wire.go implements it.
+// "The assistant root package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.Routes

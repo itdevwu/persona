@@ -395,23 +395,116 @@ class DeltaTests(unittest.TestCase):
         )
         self.assertEqual("^TestR$/^SubB$", delta._follow_up_run_pattern(t_sub, ["TestR"]))
 
+
+def _go_build_directive(source):
+    for line in source.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("package "):
+            return None
+        if stripped.startswith("//go:build "):
+            return stripped[len("//go:build "):].strip()
+    return None
+
+
+def _eval_go_build(expr, active_tags):
+    import re
+    tokens = re.findall(r"&&|\|\||!|\(|\)|[A-Za-z0-9_.]+", expr)
+    pos = 0
+
+    def parse_or():
+        nonlocal pos
+        val = parse_and()
+        while pos < len(tokens) and tokens[pos] == "||":
+            pos += 1
+            rhs = parse_and()
+            val = val or rhs
+        return val
+
+    def parse_and():
+        nonlocal pos
+        val = parse_unary()
+        while pos < len(tokens) and tokens[pos] == "&&":
+            pos += 1
+            rhs = parse_unary()
+            val = val and rhs
+        return val
+
+    def parse_unary():
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(f"unexpected end of //go:build expression {expr!r}")
+        tok = tokens[pos]
+        if tok == "!":
+            pos += 1
+            return not parse_unary()
+        if tok == "(":
+            pos += 1
+            val = parse_or()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise ValueError(f"unclosed parenthesis in //go:build expression {expr!r}")
+            pos += 1
+            return val
+        pos += 1
+        return tok in active_tags or bool(re.fullmatch(r"go1\.\d+", tok))
+
+    result = parse_or()
+    if pos != len(tokens):
+        raise ValueError(f"unexpected token {tokens[pos]!r} in //go:build expression {expr!r}")
+    return result
+
+
+class CrossCuttingSuiteConfigTests(unittest.TestCase):
+    """Static checks for CROSS_CUTTING_TARGETS that do not require a local Go toolchain."""
+
+    def test_go_build_constraint_evaluator(self):
+        tags = {"linux", "unix", "assistant_shard", "assistant_tools_prompts"}
+        self.assertTrue(_eval_go_build("!assistant_shard || assistant_tools_prompts", tags))
+        self.assertFalse(_eval_go_build("!assistant_shard || assistant_fleet", tags))
+        self.assertTrue(_eval_go_build("!windows && (!assistant_shard || assistant_tools_prompts)", tags))
+        self.assertFalse(_eval_go_build("eval && (!assistant_shard || assistant_tools_prompts)", tags))
+        self.assertTrue(_eval_go_build("go1.25", tags))
+
     def test_cross_cutting_suite_targets_and_explicit_tests_exist_in_server(self):
         import re
         server = Path(__file__).resolve().parents[2] / "server"
         func_re = re.compile(r"^func (Test\w*)\(\w+ \*testing\.T\)", re.M)
         for target in delta.SUITES["cross-cutting"]:
-            defined = set()
+            active_tags = set(target.tags) | {"linux", "unix", "amd64", "gc"}
+            defined_by_pkg = {}
             for pkg in target.packages:
                 pkg_dir = server / pkg
                 test_files = sorted(pkg_dir.glob("*_test.go"))
                 self.assertTrue(test_files, f"{target.name}: {pkg} has no *_test.go files")
+                pkg_tests = set()
                 for tf in test_files:
-                    defined.update(func_re.findall(tf.read_text(encoding="utf-8")))
+                    source = tf.read_text(encoding="utf-8")
+                    directive = _go_build_directive(source)
+                    if directive is not None and not _eval_go_build(directive, active_tags):
+                        continue
+                    pkg_tests.update(func_re.findall(source))
+                self.assertTrue(
+                    pkg_tests,
+                    f"{target.name}: {pkg} has no top-level func Test* compiled under tags {target.tags}",
+                )
+                defined_by_pkg[pkg] = pkg_tests
             if target.run:
                 m = re.fullmatch(r"\^\(?(.+?)\)?\$", target.run)
                 self.assertIsNotNone(m, f"{target.name}: unexpected -run pattern {target.run}")
-                for entry in m.group(1).split("|"):
+                entries = m.group(1).split("|")
+                all_defined = set().union(*defined_by_pkg.values())
+                for entry in entries:
                     self.assertTrue(
-                        any(re.fullmatch(entry, name) for name in defined),
-                        f"{target.name}: -run entry {entry!r} matches no top-level func Test* in {target.packages}",
+                        any(re.fullmatch(entry, name) for name in all_defined),
+                        f"{target.name}: -run entry {entry!r} matches no compiled top-level func Test* in {target.packages}",
                     )
+                for pkg, pkg_tests in defined_by_pkg.items():
+                    self.assertTrue(
+                        any(re.fullmatch(entry, name) for entry in entries for name in pkg_tests),
+                        f"{target.name}: package {pkg} matches no entry in -run {target.run}",
+                    )
+
+    def test_assistant_prompt_guards_includes_prompts_package(self):
+        target = next(t for t in delta.SUITES["cross-cutting"] if t.name == "assistant-prompt-guards")
+        self.assertIn("./internal/assistant", target.packages)
+        self.assertIn("./internal/prompts", target.packages)
+        self.assertIn("TestGoldenSupervisionInstructions", target.run)

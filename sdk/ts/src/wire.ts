@@ -6968,6 +6968,28 @@ export interface SyncHealth {
 }
 
 /**
+ * Domain-neutral read/write classification projected by Persona's manager on the tool list from extmgr.ToolAccess
+ * plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write).
+ */
+export type ConnectorToolAccess = "read" | "write";
+export const CONNECTOR_TOOL_ACCESSES: readonly ConnectorToolAccess[] = ["read", "write"];
+
+/** A ConnectorToolAccess this app does not know, kept as it came. */
+export interface UnknownConnectorToolAccess {
+  unknown: string;
+}
+
+/** A raw ConnectorToolAccess: one this app knows, or UnknownConnectorToolAccess with the raw value. */
+export function parseConnectorToolAccess(raw: string): ConnectorToolAccess | UnknownConnectorToolAccess {
+  const known = CONNECTOR_TOOL_ACCESSES.find((value) => value === raw);
+  if (known !== undefined) {
+    return known;
+  }
+  const unknown: UnknownConnectorToolAccess = { unknown: raw };
+  return unknown;
+}
+
+/**
  * A read tool (tools.list) or a write (actions.list): its name starts with <connector id>_.
  */
 export interface ConnectorTool {
@@ -6997,12 +7019,8 @@ export interface ConnectorTool {
    * whatever a connector sent.
    */
   work_guide_tool?: boolean;
-  /**
-   * Domain-neutral read/write classification projected by Persona's manager on the tool list from extmgr.ToolAccess
-   * plus the built-in read-only table (empty/omitted means unknown, treated fail-closed as write). A connector does
-   * not need to send it; the manager sets it on every list.
-   */
-  access?: string;
+  /** A connector does not need to send it; the manager sets it on every list. */
+  access?: ConnectorToolAccess;
 }
 
 /**
@@ -9050,6 +9068,7 @@ export interface ChannelTargetOverride {
   kind: string;
   machine_id?: ChannelMachineID;
   session_id?: string;
+  title?: string;
 }
 
 /**

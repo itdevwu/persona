@@ -67,7 +67,8 @@ vi.mock("./extensions/ExtensionPlaces", () => ({
   OverviewArranging: () => null,
 }));
 
-import { initI18n } from "../i18n";
+import { initI18n, t } from "../i18n";
+import { DIRECTION_OUTLINE_LAB_KEY } from "../lib/labs";
 import { Home } from "./Home";
 import { OVERVIEW_FOLLOW_ALL, OVERVIEW_HEADER_REGION, projectOverviewHeader } from "./overview-header-placements";
 
@@ -131,7 +132,9 @@ describe("Home core/overview.header runtime placement wiring", () => {
     await initI18n("en");
     state.placements = undefined;
     state.narrow = false;
-    // Follow-all lives on "Needs your action now" (the follow-up list gave way to the direction outline, #38708).
+    // Follow-all lives on "Needs your action now" while the direction outline (#38708) replaces the follow-up list; the
+    // tests below run with its Labs switch on unless they say otherwise.
+    localStorage.setItem(DIRECTION_OUTLINE_LAB_KEY, "1");
     state.todos = Array.from({ length: 6 }, (_, i) => ({
       id: `todo_${i}`,
       title: `Follow up task ${i}`,
@@ -155,9 +158,51 @@ describe("Home core/overview.header runtime placement wiring", () => {
     state.placements = undefined;
     state.narrow = false;
     state.todos = [];
+    localStorage.removeItem(DIRECTION_OUTLINE_LAB_KEY);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     await initI18n("zh-Hans");
+  });
+
+  const requested = () => (fetch as unknown as { mock: { calls: [RequestInfo | URL][] } }).mock.calls
+    .map(([input]) => typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url);
+  const ruleTitles = () => [...host.querySelectorAll("section h2, section h3")].map((h) => h.textContent ?? "");
+
+  it("with the outline Labs switch off, draws Overview as before: Needs you, follow-ups and the digest, no outline", async () => {
+    localStorage.removeItem(DIRECTION_OUTLINE_LAB_KEY);
+    await (await import("../lib/lazy-page")).loadPages();
+    await act(async () => {
+      root.render(<Home onToggleSidebar={() => {}} />);
+    });
+    expect(host.querySelector("[data-overview-outline]")).toBeNull();
+    expect(host.querySelector("[data-overview-digest]")).not.toBeNull();
+    expect(ruleTitles().some((title) => title.includes(t("overview-morning.follow")))).toBe(true);
+    const needsYou = host.querySelector("[data-overview-needs-you]");
+    expect(needsYou?.textContent).toContain(t("lib-state-labels.needs_you"));
+    expect(needsYou?.textContent).not.toContain(t("overview-morning.act_now"));
+    expect(requested().some((url) => url.includes("overview-outline"))).toBe(false);
+  });
+
+  it("with the switch off and no decision waiting, Follow all stays on the follow-up list and Needs you is not drawn", async () => {
+    localStorage.removeItem(DIRECTION_OUTLINE_LAB_KEY);
+    await (await import("../lib/lazy-page")).loadPages();
+    state.todos = [];
+    await act(async () => {
+      root.render(<Home onToggleSidebar={() => {}} />);
+    });
+    expect(host.querySelector("[data-overview-needs-you]")).toBeNull();
+    expect(host.querySelectorAll(`[data-ui-placement="${OVERVIEW_FOLLOW_ALL}"]`)).toHaveLength(1);
+  });
+
+  it("with the outline Labs switch on, the outline replaces the follow-up list and the digest", async () => {
+    await (await import("../lib/lazy-page")).loadPages();
+    await act(async () => {
+      root.render(<Home onToggleSidebar={() => {}} />);
+    });
+    expect(host.querySelector("[data-overview-outline]")).not.toBeNull();
+    expect(host.querySelector("[data-overview-digest]")).toBeNull();
+    expect(ruleTitles().some((title) => title.includes(t("overview-morning.follow")))).toBe(false);
+    expect(host.querySelector("[data-overview-needs-you]")?.textContent).toContain(t("overview-morning.act_now"));
   });
 
   it("hides core/overview.follow-all when overridden while preserving host-protected Arrange", async () => {

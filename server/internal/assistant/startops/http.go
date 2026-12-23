@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
+	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -24,12 +25,11 @@ import (
 const OpIDHeader = "X-Persona-Op-Id"
 
 const (
-	maxOriginDeviceLen = 128
-	roleExtension      = "extension"
-	originUser         = "user"
-	originExtension    = "extension"
-	originLarkAgent    = "lark_agent"
-	purposeLarkAgent   = "lark.agent"
+	roleExtension    = "extension"
+	originUser       = "user"
+	originExtension  = "extension"
+	originLarkAgent  = "lark_agent"
+	purposeLarkAgent = "lark.agent"
 )
 
 var uuidPattern = lazyre.New(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -70,6 +70,13 @@ func RequestOrigin(r *http.Request, purpose string) (origin, ref string) {
 	return originExtension, ext
 }
 
+// OwnerStart reports whether an app conversation start is the owner's own first turn. The owner's Lark /agent or
+// mention has the same fallback policy as the app; guests, guest-tool sessions, extensions and automatic origins do
+// not.
+func OwnerStart(origin string, guest bool, guestTools []string) bool {
+	return !guest && guestTools == nil && (origin == "" || origin == originUser || origin == originLarkAgent)
+}
+
 // RequestOpener returns the extension ID whose token opened a conversation, or "" for non-extension callers.
 func RequestOpener(r *http.Request) string {
 	if r.Header.Get(assistantwire.RoleHeader) != roleExtension {
@@ -93,19 +100,7 @@ func OriginDevice(r *http.Request, guest bool) string {
 	return dev
 }
 
-func sanitizeDeviceID(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > maxOriginDeviceLen {
-		return ""
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c <= 0x20 || c >= 0x7f {
-			return ""
-		}
-	}
-	return s
-}
+func sanitizeDeviceID(raw string) string { return connector.SanitizeOriginDeviceID(raw) }
 
 // Digest returns a stable SHA-256 hex digest over payload's JSON encoding.
 func Digest(payload any) (string, error) {

@@ -61,17 +61,21 @@ function blocked(reason: ReadOnly): PublicPlacementPatchResult {
   return { status: "read_only", reason };
 }
 
+function conflict(reason: Conflict): PublicPlacementPatchResult {
+  return { status: "conflict", reason };
+}
+
 function previewConflict(
   base: PublicPlacements, current: PublicPlacements, operations: readonly UIPlacementOp[], presetId?: UIPlacementPresetID,
 ): PublicPlacementPatchResult | undefined {
   const revMismatch = base.layout.revision !== current.layout.revision;
   const digMismatch = base.recommendation.digest !== current.recommendation.digest;
-  if (presetId && (revMismatch || digMismatch)) return { status: "conflict", reason: revMismatch ? "revision_conflict" : "recommendation_conflict" };
+  if (presetId && (revMismatch || digMismatch)) return conflict(revMismatch ? "revision_conflict" : "recommendation_conflict");
   for (const op of operations) {
-    if (op.op !== "adopt_recommendation" && op.op !== "undo_grouped_adoption") continue;
-    if (op.revision !== base.layout.revision || revMismatch) return { status: "conflict", reason: "revision_conflict" };
-    if (op.op === "adopt_recommendation" && (op.recommendation_digest !== base.recommendation.digest || digMismatch)) {
-      return { status: "conflict", reason: "recommendation_conflict" };
+    if (!("revision" in op)) continue;
+    if (op.revision !== base.layout.revision || revMismatch) return conflict("revision_conflict");
+    if ("recommendation_digest" in op && (op.recommendation_digest !== base.recommendation.digest || digMismatch)) {
+      return conflict("recommendation_conflict");
     }
   }
 }
@@ -197,7 +201,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
       });
       if (!isCurrent(connection)) return blocked("owner_changed");
       if (!boundLayout(receipt.layout, ownerKey(connection.owner)) || receipt.layout.revision === patch.revision) {
-        return { status: "conflict", reason: "outcome_unknown" };
+        return conflict("outcome_unknown");
       }
       // Acknowledgements can arrive out of order. Only GET publishes the canonical state used by the editor.
       refresh(connection);
@@ -212,7 +216,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
       }
       const { patchConflict } = await loadEdits();
       const reason = patchConflict(error);
-      if (reason) return { status: "conflict", reason };
+      if (reason) return conflict(reason);
       throw error;
     }
   }
@@ -235,11 +239,13 @@ function createPlacementStore(config: PlacementStoreConfig) {
 
     const target = scope === undefined ? webUIPlacementScope(formFactor) : uIPlacementScope(scope);
     const scoped: UIPlacementOp[] = operations.map((edit) =>
-      edit.op === "adopt_recommendation"
+      "confirmed" in edit
         ? { ...edit, confirmed: edit.confirmed.map((row) => ({ ...row, target: { ...row.target, scope: row.target.scope ?? target } })) }
-        : edit.op === "undo_grouped_adoption"
-          ? edit
-          : { ...edit, target: { ...edit.target, scope: edit.target.scope ?? target } },
+        : "target" in edit
+          ? { ...edit, target: { ...edit.target, scope: edit.target.scope ?? target } }
+          : "revision" in edit
+            ? edit
+            : { ...edit, scope: edit.scope ?? target },
     );
     const req: UIPlacementPatch = {
       owner: connection.owner,
@@ -381,11 +387,15 @@ onManagerChoice(() => syncPrivateConnection(false));
 onDefaultManager(() => syncPrivateConnection(false));
 onRoster(() => syncPrivateConnection(false));
 
+const resetHub = () => {
+  hubConnected = false;
+  hubScope = undefined;
+  hubReadable = false;
+};
+
 onAppSocket((connected) => {
   if (!connected) {
-    hubConnected = false;
-    hubScope = undefined;
-    hubReadable = false;
+    resetHub();
     publicStore.retire();
     privateStore.retire();
   }
@@ -393,9 +403,7 @@ onAppSocket((connected) => {
 
 if (typeof window !== "undefined") subscribeCredentialOwner(() => {
   assistantGeneration++;
-  hubConnected = false;
-  hubScope = undefined;
-  hubReadable = false;
+  resetHub();
   publicStore.clearForCredential();
   privateStore.clearForCredential();
 });

@@ -2,12 +2,13 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
@@ -18,7 +19,7 @@ import (
 // list again; an old client, which works the rows out itself, just reads more often when it matters. The manager
 // names todo_view in every hello (bus.go), so this always runs.
 //
-// What is compared is a row's classification (todoClass), never its line's arguments, since, next_change_at or rank:
+// What is compared is a row's classification (projection.Class), never its line's arguments, since, next_change_at or rank:
 // a working run's latest line and activity change on every step, and every client reading the whole list on each was
 // the storm #5995 ended. The list's bytes still follow them whenever a client reads. seen is compared, so the first
 // step after the owner looked at a working row, which clears its seen mark, pushes once.
@@ -46,47 +47,13 @@ const (
 	todoViewWakeCap   = time.Hour
 )
 
-// todoClass is what a client files a to-do's row under: its phase, section and reason, its asks by id and the card
-// each is answered by (interaction: a card that lands after the run came to ask changes how its row answers it), its
-// marks (Inactive, Can wait, seen) and its steps' count. Comparable: two rows filed alike are ==.
-type todoClass struct {
-	phase         assistantwire.TodoPhase
-	section       assistantwire.TodoListSection
-	reason        assistantwire.TodoReason
-	asks          string // the ids, each with its card's, in order, one per line
-	inactive      int64  // the Inactive mark's time in Unix nanoseconds; 0 without one
-	laterUntil    int64  // the owner's deferral ends, even when an independent run keeps this row in Needs you
-	canWait, seen bool
-	steps         assistantwire.TodoStepCount
-	pipeline      assistantwire.RolePipelineEffectiveState // the server-projected pipeline state, when the row has one
-}
-
-// todoClassOf is the classification of view v.
-func todoClassOf(v assistantwire.TodoSummary) todoClass {
-	c := todoClass{phase: v.Phase, section: v.Section, reason: v.Reason, canWait: v.CanWait, seen: v.Seen}
-	if !v.Inactive.IsZero() {
-		c.inactive = v.Inactive.UnixNano()
-	}
-	if v.Steps != nil {
-		c.steps = *v.Steps
-	}
-	if len(v.Asks) > 0 {
-		ids := make([]string, len(v.Asks))
-		for i, a := range v.Asks {
-			ids[i] = a.ID + " " + string(a.Interaction)
-		}
-		c.asks = strings.Join(ids, "\n")
-	}
-	return c
-}
-
 // todoViewBook is what the apps were told of the views and when the views are looked at next.
 type todoViewBook struct {
 	mu     sync.Mutex
-	gen    uint64                     // the {"type":"todos"} gone out so far
-	told   map[string]todoClass       // by to-do id, since the last of them
-	listed map[string]todoListedClass // the latest stable views, kept across pushes for revision reads
-	next   map[string]time.Time       // each to-do's next_change_at, as last worked out
+	gen    uint64                      // the {"type":"todos"} gone out so far
+	told   map[string]projection.Class // by to-do id, since the last of them
+	listed map[string]todoListedClass  // the latest stable views, kept across pushes for revision reads
+	next   map[string]time.Time        // each to-do's next_change_at, as last worked out
 
 	machines   map[string]bool // the computers whose runs changed, waiting for todoViewSettle
 	differs    bool            // a list read found a row that reads differently, waiting for todoViewSettle
@@ -106,7 +73,7 @@ type todoViewBook struct {
 }
 
 type todoListedClass struct {
-	view             todoClass
+	view             projection.Class
 	task             [32]byte // zero when the row has no Core list fingerprint
 	taskNextChangeAt time.Time
 }
@@ -186,62 +153,59 @@ func (s *Service) todoViewPushed() {
 // todoViewsSeen holds the views of p, worked out from to-dos read while gen pushes had gone out, against what the
 // apps were told, and says whether one reads differently: the caller tells them again. ids are the to-dos p was worked
 // out for, whose next_change_at replace those kept (one p no longer has is dropped); nil: p is every to-do, and its
-// replace them all. Views from an older gen change nothing: the push since makes every app read the list, and that
-// read's views count.
-func (s *Service) todoViewsSeen(gen uint64, p todoProjection, ids map[string]bool) bool {
+// replace them all. A write can precede its settled push, so check both versions before publishing.
+func (s *Service) todoViewsSeen(gen, writes uint64, p todoProjection, ids map[string]bool) bool {
+	// Compute expensive task fingerprints before taking the publication locks.
+	listed := make(map[string]todoListedClass, len(p.facts))
+	next := make(map[string]time.Time, len(p.facts))
+	for i, f := range p.facts {
+		var row todoListedClass
+		var pipeline *assistantwire.RolePipelineSummary
+		if i < len(p.tasks) {
+			task := &p.tasks[i]
+			pipeline = task.summary.RolePipeline
+			if task.listed {
+				row.task = taskview.Fingerprint(task.summary)
+				row.taskNextChangeAt = task.nextChangeAt
+			}
+		}
+		row.view = projection.ClassOf(p.views[i]).ForPush(f.DecisionLaterUntil, pipeline)
+		listed[f.ID] = row
+		if at := p.views[i].NextChangeAt; !at.IsZero() {
+			next[f.ID] = at
+		}
+	}
+
 	b := &s.tview
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if gen != b.gen {
-		s.todoViewArmLocked()
+	defer s.todoViewArmLocked()
+	s.trevision.publish.Lock()
+	defer s.trevision.publish.Unlock()
+	if gen != b.gen || writes != s.trevision.writes.Load() || p.err != nil || p.taskListErr != nil {
 		return false
 	}
-	// What the apps were told before the manager started is not known: the first views after Run started tell them.
+
 	changed := gen == 0 && b.told == nil && s.running.Load() != nil
 	if b.told == nil {
-		b.told = make(map[string]todoClass, len(p.facts))
+		b.told = make(map[string]projection.Class, len(listed))
 	}
-	if ids == nil {
-		b.listed = make(map[string]todoListedClass, len(p.facts))
-	} else {
-		if b.listed == nil {
-			b.listed = make(map[string]todoListedClass, len(p.facts))
-		}
-		for id := range ids {
-			delete(b.listed, id)
-		}
-	}
-	for i := range p.facts {
-		c := todoClassOf(p.views[i])
-		if p.tasks != nil && i < len(p.tasks) && p.tasks[i].summary.RolePipeline != nil {
-			c.pipeline = p.tasks[i].summary.RolePipeline.EffectiveState
-		}
-		if at := p.facts[i].DecisionLaterUntil; !at.IsZero() {
-			c.laterUntil = at.UnixNano()
-		}
-		if was, ok := b.told[p.facts[i].ID]; ok && was != c {
+	for id, row := range listed {
+		if was, ok := b.told[id]; ok && was != row.view {
 			changed = true
 		}
-		b.told[p.facts[i].ID] = c
-		listed := todoListedClass{view: c}
-		if p.taskListErr == nil && p.tasks != nil && p.tasks[i].listed {
-			listed.task = taskview.Fingerprint(p.tasks[i].summary)
-			listed.taskNextChangeAt = p.tasks[i].nextChangeAt
+		b.told[id] = row.view
+	}
+	if ids == nil || b.listed == nil {
+		b.listed, b.next = listed, next
+	} else {
+		for id := range ids {
+			delete(b.listed, id)
+			delete(b.next, id)
 		}
-		b.listed[p.facts[i].ID] = listed
+		maps.Copy(b.listed, listed)
+		maps.Copy(b.next, next)
 	}
-	if ids == nil || b.next == nil {
-		b.next = make(map[string]time.Time, len(p.facts))
-	}
-	for id := range ids {
-		delete(b.next, id)
-	}
-	for i := range p.facts {
-		if at := p.views[i].NextChangeAt; !at.IsZero() {
-			b.next[p.facts[i].ID] = at
-		}
-	}
-	s.todoViewArmLocked()
 	return changed
 }
 
@@ -329,12 +293,12 @@ func (s *Service) todoRunsRecheck() {
 	}
 	b.rechecking = true
 	for {
-		machines, gen := b.machines, b.gen
+		machines, gen, writes := b.machines, b.gen, s.trevision.writes.Load()
 		b.machines, b.again = nil, false
 		b.mu.Unlock()
 		if len(machines) > 0 && s.runCtx().Err() == nil && s.todosLoaded() {
 			if ids := s.todosOnRuns(machines); len(ids) > 0 {
-				_ = s.todoViewsCheck(gen, ids, b.clock()) // unread, they wait for the next change or list read
+				_ = s.todoViewsCheck(gen, writes, ids, b.clock()) // unread, they wait for the next change or list read
 			}
 		}
 		b.mu.Lock()
@@ -361,42 +325,27 @@ func (s *Service) todosOnRuns(machines map[string]bool) map[string]bool {
 	return s.todosAroundLocked(heads)
 }
 
-// todosAroundLocked are heads with the to-dos their views read: the to-do each is a step of, and every step of those
-// and of heads (a parent's view rolls its steps up; steps are one level deep, todo_pieces.go). nil without heads
-// (s.todos.mu held).
+// A change can affect any ancestor that rolls it up. Read each such row's whole
+// bounded subtree, including competing steps on other branches (s.todos.mu held).
 func (s *Service) todosAroundLocked(heads map[string]bool) map[string]bool {
-	if len(heads) == 0 {
-		return nil
-	}
-	ids := make(map[string]bool, len(heads))
-	for id := range heads {
-		ids[id] = true
-		if t := s.todos.todos[id]; t != nil && t.PartOf != "" && t.PartOf != id && s.todos.todos[t.PartOf] != nil {
-			ids[t.PartOf] = true
+	return projection.RecheckRows(heads, s.todos.childrenByTodo, func(id string) string {
+		if t := s.todos.todos[id]; t != nil && s.todos.todos[t.PartOf] != nil {
+			return t.PartOf
 		}
-	}
-	var steps []string
-	for parent := range ids {
-		for step := range s.todos.childrenByTodo[parent] {
-			steps = append(steps, step)
-		}
-	}
-	for _, id := range steps {
-		ids[id] = true
-	}
-	return ids
+		return ""
+	})
 }
 
 // todoViewsCheck works out the views of ids (todoViewsOf) at now from to-dos read while gen pushes had gone out, and
 // tells the apps when one reads differently. A to-do of ids that is gone has its next_change_at dropped.
-func (s *Service) todoViewsCheck(gen uint64, ids map[string]bool, now time.Time) error {
+func (s *Service) todoViewsCheck(gen, writes uint64, ids map[string]bool, now time.Time) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	p, err := s.todoViewsOf(ctx, ids, now)
 	if err != nil {
 		return err
 	}
-	if s.todoViewsSeen(gen, p, ids) {
+	if s.todoViewsSeen(gen, writes, p, ids) {
 		s.todosPushSoon()
 	}
 	return nil
@@ -502,12 +451,12 @@ func (s *Service) todoViewWake(seq uint64) {
 		return
 	}
 	b.woke = now
-	gen := b.gen
+	gen, writes := b.gen, s.trevision.writes.Load()
 	b.mu.Unlock()
 	s.todos.mu.RLock()
 	ids := s.todosAroundLocked(due) // the due ones too, so one that is gone is dropped
 	s.todos.mu.RUnlock()
-	if s.todoViewsCheck(gen, ids, now) != nil {
+	if s.todoViewsCheck(gen, writes, ids, now) != nil {
 		b.mu.Lock()
 		s.todoViewArmLocked()
 		b.mu.Unlock()

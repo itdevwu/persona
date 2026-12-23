@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -228,7 +230,20 @@ func parseRFC3339(s string) time.Time {
 // restored sessions (original path exists again), whose original paths it returns separately (newest first).
 // Only archived indexes count toward maxScannedColdFiles; omitted is how many archived indexes it left out.
 func loadColdSessions(st *State) (archived []*SessionRecord, restored []string, dirs []string, omitted int) {
+	archived, restored, dirs, omitted, _ = loadColdSessionsChecked(st)
+	return archived, restored, dirs, omitted
+}
+
+func loadColdSessionsChecked(st *State) (archived []*SessionRecord, restored []string, dirs []string, omitted int, incomplete bool) {
 	dirs = activeColdTextDirs(st)
+	configured := map[string]bool{}
+	if st != nil {
+		for _, d := range st.ColdTextDirs {
+			if d = strings.TrimSpace(d); d != "" {
+				configured[filepath.Clean(d)] = true
+			}
+		}
+	}
 	type coldFile struct {
 		fileEntry
 		dir  string
@@ -238,6 +253,9 @@ func loadColdSessions(st *State) (archived []*SessionRecord, restored []string, 
 	for _, dir := range dirs {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) || configured[filepath.Clean(dir)] {
+				incomplete = true
+			}
 			continue
 		}
 		for _, e := range ents {
@@ -245,7 +263,11 @@ func loadColdSessions(st *State) (archived []*SessionRecord, restored []string, 
 				continue
 			}
 			fi, err := e.Info()
-			if err != nil || !fi.Mode().IsRegular() || fi.Size() == 0 {
+			if err != nil {
+				incomplete = true
+				continue
+			}
+			if !fi.Mode().IsRegular() || fi.Size() == 0 {
 				continue
 			}
 			files = append(files, coldFile{fileEntry{filepath.Join(dir, e.Name()), fi.ModTime(), fi.Size()}, dir, fi.Size()})
@@ -277,7 +299,7 @@ func loadColdSessions(st *State) (archived []*SessionRecord, restored []string, 
 			archived = append(archived, rec)
 		}
 	}
-	return archived, restored, dirs, omitted
+	return archived, restored, dirs, omitted, incomplete
 }
 
 // readColdHeader reads and checks the first line of a text index.

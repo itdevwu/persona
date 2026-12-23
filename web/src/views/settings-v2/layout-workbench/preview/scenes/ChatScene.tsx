@@ -8,7 +8,6 @@ import { t } from "../../../../../i18n";
 import { relativeTime } from "../../../../../lib/relative-time";
 import { formatCost, type TurnCost, type UsageSummary } from "../../../../../lib/turn-cost";
 import { IconButton, Menu, Pill, cx, useMenu, type MenuItem } from "../../../../../ui/atoms";
-import { DisclosureChevron } from "../../../../../ui/Disclosure";
 import { Icon } from "../../../../../ui/icons";
 import { useChatSurface } from "../../../../chat/chat-surface";
 import { isMenuAction, isStatusControl, meterVariant, type ComposerEntry, type ComposerSlot } from "../../../../chat/composer-layout/resolve";
@@ -504,7 +503,6 @@ export function ChatScene({
     : [];
 
   const backgroundActivityEntry = entryOf(messageProcessBlocksRegion, "core/message.background-activity");
-  const backgroundActivityExpanded = backgroundActivityEntry?.visibility === "pinned";
   const visibleProcessBlocks = messageProcessBlocksRegion.items.filter(
     (e) => e.item.visibilityLocked || e.visibility !== "hidden" || showHidden,
   );
@@ -679,7 +677,7 @@ export function ChatScene({
           </div>
 
           <div className="uil-real-assistant-block">
-            {/* Message Process Blocks (Real BackgroundFoldGroup disclosure + WorkGroupHeaderView + TurnSourcesPreviewView + TurnChangesCardView) */}
+            {/* Message Process Blocks (WorkGroupHeaderView + TurnSourcesPreviewView + TurnChangesCardView, plus Background & Timeline redirect anchor) */}
             <PreviewZone
               regionId="core/message.process-blocks"
               activeRegionId={activeRegionId}
@@ -690,56 +688,24 @@ export function ChatScene({
               {shown(backgroundActivityEntry) && (
                 <button
                   type="button"
-                  className={cx(
-                    "flex w-full min-w-0 flex-col gap-1.5 rounded-control px-2 py-1 text-left transition-colors hover:bg-hover",
-                    backgroundActivityExpanded ? "border border-line bg-surface p-2" : "text-ink-3 hover:text-ink-2",
-                  )}
+                  className="uil-bg-redirect-anchor"
                   data-testid="uil-preview-background-activity"
                   data-ui-placement="core/message.background-activity"
-                  data-bg-activity-state={backgroundActivityExpanded ? "expanded" : "folded"}
+                  data-bg-activity-redirect="true"
                   data-ui-focused={focusedItemId === "core/message.background-activity" ? "true" : undefined}
-                  aria-pressed={backgroundActivityExpanded}
-                  title={t("settings-ui-layout.sample_bg_toggle_hint")}
+                  title={t("settings-ui-layout.timeline_redirect_anchor_hint")}
                   onClick={pickItem("core/message.process-blocks", "core/message.background-activity")}
                 >
-                  <span className="flex w-full min-w-0 items-center gap-2 text-label">
-                    <span className={cx("min-w-0 flex-1 truncate", backgroundActivityExpanded ? "font-medium text-ink" : "text-ink-3")}>
-                      {backgroundActivityExpanded
-                        ? t("settings-ui-layout.item_process_background_activity")
-                        : t("settings-ui-layout.sample_bg_folded_summary")}
-                    </span>
-                    <span className="inline-flex shrink-0 items-center gap-1.5">
-                      {!backgroundActivityExpanded && <span className="text-submeta text-ink-3 tabular-nums">09:42</span>}
-                      <Pill tone={backgroundActivityExpanded ? "accent" : undefined}>
-                        {t(
-                          backgroundActivityExpanded
-                            ? "settings-ui-layout.vis_background_pinned"
-                            : "settings-ui-layout.vis_background_hidden",
-                        )}
-                      </Pill>
-                      <DisclosureChevron open={backgroundActivityExpanded} size={14} className="shrink-0 text-ink-3" />
+                  <span className="uil-bg-redirect-anchor-lead">
+                    <Icon name="activity" size={13} stroke={1.9} className="shrink-0 text-ink-3" />
+                    <span className="uil-bg-redirect-anchor-title">
+                      {t("settings-ui-layout.timeline_redirect_anchor_label")}
                     </span>
                   </span>
-                  {backgroundActivityExpanded && (
-                    <span
-                      className="mt-0.5 flex min-w-0 flex-col gap-1.5 border-l-2 border-tool-rail pl-2 text-submeta text-ink-2"
-                      data-testid="uil-preview-background-activity-expanded"
-                    >
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Pill tone="accent">{t("settings-ui-layout.sample_bg_supervision_role")}</Pill>
-                        <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_bg_supervision_row")}</span>
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1.5 rounded-control border border-line bg-inset px-2 py-1 text-ink">
-                        <Icon name="cornerDownRight" size={11} className="shrink-0 text-ink-3" />
-                        <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_bg_dispatch_row")}</span>
-                        <span className="shrink-0 text-ink-3 whitespace-nowrap">{t("settings-ui-layout.sample_bg_dispatch_status")}</span>
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1.5">
-                        <Icon name="check" size={11} className="shrink-0 text-ink-3" />
-                        <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_bg_settled_row")}</span>
-                      </span>
-                    </span>
-                  )}
+                  <span className="uil-bg-redirect-anchor-cta">
+                    <span>{t("settings-ui-layout.timeline_redirect_anchor_action")}</span>
+                    <Icon name="chevronRight" size={12} stroke={2} />
+                  </span>
                 </button>
               )}
               <div

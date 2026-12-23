@@ -85,3 +85,34 @@ func TestBackgroundSupervisionRelayUsesInheritedModelAndOwnEffort(t *testing.T) 
 		t.Fatalf("background supervision lost its effective default: %v", params)
 	}
 }
+
+func TestSupervisionQuotaMatchesManagedModelAliases(t *testing.T) {
+	for _, source := range []string{"turn", "launcher"} {
+		t.Run(source, func(t *testing.T) {
+			s, f := profileFixture(t)
+			putLaunchers(t, s, StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
+				Name: "relay", Agent: "claude", BaseURL: "https://relay.example", OpusModel: "provider/model-a", SonnetModel: "provider/model-b",
+			}})
+			now := time.Now().UTC().Truncate(time.Second)
+			reset := now.Add(time.Hour)
+			const message = "You've hit your Opus limit"
+			row := proto.Session{SessionID: "chat", Launcher: "relay", Agent: "claude", Assistant: true, Model: "opus", UpdatedAt: now}
+			if source == "turn" {
+				row.TurnError, row.TurnErrorKind, row.TurnErrorResetsAt = message, proto.TurnErrorUsageLimit, &reset
+			} else {
+				s.RecordHealth(t.Context(), "server", row.Launcher, HealthResult{Kind: ErrKindUsageLimit, Err: message,
+					ResetsAt: &reset, Agent: "claude", Model: "opus", Source: HealthSourceSession})
+			}
+			f.setSessions("server", row)
+			check := func(model string) error {
+				return s.checkSupervisionQuota(t.Context(), "server", row.SessionID, map[string]any{"model": model})
+			}
+			if err := check("provider/model-a"); !errors.Is(err, rpc.ErrNotSent) || !RelayWaitUntil(err).Equal(reset) {
+				t.Errorf("Opus alias must wait until %v, got %v (%v)", reset, RelayWaitUntil(err), err)
+			}
+			if err := check("provider/model-b"); err != nil {
+				t.Errorf("Opus limit blocked Sonnet: %v", err)
+			}
+		})
+	}
+}

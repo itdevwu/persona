@@ -241,18 +241,6 @@ func TestShareIngressCannotBeFloodedShut(t *testing.T) {
 	}
 }
 
-func TestShareSourceKeyGroupsIPv6Prefix(t *testing.T) {
-	a := shareSourceKey("[2001:db8:1:2:aaaa::1]:443")
-	b := shareSourceKey("[2001:db8:1:2:bbbb::9]:443")
-	c := shareSourceKey("[2001:db8:1:3::1]:443")
-	if a != b || a == c {
-		t.Fatalf("IPv6 /64 grouping wrong: %q %q %q", a, b, c)
-	}
-	if shareSourceKey("192.0.2.4:1234") != "192.0.2.4" || shareSourceKey("[::ffff:192.0.2.4]:1") != "192.0.2.4" {
-		t.Fatal("IPv4 source key changed")
-	}
-}
-
 func TestShareOriginNormalizesUppercaseDefaultPort(t *testing.T) {
 	cases := []struct {
 		raw  string

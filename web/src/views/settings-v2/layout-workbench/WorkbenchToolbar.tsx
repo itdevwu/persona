@@ -23,6 +23,7 @@ import { WorkbenchSearch } from "./WorkbenchSearch";
 
 const PRIMARY_SCENES: readonly { id: WorkbenchScene; icon: IconName }[] = [
   { id: "chat", icon: "chat" },
+  { id: "timeline", icon: "activity" },
   { id: "files", icon: "folder" },
   { id: "terminal", icon: "terminal" },
   { id: "inbox", icon: "inbox" },
@@ -672,7 +673,7 @@ export function WorkbenchToolbar({
       )}
 
       {/* Floating Bottom-Right Canvas Viewport HUD (X-Ray, Theme, Zoom) */}
-      {effectiveScale !== undefined && zoomPercent !== undefined && onStepZoom && onResetView && (
+      {scene !== "timeline" && effectiveScale !== undefined && zoomPercent !== undefined && onStepZoom && onResetView && (
         <StageViewportHud
           previewDark={previewDark}
           showHidden={showHidden}

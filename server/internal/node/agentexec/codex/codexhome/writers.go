@@ -13,11 +13,10 @@ type WriterSnapshot struct {
 	incomplete bool
 }
 
+// Incomplete fences the rows actually built, even if both scans succeeded.
+// Only a caller that rebuilds the list can use the replacement snapshot.
 func (s WriterSnapshot) Incomplete(latest uint64, listed *WriterSnapshot) bool {
-	if s.incomplete || s.scan == 0 && latest != 0 {
-		return true
-	}
-	return listed != nil && listed.incomplete
+	return s.incomplete || s.scan == 0 && latest != 0 || listed != nil && *listed != s
 }
 
 func (s WriterSnapshot) ReplacedBy(next WriterSnapshot) bool {

@@ -40,7 +40,7 @@ import {
 } from "./outline-move";
 
 /** Where the outline is drawn; it picks the default grouping and which header controls show. */
-export type OutlinePlace = "overview" | "direction-chat" | "direction-detail" | "main-chat";
+export type OutlinePlace = "overview" | "direction-detail";
 
 export interface OutlineOpenTarget {
   conversation: string;
@@ -55,10 +55,8 @@ export interface DirectionOutlineProps {
   onOpen: (target: OutlineOpenTarget) => void;
   /** Opens a direction's detail page (a direction header on the Overview). */
   onOpenDirection?: (direction: string) => void;
-  /** Closes a pinned outline; left out where the outline cannot be closed. */
-  onClose?: () => void;
-  /** The manager whose outline this is (a `?manager=` page, another assistant's conversation); every read and change
-   *  names it, and a new one reads afresh. Left out: the switcher's pick. */
+  /** The manager whose outline this is (a `?manager=` page); every read and change names it, and a new one reads
+   *  afresh. Left out: the switcher's pick. */
   manager?: string;
   client?: OutlineClient;
   now?: () => Date;
@@ -86,7 +84,7 @@ function outlineQueryKey(scope: string | undefined, groupBy: OutlineGroupBy, vie
 }
 
 function defaultGroupBy(place: OutlinePlace): OutlineGroupBy {
-  return place === "overview" || place === "main-chat" ? "direction" : "day";
+  return place === "overview" ? "direction" : "day";
 }
 
 /** The queue every change of the tree's shape (a move, a new group, a merge) goes through: one after another, each
@@ -102,10 +100,9 @@ function draftGroup(id: string, directionId: string, title: string): OutlineNode
     userAdded: true, userLocked: true, updatedAt: null, children: [] };
 }
 
-export function DirectionOutline({ place, direction, onOpen, onOpenDirection, onClose, manager, client = outlineClient, now = () => new Date() }: DirectionOutlineProps) {
+export function DirectionOutline({ place, direction, onOpen, onOpenDirection, manager, client = outlineClient, now = () => new Date() }: DirectionOutlineProps) {
   const [view, setView] = useState<OutlineView>("all");
   const [groupBy, setGroupBy] = useState<OutlineGroupBy>(defaultGroupBy(place));
-  const [showAll, setShowAll] = useState(false);
   // The answer, the manager it was read from and the query it answers: another manager's rows are never drawn while
   // this one's are read, and a refused change puts back a tree only over the query it was drawn for.
   const [read, setRead] = useState<{ manager?: string; query: string; answer: OutlineAnswer } | null>(null);
@@ -139,9 +136,9 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
     });
   const setSections = (f: (s: OutlineSection[]) => OutlineSection[]) => setAnswer((a) => (a ? { ...a, sections: f(a.sections) } : a));
 
-  // The main conversation reads its own outline until "Show all" widens it to every direction.
-  const scope = place === "main-chat" ? (showAll ? undefined : (direction ?? "")) : direction;
-  const effectiveGroupBy: OutlineGroupBy = place === "main-chat" ? (showAll ? "direction" : "day") : groupBy;
+  // The Overview reads every direction; a direction's page reads that direction ("" the main conversation).
+  const scope = direction;
+  const effectiveGroupBy = groupBy;
   // The identity of the query on screen: a tree drawn for another query is never put back over this one.
   const queryKey = outlineQueryKey(scope, effectiveGroupBy, view, manager);
   const queryKeyRef = useRef(queryKey);
@@ -450,12 +447,6 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
               ))}
             </div>
           )}
-          {place === "main-chat" && (
-            <button type="button" aria-pressed={showAll} onClick={() => setShowAll((v) => !v)}
-              className="rounded-control px-1.5 py-0.5 text-submeta text-ink-3 transition-colors hover:bg-hover hover:text-ink">
-              {t(showAll ? "direction-outline.show_mine" : "direction-outline.show_all")}
-            </button>
-          )}
           {canCreate && (
             <button type="button" aria-expanded={creating} onClick={() => setCreating((v) => !v)} data-outline-new-group=""
               className="flex items-center gap-1 rounded-control px-1.5 py-0.5 text-submeta text-ink-3 transition-colors hover:bg-hover hover:text-ink">
@@ -472,16 +463,10 @@ export function DirectionOutline({ place, direction, onOpen, onOpenDirection, on
             <Icon name="gear" size={13} aria-hidden />
             {t("direction-outline.rules")}
           </button>
-          {onClose && (
-            <button type="button" onClick={onClose} aria-label={t("direction-outline.close")} title={t("direction-outline.close")}
-              className="flex size-6 items-center justify-center rounded-control text-ink-3 transition-colors hover:bg-hover hover:text-ink">
-              <Icon name="x" size={13} aria-hidden />
-            </button>
-          )}
         </div>
       </header>
 
-      {rules && <OutlineRules client={client} manager={manager} direction={place === "overview" || (place === "main-chat" && showAll) ? undefined : (direction ?? "")} directions={directions} onDone={() => setRules(false)} />}
+      {rules && <OutlineRules client={client} manager={manager} direction={place === "overview" ? undefined : (direction ?? "")} directions={directions} onDone={() => setRules(false)} />}
 
       {creating && canCreate && (
         <NewGroupForm direction={scope} directions={directions} onCreate={(d, title) => void createGroup(d, title)} onCancel={() => setCreating(false)} />

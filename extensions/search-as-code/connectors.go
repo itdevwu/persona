@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -78,17 +79,29 @@ var harnessLabels = map[string]string{
 }
 
 // loadConnectorSessions reads every connector's sessions on this computer.
-func loadConnectorSessions(_ *State) []*SessionRecord {
+func loadConnectorSessions(st *State) []*SessionRecord {
+	recs, _ := loadConnectorSessionsChecked(st)
+	return recs
+}
+
+func loadConnectorSessionsChecked(_ *State) ([]*SessionRecord, bool) {
 	home := connectorHome()
 	if home == "" {
-		return nil
+		return nil, false
 	}
 	var out []*SessionRecord
-	out = append(out, cursorSessions(home)...)
-	out = append(out, cursorCLISessions(home)...)
-	out = append(out, antigravitySessions(home)...)
-	out = append(out, geminiCLISessions(home)...)
-	return out
+	incomplete := false
+	for _, fn := range []func(string) ([]*SessionRecord, bool){
+		cursorSessionsChecked,
+		cursorCLISessionsChecked,
+		antigravitySessionsChecked,
+		geminiCLISessionsChecked,
+	} {
+		recs, inc := fn(home)
+		out = append(out, recs...)
+		incomplete = incomplete || inc
+	}
+	return out, incomplete
 }
 
 // connectorSources lists the connector locations that exist on this computer (the sources tab).
@@ -245,6 +258,13 @@ type stampEntry struct {
 var connCache = &stampCache{m: map[string]stampEntry{}}
 
 func (c *stampCache) get(key, stamp string, every time.Duration, parse func() []*SessionRecord) []*SessionRecord {
+	recs, _ := c.getChecked(key, stamp, every, func() ([]*SessionRecord, bool) {
+		return parse(), true
+	})
+	return recs
+}
+
+func (c *stampCache) getChecked(key, stamp string, every time.Duration, parse func() ([]*SessionRecord, bool)) ([]*SessionRecord, bool) {
 	now := time.Now()
 	c.mu.Lock()
 	e, ok := c.m[key]
@@ -254,7 +274,11 @@ func (c *stampCache) get(key, stamp string, every time.Duration, parse func() []
 	}
 	c.mu.Unlock()
 	if !ok || (e.stamp != stamp && time.Since(e.at) >= every) {
-		e = stampEntry{stamp: stamp, at: time.Now(), seen: now, recs: parse()}
+		recs, complete := parse()
+		if !complete {
+			return nil, false
+		}
+		e = stampEntry{stamp: stamp, at: time.Now(), seen: now, recs: recs}
 		c.mu.Lock()
 		c.m[key] = e
 		for k, old := range c.m {
@@ -268,7 +292,7 @@ func (c *stampCache) get(key, stamp string, every time.Duration, parse func() []
 	for i, r := range e.recs {
 		out[i] = copyRecord(r)
 	}
-	return out
+	return out, true
 }
 
 // ---- Cursor (editor) ----
@@ -289,42 +313,65 @@ func mustHome() string {
 }
 
 func cursorSessions(home string) []*SessionRecord {
+	recs, _ := cursorSessionsChecked(home)
+	return recs
+}
+
+func cursorSessionsChecked(home string) ([]*SessionRecord, bool) {
 	user := cursorUserDir(home)
 	global := filepath.Join(user, "globalStorage", "state.vscdb")
 	var out []*SessionRecord
+	incomplete := false
 	if stamp, ok := fileStamp(global); ok {
-		out = append(out, connCache.get("cursor:"+global, stamp, cursorRescanEvery, func() []*SessionRecord {
-			return parseCursorGlobal(global, cursorWorkspaces(filepath.Join(user, "workspaceStorage")))
-		})...)
+		recs, complete := connCache.getChecked("cursor:"+global, stamp, cursorRescanEvery, func() ([]*SessionRecord, bool) {
+			return parseCursorGlobalChecked(global, cursorWorkspaces(filepath.Join(user, "workspaceStorage")))
+		})
+		if !complete {
+			incomplete = true
+		} else {
+			out = append(out, recs...)
+		}
 	}
 	// Cursor agent transcripts (Claude Code shaped JSONL).
 	root := filepath.Join(home, ".cursor", "projects")
+	cleanRoot := filepath.Clean(root)
 	var recs []*SessionRecord
-	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	if err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			if !(filepath.Clean(path) == cleanRoot && errors.Is(err, fs.ErrNotExist)) {
+				incomplete = true
+			}
 			return nil
 		}
 		if d.IsDir() || !strings.HasSuffix(path, ".jsonl") || !strings.Contains(filepath.ToSlash(path), "/agent-transcripts/") {
 			return nil
 		}
 		fi, err := d.Info()
-		if err != nil || fi.Size() == 0 {
+		if err != nil {
+			incomplete = true
+			return nil
+		}
+		if fi.Size() == 0 {
 			return nil
 		}
 		rec := cachedParseFile(fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()})
-		if rec != nil {
-			rec.Harness = "cursor"
-			if rec.Model == "claude-sonnet-5-5" { // parseSessionFile's guess for an unknown model
-				rec.Model = ""
-			}
-			if rec.CWD == "" {
-				rec.Project = cursorProjectName(path, root)
-			}
-			recs = append(recs, rec)
+		if rec == nil {
+			incomplete = true
+			return nil
 		}
+		rec.Harness = "cursor"
+		if rec.Model == "claude-sonnet-5-5" { // parseSessionFile's guess for an unknown model
+			rec.Model = ""
+		}
+		if rec.CWD == "" {
+			rec.Project = cursorProjectName(path, root)
+		}
+		recs = append(recs, rec)
 		return nil
-	})
-	return newestFirst(append(out, recs...))
+	}); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		incomplete = true
+	}
+	return newestFirst(append(out, recs...)), incomplete
 }
 
 // cursorProjectName is the project folder name Cursor encodes in ~/.cursor/projects/<Users-me-src-app>.
@@ -435,9 +482,14 @@ func (b cursorBubble) role() string {
 }
 
 func parseCursorGlobal(path string, workspaces map[string]string) []*SessionRecord {
+	recs, _ := parseCursorGlobalChecked(path, workspaces)
+	return recs
+}
+
+func parseCursorGlobalChecked(path string, workspaces map[string]string) ([]*SessionRecord, bool) {
 	db, err := openReadOnly(path)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer db.Close()
 	// Pick the newest composers by their timestamps alone (SQLite reads them; Go decodes nothing), then fully
@@ -447,9 +499,9 @@ func parseCursorGlobal(path string, workspaces map[string]string) []*SessionReco
 		WHERE key >= 'composerData:' AND key < 'composerData;' AND value IS NOT NULL
 	) WHERE json_valid(v)
 	ORDER BY max(coalesce(json_extract(v, '$.lastUpdatedAt'), 0), coalesce(json_extract(v, '$.createdAt'), 0)) DESC
-	LIMIT ?`, maxConnectorSessions)
+	LIMIT ?`, maxConnectorSessions+1)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	var keys []string
 	for rows.Next() {
@@ -458,7 +510,15 @@ func parseCursorGlobal(path string, workspaces map[string]string) []*SessionReco
 			keys = append(keys, key)
 		}
 	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, false
+	}
 	rows.Close()
+	incomplete := len(keys) > maxConnectorSessions
+	if incomplete {
+		keys = keys[:maxConnectorSessions]
+	}
 	var comps []cursorComposer
 	for _, key := range keys {
 		var val []byte
@@ -547,35 +607,54 @@ func parseCursorGlobal(path string, workspaces map[string]string) []*SessionReco
 		}
 		out = append(out, finishRecord(rec))
 	}
-	return out
+	return out, !incomplete
 }
 
 // ---- Cursor CLI ----
 
 func cursorCLISessions(home string) []*SessionRecord {
+	recs, _ := cursorCLISessionsChecked(home)
+	return recs
+}
+
+func cursorCLISessionsChecked(home string) ([]*SessionRecord, bool) {
 	root := filepath.Join(home, ".cursor", "chats")
 	var out []*SessionRecord
-	projects, _ := os.ReadDir(root)
+	incomplete := false
+	projects, err := os.ReadDir(root)
+	if err != nil {
+		return nil, !errors.Is(err, fs.ErrNotExist)
+	}
 	for _, p := range projects {
 		if !p.IsDir() {
 			continue
 		}
-		chats, _ := os.ReadDir(filepath.Join(root, p.Name()))
+		chats, err := os.ReadDir(filepath.Join(root, p.Name()))
+		if err != nil {
+			incomplete = true
+			continue
+		}
 		for _, c := range chats {
 			path := filepath.Join(root, p.Name(), c.Name(), "store.db")
 			stamp, ok := fileStamp(path)
 			if !ok {
 				continue
 			}
-			out = append(out, connCache.get("cursor-cli:"+path, stamp, 0, func() []*SessionRecord {
-				if r := parseCursorCLI(path, c.Name()); r != nil {
-					return []*SessionRecord{r}
+			recs, complete := connCache.getChecked("cursor-cli:"+path, stamp, 0, func() ([]*SessionRecord, bool) {
+				r := parseCursorCLI(path, c.Name())
+				if r == nil {
+					return nil, false
 				}
-				return nil
-			})...)
+				return []*SessionRecord{r}, true
+			})
+			if !complete {
+				incomplete = true
+				continue
+			}
+			out = append(out, recs...)
 		}
 	}
-	return newestFirst(out)
+	return newestFirst(out), incomplete
 }
 
 // storeBytes is the size of a SQLite database and its write-ahead log.
@@ -762,11 +841,20 @@ func cursorCLIFolderHash(folder string) string {
 var agyModelRe = regexp.MustCompile(` from .*? to (.+?)(?:\. |\.?$)`)
 
 func antigravitySessions(home string) []*SessionRecord {
+	recs, _ := antigravitySessionsChecked(home)
+	return recs
+}
+
+func antigravitySessionsChecked(home string) ([]*SessionRecord, bool) {
 	var out []*SessionRecord
+	incomplete := false
 	for _, base := range []string{"antigravity", "antigravity-cli"} {
 		brain := filepath.Join(home, ".gemini", base, "brain")
 		ents, err := os.ReadDir(brain)
 		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				incomplete = true
+			}
 			continue
 		}
 		for _, e := range ents {
@@ -779,15 +867,21 @@ func antigravitySessions(home string) []*SessionRecord {
 				continue
 			}
 			id, layout := e.Name(), base
-			out = append(out, connCache.get("agy:"+dir, stamp, 0, func() []*SessionRecord {
-				if r := parseAntigravity(dir, id, layout); r != nil {
-					return []*SessionRecord{r}
+			recs, complete := connCache.getChecked("agy:"+dir, stamp, 0, func() ([]*SessionRecord, bool) {
+				r := parseAntigravity(dir, id, layout)
+				if r == nil {
+					return nil, false
 				}
-				return nil
-			})...)
+				return []*SessionRecord{r}, true
+			})
+			if !complete {
+				incomplete = true
+				continue
+			}
+			out = append(out, recs...)
 		}
 	}
-	return newestFirst(out)
+	return newestFirst(out), incomplete
 }
 
 var agyArtifacts = []string{"task.md", "implementation_plan.md", "walkthrough.md"}
@@ -946,31 +1040,53 @@ func eachLine(r io.Reader, maxLine int, fn func([]byte)) error {
 // ---- Gemini CLI ----
 
 func geminiCLISessions(home string) []*SessionRecord {
+	recs, _ := geminiCLISessionsChecked(home)
+	return recs
+}
+
+func geminiCLISessionsChecked(home string) ([]*SessionRecord, bool) {
 	root := filepath.Join(home, ".gemini", "tmp")
 	projects, err := os.ReadDir(root)
 	if err != nil {
-		return nil
+		return nil, !errors.Is(err, fs.ErrNotExist)
 	}
 	var out []*SessionRecord
+	incomplete := false
 	for _, p := range projects {
 		chats := filepath.Join(root, p.Name(), "chats")
-		ents, _ := os.ReadDir(chats)
+		ents, err := os.ReadDir(chats)
+		if err != nil {
+			if !errors.Is(err, fs.ErrNotExist) {
+				incomplete = true
+			}
+			continue
+		}
 		for _, e := range ents {
 			name := e.Name()
 			if e.IsDir() || !strings.HasPrefix(name, "session-") || (!strings.HasSuffix(name, ".json") && !strings.HasSuffix(name, ".jsonl")) {
 				continue
 			}
 			fi, err := e.Info()
-			if err != nil || fi.Size() == 0 || fi.Size() > 64<<20 {
+			if err != nil {
+				incomplete = true
+				continue
+			}
+			if fi.Size() == 0 || fi.Size() > 64<<20 {
+				if fi.Size() > 64<<20 {
+					incomplete = true
+				}
 				continue
 			}
 			path := filepath.Join(chats, name)
-			if rec := cachedParseWith(fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()}, parseGeminiCLI); rec != nil {
-				out = append(out, rec)
+			rec := cachedParseWith(fileEntry{path: path, mod: fi.ModTime(), size: fi.Size()}, parseGeminiCLI)
+			if rec == nil {
+				incomplete = true
+				continue
 			}
+			out = append(out, rec)
 		}
 	}
-	return newestFirst(out)
+	return newestFirst(out), incomplete
 }
 
 type geminiMessage struct {

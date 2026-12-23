@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -199,6 +200,55 @@ func TestSyncDropsRemovedSessions(t *testing.T) {
 	tf.f.syncAll(context.Background())
 	if c := tf.f.loadCache("m-1a2b"); c == nil || len(c.Sessions) != 0 {
 		t.Fatal("removed sessions remain in the offline cache")
+	}
+}
+
+func TestSyncRetainsOfflineSessionsWhenScanIsIncomplete(t *testing.T) {
+	tf := newTestFleet(t)
+	tf.f.syncAll(context.Background())
+	before := tf.f.loadCache("m-1a2b")
+	if before == nil || len(before.Sessions) != 2 {
+		t.Fatalf("missing initial sync: %+v", before)
+	}
+	missingDir := filepath.Join(t.TempDir(), "unmounted")
+	tf.nodes.workers["m-1a2b"].configure(configSpec{SessionDirs: missingDir})
+	tf.f.syncAll(context.Background())
+	after := tf.f.loadCache("m-1a2b")
+	if after == nil || len(after.Sessions) != 2 {
+		t.Fatalf("incomplete scan dropped cached sessions: %+v", after)
+	}
+}
+
+func TestCompactSessionPreservesSearchMetadataAndErrorMarkers(t *testing.T) {
+	rec := &SessionRecord{
+		SessionID:  "err-sess",
+		CWD:        "/private-work",
+		Branch:     "private-branch",
+		FilePath:   "/private-transcript",
+		Files:      []string{"private-file"},
+		Title:      "Debug error",
+		TurnCount:  5,
+		ToolCalls:  3,
+		ErrorCount: 2,
+		Turns: []SessionTurn{
+			{Line: 1, Role: "user", Text: "why did tests fail?", At: t0},
+			{Line: 2, Role: "tool", IsTool: true, IsError: true, ErrorKind: "command_or_test_failure", ToolName: "bash", Text: "exit status 1"},
+			{Line: 3, Role: "assistant", Text: "permission denied in handler", IsError: true, ErrorKind: "auth_or_permission", At: t0.Add(time.Second)},
+		},
+	}
+	compact := compactSession(rec)
+	if compact.TurnCount != 5 || compact.ToolCalls != 3 || compact.ErrorCount != 2 {
+		t.Fatalf("aggregates lost on compact: %+v", compact)
+	}
+	if len(compact.Turns) != 2 || !compact.Turns[1].IsError || compact.Turns[1].ErrorKind != "auth_or_permission" {
+		t.Fatalf("turn error markers lost on compact: %+v", compact.Turns)
+	}
+	prog, err := CompileProgram(CompileInput{Query: "permission", Scope: "errors"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := executeSessions(&State{}, []*SessionRecord{compact}, statsOf([]*SessionRecord{compact}), prog, t0); len(res.Hits) != 1 || res.Hits[0].ErrorCount != 2 || res.Hits[0].ToolCalls != 3 {
+		t.Fatalf("compacted error session did not match scope=errors: %+v", res.Hits)
 	}
 }
 

@@ -7,7 +7,9 @@ import { shownManager } from "../../lib/manager-choice";
 import { parseOutlineAnswer, type OutlineClient } from "../../lib/overview-outline";
 
 const storeState = vi.hoisted(() => ({ current: { assistant: { main: "main-1", leaders: ["dir-1"] } } as Record<string, unknown> }));
+const navigateMock = vi.hoisted(() => vi.fn());
 vi.mock("../../lib/store", () => ({ useStore: (pick: (s: unknown) => unknown) => pick(storeState.current) }));
+vi.mock("../../lib/router", async (original) => ({ ...await original<typeof import("../../lib/router")>(), navigate: navigateMock }));
 // The footer projection (its runtime path is MessageOutline.placements.test.tsx): placed unless a test hides it.
 const footer = vi.hoisted(() => ({ visibility: "pinned" as "pinned" | "more" | "hidden" }));
 vi.mock("../shell/chat/message-action-model", () => ({
@@ -16,7 +18,6 @@ vi.mock("../shell/chat/message-action-model", () => ({
 
 import { resetOutlineAnchorsForTest } from "../../pages/direction-outline/AddToOutline";
 import { MessageOutlineSlot } from "./MessageOutlineSlot";
-import { isOutlineOpen, resetOutlinePinForTest, setOutlineOpen } from "../../pages/direction-outline/outline-pin";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -30,8 +31,8 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   localStorage.clear();
-  resetOutlinePinForTest();
   resetOutlineAnchorsForTest();
+  navigateMock.mockReset();
   footer.visibility = "pinned";
 });
 afterEach(() => {
@@ -66,9 +67,8 @@ describe("MessageOutlineSlot", () => {
     await press(host.querySelector('[data-outline-add] button[type="submit"]'));
     expect(c.add).toHaveBeenCalledWith(expect.objectContaining({ directionId: "dir-1", sourceConversationId: "dir-1", sourceMessageAnchor: "item-7", title: "Why did the job stop" }));
     expect(host.querySelector('[data-outline-message="in"]')).not.toBeNull();
-    setOutlineOpen("dir-1", false);
     await press(button("In outline"));
-    expect(isOutlineOpen("dir-1")).toBe(true);
+    expect(navigateMock).toHaveBeenCalledWith({ name: "tasks", direction: "dir-1" });
   });
 
   it("reads nothing for a chat that is not a direction's or the main one, nor for another manager's", async () => {
@@ -97,13 +97,19 @@ describe("MessageOutlineSlot", () => {
     expect(host.querySelector("[data-outline-add]")).toBeNull();
   });
 
-  it("opened from a menu: a message already in the outline opens the conversation's outline instead", async () => {
-    setOutlineOpen("dir-1", false);
+  it("opened from a menu: a message already in the outline opens the direction page instead", async () => {
     const onClose = vi.fn();
     await render(<MessageOutlineSlot conversation="dir-1" anchor="item-2" text="Fresh question" opened onClose={onClose} client={known("item-2")} />);
     expect(host.querySelector("[data-outline-add]")).toBeNull();
-    expect(isOutlineOpen("dir-1")).toBe(true);
+    expect(navigateMock).toHaveBeenCalledWith({ name: "tasks", direction: "dir-1" });
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the Overview for a main conversation's message already in the outline", async () => {
+    const c = client({ list: vi.fn(async () => parseOutlineAnswer({ sections: [{ key: "", nodes: [{ id: "n", kind: "question", source_message_anchor: "item-2" }] }] })) });
+    await render(<MessageOutlineSlot conversation="main-1" anchor="item-2" text="Fresh question" client={c}>{face}</MessageOutlineSlot>);
+    await press(button("In outline"));
+    expect(navigateMock).toHaveBeenCalledWith({ name: "home" });
   });
 
   it("opened from a menu: a failed read still offers the form; an unusable chat closes at once", async () => {

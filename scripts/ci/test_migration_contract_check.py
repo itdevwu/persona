@@ -178,12 +178,27 @@ class ContractDDLUnitTests(unittest.TestCase):
 
     def test_null_default_cannot_supply_a_required_value(self):
         for change in ("ADD opt text NOT NULL DEFAULT NULL",
+                       "ADD opt text NOT NULL DEFAULT (NULL)",
                        "ALTER a SET DEFAULT NULL",
+                       "ALTER a SET DEFAULT ((NULL))",
                        "ALTER a DROP DEFAULT, ADD COLUMN IF NOT EXISTS a text DEFAULT 'ignored'"):
             with self.subTest(change=change):
                 findings = self._check("CREATE TABLE items (a text NOT NULL DEFAULT '');",
                                        f"ALTER TABLE items {change};")
                 self.assertEqual(1, len(findings))
+
+    def test_drop_default_then_add_primary_key_without_default_is_blocked(self):
+        findings = self._check("CREATE TABLE items (a text DEFAULT '');",
+                               "ALTER TABLE items ALTER a DROP DEFAULT, ADD PRIMARY KEY (a);")
+        self.assertEqual(["set_not_null_no_default"], [item[2] for item in findings])
+
+    def test_create_table_if_not_exists_does_not_overwrite_existing_table_columns(self):
+        findings = self._check(
+            "CREATE TABLE items (id text PRIMARY KEY, a text NOT NULL);",
+            "CREATE TABLE IF NOT EXISTS items (id text PRIMARY KEY, a text NOT NULL DEFAULT 'later');",
+            "ALTER TABLE items ALTER COLUMN a SET NOT NULL;",
+        )
+        self.assertEqual(["20261204000003_m3.sql"], [item[1] for item in findings])
 
     def test_added_required_column_cannot_lose_its_default_in_the_same_file(self):
         findings = self._check("ALTER TABLE items ADD COLUMN opt text NOT NULL DEFAULT '', "

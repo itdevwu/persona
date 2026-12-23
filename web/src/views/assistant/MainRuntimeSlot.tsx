@@ -1,4 +1,5 @@
 import { lazy, Suspense } from "react";
+import { createPortal } from "react-dom";
 import { t } from "../../i18n";
 import { activityOf } from "../../lib/format";
 import { stateName } from "../../lib/state-labels";
@@ -7,14 +8,17 @@ import { useStore } from "../../lib/store";
 
 // Keep the execution query and tooltip out of the shared startup bundle.
 const Badge = lazy(() => import("./MainRuntimeBadge").then((m) => ({ default: m.MainRuntimeBadge })));
+const StatusPill = lazy(() => import("./MainRuntimeBadge").then((m) => ({ default: m.RuntimeStatusPill })));
 const RotationNotice = lazy(() => import("./MainRotationNotice").then((m) => ({ default: m.MainRotationNotice })));
 
-export function MainRuntimeSlot(props: { sid?: string; starting?: boolean }) {
-  return <Suspense fallback={null}><Badge {...props} /></Suspense>;
+export function MainRuntimeSlot({ portal, ...props }: { sid?: string; starting?: boolean; inline?: boolean; portal?: Element | null }) {
+  const content = <Suspense fallback={null}><Badge {...props} /></Suspense>;
+  if (portal !== undefined) return portal ? createPortal(content, portal) : null;
+  return content;
 }
 
 /** The main execution report never describes a direction. Use the direction's own live row. */
-function directionRuntimeSummary(session: Session): string {
+export function directionRuntimeSummary(session: Session): string {
   if (session.starting) return t("main-runtime.direction_starting");
   const state = activityOf(session);
   if (state === "unknown") return "";
@@ -31,17 +35,25 @@ export function MainRotationSlot({ sid, manager, section }: { sid?: string; mana
 }
 
 /** Main execution has a dedicated report. Directions already receive live state on the conversation row. */
-export function PersistentAssistantStatus({ sid, manager, direction, section, showRuntime }: {
-  sid: string; manager?: string; direction?: Session; section?: number; showRuntime: boolean;
+export function PersistentAssistantStatus({ sid, manager, direction, section, showRuntime, runtimePortal }: {
+  sid: string; manager?: string; direction?: Session; section?: number; showRuntime: boolean; runtimePortal?: Element | null;
 }) {
   if (!direction) return <MainRotationSlot sid={sid} manager={manager} />;
   if (direction.session_id !== sid) return null;
   const runtime = showRuntime && directionRuntimeSummary(direction);
   if (!runtime && !section) return null;
+  const inlineMode = runtimePortal !== undefined;
+  const inlineRuntime = inlineMode && runtime && runtimePortal
+    ? createPortal(<Suspense fallback={null}><StatusPill summary={runtime} inline /></Suspense>, runtimePortal)
+    : null;
+  if (inlineMode && !section) return inlineRuntime;
   return (
-    <div role="status" className="flex shrink-0 flex-wrap items-center justify-end gap-x-4 px-4 py-1 text-xs text-ink-2">
-      {section && <MainRotationSlot sid={sid} manager={manager} section={section} />}
-      {runtime && <span data-main-runtime>{runtime}</span>}
-    </div>
+    <>
+      {inlineRuntime}
+      <div role="status" className="flex shrink-0 flex-wrap items-center justify-end gap-x-4 px-4 py-1 text-xs text-ink-2">
+        {section && <MainRotationSlot sid={sid} manager={manager} section={section} />}
+        {!inlineMode && runtime && <span data-main-runtime>{runtime}</span>}
+      </div>
+    </>
   );
 }

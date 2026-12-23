@@ -92,6 +92,14 @@ func (h ownerWordsHost) PersonaConversations(ctx context.Context, since time.Tim
 	return out
 }
 
+// searchOwnerLines hands the owner's words among freshly indexed rows to the owner-words queue under the same deletion
+// fence the index holds.
+func (s *Service) searchOwnerLines(ctx context.Context, c proto.Session, rows []db.SearchItemRow, items []proto.Item) {
+	s.ownerWords().ConversationLines(ctx, c,
+		func() string { return conversationName(c, s.settings(ctx).Main) },
+		rows, items, time.Now().Add(-workKeep))
+}
+
 func (h ownerWordsHost) AgentSessions(machine string, since time.Time) []proto.Session {
 	fm, known := h.s.fleetMachine(machine) // not under the devices' lock, where the filter runs
 	rows, _ := h.s.nodeSessionsWhere(machine, func(c *proto.Session) bool {

@@ -1727,10 +1727,7 @@ func (h *Hub) startEnded(owner string, results *busConn, report assistantwire.St
 }
 
 func startEngine(info proto.NodeInfo) string {
-	if info.EngineHosts != nil && info.EngineHosts.Default != "" {
-		return info.EngineHosts.Default
-	}
-	return info.Engine
+	return info.EngineDefault()
 }
 
 func configuredAgent(m *Machine, launcher string) string {

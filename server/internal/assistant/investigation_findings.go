@@ -12,11 +12,13 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 	"maps"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/aisearch"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 )
 
@@ -24,6 +26,9 @@ const (
 	maxInvestigationFindings   = 30
 	findingOwnerDecisionPrefix = taskapp.FindingOwnerDecisionPrefix
 )
+
+// searchTitleOf is a conversation's title as chat search shows it.
+func searchTitleOf(c proto.Session, main string) string { return aisearch.SessionTitle(c, main) }
 
 type investigationFinding struct {
 	ID      string `json:"id"`

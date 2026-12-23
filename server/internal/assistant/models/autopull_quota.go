@@ -525,12 +525,20 @@ func healthMatchesModel(h LauncherHealth, model string, aliases []string) bool {
 	if h.Model != "" && matchesModelAliases(h.Model, model, aliases) {
 		return true
 	}
-	for _, lm := range h.LimitFamilies() {
+	families := h.LimitFamilies()
+	for _, lm := range families {
 		if id, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(lm)), "model:"); ok && matchesModelAliases(id, model, aliases) {
 			return true
 		}
 	}
-	return false
+	// A launcher can retain a named tier limit without a model ID.
+	return matchesLimitFamily(families, aliases)
+}
+
+func matchesLimitFamily(families, aliases []string) bool {
+	return slices.ContainsFunc(aliases, func(id string) bool {
+		return len(limitFamiliesLeft(families, id)) < len(families)
+	})
 }
 
 func multiModelUsageIgnored(multiModel bool, h LauncherHealth, model string, aliases []string) bool {

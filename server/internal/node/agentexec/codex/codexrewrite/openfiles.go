@@ -55,7 +55,8 @@ func ScanOpenRollouts(pids []int, windowsScan func() (map[int][]string, bool)) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "lsof", "-a", "-p", strings.Join(ids, ","), "-Fn")
+	bin, args := lsofCommand(runtime.GOOS, ids)
+	cmd := exec.CommandContext(ctx, bin, args...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	b, err := cmd.Output()
@@ -84,6 +85,18 @@ func ScanOpenRollouts(pids []int, windowsScan func() (map[int][]string, bool)) (
 		}
 	}
 	return out, lsofBatchComplete(ctx.Err(), exitCode, stderr.Bytes(), seen, ids, processAlive)
+}
+
+// lsofCommand returns the lsof executable and arguments for scanning pids.
+// On macOS it uses the absolute /usr/sbin/lsof path so minimal launchd PATHs
+// still find it, and -n -P suppresses reverse-DNS and port-name lookups on
+// sockets held by Codex processes.
+func lsofCommand(goos string, ids []string) (string, []string) {
+	bin := "lsof"
+	if goos == "darwin" {
+		bin = "/usr/sbin/lsof"
+	}
+	return bin, []string{"-n", "-P", "-a", "-p", strings.Join(ids, ","), "-Fn"}
 }
 
 // lsofBatchComplete keeps a batch complete when its only failure is a PID that

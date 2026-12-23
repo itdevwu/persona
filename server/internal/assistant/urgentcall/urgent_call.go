@@ -13,6 +13,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -507,15 +508,19 @@ func (c *Component) startOfDay(ctx context.Context, now time.Time) time.Time {
 
 // ---- the apps' routes ----
 
-func (c *Component) Routes() {
-	c.host.Handle("GET /api/v1/assistant/urgent-call", c.getUrgentSettings)
-	c.host.Handle("PUT /api/v1/assistant/urgent-call", c.putUrgentSettings)
-	c.host.Handle("POST /api/v1/assistant/urgent-call/test", c.postUrgentTest)
-	c.host.Handle("POST /api/v1/assistant/urgent-call/undo-tighten", c.postUrgentUndoTighten)
-	c.host.Handle("GET /api/v1/assistant/calls", c.listUrgentCalls)
-	c.host.Handle("GET /api/v1/assistant/calls/{id}", c.getUrgentCall)
-	c.host.Handle("POST /api/v1/assistant/calls/{id}/state", c.postUrgentCallState)
-	c.host.Handle("POST /api/v1/assistant/calls/{id}/feedback", c.postUrgentCallFeedback)
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the settings and call routes through r. Production supplies the kernel-backed route port;
+// component tests supply their fake Host.
+func (c *Component) RoutesOn(routes platform.Routes) {
+	routes.Handle("GET /api/v1/assistant/urgent-call", c.getUrgentSettings)
+	routes.Handle("PUT /api/v1/assistant/urgent-call", c.putUrgentSettings)
+	routes.Handle("POST /api/v1/assistant/urgent-call/test", c.postUrgentTest)
+	routes.Handle("POST /api/v1/assistant/urgent-call/undo-tighten", c.postUrgentUndoTighten)
+	routes.Handle("GET /api/v1/assistant/calls", c.listUrgentCalls)
+	routes.Handle("GET /api/v1/assistant/calls/{id}", c.getUrgentCall)
+	routes.Handle("POST /api/v1/assistant/calls/{id}/state", c.postUrgentCallState)
+	routes.Handle("POST /api/v1/assistant/calls/{id}/feedback", c.postUrgentCallFeedback)
 }
 
 func urgentErr(w http.ResponseWriter, status int, code string) {

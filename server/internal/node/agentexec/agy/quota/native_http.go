@@ -1,6 +1,7 @@
 package quota
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -62,6 +63,54 @@ func LaunchDirChildPID(dir string) int {
 		return 0
 	}
 	return owner.ChildPID
+}
+
+type acpParams struct {
+	ProtocolVersion    int               `json:"protocolVersion,omitempty"`
+	ClientCapabilities *struct{}         `json:"clientCapabilities,omitempty"`
+	ClientInfo         map[string]string `json:"clientInfo,omitempty"`
+}
+
+// ProbeACP starts the native service only after negotiating ACP version 1.
+func ProbeACP(out *json.Encoder, lines *bufio.Scanner) bool {
+	init := acpParams{
+		ProtocolVersion: 1, ClientCapabilities: &struct{}{},
+		ClientInfo: map[string]string{"name": "persona", "version": "0.1.0"},
+	}
+	return acpCall(out, lines, 1, "initialize", init) && acpCall(out, lines, 2, "session/list", acpParams{})
+}
+
+// Skip shell startup output and unrelated notifications until the matching reply.
+func acpCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, params acpParams) bool {
+	request := struct {
+		JSONRPC string    `json:"jsonrpc"`
+		ID      int       `json:"id"`
+		Method  string    `json:"method"`
+		Params  acpParams `json:"params"`
+	}{"2.0", id, method, params}
+	if err := out.Encode(request); err != nil {
+		return false
+	}
+	for lines.Scan() {
+		var reply struct {
+			ID     int             `json:"id"`
+			Result json.RawMessage `json:"result"`
+			Error  json.RawMessage `json:"error"`
+		}
+		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
+			if reply.Result == nil || reply.Error != nil {
+				return false
+			}
+			if method == "initialize" {
+				var init struct {
+					ProtocolVersion int `json:"protocolVersion"`
+				}
+				return json.Unmarshal(reply.Result, &init) == nil && init.ProtocolVersion == 1
+			}
+			return true
+		}
+	}
+	return false
 }
 
 // NativeHTTPClient returns a loopback HTTP client with keep-alives and redirects disabled.

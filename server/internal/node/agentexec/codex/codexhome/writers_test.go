@@ -11,6 +11,7 @@ func TestWriterScanPendingPartialAndRecovery(t *testing.T) {
 	first.Observe("home", false, true, "stdio://")
 	first.Observe("home", false, false, "")
 	first.Hold("old", "home", "", true)
+	first.Endpoints["old"] = "stale"
 	before, ok := first.Finish(1, true, nil, nil, nil, nil)
 	if !ok || before.Incomplete(1, nil) || before.Incomplete(2, &before) {
 		t.Fatal("a routine rescan in flight retired the last complete snapshot")
@@ -21,15 +22,19 @@ func TestWriterScanPendingPartialAndRecovery(t *testing.T) {
 	if !ok || !during.Incomplete(2, nil) || len(partial.Holders) != 2 || len(partial.Endpoints) != 0 || len(partial.CanQuit) != 2 || partial.CanQuit["old"] || partial.CanQuit["new"] {
 		t.Fatal("incomplete scan lost a hold or authorized control")
 	}
+	if !partial.Desktop["home"] || !partial.Stdio["home"] || partial.Procs["home"] != 2 {
+		t.Fatal("conflicting home disappeared")
+	}
 	fresh := NewWriterScan(3)
 	after, ok := fresh.Finish(3, true, partial.Holders, partial.Stdio, partial.Desktop, partial.Procs)
 	if !ok || after.Incomplete(3, &after) || len(fresh.Holders) != 0 || len(fresh.Procs) != 0 || len(fresh.Stdio) != 0 || len(fresh.Desktop) != 0 {
 		t.Fatal("recovery retained a stale hold")
 	}
-	if after.Incomplete(3, &before) || !after.Incomplete(3, &during) || !during.ReplacedBy(after) {
+	if !after.Incomplete(3, &before) || !after.Incomplete(3, &during) || !during.ReplacedBy(after) {
 		t.Fatal("complete replacement or recovered evidence was classified incorrectly")
 	}
 }
+
 func TestWriterScanOutOfOrder(t *testing.T) {
 	started := make(chan struct{})
 	finish := make(chan struct{})
@@ -60,6 +65,7 @@ func TestWriterScanOutOfOrder(t *testing.T) {
 		t.Fatal("excluded process used for a control decision or pruned")
 	}
 }
+
 func TestWriterScanDiscoveryTransitions(t *testing.T) {
 	var cfg proto.CodexConfig
 	latest := uint64(1)
@@ -106,10 +112,11 @@ func TestWriterScanDiscoveryTransitions(t *testing.T) {
 	}
 	latest++
 	state, ok = NewWriterScan(latest).Finish(latest, true, nil, nil, nil, nil)
-	if !ok || state.Incomplete(latest, nil) || state.Incomplete(latest, &disabled) || !disabled.ReplacedBy(state) {
+	if !ok || state.Incomplete(latest, nil) || !state.Incomplete(latest, &disabled) || !disabled.ReplacedBy(state) {
 		t.Fatal("fresh evidence did not replace the disabled snapshot")
 	}
 }
+
 func TestWriterScanRoutineRescanKeepsCompleteSnapshot(t *testing.T) {
 	var none WriterSnapshot
 	if none.Incomplete(0, nil) || !none.Incomplete(1, nil) || !none.Incomplete(1, &none) {
@@ -123,8 +130,8 @@ func TestWriterScanRoutineRescanKeepsCompleteSnapshot(t *testing.T) {
 		t.Fatal("routine rescan in flight flipped a complete snapshot to incomplete")
 	}
 	next, ok := NewWriterScan(2).Finish(2, true, nil, nil, nil, nil)
-	if !ok || next.Incomplete(2, nil) || next.Incomplete(2, &complete) {
-		t.Fatal("snapshot replacement was classified incomplete")
+	if !ok || next.Incomplete(2, nil) || !next.Incomplete(2, &complete) {
+		t.Fatal("snapshot replaced during a list was accepted")
 	}
 	if _, ok := NewWriterScan(3).Finish(4, true, nil, nil, nil, nil); ok || next.Incomplete(4, nil) {
 		t.Fatal("superseded scan published or fenced the current snapshot")

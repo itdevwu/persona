@@ -56,7 +56,9 @@ final class WaterReminderEvidenceTests: XCTestCase {
         let search = shortcuts.searchFields.firstMatch
         XCTAssertTrue(search.waitForExistence(timeout: 10), shortcuts.debugDescription)
         search.tap()
-        search.typeText("Log Water")
+        let language = Locale.preferredLanguages.first ?? "en"
+        let query = language.hasPrefix("zh") ? "记一杯水" : language.hasPrefix("ja") ? "水分" : "Log Water"
+        search.typeText(query)
         let water = shortcuts.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Log Water", "记一杯水", "水分を記録"])).firstMatch
         XCTAssertTrue(water.waitForExistence(timeout: 15), shortcuts.debugDescription)
         try shot("shortcuts-log-water")

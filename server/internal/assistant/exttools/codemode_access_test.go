@@ -43,6 +43,45 @@ func TestAccessForAuthorityFirstAndFailClosed(t *testing.T) {
 	}
 }
 
+func TestAccessForRejectsMixedOrUnprovenBuiltinTools(t *testing.T) {
+	// These tools can write, approve, record progress/decisions, advance resources,
+	// spend model requests, notify a session, or have no read-only implementation to prove.
+	// A missing authoritative registry classification must never admit them to code_exec.
+	names := []string{
+		"agent_modes", "browser_fetch_download", "browser_look", "computer_state",
+		"connector_inbox_things", "decision_record", "decisions_query", "direction_name",
+		"health_intake", "health_strength", "iphone_status", "kb_relations",
+		"leader_progress", "meeting_upcoming", "model_probe", "persona_settings",
+		"resource_get", "resource_lane", "resource_status", "space_local_review",
+		"task_decisions", "task_gates", "task_links", "task_trace", "todo_workspace",
+		"view_show", "voice_answer_card", "watch_source", "workspace_attention_prefs",
+		"workspace_directions", "workspace_profiles", "workspace_progress_read",
+	}
+	for _, name := range names {
+		t.Run(name, func(t *testing.T) {
+			if got := AccessFor(name, nil); got != proto.ToolAccessWrite {
+				t.Fatalf("AccessFor(%q, nil) = %q, want fail-closed write", name, got)
+			}
+			if builtinReadOnly[name] {
+				t.Fatalf("%s remains in builtinReadOnly", name)
+			}
+		})
+	}
+}
+
+func TestAccessForKeepsReadOnlyReads(t *testing.T) {
+	for _, name := range []string{
+		"kb_search", "todo_list", "task_get", "conversation_read", "agent_read",
+		"direction_get", "inbox_get", "mail_read", "meeting_bookings", "github_read",
+		"subscription_dry_run", "rulebook_read", "cloud_hosts", "phone_write_queue_list",
+		"model_profile_get", "view_get", "owner_messages", "bgjob_status", "dispatch_read",
+	} {
+		if got := AccessFor(name, nil); got != proto.ToolAccessRead {
+			t.Errorf("AccessFor(%q, nil) = %q, want read", name, got)
+		}
+	}
+}
+
 func TestCodeModeAllowedProjection(t *testing.T) {
 	if CodeModeEnabled(nil) {
 		t.Fatal("unset must be off")

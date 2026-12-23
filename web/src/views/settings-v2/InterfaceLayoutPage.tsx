@@ -34,6 +34,10 @@ const PresetApplyDialog = lazyPage(() =>
   import("./layout-workbench/PresetApplyDialog").then((m) => m.PresetApplyDialog),
 );
 
+const TimelineWorkbenchScene = lazyPage(() =>
+  import("./layout-workbench/BackgroundScene").then((m) => m.TimelineWorkbenchScene),
+);
+
 export type { InterfaceLayoutPageProps } from "./layout-workbench/useWorkbenchNavigation";
 
 export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
@@ -99,12 +103,14 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
   const handleStageSelectItem = useCallback(
     (regionId: string, itemId: string, anchor: HTMLElement | null) => {
       if (regionId === "core/message.process-blocks" && itemId === "core/message.background-activity") {
-        edits.handleToggleBackgroundActivity(anchor);
+        setFloatBar(null);
+        setRegionPopover(null);
+        navigation.setScene("timeline");
         return;
       }
       handleSelectItem(regionId, itemId, anchor);
     },
-    [edits, handleSelectItem],
+    [handleSelectItem, navigation, setFloatBar, setRegionPopover],
   );
 
   const statusBannerEl = (
@@ -292,23 +298,42 @@ export function InterfaceLayoutPage({ onNavigate }: InterfaceLayoutPageProps) {
           <div className="uil-fs-shell">
             {topbarEl}
             {statusBannerEl}
-            <div className="uil-fs-body">
-              <div className="uil-fs-stage-col">{stageEl}</div>
-              {inspectorOpen && (
-                <aside className="uil-fs-inspector-col">
-                  <WorkbenchInspector controller={controller} />
-                </aside>
-              )}
-            </div>
+            {scene === "timeline" ? (
+              <div className="uil-fs-body">
+                <Suspense fallback={null}>
+                  <TimelineWorkbenchScene
+                    controller={controller}
+                    previewDark={previewDark}
+                    fullscreen
+                    inspectorOpen={inspectorOpen}
+                  />
+                </Suspense>
+              </div>
+            ) : (
+              <div className="uil-fs-body">
+                <div className="uil-fs-stage-col">{stageEl}</div>
+                {inspectorOpen && (
+                  <aside className="uil-fs-inspector-col">
+                    <WorkbenchInspector controller={controller} />
+                  </aside>
+                )}
+              </div>
+            )}
           </div>
         ) : (
           <>
             {statusBannerEl}
             <div className="uil-workbench">
               {topbarEl}
-              {stageEl}
+              {scene === "timeline" ? (
+                <Suspense fallback={null}>
+                  <TimelineWorkbenchScene controller={controller} previewDark={previewDark} />
+                </Suspense>
+              ) : (
+                stageEl
+              )}
             </div>
-            <WorkbenchFeed controller={controller} />
+            {scene !== "timeline" && <WorkbenchFeed controller={controller} />}
           </>
         )}
       </div>

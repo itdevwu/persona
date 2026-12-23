@@ -28,14 +28,12 @@ func MergeUsage(kept, found map[string]proto.UsageNodeAccount, now time.Time) ma
 		if previous.AccountKey != "" && a.AccountKey == "" && !a.SampledAt.After(previous.SampledAt) {
 			continue
 		}
-		// A wrapper can read fresh quota windows even when its account status is temporarily unavailable.
+		// Only the wrapper's identity cache knows when the account was last confirmed.
 		if strings.HasPrefix(k, AgyUsagePrefix) && IsAgyUsageProvider(a.Provider) && IsAgyUsageProvider(previous.Provider) &&
 			a.Name == "Antigravity" && a.Plan == "" && a.AccountKey == "" {
 			if !a.SampledAt.After(previous.SampledAt) {
 				continue
 			}
-			a.Name, a.Plan, a.AccountKey = previous.Name, previous.Plan, previous.AccountKey
-			a.AccountLabel = previous.AccountLabel
 		}
 		// Preserve a carried Claude tier on an unnamed status-line drop across repeated refreshes and CLI sample
 		// expiry while its active plan window still identifies the same account.

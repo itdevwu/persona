@@ -19,14 +19,26 @@ import (
 // Client serializes writes. The owner reads Events and persists its last applied
 // sequence, then uses that cursor when dialing a replacement control connection.
 type Client struct {
-	conn  net.Conn
-	scan  *bufio.Scanner
-	mu    sync.Mutex
-	ready runnerproto.Event // the host's ready answer: its output and input watermarks
+	conn   net.Conn // guarded by connMu: reattach replaces it
+	scan   *bufio.Scanner
+	mu     sync.Mutex // one write at a time, and none while reattach replaces the connection
+	connMu sync.Mutex
+	closed bool              // guarded by connMu
+	ready  runnerproto.Event // the host's ready answer: its output and input watermarks
+
+	runner *runnerproto.Metadata // the runner Next may attach to again; nil for dialControl's client and once the child ended
+	last   uint64                // the last output Next returned
+	spent  bool                  // Next attached again and no event came since
+	inSeq  uint64                // guarded by mu: the input watermark the host must report
+	final  bool                  // guarded by mu: a stop or an unnumbered input was sent, so never attach again
 }
 
 func Dial(ctx context.Context, m runnerproto.Metadata, last uint64) (*Client, error) {
-	return dialHandshake(ctx, m, m.Handshake(last))
+	c, err := dialHandshake(ctx, m, m.Handshake(last))
+	if err == nil {
+		c.runner, c.last, c.inSeq = &m, last, c.ready.InSeq
+	}
+	return c, err
 }
 
 // dialControl attaches without replaying journal history so shutdown commands are never blocked
@@ -112,10 +124,73 @@ func latestJournalSeq(eventsDir string) (uint64, bool) {
 func (c *Client) Send(r runnerproto.Request) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	_ = c.conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	return json.NewEncoder(c.conn).Encode(r)
+	switch r.Type {
+	case runnerproto.RequestInput:
+		c.final = c.final || r.Seq == 0
+	case runnerproto.RequestSignal, runnerproto.RequestExitIdle:
+		c.final = true
+	case runnerproto.RequestCache:
+		var control runnerproto.CacheControl
+		c.final = c.final || json.Unmarshal(r.Data, &control) == nil && control.Action == "close"
+	}
+	c.connMu.Lock()
+	conn := c.conn
+	c.connMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	err := json.NewEncoder(conn).Encode(r)
+	if err == nil && r.Type == runnerproto.RequestInput {
+		c.inSeq = max(c.inSeq, r.Seq)
+	}
+	return err
 }
+
+// Next is the runner's next event. The host drops a controller that does not read for 5 seconds, while the runner, its
+// child and its journal go on: Next then attaches again and goes on after the last output it returned. It fails when
+// that is not possible (reattach), so a caller may take an error for the end of the runner.
 func (c *Client) Next() (runnerproto.Event, error) {
+	e, err := c.read()
+	if err != nil && c.reattach() {
+		c.spent = true
+		e, err = c.read()
+	}
+	if err == nil {
+		c.spent = false
+		switch e.Type {
+		case runnerproto.EventOutput:
+			c.last = e.Seq
+		case runnerproto.EventExit:
+			c.runner = nil
+		}
+	}
+	return e, err
+}
+
+// reattach replaces a lost control connection with a new one to the same runner. False when the runner is gone, after
+// Close or a stop, or when the host did not write exactly the inputs sent here: one may have been lost.
+func (c *Client) reattach() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.runner == nil || c.spent || c.final {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	next, err := Dial(ctx, *c.runner, c.last)
+	if err != nil {
+		return false
+	}
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if c.closed || next.inSeq != c.inSeq {
+		_ = next.Close()
+		return false
+	}
+	_ = c.conn.Close()
+	c.conn, c.scan = next.conn, next.scan
+	return true
+}
+
+func (c *Client) read() (runnerproto.Event, error) {
 	var e runnerproto.Event
 	if !c.scan.Scan() {
 		if err := c.scan.Err(); err != nil {
@@ -126,7 +201,12 @@ func (c *Client) Next() (runnerproto.Event, error) {
 	err := json.Unmarshal(c.scan.Bytes(), &e)
 	return e, err
 }
-func (c *Client) Close() error { return c.conn.Close() }
+func (c *Client) Close() error {
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	c.closed = true
+	return c.conn.Close()
+}
 
 // InSeq is the last numbered input the host had written to the child when this client attached (0 from a host that
 // predates input sequences): a controller numbers its next input above it.
