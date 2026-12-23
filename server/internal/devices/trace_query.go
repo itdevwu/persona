@@ -154,6 +154,7 @@ func queryOneNodeTraces(ctx context.Context, tgt nodeTraceTarget, req proto.Caus
 		spans: spans,
 		source: assistantwire.TraceSourceStatus{
 			Process: assistantwire.TraceProcessNode, Instance: tgt.machine, Outcome: assistantwire.TraceSourceOK, SpanCount: len(spans),
+			EarliestRetainedAt: res.EarliestRetainedAt, EvictedCount: res.EvictedCount,
 		},
 		truncated: res.Truncated,
 	}

@@ -247,37 +247,88 @@ func TestCursorUsageWaitsForInitialConfiguration(t *testing.T) {
 	assertCursorUsageCalls(t, trace, "about --format json\n--trust\n")
 }
 
-func TestCursorUsageNullConfigurationPreservesClaudeDirsAndOptOut(t *testing.T) {
-	home := shortTempDir(t, "ca-usage-null-")
-	trace := setupCursorUsageFixture(t, home, usageProbeCLI)
+func TestCursorUsageConfigurationWithoutValuesReleasesInitialWait(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		params              json.RawMessage
+		preservesClaudeDirs bool
+	}{
+		{"legacy full handover", json.RawMessage(`{"machine_id":"server"}`), false},
+		{"explicit null provider list", json.RawMessage(`{"usage_windows_disabled_providers":null}`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := shortTempDir(t, "ca-usage-ready-")
+			trace := setupCursorUsageFixture(t, home, usageProbeCLI)
+			profile := cursorUsageClaudeProfile(t, home)
+			startCursorUsageNode(t, standaloneOpts{
+				home: home, cursorACP: proto.Bool(false),
+				beforeConfigure: func(h *standaloneHarness) {
+					assertCursorUsageClaudeDir(t, h, map[string]any{
+						"claude_dirs": []string{profile}, "claude_config_dirs": []string{profile},
+					}, profile)
+					h.mustCall("node.configure", json.RawMessage(`{"cursor_acp":false}`), nil)
+					h.mustCall("usage.windows.refresh", struct{}{}, nil)
+					assertCursorUsageCalls(t, trace, "")
+
+					if tc.preservesClaudeDirs {
+						assertCursorUsageClaudeDir(t, h, tc.params, profile)
+					} else {
+						h.mustCall("node.configure", tc.params, nil)
+					}
+					h.mustCall("usage.windows.refresh", struct{}{}, nil)
+					assertCursorUsageCalls(t, trace, "about --format json\n--trust\n")
+				},
+			})
+		})
+	}
+}
+
+func cursorUsageClaudeProfile(t *testing.T, home string) string {
+	t.Helper()
 	profile := filepath.Join(home, "work-claude")
 	if err := os.MkdirAll(profile, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	h := startCursorUsageNode(t, standaloneOpts{home: home, cursorACP: proto.Bool(false)})
-	assertClaudeDir := func(params any) {
-		t.Helper()
-		var cfg struct {
-			ClaudeDirs []string `json:"claude_dirs"`
-		}
-		h.mustCall("node.configure", params, &cfg)
-		if !slices.Contains(cfg.ClaudeDirs, profile) {
-			t.Fatalf("node.configure returned Claude dirs %v, want %s", cfg.ClaudeDirs, profile)
-		}
+	return profile
+}
+
+func assertCursorUsageClaudeDir(t *testing.T, h *standaloneHarness, params any, want string) {
+	t.Helper()
+	var cfg struct {
+		ClaudeDirs []string `json:"claude_dirs"`
 	}
-	assertClaudeDir(map[string]any{
-		"claude_dirs": []string{profile}, "claude_config_dirs": []string{profile},
-		"usage_windows_disabled_providers": []string{"cursor"},
+	h.mustCall("node.configure", params, &cfg)
+	if !slices.Contains(cfg.ClaudeDirs, want) {
+		t.Fatalf("node.configure returned Claude dirs %v, want %s", cfg.ClaudeDirs, want)
+	}
+}
+
+func TestCursorUsageOptOutSurvivesNullAndLegacyConfiguration(t *testing.T) {
+	home := shortTempDir(t, "ca-usage-null-")
+	trace := setupCursorUsageFixture(t, home, usageProbeCLI)
+	profile := cursorUsageClaudeProfile(t, home)
+	startCursorUsageNode(t, standaloneOpts{
+		home: home, cursorACP: proto.Bool(false),
+		beforeConfigure: func(h *standaloneHarness) {
+			assertCursorUsageClaudeDir(t, h, map[string]any{
+				"claude_dirs": []string{profile}, "claude_config_dirs": []string{profile},
+				"usage_windows_disabled_providers": []string{"cursor"},
+			}, profile)
+			if err := h.call("node.configure", json.RawMessage(`{"usage_windows_disabled_providers":[true]}`), nil); err == nil {
+				t.Fatal("node.configure accepted a non-string provider")
+			}
+			if err := h.call("node.configure", json.RawMessage(`{"usage_windows_disabled_providers":[null]}`), nil); err == nil {
+				t.Fatal("node.configure accepted a null provider")
+			}
+			assertCursorUsageClaudeDir(t, h, json.RawMessage(`{"usage_windows_disabled_providers": null}`), profile)
+			h.mustCall("usage.windows.refresh", struct{}{}, nil)
+			assertCursorUsageCalls(t, trace, "")
+
+			h.mustCall("node.configure", json.RawMessage(`{"machine_id":"server"}`), nil)
+			h.mustCall("usage.windows.refresh", struct{}{}, nil)
+			assertCursorUsageCalls(t, trace, "")
+		},
 	})
-	if err := h.call("node.configure", json.RawMessage(`{"usage_windows_disabled_providers":[true]}`), nil); err == nil {
-		t.Fatal("node.configure accepted a non-string provider")
-	}
-	if err := h.call("node.configure", json.RawMessage(`{"usage_windows_disabled_providers":[null]}`), nil); err == nil {
-		t.Fatal("node.configure accepted a null provider")
-	}
-	assertClaudeDir(json.RawMessage(`{"usage_windows_disabled_providers": null}`))
-	h.mustCall("usage.windows.refresh", struct{}{}, nil)
-	assertCursorUsageCalls(t, trace, "")
 }
 
 func TestCursorUsageOptOutCancelsInFlightProbeAndPersistsOtherUsage(t *testing.T) {

@@ -1,4 +1,4 @@
-package todocreate
+package todoids
 
 import (
 	"bytes"
@@ -46,7 +46,7 @@ func TestCheckRefusesBodyOverLimit(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/todos", nil)
 	r.Body = body
 	w := httptest.NewRecorder()
-	withImages, ok := Check(w, r, limit)
+	withImages, ok := CheckCreate(w, r, limit)
 	if withImages || ok {
 		t.Fatalf("endless body: images=%v ok=%v, want a refusal", withImages, ok)
 	}
@@ -72,7 +72,7 @@ func TestCheckReadsAtLimitAndRestores(t *testing.T) {
 	}
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/todos", strings.NewReader(atLimit))
 	w := httptest.NewRecorder()
-	withImages, ok := Check(w, r, limit)
+	withImages, ok := CheckCreate(w, r, limit)
 	if !ok || !withImages {
 		t.Fatalf("body of exactly the limit: images=%v ok=%v", withImages, ok)
 	}
@@ -82,7 +82,7 @@ func TestCheckReadsAtLimitAndRestores(t *testing.T) {
 	}
 	over := httptest.NewRequest(http.MethodPost, "/api/v1/todos", strings.NewReader(atLimit+" "))
 	ow := httptest.NewRecorder()
-	withImages, ok = Check(ow, over, limit)
+	withImages, ok = CheckCreate(ow, over, limit)
 	if withImages || ok {
 		t.Fatalf("body one byte over the limit: images=%v ok=%v, want a refusal", withImages, ok)
 	}
@@ -96,7 +96,7 @@ func TestCheckRefusesUnreadableBody(t *testing.T) {
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/todos", nil)
 	r.Body = failingBody{err: errors.New("connection reset")}
 	w := httptest.NewRecorder()
-	if withImages, ok := Check(w, r, 1<<10); withImages || ok || w.Code != http.StatusBadRequest {
+	if withImages, ok := CheckCreate(w, r, 1<<10); withImages || ok || w.Code != http.StatusBadRequest {
 		t.Fatalf("unreadable body: images=%v ok=%v code=%d, want 400", withImages, ok, w.Code)
 	}
 }
@@ -119,7 +119,7 @@ func TestCheckPassesBodiesThrough(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			r := httptest.NewRequest(http.MethodPost, "/api/v1/todos", strings.NewReader(tc.body))
 			w := httptest.NewRecorder()
-			withImages, ok := Check(w, r, limit)
+			withImages, ok := CheckCreate(w, r, limit)
 			if !ok || withImages != tc.images {
 				t.Fatalf("images=%v ok=%v, want images=%v", withImages, ok, tc.images)
 			}
@@ -135,11 +135,11 @@ func TestCheckPassesBodiesThrough(t *testing.T) {
 	chunked := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/x/handoff", io.NopCloser(strings.NewReader(`{"text":"hi"}`)))
 	chunked.ContentLength = -1
 	cw := httptest.NewRecorder()
-	if withImages, ok := Check(cw, chunked, limit); !ok || withImages || chunked.ContentLength != 13 {
+	if withImages, ok := CheckCreate(cw, chunked, limit); !ok || withImages || chunked.ContentLength != 13 {
 		t.Fatalf("chunked body: images=%v ok=%v len=%d, want false true 13", withImages, ok, chunked.ContentLength)
 	}
 	empty := httptest.NewRequest(http.MethodPost, "/api/v1/inbox/x/handoff", http.NoBody)
-	if withImages, ok := Check(httptest.NewRecorder(), empty, limit); !ok || withImages {
+	if withImages, ok := CheckCreate(httptest.NewRecorder(), empty, limit); !ok || withImages {
 		t.Fatalf("empty body: images=%v ok=%v, want false true", withImages, ok)
 	}
 }

@@ -16,9 +16,10 @@ import (
 	"github.com/nwverse/persona/server/internal/extmgr/storage"
 )
 
-// recordInitializationRefs returns manager-generated pseudonyms. The storage
-// key is deliberately not an installation timestamp: explicit restore rebinds
-// the same stable space, so plugin business keys must remain readable.
+// recordInitializationRefs returns manager-generated stable data pseudonyms. The storage key is deliberately not an
+// installation timestamp: explicit restore rebinds the same stable space, so plugin business keys remain readable.
+// These values are not the current installation generation (db.ExtensionInstallationScope / quickInstallation), the
+// phone-visible deviceRelayInstallationID, or the process run checked by the RecordStore; each has its own lifetime.
 func recordInitializationRefs(managerID, storageKey string) (ownerRef, installationRef string) {
 	if managerID == "" {
 		managerID = "local"
@@ -56,6 +57,9 @@ func (ps *extensions) recordsCall(ctx context.Context, p *extension.Extension, m
 	}
 
 	write := method == "storage.records.commit"
+	if write && !ps.h.healthFormalCallAllowed(ctx, p, true) {
+		return nil, storeError(ctx, storage.ErrDenied)
+	}
 	release, err := ps.storageGate.Acquire(ctx, scope.Plugin, write)
 	if err != nil {
 		return nil, storeError(ctx, storage.MapRecordError(err))

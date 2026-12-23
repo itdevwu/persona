@@ -1501,6 +1501,10 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
       // reorder can make a child order write necessary even when its preview initially had no diff.
       const executionScopes = plan.replanScope && plan.scopes.length > 1 ? plan.scopes : initialScopesWithOps;
       let currentBase: PublicPlacements = publicSnapshot;
+      // `effective` also marks a negotiated ?view= connection for patchPublicUIPlacements. Simulated
+      // snapshots drop the stale buckets so replanning projects them from layout; keep the view marker
+      // separately and attach it only to the base handed to PATCH, never to the planning projection.
+      const viewEffective = publicSnapshot.effective;
       let baseIsCanonicalLayout = true;
       let lastCompletedScope: {
         scope: UIPlacementScope;
@@ -1563,10 +1567,13 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
           }
 
           const batch = rebindBatchToBase(rawBatch, currentBase);
+          const patchBase = currentBase.effective === undefined && viewEffective !== undefined
+            ? { ...currentBase, effective: viewEffective }
+            : currentBase;
           let result: PublicPlacementPatchResult;
           try {
             result = await patchPublic({
-              base: currentBase,
+              base: patchBase,
               formFactor,
               scope: scopePlan.targetScope,
               operations: batch,

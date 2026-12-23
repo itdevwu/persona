@@ -20,8 +20,9 @@ import (
 	"github.com/nwverse/persona/server/internal/larksyncwire"
 )
 
-// Authorizing a bot's app to read as the owner (OAuth with PKCE and offline_access, so the refresh token lasts a year),
-// on the same page right after the registration. The redirect URL (the web app's /lark-oauth) must be on the app:
+// Authorizing a bot's app to read as the owner (OAuth with offline_access, so the refresh token lasts a year; S256
+// PKCE when the hub holds the app secret, omitted when an extension supplies the app's tokens and exchanges at
+// Feishu's v3 token endpoint, which rejects PKCE with 20049), on the same page right after the registration. The redirect URL (the web app's /lark-oauth) must be on the app:
 // the module adds it with the application/v7 config patch. An app without the patch permission falls back to the
 // device flow (a QR code, no redirect needed), and when that is not offered either, to the owner pasting the redirect
 // URL into the app's security settings (the page links straight there) and then the browser. Whatever the mode, the
@@ -99,7 +100,7 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 	if scopedGrant {
 		tier = ""
 		bp := st.binding(pendingKey(botID))
-		if !bp.browserReady(st.prefs.PrimaryRedirect) {
+		if !bp.browserReady(st.prefs.PrimaryRedirect) || (app.Tokens != nil && bp.AuthVerifierEnc != "") {
 			bp = nil
 		}
 		grant := s.planOwnerGrant(ctx, &st, app, owner, sets, st.binding(ownerAskKey), bp)
@@ -224,6 +225,11 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 		}
 	}
 	verifier, state := newVerifier()
+	if app.Tokens != nil {
+		// Token-source extensions exchange authorization codes at Feishu's v3 token endpoint, which currently
+		// rejects valid S256 PKCE with 20049; omit PKCE on both ends while keeping single-use state and owner checks.
+		verifier = ""
+	}
 	sealed, err := s.seal(verifier)
 	if err != nil {
 		return authorizeAnswer{}, err
@@ -278,9 +284,12 @@ func (s *Service) putPending(ctx context.Context, p syncBinding) error {
 	return err
 }
 
-func (s *Service) dropBinding(ctx context.Context, key string) {
-	_, _ = s.change(ctx, func(st *syncState) error {
-		st.deleteBinding(key)
+func (s *Service) dropPendingState(ctx context.Context, key, state string) {
+	// Only drop this authorization, even when the request was cancelled: the owner may have started a newer one.
+	_, _ = s.change(context.WithoutCancel(ctx), func(st *syncState) error {
+		if b := st.binding(key); b != nil && (state == "" || b.AuthState == state) {
+			st.deleteBinding(key)
+		}
 		return nil
 	})
 }
@@ -360,13 +369,14 @@ func (s *Service) callbackWithPurpose(ctx context.Context, state, code string) (
 	}
 	tok, err := ua.Exchange(ctx, app, code, p.AuthRedirect, verifier)
 	if err != nil {
+		s.dropPendingState(ctx, p.Key, p.AuthState)
 		s.host.Logf("lark sync: %s: exchange: %v", p.BotID, err)
 		return "", errExchange
 	}
 	scopedGrant := len(p.AuthScopes) > 0
 	if scopedGrant && tok.OpenID != p.AuthOwner {
 		// Someone else opened the page (it was forwarded): their grant is not the owner's, and is not kept.
-		s.dropBinding(ctx, p.Key)
+		s.dropPendingState(ctx, p.Key, p.AuthState)
 		s.host.Logf("lark sync: the calendar authorization was given by someone other than the owner; not kept")
 		return "", errExchange
 	}
@@ -396,7 +406,7 @@ func (s *Service) pollDevice(ctx context.Context, botID string) (connectorwire.P
 	}
 	l := s.host.BotLang(ctx)
 	drop := func(key string) (connectorwire.Prompt, error) {
-		s.dropBinding(ctx, p.Key)
+		s.dropPendingState(ctx, p.Key, "")
 		return connectorwire.Prompt{Step: stepAuthorize, Error: i18n.T(l, key)}, nil
 	}
 	if !s.clock().Before(p.AuthExpiresAt) {

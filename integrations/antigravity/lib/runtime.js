@@ -5104,7 +5104,7 @@ async function item(params, ctx = {}) {
   const found = hit || (await stepsToItemsAsync(transcript.steps, {
     ...options, full: true, targetItemId: params.item_id, signal: ctx?.signal, priority,
   })).items.find((entry) => entry.id === params.item_id);
-  if (!found) throw new Error("item " + params.item_id + " not found");
+  if (!found) throw new RpcError("item " + params.item_id + " not found", "not_found");
   const cold = watchedRawIds.has(rawId) ? null : lookupCold;
   if (cold && !hasExternalToolOutput(transcript.steps, found)) {
     const evidence = coldHistoryEvidence(rawId, cold, transcript);

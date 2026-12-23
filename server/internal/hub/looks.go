@@ -395,15 +395,3 @@ func (h *Hub) lookRoutes(api *http.ServeMux) {
 		writeJSON(w, cur)
 	})
 }
-
-// personaFileHeaders are what a package's file is served with: an SVG may not run anything even opened by itself, and
-// a file asked for at the package's current rev never changes.
-func personaFileHeaders(w http.ResponseWriter, name string, immutable bool) {
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	if strings.HasSuffix(name, ".svg") {
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
-	}
-	if immutable {
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
-	}
-}

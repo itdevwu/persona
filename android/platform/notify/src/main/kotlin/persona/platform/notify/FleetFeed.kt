@@ -10,11 +10,14 @@ import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.HubConnection
 import persona.core.contracts.api.PairingService
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -47,8 +50,12 @@ class FleetFeed @Inject constructor(
     private val preferences = context.getSharedPreferences("fleet", Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val mutable = MutableStateFlow(FleetState())
-    private var started = false
-    @Volatile private var startup: Job? = null
+    private var collectionJob: Job? = null
+    private var startup: CompletableDeferred<Unit>? = null
+    private var stopped = false
+    private var generation = 0L
+
+    private class Startup(val generation: Long, val scope: CoroutineScope, val ready: CompletableDeferred<Unit>)
 
     /** The latest fleet of the current pairing; empty when there is none. */
     val state: StateFlow<FleetState> = mutable.asStateFlow()
@@ -63,10 +70,22 @@ class FleetFeed @Inject constructor(
     fun activePairing(): String? = source.pairing()
 
     /** Call once at process start; the first snapshot and collectors wait for the pairing restore. */
-    @Synchronized fun start() {
-        if (started) return
-        started = true
-        startup = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+    fun start() { start(allowRestart = true) }
+
+    private fun start(allowRestart: Boolean): Job {
+        val run = synchronized(this) {
+            if (stopped && !allowRestart) throw CancellationException("FleetFeed stopped")
+            startup?.let { return it }
+            stopped = false
+            val job = SupervisorJob(scope.coroutineContext[Job])
+            collectionJob = job
+            val ready = CompletableDeferred<Unit>(job)
+            startup = ready
+            Startup(++generation, CoroutineScope(scope.coroutineContext + job), ready)
+        }
+        // Publish the barrier first so the undispatched restore can run without holding the lifecycle lock.
+        val restoreJob = run.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            ensureActive()
             try {
                 pairing.restore()
             } catch (cancelled: CancellationException) {
@@ -75,36 +94,65 @@ class FleetFeed @Inject constructor(
                 Log.w(TAG, "Pairing restore failed: ${failure.javaClass.simpleName}")
                 return@launch
             }
-            mutable.value = restore()
-            scope.launch { connection.events.collect { if (it is FleetEvent) publish(it.fleet) } }
-            scope.launch {
-                connection.state.collect { state ->
-                    // Paired with another hub since: the previous one's agents must not show.
-                    if (preferences.getString(KEY_PAIRING, null)?.let { it != source.pairing() } == true) clear()
-                    if (state != ConnectionState.Online) return@collect
-                    try { withTimeoutOrNull(FETCH_TIMEOUT_MILLIS) { source.fetch() }?.let(::publish) }
-                    catch (cancelled: CancellationException) { throw cancelled }
-                    catch (failure: Exception) { Log.w(TAG, "Fleet fetch failed: ${failure.javaClass.simpleName}") }
+            ensureActive()
+            val snapshot = restore()
+            synchronized(this@FleetFeed) {
+                ensureActive()
+                if (!isCurrent(run.generation)) return@launch
+                mutable.value = snapshot
+                run.scope.launch {
+                    connection.events.collect { if (it is FleetEvent) publish(run.generation, it.fleet) }
                 }
+                run.scope.launch {
+                    connection.state.collect { state ->
+                        // Paired with another hub since: the previous one's agents must not show.
+                        if (preferences.getString(KEY_PAIRING, null)?.let { it != source.pairing() } == true) clear(run.generation)
+                        if (state != ConnectionState.Online) return@collect
+                        try { withTimeoutOrNull(FETCH_TIMEOUT_MILLIS) { source.fetch() }?.let { publish(run.generation, it) } }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (failure: Exception) { Log.w(TAG, "Fleet fetch failed: ${failure.javaClass.simpleName}") }
+                    }
+                }
+                run.scope.launch { pairing.isPaired.collect { if (!it) clear(run.generation) } }
             }
-            scope.launch { pairing.isPaired.collect { if (!it) clear() } }
         }
+        restoreJob.invokeOnCompletion { failure ->
+            if (failure == null) run.ready.complete(Unit) else run.ready.completeExceptionally(failure)
+        }
+        return run.ready
+    }
+
+    @Synchronized fun stop(): Job? {
+        stopped = true
+        val job = collectionJob
+        collectionJob = null
+        startup = null
+        job?.cancel()
+        return job
     }
 
     /** Waits until the saved snapshot is visible, not only until the pairing restore has finished. */
     suspend fun settled() {
-        start()
-        startup?.join()
+        currentCoroutineContext().ensureActive()
+        val ready = start(allowRestart = false)
+        ready.join()
+        synchronized(this) {
+            if (stopped || startup !== ready || ready.isCancelled) throw CancellationException("FleetFeed stopped")
+        }
     }
 
-    @Synchronized internal fun publish(fleet: FleetState) {
+    private fun isCurrent(gen: Long) = !stopped && generation == gen
+
+    @Synchronized private fun publish(gen: Long, fleet: FleetState) {
+        if (!isCurrent(gen)) return
         val pairing = source.pairing() ?: return
         if (fleet == mutable.value && preferences.getString(KEY_PAIRING, null) == pairing) return
         mutable.value = fleet
         preferences.edit().putString(KEY_PAIRING, pairing).putString(KEY_SNAPSHOT, JsonCodec.encodeToString(FleetState.serializer(), fleet)).apply()
     }
 
-    @Synchronized private fun clear() {
+    @Synchronized private fun clear(gen: Long) {
+        if (!isCurrent(gen)) return
         mutable.value = FleetState()
         preferences.edit().remove(KEY_PAIRING).remove(KEY_SNAPSHOT).apply()
     }

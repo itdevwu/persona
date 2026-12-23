@@ -39,7 +39,7 @@ const assistant: AssistantInfo = {
     idle_minutes_min: 10, idle_minutes_max: 120, min_compactions_default: 2, min_compactions_max: 10 },
 };
 const roster = { default: "personal", managers: [{ id: "personal", name: "Assistant", online: true }] };
-const notice = () => [...host.querySelectorAll('[role="status"], [role="separator"]')].find((el) => el.textContent?.includes("Section 2 started automatically"));
+const notice = () => [...host.querySelectorAll('[role="status"], [role="separator"]')].find((el) => el.textContent?.includes("Session 2 started automatically"));
 const render = async () => {
   await act(async () => root.render(<ChatView mid="demo" sid="main" assistant assistantManager="personal" inPage />));
   await act(async () => { await vi.dynamicImportSettled(); });
@@ -81,11 +81,11 @@ it("keeps the divider in the scroller after the old section and before the new s
   const scroller = host.querySelector("[data-chat-scroll]")!;
   expect(read).toHaveBeenCalled();
   expect(notice()?.closest("[data-chat-scroll]")).toBe(scroller);
-  expect(scroller.textContent).toMatch(/I found two places\..*Section 2 started automatically/s);
+  expect(scroller.textContent).toMatch(/I found two places\..*Session 2 started automatically/s);
 
   transcript.items = [...old, next];
   await render();
-  expect(scroller.textContent).toMatch(/I found two places\..*Section 2 started automatically.*Which one is open on Sunday\?/s);
+  expect(scroller.textContent).toMatch(/I found two places\..*Session 2 started automatically.*Which one is open on Sunday\?/s);
   expect(scroller.querySelector('[role="separator"]')).toBe(notice());
 });
 
@@ -98,7 +98,7 @@ it("waits for older messages when the loaded page starts after the boundary", as
   transcript.items = [...old, next];
   await render();
   expect(notice()?.closest("[data-chat-scroll]")).not.toBeNull();
-  expect(notice()?.getAttribute("aria-label")).toBe("Section 2 started automatically");
+  expect(notice()?.getAttribute("aria-label")).toBe("Session 2 started automatically");
 });
 
 it("drops the old divider immediately on clear while the section request is pending", async () => {

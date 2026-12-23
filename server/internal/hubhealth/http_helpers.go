@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/causaltrace"
@@ -76,7 +77,11 @@ func FinishHTTPRequestSpan(ring *causaltrace.Ring, snap causaltrace.RequestSnaps
 	}
 	spanStatus := causaltrace.StatusOK
 	errCode := ""
-	if status >= 500 {
+	switch {
+	case status == apierr.StatusClientClosedRequest:
+		spanStatus = causaltrace.StatusCanceled
+		errCode = "http_" + strconv.Itoa(status)
+	case status >= 500:
 		spanStatus = causaltrace.StatusError
 		errCode = "http_" + strconv.Itoa(status)
 	}

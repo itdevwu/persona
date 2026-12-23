@@ -10,6 +10,7 @@ import { assistantMcpServers, hasCommandField, isAssistantCwd, isMemoryWrite, is
 import { effortsFor, listModels, listNativeSessions } from './catalog.js'
 import { identities, nativeID, personaID, stateHome } from './identity.js'
 import { addItem, applyUpdate, creditNotice, flush, insertCreditNotices, isUserText, reconcileReplay, restoreFailures, toolInput, toolName, transcript } from './items.js'
+import { failClosed, policyAgentCurrent, policyDigest, readDefaultAgent, removePolicyAgent, sweepPolicyAgents, touchPolicyAgent, writePolicyAgent } from './policy.js'
 import { usageReport } from './usage.js'
 
 const RUNTIME = 'kiro'
@@ -19,6 +20,7 @@ const USAGE_COMMAND = '_kiro.dev/commands/execute'
 const USAGE_INTERVAL = 60_000
 const USAGE_FRESH = 5 * 60_000
 const ASSISTANT_IDLE_MS = 5 * 60_000
+const POLICY_SWEEP_MS = 60 * 60_000
 const now = () => new Date().toISOString()
 const cancelled = { outcome: 'cancelled' }
 const SESSION_VARS = [
@@ -101,6 +103,7 @@ export function createKiroRuntime({
   let scanning
   let rescanning
   let scanTimer
+  let policyTimer
   let scanComplete = false
   let stopping
   let stopped = false
@@ -170,7 +173,7 @@ export function createKiroRuntime({
   const rt = createRuntime({ listSessions, listHistory, items, item, image, cursor, start, send, interrupt, modes, models }, {
     runtime: RUNTIME, name: LABEL, launcher: RUNTIME,
     launchers: launcherList(catalog),
-    modelSwitch: true, assistant: true, socketPath, retryMs, log, instance,
+    modelSwitch: true, assistant: true, supervisionPolicy: true, socketPath, retryMs, log, instance,
     onHub: (connected) => {
       resetShellGates()
       if (!connected || stopped) return
@@ -310,8 +313,15 @@ export function createKiroRuntime({
   }
 
   function worker(cwd, s, effort = sessionEffort(s)) {
+    // A supervised conversation's worker starts on its own policy agent. The file is rewritten
+    // first if it went missing (an expiry sweep) or no longer carries this policy; failing to
+    // write it fails the start closed.
+    const agent = s.policyHash ? s.policyName : ''
+    if (agent && !policyAgentCurrent({ env, rawId: s.raw, hash: s.policyHash })) {
+      writePolicyAgent({ env, cwd: s.cwd, rawId: s.raw, policy: s.policyText })
+    }
     const acp = new KiroAcp({
-      bin: executable, args: acpArgs(effort), cwd, env: childEnv(env),
+      bin: executable, args: acpArgs(effort, agent), cwd, env: childEnv(env),
       onUpdate: (params) => {
         if (s.acp === acp && params?.sessionId === s.raw && params.update) onUpdate(s, params.update, params)
       },
@@ -334,6 +344,10 @@ export function createKiroRuntime({
       },
     })
     workers.add(acp)
+    // Which policy this process runs on, and whether Kiro confirmed it (session/load's currentModeId).
+    acp.policyHash = agent ? s.policyHash : ''
+    acp.agent = agent
+    acp.modeVerified = !agent
     // Only an assistant conversation's own dedicated worker is reported, never an
     // ordinary Agent's. The node verifies it is a descendant of this runtime process.
     if (s.assistant && s.id && Number.isSafeInteger(acp.child?.pid) && acp.child.pid > 0) {
@@ -349,6 +363,7 @@ export function createKiroRuntime({
       seen: new Set(), failures: [], startedHere: false, persisted: false, stale: false, model: '',
       mode: 'default', effort: '', available: new Set(), wantedModel: '',
       assistant: false, memoryDir: '', pendingPermissions: 0,
+      policyText: '', policyHash: '', policyName: '', policyFailed: false, policyCleared: false,
     }
   }
 
@@ -474,6 +489,132 @@ export function createKiroRuntime({
     void acp.stop().catch(() => log('Could not stop a retired Kiro worker'))
   }
 
+  // Like discardWorker, but waits: Kiro refuses to load a session another process still holds.
+  async function retireWorker(s, acp) {
+    if (s.acp === acp) {
+      keepWorker(s)
+      s.acp = undefined
+      if (s.assistant && s.id) rt.assistantPid(s.id, 0)
+    }
+    await acp.stop().catch(() => log('Could not stop a retired Kiro worker'))
+  }
+
+  // The worker may run a prompt only on the policy the conversation currently has, and only once
+  // Kiro reported that it loaded the session on that policy's agent.
+  function policyReady(s, acp) {
+    return !s.policyFailed && acp?.policyHash === s.policyHash && acp.modeVerified === true
+  }
+
+  // `--agent` only picks the agent of a session that has none saved yet: Kiro restores a session's
+  // saved agent on session/load (kiro-cli 3.14.0). A worker started with `--agent` lists the policy
+  // agent among its modes, so a session saved on another agent is moved with session/set_mode, which
+  // Kiro remembers for later loads. set_mode fails for a mode the process does not know, so its
+  // success is the confirmation; Kiro has no call that reads the current agent back.
+  // A session whose policy was cleared would otherwise fall back to Kiro's built-in default when its
+  // saved policy agent is gone, losing the user's agent (and its shell allow list), so it is moved
+  // back to the configured default agent.
+  async function settleAgent(s, acp, modes) {
+    const current = typeof modes?.currentModeId === 'string' ? modes.currentModeId : ''
+    const available = new Set((Array.isArray(modes?.availableModes) ? modes.availableModes : [])
+      .map((mode) => mode?.id).filter((id) => typeof id === 'string'))
+    let target = acp.agent
+    if (!target) {
+      if (!s.policyCleared) return
+      try { target = readDefaultAgent({ env, cwd: s.cwd }).source } catch { target = '' }
+      if (!target || target === current) {
+        s.policyCleared = false
+        return
+      }
+    }
+    if (current === target) {
+      acp.modeVerified = true
+      if (!acp.agent) s.policyCleared = false
+      return
+    }
+    let moved = false
+    if (available.has(target)) {
+      try {
+        await acp.call('session/set_mode', { sessionId: s.raw, modeId: target })
+        moved = true
+      } catch (error) {
+        log(`Kiro could not move session ${s.raw} to agent ${target}: ${errorDetail(error) || 'unknown error'}`)
+      }
+    } else {
+      log(`Kiro does not offer agent ${target} for session ${s.raw}`)
+    }
+    if (acp.agent) {
+      acp.modeVerified = moved
+      if (!moved) log(`Kiro loaded a supervised session on agent ${current.slice(0, 80) || 'unknown'} instead of its policy agent`)
+      return
+    }
+    if (moved) s.policyCleared = false
+    else if (s.policyCleared) throw failClosed('Kiro could not return this conversation to its default agent after its supervision policy was cleared')
+  }
+
+  // Applies `supervision_instructions` from session.start / session.send (docs/integrations/runtimes.md,
+  // "Optional supervision policy channel"). Absent keeps the current policy; "" clears it. A change
+  // rewrites the session's agent and retires an idle worker so the next one starts on it; while a
+  // turn runs the change is refused with `busy`. Changes for one conversation run one at a time.
+  function applyPolicy(s, params) {
+    if (params?.supervision_instructions === undefined) return Promise.resolve()
+    const policy = params.supervision_instructions
+    if (typeof policy !== 'string') return Promise.reject(failClosed('The supervision policy must be a string'))
+    const run = async () => {
+      const hash = policyDigest(policy)
+      if (hash === s.policyHash && !s.policyFailed) {
+        if (hash) touchPolicyAgent({ env, rawId: s.raw })
+        return
+      }
+      while (s.loading || s.modeChange) await (s.loading || s.modeChange).catch(() => {})
+      if (stopped) throw new Error('Kiro runtime has stopped')
+      if (s.turn || s.pendingPermissions) {
+        throw new RpcError('Kiro is processing a message; the supervision policy can change once it ends', 'busy', { delivered: 'none' })
+      }
+      if (!s.raw) throw failClosed('Kiro has no native session for this supervision policy')
+      try {
+        if (policy) {
+          const { name } = writePolicyAgent({ env, cwd: s.cwd, rawId: s.raw, policy })
+          s.policyText = policy
+          s.policyHash = hash
+          s.policyName = name
+        } else {
+          if (!removePolicyAgent({ env, rawId: s.raw })) throw failClosed('Kiro could not remove the supervision policy agent')
+          if (s.policyHash) s.policyCleared = true
+          s.policyText = ''
+          s.policyHash = ''
+          s.policyName = ''
+        }
+        s.policyFailed = false
+      } catch (error) {
+        // Nothing runs on a policy that may be half applied until one is applied in full.
+        s.policyFailed = true
+        log(`Kiro could not apply a supervision policy: ${error?.message || String(error)}`)
+        throw error
+      }
+      const acp = s.acp
+      if (acp && acp.policyHash !== s.policyHash) await retireWorker(s, acp)
+    }
+    const next = (s.policyChange ?? Promise.resolve()).catch(() => {}).then(run)
+    s.policyChange = next
+    return next.finally(() => {
+      if (s.policyChange === next) s.policyChange = undefined
+    })
+  }
+
+  function policyIds() {
+    const ids = new Set()
+    for (const s of sessions.values()) if (s.raw && (s.policyHash || s.policyFailed)) ids.add(s.raw)
+    return ids
+  }
+
+  function sweepPolicies() {
+    try {
+      sweepPolicyAgents({ env, activeIds: policyIds(), log })
+    } catch (error) {
+      log(`Kiro could not sweep supervision policy agents: ${error?.message || String(error)}`)
+    }
+  }
+
   // session/set_model accepts any model ID, including one Kiro does not offer,
   // and only fails later when the next prompt runs. Check the session's own list
   // first so a bad model can never poison it.
@@ -513,9 +654,12 @@ export function createKiroRuntime({
     s.stale = false
     s.loading = (async () => {
       if (stopped) throw new Error('Kiro runtime has stopped')
-      if (!s.persisted) await scan()
+      // A supervised conversation started here moves to its policy agent before its first
+      // prompt, when Kiro has its session but may not list it yet.
+      const unsaved = !s.persisted && Boolean(s.raw && s.policyHash && nativeSessions.get(s.raw) === s)
+      if (!s.persisted && !unsaved) await scan()
       if (stopped) throw new Error('Kiro runtime has stopped')
-      if (!s.persisted) throw new RpcError('Kiro has no saved transcript for this session', 'not_found')
+      if (!s.persisted && !unsaved) throw new RpcError('Kiro has no saved transcript for this session', 'not_found')
       // Resolve Persona's MCP before spawning: a missing server must fail the assistant
       // conversation rather than silently run it without tools.
       const mcpServers = mcpServersFor(s)
@@ -541,6 +685,9 @@ export function createKiroRuntime({
           throw error
         }
         adoptModels(s, result.models)
+        await settleAgent(s, acp, result.modes)
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!acp.writable || s.acp !== acp) throw new Error('Kiro ACP disconnected')
         restoreContextUsage(s, await savedContextUsage(s.raw))
         flush(s.replay)
         const credits = await turnCredits(s.raw)
@@ -766,6 +913,8 @@ export function createKiroRuntime({
     }
     const cwd = resolve(params.cwd)
     if (stopped) throw new Error('Kiro runtime has stopped')
+    const startPolicy = params.supervision_instructions
+    if (startPolicy !== undefined && typeof startPolicy !== 'string') throw failClosed('The supervision policy must be a string')
     const assistant = params.assistant === true || isAssistantCwd(cwd, env)
     const proposed = params.session_id
     if (proposed !== undefined && (typeof proposed !== 'string' || !personaID.test(proposed))) {
@@ -821,6 +970,17 @@ export function createKiroRuntime({
       // efforts may differ from the requested model's.
       if (s.effort && !effortsFor(s.wantedModel || s.model)?.includes(s.effort)) s.effort = ''
       s.startedHere = true
+      // The native ID exists only after session/new, so a supervised start writes its policy
+      // agent now and reloads the session on it in a fresh worker before the row is published.
+      if (startPolicy) {
+        await applyPolicy(s, { supervision_instructions: startPolicy })
+        const next = await loaded(s)
+        if (stopped) throw new Error('Kiro runtime has stopped')
+        if (!policyReady(s, next)) {
+          discardWorker(s, next)
+          throw failClosed('Kiro did not start this conversation on its supervision policy agent')
+        }
+      }
       s.starting = false
       markDriven?.(s.id)
       if (text || imageBlocks(params.images).length) {
@@ -842,7 +1002,9 @@ export function createKiroRuntime({
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
       if (wasPublished && !stopped) rt.sessionsChanged()
+      if (s.raw && (s.policyHash || s.policyFailed)) removePolicyAgent({ env, rawId: s.raw })
       await acp.stop()
+      if (s.acp && s.acp !== acp) await s.acp.stop()
       throw error
     }
   }
@@ -961,6 +1123,8 @@ export function createKiroRuntime({
       }
       if (typeof params.memory_dir === 'string' && params.memory_dir) memoryDir = params.memory_dir
     }
+    // The policy goes on the session's own agent, never into the message.
+    await applyPolicy(s, params)
     await begin(s, text, params.client_msg_id, params.images, {
       context: s.assistant ? params.context : undefined, mode, memoryDir,
     })
@@ -1010,6 +1174,11 @@ export function createKiroRuntime({
         turn.acp = await Promise.race([loaded(s), interrupted])
         if (signal.aborted || !turn.acp.writable || stopped) throw notDelivered()
       } while (s.stale)
+      if (!policyReady(s, turn.acp)) {
+        // Retire the worker so the next input starts over on the current policy.
+        discardWorker(s, turn.acp)
+        throw failClosed('Kiro could not run this conversation on its supervision policy')
+      }
       // Loading may have restored the ID from a previously failed turn.
       if (seen(s, key)) return release()
       // Read the session's earlier credits before this turn lands in the file, so the
@@ -1129,6 +1298,9 @@ export function createKiroRuntime({
         log('Could not list Kiro models')
       }
       rt.start()
+      sweepPolicies()
+      policyTimer = setInterval(sweepPolicies, POLICY_SWEEP_MS)
+      policyTimer.unref()
       scanTimer = setInterval(() => {
         void scan().catch(() => log('Could not refresh Kiro sessions'))
       }, scanMs)
@@ -1138,6 +1310,7 @@ export function createKiroRuntime({
       return stopping ??= (async () => {
         stopped = true
         clearInterval(scanTimer)
+        clearInterval(policyTimer)
         rt.stop()
         for (const s of sessions.values()) {
           keepWorker(s)

@@ -154,6 +154,7 @@
   "purpose_agy_proxy": "Node-local Antigravity bridge endpoint information.",
   "purpose_agy_hooks_opt_out": "Local preference to leave Antigravity hooks uninstalled.",
   "purpose_cursor_hooks_opt_out": "Local preference to leave Cursor CLI hooks uninstalled.",
+  "purpose_cursor_usage_opt_out": "Local preference to skip Cursor CLI quota probes.",
   "purpose_traex_runtime": "Files owned by the Node's local TraeX runtime.",
   "purpose_mail_downloads": "Mail attachments downloaded on the Node can be fetched again.",
   "purpose_browser_downloads": "Files downloaded by the browser tool live on the Node.",

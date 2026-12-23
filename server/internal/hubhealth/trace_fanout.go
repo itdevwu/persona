@@ -90,13 +90,15 @@ func FanoutTraceQuery(ctx context.Context, hubID string, ring *causaltrace.Ring,
 	q.Limit = limit
 	hubInst := cmp.Or(strings.TrimSpace(hubID), "hub")
 
-	rawHub, truncated := ring.Query(id, limit)
+	rawHub, truncated, earliest, evicted := ring.QueryWithCoverage(id, limit)
 	allSpans := hubSpansToWire(rawHub)
 	sources := []assistantwire.TraceSourceStatus{{
-		Process:   assistantwire.TraceProcessHub,
-		Instance:  hubInst,
-		Outcome:   assistantwire.TraceSourceOK,
-		SpanCount: len(allSpans),
+		Process:            assistantwire.TraceProcessHub,
+		Instance:           hubInst,
+		Outcome:            assistantwire.TraceSourceOK,
+		EarliestRetainedAt: earliest,
+		EvictedCount:       evicted,
+		SpanCount:          len(allSpans),
 	}}
 
 	if len(targets) > 0 {

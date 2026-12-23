@@ -79,8 +79,7 @@ func (n *Node) setUsageWindows(on bool) {
 		st.at, st.accounts, st.claudeProbes = time.Time{}, nil, nil
 		st.agyProbes, st.cursorProbe = nil, cursor.UsageProbe{}
 		q.Reset()
-		st.agyWorking = nil
-		st.agyIdentity = nil
+		st.agyWorking, st.agyIdentity = nil, nil
 		st.dirty, st.scanRestored, st.builtinAgyInferred = false, false, false
 	}
 	st.mu.Unlock()
@@ -315,7 +314,7 @@ func (n *Node) runtimeUsageWindows(h *runtimeConn, params json.RawMessage, now t
 		windows = append(windows, w)
 	}
 	a.ReadingSource = "" // A runtime event is independent of this node's rollout reader.
-	a.Windows = liveWindows(windows, now)
+	a.Windows = usagequota.LiveWindows(windows, now)
 	a.SampledAt = a.SampledAt.UTC()
 
 	h.mu.Lock()
@@ -532,8 +531,4 @@ func codexUsageAccountIn(home string, now time.Time, pass *codexListPass) (proto
 		}
 	}
 	return proto.UsageAccount{}, false
-}
-
-func liveWindows(in []proto.UsageWindow, now time.Time) []proto.UsageWindow {
-	return usagequota.LiveWindows(in, now)
 }

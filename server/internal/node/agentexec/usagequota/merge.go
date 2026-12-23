@@ -36,6 +36,12 @@ func DecodeDisabledProviders(raw json.RawMessage) ([]string, bool, error) {
 	return providers, true, nil
 }
 
+// UsageConfigReadyWithoutValues reports whether a full handover or an explicit null provider field
+// confirms usage configuration when neither usage setting carries a value.
+func UsageConfigReadyWithoutValues(hasUsageWindows, hasDisabledProviders, hasMachineID, providersFieldPresent bool) bool {
+	return !hasUsageWindows && !hasDisabledProviders && (hasMachineID || providersFieldPresent)
+}
+
 // NormalizeProviderNames returns a sorted set of non-empty provider names.
 func NormalizeProviderNames(providers []string) []string {
 	out := make([]string, 0, len(providers))

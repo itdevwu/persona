@@ -1576,6 +1576,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	// process is still answering or waiting for approval. Keep its controls
 	// and authorization unchanged; the manager keeps the next model pick.
 	keepSettings := p != nil && p.alive() && (p.agent == "claude" || p.agent == "codex") && !restartForRecovery && n.conversationEditBlocked(id, p)
+	askedMode, askedEffort := mode, effort // what this send asked for, if a role change restarts the process after all
 	if keepSettings {
 		mode, effort = "", ""
 	} else if p != nil && p.launcher == launcher && p.alive() && p.fixedEffort != "" {
@@ -1662,6 +1663,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			return "", err
 		}
 		runningSubagent := p.agent == "claude" && p.alive() && n.hasRunningSubagent(id)
+		// A settings edit still queued (not refused) also holds them: a restart would run without it (#39586).
+		queuedMode, queuedEffort, queuedFailed := n.assistantExec().PendingModes(id)
+		editHeldElsewhere := keepSettings && (n.conversationEditBlocked(id, nil) || !queuedFailed && queuedMode+queuedEffort != "")
 		p.mu.Lock()
 		var turnRunning, pendingAsks bool
 		if p.cx != nil {
@@ -1705,11 +1709,17 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// may have gone quiet by now. A round kept for another reason (no anchor) needs every tool like any message.
 			active = p.workingLocked() || runningSubagent || joins
 		}
-		if roleChanged && p.cx != nil && !p.busy && !p.compacting && !p.manual && !turnRunning && !pendingAsks && !slices.ContainsFunc(p.written, p.holdsLocked) && !(otherTools && joins) && len(p.tasks) > 0 {
-			// Codex background terminals never wake the conversation on completion, and the session is already reported
-			// idle once its turn ends. Refusing a supervision role change while a background terminal lingers leaves
-			// the conversation permanently deadlocked (HTTP 409) with no Stop action and no way to send a turn to end it.
-			active = false
+		if roleChanged && p.cx != nil && !p.busy && !p.compacting && !p.manual && !turnRunning && !pendingAsks && !slices.ContainsFunc(p.written, p.holdsLocked) && !(otherTools && joins) {
+			// Codex background terminals never wake the conversation, which is reported idle once its turn ends: refusing a role
+			// change for them, or for settings kept (#38984) only for them (stale before the refresh above too), deadlocks it for
+			// good (HTTP 409, no Stop). It restarts and cleans the terminals left, a long one the user left running too; the new
+			// process takes the mode and effort this send asked for, as an unblocked send's does (Codex has no fixed effort). An
+			// edit queued meanwhile keeps the refusal, as before: the restart would not apply it.
+			active = active && len(p.tasks) == 0
+			keepSettings = keepSettings && (editHeldElsewhere || p.releaseCompaction || len(p.controls) > 0)
+			if !keepSettings {
+				mode, effort = askedMode, askedEffort
+			}
 		}
 		active = active || keepSettings && (executionChanged || p.needsRestartForLocked(want)) || mcpSchemaStale && (p.workingLocked() || p.releaseCompaction) || roleChanged && (pendingAsks || turnRunning)
 		cleanCodexTasks := p.cx != nil && len(p.tasks) > 0
@@ -2798,7 +2808,7 @@ func (p *assistantProc) needsRestartForLocked(mode string) bool {
 	}
 	if p.agent == "claude" && p.tui && p.tuiNote == "" {
 		// Interactive Claude Code takes its permission mode as a start flag only (assistant_tui.go).
-		return mode != "" && cmpMode(mode) != cmpMode(p.mode)
+		return mode != "" && nodekit.ComparableMode(mode) != nodekit.ComparableMode(p.mode)
 	}
 	return p.agent == "claude" && mode == proto.ModeBypass && !p.canBypass
 }
@@ -2815,14 +2825,6 @@ func effectiveNoteEffort(effort string, execution modelExecution) string {
 		return execution.Exec.Spec.Effort
 	}
 	return ""
-}
-
-// cmpMode is a permission mode for comparing: no mode is the default one.
-func cmpMode(m string) string {
-	if m == "" {
-		return "default"
-	}
-	return m
 }
 
 // effortNeedsRestartLocked: an interactive process takes its effort as a start flag only, so another one needs a new

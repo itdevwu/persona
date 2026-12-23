@@ -75,6 +75,8 @@ class Notifier @Inject constructor(
         }
     }
 
+    internal fun stop() { scope.cancel() }
+
     private fun isAssistant(session: SessionKey) = sessions.sessions.value.firstOrNull { it.key == session }?.assistant
 
     /**

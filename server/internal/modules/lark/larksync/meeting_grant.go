@@ -260,8 +260,9 @@ func (s *Service) OwnerAskLink(ctx context.Context, ownerOpenID string, sets [][
 	if err != nil {
 		return "", false
 	}
+	noPKCE := s.host.PrimaryTokens(ctx) != nil
 	for _, key := range []string{ownerAskKey, pendingKey(larksyncwire.PrimaryBot)} {
-		if p := st.binding(key); p.matchesOwnerAsk(ownerOpenID, sets, now) && (key == ownerAskKey || p.browserReady(st.prefs.PrimaryRedirect)) {
+		if p := st.binding(key); p.matchesOwnerAsk(ownerOpenID, sets, now) && (key == ownerAskKey || (p.browserReady(st.prefs.PrimaryRedirect) && (!noPKCE || p.AuthVerifierEnc == ""))) {
 			if link, err := s.open(p.AuthLinkEnc); err == nil && link != "" {
 				return link, true
 			}

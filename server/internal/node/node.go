@@ -2294,6 +2294,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err != nil {
 			return nil, err
 		}
+		usageConfigWithoutValues := usagequota.UsageConfigReadyWithoutValues(c.UsageWindows != nil, disabledProviders != nil, c.MachineID != "", providersPresent)
 		var managerID *string
 		if len(c.ManagerID) > 0 {
 			if err := json.Unmarshal(c.ManagerID, &managerID); err != nil {
@@ -2393,6 +2394,10 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if disabledProviders != nil {
 			n.setUsageWindowsDisabledProviders(disabledProviders)
+		} else if usageConfigWithoutValues {
+			n.usageWin.mu.Lock()
+			n.usageWin.awaitingConfig = false
+			n.usageWin.mu.Unlock()
 		}
 		if c.UsageWindows != nil && *c.UsageWindows {
 			n.setUsageWindows(true)

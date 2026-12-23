@@ -107,6 +107,19 @@ func mustCommitRecords(t *testing.T, d *DB, fixture *recordFixtureSpace, guards 
 	return result
 }
 
+func TestExtensionStorageSpaceIDPinsInstallationGeneration(t *testing.T) {
+	d := open(t)
+	fixture := newRecordFixtureSpace(t, d, "fixture-records-space-id")
+	id, found, err := d.ExtensionStorageSpaceID(t.Context(), fixture.row.StorageKey(), fixture.row.InstalledAt)
+	if err != nil || !found || id != fixture.spaceID {
+		t.Fatalf("space id = %q, found=%v, err=%v; want %q", id, found, err, fixture.spaceID)
+	}
+	stale := fixture.row.InstalledAt.Add(time.Microsecond)
+	if id, found, err := d.ExtensionStorageSpaceID(t.Context(), fixture.row.StorageKey(), stale); err != nil || found || id != "" {
+		t.Fatalf("stale generation: id=%q found=%v err=%v", id, found, err)
+	}
+}
+
 func TestExtensionRecordsCommitGetAndScan(t *testing.T) {
 	d := open(t)
 	fixture := newRecordFixtureSpace(t, d, "fixture-records-basic")

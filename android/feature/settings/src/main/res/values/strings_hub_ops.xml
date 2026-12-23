@@ -153,6 +153,7 @@
     <string name="settings_hub_ops_backup_purpose_agy_proxy">Node-local Antigravity bridge endpoint information.</string>
     <string name="settings_hub_ops_backup_purpose_agy_hooks_opt_out">Local preference to leave Antigravity hooks uninstalled.</string>
     <string name="settings_hub_ops_backup_purpose_cursor_hooks_opt_out">Local preference to leave Cursor CLI hooks uninstalled.</string>
+    <string name="settings_hub_ops_backup_purpose_cursor_usage_opt_out">Local preference to skip Cursor CLI quota probes.</string>
     <string name="settings_hub_ops_backup_purpose_traex_runtime">Files owned by the Node\'s local TraeX runtime.</string>
     <string name="settings_hub_ops_backup_purpose_mail_downloads">Mail attachments downloaded on the Node can be fetched again.</string>
     <string name="settings_hub_ops_backup_purpose_browser_downloads">Files downloaded by the browser tool live on the Node.</string>

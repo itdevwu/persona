@@ -755,9 +755,10 @@ func New(o Options) *Service {
 	s.interactiveTurnWake = make(chan struct{}, 2)
 	s.startRoutes()
 	s.capabilityInventory().InventoryRoutes(s.handle)
+	s.moduleChanges = settings.NewModuleChanges(nil)
 	s.healthRoutes(o.HealthCatalogDir) // the Health module (health_layer.go)
 	var healthTell *healthtell.Component
-	if s.healthOn() {
+	if s.legacyHealthOn() {
 		healthTell = s.healthTell()
 	}
 	s.schedule().ScheduleRoutes()
@@ -780,7 +781,7 @@ func New(o Options) *Service {
 	assembly.RegisterOwnerStyle(reg, s.ownerstyle())
 	assembly.RegisterSearchIndex(reg, s.searchIndex())
 	assembly.RegisterUrgentCall(reg, s.urgentcall())
-	if s.healthOn() {
+	if s.legacyHealthOn() {
 		assembly.RegisterWorkouts(reg, s.workouts())
 	}
 	assembly.RegisterMemoryDreaming(reg, s.memoryDreams())

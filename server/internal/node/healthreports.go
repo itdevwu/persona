@@ -10,7 +10,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -18,18 +18,6 @@ import (
 // .md record the health conversation wrote beside it, or a record alone (a photo sent in a conversation has no original).
 
 const healthRecordExt = ".md"
-
-// uploadStamp is the time an upload adds to a file's name (reserveName).
-var uploadStamp = lazyre.New(`-\d{8}-\d{6}(?:-\d+)?$`)
-
-// healthReportTitle is the name the user knows a report by: the file's, without the upload's time.
-func healthReportTitle(name string) string {
-	stem := strings.TrimSuffix(name, filepath.Ext(name))
-	if t := uploadStamp.ReplaceAllString(stem, ""); t != "" {
-		return t
-	}
-	return stem
-}
 
 // reportFiles reads dir's plain files; a part file still uploading (dot-named), a link or a folder is not a report.
 func reportFiles(dir string) (map[string]fs.FileInfo, error) {
@@ -66,7 +54,7 @@ func listHealthReports(dir string) ([]proto.HealthReport, error) {
 		if filepath.Ext(name) == healthRecordExt {
 			continue
 		}
-		r := proto.HealthReport{Name: name, Title: healthReportTitle(name), Path: filepath.Join(dir, name), Size: info.Size(), ModifiedAt: info.ModTime()}
+		r := proto.HealthReport{Name: name, Title: nodekit.HealthReportTitle(name), Path: filepath.Join(dir, name), Size: info.Size(), ModifiedAt: info.ModTime()}
 		record := strings.TrimSuffix(name, filepath.Ext(name)) + healthRecordExt
 		if _, ok := files[record]; ok {
 			r.RecordPath = filepath.Join(dir, record)
@@ -76,7 +64,7 @@ func listHealthReports(dir string) ([]proto.HealthReport, error) {
 	}
 	for name, info := range files {
 		if filepath.Ext(name) == healthRecordExt && !paired[name] {
-			out = append(out, proto.HealthReport{Name: name, Title: healthReportTitle(name), RecordPath: filepath.Join(dir, name), Size: info.Size(), ModifiedAt: info.ModTime()})
+			out = append(out, proto.HealthReport{Name: name, Title: nodekit.HealthReportTitle(name), RecordPath: filepath.Join(dir, name), Size: info.Size(), ModifiedAt: info.ModTime()})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool {

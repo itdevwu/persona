@@ -16,6 +16,7 @@ const (
 	// EnvTraceRingSize optionally tunes the per-process ring buffer size (clamped to [MinRingSize, MaxRingSize]).
 	EnvTraceRingSize = "PERSONA_TRACE_RING_SIZE"
 
+	sampleCapacity  = 512
 	DefaultRingSize = 4096
 	MinRingSize     = 256
 	MaxRingSize     = 32768
@@ -56,11 +57,13 @@ func parseIntEnv(raw string, def int) int {
 
 // Ring is a bounded, concurrency-safe circular buffer of causal spans for one process.
 type Ring struct {
-	mu      sync.RWMutex
-	slots   []Span
-	head    uint64
-	count   int
-	evicted uint64
+	mu         sync.RWMutex
+	slots      []Span
+	head       uint64
+	count      int
+	evicted    uint64
+	samples    []Span
+	nextSample int
 }
 
 // NewRing creates a fixed-capacity ring buffer. Capacity <= 0 uses DefaultRingSize.
@@ -97,6 +100,18 @@ func (r *Ring) Record(s Span) {
 	r.mu.Lock()
 	capN := uint64(len(r.slots))
 	idx := r.head % capN
+	// Move exceptional spans on overwrite so each record lives in exactly one buffer.
+	if r.count == len(r.slots) {
+		old := r.slots[idx]
+		if old.stat == StatusError || old.durationMS >= 5000 {
+			if len(r.samples) < sampleCapacity {
+				r.samples = append(r.samples, old)
+			} else {
+				r.samples[r.nextSample] = old
+				r.nextSample = (r.nextSample + 1) % sampleCapacity
+			}
+		}
+	}
 	r.slots[idx] = s
 	r.head++
 	if r.count < len(r.slots) {
@@ -111,34 +126,48 @@ func (r *Ring) Record(s Span) {
 // ordered chronologically by started_at (tie-broken by span_id). When id is empty, it returns
 // up to limit newest spans and reports whether more spans existed in the ring beyond limit.
 func (r *Ring) Query(id string, limit int) ([]Span, bool) {
+	spans, truncated, _, _ := r.QueryWithCoverage(id, limit)
+	return spans, truncated
+}
+
+// QueryWithCoverage also reports the earliest retained start and the number of
+// records lost from both buffers. Neither implies that a particular ID was lost.
+func (r *Ring) QueryWithCoverage(id string, limit int) ([]Span, bool, *time.Time, uint64) {
 	if r == nil {
-		return nil, false
+		return nil, false, nil, 0
 	}
 	id = strings.TrimSpace(id)
-	if id == "" {
-		limit = clampQueryLimit(limit, DefaultRecentLimit)
-		r.mu.RLock()
-		out := r.recentLocked(limit)
-		truncated := r.count > limit
-		r.mu.RUnlock()
-		return out, truncated
-	}
-	limit = clampQueryLimit(limit, DefaultQueryLimit)
-
 	r.mu.RLock()
+	var earliest *time.Time
 	var matches []Span
-	r.forEachLocked(func(s Span) {
-		if s.trace == id || s.lineage == id {
+	visit := func(s Span) {
+		if earliest == nil {
+			earliest = new(s.startedAt)
+		} else if s.startedAt.Before(*earliest) {
+			*earliest = s.startedAt
+		}
+		if id != "" && (s.trace == id || s.lineage == id) {
 			matches = append(matches, s)
 		}
-	})
+	}
+	r.forEachLocked(visit)
+	for _, s := range r.samples {
+		visit(s)
+	}
+	lost := r.evicted - uint64(len(r.samples))
+	if id == "" {
+		limit = clampQueryLimit(limit, DefaultRecentLimit)
+		out, truncated := r.recentLocked(limit), r.count > limit
+		r.mu.RUnlock()
+		return out, truncated, earliest, lost
+	}
 	r.mu.RUnlock()
-
+	limit = clampQueryLimit(limit, DefaultQueryLimit)
 	sortSpansChronological(matches)
 	if len(matches) > limit {
-		return matches[:limit:limit], true
+		return matches[:limit:limit], true, earliest, lost
 	}
-	return matches, false
+	return matches, false, earliest, lost
 }
 
 // Recent returns up to limit of the most recently recorded spans, newest first.
@@ -164,7 +193,7 @@ func (r *Ring) recentLocked(limit int) []Span {
 	return out
 }
 
-// Stats returns the ring's capacity, current stored span count, and total evicted spans.
+// Stats returns the primary ring's capacity, current stored span count, and total evicted spans.
 func (r *Ring) Stats() (capacity, count int, evicted uint64) {
 	if r == nil {
 		return 0, 0, 0

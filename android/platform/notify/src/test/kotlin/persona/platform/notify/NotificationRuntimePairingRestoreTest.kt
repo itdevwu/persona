@@ -3,7 +3,12 @@ package persona.platform.notify
 import android.app.Application
 import android.content.Context
 import androidx.work.testing.WorkManagerTestInitHelper
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -11,6 +16,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -43,6 +49,8 @@ import persona.core.contracts.Session
 import persona.core.contracts.api.ConnectionState
 import persona.core.contracts.api.DeviceNotificationPreferences
 import persona.core.contracts.api.HubConnection
+import persona.core.contracts.api.PairingRequest
+import persona.core.contracts.api.PairingService
 
 /** #4055 AC2: a transient, not-yet-restored false pairing is not an unpair event or permission to resume early. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -182,6 +190,64 @@ class NotificationRuntimePairingRestoreTest {
         restoredScope = "hub/generation"
         pairing.completeRestore()
         assertEquals(saved, withContext(Dispatchers.IO) { withTimeout(5_000) { waiting.await() } })
+    }
+
+    @Test fun stoppedFleetRejectsWaitersAndCannotOverwriteARestart() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val firstRead = AtomicBoolean(true)
+        val older = FleetState(phase = "working", working = 1)
+        val newer = older.copy(working = 2)
+        val preferences = app.getSharedPreferences("fleet", Context.MODE_PRIVATE)
+        val pairingScope = "hub/generation"
+        fun save(snapshot: FleetState) {
+            assertTrue(preferences.edit().putString("pairing", pairingScope)
+                .putString("snapshot", JsonCodec.encodeToString(FleetState.serializer(), snapshot)).commit())
+        }
+        save(older)
+        val pairing = object : PairingService {
+            override val isPaired = MutableStateFlow(true)
+            override suspend fun restore() = Unit
+            override suspend fun pair(request: PairingRequest) = error("Unused")
+            override suspend fun unpair() = error("Unused")
+        }
+        val feed = FleetFeed(app, connection(ConnectionState.WaitingForNetwork), pairing, object : FleetSource {
+            override fun pairing(): String {
+                if (firstRead.compareAndSet(true, false)) {
+                    // FleetFeed has already read the old snapshot and has yet to publish it.
+                    entered.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                }
+                return pairingScope
+            }
+            override suspend fun fetch() = error("Offline")
+        })
+        val firstStart = async(Dispatchers.Default) { feed.start() }
+        try {
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val waiting = async(start = CoroutineStart.UNDISPATCHED) { runCatching { feed.settled() }.exceptionOrNull() }
+            assertFalse(waiting.isCompleted)
+
+            val stopped = checkNotNull(feed.stop())
+            assertTrue(withTimeout(5_000) { waiting.await() } is CancellationException)
+            assertTrue(runCatching { feed.settled() }.exceptionOrNull() is CancellationException)
+            assertFalse(stopped.isCompleted)
+
+            save(newer)
+            feed.start()
+            feed.settled()
+            assertEquals(newer, feed.state.value)
+
+            release.countDown()
+            withTimeout(5_000) { stopped.join() }
+            assertEquals(newer, feed.state.value)
+        } finally {
+            release.countDown()
+            withTimeout(5_000) {
+                firstStart.join()
+                feed.stop()?.join()
+            }
+        }
     }
 
     @Test fun failingPairingRestoreDoesNotCrashRuntimeOrFleetFeed() = runTest {

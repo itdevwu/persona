@@ -121,6 +121,7 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
     override val compatibility: StateFlow<HubCompat> = mutableCompatibility.asStateFlow()
     override val latestCountsViews get() = selected.value?.connectionOrNull?.latestCountsViews.orEmpty()
     private var started = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     @Volatile private var startup: Job? = null
     /**
      * Live cadence: the app is in front, the floating capsule is usable on an unlocked screen, or the digital assistant
@@ -286,12 +287,14 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
         appForeground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         foreground = appForeground || capsuleAttention || assistAttention
         scope.launch(Dispatchers.Main) { AssistOverlayPresence.visible.collect(::setAssistAttention) }
-        manager.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+        val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) = refreshNetwork()
             override fun onLost(network: Network) = refreshNetwork()
             override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = refreshNetwork()
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) = refreshNetwork()
-        })
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        networkCallback = callback
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             try {
                 clearUnversionedPairingData(app)
@@ -306,6 +309,26 @@ class ConnectionRuntime @Inject constructor(application: Application) : HubConne
         // Publish the barrier before the restore can begin, so settled() cannot miss it.
         startup = job
         job.start()
+    }
+
+    internal fun stop() {
+        if (!started) return
+        started = false
+        val job = startup
+        job?.cancel()
+        val callback = networkCallback
+        networkCallback = null
+        try {
+            ProcessLifecycleOwner.get().lifecycle.removeObserver(this)
+            try {
+                callback?.let(manager::unregisterNetworkCallback)
+            } catch (_: IllegalArgumentException) {
+                // The callback was already unregistered.
+            }
+            runBlocking { withTimeoutOrNull(2_000) { job?.join() } }
+        } finally {
+            ways.close()
+        }
     }
 
     private fun failClosed() {

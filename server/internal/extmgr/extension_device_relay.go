@@ -46,6 +46,9 @@ func (ps *extensions) extensionDeviceRelayCall(ctx context.Context, id, method s
 	if snapshot == nil || !snapshot.Record.Enabled || snapshot.Problem != "" || !slices.Contains(snapshot.Record.Granted.Hub, scope) {
 		return nil, deviceRelayScopeError(method, scope)
 	}
+	if !ps.h.healthFormalCallAllowed(ctx, snapshot, true) {
+		return nil, deviceRelayScopeError(method, scope)
+	}
 	var hubMethod string
 	switch method {
 	case "device.relay.devices":

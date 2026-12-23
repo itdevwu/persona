@@ -61,4 +61,7 @@ type CausalTraceQuery struct {
 type CausalTraceResult struct {
 	Spans     []CausalTraceSpan `json:"spans"`
 	Truncated bool              `json:"truncated,omitempty"`
+	// Process-wide coverage, including exceptional spans retained after wraparound.
+	EarliestRetainedAt *time.Time `json:"earliest_retained_at,omitempty"`
+	EvictedCount       uint64     `json:"evicted_count,omitempty"`
 }

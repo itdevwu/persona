@@ -61,6 +61,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("keeps the result and its callbacks referentially stable across same-state renders", async () => {
+  await render();
+  const first = controls;
+  expect(first.available).toBe(true);
+
+  await render();
+  expect(controls.available).toBe(true);
+  expect(controls.dismissError).toBe(first.dismissError);
+  expect(controls.clear).toBe(first.clear);
+  expect(controls).toBe(first);
+});
+
 it("does not read segments until the hub qualifies the conversation, and hides clear when the node is older", async () => {
   await render(false);
   expect(reads).toBe(0);

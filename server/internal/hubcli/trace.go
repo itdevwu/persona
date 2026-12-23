@@ -238,6 +238,9 @@ func FormatTraceResult(out io.Writer, res assistantwire.TraceQueryResult) {
 		parts := make([]string, 0, len(res.Sources))
 		for _, src := range res.Sources {
 			entry := fmt.Sprintf("%s:%s=%s(%d)", src.Process, src.Instance, src.Outcome, src.SpanCount)
+			if src.EarliestRetainedAt != nil {
+				entry += fmt.Sprintf("[earliest_retained_at=%s evicted_count=%d]", src.EarliestRetainedAt.UTC().Format(time.RFC3339Nano), src.EvictedCount)
+			}
 			if src.Detail != "" && src.Outcome != assistantwire.TraceSourceOK {
 				entry += "[" + src.Detail + "]"
 			}

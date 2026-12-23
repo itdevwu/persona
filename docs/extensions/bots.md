@@ -199,7 +199,9 @@ attachments included), Drive, Docs, Sheets, Base, Wiki and Minutes. It is the bu
    (`POST /api/v1/bots/feishu/sync/bots/{bot}/scopes`); a new sync-only app is one QR code
    (`POST /api/v1/bots/feishu/sync/bots`, then `POST /api/v1/bots/feishu/sync/bots/{bot}/register` until done).
 2. **Authorize.** Right after, the page starts the user authorization (`POST /api/v1/bots/feishu/sync/bots/{bot}/authorize`):
-   OAuth v3 with PKCE and `offline_access`. The redirect URL is the web app's `/lark-oauth` page; the manager first adds it to
+   OAuth with `offline_access` (S256 PKCE on the v2 token endpoint when the hub holds the app secret; without PKCE when
+   an extension supplies the app's tokens and exchanges at Feishu's v3 token endpoint, which currently rejects PKCE with
+   `20049`). The redirect URL is the web app's `/lark-oauth` page; the manager first adds it to
    the app through `PATCH /open-apis/application/v7/applications/{app_id}/config` (`security.add.redirect_urls`, effective at
    once without review) together with the user scopes, and publishes a version. The page then opens Lark's authorization
    page; Lark returns to `/lark-oauth`, which hands `state` and `code` to `POST /api/v1/bots/feishu/sync/oauth`.

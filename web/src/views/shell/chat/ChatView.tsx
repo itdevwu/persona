@@ -3624,12 +3624,34 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [autoFreshSection, setAutoFreshSection] = useState<AutoFreshSection>();
   const section = autoFreshSection?.scope === sectionScope ? autoFreshSection : undefined;
   const oldestSectionSeq = live.firstRead && !live.replacing ? (tr.hasMore ? firstLiveSeq : 0) : Infinity;
-  const [expandedSession, setExpandedSession] = useState<string>();
+  const [sessionFoldChoice, setSessionFoldChoice] = useState<{ key: string; mode: "expanded" | "collapsed" }>();
+  const uncoveredBoundaryRef = useRef<{ key: string; uncovered: boolean } | null>(null);
   const pendingCollapseScrollRef = useRef(false);
-  const foldKey = section?.manual && section.manual.afterSeq > 0 && oldestSectionSeq <= section.manual.afterSeq + 1
-    ? JSON.stringify([sectionScope, section.manual.ordinal]) : undefined;
-  const collapsed = Boolean(foldKey && foldKey !== expandedSession);
+  const activeBoundaryKey = section?.manual && section.manual.afterSeq > 0
+    ? JSON.stringify([sectionScope, section.manual.ordinal])
+    : undefined;
+  const settledOldestSeq = live.firstRead && !live.replacing && Number.isFinite(oldestSectionSeq)
+    ? oldestSectionSeq
+    : undefined;
+  const boundaryCovered = Boolean(
+    activeBoundaryKey && settledOldestSeq !== undefined && settledOldestSeq <= section!.manual!.afterSeq + 1,
+  );
+  const foldKey = boundaryCovered ? activeBoundaryKey : undefined;
+  // Distinguish initial landing (boundary already within the first loaded page -> collapse by default) from a long
+  // active segment whose boundary only enters the loaded range after the reader scrolls up to load earlier history
+  // (keep expanded automatically so newly paged history does not snap shut mid-scroll).
+  if (!activeBoundaryKey) {
+    uncoveredBoundaryRef.current = null;
+  } else if (settledOldestSeq !== undefined && uncoveredBoundaryRef.current?.key !== activeBoundaryKey) {
+    uncoveredBoundaryRef.current = { key: activeBoundaryKey, uncovered: !boundaryCovered };
+  }
+  const autoExpandedOnScroll = Boolean(
+    foldKey && uncoveredBoundaryRef.current?.key === foldKey && uncoveredBoundaryRef.current.uncovered,
+  );
+  const foldChoice = foldKey && sessionFoldChoice?.key === foldKey ? sessionFoldChoice.mode : undefined;
+  const collapsed = Boolean(foldKey && (foldChoice ? foldChoice === "collapsed" : !autoExpandedOnScroll));
   const earlierExpanded = Boolean(foldKey && !collapsed);
+  const earlierSegmentCount = section?.manual ? section.boundaries.indexOf(section.manual) + 1 : 0;
   const manualBoundaryRowKey = section?.manualBoundaryKey;
   const collapse = useCallback(() => {
     stopGlide();
@@ -3638,8 +3660,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     semanticAnchor.current = null;
     clearKeptPlace();
     pendingCollapseScrollRef.current = true;
-    setExpandedSession(undefined); // the pill goes with the section: its sync (a layout effect) hides it before paint
-  }, [stopGlide, clearKeptPlace]);
+    // the pill goes with the section: its sync (a layout effect) hides it before paint
+    setSessionFoldChoice(foldKey ? { key: foldKey, mode: "collapsed" } : undefined);
+  }, [stopGlide, clearKeptPlace, foldKey]);
   const assistantLines = useMemo(() => {
     if (!assistant || holdUnanchoredFeed) return NO_DISPLAY_LINES;
     const rows = displayLines(lines, quiet.timelineFeed, feedFrom);
@@ -4457,6 +4480,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     (!earlier.hasMore || (detachBackground && autoEarlierExhausted && !earlier.loadingEarlier)) &&
     Boolean(assistant) && groupedAssistantLines.length === 0 &&
     quiet.activity.length > 0 && !tr.streaming && shownPending.length === 0 && visibleOutbox.length === 0;
+
+  // Right after opening a fresh segment, folding earlier history leaves only the divider line before turn 1.
+  // Show a calm inline status notice explaining the segment mode and reassuring the user that earlier messages stay above.
+  const hasActiveSegmentContent = groupedAssistantLines.some((row) => row.kind !== "auto_section" && row.kind !== "day");
+  const showFreshSessionEmptyNotice = Boolean(
+    assistant && section?.manual && !section.pending && collapsed && !hasActiveSegmentContent &&
+    !tr.loading && !live.replacing && !tr.error && !starting && !embedded && !viewingHistory &&
+    !reCtl?.tailRow && !tr.streaming && shownPending.length === 0 && visibleOutbox.length === 0 &&
+    keptUndelivered.length === 0 && !outgoing && !pendingReply,
+  );
 
   const readEarlierAfterPaint = useEffectEvent(() => {
     const deferred = firstPagePaint.current === "deferred";
@@ -5420,9 +5453,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {sectionScope && <Suspense fallback={null}>
               <AutoFreshSegmentNotice mid={mid} sid={sid} manager={skillManager} scope={sectionScope} history={live.history}
                 tailSeq={tr.items.at(-1)?.seq ?? 0} onSection={setAutoFreshSection}
+                earlierCount={earlierSegmentCount}
                 expanded={foldKey ? !collapsed : undefined}
                 onToggleExpanded={() => {
-                  if (collapsed) setExpandedSession(foldKey);
+                  if (collapsed && foldKey) setSessionFoldChoice({ key: foldKey, mode: "expanded" });
                   else collapse();
                 }}
                 onCollapse={collapse}
@@ -5487,7 +5521,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 )}
               />
             )}
-            {!tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && !displayItems.some((it) => !it.withdrawn) && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
+            {!showFreshSessionEmptyNotice && !tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && !displayItems.some((it) => !it.withdrawn) && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
               <LazyChatEmptyState
                 assistant={assistant}
                 personaName={persona.name}
@@ -5640,6 +5674,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             </ChatContext.Provider>
             </LatestMessageTime.Provider>
             </LiveClockContext.Provider>
+            {showFreshSessionEmptyNotice && section?.renderEmptyNotice(section, Boolean(isDirectionLeader))}
             {/* what is on its way, and failed messages with nothing sent after them, in the order they were written */}
             {!detached && !viewingHistory && [...shownPending.map((p) => ({ at: p.at, el: (
               <div key={p.id} className="flex flex-col gap-3">

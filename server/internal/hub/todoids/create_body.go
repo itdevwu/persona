@@ -1,8 +1,6 @@
-// Package todocreate reads a legacy to-do create's body before the hub relays it: whether it carries images, under the
-// relay's own request-body limit.
-//
-//persona:layer library
-package todocreate
+// This file reads a legacy to-do create's body before the hub relays it: whether it carries images, under the relay's
+// own request-body limit.
+package todoids
 
 import (
 	"bytes"
@@ -21,7 +19,7 @@ import (
 // malformed JSON takes the ordinary validation route. A body over the limit is answered 413 with the hub's too_large
 // code instead of being read whole; any other read error is answered 400. ok is false when the request was answered and
 // must not go on.
-func Check(w http.ResponseWriter, r *http.Request, limit int64) (withImages, ok bool) {
+func CheckCreate(w http.ResponseWriter, r *http.Request, limit int64) (withImages, ok bool) {
 	if r.Body == nil || r.Body == http.NoBody {
 		return false, true
 	}

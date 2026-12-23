@@ -83,6 +83,7 @@ headless web/src/lib/agent-outgoing.ts
 headless web/src/lib/agent-repos-core.ts
 headless web/src/lib/session-list.ts
 headless web/src/lib/session-groups.ts
+headless web/src/lib/session-groups-held.ts
 headless web/src/lib/session-actions.ts
 headless web/src/lib/session-history.ts
 headless web/src/lib/session-review-agent.ts

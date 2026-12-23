@@ -37,7 +37,10 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -77,6 +80,7 @@ class SurfacesRuntime internal constructor(
         onlineWarmupGraceMillis = ONLINE_WARMUP_GRACE_MILLIS,
     )
 
+    private var collectionJob = SupervisorJob(scope.coroutineContext[Job])
     private var started = false
     private val mutableMainChatLivePairing = MutableStateFlow<String?>(null)
 
@@ -89,9 +93,11 @@ class SurfacesRuntime internal constructor(
     @Synchronized fun start() {
         if (started) return
         started = true
+        if (collectionJob.isCancelled) collectionJob = SupervisorJob(scope.coroutineContext[Job])
+        val collectionScope = CoroutineScope(scope.coroutineContext + collectionJob)
         fleet.start()
         ShortcutPublisher.publishFixed(context)
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        collectionScope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
             combine(fleet.state, fleet.paired) { state, paired ->
                 PersonaWidgetRenderSignature.from(paired = paired, state = state)
@@ -103,7 +109,7 @@ class SurfacesRuntime internal constructor(
                     refreshHooks.refreshTile(context)
                 }
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        collectionScope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
             var warmupJob: Job? = null
             var warmupPairing: String? = null
@@ -185,7 +191,7 @@ class SurfacesRuntime internal constructor(
                             if (warmupPairing != activePairing || warmupJob?.isActive != true) {
                                 warmupJob?.cancel()
                                 warmupPairing = activePairing
-                                warmupJob = scope.launch {
+                                warmupJob = launch {
                                     delay(onlineWarmupGraceMillis)
                                     if (isActive &&
                                         fleet.paired.value &&
@@ -222,14 +228,14 @@ class SurfacesRuntime internal constructor(
                     refreshHooks.refreshMainChat(context)
                 }
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        collectionScope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
             fleet.paired
                 .drop(1)
                 .debounce(redrawDebounceMillis)
                 .collect { refreshHooks.refreshAskPersona(context) }
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        collectionScope.launch(start = CoroutineStart.UNDISPATCHED) {
             fleet.settled()
             combine(sessions.sessions, fleet.paired) { list, paired ->
                 if (paired) list.groupBy { GroupKeys.namespaceOf(it.machineId) }.values.flatMap { rows ->
@@ -239,6 +245,20 @@ class SurfacesRuntime internal constructor(
                 .distinctUntilChanged { old, new -> old.map(::label) == new.map(::label) }
                 .collect { ShortcutPublisher.publishRecent(context, it) }
         }
+    }
+
+    @Synchronized fun stop(): List<Job> {
+        val job = collectionJob
+        job.cancel()
+        started = false
+        mutableMainChatLivePairing.value = null
+        return listOfNotNull(job, fleet.stop())
+    }
+
+    /** Drain in-flight background work before the application context is torn down. */
+    fun stopAndAwait(timeoutMillis: Long = 2_000) {
+        val jobs = stop()
+        runBlocking { withTimeoutOrNull(timeoutMillis) { jobs.joinAll() } }
     }
 
     private fun buildMainChatRenderPayload(obs: MainChatObservation): MainChatRenderPayload {
@@ -298,7 +318,7 @@ class SurfacesRuntime internal constructor(
      * so destroying [ConversationWidgetConfigureActivity] cannot cancel the Glance update.
      * Targets the matching widget provider when known, or safely updates both configurable widgets otherwise.
      */
-    fun refreshConfiguredWidget(appWidgetId: Int): Job = scope.launch {
+    @Synchronized fun refreshConfiguredWidget(appWidgetId: Int): Job = scope.launch(collectionJob) {
         when (refreshHooks.resolveWidgetProviderClass(context, appWidgetId)) {
             MainChatWidgetReceiver::class.java.name -> refreshHooks.updateMainChatWidget(context, appWidgetId)
             AskPersonaWidgetReceiver::class.java.name -> refreshHooks.updateAskPersonaWidget(context, appWidgetId)

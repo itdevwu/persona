@@ -964,8 +964,8 @@ describe("a wait says only what is known", () => {
   const line = () => text("[data-task-wait-info]").replace(t("task-wait.details"), "").replace(/\s+/g, " ").trim();
   const box = () => host.querySelector<HTMLElement>("[data-wait-details]");
   const rows = () => [...box()!.children].map((row) => row.textContent);
-  const plan = (key?: string) => ({ plan: { id: "plan", conversation: "conversation-1", state: "started", created_at: "2026-11-17T11:00:00Z",
-    tasks: [{ title: "Example rollout", prompt: "", machine: "m", cwd: "/demo", todo_id: "wait-1", queue: key ? { key, reason: "Waiting" } : undefined }] } }) as unknown as Record<string, TaskPlan>;
+  const plan = (key?: string, blockers = ["todo-check"]) => ({ plan: { id: "plan", conversation: "conversation-1", state: "started", created_at: "2026-11-17T11:00:00Z",
+    tasks: [{ title: "Example rollout", prompt: "", machine: "m", cwd: "/demo", todo_id: "wait-1", queue: key ? { key, reason: "Waiting", blockers } : undefined }] } }) as unknown as Record<string, TaskPlan>;
   const know = (todos: Todo[], plans: Record<string, TaskPlan> = {}, mode = "all") => {
     Object.assign(getState(), { todos, assistant: { auto_supervision_mode: mode, conversations: [] } });
     Object.assign(getFeedState(), { plans });
@@ -1045,20 +1045,35 @@ describe("a wait says only what is known", () => {
   const listed = (blocked_by?: { id: string; title: string }[]) => taskSummaryToTodo({ id: "wait-1", manager: "", title: "Example rollout",
     phase: "waiting", updated_at: "2026-11-17T11:00:00Z", wait: { kind: "dependency", blocked_by } } as unknown as TaskSummary);
 
-  it("promises nothing for one of several things it waits for: the list names one of them", async () => {
-    know([], plan("todo_blockers"));
-    const [first, second] = [{ id: "a", title: "Book the venue" }, { id: "b", title: "Print the badges" }];
-    await act(async () => root.render(<TaskWaitInfo todo={listed([first, second])} />));
-    await toggle();
-    expect(line()).toContain("Book the venue");
-    expect(text("[data-wait-next]")).toMatch(/everything it waits for/);
-    await act(async () => root.unmount());
-    root = createRoot(host);
-    know([], plan());
-    await act(async () => root.render(<TaskWaitInfo todo={listed([first, second])} />));
-    await toggle();
-    expect(text("[data-wait-next]")).toBe(t("task-wait.next_told"));
-    expect(text("[data-wait-next]")).toMatch(/everything it waits for/);
+  it("speaks of everything it waits for, though the list names one, and says nothing once another of them cannot finish", async () => {
+    const both = [{ id: "a", title: "Book the venue" }, { id: "b", title: "Print the badges" }];
+    const [venue, badges] = both.map((task) => other({ ...task, phase: "working" }));
+    for (const [plans, words] of [[plan("todo_blockers", ["a", "b"]), "next_auto"], [plan(), "next_told"]] as const) {
+      know([venue, badges], plans);
+      await act(async () => root.render(<TaskWaitInfo todo={listed(both)} />));
+      await toggle();
+      expect(line()).toContain("Book the venue");
+      expect(text("[data-wait-next]")).toBe(t(`task-wait.${words}`));
+      expect(text("[data-wait-next]")).toMatch(/everything it waits for/);
+      await act(async () => root.unmount());
+      root = createRoot(host);
+    }
+    const said = async (todos: Todo[], queued = ["a", "b"]) => {
+      know(todos, plan("todo_blockers", queued));
+      await act(async () => root.render(<TaskWaitInfo todo={listed(both)} />));
+      if (!box()) await toggle();
+      const words = text("[data-wait-next]");
+      await act(async () => root.unmount());
+      root = createRoot(host);
+      return words;
+    };
+    expect(await said([venue, { ...badges, start_error: "Offline" }])).toBe("");
+    expect(await said([venue])).toBe("");
+    // another manager's task of that id is not the one
+    expect(await said([venue, { ...badges, manager: "release-manager" }])).toBe("");
+    // the second was linked after the task was queued: the plan here does not list it, the task's own row does
+    expect(await said([venue, badges], ["a"])).toBe(t("task-wait.next_auto"));
+    expect(await said([venue, { ...badges, phase: "cancelled", cancelled_at: "2026-11-17T11:30:00Z" }], ["a"])).toBe("");
   });
 
   it("does not call a pull request or a manual check another task: the list says only that something holds it", async () => {

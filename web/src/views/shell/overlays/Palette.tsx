@@ -22,7 +22,7 @@ import { useShownGrouping } from "../../../lib/agents-grouping";
 import { useScope } from "../../../lib/current-assistant";
 import { SESSIONS_LIST_FEATURE } from "../../../lib/session-list";
 import { supportsPagedAgents } from "../../../lib/runtime-list";
-import { SESSIONS_TODO_FEATURE } from "../../../lib/session-groups";
+import { SESSIONS_TODO_FEATURE } from "../../../lib/session-groups-held";
 import { pagedAgentList } from "../../../lib/sidebar-api";
 import { filterAgentList } from "../../../lib/agent-list-filters";
 import { noteArchived } from "../../../lib/agent-archives";

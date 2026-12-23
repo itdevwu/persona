@@ -329,6 +329,8 @@ export interface Todo {
   repo_gate?: TodoRepoGate;
   /** Active persistent blocker edges blocking this to-do, populated only when todos_v2 === true (#16135, #16138). */
   active_blockers?: TodoActiveBlocker[];
+  /** Every task a Core row's wait names, where `wait` keeps the first (lib/todo-domain-wire.ts). Never on the wire. */
+  waits_for?: readonly { id: string }[];
   /** Read-only direct child progress summary on parent goals, populated only when todos_v2 === true (#16432). */
   child_summary?: TodoChildSummary;
 }

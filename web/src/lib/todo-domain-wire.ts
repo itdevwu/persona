@@ -130,6 +130,24 @@ export function coreWaitToTodoWait(wait: CoreTaskWait): TodoWait {
   };
 }
 
+/** What a Core summary and a Core detail give a row alike: the scalars they share with it, a creation time, closed clocks
+ *  from the phase, the plain priority and the wait in the To-dos wait's words, with every task it names. */
+function coreRow(row: TaskSummary): Todo {
+  const { wait } = row;
+  const priority = row.priority === "normal" ? "" : (row.priority ?? undefined);
+  return {
+    ...(row as unknown as Todo),
+    id: row.id,
+    title: row.title,
+    manager: row.manager,
+    created_at: row.created_at ?? row.updated_at,
+    updated_at: row.updated_at,
+    ...phaseLifecycle(row),
+    ...(priority !== undefined ? { priority } : {}),
+    ...(wait ? { wait: coreWaitToTodoWait(wait), waits_for: wait.blocked_by } : {}),
+  };
+}
+
 /**
  * Adapt one narrow Core Task summary to the wide legacy `Todo` row the store/UI cache consumes. TaskSummary overlaps
  * Todo's scalar fields by wire construction (id/manager/title/clocks/due/project/priority/direction/…), so the
@@ -143,18 +161,9 @@ export function taskSummaryToTodo(summary: TaskSummary): Todo {
   if (!summary || typeof summary.id !== "string" || !summary.id) {
     throw new Error("taskSummaryToTodo requires a TaskSummary with an id");
   }
-  const priority = summary.priority === "normal" ? "" : (summary.priority ?? undefined);
   const direction = summary.effective_direction_id?.trim() || "";
   return {
-    ...(summary as unknown as Todo),
-    id: summary.id,
-    title: summary.title,
-    manager: summary.manager,
-    created_at: summary.created_at ?? summary.updated_at,
-    updated_at: summary.updated_at,
-    ...phaseLifecycle(summary),
-    ...(priority !== undefined ? { priority } : {}),
-    ...(summary.wait ? { wait: coreWaitToTodoWait(summary.wait) } : {}),
+    ...coreRow(summary),
     ...(direction ? { origin: direction } : {}),
     ...(summary.phase === "working" && summary.working?.reason === "reviewing" ? { supervision: { supervisor: direction, state: "pending_review" } } : {}),
   };
@@ -244,18 +253,7 @@ export function taskDetailEnrichmentNeeded(summary: Pick<TaskSummary, "phase" | 
  */
 export function taskDetailToTodoRow(detail: TaskDetailRow | undefined | null): Todo | undefined {
   if (!detail || typeof detail.id !== "string" || !detail.id) return undefined;
-  const priority = detail.priority === "normal" ? "" : (detail.priority ?? undefined);
-  return {
-    ...(detail as unknown as Todo),
-    id: detail.id,
-    title: detail.title,
-    manager: detail.manager,
-    created_at: detail.created_at ?? detail.updated_at,
-    updated_at: detail.updated_at,
-    ...phaseLifecycle(detail as unknown as TaskSummary),
-    ...(priority !== undefined ? { priority } : {}),
-    ...(detail.wait ? { wait: coreWaitToTodoWait(detail.wait) } : {}),
-  };
+  return coreRow(detail as unknown as TaskSummary);
 }
 
 /**

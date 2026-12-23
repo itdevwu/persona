@@ -314,16 +314,3 @@ func TestBashAliases(t *testing.T) {
 		t.Fatalf("got %q, want %q", got, want)
 	}
 }
-
-func TestPasswdShell(t *testing.T) {
-	passwd := "root:x:0:0:root:/root:/bin/bash\nme:x:501:20::/Users/me:/bin/zsh\n# comment\n"
-	if s := passwdShell(passwd, 0); s != "bash" {
-		t.Errorf("uid 0: %q", s)
-	}
-	if s := passwdShell(passwd, 501); s != "zsh" {
-		t.Errorf("uid 501: %q", s)
-	}
-	if s := passwdShell(passwd, 7); s != "" {
-		t.Errorf("uid 7: %q", s)
-	}
-}

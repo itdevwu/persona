@@ -29,6 +29,7 @@ type Tracker struct {
 
 type session struct {
 	armed          bool
+	expiry         *time.Timer
 	startedAt      time.Time
 	send           *Timing // the armed turn's send, which its first token is marked on (nil: none)
 	awaitingItemID string
@@ -42,7 +43,20 @@ type session struct {
 	boundOrder     []string
 }
 
-func (t *Tracker) entryLocked(key [2]string, now time.Time) *session {
+// takeLocked gives one observer ownership of the outcome. Log after unlocking.
+func (st *session) takeLocked() *Timing {
+	if st.expiry != nil {
+		st.expiry.Stop()
+		st.expiry = nil
+	}
+	send := st.send
+	st.send = nil
+	st.armed = false
+	return send
+}
+
+func (t *Tracker) entryLocked(key [2]string, now time.Time) (*session, *Timing) {
+	var evicted *Timing
 	if t.sessions == nil {
 		t.sessions = map[[2]string]*session{}
 	}
@@ -58,6 +72,7 @@ func (t *Tracker) entryLocked(key [2]string, now time.Time) *session {
 				}
 			}
 			if hasOldest {
+				evicted = t.sessions[oldestKey].takeLocked()
 				delete(t.sessions, oldestKey)
 			}
 		}
@@ -65,7 +80,7 @@ func (t *Tracker) entryLocked(key [2]string, now time.Time) *session {
 		t.sessions[key] = st
 	}
 	st.touchedAt = now
-	return st
+	return st, evicted
 }
 
 // Turn is a send handed to a node's session, as the tracker follows it to its first token (Dispatch).
@@ -90,8 +105,11 @@ func (t *Tracker) Dispatch(ctx context.Context, machineID, sessionID string) Tur
 // Returned marks that the node returned, ok or not.
 func (u Turn) Returned(ok bool) { u.send.Mark("node_returned", ok) }
 
-// Disarm takes the arming back: nothing was typed, or the turn was queued behind another.
+// Disarm releases a canceled turn.
 func (u Turn) Disarm() { u.tracker.Disarm(u.machine, u.session, u.at) }
+
+// Queued releases a turn held for later delivery.
+func (u Turn) Queued() { u.tracker.disarm(u.machine, u.session, u.at, "queued") }
 
 // Delta is a streamed delta of text seen at now on a session: its first token if the session's turn is armed.
 func (t *Tracker) Delta(machineID, sessionID, text string, now time.Time) {
@@ -112,19 +130,47 @@ func (t *Tracker) arm(machineID, sessionID string, startedAt time.Time, send *Ti
 		return
 	}
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	st := t.entryLocked([2]string{machineID, sessionID}, startedAt)
+	st, evicted := t.entryLocked([2]string{machineID, sessionID}, startedAt)
+	replaced := st.takeLocked()
+	if send != nil {
+		// Match the maximum lifetime of a send in telemetry.
+		st.expiry = time.AfterFunc(10*time.Minute, func() { t.finish(machineID, sessionID, startedAt, "timeout") })
+	}
 	st.armed = true
 	st.startedAt = startedAt
 	st.send = send
 	st.awaitingItemID = ""
 	st.pendingReady = false
+	t.mu.Unlock()
+	evicted.missing("evicted")
+	replaced.missing("superseded")
+}
+
+// Completed closes a turn on the node's stop event, never on the dispatch acknowledgment.
+func (t *Tracker) Completed(machineID, sessionID string) {
+	t.finish(machineID, sessionID, time.Time{}, "completed_without_stream")
+}
+
+func (t *Tracker) finish(machineID, sessionID string, at time.Time, reason string) {
+	t.mu.Lock()
+	var send *Timing
+	if st := t.sessions[[2]string{machineID, sessionID}]; st != nil && st.armed && (at.IsZero() || st.startedAt.Equal(at)) {
+		send = st.takeLocked()
+	}
+	t.mu.Unlock()
+	send.missing(reason)
 }
 
 // Disarm cancels an armed turn (plus any pending or fallback-bound measurement captured for that
 // exact dispatch timestamp) when session.send definitively failed before typing or was queued behind
 // another turn.
 func (t *Tracker) Disarm(machineID, sessionID string, startedAt time.Time) {
+	t.disarm(machineID, sessionID, startedAt, "canceled")
+}
+
+func (t *Tracker) disarm(machineID, sessionID string, startedAt time.Time, reason string) {
+	var send *Timing
+	defer func() { send.missing(reason) }()
 	if t == nil || machineID == "" || sessionID == "" || startedAt.IsZero() {
 		return
 	}
@@ -135,10 +181,9 @@ func (t *Tracker) Disarm(machineID, sessionID string, startedAt time.Time) {
 		return
 	}
 	if st.armed && st.startedAt.Equal(startedAt) {
-		st.armed = false
+		send = st.takeLocked()
 		st.startedAt = time.Time{}
 		st.awaitingItemID = ""
-		st.send = nil
 	}
 	if st.pendingReady && st.pendingStart.Equal(startedAt) {
 		st.pendingReady = false
@@ -157,7 +202,7 @@ func (t *Tracker) Disarm(machineID, sessionID string, startedAt time.Time) {
 func (t *Tracker) FirstToken(machineID, sessionID string, now time.Time) (int64, bool) {
 	ms, ok, send := t.firstToken(machineID, sessionID, now)
 	if ok {
-		send.Mark("first_token", true)
+		send.mark("first_token", true, " source=streaming")
 	}
 	return ms, ok
 }
@@ -172,14 +217,12 @@ func (t *Tracker) firstToken(machineID, sessionID string, now time.Time) (int64,
 	if st == nil || !st.armed {
 		return 0, false, nil
 	}
-	st.armed = false
-	send := st.send
-	st.send = nil
 	ms := now.Sub(st.startedAt).Milliseconds()
 	if ms < 0 {
 		st.awaitingItemID = ""
 		return 0, false, nil
 	}
+	send := st.takeLocked()
 	telemetry.FirstToken(ms)
 	st.touchedAt = now
 	// If the turn's first assistant item already arrived before this delta, bind it immediately so
@@ -263,6 +306,8 @@ func (t *Tracker) Annotate(machineID, sessionID string, items []proto.Item, allo
 	if t == nil || machineID == "" || sessionID == "" || len(items) == 0 {
 		return false
 	}
+	var native *Timing
+	defer func() { native.mark("first_token", true, " source=native") }()
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	st := t.sessions[[2]string{machineID, sessionID}]
@@ -284,9 +329,8 @@ func (t *Tracker) Annotate(machineID, sessionID string, items []proto.Item, allo
 						st.pendingReady = false
 					}
 					if st.armed && (it.TS.IsZero() || st.startedAt.IsZero() || !it.TS.Before(st.startedAt.Add(-timestampSlack))) {
-						st.armed = false
+						native = st.takeLocked()
 						st.awaitingItemID = ""
-						st.send = nil
 					}
 				}
 			}

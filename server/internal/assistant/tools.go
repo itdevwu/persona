@@ -3124,7 +3124,7 @@ var healthToolNames = []string{healthhost.Tool, healthhost.StrengthTool}
 // healthTools are advertised only to callers whose Health space is known from
 // the session snapshot or the node's attested caller directory.
 func (s *Service) healthTools(ctx context.Context, machine, session string) []proto.Tool {
-	if !s.healthOn() || s.agentCallerSpace(ctx, machine, session) != SpaceHealth {
+	if !s.legacyHealthOn() || s.agentCallerSpace(ctx, machine, session) != SpaceHealth {
 		return nil
 	}
 	return localizedMCPTools(toolsNamed(healthToolNames), s.toolLanguage(ctx))

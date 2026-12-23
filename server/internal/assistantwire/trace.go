@@ -98,6 +98,9 @@ type TraceSourceStatus struct {
 	Outcome   TraceSourceOutcome `json:"outcome"`
 	SpanCount int                `json:"span_count,omitempty"`
 	Detail    string             `json:"detail,omitempty"`
+	// Process-wide coverage, including exceptional spans retained after wraparound.
+	EarliestRetainedAt *time.Time `json:"earliest_retained_at,omitempty"`
+	EvictedCount       uint64     `json:"evicted_count,omitempty"`
 }
 
 // TraceQueryResult is returned by MethodDebugTraceQuery and GET /api/v1/hub/traces[/{id}].

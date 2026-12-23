@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/nwverse/persona/server/internal/hub/push"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/webpush"
@@ -36,52 +37,32 @@ const (
 	webPushTTL = notifyRingMaxAge
 	// webPushSubject is the VAPID sub claim, where a push service may reach the sender: the project, never the user.
 	webPushSubject = "https://github.com/nwverse/persona"
-	// webPushBrowserMax bounds the browser's name a page gives ("Chrome on macOS").
-	webPushBrowserMax = 64
 	// webPushErrorMax bounds what a push service's answer is kept as.
 	webPushErrorMax = 200
 	// webPushTimeout bounds one POST to a push service.
 	webPushTimeout = 15 * time.Second
 )
 
-// webSub is one browser's subscription. Device is the browser's notification device id (its prefs, web lib/notify.ts
-// deviceId); Credential the device token that made it (revoking it drops the subscription); Key the VAPID public key
-// it was made with.
-type webSub struct {
-	Device     string    `json:"device"`
-	Credential string    `json:"credential,omitempty"`
-	Endpoint   string    `json:"endpoint"`
-	P256DH     string    `json:"p256dh"`
-	Auth       string    `json:"auth"`
-	Key        string    `json:"key"`
-	Locale     string    `json:"locale,omitempty"`
-	Features   []string  `json:"features,omitempty"`
-	Browser    string    `json:"browser,omitempty"`
-	CreatedAt  time.Time `json:"created_at"`
-	UpdatedAt  time.Time `json:"updated_at"`
-}
+// webSub is one browser's subscription. Its wire shape lives in hub/push beside the HTTP routes.
+type webSub = push.Subscription
 
-func (s webSub) subscription() webpush.Subscription {
+func webSubSubscription(s webSub) webpush.Subscription {
 	return webpush.Subscription{Endpoint: s.Endpoint, P256DH: s.P256DH, Auth: s.Auth}
 }
 
-func (s webSub) sameRegistration(other webSub) bool {
+func sameWebRegistration(s, other webSub) bool {
 	return s.UpdatedAt.Equal(other.UpdatedAt) && s.Credential == other.Credential &&
-		s.subscription() == other.subscription() && s.Key == other.Key
+		webSubSubscription(s) == webSubSubscription(other) && s.Key == other.Key
 }
 
 func (w *webPusher) currentLocked(s webSub) bool {
 	cur, ok := w.subs[s.Device]
-	return ok && cur.sameRegistration(s) && !w.isRevoked(s.Credential)
+	return ok && sameWebRegistration(cur, s) && !w.isRevoked(s.Credential)
 }
 
-// webDelivery is how the last push to a browser went; in memory, as a phone's pushFailure is.
-type webDelivery struct {
-	OKAt     *time.Time `json:"last_ok_at,omitempty"`
-	FailedAt *time.Time `json:"failed_at,omitempty"`
-	Status   int        `json:"status,omitempty"`
-	Error    string     `json:"error,omitempty"`
-}
+// webDelivery is how the last push to a browser went; in memory, as a phone's pushFailure is. The JSON shape lives
+// in hub/push beside the routes that answer it.
+type webDelivery = push.Delivery
 
 // webPushSubscription identifies one subscription's delivery queue. An endpoint rotation is a new queue: an old push
 // service that is slow or no longer answers cannot hold up the browser's replacement endpoint.
@@ -434,7 +415,7 @@ func (w *webPusher) forgetIfCurrent(s webSub) {
 	dropped := false
 	_ = w.save(func(next map[string]webSub) bool {
 		cur, ok := next[s.Device]
-		if dropped = ok && cur.sameRegistration(s); dropped {
+		if dropped = ok && sameWebRegistration(cur, s); dropped {
 			delete(next, s.Device)
 		}
 		return dropped
@@ -458,7 +439,7 @@ func (w *webPusher) delivery(device string) webDelivery {
 func (w *webPusher) noted(s webSub, status int, err error) {
 	at := w.now().UTC()
 	w.mu.Lock()
-	if cur, ok := w.subs[s.Device]; ok && cur.sameRegistration(s) {
+	if cur, ok := w.subs[s.Device]; ok && sameWebRegistration(cur, s) {
 		d := w.last[s.Device]
 		if err == nil {
 			d.OKAt, d.FailedAt, d.Status, d.Error = &at, nil, status, ""
@@ -533,7 +514,7 @@ func (w *webPusher) postOnce(ctx context.Context, s webSub, keys webpush.Keys, p
 	if _, err := w.check(s.Endpoint); err != nil {
 		return -1, err // not a status: an endpoint refused is not tried again
 	}
-	req, err := webpush.NewRequest(ctx, s.subscription(), keys, webPushSubject, plaintext, m, w.now())
+	req, err := webpush.NewRequest(ctx, webSubSubscription(s), keys, webPushSubject, plaintext, m, w.now())
 	if err != nil {
 		return -1, err
 	}

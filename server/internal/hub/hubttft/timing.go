@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/causaltrace"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/telemetry"
 )
@@ -15,10 +16,11 @@ import (
 // spans. Telemetry tells sends apart by the Timing itself, so every send is traced, with a client message id or not,
 // and nothing of it leaves the process for that. A nil Timing marks nothing.
 type Timing struct {
-	log   *log.Logger
-	id    string
-	start time.Time // when the hub received the message, a client operation's at its admission: latencies count from it
-	sent  time.Time // when the send handler took the message: what delivery recovery compares transcript lines with
+	log     *log.Logger
+	id      string
+	traceID string
+	start   time.Time // when the hub received the message, a client operation's at its admission: latencies count from it
+	sent    time.Time // when the send handler took the message: what delivery recovery compares transcript lines with
 	// origin: the request that brought the message, whose trace the send's spans join when the hub continued its
 	// caller's (telemetry.Request), and id
 	origin telemetry.SendOrigin
@@ -32,12 +34,29 @@ func NewTiming(log *log.Logger, id string, start time.Time) *Timing {
 
 // Mark notes that the send reached phase, ok or not, with the time since its start: in the log, and to telemetry.
 func (t *Timing) Mark(phase string, ok bool) {
+	t.mark(phase, ok, "")
+}
+
+func (t *Timing) missing(reason string) {
+	if t != nil && t.log != nil {
+		t.writePhase("first_token_missing", false, time.Since(t.start), " reason="+reason)
+	}
+}
+
+func (t *Timing) writePhase(phase string, ok bool, elapsed time.Duration, detail string) {
+	if t.traceID != "" {
+		detail += " trace_id=" + t.traceID
+	}
+	t.log.Printf("send_timing trace=%s phase=%s elapsed_ms=%d ok=%t%s", t.id, phase, elapsed.Milliseconds(), ok, detail)
+}
+
+func (t *Timing) mark(phase string, ok bool, detail string) {
 	if t == nil {
 		return
 	}
 	elapsed := time.Since(t.start)
 	if t.log != nil {
-		t.log.Printf("send_timing trace=%s phase=%s elapsed_ms=%d ok=%t", t.id, phase, elapsed.Milliseconds(), ok)
+		t.writePhase(phase, ok, elapsed, detail)
 	}
 	telemetry.SendPhase(t, t.origin, phase, elapsed, ok)
 }
@@ -60,6 +79,7 @@ func Begin(r *http.Request, log *log.Logger, id string, start time.Time) (*Timin
 		return t, r
 	}
 	t := NewTiming(log, id, start)
+	t.traceID = causaltrace.TraceIDOf(r.Context())
 	t.origin = telemetry.SendFrom(r.Context(), id)
 	return t, r.WithContext(WithTiming(r.Context(), t))
 }

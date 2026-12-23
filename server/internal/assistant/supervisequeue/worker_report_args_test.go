@@ -54,6 +54,8 @@ func TestWorkerReportFindingsAdmission(t *testing.T) {
 	}{
 		{"done omitted", `"kind":"done"`, false, false},
 		{"done null", `"kind":"done","findings":null`, false, false},
+		{"done with empty findings", `"kind":"done","findings":[]`, true, false},
+		{"blocked with empty findings", `"kind":"blocked","findings":[]`, true, false},
 		{"done declares no findings", `"kind":"done","findings":[],"handoff_receipt":{}`, true, false},
 		{"blocked with findings", `"kind":"blocked","findings":[{"id":"finding-1"}],"handoff_receipt":{}`, true, false},
 		{"progress with empty findings", `"kind":"progress","findings":[]`, false, false},

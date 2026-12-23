@@ -1,4 +1,4 @@
-package machineid
+package machinecards
 
 import (
 	"regexp"

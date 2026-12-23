@@ -63,19 +63,6 @@ func TestHealthReportsPairRecordsNewestFirst(t *testing.T) {
 	}
 }
 
-func TestHealthReportTitle(t *testing.T) {
-	for name, want := range map[string]string{
-		"2026 体检报告-20261106-093000.pdf":   "2026 体检报告",
-		"2026 体检报告-20261106-093000-2.pdf": "2026 体检报告",
-		"-20261106-093000.pdf":            "-20261106-093000",
-		"血常规.png":                         "血常规",
-	} {
-		if got := healthReportTitle(name); got != want {
-			t.Errorf("%s: %q, want %q", name, got, want)
-		}
-	}
-}
-
 func TestDeleteHealthReportTakesItsRecord(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "reports")
 	writeReports(t, dir, "a.pdf", "a.md", "b.pdf", "c.pdf", "c.png", "c.md")

@@ -26,6 +26,7 @@ import (
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 const (
@@ -391,7 +392,7 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 
 	protoErr := IsProtocolError(obs.errCode, obs.errClass, obs.errText)
 	hasError := protoErr || obs.errCode != "" || obs.errClass != "" || obs.errText != ""
-	toolLoop, toolReason, toolStreak, hasDiff, hasMutating := inspectItems(e, obs.items, obs.hasDiff)
+	toolLoop, toolReason, toolStreak, hasOutput, hasMutating := inspectItems(e, obs.items, obs.hasDiff)
 	if obs.hasDiff {
 		resetToolLoop(e)
 		toolLoop, toolReason, toolStreak = false, "", 0
@@ -417,9 +418,10 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 	if toolLoop && sig.IsZero() {
 		sig, reason, streak, freshSignal = SignalToolLoop, toolReason, toolStreak, true
 	}
+	zeroExempt := !obs.actor.IsWorker() || obs.readOnly || hasOutput
 	if !hasError {
 		switch {
-		case !obs.actor.IsWorker() || obs.readOnly || hasDiff || hasMutating:
+		case zeroExempt || hasMutating:
 			e.zeroProgress = 0
 		case obs.skipZeroProgress:
 		default:
@@ -440,10 +442,10 @@ func (t *Tracker) Observe(obs TurnObservation) Result {
 		if mode.IsEnforce() && !e.noticeEmitted {
 			e.noticeEmitted, emitNotice = true, true
 		}
-	} else if !e.activeSignal.IsZero() && (hasDiff || hasMutating ||
+	} else if !e.activeSignal.IsZero() && (hasMutating ||
 		(!protoErr && e.activeSignal == SignalProtocolError) ||
 		(!hasError && !toolLoop && e.activeSignal == SignalToolLoop) ||
-		(!hasError && (!obs.actor.IsWorker() || obs.readOnly) && e.activeSignal == SignalZeroProgress)) {
+		(!hasError && zeroExempt && e.activeSignal == SignalZeroProgress)) {
 		e.activeSignal, e.activeReason, e.triggeredAt, e.noticeEmitted = SignalNone, "", time.Time{}, false
 	}
 
@@ -484,20 +486,23 @@ func resetToolLoop(e *sessionEntry) {
 	e.lastToolHash, e.consecToolCalls, e.toolWindow = "", 0, e.toolWindow[:0]
 }
 
-func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped bool, reason string, streak int, hasDiff, hasMutating bool) {
-	hasDiff, hasMutating = callerDiff, callerDiff
+func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped bool, reason string, streak int, hasOutput, hasMutating bool) {
+	hasMutating = callerDiff
 	erroredTool := map[string]bool{}
 	for _, it := range items {
-		if it.Kind == proto.KindToolResult && it.ToolUseID != "" &&
-			(it.IsError || (it.Outcome != nil && it.Outcome.Status != "" && it.Outcome.Status != proto.OutcomeOK)) {
-			erroredTool[it.ToolUseID] = true
+		if it.Kind == proto.KindToolResult && it.ToolUseID != "" {
+			erroredTool[it.ToolUseID] = erroredTool[it.ToolUseID] || it.IsError || (it.Outcome != nil && it.Outcome.Status != "" && it.Outcome.Status != proto.OutcomeOK)
 		}
 	}
 	for _, it := range items {
 		switch {
+		case it.Kind == proto.KindText && it.Role == "assistant" && !it.Narration && !it.IsError && !it.CodexHeartbeatQuiet && it.ModelRefusal == nil:
+			if strings.TrimSpace(it.Text) != "" && !transcript.ReplyPlaceholder(it.Text) {
+				hasOutput = true
+			}
 		case it.Kind == proto.KindFold && it.Fold != nil:
 			if len(it.Fold.Changes) > 0 {
-				hasDiff, hasMutating = true, true
+				hasMutating = true
 				resetToolLoop(e)
 				looped, reason, streak = false, "", 0
 			} else if it.Fold.Errors == 0 && slices.ContainsFunc(it.Fold.ToolNames, isMutatingTool) {
@@ -506,12 +511,17 @@ func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped 
 				looped, reason, streak = false, "", 0
 			}
 		case it.Kind == proto.KindToolResult && !it.IsError && outcomeHasDiff(it.Outcome):
-			hasDiff, hasMutating = true, true
+			hasMutating = true
 			resetToolLoop(e)
 			looped, reason, streak = false, "", 0
 		case it.Kind == proto.KindToolUse:
 			hash := CanonicalToolHash(it.ToolName, it.ToolInput)
-			if isMutatingTool(it.ToolName) && !erroredTool[it.ToolUseID] {
+			failed, completed := erroredTool[it.ToolUseID]
+			if completed && !failed && !hasOutput {
+				name, _ := transcript.PersonaToolCall(it)
+				hasOutput = name == "report_to_supervisor"
+			}
+			if isMutatingTool(it.ToolName) && !failed {
 				hasMutating = true
 				// A distinct successful mutating edit breaks prior read/test polling loops while identical repeated edits still trip SignalToolLoop.
 				if hash != e.lastToolHash && countInSlice(e.toolWindow, hash) == 0 {
@@ -541,7 +551,7 @@ func inspectItems(e *sessionEntry, items []proto.Item, callerDiff bool) (looped 
 			}
 		}
 	}
-	return looped, reason, streak, hasDiff, hasMutating
+	return looped, reason, streak, hasOutput, hasMutating
 }
 
 func outcomeHasDiff(o *proto.ToolOutcome) bool {

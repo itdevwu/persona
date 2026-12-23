@@ -1,8 +1,6 @@
-// Package machineid makes the id of a computer the hub adds from what it is called: the name the admin page or a
-// computer's code gives, or an ssh computer's host.
-//
-//persona:layer library
-package machineid
+// This file makes the id of a computer the hub adds from what it is called: the name the admin page or a computer's
+// code gives, or an ssh computer's host.
+package machinecards
 
 import "strings"
 

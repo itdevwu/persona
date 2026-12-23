@@ -40,6 +40,11 @@ class ErrorReporting(
 ) {
     private val queue = ErrorReportQueue(File(context.filesDir, "error-reports"), localCopy = localCopy)
     private val sender = ErrorReportSender(queue)
+    private class CrashHandlerRegistration(
+        val installed: Thread.UncaughtExceptionHandler,
+        val previous: Thread.UncaughtExceptionHandler?,
+    )
+    private var crashHandler: CrashHandlerRegistration? = null
     private val prefs by lazy { context.getSharedPreferences("error-reports", Context.MODE_PRIVATE) }
     private val builder by lazy {
         val info = runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
@@ -52,11 +57,12 @@ class ErrorReporting(
     }
 
     /** Installs the crash handler; call first thing in `Application.onCreate`. */
-    fun installCrashHandler() {
+    @Synchronized fun installCrashHandler() {
+        if (crashHandler != null) return
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         // Built now, not in the dying process: the package lookup is a binder call.
         val builder = builder
-        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+        val installed = Thread.UncaughtExceptionHandler { thread, error ->
             try {
                 val now = System.currentTimeMillis()
                 val report = builder.fromThrowable(
@@ -76,6 +82,16 @@ class ErrorReporting(
                 kotlin.system.exitProcess(10)
             }
         }
+        Thread.setDefaultUncaughtExceptionHandler(installed)
+        crashHandler = CrashHandlerRegistration(installed, previous)
+    }
+
+    @Synchronized internal fun uninstallCrashHandler() {
+        val registration = crashHandler ?: return
+        if (Thread.getDefaultUncaughtExceptionHandler() === registration.installed) {
+            Thread.setDefaultUncaughtExceptionHandler(registration.previous)
+        }
+        crashHandler = null
     }
 
     /**

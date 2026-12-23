@@ -436,6 +436,8 @@ export function useWorkbenchPersistence(
         skipUndo?: boolean;
         skipOptimistic?: boolean;
         undoLabel?: string;
+        /** Called after each successful batch with the total operations committed so far by this call. */
+        onBatchCommitted?: (committedOperations: number) => void;
       },
     ): Promise<PublicPlacementPatchResult | null> => {
       if (!operations.length) return null;
@@ -483,6 +485,7 @@ export function useWorkbenchPersistence(
         const batches = chunkPlacementOperations(operations);
         let patchBase = snapshot;
         let result: PublicPlacementPatchResult | null = null;
+        let committedOperations = 0;
         for (let batchIndex = 0; batchIndex < batches.length; batchIndex++) {
           result = await patchPublicUIPlacements({
             base: patchBase,
@@ -491,7 +494,10 @@ export function useWorkbenchPersistence(
             presetId: opts?.presetId,
             operations: batches[batchIndex]!,
           });
-          if (result.status !== "saved" || batchIndex === batches.length - 1) break;
+          if (result.status !== "saved") break;
+          committedOperations += batches[batchIndex]!.length;
+          opts?.onBatchCommitted?.(committedOperations);
+          if (batchIndex === batches.length - 1) break;
           patchBase = {
             ...patchBase,
             layout: { ...patchBase.layout, revision: result.revision },

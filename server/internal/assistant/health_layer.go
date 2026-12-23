@@ -24,75 +24,68 @@ import (
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
 
-// The Health module (internal/modules/health, docs/architecture/core-and-modules.md "Health"): intake, reminders,
-// pages, legacy water import and the health tools. The core reaches it only through internal/healthhost; s.healthMod
-// is nil when the module is absent or off, and then no module business route, capability, tool or reminder runs. The
-// host-owned read-only history entry (healthhistory) stays mounted; the Health space (health.go) stays in the core.
-//
-// This file's seams are the only places that read s.healthMod: every core ask of the module (Routes, Tool,
-// ReminderLoop, CardAction, Items, WorkoutReceived, WorkoutReport) goes through one of them, each a stable no-op or
-// error without a layer, so health.go and assistant/workouts never reach into the module directly.
-
+// The compiled Health module is reached only through healthhost; authority gates keep CLAIMED from reviving it.
 func (s *Service) healthRoutes(catalogDir string) {
 	healthhistory.Routes(s.handle, func() any { return s.store() })
 	if l, ok := healthhost.New(s.moduleSwitch, healthHost{s: s, catalogDir: catalogDir}); ok {
 		s.healthMod = l
-		l.Routes(s.handle)
+		l.Routes(healthhost.GateLegacyRoutes(s.handle, s.legacyHealthOn))
 	}
 }
 
 var errHealthDisabled = spacework.ErrHealthDisabled
 
-func (s *Service) healthOn() bool { return s.healthMod != nil }
+func (s *Service) healthProjection(ctx context.Context, force bool) healthhost.Projection {
+	return s.moduleChanges.HealthProjection(ctx, s.healthMod != nil, s.ext, s.currentStore(), force)
+}
+
+// healthOn controls feature visibility; legacyHealthOn admits compiled-module business calls only in LEGACY.
+func (s *Service) healthOn() bool { return s.healthProjection(context.Background(), false).Feature }
+func (s *Service) legacyHealthOn() bool {
+	return s.healthMod != nil && s.healthProjection(context.Background(), false).Legacy
+}
 func (s *Service) healthWriteDisabled(ctx context.Context, machine, sid string) bool {
 	return spacework.HealthWriteDisabled(ctx, s.healthOn(), machine, sid, s.session, s.selfSpace, s.readNotedSpaces)
 }
 func (s *Service) healthReminders(ctx context.Context) {
-	if s.healthMod != nil {
+	if s.legacyHealthOn() {
 		s.healthMod.ReminderLoop(ctx)
 	}
 }
 func (s *Service) healthTool(ctx context.Context, call healthhost.ToolCall) (string, error) {
-	if s.healthMod == nil {
+	if !s.legacyHealthOn() {
 		return "", errors.New("unknown tool " + call.Name)
 	}
 	return s.healthMod.Tool(ctx, call)
 }
 
-// healthItems returns the owner's added health items. present is false without a layer, so the health space's prompt
-// leaves every item flag off and mentions no health_intake tooling; the module's read failure is returned as err, and
-// the caller keeps the flags off then too.
 func (s *Service) healthItems(ctx context.Context) (items []string, present bool, err error) {
-	if s.healthMod == nil {
+	if !s.legacyHealthOn() {
 		return nil, false, nil
 	}
 	items, err = s.healthMod.Items(ctx)
 	return items, true, err
 }
 
-// healthWorkoutReceived enriches a workout through the module; without a layer it is a no-op. The upload route is
-// mounted only with the module, so an absent or disabled module accepts no new workouts.
 func (s *Service) healthWorkoutReceived(ctx context.Context, w assistantwire.StrengthWorkout) error {
 	if s.healthMod == nil {
 		return nil
 	}
+	if !s.legacyHealthOn() {
+		return errHealthDisabled
+	}
 	return s.healthMod.WorkoutReceived(ctx, w)
 }
 
-// healthWorkoutReport is the module's assembled strength report prompt for a workout. Without a layer ok is false, so
-// the workout task keeps its stored generic report instead of a module-built one.
 func (s *Service) healthWorkoutReport(ctx context.Context, id, language string) (assistantwire.StrengthReportPrompt, bool, error) {
-	if s.healthMod == nil {
+	if !s.legacyHealthOn() {
 		return assistantwire.StrengthReportPrompt{}, false, nil
 	}
 	return s.healthMod.WorkoutReport(ctx, id, language)
 }
 
 func withHealth(caps []string, svc *Service) []string {
-	on := healthhost.InBuild(moduleswitch.Set{})
-	if svc != nil {
-		on = svc.healthOn()
-	}
+	on := svc != nil && svc.healthOn() || svc == nil && healthhost.InBuild(moduleswitch.Set{})
 	return spacework.FilterHealthCapabilities(caps, on)
 }
 
@@ -157,7 +150,7 @@ func (s *Service) healthStrengthAtlasView(v Settings) *bool {
 	return &on
 }
 func (s *Service) healthStrengthAtlasChanged(ctx context.Context) {
-	if s.healthMod != nil {
+	if s.legacyHealthOn() {
 		s.healthMod.StrengthAtlasChanged(ctx)
 	}
 }
@@ -204,7 +197,7 @@ func (h healthHost) PageLink(ctx context.Context, ui, state string) string {
 
 // healthCardAction never enters the generic action outbox or starts an assistant turn.
 func (s *Service) healthCardAction(w http.ResponseWriter, r *http.Request, st views.ViewActionStore, conversation, key string, in views.ViewActionInput) {
-	if s.healthMod == nil {
+	if !s.legacyHealthOn() {
 		apierr.WriteBody(w, http.StatusNotFound, apierr.Body(http.StatusNotFound, "not_found", i18n.Err("assistant-health_strength.unavailable")))
 		return
 	}

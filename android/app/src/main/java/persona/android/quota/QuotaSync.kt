@@ -39,7 +39,7 @@ internal class QuotaSync(private val app: PersonaApp) {
     private val last = mutableMapOf<String, Long>()
 
     fun start() {
-        app.scope.launch(Dispatchers.IO) {
+        app.backgroundScope.launch(Dispatchers.IO) {
             app.runtime.settled()
             app.runtime.groups.collect { redraw() }
         }
@@ -62,7 +62,7 @@ internal class QuotaSync(private val app: PersonaApp) {
     }
 
     fun demoChanged() {
-        app.scope.launch(Dispatchers.IO) { redraw(refreshDemo = true) }
+        app.backgroundScope.launch(Dispatchers.IO) { redraw(refreshDemo = true) }
     }
 
     suspend fun nextPage(turn: PageTurn) {

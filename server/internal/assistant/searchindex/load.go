@@ -25,6 +25,7 @@ const (
 	searchMaxChunkItems          = 300                    // items per bounded write transaction
 	searchVerifyRowsStep         = 400                    // stored/source rows compared per verification step
 	searchVerifyPagesStep        = 4                      // source pages fetched per verification step
+	searchVerifyMaxBytes         = 4 << 20                // 4 MiB global heap cap across resumable verifyState checkpoints
 	searchIncrementalPagesPerRun = 32                     // pages one incremental read may fetch before yielding its budget
 )
 

@@ -9,8 +9,27 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/healthhost"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
+
+// SetPublish installs the runtime publisher after the Service has allocated its module state.
+func (changes *ModuleChanges) SetPublish(publish func(context.Context, ModuleSwitch) error) {
+	changes.publish = publish
+}
+
+// HealthProjection resolves Health ownership and trusted installation state through the manager-owned projector.
+func (changes *ModuleChanges) HealthProjection(ctx context.Context, legacy bool, ext, store any, force bool) healthhost.Projection {
+	if changes == nil {
+		return healthhost.ProjectProvider(healthhost.ProviderStatus{Authority: healthhost.AuthorityLegacy}, legacy)
+	}
+	source, _ := ext.(healthhost.ProviderSource)
+	authority, _ := store.(healthhost.Authority)
+	return changes.health.Project(ctx, legacy, source, authority, force)
+}
+
+// InvalidateHealthProjection makes the next health gate reread ownership after an extension change.
+func (changes *ModuleChanges) InvalidateHealthProjection() { changes.health.Invalidate() }
 
 type ModuleSnapshot interface {
 	Kernel() *kernel.Kernel

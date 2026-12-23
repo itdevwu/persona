@@ -4,10 +4,12 @@ import { Icon } from "../../ui/icons";
 import { t } from "../../i18n";
 import { ApiError } from "../../lib/api";
 import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
+import { clock } from "../../lib/format";
 import { sameManager } from "../../lib/manager-choice";
 import { conversationSwitchState, sharedConversationSwitchState, type FreshSessionBoundary } from "../../lib/conversation-switch";
 import type { DisplayLine } from "../../lib/feed";
 import { listenSession } from "../../lib/store";
+import { MEANINGFUL_SINCE_MS } from "../../lib/times";
 import type { ChatLine } from "../../lib/turns";
 
 const retryDelays = [2_000, 4_000, 8_000, 16_000] as const;
@@ -21,21 +23,29 @@ export type AutoFreshSection = SectionBoundary & {
   pending: boolean;
   insertDivider: typeof insertDivider;
   shouldShowCollapseEarlierPill: typeof shouldShowCollapseEarlierPill;
+  renderEmptyNotice: typeof renderEmptyNotice;
 };
 
 function sectionBoundaryId(boundary: Pick<SectionBoundary, "ordinal">): string {
   return `fresh-section:${boundary.ordinal}`;
 }
 
-function SectionDivider({ ordinal, kind, pending, isManual, onCollapse }: SectionBoundary & {
+function formatBoundaryTime(startedAt?: number): string {
+  if (startedAt === undefined || !Number.isFinite(startedAt) || startedAt < MEANINGFUL_SINCE_MS) return "";
+  return clock(new Date(startedAt).toISOString());
+}
+
+function SectionDivider({ ordinal, kind, startedAt, pending, isManual, onCollapse }: SectionBoundary & {
   pending: boolean;
   isManual?: boolean;
   onCollapse?: () => void;
 }) {
-  const label = pending ? t("assistant-assistantchat.segment_starting")
+  const baseLabel = pending ? t("assistant-assistantchat.segment_starting")
     : kind === "auto" ? t("assistant-assistantchat.fresh_section_notice", { number: ordinal })
-    : kind === "none" ? t("assistant-assistantchat.segment_fresh")
-    : t("assistant-assistantchat.segment_continued");
+    : kind === "none" ? t("assistant-assistantchat.segment_fresh", { number: ordinal })
+    : t("assistant-assistantchat.segment_continued", { number: ordinal });
+  const time = pending ? "" : formatBoundaryTime(startedAt);
+  const label = time ? `${baseLabel} · ${time}` : baseLabel;
   if (!onCollapse) {
     return (
       <div
@@ -145,6 +155,32 @@ function insertDivider(
   return result;
 }
 
+function renderEmptyNotice(section: AutoFreshSection, isDirection: boolean) {
+  const active = section.manual;
+  if (!active || section.pending) return null;
+  const modeTitle = active.kind === "none"
+    ? t("assistant-assistantchat.segment_empty_fresh_title")
+    : t("assistant-assistantchat.segment_empty_continued_title");
+  const keepNote = isDirection
+    ? t("assistant-assistantchat.segment_empty_direction_body")
+    : t("assistant-assistantchat.segment_empty_body");
+  return (
+    <div
+      role="status"
+      data-fresh-session-empty-notice
+      data-section-kind={active.kind}
+      className="mx-auto my-2 w-full max-w-lg rounded-card border border-line bg-inset px-4 py-3 text-left"
+    >
+      <div className="flex items-center gap-2 text-sm font-medium text-ink">
+        <Icon name={active.kind === "none" ? "sparkles" : "history"} size={15} className="shrink-0 text-ink-2" />
+        <span>{modeTitle}</span>
+      </div>
+      <p className="mt-1.5 text-label leading-relaxed text-ink-2">{keepNote}</p>
+      <p className="mt-1 text-label text-ink-3">{t("assistant-assistantchat.segment_empty_prompt")}</p>
+    </div>
+  );
+}
+
 function validBoundary({ ordinal, afterSeq, kind }: SectionBoundary) {
   return Number.isSafeInteger(ordinal) && ordinal >= 2 && Number.isSafeInteger(afterSeq) && afterSeq >= 0 &&
     (kind === "auto" || kind === "reference" || kind === "summary" || kind === "none");
@@ -159,12 +195,16 @@ export function watchAutoFreshSegment({ mid, sid, manager, scope, history, tail 
   let confirmed: SectionBoundary[] = [];
   let local: { change: FreshSessionChange; boundary: SectionBoundary } | undefined;
   const publish = () => {
-    const boundaries = local ? [...confirmed, local.boundary] : confirmed;
+    const boundaries = local && !confirmed.some((b) => b.ordinal === local!.boundary.ordinal)
+      ? [...confirmed, local.boundary]
+      : confirmed;
     const last = boundaries.at(-1);
-    const manual = boundaries.findLast((b) => b.kind !== "auto");
+    // Keep auto-only conversations unfolded, but once any manual fresh session exists, keep the fold anchor aligned
+    // with the latest active boundary even if an automatic rollover happened afterwards.
+    const manual = boundaries.some((b) => b.kind !== "auto") ? last : undefined;
     set(last && { ...last, scope, boundaries, manual,
       manualBoundaryKey: manual ? sectionBoundaryId(manual) : undefined,
-      pending: local?.change.phase === "starting", insertDivider, shouldShowCollapseEarlierPill });
+      pending: local?.change.phase === "starting", insertDivider, shouldShowCollapseEarlierPill, renderEmptyNotice });
   };
   // the first read shares the other readers' (sharedConversationSwitchState); one after an event or a retry reads fresh
   const read = async (requestSignal: AbortSignal, attempt: number, shared = false) => {
@@ -178,9 +218,11 @@ export function watchAutoFreshSegment({ mid, sid, manager, scope, history, tail 
       const legacy = { ordinal: state.last_auto_fresh_segment ?? 0, afterSeq: state.last_auto_fresh_segment_after_seq ?? -1, kind: "auto" as const };
       if (state.enabled && validBoundary(legacy) && !confirmed.some((b) => b.ordinal === legacy.ordinal)) {
         confirmed.push(legacy);
-        confirmed.sort((a, b) => a.ordinal - b.ordinal);
       }
-      if (local && state.epoch > local.change.epoch && state.reference_carry) local = undefined;
+      confirmed.sort((a, b) => a.ordinal - b.ordinal);
+      if (local && (state.epoch > local.change.epoch || confirmed.some((b) => b.ordinal === local!.boundary.ordinal))) {
+        local = undefined;
+      }
       publish();
       if (!state.enabled || state.switch?.phase !== "active") return;
     } catch (error) {
@@ -343,6 +385,7 @@ export function AutoFreshSegmentNotice({
   history,
   tailSeq,
   onSection,
+  earlierCount,
   expanded,
   onToggleExpanded,
   onCollapse,
@@ -353,6 +396,7 @@ export function AutoFreshSegmentNotice({
 }: {
   mid: string; sid: string; manager?: string; scope: string; history?: string; tailSeq: number;
   onSection: (section?: AutoFreshSection) => void;
+  earlierCount?: number;
   expanded?: boolean;
   onToggleExpanded: () => void;
   onCollapse?: () => void;
@@ -369,6 +413,9 @@ export function AutoFreshSegmentNotice({
     return () => controller.abort();
   }, [mid, sid, manager, scope, history, onSection]);
   if (expanded === undefined) return null;
+  const earlierLabel = earlierCount && earlierCount > 1
+    ? t("assistant-assistantchat.segment_earlier_count", { count: earlierCount })
+    : t("assistant-assistantchat.segment_earlier");
   return (
     <>
       <button
@@ -379,7 +426,7 @@ export function AutoFreshSegmentNotice({
         className="flex min-h-11 w-full cursor-pointer items-center gap-2 rounded-control bg-inset px-3 py-2 text-left text-sm text-ink-2 transition-colors duration-150 hover:text-ink focus-visible:ring-2 focus-visible:ring-ink focus-visible:outline-none"
       >
         <Icon name={expanded ? "chevron" : "chevronRight"} size={16} className="shrink-0" />
-        <span className="min-w-0 truncate">{t("assistant-assistantchat.segment_earlier")}</span>
+        <span className="min-w-0 truncate">{earlierLabel}</span>
         {expanded && (
           <span className="ml-auto shrink-0 whitespace-nowrap text-label text-ink-3">
             {t("assistant-assistantchat.segment_collapse")}

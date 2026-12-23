@@ -13,7 +13,9 @@ import persona.platform.notify.Notify
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -24,11 +26,16 @@ import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Holds the one hub connection for the process: the activity and the foreground service share it. */
 @HiltAndroidApp
 class PersonaApp : Application() {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    // Work that can finish while onTerminate is holding the main thread.
+    private val backgroundJob = SupervisorJob(scope.coroutineContext[Job])
+    internal val backgroundScope = CoroutineScope(scope.coroutineContext + backgroundJob)
     lateinit var pairings: PairingStore
         private set
     @Inject lateinit var runtime: ConnectionRuntime
@@ -38,6 +45,7 @@ class PersonaApp : Application() {
     @Inject lateinit var capsule: persona.android.capsule.CapsuleRuntime
     /** The widget, the Quick Settings tile and the launcher shortcuts (platform/shortcuts). */
     @Inject lateinit var surfaces: persona.platform.shortcuts.SurfacesRuntime
+    private var stopNotifications: (() -> Unit)? = null
     internal val quota by lazy { persona.android.quota.QuotaSync(this) }
     val pairingReady = MutableStateFlow(false)
     val pairingRestoreError = MutableStateFlow(false)
@@ -76,13 +84,17 @@ class PersonaApp : Application() {
         AppText.install(resources)
     }
 
-    /** Device-local diagnostics, independent of the selected hub. */
-    internal val developingPersona by lazy { persona.android.dev.DevelopingPersona(this, scope) }
+    private val developingPersonaDelegate = lazy { persona.android.dev.DevelopingPersona(this, scope) }
 
-    /** Crashes and ANRs for the hub's `error_reports` (docs/android/android.md "Error reports"). */
-    private val errorReporting by lazy {
+    /** Device-local diagnostics, independent of the selected hub. */
+    internal val developingPersona by developingPersonaDelegate
+
+    private val errorReportingDelegate = lazy {
         persona.android.errors.ErrorReporting(this, developingPersona::recordError, developingPersona::recordExit)
     }
+
+    /** Crashes and ANRs for the hub's `error_reports` (docs/android/android.md "Error reports"). */
+    private val errorReporting by errorReportingDelegate
 
     override fun onCreate() {
         // Before Hilt builds the graph, so a crash there is written too.
@@ -93,36 +105,36 @@ class PersonaApp : Application() {
         super.onCreate()
         developingPersona.start()
         persona.platform.phonetools.control.PrivacySafePauseStore.initialize(this)
-        persona.platform.shortcuts.SafePauseWidget.refreshAsync(this)
+        backgroundScope.launch { persona.platform.shortcuts.SafePauseWidget.refreshData(this@PersonaApp) }
         // The core modules' words (errors, the data repositories' state) in the shown language (docs/protocol/i18n.md).
         persona.core.contracts.CoreText.words = { it.resolve(this) }
         pairings = PairingStore(this)
-        Notify.install(this, connection.events)
+        stopNotifications = Notify.install(this, connection.events)
         runtime.start()
         quota.start()
         platform.start()
         surfaces.start()
         capsule.start()
         restorePairing()
-        errorReporting.start(scope, hub)
-        scope.launch(Dispatchers.IO) {
+        errorReporting.start(backgroundScope, hub)
+        backgroundScope.launch(Dispatchers.IO) {
             val _ = runCatching { persona.android.assist.AssistScreenshotStore.pruneExpired(this@PersonaApp) }
         }
-        scope.launch {
+        backgroundScope.launch {
             connection.state.map { it == persona.core.contracts.api.ConnectionState.Online }.distinctUntilChanged()
                 .collect { online -> if (online) { val _ = runCatching { personas.refresh() } } }
         }
         // Theme color for the app's other windows (share, the capsule, dialogs): the main one provides the same accent itself.
-        scope.launch {
+        backgroundScope.launch {
             kotlinx.coroutines.flow.combine(appearance.color, personas.current) { color, pack ->
                 persona.core.designsystem.ThemeColors.accent(color, pack?.manifest?.colors)
             }.collect { persona.core.designsystem.AppAppearance.accent = it }
         }
         // Light/dark for what Compose does not draw (WebView pages, system dialogs) too: the app's own night mode.
-        scope.launch { appearance.scheme.collect { applyNightMode(it) } }
+        backgroundScope.launch { appearance.scheme.collect { applyNightMode(it) } }
         // Placed widgets follow AppStyleStore and the active persona package; observe style, theme color,
         // colour scheme, and active persona in one flow so cold start emits zero redundant refreshes.
-        scope.launch {
+        backgroundScope.launch {
             var previousStyleAccent: Pair<persona.core.designsystem.AppStyle, persona.core.designsystem.ThemeAccent?>? = null
             kotlinx.coroutines.flow.combine(
                 appearance.style,
@@ -151,13 +163,29 @@ class PersonaApp : Application() {
         }
         // A tiered look moved to another tier: the new tier is downloaded whole before the face changes. The two events
         // are taken off the event flow first, so the download holds up no other live event (#4038).
-        scope.launch {
+        backgroundScope.launch {
             connection.events.filter { it is persona.core.contracts.PersonasEvent || it is persona.core.contracts.LookEvent }
                 .buffer(64).collect { event ->
                     if (event is persona.core.contracts.PersonasEvent) { val _ = runCatching { personas.refresh() } }
                     // Another device chose a look (#3200): this phone shows it too.
                     if (event is persona.core.contracts.LookEvent) { val _ = runCatching { personas.follow(event.id) } }
                 }
+        }
+    }
+
+    override fun onTerminate() {
+        try {
+            scope.cancel()
+            stopNotifications?.invoke()
+            stopNotifications = null
+            if (::capsule.isInitialized) capsule.stop()
+            if (::surfaces.isInitialized) surfaces.stopAndAwait()
+            if (::runtime.isInitialized) runtime.stop()
+            runBlocking { withTimeoutOrNull(2_000) { backgroundJob.join() } }
+            if (developingPersonaDelegate.isInitialized()) developingPersona.close()
+        } finally {
+            if (errorReportingDelegate.isInitialized()) errorReporting.uninstallCrashHandler()
+            super.onTerminate()
         }
     }
 
@@ -179,7 +207,7 @@ class PersonaApp : Application() {
 
     /** Picks up what the runtime restored or migrated, for first-run routing and the settings screens. */
     fun restorePairing() {
-        scope.launch {
+        backgroundScope.launch {
             pairingRestoreError.value = false
             try {
                 pairingService.restore()

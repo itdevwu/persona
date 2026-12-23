@@ -259,7 +259,7 @@ func (h scheduleHost) RetargetFormerMainTask(ctx context.Context, t *schedule.Ta
 func (h scheduleHost) RunRetry() time.Duration { return h.s.runRetry }
 
 func (h scheduleHost) SpaceDisabled(space string) bool {
-	return space == SpaceHealth && !h.s.healthOn()
+	return space == SpaceHealth && !h.s.legacyHealthOn()
 }
 
 func (h scheduleHost) ScheduleConclusionRelay(ctx context.Context) (string, *bool) {

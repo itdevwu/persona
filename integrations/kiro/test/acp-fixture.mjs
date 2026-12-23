@@ -70,6 +70,38 @@ if (process.argv.includes('--list-models')) {
 }
 
 async function acp() {
+  // Real Kiro (3.14.0) reads agent configs once, when the process starts, and offers each as an ACP
+  // mode. A new session runs on `--agent` (else chat.defaultAgent). A session saves its agent with
+  // its first turn, and session/load restores that saved agent whatever `--agent` says; when the
+  // saved agent no longer exists it falls back to kiro_default. session/set_mode moves the session
+  // to any mode this process knows and is remembered. KIRO_TEST_IGNORE_AGENT makes the process skip
+  // the --agent file; KIRO_TEST_SET_MODE_FAIL makes set_mode fail.
+  const home = process.env.USERPROFILE || process.env.HOME
+  const agentAt = process.argv.indexOf('--agent')
+  const agentName = agentAt >= 0 ? process.argv[agentAt + 1] : ''
+  const agentConfigs = new Map()
+  try {
+    for (const file of await readdir(join(home, '.kiro', 'agents'))) {
+      if (!file.endsWith('.json')) continue
+      const name = file.slice(0, -5)
+      if (name === agentName && process.env.KIRO_TEST_IGNORE_AGENT) continue
+      try { agentConfigs.set(name, JSON.parse(await readFile(join(home, '.kiro', 'agents', file), 'utf8'))) } catch {}
+    }
+  } catch {}
+  let defaultAgent = 'kiro_default'
+  try {
+    const configured = JSON.parse(await readFile(join(home, '.kiro', 'settings', 'cli.json'), 'utf8'))['chat.defaultAgent']
+    if (typeof configured === 'string' && agentConfigs.has(configured)) defaultAgent = configured
+  } catch {}
+  const knownModes = [...agentConfigs.keys(), 'kiro_default', 'kiro_planner']
+  const startAgent = agentName && agentConfigs.has(agentName) ? agentName : defaultAgent
+  let modeId = startAgent
+  const modes = () => ({ currentModeId: modeId, availableModes: knownModes.map((id) => ({ id, name: id })) })
+  const policyText = () => {
+    const prompt = typeof agentConfigs.get(modeId)?.prompt === 'string' ? agentConfigs.get(modeId).prompt : ''
+    const at = prompt.indexOf('# Persona supervision policy\n\n')
+    return at >= 0 ? prompt.slice(at + '# Persona supervision policy\n\n'.length) : 'none'
+  }
   const write = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
   const reply = (id, result) => write({ id, result })
   const update = (sessionId, update) => write({ method: 'session/update', params: { sessionId, update } })
@@ -168,8 +200,11 @@ async function acp() {
         // process.cwd() is resolved; a temporary folder can be behind a link (macOS /var -> /private/var).
         if (process.cwd() !== realpathSync(params.cwd)) throw new Error('wrong worker directory')
         session = { info: { sessionId: randomUUID(), cwd: params.cwd }, updates: [], model: 'auto' }
+        modeId = startAgent
         await record({ type: 'new', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
-        reply(id, { sessionId: session.info.sessionId, models: models('auto') })
+        // Real Kiro saves a session file on session/new; most tests keep the older behaviour.
+        if (process.env.KIRO_TEST_SAVE_ON_NEW) await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
+        reply(id, { sessionId: session.info.sessionId, models: models('auto'), modes: modes() })
         break
       case 'session/set_model': {
         setModelCalls++
@@ -183,6 +218,17 @@ async function acp() {
         }
         break
       }
+      case 'session/set_mode':
+        if (process.env.KIRO_TEST_SET_MODE_FAIL || !knownModes.includes(params.modeId) || params.sessionId !== session?.info.sessionId) {
+          write({ id, error: { code: -32603, message: 'Internal error', data: `Mode '${params.modeId}' not found` } })
+          break
+        }
+        modeId = params.modeId
+        session.agent = modeId
+        await record({ type: 'set_mode', modeId })
+        await writeFile(join(root, session.info.sessionId + '.json'), JSON.stringify(session))
+        reply(id, {})
+        break
       case 'session/load':
         session = JSON.parse(await readFile(join(root, params.sessionId + '.json'), 'utf-8'))
         if (process.cwd() !== realpathSync(session.info.cwd)) throw new Error('wrong restored worker directory')
@@ -198,9 +244,10 @@ async function acp() {
         }
         // Kiro does not carry the model across worker processes.
         session.model = processModel || 'auto'
-        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2) })
+        modeId = !session.agent ? startAgent : agentConfigs.has(session.agent) || knownModes.includes(session.agent) ? session.agent : 'kiro_default'
+        await record({ type: 'load', cwd: params.cwd, mcpServers: params.mcpServers, args: process.argv.slice(2), mode: modeId })
         for (const event of session.updates) update(params.sessionId, event)
-        reply(id, { models: models(session.model) })
+        reply(id, { models: models(session.model), modes: modes() })
         break
       case 'session/prompt': {
         if (active || params.sessionId !== session.info.sessionId) throw new Error('worker session overlap')
@@ -249,6 +296,8 @@ async function acp() {
               { kind: 'reject_once', optionId: 'deny' }, { kind: 'reject_always', optionId: 'never' },
             ],
           } })
+        } else if (text === 'which policy') {
+          await finish([agent('policy: ' + policyText())])
         } else if (text === 'which engine') {
           const at = process.argv.indexOf('--agent-engine')
           await finish([agent('engine: ' + (at >= 0 ? process.argv[at + 1] : 'none'))])
@@ -313,6 +362,8 @@ async function acp() {
 
   async function save(events, credit, context) {
     session.info.updatedAt = new Date().toISOString()
+    // The first saved turn records the agent the session runs on.
+    session.agent ??= modeId
     // Kiro saves the whole prompt as one user message, context block included.
     const userText = active.texts.length ? active.texts.join('\n') : ''
     session.updates.push(...active.images.map(userImage), ...(userText ? [user(userText)] : []), ...events)

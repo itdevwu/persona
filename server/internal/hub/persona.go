@@ -7,10 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
-	"mime"
-	"net/http"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +16,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/extension"
+	"github.com/nwverse/persona/server/internal/hub/personas"
 	"github.com/nwverse/persona/server/internal/lazyre"
 )
 
@@ -41,8 +39,10 @@ const (
 )
 
 // builtinPersonas are the looks built into personad: personas/<id>/, the generated packages (scripts/assets/personas).
+// The glob matches each package directory's entries rather than personas/* itself, so the Go route package directly
+// beside the assets is not embedded as a root "package"; the README stays in the embedded root as before.
 //
-//go:embed personas
+//go:embed personas/*/* personas/README.md
 var builtinPersonas embed.FS
 
 var personaIDPattern = lazyre.New(`^[a-z0-9][a-z0-9-]{0,31}$`)
@@ -102,14 +102,8 @@ func (t *personaTiers) tier(key string) *personaTier {
 	return nil
 }
 
-// personaInfo is one entry of GET /api/v1/personas: the manifest as written, and a rev that changes with any byte of
-// what the phone downloads (the phone keeps a copy per rev).
-type personaInfo struct {
-	ID       string          `json:"id"`
-	Rev      string          `json:"rev"`
-	Bytes    int64           `json:"bytes"`
-	Manifest json.RawMessage `json:"manifest"`
-}
+// personaInfo is one entry of GET /api/v1/personas, owned by the route package.
+type personaInfo = personas.Info
 
 // personaPackage is a package that checks out: where its files are and what they are.
 type personaPackage struct {
@@ -492,46 +486,32 @@ func personaFiles(fsys fs.FS) (map[string]int64, int64, error) {
 	return files, total, err
 }
 
-func (h *Hub) personaRoutes(api *http.ServeMux) {
-	api.HandleFunc("GET /api/v1/personas", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, map[string]any{"personas": h.personas()})
-	})
-	// A file of a package that checks out (any of its files: a manifest's, or a preview next to them).
-	api.HandleFunc("GET /api/v1/personas/{id}/{file...}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		lookSwapMu.RLock()
-		p, err := h.personaPackageLocked(id)
-		if err != nil {
-			lookSwapMu.RUnlock()
-			writeErr(w, http.StatusNotFound, fmt.Errorf("no persona %q", id))
-			return
-		}
-		name, err := p.file(r.PathValue("file"))
-		if err != nil {
-			lookSwapMu.RUnlock()
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		f, err := p.fsys.Open(name)
-		if err != nil {
-			lookSwapMu.RUnlock()
-			writeErr(w, http.StatusNotFound, err)
-			return
-		}
-		// At the rev the apps were told (?rev=), a file never changes: the browser may keep it.
-		immutable := false
-		if rev := r.URL.Query().Get("rev"); rev != "" {
-			info, err := h.personaInfo(p)
-			immutable = err == nil && info.Rev == rev
-		}
-		lookSwapMu.RUnlock()
-		defer f.Close()
-		ct := mime.TypeByExtension(path.Ext(name))
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		w.Header().Set("Content-Type", ct)
-		personaFileHeaders(w, name, immutable)
-		_, _ = io.Copy(w, f)
-	})
+// personaDeps binds the direct-mounted persona routes to the root's locked package lookup.
+func (h *Hub) personaDeps() personas.Deps {
+	return personas.Deps{
+		List: h.personas,
+		Open: func(id, file, rev string) (fs.File, string, bool, error) {
+			lookSwapMu.RLock()
+			defer lookSwapMu.RUnlock()
+			p, err := h.personaPackageLocked(id)
+			if err != nil {
+				return nil, "", false, fmt.Errorf("no persona %q", id)
+			}
+			name, err := p.file(file)
+			if err != nil {
+				return nil, "", false, err
+			}
+			f, err := p.fsys.Open(name)
+			if err != nil {
+				return nil, "", false, err
+			}
+			// At the rev the apps were told (?rev=), a file never changes: the browser may keep it.
+			immutable := false
+			if rev != "" {
+				info, err := h.personaInfo(p)
+				immutable = err == nil && info.Rev == rev
+			}
+			return f, name, immutable, nil
+		},
+	}
 }

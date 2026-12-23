@@ -41,7 +41,13 @@ export interface ConversationSwitchState {
   epoch: number;
   supervision_required?: boolean;
   direction_clear?: boolean;
-  switch?: { phase: string } | null;
+  switch?: {
+    operation_id?: string;
+    phase: string;
+    error?: string;
+    replaceable?: boolean;
+    carry?: "summary" | "reference" | "none";
+  } | null;
   agy_fallback_handoff_pending?: boolean;
   last_auto_fresh_segment?: number;
   /** Inclusive end of the preceding section in the logical transcript. */

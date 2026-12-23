@@ -833,7 +833,9 @@ function AssistantModelPanelView({
       }
       onClose();
     } catch (error) {
-      const uncertain = submitted && !(error instanceof ApiError && error.body.delivered === "none");
+      const notDelivered = error instanceof ApiError && error.body.delivered === "none";
+      if (notDelivered) switchRequest.current = null;
+      const uncertain = submitted && !notDelivered;
       setSwitchUncertain(uncertain);
       setSwitchError(uncertain ? t("chat-modelpanel.switch_unconfirmed", { error: errorText(error) }) : errorText(error));
     }

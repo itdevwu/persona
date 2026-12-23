@@ -1,5 +1,6 @@
-// Package todoids reads the top-level id of a raw to-do item while the hub's list scan already walks its members.
-// It keeps the cases encoding/json resolves differently explicit, so the caller can fall back to decoding once.
+// Package todoids holds the raw-JSON reading the hub's to-do relay needs: the top-level id while the list scan walks
+// an item's members, the summed count objects of several managers, and the create-body image check. It keeps the
+// cases encoding/json resolves differently explicit, so callers can fall back to decoding once.
 //
 //persona:layer library
 package todoids

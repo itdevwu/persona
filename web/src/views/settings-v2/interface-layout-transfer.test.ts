@@ -975,6 +975,84 @@ describe("interface-layout-transfer: batch chunking, before_restore history & ex
     expect(historyStore.getEntries(WEB_REGULAR)[0]?.reason).toBe("before_restore");
   });
 
+  it("keeps the negotiated view marker on PATCH bases when revision sync times out", async () => {
+    const snapshot = makePublicSnapshot({ revision: "rev-1" });
+    // A negotiated ?view= response carries effective buckets for every scope used by the planner.
+    snapshot.effective = [
+      ...(snapshot.effective ?? []),
+      ...projectUIPlacements(snapshot.layout, snapshot.recommendation, GLOBAL_SCOPE),
+    ];
+
+    const doc: LayoutTransferDocument = {
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: LAYOUT_TRANSFER_VERSION,
+      exported_at: "2026-12-23T00:00:00.000Z",
+      source_scope: GLOBAL_SCOPE,
+      scopes: {
+        [WEB_REGULAR]: {
+          // Equals the pre-import effective order, so only the ancestor reorder makes this write necessary.
+          regions: [{ region_id: HEADER_REGION, order: [TASKS_ID, FILES_ID, VOICE_ID] }],
+        },
+        [GLOBAL_SCOPE]: {
+          regions: [{ region_id: HEADER_REGION, order: [VOICE_ID, FILES_ID, TASKS_ID] }],
+        },
+      },
+    };
+
+    const plan = planLayoutImport({
+      document: doc,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      mapping: { mode: "original" },
+    });
+    expect(plan.scopes.map((scope) => scope.targetScope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(plan.scopes[1]!.operations).toEqual([]);
+
+    const historyStore = createLayoutHistoryStore({ storage: null });
+    const patchCalls: {
+      scope: UIPlacementScope | undefined;
+      hasEffective: boolean;
+      operations: readonly UIPlacementEdit[];
+    }[] = [];
+    const patchPublic = vi.fn(async (args): Promise<PublicPlacementPatchResult> => {
+      patchCalls.push({
+        scope: args.scope as UIPlacementScope | undefined,
+        hasEffective: args.base?.effective !== undefined,
+        operations: args.operations,
+      });
+      // Mirrors patchPublicUIPlacements(): effective is the negotiated ?view= marker.
+      if (args.base?.effective === undefined) return { status: "read_only", reason: "owner_changed" };
+      return {
+        status: "saved",
+        revision: uIPlacementRevision(args.scope === GLOBAL_SCOPE ? "rev-2" : "rev-3"),
+      };
+    });
+
+    const result = await executeLayoutImport({
+      plan,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      formFactor: "regular",
+      currentSidebarPrefs: { order: [], shown: [], hidden: [] },
+      currentOverviewPrefs: [],
+      historyStore,
+      patchPublic,
+      getLatestPublicSnapshot: () => undefined,
+      subscribePublic: () => () => {},
+      restoreSidebar: () => {},
+      saveOverviewFn: () => {},
+      revisionSyncTimeoutMs: 10,
+    });
+
+    expect(result.allSucceeded).toBe(true);
+    expect(result.public.status).toBe("succeeded");
+    expect(result.public.appliedScopes).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(patchCalls.map((call) => call.scope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(patchCalls.map((call) => call.hasEffective)).toEqual([true, true]);
+    // The child plan was rebuilt from the simulated layout, not the stale effective buckets.
+    expect(patchCalls[1]!.operations.some((op) => op.op === "move_before")).toBe(true);
+  });
+
   it("reports partial failure honestly without faking cross-source atomicity", async () => {
     const snapshot = makePublicSnapshot({ revision: "rev-1" });
     const doc = {
