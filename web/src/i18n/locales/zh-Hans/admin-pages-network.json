@@ -57,5 +57,20 @@
   "password_short": "至少 8 个字符",
   "password_again": "确认新密码",
   "password_mismatch": "两次输入的密码不一致",
-  "password_change": "修改密码"
+  "password_change": "修改密码",
+  "webauthn_title": "安全密钥（FIDO2 / WebAuthn）",
+  "webauthn_footer": "使用硬件安全密钥或通行密钥登录管理界面，无需每次输入密码。管理员密码仍保留作为兜底，也可在服务器本机通过命令行清空已注册密钥。",
+  "webauthn_need_https_domain": "请通过域名加 HTTPS（或 localhost）访问管理界面以添加或使用安全密钥。浏览器规范不允许在纯 IP 地址上启用 WebAuthn。",
+  "webauthn_browser_unsupported": "当前浏览器不支持 WebAuthn 安全密钥。",
+  "webauthn_empty": "尚未注册安全密钥。",
+  "webauthn_added_at": "添加于 {date}",
+  "webauthn_last_used": "最近使用于 {date}",
+  "webauthn_clone_warning": "计数器异常",
+  "webauthn_remove": "移除",
+  "webauthn_name_label": "密钥备注名",
+  "webauthn_name_placeholder": "例如 YubiKey 5C 或 Touch ID",
+  "webauthn_add": "添加安全密钥",
+  "webauthn_added": "已添加安全密钥",
+  "webauthn_removed": "已移除安全密钥",
+  "webauthn_cancelled": "已取消添加安全密钥。"
 }

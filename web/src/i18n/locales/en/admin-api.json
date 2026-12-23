@@ -52,5 +52,10 @@
   "rate_limited_seconds_one": "Too many attempts. Try again in {count} second.",
   "rate_limited_seconds_other": "Too many attempts. Try again in {count} seconds.",
   "rate_limited": "Too many attempts. Try again later.",
-  "hub_unreachable": "Can't reach the Persona server"
+  "hub_unreachable": "Can't reach the Persona server",
+  "err_webauthn_unsupported_origin": "Security keys and passkeys require HTTPS with a domain name (or localhost), not an IP address.",
+  "err_webauthn_no_credentials": "No security keys are registered yet.",
+  "err_webauthn_bad_ceremony": "The security key challenge expired or was already used. Try again.",
+  "err_webauthn_failed": "Security key verification failed. Try again.",
+  "err_webauthn_cloned": "This security key reported an invalid sign counter. Sign in with your password and replace the key."
 }

@@ -99,6 +99,21 @@ After password sign-in is turned off, QR scanning or a pairing link still works.
 - **Forgot the password**: run `personad hub admin reset-password` on the hub machine: with a terminal, enter the new password twice (not echoed); without one, it reads a line from stdin;
   `--clear` removes the password and returns to first-time setup. Both invalidate every signed-in session. In Docker: `docker compose exec hub personad hub admin reset-password`.
 
+## Security keys (FIDO2 / WebAuthn)
+
+After signing in with the administrator password, you can register one or more hardware security keys or passkeys under
+**Network & access** (`POST /api/v1/admin/webauthn/register/begin` and `/finish`, `GET /api/v1/admin/webauthn/credentials`,
+`DELETE /api/v1/admin/webauthn/credentials/{id}`).
+
+- **Origin requirement**: W3C WebAuthn requires a valid domain name over HTTPS (or `localhost` / `*.localhost`). Bare IP
+  addresses are refused with `webauthn_unsupported_origin`.
+- **Sign-in**: Once at least one key is registered, the `/admin` sign-in page offers **Sign in with security key or passkey**
+  (`POST /api/v1/admin/webauthn/login/begin` and `/finish`), issuing the same `HttpOnly` / `SameSite=Strict` admin session
+  cookie as password sign-in. Ceremonies are single-use with a 5-minute TTL, share the admin login rate limiter, and reject
+  authenticators whose sign counter fails to advance (`webauthn_cloned`).
+- **Recovery**: The administrator password remains available as backup; `personad hub admin webauthn list` and
+  `personad hub admin webauthn clear` manage registered keys directly on the hub machine.
+
 ## Editing hub.json
 
 Changes made in the admin console are written back to `~/.persona/hub.json`:

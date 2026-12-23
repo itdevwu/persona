@@ -479,6 +479,8 @@ export function installMock(scenario: string) {
         return json({ ok: true });
       case "POST /password":
         return body.current === "password123" ? json({ ok: true }) : fail(401, "bad_password");
+      case "GET /webauthn/credentials":
+        return json({ supported: true, rp_id: "localhost", credentials: [] });
       case "GET /overview":
         return json(overview());
       case "PUT /hub":

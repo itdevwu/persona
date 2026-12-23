@@ -57,5 +57,20 @@
   "password_short": "8文字以上",
   "password_again": "パスワードの確認",
   "password_mismatch": "パスワードが一致しません",
-  "password_change": "パスワードを変更"
+  "password_change": "パスワードを変更",
+  "webauthn_title": "セキュリティキー（FIDO2 / WebAuthn）",
+  "webauthn_footer": "ハードウェアセキュリティキーやパスキーで管理画面にサインインできます。管理者パスワードは予備として残り、サーバー側のコマンドラインから登録済みキーをすべて削除することもできます。",
+  "webauthn_need_https_domain": "セキュリティキーを登録・利用するには、ドメイン付きHTTPS（またはlocalhost）で管理画面を開いてください。ブラウザー仕様上、IPアドレスではWebAuthnを使えません。",
+  "webauthn_browser_unsupported": "このブラウザーはWebAuthnセキュリティキーに対応していません。",
+  "webauthn_empty": "登録されたセキュリティキーはまだありません。",
+  "webauthn_added_at": "登録日：{date}",
+  "webauthn_last_used": "最終利用：{date}",
+  "webauthn_clone_warning": "カウンター警告",
+  "webauthn_remove": "削除",
+  "webauthn_name_label": "キーの名前",
+  "webauthn_name_placeholder": "例：YubiKey 5C または Touch ID",
+  "webauthn_add": "セキュリティキーを追加",
+  "webauthn_added": "セキュリティキーを追加しました",
+  "webauthn_removed": "セキュリティキーを削除しました",
+  "webauthn_cancelled": "セキュリティキーの登録がキャンセルされました。"
 }

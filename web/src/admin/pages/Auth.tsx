@@ -8,6 +8,7 @@ import { setupCodeFromHash, setupRequest, withoutSetupCode } from "../logic";
 import { AdminIcon } from "../icons";
 import type { AdminState } from "../types";
 import { Field } from "../parts";
+import { signInWithAdminSecurityKey, webAuthnBrowserSupported } from "../webauthn";
 
 function Frame({ title, subtitle, children, hubName }: { title: string; subtitle: React.ReactNode; children: React.ReactNode; hubName?: string }) {
   return (
@@ -125,10 +126,12 @@ export function Setup({ state, onDone }: { state: AdminState; onDone: (s: AdminS
 export function Login({ state, onDone, notice }: { state: AdminState; onDone: (s: AdminState) => void; notice?: string }) {
   const [pw, setPw] = useState("");
   const [busy, setBusy] = useState(false);
+  const [keyBusy, setKeyBusy] = useState(false);
   const [error, setError] = useState(notice ?? "");
+  const canUseSecurityKey = Boolean(state.webauthn_supported && (state.webauthn_count ?? 0) > 0 && webAuthnBrowserSupported());
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!pw) return;
+    if (!pw || keyBusy) return;
     setBusy(true);
     setError("");
     try {
@@ -140,6 +143,24 @@ export function Login({ state, onDone, notice }: { state: AdminState; onDone: (s
       setPw("");
     } finally {
       setBusy(false);
+    }
+  };
+  const signInWithKey = async () => {
+    if (busy || keyBusy) return;
+    setKeyBusy(true);
+    setError("");
+    try {
+      const s = await signInWithAdminSecurityKey();
+      setCsrf(s.csrf);
+      onDone(s);
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "NotAllowedError") {
+        setError(t("admin-pages-auth.webauthn_cancelled"));
+      } else {
+        setError(errorText(err));
+      }
+    } finally {
+      setKeyBusy(false);
     }
   };
   return (
@@ -158,9 +179,15 @@ export function Login({ state, onDone, notice }: { state: AdminState; onDone: (s
             className="min-w-0 flex-1 bg-transparent text-meta text-ink outline-none placeholder:text-ink-3"
           />
         </label>
-        <Button type="submit" tone="primary" busy={busy} disabled={!pw} className="mt-1.5 h-9 w-full">
+        <Button type="submit" tone="primary" busy={busy} disabled={!pw || keyBusy} className="mt-1.5 h-9 w-full">
           {t("admin-pages-auth.sign_in")}
         </Button>
+        {canUseSecurityKey && (
+          <Button type="button" tone="quiet" busy={keyBusy} disabled={busy} onClick={signInWithKey} className="mt-1.5 h-9 w-full">
+            <AdminIcon name="key" size={13} />
+            {t("admin-pages-auth.sign_in_webauthn")}
+          </Button>
+        )}
       </form>
       <p className="mt-3 min-h-5 text-center text-tree-row text-red" role="alert">
         {error}

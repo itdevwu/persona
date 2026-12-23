@@ -25,6 +25,30 @@ type adminStateView struct {
 	HubName           string     `json:"hub_name"`
 	Version           string     `json:"version"`
 	SessionExpiresAt  *time.Time `json:"session_expires_at,omitempty"`
+	WebAuthnSupported bool       `json:"webauthn_supported,omitempty"`
+	WebAuthnCount     int        `json:"webauthn_count,omitempty"`
+}
+
+type WebAuthnCredentialView = webAuthnCredentialView
+
+type webAuthnCredentialView struct {
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	Transports     []string   `json:"transports"`
+	BackupEligible bool       `json:"backup_eligible"`
+	BackupState    bool       `json:"backup_state"`
+	CloneWarning   bool       `json:"clone_warning,omitempty"`
+	CreatedAt      time.Time  `json:"created_at"`
+	LastUsedAt     *time.Time `json:"last_used_at,omitempty"`
+}
+
+type WebAuthnCredentialsResponse = webAuthnCredentialsResponse
+
+type webAuthnCredentialsResponse struct {
+	Supported         bool                     `json:"supported"`
+	UnsupportedReason string                   `json:"unsupported_reason,omitempty"`
+	RPID              string                   `json:"rp_id,omitempty"`
+	Credentials       []WebAuthnCredentialView `json:"credentials"`
 }
 
 type Machine = adminMachine

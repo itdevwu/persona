@@ -14,6 +14,26 @@ export interface AdminState {
   hub_name: string;
   version: string;
   session_expires_at?: string;
+  webauthn_supported?: boolean;
+  webauthn_count?: number;
+}
+
+export interface WebAuthnCredential {
+  id: string;
+  name: string;
+  transports: string[];
+  backup_eligible: boolean;
+  backup_state: boolean;
+  clone_warning?: boolean;
+  created_at: string;
+  last_used_at?: string;
+}
+
+export interface WebAuthnCredentialsResponse {
+  supported: boolean;
+  unsupported_reason?: string;
+  rp_id?: string;
+  credentials: WebAuthnCredential[];
 }
 
 export interface Restart {

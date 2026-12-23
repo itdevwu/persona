@@ -22,5 +22,7 @@
   "login_subtitle": "Enter the admin password.",
   "admin_password": "Admin password",
   "sign_in": "Sign in",
-  "forgot": "Forgot it? Run {command} on the computer running the Persona server."
+  "forgot": "Forgot it? Run {command} on the computer running the Persona server.",
+  "sign_in_webauthn": "Sign in with security key or passkey",
+  "webauthn_cancelled": "Security key verification was cancelled."
 }

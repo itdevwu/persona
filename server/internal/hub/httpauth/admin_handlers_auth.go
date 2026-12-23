@@ -22,7 +22,13 @@ func (a *Admin) RegisterAuthRoutes(open, closed *http.ServeMux) {
 	open.HandleFunc("POST /api/v1/admin/logout", a.HandleLogout)
 	open.HandleFunc("POST /api/v1/admin/setup-code", a.HandleSetupCode)
 	open.HandleFunc("POST /api/v1/admin/reload", a.HandleReload)
+	open.HandleFunc("POST /api/v1/admin/webauthn/login/begin", a.HandleWebAuthnLoginBegin)
+	open.HandleFunc("POST /api/v1/admin/webauthn/login/finish", a.HandleWebAuthnLoginFinish)
 	closed.HandleFunc("POST /api/v1/admin/password", a.HandlePassword)
+	closed.HandleFunc("GET /api/v1/admin/webauthn/credentials", a.HandleWebAuthnCredentials)
+	closed.HandleFunc("POST /api/v1/admin/webauthn/register/begin", a.HandleWebAuthnRegisterBegin)
+	closed.HandleFunc("POST /api/v1/admin/webauthn/register/finish", a.HandleWebAuthnRegisterFinish)
+	closed.HandleFunc("DELETE /api/v1/admin/webauthn/credentials/{id}", a.HandleWebAuthnDeleteCredential)
 }
 
 // SetupCodeLive reports whether an unspent, unexpired code exists.

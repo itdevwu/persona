@@ -22,5 +22,7 @@
   "login_subtitle": "请输入管理员密码。",
   "admin_password": "管理员密码",
   "sign_in": "登录",
-  "forgot": "忘记密码？请在运行 Persona 服务器的电脑上执行 {command}。"
+  "forgot": "忘记密码？请在运行 Persona 服务器的电脑上执行 {command}。",
+  "sign_in_webauthn": "使用安全密钥或通行密钥登录",
+  "webauthn_cancelled": "已取消安全密钥验证。"
 }

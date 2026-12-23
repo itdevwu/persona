@@ -36,7 +36,8 @@ const AdminUsage = `usage:
   personad hub admin reset-password [--clear]      set a new administrator password (or clear it: first-run
                                                    setup again); every signed-in browser is signed out
   personad hub admin setup-code                    a one-time code for first-run setup from this machine (asks the
-                                                   running hub; valid 10 minutes)`
+                                                   running hub; valid 10 minutes)
+  personad hub admin webauthn <list|clear>         list or remove registered FIDO2 / WebAuthn security keys`
 
 // accessChoices explains each scope (the catalog key of its meaning); admin_access_help in scripts/deploy/install.sh
 // prints the same.
@@ -90,6 +91,8 @@ func AdminCommand(ctx context.Context, args []string, stdin io.Reader, stdout, s
 			return clitext.UsageError("admin setup-code takes no arguments\n" + clitext.Named(AdminUsage))
 		}
 		return AdminSetupCode(ctx, deps.DataDir(), stdout, deps)
+	case "webauthn":
+		return AdminWebAuthnCommand(ctx, deps.DataDir(), args[1:], stdout, deps)
 	}
 	return clitext.UsageError(fmt.Sprintf("unknown admin command %q\n%s", args[0], clitext.Named(AdminUsage)))
 }
@@ -401,4 +404,49 @@ func ReadNewPassword(l i18n.Lang, stdin io.Reader, stderr io.Writer) (string, er
 		return "", refused(problem)
 	}
 	return password, nil
+}
+
+// AdminWebAuthnCommand implements `personad hub admin webauthn <list|clear>`.
+func AdminWebAuthnCommand(ctx context.Context, dir string, args []string, stdout io.Writer, deps CLIDeps) error {
+	if len(args) != 1 || (args[0] != "list" && args[0] != "clear") {
+		return clitext.UsageError("usage: personad hub admin webauthn <list|clear>\n" + clitext.Named(AdminUsage))
+	}
+	l := i18n.Terminal()
+	cfg, err := deps.LoadConfig(dir)
+	if err != nil {
+		if isConfigDecodeError(err) {
+			return fmt.Errorf("hub.json: %w", err)
+		}
+		return &cliError{i18n.T(l, "hub-cli.no_hub_config", i18n.Args{"dir": dir, "error": err}), err}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	database, err := db.Open(ctx, cfg.DatabaseURL, db.HubSet)
+	if err != nil {
+		return err
+	}
+	defer database.Close()
+	if args[0] == "clear" {
+		if err := database.ClearAdminWebAuthnCredentials(ctx); err != nil {
+			return err
+		}
+		fmt.Fprintln(stdout, "all admin WebAuthn security keys cleared")
+		return nil
+	}
+	creds, err := database.AdminWebAuthnCredentials(ctx)
+	if err != nil {
+		return err
+	}
+	if len(creds) == 0 {
+		fmt.Fprintln(stdout, "no admin WebAuthn security keys registered")
+		return nil
+	}
+	for _, c := range creds {
+		last := "never"
+		if c.LastUsedAt != nil {
+			last = c.LastUsedAt.UTC().Format(time.RFC3339)
+		}
+		fmt.Fprintf(stdout, "%s\t%s\tcreated=%s\tlast_used=%s\n", c.ID, c.Name, c.CreatedAt.UTC().Format(time.RFC3339), last)
+	}
+	return nil
 }

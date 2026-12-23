@@ -51,5 +51,10 @@
   "err_invalid_manager": "アドレスのアシスタント指定が正しくありません",
   "rate_limited_seconds_other": "試行回数が多すぎます。{count}秒後にやり直してください",
   "rate_limited": "試行回数が多すぎます。しばらくしてからやり直してください",
-  "hub_unreachable": "Persona サーバーに接続できません"
+  "hub_unreachable": "Persona サーバーに接続できません",
+  "err_webauthn_unsupported_origin": "セキュリティキーとパスキーにはドメイン付きHTTPS（またはlocalhost）が必要です。IPアドレスでは使えません。",
+  "err_webauthn_no_credentials": "登録されたセキュリティキーがありません。",
+  "err_webauthn_bad_ceremony": "セキュリティキーの認証チャレンジが期限切れか使用済みです。もう一度お試しください。",
+  "err_webauthn_failed": "セキュリティキーの検証に失敗しました。もう一度お試しください。",
+  "err_webauthn_cloned": "このセキュリティキーの署名カウンターに異常があります。管理者パスワードでサインインしてキーを交換してください。"
 }

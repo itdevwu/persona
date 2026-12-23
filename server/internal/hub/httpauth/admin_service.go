@@ -110,10 +110,11 @@ type OwnerAutoStore interface {
 type Admin struct {
 	d Deps
 
-	scope  *ScopeDecider
-	setup  *SetupBook
-	fail   *LoginLimiter
-	public *LoginLimiter
+	scope    *ScopeDecider
+	setup    *SetupBook
+	fail     *LoginLimiter
+	public   *LoginLimiter
+	webauthn *webAuthnCeremonyBook
 }
 
 // New builds the component.
@@ -122,7 +123,7 @@ func New(d Deps) *Admin {
 	if now == nil {
 		now = time.Now
 	}
-	a := &Admin{d: d, setup: NewSetupBook(now), fail: &LoginLimiter{}, public: &LoginLimiter{}}
+	a := &Admin{d: d, setup: NewSetupBook(now), fail: &LoginLimiter{}, public: &LoginLimiter{}, webauthn: newWebAuthnCeremonyBook(now)}
 	a.scope = NewScopeDecider(ScopeDeps{
 		Now:        now,
 		Prefixes:   d.Prefixes,
@@ -346,6 +347,14 @@ func (a *Admin) StateView(r *http.Request, store AdminStore, s *db.AdminSession)
 	}
 	v := StateView{PasswordSet: hash != "", CanSetup: hash == "" && a.CanSetup(r), HubName: a.d.HubName(), Version: a.d.Version()}
 	v.SetupCodeRequired = v.CanSetup && a.SetupCodeRequired(r)
+	if _, _, ok := webAuthnOriginForRequest(r); ok {
+		v.WebAuthnSupported = true
+	}
+	if ws, ok := store.(AdminWebAuthnStore); ok {
+		if n, err := ws.CountAdminWebAuthnCredentials(r.Context()); err == nil && n > 0 {
+			v.WebAuthnCount = n
+		}
+	}
 	if s != nil && hash != "" {
 		v.LoggedIn, v.CSRF = true, s.CSRF
 		at := s.ExpiresAt

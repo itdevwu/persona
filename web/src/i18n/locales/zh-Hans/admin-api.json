@@ -51,5 +51,10 @@
   "err_invalid_manager": "地址中的助手参数无效。",
   "rate_limited_seconds_other": "尝试次数过多，请在 {count} 秒后重试。",
   "rate_limited": "尝试次数过多，请稍后重试。",
-  "hub_unreachable": "无法连接到 Persona 服务器"
+  "hub_unreachable": "无法连接到 Persona 服务器",
+  "err_webauthn_unsupported_origin": "安全密钥与通行密钥需要通过域名加 HTTPS（或 localhost）访问，不支持纯 IP 地址。",
+  "err_webauthn_no_credentials": "尚未注册任何安全密钥。",
+  "err_webauthn_bad_ceremony": "安全密钥验证请求已过期或已被使用，请重试。",
+  "err_webauthn_failed": "安全密钥验证失败，请重试。",
+  "err_webauthn_cloned": "该安全密钥的签名计数器异常，请使用管理员密码登录并更换密钥。"
 }
