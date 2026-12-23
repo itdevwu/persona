@@ -535,6 +535,24 @@ const CODE_DRAWN = [
   { code: "ssh someone@192.0.2.10\nuptime", windowed: true, headAboveCode: true, covered: [] },
 ];
 
+/** Setup steps whose second item holds an indented block: no language, one line, only a URL. */
+const STEP_URL = "https://hub.example/lark-oauth";
+const STEPS_REPLY = [
+  "1. Open [the settings](https://example.com/safe).",
+  '2. In "Redirect URL" add and save:',
+  `   \`\`\`\n   ${STEP_URL}\n   \`\`\``,
+  "3. Go back to [the page](https://hub.example/meetings) and refresh.",
+].join("\n\n");
+const STEP_DRAWN = [{ code: STEP_URL, windowed: true, headAboveCode: true, covered: [] }];
+
+/** Copies the only code block under `scope` with its Copy button and reads the clipboard back. */
+async function copyCode(page: Page, scope: string) {
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await page.locator(`${scope} [data-code-copy]`).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).not.toBe("");
+  return page.evaluate(() => navigator.clipboard.readText());
+}
+
 test.describe("chat bidirectional virtual scrolling", () => {
   test("desktop: bounded DOM, recycles rows both directions, and keeps the reading anchor", async ({ openVirtualChat }) => {
     const { page } = await openVirtualChat({});
@@ -817,6 +835,83 @@ test.describe("chat bidirectional virtual scrolling", () => {
     await countAtLeast(page, 60);
     await expect.poll(async () => page.locator("[data-virtual-blocks] [data-vblock] [data-code-block]").count()).toBe(2);
     await expect.poll(() => codeBlockLayout(page, '[data-line="seg:u60#0"]')).toEqual(CODE_DRAWN);
+  });
+
+  test("desktop: a URL-only code block in a list step shows and copies its text while streaming and after the reply ends", async ({ openVirtualChat, context }) => {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    const { page, pushWs } = await openVirtualChat({});
+    await countAtLeast(page, 60);
+    const reply = '[data-line="seg:u61#0"]';
+    const inWork = { ...MAIN_SESSION, state: "working", status: "working", state_since: AT, updated_at: AT };
+    pushWs({ type: "session", session: inWork });
+    pushWs({
+      type: "items", machine_id: MACHINE.id, session_id: MAIN_ID, history: "h1", from_seq: 120, to_seq: 121,
+      items: [{ id: "u61#0", seq: 121, role: "user", kind: "text", text: "How do I set the redirect URL?", ts: AT }],
+    });
+    // Each delta carries the reply so far; stop inside the step, right after its block closes.
+    const closed = STEPS_REPLY.lastIndexOf("```") + 3;
+    for (const at of [40, closed - 20, closed]) {
+      pushWs({ type: "delta", machine_id: MACHINE.id, session_id: MAIN_ID, text: STEPS_REPLY.slice(0, at) });
+    }
+    await expect.poll(() => codeBlockLayout(page, reply)).toEqual(STEP_DRAWN);
+    await expect(page.locator(reply)).not.toContainText("Go back to");
+    expect(await copyCode(page, reply)).toBe(STEP_URL);
+
+    pushWs({
+      type: "items", machine_id: MACHINE.id, session_id: MAIN_ID, history: "h1", from_seq: 121, to_seq: 122,
+      items: [{ id: "a61#0", seq: 122, role: "assistant", kind: "text", text: STEPS_REPLY, ts: AT }],
+    });
+    pushWs({ type: "session", session: { ...inWork, state: "idle", status: "idle" } });
+    await expect(page.locator(reply)).toContainText("Go back to the page and refresh.");
+    // Share shows on a code block only once its reply has ended.
+    await expect(page.locator(`${reply} [data-code-share]`)).toHaveCount(1);
+    await expect.poll(() => codeBlockLayout(page, reply)).toEqual(STEP_DRAWN);
+    expect(await copyCode(page, reply)).toBe(STEP_URL);
+  });
+
+  test("desktop: an expanded work summary in a windowed chat keeps its header above its steps", async ({ openVirtualChat }) => {
+    const items = conversation(60);
+    const tools: TranscriptItem[] = Array.from({ length: 40 }, (_, i) => ({
+      id: `work-tool-${i}#0`, seq: 122 + i, role: "assistant", kind: "tool_use",
+      tool_use_id: `work-call-${i}`, tool_name: "Bash", tool_input: { command: `echo ${i}` }, ts: AT,
+    }));
+    items.push(
+      { id: "u61#0", seq: 121, role: "user", kind: "text", text: "Question 61: run the checks.", ts: AT },
+      ...tools,
+      ...tools.map((tool, i): TranscriptItem => ({
+        id: `work-result-${i}#0`, seq: 162 + i, role: "user", kind: "tool_result", tool_use_id: tool.tool_use_id, text: "ok", ts: AT,
+      })),
+      { id: "a61#0", seq: 202, role: "assistant", kind: "text", text: "Answer 61: done.", ts: AT },
+    );
+    const { page } = await openVirtualChat({ items });
+    await countAtLeast(page, 60);
+    const group = page.locator('[data-virtual-row] [data-work-group="done"]');
+    const head = group.locator(":scope > button");
+    await head.click();
+    await expect(head).toHaveAttribute("aria-expanded", "true");
+    await expect.poll(() => group.evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThan(600);
+
+    const seek = async (offset: number) => scrollChatTo(page, offset + await group.evaluate((el) => {
+      const sc = el.closest<HTMLElement>("[data-chat-scroll]")!;
+      return sc.scrollTop + el.getBoundingClientRect().top - sc.getBoundingClientRect().top;
+    }));
+    const headTop = () => group.evaluate((el) => {
+      const top = el.querySelector<HTMLElement>(":scope > button")!.getBoundingClientRect().top;
+      return {
+        stuck: el.hasAttribute("data-stuck"),
+        atSummaryTop: Math.abs(top - el.getBoundingClientRect().top) <= 2,
+        atChatTop: Math.abs(top - el.closest("[data-chat-scroll]")!.getBoundingClientRect().top) <= 2,
+      };
+    });
+    // A header click holds the header in place until the reader scrolls; release it before seeking.
+    await page.evaluate(() => {
+      document.querySelector<HTMLElement>("[data-chat-scroll]")!.dispatchEvent(new WheelEvent("wheel", { deltaY: 120, bubbles: true }));
+    });
+    // In view, the header is the summary's first line; once its start has scrolled past, it sticks to the chat's top.
+    await seek(-120);
+    await expect.poll(headTop).toEqual({ stuck: false, atSummaryTop: true, atChatTop: false });
+    await seek(240);
+    await expect.poll(headTop).toEqual({ stuck: true, atSummaryTop: false, atChatTop: true });
   });
 });
 
