@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -745,34 +746,19 @@ func (h *Hub) callPhoneWithWait(ctx context.Context, name string, args json.RawM
 // OS permission sheets (phone_health_request_access), secret clipboard files (phone_clipboard_set with file),
 // and physical home-security controls (locks/doors/garage/security systems) always stay owner-confirmed.
 func phoneToolAutonomousEligible(name string, args json.RawMessage) bool {
-	if name == "phone_health_request_access" {
+	read := func(in any) bool { return len(args) == 0 || json.Unmarshal(args, in) == nil }
+	switch name {
+	case "phone_health_request_access":
 		return false
+	case "phone_clipboard_set":
+		var in struct{ File string }
+		return read(&in) && strings.TrimSpace(in.File) == ""
+	case "phone_home_control":
+		var in struct{ Control string }
+		guarded := []string{"lock", "door", "garage_door", "security_system"}
+		return read(&in) && !slices.Contains(guarded, strings.ToLower(strings.TrimSpace(in.Control)))
 	}
-	if name == "phone_clipboard_set" {
-		var in struct {
-			File string `json:"file"`
-		}
-		if len(args) > 0 && json.Unmarshal(args, &in) != nil {
-			return false
-		}
-		return strings.TrimSpace(in.File) == ""
-	}
-	if !phoneConfirmedTools[name] {
-		return false
-	}
-	if name == "phone_home_control" {
-		var in struct {
-			Control string `json:"control"`
-		}
-		if len(args) > 0 && json.Unmarshal(args, &in) != nil {
-			return false
-		}
-		switch strings.ToLower(strings.TrimSpace(in.Control)) {
-		case "lock", "door", "garage_door", "security_system":
-			return false
-		}
-	}
-	return true
+	return phoneConfirmedTools[name]
 }
 
 func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args json.RawMessage, report func(proto.MCPWaitKind), autonomous bool) proto.ToolResult {
@@ -871,7 +857,8 @@ func (h *Hub) callPhoneWithWaitAutonomous(ctx context.Context, name string, args
 		wireCall["autonomous"] = true
 	}
 	c.sendJSON(wireCall)
-	wait, confirmed := phoneCallWait, phoneConfirmedTools[name] || name == phonePlaylistTool
+	// A playlist asks on a card too, but is not in phoneConfirmedTools: it never runs without its card nor queues (#38337).
+	wait, confirmed := phoneCallWait, phoneConfirmedTools[name] || name == "phone_music_create_playlist"
 	if confirmed {
 		wait = phoneConfirmWait
 	}
@@ -921,17 +908,10 @@ var (
 	phoneConfirmWait = 30 * time.Minute
 )
 
-// phonePlaylistTool asks on a card too, so it gets phoneConfirmWait (#38337): a playlist approved after a short wait was
-// still made, and made again when the agent asked again. It is not one of phoneConfirmedTools, which may also run
-// without a card under full autonomy and be queued for a phone that is away: a playlist does neither.
-const phonePlaylistTool = "phone_music_create_playlist"
-
 // phoneMediaActs says whether a call changes what plays (play, pause, next, previous) and does not only read it: past
 // its wait it may have been done, and "next" done again skips two songs (#38337).
 func phoneMediaActs(name string, args json.RawMessage) bool {
-	var in struct {
-		Action string `json:"action"`
-	}
+	var in struct{ Action string }
 	_ = json.Unmarshal(args, &in)
 	return name == "phone_media_play" || name == "phone_media_control" && in.Action != "status"
 }
