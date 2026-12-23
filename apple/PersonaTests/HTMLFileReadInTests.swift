@@ -1,4 +1,5 @@
 import Foundation
+import PersonaKit
 import Testing
 @testable import Persona
 
@@ -37,5 +38,25 @@ struct HTMLFileReadInTests {
         let result = await HTMLFileView.readIn(page, dir: "/w", scope: nil) { _ in Data([1, 2, 3]) }
         #expect(result?.loaded == 1)
         #expect(result?.html.contains("data:image/png;base64,AQID") == true)
+    }
+
+    /// A page whose folder is refused reads nothing beside it, by reference or by its own requests.
+    @MainActor @Test func aRefusedPageReadsNothingBesideIt() async {
+        let colonPage = "/Users/me/site/report" + ":" + "final.html"
+        let asked = AskedPaths()
+        let fetch: (_ within: [String]) -> HTMLResources.Fetch = { _ in { path in await asked.add(path); return Data([1]) } }
+        let refs = #"<img src="../Documents/report.png"><link rel="stylesheet" href="style.css">"#
+        let result = await HTMLFileView.readIn(refs, dir: HTMLPageSite.folder(ofPage: colonPage), scope: nil, fetch: fetch([]))
+        #expect(result?.html == refs && result?.loaded == 0)
+        #expect(await asked.paths.isEmpty)
+        for open in [false, true] {
+            #expect(HTMLFileView.site(page: colonPage, home: "/Users/me", open: open, fetch: fetch) == nil)
+            #expect(HTMLFileView.site(page: "/Users/me/site/index.html", home: "/Users/me", open: open, fetch: fetch) != nil)
+        }
+    }
+
+    private actor AskedPaths {
+        var paths: [String] = []
+        func add(_ path: String) { paths.append(path) }
     }
 }

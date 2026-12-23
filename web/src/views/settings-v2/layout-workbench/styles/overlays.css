@@ -1798,7 +1798,7 @@
   border: 1px solid var(--line);
   background: var(--field);
   color: var(--ink);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--text-submeta);
   line-height: 1.45;
   resize: vertical;

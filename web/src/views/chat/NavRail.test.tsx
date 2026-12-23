@@ -130,6 +130,57 @@ describe("NavRail", () => {
     expect(host.querySelector("[data-nav-preview]")).toBeNull();
   });
 
+  it("renders no highlight rail or controls when the initial gutter is too narrow", async () => {
+    const ticks = Array.from({ length: 20 }, (_, i) => tick(i));
+    act(() => root.render(<NavRail ticks={ticks} scroller={scrollerWith(600, 400)} onJump={() => {}} reset="narrow" highlights />));
+    await settle();
+    expect(host.querySelector("[data-nav-rail]")).toBeNull();
+    expect(host.childElementCount).toBe(0);
+  });
+
+  it.each(["all", "starred"])("hides and restores the %s highlight rail across gutter resizes", async (filter) => {
+    const ticks: NavRailTick[] = Array.from({ length: 40 }, (_, i) => ({ ...tick(i), marks: ["starred"] }));
+    const sc = scrollerWith(1000, 240);
+    act(() => root.render(<NavRail ticks={ticks} scroller={sc} onJump={() => {}} reset="resize" highlights />));
+    await settle();
+    if (filter === "starred") {
+      act(() => host.querySelector<HTMLButtonElement>("[data-nav-filter-btn]")!.click());
+      act(() => host.querySelector<HTMLButtonElement>('[data-nav-filter-option="starred"]')!.click());
+      expect(host.querySelector("[data-nav-filter-chip]")).not.toBeNull();
+    }
+    const rail = host.querySelector<HTMLElement>("[data-nav-rail]")!;
+    expect(rail.tabIndex).toBe(0);
+    expect(host.querySelector("[data-nav-overflow]")).not.toBeNull();
+    act(() => rail.focus());
+
+    Object.defineProperty(sc, "clientWidth", { value: 600 });
+    finePointer.fireResize([{ target: sc }]);
+    await settle();
+    expect(host.querySelector("[data-nav-rail], [data-nav-overflow], [data-nav-controls], [tabindex='0']")).toBeNull();
+    expect(document.activeElement).not.toBe(rail);
+
+    Object.defineProperty(sc, "clientWidth", { value: 1000 });
+    finePointer.fireResize([{ target: sc }]);
+    await settle();
+    expect(host.querySelector("[data-nav-rail] [data-tick]")).not.toBeNull();
+    expect(host.querySelectorAll("[data-nav-filter-chip]")).toHaveLength(filter === "starred" ? 1 : 0);
+  });
+
+  it.each([
+    [M.minHeight - 1, true, undefined],
+    [M.minHeight, true, M.minHeight],
+    [M.minHeight + 32, true, M.minHeight],
+    [M.minHeight + 32, false, M.minHeight + 32],
+    [M.minHeight + 80, true, M.minHeight + 16],
+  ] as const)("sizes a wide rail with %i available pixels and highlights=%s", async (height, highlights, expected) => {
+    const sc = scrollerWith(1000, height + 2 * M.padding);
+    const ticks = Array.from({ length: 20 }, (_, i) => tick(i));
+    act(() => root.render(<NavRail ticks={ticks} scroller={sc} onJump={() => {}} reset="height" highlights={highlights} />));
+    await settle();
+    if (expected === undefined) expect(host.childElementCount).toBe(0);
+    else expect(host.querySelector<HTMLElement>("[data-nav-track]")?.style.height).toBe(`${expected}px`);
+  });
+
   it("rearms a frame cancelled by StrictMode's initial effect replay", async () => {
     const sc = scrollerWith(700, 600);
     act(() => root.render(<StrictMode><NavRail ticks={[]} scroller={sc} onJump={() => {}} reset="example/strict" /></StrictMode>));

@@ -48,6 +48,21 @@ struct HTMLPageSiteTests {
     @Test func eachTypeHasItsMediaType() {
         for ext in HTMLPageSite.types { #expect(HTMLResources.mime("a." + ext) != "application/octet-stream", "\(ext)") }
     }
+
+    /// A page whose path is refused gets no folder, and a folder that is not a computer's absolute path (empty,
+    /// relative, refused) answers nothing, so nothing outside a page's folder can be asked for through it.
+    @Test func aRefusedPageHasNoFolderAndAnEmptyFolderHoldsNothing() throws {
+        let colon = "/Users/me/site/report" + ":" + "final.html"
+        for page in [colon, "C" + ":site\\index.html", "relative/index.html", ""] {
+            #expect(HTMLPageSite.folder(ofPage: page) == nil, "\(page)")
+        }
+        #expect(HTMLPageSite.folder(ofPage: "/Users/me/site/index.html") == "/Users/me/site")
+        let outside = try #require(HTMLPageSite.address(of: "/Users/me/Documents/report.png"))
+        for folder in ["", "relative/dir", "C" + ":site", "/Users/me/a" + ":" + "b"] {
+            #expect(HTMLPageSite.file(for: outside, folder: folder) == nil, "\(folder)")
+        }
+        #expect(HTMLPageSite.file(for: outside, folder: "/Users/me/Documents") == "/Users/me/Documents/report.png")
+    }
 }
 
 /// The switches kept per file (#38241).

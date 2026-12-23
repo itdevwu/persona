@@ -13,7 +13,7 @@ import {
   uIPlacementScope,
   type UIPlacementBucket,
 } from "../../../lib/ui-placements-wire";
-import { layoutHistoryStore } from "../interface-layout-history";
+import { captureLayoutHistoryPayload, layoutHistoryStore } from "../interface-layout-history";
 import { useWorkbenchController, type WorkbenchController } from "./useWorkbenchController";
 
 vi.mock("../interface-layout-history", async (importOriginal) => {
@@ -280,5 +280,64 @@ describe("layout workbench controller", () => {
     act(() => controller.edits.handleAdoptTimelineBaseline());
     await flush();
     expect(controller.undo.pending).toBeNull();
+  });
+
+  it("chunks a >64-operation history rollback and advances the base revision per batch", async () => {
+    const state = snapshot("bulk");
+    const ids = Array.from({ length: 70 }, (_, index) => uIPlacementID(`core/conversation.bulk-${index}`));
+    const adopted = ids.map((id) => ({
+      id,
+      visibility: "pinned" as const,
+      binding: { hosts: ["web"] },
+    }));
+    state.layout.baseline = [
+      ...state.layout.baseline,
+      { scope: regular, region_id: region, entries: adopted },
+    ];
+    state.recommendation.baseline = [
+      ...state.recommendation.baseline,
+      { scope: regular, region_id: region, entries: adopted },
+    ];
+    state.layout.overrides = [{
+      scope: regular,
+      region_id: region,
+      entries: ids.map((id) => ({ id, visibility: "hidden" as const })),
+    }];
+    vi.mocked(client.usePublicUIPlacements).mockReturnValue(state);
+    act(() => root.render(<Harness />));
+
+    const empty = { ...state, layout: { ...state.layout, overrides: [] } };
+    const payload = captureLayoutHistoryPayload({
+      publicSnapshot: empty,
+      privateSnapshot: undefined,
+      scope: regular,
+      managerId: "owner",
+      sidebarPrefs: { order: [], shown: [], hidden: [] },
+      overviewPrefs: [],
+    });
+    act(() => {
+      layoutHistoryStore.captureBeforeAction(regular, payload, "before_restore");
+    });
+    const entry = layoutHistoryStore.getEntries(regular)[0]!;
+
+    const calls: { revision: string; count: number }[] = [];
+    const patch = vi.spyOn(client, "patchPublicUIPlacements").mockImplementation(async (args) => {
+      calls.push({
+        revision: args.base?.layout.revision as string,
+        count: args.operations.length,
+      });
+      return { status: "saved", revision: uIPlacementRevision(`rev-${calls.length + 1}`) };
+    });
+
+    await act(async () => {
+      await controller.restore.handleRollbackSnapshot(entry);
+    });
+
+    expect(calls).toEqual([
+      { revision: "bulk", count: 64 },
+      { revision: "rev-2", count: 6 },
+    ]);
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(controller.status.busy).toBe(false);
   });
 });
