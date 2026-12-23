@@ -136,26 +136,34 @@ func TestASwitchGoesOnWhenTheBorrowSearchHangs(t *testing.T) {
 		t.Fatalf("switch: %d %s", w.Code, w.Body)
 	}
 	must(svc.Call(ctx, "server", assistant.DeviceSessionSend, map[string]any{"session_id": "chat", "text": "the first message", "client_msg_id": "m1"}, nil))
-	for {
-		hub.mu.Lock()
-		n := len(hub.sent)
-		hub.mu.Unlock()
-		if n > 0 {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			c, _ := d.LogicalConversation(context.WithoutCancel(ctx), "server", "chat")
-			t.Fatalf("the first message never went: %+v", c)
-		case <-time.After(50 * time.Millisecond):
+	until := func(what string, ok func() bool) {
+		t.Helper()
+		for !ok() {
+			select {
+			case <-ctx.Done():
+				c, _ := d.LogicalConversation(context.WithoutCancel(ctx), "server", "chat")
+				t.Fatalf("never: %s: %+v", what, c)
+			case <-time.After(50 * time.Millisecond):
+			}
 		}
 	}
+	until("the first message went", func() bool {
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return len(hub.sent) > 0
+	})
 	took := time.Since(began)
 	t.Logf("the first message went after %s with %d searches", took.Round(time.Millisecond), store.searches.Load())
 	if took > 15*time.Second {
 		t.Errorf("a hanging search held the first message for %s", took)
 	}
-	time.Sleep(1500 * time.Millisecond) // a second delivery would come with the next sweep
+	until("the switch and the message are settled, so that nothing sends it again", func() bool {
+		c, err := d.LogicalConversation(ctx, "server", "chat")
+		must(err)
+		pending, err := d.ConversationInputPending(ctx, "server", "chat")
+		must(err)
+		return c.Switch == nil && !pending
+	})
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	text, _ := hub.sent[0]["text"].(string)
