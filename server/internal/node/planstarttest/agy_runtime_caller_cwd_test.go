@@ -163,12 +163,14 @@ func runFakeAgyCallerCwdCompanion(args []string) int {
 			// exercises the prewarmed snapshot / in-flight join path deterministically.
 			if prewarmMarker != "" {
 				deadline := time.Now().Add(5 * time.Second)
+				tick := time.NewTicker(10 * time.Millisecond)
 				for time.Now().Before(deadline) {
 					if _, err := os.Stat(prewarmMarker); err == nil {
 						break
 					}
-					time.Sleep(10 * time.Millisecond)
+					<-tick.C
 				}
+				tick.Stop()
 			}
 			var report fakeAgyWorkerProbeReport
 			report.SessionID = sid
@@ -387,6 +389,8 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 
 	// Wait until the fake agy companion registers its launcher with the node.
 	deadline := time.Now().Add(15 * time.Second)
+	tick := time.NewTicker(25 * time.Millisecond)
+	defer tick.Stop()
 	for {
 		raw, err := h.call("launchers.list", map[string]any{})
 		if err == nil {
@@ -409,7 +413,7 @@ func TestAgyRuntimeWorkerFirstTurnCallerCwdAndPrewarm(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatalf("fake agy companion never registered launcher\nnode logs:\n%s", h.logs())
 		}
-		time.Sleep(25 * time.Millisecond)
+		<-tick.C
 	}
 
 	// Trigger a brand-new Space assistant turn on agy before any session publication to the hub.
