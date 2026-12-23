@@ -66,9 +66,11 @@ struct SkillPicksTests {
         #expect(!ContextRef.carriesSkill("Draft them"))
         // The notice names the task's chip, whose × hands the message to Persona; a long title is cut to one short line.
         #expect(ContextRef.skillRouteNotice(task: "Fix photo sync").contains("Fix photo sync"))
+        // Chinese counts two columns a character: a long Chinese title is cut to as wide as a long English one.
         let long = String(repeating: "照片同步重试间隔", count: 6)
-        #expect(ContextRef.noticeTitle(long).count == ContextRef.noticeTitleLimit)
-        #expect(ContextRef.noticeTitle(long).hasSuffix("…"))
+        #expect(ContextRef.noticeTitle(long) == "照片同步重试间…")
+        #expect(ContextRef.columns(ContextRef.noticeTitle(long)) <= ContextRef.noticeTitleLimit + 1)
+        #expect(ContextRef.noticeTitle("修小组件横屏崩溃") == "修小组件横屏崩溃") // 16 columns: whole
         #expect(ContextRef.noticeTitle("  短任务  ") == "短任务")
         // A cut that ends on a space leaves none before the "…".
         #expect(ContextRef.noticeTitle("Agent task 10: move settings sync to the new store") == "Agent task 10:…")

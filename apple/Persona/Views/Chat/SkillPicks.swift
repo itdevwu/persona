@@ -225,13 +225,26 @@ nonisolated extension ContextRef {
                       comment: "Persona conversation: Send refused because a picked skill would go straight to a task; the argument is the task's title as its chip over the box shows it")
     }
 
-    /// A task's title as the notice names it: at most `noticeTitleLimit` characters, a longer one cut with "…" (no
-    /// space left before it). The chip itself cuts by its width; this keeps the notice short whatever the screen.
+    /// A task's title as the notice names it: at most `noticeTitleLimit` columns wide (a Chinese or Japanese character
+    /// counts two), a longer one cut with "…" (no space left before it). The chip itself cuts by its width; this keeps
+    /// the notice short whatever the screen and the language.
     static func noticeTitle(_ title: String) -> String {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.count > noticeTitleLimit else { return trimmed }
-        return String(trimmed.prefix(noticeTitleLimit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+        guard columns(trimmed) > noticeTitleLimit else { return trimmed }
+        var kept = "", width = 0
+        for ch in trimmed {
+            let w = columns(String(ch))
+            if width + w > noticeTitleLimit - 1 { break }
+            kept.append(ch)
+            width += w
+        }
+        return kept.trimmingCharacters(in: .whitespaces) + "…"
     }
 
     static let noticeTitleLimit = 16
+
+    /// How many columns `text` takes: two for a wide character (CJK, kana, Hangul, full-width forms, emoji), one else.
+    static func columns(_ text: String) -> Int {
+        text.reduce(0) { $0 + (($1.unicodeScalars.first?.value ?? 0) >= 0x2E80 ? 2 : 1) }
+    }
 }
