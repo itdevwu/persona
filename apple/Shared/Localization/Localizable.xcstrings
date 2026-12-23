@@ -149091,6 +149091,30 @@
         }
       }
     },
+    "No skills found": {
+      "comment": "Slash list: the chat's skill folders hold none, though the runtime may have others",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No skills found"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキルが見つかりません"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "没找到技能"
+          }
+        }
+      }
+    },
     "No skills here": {
       "comment": "Slash list: this chat has no skills to offer",
       "extractionState": "manual",
@@ -221158,6 +221182,30 @@
           "stringUnit": {
             "state": "translated",
             "value": "Skills"
+          }
+        }
+      }
+    },
+    "Skills can only go to Persona, not straight to a task. Tap × above to hand the message to Persona, or remove the skills.": {
+      "comment": "Persona conversation: Send refused because a picked skill would go straight to a task; × is the button on the task chip over the box",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Skills can only go to Persona, not straight to a task. Tap × above to hand the message to Persona, or remove the skills."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スキルはPersonaにだけ渡せます。上の × をタップしてPersonaに任せるか、選んだスキルを外してください。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "技能只能交给 Persona，不能直接对任务说。点上方的 × 改为交给 Persona，或去掉选的技能。"
           }
         }
       }

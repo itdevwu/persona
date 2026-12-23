@@ -8290,7 +8290,8 @@ struct Composer: View, Equatable {
                                           saved: saved, includeMaintenance: composerOffersMaintenance)
         }
         let skills = plain && skillSource != nil
-            ? SlashList.Skills(phase: skillPicks.phase, matching: assistant || !query.isEmpty ? skillPicks.ranked(query) : [], bare: assistant)
+            ? SlashList.Skills(phase: skillPicks.phase, matching: assistant || !query.isEmpty ? skillPicks.ranked(query) : [], bare: assistant,
+                               complete: skillPicks.complete)
             : nil
         return SlashList.make(base: base, query: query, skills: skills)
     }
@@ -9294,6 +9295,13 @@ struct Composer: View, Equatable {
             routeAttachment = RouteAttachmentPrompt(conversation: key.sessionID, todoID: todoID, title: todo.title, raw: raw)
             return false
         }
+        // A skill picked for Persona (#6171) never goes straight to a task: the task's Agent would not take it, and the
+        // words and picks would be gone with the send (the web's `skills_route`). Nothing goes; Send says why.
+        if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.routes[key.sessionID] != nil,
+           ContextRef.carriesSkill(message) {
+            model.toast = Toast(ContextRef.skillRouteNotice, style: .error)
+            return false
+        }
         // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「Routing」).
         // Not with videos: they are on this conversation's machine, the task's agent may be on another.
         if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.sendRouted(key.sessionID, text: message) {
@@ -9550,6 +9558,8 @@ struct SlashList: Equatable {
         var phase: SkillPicks.Phase
         var matching: [CLISkill]
         var bare: Bool
+        /// The catalog said it lists everything; an empty one that does not says none were found (`notFoundLine`).
+        var complete = true
     }
 
     /// The chat's own rows (`base`, already matched to the word), then its skills; the quiet line says the skills are on
@@ -9568,6 +9578,8 @@ struct SlashList: Equatable {
             status = (rows.isEmpty || skills.matching.isEmpty) && !query.contains("/") ? loadingLine : nil
         case .failed where rows.isEmpty && query.isEmpty:
             status = failedLine
+        case .ready where rows.isEmpty && query.isEmpty && !skills.complete:
+            status = notFoundLine
         case _ where rows.isEmpty && query.isEmpty:
             status = noneLine
         default:
@@ -9578,6 +9590,8 @@ struct SlashList: Equatable {
 
     static let loadingLine = String(localized: "Loading skills…", comment: "Slash list: the chat's skills are still being read")
     static let noneLine = String(localized: "No skills here", comment: "Slash list: this chat has no skills to offer")
+    /// The catalog lists only what it could find (the local skill folders) and found none.
+    static let notFoundLine = String(localized: "No skills found", comment: "Slash list: the chat's skill folders hold none, though the runtime may have others")
     static let failedLine = String(localized: "Couldn't load skills right now", comment: "Slash list: the chat's skills could not be read (offline, timed out)")
 }
 

@@ -2166,7 +2166,9 @@ struct StarterComposer: View {
         let draft = TypedText.confirmedFocused ?? text
         guard let query = SlashMenuRow.query(draft) else { return .closed }
         let base = SlashMenuRow.matching(draft, in: (offersClear ? [SlashMenuRow.clear] : []) + savedPromptRows)
-        let skills = skillSource != nil ? SlashList.Skills(phase: skillPicks.phase, matching: skillPicks.ranked(query), bare: true) : nil
+        let skills = skillSource != nil
+            ? SlashList.Skills(phase: skillPicks.phase, matching: skillPicks.ranked(query), bare: true, complete: skillPicks.complete)
+            : nil
         return SlashList.make(base: base, query: query, skills: skills)
     }
 

@@ -564,12 +564,15 @@ Chat page:
   or, on the new conversation page, the assistant's computer and the launcher picked there; each names its manager. The catalog is read once each time a list opens,
   never per keystroke; each `HubLink` keeps the last few in memory (`SkillCatalogCache`), so a later opening lists them at once. Until the first read answers the list shows its
   own rows and the line "Loading skills…"; rows that arrive while a finger is on a row wait for it to lift. An older hub or computer, a runtime without a catalog or a guest
-  conversation offers none, and "/" alone with nothing else to list says "No skills here" ("Couldn't load skills right now" for an offline computer). A typed word
+  conversation offers none, and "/" alone with nothing else to list says "No skills here" ("Couldn't load skills right now" for an offline computer; "No skills found"
+  when the catalog says it is incomplete, as Claude's and Antigravity's always do: they list only the local skill folders). A typed word
   that matches nothing closes the list as before (unlike the web's "No matching commands or skills"), so a path or a word of the message never leaves a line over
   the box; a word with another "/" (a path) never shows "Loading skills…" either. The list still closes for a draft with a space ("/path more words").
   While the keyboard still composes (Pinyin's letters) the list follows the confirmed word (`TypedText.confirmedFocused`). Picking a skill takes the "/word" out of the box and
   puts the skill over it as one compact line (its name, ×); the message carries it as `<persona-context kind="skill" title="…" url="" ref="…">`, the web's block, and the hub
-  checks it again on send. A launcher picked on the new conversation page takes picked skills off, with a toast. Sent bubbles show it as "Skill · name"; the hub's
+  checks it again on send. A launcher picked on the new conversation page takes picked skills off, with a toast. A message with a picked skill never goes straight to a
+  task ("Message “…”" over the box, `TasksStore.routes`): the task's Agent would not take it, so Send sends nothing, keeps the words, the skill and the route, and says
+  why (the web's `skills_route`); × on the task chip hands the message to Persona. Sent bubbles show it as "Skill · name"; the hub's
   `skill-instructions` block is not drawn. Tests: `PersonaTests/SkillPicksTests.swift`.
 - **Typing @ offers files, folders, workspaces and sessions** (#2319, workspaces #2599; matches web `ComposerPanel` / `lib/mentions.ts`): in `ShellComposerBar` (Agent and assistant chats, and the shell's
   new conversation, `StarterComposer`), an `@word` before the caret, at the start or after whitespace (an e-mail address opens nothing) and not while the keyboard still

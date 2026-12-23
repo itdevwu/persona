@@ -54,16 +54,21 @@ nonisolated extension APIClient {
 /// the group's `HubLink`, so removing the group drops them; a few environments at most, the oldest going first.
 @MainActor
 final class SkillCatalogCache {
-    private var entries: [(source: SkillSource, skills: [CLISkill])] = []
+    private var entries: [(source: SkillSource, skills: [CLISkill], complete: Bool)] = []
     static let capacity = 6
 
     func skills(for source: SkillSource) -> [CLISkill]? {
         entries.first { $0.source == source }?.skills
     }
 
-    func put(_ skills: [CLISkill], for source: SkillSource) {
+    /// Whether the catalog read for `source` said it lists everything (`complete`); nil when none is kept.
+    func complete(for source: SkillSource) -> Bool? {
+        entries.first { $0.source == source }?.complete
+    }
+
+    func put(_ skills: [CLISkill], complete: Bool, for source: SkillSource) {
         entries.removeAll { $0.source == source }
-        entries.append((source, skills))
+        entries.append((source, skills, complete))
         if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
     }
 
@@ -91,6 +96,9 @@ final class SkillPicks {
 
     private(set) var phase: Phase = .idle
     private(set) var skills: [CLISkill] = []
+    /// The read said it lists every skill there is (`catalog.complete`). Claude's and Antigravity's catalogs list only
+    /// the local skill folders and say false: an empty one then means none were found, not that there are none.
+    private(set) var complete = true
     /// Bumped whenever `skills` changes, for lists that rank them again.
     private(set) var revision = 0
     @ObservationIgnored private var source: SkillSource?
@@ -103,7 +111,7 @@ final class SkillPicks {
         if self.source != source {
             self.source = source
             if let cached = cache?.skills(for: source) {
-                set(cached, phase: .ready)
+                set(cached, phase: .ready, complete: cache?.complete(for: source) ?? true)
             } else {
                 set([], phase: .loading)
             }
@@ -122,8 +130,8 @@ final class SkillPicks {
                 set([], phase: .unavailable)
                 return
             }
-            cache?.put(catalog.skills, for: source)
-            set(catalog.skills, phase: .ready)
+            cache?.put(catalog.skills, complete: catalog.complete, for: source)
+            set(catalog.skills, phase: .ready, complete: catalog.complete)
         } catch {
             guard !Task.isCancelled, self.source == source, !error.isCancellation else { return }
             if Self.isTransient(error) {
@@ -144,12 +152,13 @@ final class SkillPicks {
         return ranked
     }
 
-    private func set(_ skills: [CLISkill], phase: Phase) {
+    private func set(_ skills: [CLISkill], phase: Phase, complete: Bool = true) {
         if self.skills != skills {
             self.skills = skills
             revision += 1
         }
         if self.phase != phase { self.phase = phase }
+        if self.complete != complete { self.complete = complete }
     }
 
     /// A failure that says nothing about the chat's skills: no answer from the hub, or the hub could not reach the
@@ -199,5 +208,17 @@ nonisolated extension ContextRef {
     var skillRef: String? {
         guard kind == Self.skillKind, let ref = extra?["ref"], !ref.isEmpty else { return nil }
         return ref
+    }
+
+    /// A message as it goes carries a picked skill: it must reach Persona, which resolves it, never a task's Agent
+    /// straight (the web's `skills_route`).
+    static func carriesSkill(_ message: String) -> Bool {
+        parse(message).refs.contains { $0.kind == skillKind }
+    }
+
+    /// What Send says when a picked skill would go straight to a task; the words, the skill and the route stay.
+    static var skillRouteNotice: String {
+        String(localized: "Skills can only go to Persona, not straight to a task. Tap × above to hand the message to Persona, or remove the skills.",
+               comment: "Persona conversation: Send refused because a picked skill would go straight to a task; × is the button on the task chip over the box")
     }
 }
