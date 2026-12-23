@@ -134,21 +134,15 @@ function degradeUnconfirmed(e: OutboxEntry): OutboxEntry {
 export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed = new Set<string>()): OutboxEntry[] {
   const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, outboxSent, claimed);
   const tied = new Set(users.flatMap((u) => u.client_msg_id ?? []));
-  const out: OutboxEntry[] = [];
-  for (const e of list) {
-    if (shown.has(e) || (e.state === "failed" && !e.wordsOnly && tied.has(e.id))) continue;
-    if (e.state === "failed") {
-      if (now - e.at < FAILED_RETENTION_MS) out.push(e);
-      continue;
-    }
+  return list.flatMap((e) => {
+    if (shown.has(e) || (e.state === "failed" && !e.wordsOnly && tied.has(e.id))) return [];
+    if (e.state === "failed") return now - e.at < FAILED_RETENTION_MS ? [e] : [];
     if (e.state === "sent" && now - (e.acceptedAt ?? e.at) >= SENT_GRACE_MS) {
-      if (isFastSettleCommand(e) || now - e.at >= FAILED_RETENTION_MS) continue;
-      out.push(degradeUnconfirmed(e));
-      continue;
+      if (isFastSettleCommand(e) || now - e.at >= FAILED_RETENTION_MS) return [];
+      return [degradeUnconfirmed(e)];
     }
-    out.push(e);
-  }
-  return out;
+    return [e];
+  });
 }
 
 // When this page wrote the messages it sent, by client_msg_id: a failed message goes before the first one written

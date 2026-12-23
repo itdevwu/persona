@@ -67,6 +67,14 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
       setChecking(undefined);
     }
   };
+  const handleCopyMessage = (e: OutboxEntry) => {
+    void copyText(parseUserText(e.text).text).then((ok) => {
+      if (ok) toast(t("chat-outboxbubbles.copied"), "ok");
+    });
+  };
+  const handleRetry = (e: OutboxEntry) => {
+    void resendOutbox(mid, sid, e.id);
+  };
   const visible = dedupeQueuedOutbox(entries, queued);
   if (!visible.length) return null;
   return (
@@ -117,12 +125,12 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
                   </button>
                 )}
                 {e.inDoubt && Boolean(parseUserText(e.text).text.trim()) && (
-                  <button type="button" data-testid="outbox-copy" onClick={() => void copyText(parseUserText(e.text).text).then((ok) => { if (ok) toast(t("chat-outboxbubbles.copied"), "ok"); })} className="whitespace-nowrap font-medium text-ink-2 hover:underline">
+                  <button type="button" data-testid="outbox-copy" onClick={() => handleCopyMessage(e)} className="whitespace-nowrap font-medium text-ink-2 hover:underline">
                     {t("chat-outboxbubbles.copy")}
                   </button>
                 )}
                 {e.inDoubt && e.unconfirmedEcho && canRetry && (
-                  <button type="button" data-testid="outbox-resend" onClick={() => void resendOutbox(mid, sid, e.id)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
+                  <button type="button" data-testid="outbox-resend" onClick={() => handleRetry(e)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
                     {t("chat-outboxbubbles.resend")}
                   </button>
                 )}
