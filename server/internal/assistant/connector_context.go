@@ -11,26 +11,12 @@ import (
 // connectorMainTrack is the main track's name in a connector call's context, as PERSONA_SPACE says it.
 const connectorMainTrack = "main"
 
-const maxOriginDeviceIDLen = 128
-
 type conversationOriginDevices struct {
 	mu   sync.RWMutex
 	byID map[string]string
 }
 
-func sanitizeOriginDeviceID(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > maxOriginDeviceIDLen {
-		return ""
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if c <= 0x20 || c >= 0x7f {
-			return ""
-		}
-	}
-	return s
-}
+func sanitizeOriginDeviceID(raw string) string { return connector.SanitizeOriginDeviceID(raw) }
 
 func (s *Service) setConversationOriginDevice(sid, deviceID string) {
 	sid = strings.TrimSpace(sid)

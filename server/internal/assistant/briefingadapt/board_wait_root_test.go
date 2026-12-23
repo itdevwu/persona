@@ -1,13 +1,25 @@
 //go:build !assistant_shard || assistant_todo
 
-package assistant
+package briefingadapt_test
 
 import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/briefingadapt"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkhost"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
+
+func needsLarkLayer(t testing.TB) {
+	t.Helper()
+	if !larkhost.InBuild(moduleswitch.Set{}) {
+		t.Skip("the lark module is not in this build")
+	}
+}
+
+func boardWait(l i18n.Lang, d time.Duration) string { return briefingadapt.WaitDuration(l, d) }
 
 func TestBoardWaitReadsLikeAPerson(t *testing.T) {
 	needsLarkLayer(t) // the chat is the lark module's

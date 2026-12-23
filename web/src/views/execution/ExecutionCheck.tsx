@@ -9,7 +9,7 @@ import {
   channelLabel, cleanSpec, pickOfSpec, reportBlocked, runtimeLabel, verdictBlocks,
   type ExecutionCatalog, type ExecutionSpec, type SpecPick,
 } from "../../lib/execution";
-import { Button } from "../../ui/atoms";
+import { Button, cx } from "../../ui/atoms";
 import { useExecutionCatalog, useVerdict } from "./hooks";
 import { RouteFields } from "./RouteFields";
 import { VerdictNote } from "./VerdictNote";
@@ -32,6 +32,8 @@ export interface ExecutionCheckProps {
   disabled?: boolean;
   /** Controlled catalog (tests, a parent that read it). */
   catalog?: ExecutionCatalog | null;
+  /** Quiet resting presentation when folded without a notice or block. */
+  compact?: boolean;
 }
 
 function launcherFallbackSpec(catalog: ExecutionCatalog | null, launcher: string): ExecutionSpec | null {
@@ -60,7 +62,7 @@ function launcherFallbackSpec(catalog: ExecutionCatalog | null, launcher: string
   return null;
 }
 
-export function ExecutionCheck({ machine, launcher, model, effort, runtime, channel, scope, part, onBlocked, onPick, disabled, catalog: controlled }: ExecutionCheckProps) {
+export function ExecutionCheck({ machine, launcher, model, effort, runtime, channel, scope, part, onBlocked, onPick, disabled, catalog: controlled, compact = false }: ExecutionCheckProps) {
   const { catalog } = useExecutionCatalog(machine || undefined, true, controlled);
   // Explicit dimensions win; callers that still pass a known launcher keep compatibility validation without catalog aliases.
   const fallback = !runtime && !channel ? launcherFallbackSpec(catalog, launcher) : null;
@@ -83,8 +85,11 @@ export function ExecutionCheck({ machine, launcher, model, effort, runtime, chan
     if (scope && part) reportBlocked(scope, part, false);
   }, [scope, part]);
 
+  const hasVerdict = Boolean(verdict && verdict.level !== "allowed");
+  const quiet = compact && !open && !hasVerdict;
+
   if (!catalog || !known && !open) {
-    return catalog && catalog.runtimes.length > 0 ? <RouteToggle open={open} onToggle={() => setOpen((o) => !o)} disabled={disabled} /> : null;
+    return catalog && catalog.runtimes.length > 0 ? <RouteToggle open={open} quiet={quiet} onToggle={() => setOpen((o) => !o)} disabled={disabled} /> : null;
   }
   // The hub validates explicit routes without requiring a legacy launcher mapping.
   const take = (alt: ExecutionSpec) => {
@@ -95,9 +100,13 @@ export function ExecutionCheck({ machine, launcher, model, effort, runtime, chan
   return (
     <div data-execution-check="" className="flex flex-col gap-2">
       <VerdictNote verdict={verdict} catalog={catalog} busy={disabled} onReplace={(alt) => take({ ...alt, model: alt.model ?? model, effort: alt.effort ?? effort })} />
-      <div className="flex flex-wrap items-center gap-2">
-        <RouteToggle open={open} onToggle={() => (setRoute(cleanSpec({ runtime: current.runtime, channel: current.channel })), setOpen((o) => !o))} disabled={disabled} />
-        {!open && routeText && <span className="min-w-0 truncate text-submeta text-ink-3">{routeText}</span>}
+      <div className={cx("flex flex-wrap items-center", quiet ? "gap-x-1.5 gap-y-0.5 px-1" : "gap-2")}>
+        <RouteToggle open={open} quiet={quiet} onToggle={() => (setRoute(cleanSpec({ runtime: current.runtime, channel: current.channel })), setOpen((o) => !o))} disabled={disabled} />
+        {!open && routeText && (
+          <span className="min-w-0 truncate text-submeta text-ink-3">
+            {quiet ? `· ${routeText}` : routeText}
+          </span>
+        )}
       </div>
       {open && (
         <div data-execution-route="" className="flex flex-col gap-2 rounded-control border border-line p-2.5">
@@ -123,9 +132,21 @@ export function ExecutionCheck({ machine, launcher, model, effort, runtime, chan
   );
 }
 
-function RouteToggle({ open, onToggle, disabled }: { open: boolean; onToggle: () => void; disabled?: boolean }) {
+function RouteToggle({ open, quiet = false, onToggle, disabled }: { open: boolean; quiet?: boolean; onToggle: () => void; disabled?: boolean }) {
   return (
-    <button type="button" data-testid="execution-route-toggle" aria-expanded={open} disabled={disabled} onClick={onToggle} className="touch-hit self-start text-label font-medium text-accent-ink hover:underline disabled:opacity-60">
+    <button
+      type="button"
+      data-testid="execution-route-toggle"
+      aria-expanded={open}
+      disabled={disabled}
+      onClick={onToggle}
+      className={cx(
+        "touch-hit self-start disabled:opacity-60",
+        quiet
+          ? "text-submeta text-ink-3 transition-colors hover:text-ink-2 hover:underline"
+          : "text-label font-medium text-accent-ink hover:underline",
+      )}
+    >
       {open ? t("execution.route_hide") : t("execution.route_show")}
     </button>
   );

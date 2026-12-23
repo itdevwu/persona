@@ -241,15 +241,6 @@ func sendPreparedTurns(t *testing.T, s *Service, d *db.DB, directFirst bool) {
 	}
 }
 
-func TestLogicalHandoffExecution(t *testing.T) {
-	items := []proto.Item{{Role: "assistant", Kind: proto.KindText, Model: "model-alpha"}}
-	c := &db.LogicalConversation{MachineID: "server", SessionID: "side-chat", Epoch: 1}
-	launcher, model := logicalHandoffExecution(proto.Session{MachineID: "server", SessionID: "side-chat", Launcher: "primary-launcher"}, c, items)
-	if launcher != "primary-launcher" || model != "model-alpha" {
-		t.Fatalf("execution = (%q, %q), want (primary-launcher, model-alpha)", launcher, model)
-	}
-}
-
 func TestLogicalSwitchHandoffPreviousSession(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	const path = "/example/session.jsonl"

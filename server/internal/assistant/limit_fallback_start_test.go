@@ -171,28 +171,6 @@ func TestNewConversationFirstRoundIsTheOwners(t *testing.T) {
 	}
 }
 
-func TestOwnerStart(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		app  appConversationStart
-		want bool
-	}{
-		{"app", appConversationStart{Start: StartParams{Origin: OriginUser}}, true},
-		{"no origin", appConversationStart{}, true},
-		{"Lark /agent or a mention", appConversationStart{Start: StartParams{Origin: OriginLarkAgent}}, true},
-		{"guest", appConversationStart{Start: StartParams{Origin: OriginLarkAgent}, Guest: true}, false},
-		{"guest tools", appConversationStart{Start: StartParams{Origin: OriginUser, GuestTools: []string{}}}, false},
-		{"another extension", appConversationStart{Start: StartParams{Origin: OriginExtension}}, false},
-		{"scheduled task", appConversationStart{Start: StartParams{Origin: OriginTask}}, false},
-		{"relay from a conversation", appConversationStart{Start: StartParams{Origin: OriginSpawned}}, false},
-		{"inbox", appConversationStart{Start: StartParams{Origin: OriginInbox}}, false},
-	} {
-		if got := tc.app.ownerStart(); got != tc.want {
-			t.Errorf("%s: ownerStart = %v, want %v", tc.name, got, tc.want)
-		}
-	}
-}
-
 // limitFallbackEligible takes the owner's new chat once its first round is theirs, and only then (no database).
 func TestLimitFallbackEligibleForTheOwnersNewChat(t *testing.T) {
 	s, f := limitStartFixture(t)

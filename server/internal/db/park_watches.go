@@ -27,25 +27,8 @@ type ParkWatchRow struct {
 	ClaimedNextAt time.Time
 }
 
-// ParkWatchCondition is the requested observation; defaults are fixed on admission.
-type ParkWatchCondition struct {
-	Machine    string   `json:"machine"`
-	Command    string   `json:"command"`
-	Interval   int      `json:"interval_s,omitempty"`
-	Timeout    int      `json:"timeout_s,omitempty"`
-	Trigger    string   `json:"trigger"`
-	ExitCode   int      `json:"exit_code,omitempty"`
-	Match      string   `json:"match,omitempty"`
-	MatchAny   []string `json:"match_any,omitempty"`
-	MatchRegex string   `json:"match_regex,omitempty"`
-	Risk       string   `json:"risk,omitempty"`
-	// MaxWaitS is the outer stall bound for this watch, independent of the park Until.
-	// 0 means the assistant setting default applies; -1 disables the max-wait guard for this watch.
-	MaxWaitS int `json:"max_wait_s,omitempty"`
-	// StallAfterS is how long one unchanged reading may repeat before an unchanged-reading stall wakes the supervisor.
-	// 0 means the assistant setting default applies; -1 disables the no-change guard for this watch.
-	StallAfterS int `json:"stall_after_s,omitempty"`
-}
+// ParkWatchCondition is the observation shape shared with worker reports.
+type ParkWatchCondition = assistantwire.ParkWatchCondition
 
 type ParkWatchObservation struct {
 	Baseline        string                              `json:"baseline,omitempty"`

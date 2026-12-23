@@ -671,6 +671,33 @@ describe("a combination's three levels", () => {
     expect(calls.filter((c) => c.url.includes("/execution/validate"))).toEqual([]);
     expect(testId("execution-route-toggle")).not.toBeNull();
   });
+
+  it("subdues the collapsed route trigger when compact and healthy, and restores emphasis when expanded or blocked", async () => {
+    validate = (body) => {
+      const spec = body.spec as CombinationVerdict["spec"];
+      return spec.model === "m9"
+        ? { spec, level: "blocked", recommended: false, reasons: [{ code: "model_not_offered", text: "Blocked." }] }
+        : { spec, level: "allowed", recommended: true };
+    };
+    await act(async () => root.render(
+      <ExecutionCheck compact machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m1" catalog={catalog} onPick={vi.fn()} />,
+    ));
+    await settle();
+    const toggle = testId("execution-route-toggle")!;
+    expect(toggle.className).toContain("text-ink-3");
+    expect(toggle.className).not.toContain("text-accent-ink");
+
+    await click(toggle);
+    expect(toggle.className).toContain("text-accent-ink");
+    await click(toggle);
+    expect(toggle.className).toContain("text-ink-3");
+
+    await act(async () => root.render(
+      <ExecutionCheck compact machine="mac" launcher="claude" runtime="claude" channel="native:claude" model="m9" catalog={catalog} onPick={vi.fn()} />,
+    ));
+    await settle();
+    expect(testId("execution-route-toggle")!.className).toContain("text-accent-ink");
+  });
 });
 
 it("offers recommendations and an arbitrary ID only for passthrough channels", async () => {

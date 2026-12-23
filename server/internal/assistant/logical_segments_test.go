@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory/logicalhistorytest"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -267,17 +266,6 @@ func TestLogicalRuntimeEngineTransitionsPreserveRoleAndMessageIdentity(t *testin
 				t.Fatalf("logical role changed: %+v", restored)
 			}
 		})
-	}
-}
-
-func TestLogicalOperationReceiptIsScopedToConversation(t *testing.T) {
-	first := &db.LogicalConversation{MachineID: "m", SessionID: "first"}
-	second := &db.LogicalConversation{MachineID: "m", SessionID: "second"}
-	if logicalNodeOperation(first, "same-id") == logicalNodeOperation(second, "same-id") {
-		t.Fatal("two conversations shared a physical start receipt")
-	}
-	if logicalNodeOperation(first, "same-id") != logicalNodeOperation(first, "same-id") {
-		t.Fatal("receipt changed after restart")
 	}
 }
 
@@ -640,25 +628,6 @@ func TestLogicalToolPermissionIsVerifiedBeforeRemapping(t *testing.T) {
 				t.Fatalf("tool: %v %v", handled, err)
 			}
 		})
-	}
-}
-
-func TestLogicalPhysicalDeliveryRequiresPositiveRefusalEvidence(t *testing.T) {
-	for _, tc := range []struct {
-		err     error
-		refused bool
-	}{
-		{errors.New("connection lost after physical dispatch"), false},
-		{&rpc.Error{Message: "the process is gone after physical dispatch"}, false},
-		{context.DeadlineExceeded, false},
-		{rpc.ErrClosed, false},
-		{apierr.ErrOffline, true},
-		{rpc.ErrNotSent, true},
-		{&rpc.Error{Code: "assistant_supervision_runtime", Message: "policy refused", Data: json.RawMessage(`{"delivered":"none"}`)}, true},
-	} {
-		if got := logicalNotTaken(tc.err); got != tc.refused {
-			t.Fatalf("%v: refused=%v want=%v", tc.err, got, tc.refused)
-		}
 	}
 }
 

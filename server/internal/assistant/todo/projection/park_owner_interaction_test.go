@@ -13,9 +13,11 @@ func linkedParkFacts(id string) Facts {
 			Evidence: &ParkEvidence{Kind: parkExternalEvent, InteractionID: "ix_read_only"}}}}
 }
 
-func TestLinkedInteractionKeepsOneHomeWhenWorkerIsShared(t *testing.T) {
+func TestProjectionLinkedInteractionKeepsOneHomeWhenWorkerIsShared(t *testing.T) {
 	released := hours(-1)
 	linked := linkedParkFacts("todo_a")
+	parent := Facts{ID: "todo_parent", Title: "Parent"}
+	linked.PartOf = parent.ID
 	linked.Agents = []Agent{{MachineID: "box", SessionID: "s1", ReleasedAt: &released}}
 	other := linkedParkFacts("todo_b")
 	other.Supervision = nil
@@ -26,7 +28,11 @@ func TestLinkedInteractionKeepsOneHomeWhenWorkerIsShared(t *testing.T) {
 	linked.Sessions, other.Sessions = []proto.Session{session}, []proto.Session{session}
 	linked.Interactions, other.Interactions = []proto.Interaction{card}, []proto.Interaction{card}
 
-	views := Views([]Facts{linked, other}, testNow)
+	list := []Facts{linked, other, parent}
+	views := Views(list, testNow)
+	if views[2].Section != assistantwire.TodoListSectionWaiting || len(views[2].Asks) != 0 {
+		t.Errorf("parent repeated the other task's request: %+v", views[2])
+	}
 	if views[0].Section != assistantwire.TodoListSectionWaiting || views[0].Reason != assistantwire.TodoReasonParked || len(views[0].Asks) != 0 {
 		t.Errorf("the non-owner kept a second owner request: %+v", views[0])
 	}
@@ -34,8 +40,17 @@ func TestLinkedInteractionKeepsOneHomeWhenWorkerIsShared(t *testing.T) {
 		len(views[1].Asks) != 1 || views[1].Asks[0].Interaction != "ix_read_only" {
 		t.Errorf("the tied task lost the existing request: %+v", views[1])
 	}
-	if got := linked.Supervision.Parked.Evidence.InteractionID; got != "ix_read_only" {
+	if got := list[0].Supervision.Parked.Evidence.InteractionID; got != "ix_read_only" {
 		t.Fatalf("routing changed the source evidence: %q", got)
+	}
+}
+
+func TestProjectionUnlinkedSessionQuestionWithoutCard(t *testing.T) {
+	f := taskWithRuns("todo_question", nil, hours(-1), [2]string{"session", proto.StateNeedsYou})
+	f.Sessions[0].Work = &proto.WorkState{}
+	v := View(f, testNow)
+	if v.Section != assistantwire.TodoListSectionNeedsYou || len(v.Asks) != 1 {
+		t.Fatalf("session question without an interaction id was lost: %+v", v)
 	}
 }
 

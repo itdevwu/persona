@@ -16,14 +16,7 @@ func (v *Supervision) applyChecks(checks []ReviewCheck, at time.Time, by string)
 	v.Criteria = taskapp.ApplyReviewChecks(v.DoneWhen, v.Criteria, checks, at, by)
 }
 
-// criterionReport uses the one-based position the agent saw in done_when. Text
-// matching remains the persisted identity, so later reordering cannot move evidence.
-type criterionReport struct {
-	Artifacts []assistantwire.CriterionArtifact `json:"artifacts,omitempty"`
-	Number    int                               `json:"number"`
-	State     string                            `json:"state"`
-	Evidence  string                            `json:"evidence"`
-}
+type criterionReport = assistantwire.CriterionReport
 
 func cleanCriterionReports(reports []criterionReport, doneWhen []string) ([]criterionReport, error) {
 	out := make([]criterionReport, 0, len(reports))
@@ -86,10 +79,10 @@ func (s *Service) recordCriterionReports(ctx context.Context, t Todo, machine, s
 		}
 		for _, r := range reports {
 			text := v.DoneWhen[r.Number-1]
-			if old := v.Criteria[r.Number-1]; old.State != r.State || old.Evidence != r.Evidence || !slices.Equal(old.Artifacts, r.Artifacts) {
+			if old := v.Criteria[r.Number-1]; old.State != string(r.State) || old.Evidence != r.Evidence || !slices.Equal(old.Artifacts, r.Artifacts) {
 				moved = true
 			}
-			v.Criteria[r.Number-1] = db.TodoCriterion{Criterion: text, State: r.State, Evidence: r.Evidence, Artifacts: slices.Clone(r.Artifacts),
+			v.Criteria[r.Number-1] = db.TodoCriterion{Criterion: text, State: string(r.State), Evidence: r.Evidence, Artifacts: slices.Clone(r.Artifacts),
 				At: &at, By: "agent:" + machine + "/" + session, ReturnPending: v.Criteria[r.Number-1].ReturnPending, ReturnReason: v.Criteria[r.Number-1].ReturnReason}
 			if len(r.Artifacts) > 0 {
 				v.Criteria[r.Number-1].EvidenceAt = &at

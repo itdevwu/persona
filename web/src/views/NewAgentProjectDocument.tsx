@@ -5,7 +5,8 @@ import {
   listProjectDocumentApprovals, listProjectDocuments, loadApprovedProjectDocument,
   TeamProjectDocumentError, type ApprovedProjectRevision, type ProjectDocumentPage, type TeamProjectDocument,
 } from "../lib/teamProjectDocument";
-import { Button } from "../ui/atoms";
+import { Button, cx } from "../ui/atoms";
+import { Icon } from "../ui/icons";
 
 export type ProjectDocumentSnapshot = Readonly<TeamProjectDocument>;
 
@@ -33,36 +34,68 @@ export const ProjectDocumentContext = createContext<{
   onRemove: () => void;
 } | null>(null);
 
-export function ProjectDocumentSource() {
+export function ProjectDocumentSource({ compact = false }: { compact?: boolean } = {}) {
   const state = useContext(ProjectDocumentContext);
   if (!state?.open) return null;
   if (state.attached) {
     return (
-      <div className="mx-2 mt-2 flex min-w-0 flex-col gap-1 rounded-control bg-surface px-3 py-2 shadow-hairline">
-        <div className="flex flex-wrap items-center justify-between gap-x-2">
-          <div className="min-w-0 text-submeta text-ink-2 [overflow-wrap:anywhere]">
+      <div
+        className={cx(
+          "flex min-w-0 flex-col gap-1 rounded-control",
+          compact ? "px-2.5 py-1.5" : "mx-2 mt-2 bg-surface px-3 py-2 shadow-hairline",
+        )}
+      >
+        <div className={cx("flex gap-x-2", compact ? "items-start" : "flex-wrap items-center justify-between")}>
+          {compact && <Icon name="file-text" size={14} stroke={1.9} className="mt-0.5 shrink-0 text-accent-ink" />}
+          <div className={cx("min-w-0 text-submeta text-ink-2 [overflow-wrap:anywhere]", compact && "flex-1")}>
             <div className="font-medium text-ink">{t("newagent.project_document_attached")}</div>
             {t("newagent.project_document_source", state.attached)}
           </div>
-          <Button tone="quiet" className="touch-hit" disabled={state.busy} onClick={state.onRemove}>{t("newagent.project_document_remove")}</Button>
+          <Button
+            tone="quiet"
+            className={cx("touch-hit", compact && "h-auto shrink-0 rounded-chip px-1.5 py-0.5 text-submeta font-medium text-ink-2 hover:text-ink")}
+            disabled={state.busy}
+            onClick={state.onRemove}
+          >
+            {t("newagent.project_document_remove")}
+          </Button>
         </div>
-        {state.blocked && <p role="status" className="text-submeta text-ink-2">{state.blocked}</p>}
+        {state.blocked && <p role="status" className={cx("text-submeta", compact ? "pl-5 text-red" : "text-ink-2")}>{state.blocked}</p>}
       </div>
     );
   }
-  return state.scope ? <ProjectDocumentPicker key={state.scope} busy={state.busy} onAttach={state.onAttach} /> : null;
+  return state.scope ? <ProjectDocumentPicker key={state.scope} busy={state.busy} compact={compact} onAttach={state.onAttach} /> : null;
 }
 
-function ProjectDocumentPicker({ busy, onAttach }: { busy: boolean; onAttach: (document: ProjectDocumentSnapshot) => void }) {
+function ProjectDocumentPicker({ busy, compact, onAttach }: { busy: boolean; compact: boolean; onAttach: (document: ProjectDocumentSnapshot) => void }) {
   const [expanded, setExpanded] = useState(false);
   const panel = useId();
   return (
-    <div className="mx-2 mt-2">
-      <Button tone="quiet" className="touch-hit" expanded={expanded} aria-controls={panel} onClick={() => setExpanded(!expanded)}>
-        {t("newagent.project_document_use")}
+    <div className={compact ? "flex min-w-0 flex-col" : "mx-2 mt-2"}>
+      <Button
+        tone="quiet"
+        className={cx(
+          "touch-hit",
+          compact && "h-auto w-full justify-start gap-2 rounded-control px-2.5 py-1.5 text-left text-meta font-medium text-ink hover:bg-hover",
+          compact && expanded && "bg-hover",
+        )}
+        expanded={expanded}
+        aria-controls={panel}
+        onClick={() => setExpanded(!expanded)}
+      >
+        {compact && <Icon name="file-text" size={14} stroke={1.9} className="shrink-0 text-ink-3" />}
+        <span className={compact ? "min-w-0 flex-1 truncate" : undefined}>{t("newagent.project_document_use")}</span>
+        {compact && (
+          <Icon
+            name="chevron"
+            size={12}
+            stroke={2.2}
+            className={cx("shrink-0 text-ink-3 transition-transform duration-150", expanded && "rotate-180")}
+          />
+        )}
       </Button>
       <div id={panel} hidden={!expanded}>
-        {expanded && <ProjectDocumentLookup busy={busy} onAttach={onAttach} />}
+        {expanded && <ProjectDocumentLookup busy={busy} compact={compact} onAttach={onAttach} />}
       </div>
     </div>
   );
@@ -75,7 +108,7 @@ const loadErrors = {
   unavailable: "newagent.project_document_error_unavailable",
 } as const;
 
-function ProjectDocumentLookup({ busy, onAttach }: { busy: boolean; onAttach: (document: ProjectDocumentSnapshot) => void }) {
+function ProjectDocumentLookup({ busy, compact, onAttach }: { busy: boolean; compact: boolean; onAttach: (document: ProjectDocumentSnapshot) => void }) {
   const [project, setProject] = useState("");
   const [documentId, setDocumentId] = useState("");
   const [token, setToken] = useState("");
@@ -155,10 +188,19 @@ function ProjectDocumentLookup({ busy, onAttach }: { busy: boolean; onAttach: (d
     setPreview(reviewed.current);
   });
   const canRead = !busy && !!project.trim() && !!token.trim() && !loading;
-  const inputClass = "h-11 min-w-0 w-full rounded-control bg-inset px-3 text-meta text-ink shadow-hairline outline-none focus:shadow-[0_0_0_1px_var(--line-strong)]";
+  const inputClass = cx(
+    "min-w-0 w-full rounded-control bg-inset text-ink shadow-hairline outline-none focus:shadow-[0_0_0_1px_var(--line-strong)]",
+    compact ? "h-8 px-2.5 text-label" : "h-11 px-3 text-meta",
+  );
   return (
-    <fieldset disabled={busy} aria-label={t("newagent.project_document_use")} className="flex min-w-0 flex-col gap-2 rounded-control bg-surface p-3 shadow-hairline">
-      <div className="grid gap-2 sm:grid-cols-2">
+    <fieldset
+      disabled={busy}
+      aria-label={t("newagent.project_document_use")}
+      className={compact
+        ? "mt-1 flex min-w-0 flex-col gap-2 border-t border-line/60 px-2.5 pt-2 pb-1.5"
+        : "flex min-w-0 flex-col gap-2 rounded-control bg-surface p-3 shadow-hairline"}
+    >
+      <div className={compact ? "flex min-w-0 flex-col gap-1.5" : "grid gap-2 sm:grid-cols-2"}>
         <label className="flex min-w-0 flex-col gap-1 text-submeta text-ink-2">
           {t("newagent.project_document_project")}
           <input className={inputClass} value={project} autoCapitalize="none" autoComplete="off" spellCheck={false} onChange={(event) => { invalidate(); setProject(event.target.value); }} />
@@ -173,10 +215,10 @@ function ProjectDocumentLookup({ busy, onAttach }: { busy: boolean; onAttach: (d
         <input className={inputClass} type="password" value={token} autoComplete="off" onChange={(event) => { invalidate(); setToken(event.target.value); }} />
       </label>
       <div className="flex flex-wrap items-center gap-2">
-        <Button className="touch-hit" busy={loading === "catalog"} disabled={!canRead} onClick={() => void browse()}>
+        <Button size={compact ? "sm" : undefined} className="touch-hit" busy={loading === "catalog"} disabled={!canRead} onClick={() => void browse()}>
           {t("newagent.project_document_browse")}
         </Button>
-        <Button tone="quiet" className="touch-hit" busy={loading === "preview"} disabled={!canRead || !documentId.trim()} onClick={() => void load()}>
+        <Button size={compact ? "sm" : undefined} tone="quiet" className="touch-hit" busy={loading === "preview"} disabled={!canRead || !documentId.trim()} onClick={() => void load()}>
           {t("newagent.project_document_load")}
         </Button>
       </div>
@@ -203,7 +245,7 @@ function ProjectDocumentLookup({ busy, onAttach }: { busy: boolean; onAttach: (d
             <dt>{t("newagent.project_document_digest")}</dt><dd className="font-mono">{preview.sha256}</dd>
           </dl>
           <pre tabIndex={0} aria-label={t("newagent.project_document_preview")} className="max-h-48 overflow-auto whitespace-pre-wrap rounded-control bg-inset p-2 font-mono text-submeta text-ink [overflow-wrap:anywhere]">{preview.content}</pre>
-          <div><Button className="touch-hit" disabled={busy} onClick={() => {
+          <div><Button size={compact ? "sm" : undefined} className="touch-hit" disabled={busy} onClick={() => {
             if (reviewed.current !== preview) return;
             reviewed.current = null;
             onAttach(preview);

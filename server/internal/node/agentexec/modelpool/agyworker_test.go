@@ -4,11 +4,86 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestAgyBinaryFingerprintDetectsReplacement(t *testing.T) {
+	dir := t.TempDir()
+	at := time.Unix(1700000000, 0)
+	write := func(name, content string, mtime time.Time) [32]byte {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mtime, mtime); err != nil {
+			t.Fatal(err)
+		}
+		return AgyBinaryFingerprint(path)
+	}
+	old := write("agy", "old", at)
+	if old == [32]byte{} || old != AgyBinaryFingerprint(filepath.Join(dir, "agy")) {
+		t.Fatal("unchanged binary has no stable fingerprint")
+	}
+	for reason, next := range map[string][32]byte{
+		"path":    write("other", "old", at),
+		"time":    write("agy", "old", at.Add(time.Minute)),
+		"size":    write("agy", "longer", at),
+		"content": write("agy", "new", at),
+		"missing": AgyBinaryFingerprint(filepath.Join(dir, "missing")),
+	} {
+		if next == old {
+			t.Errorf("changed %s kept the old verdict", reason)
+		}
+	}
+}
+
+func TestAgyRPCStopsWhenRootExitsWithInheritedPipes(t *testing.T) {
+	switch os.Getenv("PERSONA_TEST_ACP_PARENT") {
+	case "descendant":
+		time.Sleep(15 * time.Second)
+		return
+	case "worker":
+		var request json.RawMessage
+		if err := json.NewDecoder(os.Stdin).Decode(&request); err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(os.Args[0], "-test.run=^TestAgyRPCStopsWhenRootExitsWithInheritedPipes$")
+		child.Env = append(os.Environ(), "PERSONA_TEST_ACP_PARENT=descendant")
+		child.Stdout, child.Stderr = os.Stdout, os.Stderr
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestAgyRPCStopsWhenRootExitsWithInheritedPipes$")
+	cmd.Env = append(os.Environ(), "PERSONA_TEST_ACP_PARENT=worker")
+	w := NewAgyWorker(WarmKey{})
+	if err := w.Start(cmd); err != nil {
+		t.Fatal(err)
+	}
+	defer w.Destroy()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, rpcErr, err := w.Call(ctx, "initialize", nil, nil)
+	if ctx.Err() != nil || err == nil && rpcErr == nil {
+		t.Fatalf("waiting for a dead worker: context = %v, call = %v, rpc = %v", ctx.Err(), err, rpcErr)
+	}
+	select {
+	case <-w.stdoutDone:
+	case <-ctx.Done():
+		t.Fatal("descendant still holds stdout")
+	}
+	<-w.waitDone
+	if w.WaitError() != nil {
+		t.Fatalf("worker did not spawn the descendant: %v", w.WaitError())
+	}
+}
 
 // Moved from server/internal/node/modelrun_agy_pool_test.go when the worker engine
 // moved into this package: this test drives unexported session-update routing and

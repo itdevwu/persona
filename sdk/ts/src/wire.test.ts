@@ -1,8 +1,17 @@
 import { expect, test } from "bun:test";
-import { connect, type Contributes, type Manifest } from "./index.ts";
+import { connect, type ConnectorTool, type ConnectorToolAccess, type Contributes, type Manifest } from "./index.ts";
+import { parseConnectorToolAccess } from "./wire.ts";
 import { testFixtures } from "./test-fixtures.ts";
 
 const fixture = new URL("Manifest.custom-contributions.json", testFixtures);
+
+test("connector tool access is a closed generated wire enum", () => {
+  const read: ConnectorToolAccess = "read";
+  const tool: ConnectorTool = { name: "example_read", description: "Read", input_schema: {}, access: read };
+  expect(tool.access).toBe("read");
+  expect(parseConnectorToolAccess("write")).toBe("write");
+  expect(parseConnectorToolAccess("future_access")).toEqual({ unknown: "future_access" });
+});
 
 test("generated contributions keep typed UI and arbitrary JSON keys", async () => {
   const raw = await Bun.file(fixture).json();

@@ -201,7 +201,7 @@ func TestCoreTaskListKeepsSharedLedgerHistoryPostgres(t *testing.T) {
 				legacy.Header().Get(assistantwire.TodoRevisionHeader) != after.Header().Get(assistantwire.TodoRevisionHeader) {
 				t.Fatal("Core reads changed the legacy list or its revision")
 			}
-			mustDo(t, e.s.todoViewsCheck(e.s.todoViewGen(), map[string]bool{string(personal.ID): true, repoOnlyID: true}, clock.Now()))
+			mustDo(t, e.s.todoViewsCheck(e.s.todoViewGen(), e.s.trevision.writes.Load(), map[string]bool{string(personal.ID): true, repoOnlyID: true}, clock.Now()))
 			validator := e.must(http.MethodGet, revisionPath, "")
 			if got := decodeTaskReply[assistantwire.TaskRevision](t, validator).Revision; got != revision || validator.Header().Get("ETag") != revision {
 				t.Fatalf("Core revision after legacy list and recheck = %q, want %q", got, revision)

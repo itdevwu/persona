@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/profile"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/quota"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/usagedir"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -308,24 +309,12 @@ func isAgyUsageProvider(provider string) bool {
 	return usagequota.IsAgyUsageProvider(provider)
 }
 
-func replaceSingleAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, base string, sampledAt time.Time) bool {
-	return usagequota.ReplaceSingleAgyRuntimeUsage(accounts, base, sampledAt)
-}
-
 func replaceBuiltinAgyRuntimeUsage(accounts map[string]proto.UsageNodeAccount, targetSource string, sampledAt time.Time) bool {
 	return usagequota.ReplaceBuiltinAgyRuntimeUsage(accounts, targetSource, sampledAt)
 }
 
 func hasBuiltinAgyNamedOrKeyedEntry(accounts map[string]proto.UsageNodeAccount) bool {
 	return usagequota.HasBuiltinAgyNamedOrKeyedEntry(accounts)
-}
-
-func invalidateAgyIdentityCache() {
-	agyIdentityCache.mu.Lock()
-	agyIdentityCache.checked = false
-	agyIdentityCache.at = time.Time{}
-	agyIdentityCache.value = agyUserIdentity{}
-	agyIdentityCache.mu.Unlock()
 }
 
 func (n *Node) backfillAgyWrapperLaunchers(view map[string]proto.UsageNodeAccount) {
@@ -584,7 +573,12 @@ func runAgyUsageCLI(ctx context.Context, launcher agyUsageLauncher, gemini strin
 	stdout := &cappedBuffer{max: agyUsageCLIOutputLimit}
 	stderr := &cappedBuffer{max: 64 << 10}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	runErr := cmd.Run()
+	reap, err := modelpool.StartAgyProcess(cmd)
+	if err != nil {
+		return empty, agyUsageCLIFailed
+	}
+	runErr := cmd.Wait()
+	reap()
 	if ctx.Err() != nil {
 		return empty, agyUsageCLIFailed
 	}
@@ -624,7 +618,8 @@ func parseAgyUsageCLI(stdout, stderr []byte, exited bool, now time.Time) ([]prot
 func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (proto.UsageNodeAccount, agyUserIdentity, bool) {
 	var empty proto.UsageNodeAccount
 	var none agyUserIdentity
-	// The legacy companion lookup scans persona-agy-*; keep these per-launcher logs out of that lookup.
+	ctx, cancel := context.WithTimeout(ctx, agyUsageProbeTimeout)
+	defer cancel()
 	dir, err := os.MkdirTemp("", "persona-usage-agy-")
 	if err != nil {
 		return empty, none, false
@@ -665,7 +660,8 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 		}
 		return nil
 	})
-	if err := cmd.Start(); err != nil {
+	reap, err := modelpool.StartAgyProcess(cmd)
+	if err != nil {
 		_ = in.Close()
 		_ = out.Close()
 		return empty, none, false
@@ -673,16 +669,12 @@ func probeAgyWrapperUsageACP(ctx context.Context, launcher agyUsageLauncher) (pr
 	defer func() {
 		_ = cmd.Cancel()
 		_ = cmd.Wait()
+		reap()
 	}()
 
 	lines := bufio.NewScanner(out)
 	lines.Buffer(make([]byte, 64<<10), 8<<20)
-	requests := json.NewEncoder(in)
-	if !agyUsageACPCall(requests, lines, 1, "initialize", map[string]any{
-		"protocolVersion":    1,
-		"clientCapabilities": map[string]any{},
-		"clientInfo":         map[string]string{"name": "persona", "version": "0.1.0"},
-	}) || !agyUsageACPCall(requests, lines, 2, "session/list", map[string]any{}) {
+	if !quota.ProbeACP(json.NewEncoder(in), lines) {
 		return empty, none, false
 	}
 	port := waitAgyUsagePort(ctx, logPath)
@@ -774,24 +766,6 @@ func agyWrapperCommand(ctx context.Context, launcher agyUsageLauncher, dir strin
 	return cmd
 }
 
-// agyUsageACPCall waits for the matching ACP reply, skipping shell startup output and unrelated notifications.
-func agyUsageACPCall(out *json.Encoder, lines *bufio.Scanner, id int, method string, params map[string]any) bool {
-	if err := out.Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
-		return false
-	}
-	for lines.Scan() {
-		var reply struct {
-			ID     int             `json:"id"`
-			Result json.RawMessage `json:"result"`
-			Error  json.RawMessage `json:"error"`
-		}
-		if json.Unmarshal(lines.Bytes(), &reply) == nil && reply.ID == id && (reply.Result != nil || reply.Error != nil) {
-			return reply.Result != nil && reply.Error == nil
-		}
-	}
-	return false
-}
-
 // waitAgyUsagePort allows the native log to be flushed after session/list has replied.
 func waitAgyUsagePort(ctx context.Context, path string) int {
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -828,82 +802,74 @@ type agyUserIdentity struct {
 	accountKey string
 }
 
-var agyIdentityCache struct {
-	mu      sync.Mutex
-	at      time.Time
-	checked bool
-	value   agyUserIdentity
+type agyUsageOrigin struct {
+	companion, worker int
 }
 
-// enrichLegacyAgyUsage fills a legacy companion's missing account identity from its email or local user status.
-// It returns true when local user status supplied the key or display name for a generic sample.
-func enrichLegacyAgyUsage(a *proto.UsageAccount, accountKey *string, now time.Time) bool {
-	if !isAgyUsageProvider(a.Provider) || *accountKey != "" {
-		return false
-	}
-	if email := agyUsageEmail(agyUsageLabel(*a)); email != "" {
-		*accountKey = agyAccountKey(email)
-		return false
-	}
-	if agyUsageLabel(*a) != "" {
-		return false
-	}
-	id, ok := cachedAgyUserStatus(now)
-	if !ok {
-		return false
-	}
-	if id.name != "" {
-		a.Name = id.name
-	}
-	if a.Plan == "" && id.plan != "" {
+type agyUsageIdentity struct {
+	origin agyUsageOrigin
+	at     time.Time
+	value  agyUserIdentity
+}
+
+func applyAgyIdentity(a *proto.UsageAccount, id agyUserIdentity) {
+	a.AccountLabel = id.name
+	if a.Plan == "" {
 		a.Plan = id.plan
 	}
-	*accountKey = id.accountKey
-	return id.accountKey != "" || id.name != ""
 }
 
-func cachedAgyUserStatus(now time.Time) (agyUserIdentity, bool) {
-	agyIdentityCache.mu.Lock()
-	if agyIdentityCache.checked && usagequota.Fresh(agyIdentityCache.at, now, agyStatusCacheTTL) {
-		val := agyIdentityCache.value
-		agyIdentityCache.mu.Unlock()
-		return val, val.name != "" || val.accountKey != ""
+// Bind this lookup to the exact anonymous report. A newer report, account switch
+// or disabled collector must not be overwritten by the asynchronous answer.
+func (n *Node) backfillAgyUsage(probe *agyUsageIdentity, sampledAt time.Time) {
+	ctx, cancel := context.WithTimeout(context.Background(), agyStatusTimeout)
+	defer cancel()
+	id, ok := agyLocalUserStatus(ctx, probe.origin)
+	if !ok || ctx.Err() != nil || id.name == "" && id.accountKey == "" {
+		return
 	}
-	agyIdentityCache.mu.Unlock()
-
-	val, ok := agyLocalUserStatus()
-	agyIdentityCache.mu.Lock()
-	agyIdentityCache.at = now
-	agyIdentityCache.checked = true
-	if ok {
-		agyIdentityCache.value = val
-	} else {
-		agyIdentityCache.value = agyUserIdentity{}
+	st := &n.usageWin
+	st.mu.Lock()
+	const base = "runtime:" + agyRuntimeID
+	a, exists := st.accounts[base]
+	if st.off || st.agyIdentity != probe || !exists || !a.SampledAt.Equal(sampledAt) || hasBuiltinAgyNamedOrKeyedEntry(st.accounts) {
+		st.mu.Unlock()
+		return
 	}
-	agyIdentityCache.mu.Unlock()
-	return val, ok
+	probe.value = id
+	applyAgyIdentity(&a.UsageAccount, id)
+	if id.accountKey != "" {
+		a.AccountKey, a.SourceKey = id.accountKey, base+":"+id.accountKey
+	}
+	accounts := st.copyAccounts()
+	delete(accounts, base)
+	accounts[a.SourceKey] = a
+	st.setAccounts(accounts, st.at)
+	st.builtinAgyInferred = true
+	st.mu.Unlock()
+	n.persistUsageWindows()
 }
 
-func probeLocalAgyUserStatus() (agyUserIdentity, bool) {
-	logs, _ := filepath.Glob(filepath.Join(os.TempDir(), "persona-agy-*", "native.log"))
-	if len(logs) == 0 {
+func probeLocalAgyUserStatus(ctx context.Context, origin agyUsageOrigin) (agyUserIdentity, bool) {
+	procs, err := agyListProcs(ctx)
+	if err != nil || procs[origin.worker].cmd != agyAgent || !procUnder(procs, origin.worker, origin.companion) {
 		return agyUserIdentity{}, false
 	}
+	for pid, process := range procs {
+		if pid != origin.worker && process.cmd == agyAgent && procUnder(procs, pid, origin.companion) {
+			return agyUserIdentity{}, false
+		}
+	}
+	token := agyServerToken(ctx, origin.worker)
 	client := quota.NativeHTTPClient()
-	for i := len(logs) - 1; i >= 0; i-- {
-		raw, err := os.ReadFile(logs[i])
-		if err != nil {
+	for _, l := range agyListeners(ctx, origin.worker) {
+		if ctx.Err() != nil {
+			break
+		}
+		if l.pid != origin.worker || l.addr != "127.0.0.1" {
 			continue
 		}
-		port := agyNativeHTTPPort(raw)
-		if port == 0 {
-			continue
-		}
-		csrfToken := ""
-		if pid := quota.LaunchDirChildPID(filepath.Dir(logs[i])); pid > 0 {
-			csrfToken = agyServerToken(context.Background(), pid)
-		}
-		if id, ok := queryAgyUserStatusPort(context.Background(), client, port, csrfToken); ok {
+		if id, ok := queryAgyUserStatusPort(ctx, client, l.port, token); ok {
 			return id, true
 		}
 	}

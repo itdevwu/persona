@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -43,13 +44,7 @@ type taskHandoffRequest struct {
 	Until           string   `json:"until"`
 }
 
-type taskHandoffReceipt struct {
-	TodoID      string `json:"todo_id"`
-	ID          string `json:"id"`
-	Head        string `json:"head,omitempty"`
-	ArtifactRef string `json:"artifact_ref,omitempty"`
-	Check       string `json:"check"`
-}
+type taskHandoffReceipt = assistantwire.TaskHandoffReceipt
 
 type taskHandoffTarget struct {
 	TodoID string `json:"todo_id"`
@@ -303,18 +298,18 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 	if kind != upReportDone && kind != upReportBlocked {
 		return "", fmt.Errorf("a handoff receipt requires kind done or blocked")
 	}
-	receipt.TodoID, receipt.ID = strings.TrimSpace(receipt.TodoID), strings.TrimSpace(receipt.ID)
+	todoID, receiptID := strings.TrimSpace(string(receipt.TodoID)), strings.TrimSpace(string(receipt.ID))
 	receipt.Head, receipt.Check = strings.ToLower(strings.TrimSpace(receipt.Head)), strings.TrimSpace(receipt.Check)
 	receipt.ArtifactRef = strings.TrimSpace(receipt.ArtifactRef)
-	if receipt.TodoID == "" || receipt.ID == "" {
+	if todoID == "" || receiptID == "" {
 		return "", fmt.Errorf("a handoff receipt requires the originating to-do and handoff ID")
 	}
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return "", err
 	}
-	s.tasks.reviews.acquire(receipt.TodoID)
-	defer s.tasks.reviews.release(receipt.TodoID)
-	origin, ok := s.todoNow(receipt.TodoID)
+	s.tasks.reviews.acquire(todoID)
+	defer s.tasks.reviews.release(todoID)
+	origin, ok := s.todoNow(todoID)
 	if !ok || origin.DoneAt != nil {
 		return "", fmt.Errorf("no current handoff for that to-do")
 	}
@@ -322,7 +317,7 @@ func (s *Service) reportTaskHandoff(ctx context.Context, machine, session string
 	matches := func(h *taskHandoff) bool {
 		return h != nil && owns && !receiving.Cancelled() && !receiving.AgentAborted(machine, session) &&
 			h.Target.TodoID == receiving.ID && h.Machine == machine && h.Session == session &&
-			h.ID == receipt.ID && h.Target.Check == receipt.Check && h.matchesEvidence(receipt)
+			h.ID == receiptID && h.Target.Check == receipt.Check && h.matchesEvidence(receipt)
 	}
 	if h := origin.Supervision.handoffResult(); matches(h) {
 		if h.Result != "received" && h.Result != "failed" {

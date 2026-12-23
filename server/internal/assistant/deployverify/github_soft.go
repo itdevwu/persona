@@ -39,7 +39,7 @@ func SoftKey(repo string, number int, err error) string {
 	}
 }
 
-func (t *GitHubSoft) Cooldown(keys []string, authReady bool) (error, bool) {
+func (t *GitHubSoft) Cooldown(keys []string, authReady func() bool) (error, bool) {
 	for _, key := range keys {
 		t.mu.Lock()
 		failure, ok := t.failures[key]
@@ -48,7 +48,7 @@ func (t *GitHubSoft) Cooldown(keys []string, authReady bool) (error, bool) {
 		if !active {
 			continue
 		}
-		if key == "auth" && authReady {
+		if key == "auth" && authReady != nil && authReady() {
 			t.mu.Lock()
 			delete(t.failures, key)
 			t.mu.Unlock()

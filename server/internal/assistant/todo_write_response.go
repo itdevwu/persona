@@ -74,6 +74,9 @@ func (s *Service) projectTodoWriteWindow(ctx context.Context, obs *todoWriteObse
 		return nil, todoProjection{}, err
 	}
 	p := s.projectTodoRows(ctx, rows, obs.now, s.todoSupersededFor(rows, obs.now), obs.cfg, true)
+	if p.taskListErr != nil {
+		return nil, todoProjection{}, p.taskListErr
+	}
 	applyTodoProjection(rows, p)
 	return rows, p, p.err
 }

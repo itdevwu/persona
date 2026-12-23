@@ -40,7 +40,7 @@ import PersonaWire
             return await response(request)
         }, now: now)
         #expect(result.paired && !result.cached && !result.needsHubUpdate)
-        #expect(result.reading?.water.today == 750 && result.reading?.protein.today == 32.5)
+        #expect(result.reading?.water.today == 750 && result.reading?.protein?.today == 32.5)
         let saved = await WatchIntakeTimeline.cached(group: nil, surfaces: surfaces, cache: cache, now: now)
         #expect(saved.reading == result.reading)
         let bytes = try String(contentsOf: root.appendingPathComponent("Intake/snapshot.json"), encoding: .utf8)
@@ -48,7 +48,7 @@ import PersonaWire
         #expect(!bytes.contains("entries") && !bytes.contains("note"))
     }
 
-    @Test func losingTheGrantKeepsHistoryWithoutRefreshing() async throws {
+    @Test func losingTheHealthGrantHidesCachedHistoryWithoutRefreshing() async throws {
         let (root, surfaces, cache) = try stores()
         defer { try? FileManager.default.removeItem(at: root) }
         let original = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache,
@@ -61,7 +61,9 @@ import PersonaWire
             Issue.record("refreshed while disabled")
             throw URLError(.cancelled)
         }, now: now)
-        #expect(stopped.reading == original.reading)
+        #expect(stopped.reading == nil && stopped.healthOff)
+        let cached = await WatchIntakeTimeline.cached(group: nil, surfaces: surfaces, cache: cache, now: now)
+        #expect(cached.reading == nil && cached.healthOff)
     }
 
     @Test func networkAndMalformedRepliesKeepThePreviousCache() async throws {
@@ -154,7 +156,9 @@ import PersonaWire
         let generation = try #require(surfaces.read().groups[""]?.generation)
         let reading = WatchIntakeReading(water: .init(today: 1250, goal: 2000), protein: .init(today: 30, goal: 60),
                                         nextDay: now.addingTimeInterval(3600), zone: "UTC")
-        try cache.storeIntake(.init(generation: generation, requestedAt: now.addingTimeInterval(10), reading: reading),
+        let scope = ExtensionQuickScope(group: "", credential: credential, generation: generation)
+        try cache.storeIntake(.init(generation: generation, requestedAt: now.addingTimeInterval(10), reading: reading,
+                                    source: .legacy, scope: scope),
                        group: "", current: surfaces.read().groups)
         let late = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache,
             transport: { await response($0, status: 403) }, now: now)
@@ -168,8 +172,9 @@ import PersonaWire
         let entry = WatchIntakeEntry(date: reading.nextDay.addingTimeInterval(-60), reading: reading, paired: true)
         let timeline = WatchIntakeTimeline.timeline(entry)
         #expect(timeline.entries.map(\.date) == [entry.date, reading.nextDay])
-        #expect(timeline.entries[1].reading?.portion(.water, at: reading.nextDay).today == 0)
-        #expect(timeline.entries[1].reading?.portion(.protein, at: reading.nextDay).goal == 60)
+        #expect(timeline.entries[1].reading?.portion(.water, at: reading.nextDay) == nil)
+        #expect(timeline.entries[1].reading?.portion(.protein, at: reading.nextDay) == nil)
+        #expect(timeline.entries[1].expired)
         #expect(timeline.policy == .after(reading.nextDay))
         let normal = WatchIntakeTimeline.timeline(.init(date: reading.nextDay.addingTimeInterval(-3600), reading: reading, paired: true))
         #expect(normal.policy == .after(normal.entries[0].date.addingTimeInterval(900)))
@@ -177,29 +182,124 @@ import PersonaWire
         #expect(WatchIntakeReading.Portion(today: 0, goal: 0).fraction == 0)
     }
 
+    @Test func quickSnapshotIsScopedAndExpiresWithoutFabricatingANewZeroDay() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let cache = WatchIntakeStore(root: root.appendingPathComponent("Intake"))
+        var quickCredential = credential
+        quickCredential.capabilities = ["modules", "module.health", "quick_actions"]
+        try surfaces.replaceCredentials(["": quickCredential])
+        let place = ExtensionShortcutPlace(extension: "health", id: "water_today", title: "Today",
+                                           quick: .init(inputKind: "none", audience: "answer", sources: ["watch", "shortcut"]))
+        let validUntil = now.addingTimeInterval(300)
+        let dayEnd = now.addingTimeInterval(3600)
+        let transport: ExtensionSurfaceClient.Transport = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.url?.path.hasSuffix("/shortcuts") == true {
+                let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                #expect(query.contains(.init(name: "quick", value: "1")))
+                return (try JSONEncoder().encode(ExtensionShortcutPlaces(shortcuts: [place])), response)
+            }
+            #expect(request.url?.path == "/base/api/v1/extensions/health/-/shortcut/water_today")
+            let body = try JSONDecoder().decode(ExtensionShortcutRequest.self, from: #require(request.httpBody))
+            #expect(body.quick?.mode == ExtensionQuickMode.snapshot && body.values == nil)
+            let snapshot = ExtensionQuickSnapshot(
+                observedAt: ISO8601DateFormatter().string(from: now),
+                validUntil: ISO8601DateFormatter().string(from: validUntil),
+                dayEnd: ISO8601DateFormatter().string(from: dayEnd), timezone: "UTC",
+                metrics: [.init(id: "water_today", value: 7500, scale: 1, goal: 20000, unit: "ml")],
+                options: [])
+            return (try JSONEncoder().encode(ExtensionShortcutResult(quick: .init(snapshot: snapshot))), response)
+        }
+
+        let loaded = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache,
+                                                    transport: transport, now: now)
+        #expect(loaded.reading?.water.today == 750 && loaded.reading?.water.goal == 2000)
+        #expect(loaded.reading?.protein == nil && loaded.reading?.validUntil == validUntil)
+        let valid = await WatchIntakeTimeline.cached(group: nil, surfaces: surfaces, cache: cache, now: now.addingTimeInterval(60))
+        #expect(valid.expired == false && valid.reading?.portion(.water, at: valid.date)?.today == 750)
+
+        let expired = await WatchIntakeTimeline.cached(group: nil, surfaces: surfaces, cache: cache,
+                                                       now: now.addingTimeInterval(300))
+        #expect(expired.expired && expired.reading != nil)
+        #expect(expired.reading?.portion(.water, at: expired.date) == nil)
+        #expect(WatchIntakeComplicationView(entry: expired, kind: .water, family: .accessoryRectangular).message
+                == "Today's amount is out of date [Watch Widgets]")
+
+        let offline = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache, transport: { _ in
+            throw URLError(.notConnectedToInternet)
+        }, now: now.addingTimeInterval(301))
+        #expect(offline.expired && offline.cached && offline.reading?.water.today == 750)
+        #expect(offline.reading?.portion(.water, at: offline.date) == nil)
+    }
+
+    @Test func revokedQuickDiscoveryForgetsTheSnapshotInsteadOfUsingLegacyReads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let cache = WatchIntakeStore(root: root.appendingPathComponent("Intake"))
+        var quickCredential = credential
+        quickCredential.capabilities = ["modules", "module.health", "quick_actions"]
+        try surfaces.replaceCredentials(["": quickCredential])
+        let place = ExtensionShortcutPlace(extension: "health", id: "water_today", title: "Today",
+                                           quick: .init(inputKind: "none", audience: "answer", sources: ["watch"]))
+        let success: ExtensionSurfaceClient.Transport = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            if request.url?.path.hasSuffix("/shortcuts") == true {
+                return (try JSONEncoder().encode(ExtensionShortcutPlaces(shortcuts: [place])), response)
+            }
+            let snapshot = ExtensionQuickSnapshot(
+                observedAt: ISO8601DateFormatter().string(from: now),
+                validUntil: ISO8601DateFormatter().string(from: now.addingTimeInterval(300)),
+                dayEnd: ISO8601DateFormatter().string(from: now.addingTimeInterval(3600)), timezone: "UTC",
+                metrics: [.init(id: "water_today", value: 7500, scale: 1, goal: 20000, unit: "ml")], options: [])
+            return (try JSONEncoder().encode(ExtensionShortcutResult(quick: .init(snapshot: snapshot))), response)
+        }
+        let original = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache,
+                                                      transport: success, now: now)
+        #expect(original.reading != nil)
+
+        let revoked = await WatchIntakeTimeline.load(group: nil, surfaces: surfaces, cache: cache, transport: { request in
+            #expect(request.url?.path.hasSuffix("/shortcuts") == true)
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (try JSONEncoder().encode(ExtensionShortcutPlaces(shortcuts: [])), response)
+        }, now: now.addingTimeInterval(1))
+        #expect(revoked.reading == nil && revoked.paired && !revoked.needsHubUpdate)
+        let generation = try #require(surfaces.read().groups[""]?.generation)
+        let scope = ExtensionQuickScope(group: "", credential: quickCredential, manager: "other-manager",
+                                        generation: generation)
+        #expect(cache.intakeRecord(group: "", generation: generation, scope: scope) == nil)
+    }
+
     @Test func threeFamiliesRenderForBothIntakesInLightAndDark() throws {
         let reading = WatchIntakeReading(water: .init(today: 1250, goal: 2000), protein: .init(today: 32.5, goal: 60),
                                         nextDay: now.addingTimeInterval(3600), zone: "UTC")
         let entry = WatchIntakeEntry(date: now, reading: reading, paired: true)
         let output = ProcessInfo.processInfo.environment["PERSONA_WATCH_INTAKE_SHOTS"].map { URL(fileURLWithPath: $0) }
-        for kind in WatchIntakeKind.allCases {
-            for scheme in [ColorScheme.light, .dark] {
-                let view = VStack(alignment: .leading, spacing: 16) {
-                    Text(verbatim: "\(kind.rawValue) · \(scheme == .dark ? "dark" : "light")").font(.headline)
-                    WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryCircular)
-                        .frame(width: 60, height: 60)
-                    WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryRectangular)
-                        .frame(width: 172, height: 76)
-                    WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryInline)
-                        .frame(width: 210, height: 24, alignment: .leading)
-                }
-                .padding(20).frame(width: 280).background(scheme == .dark ? Color.black : .white)
-                .environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: "zh-Hans"))
-                let image = try hostedImage(view, width: 280, scheme: scheme)
-                #expect(image.size.width == 280 && image.size.height > 200)
-                if let output {
-                    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-                    try #require(image.pngData()).write(to: output.appendingPathComponent("\(kind.rawValue)-\(scheme == .dark ? "dark" : "light").png"))
+        for locale in ["en", "zh-Hans", "ja"] {
+            for kind in WatchIntakeKind.allCases {
+                for scheme in [ColorScheme.light, .dark] {
+                    let view = VStack(alignment: .leading, spacing: 16) {
+                        Text(verbatim: "\(locale) · \(kind.rawValue) · \(scheme == .dark ? "dark" : "light")").font(.headline)
+                        WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryCircular,
+                                                    locale: Locale(identifier: locale))
+                            .frame(width: 60, height: 60)
+                        WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryRectangular,
+                                                    locale: Locale(identifier: locale))
+                            .frame(width: 172, height: 76)
+                        WatchIntakeComplicationView(entry: entry, kind: kind, family: .accessoryInline,
+                                                    locale: Locale(identifier: locale))
+                            .frame(width: 210, height: 24, alignment: .leading)
+                    }
+                    .padding(20).frame(width: 280).background(scheme == .dark ? Color.black : .white)
+                    .environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: locale))
+                    let image = try hostedImage(view, width: 280, scheme: scheme)
+                    #expect(image.size.width == 280 && image.size.height > 200)
+                    if let output {
+                        try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                        try #require(image.pngData()).write(to: output.appendingPathComponent("\(kind.rawValue)-\(locale)-\(scheme == .dark ? "dark" : "light").png"))
+                    }
                 }
             }
         }
@@ -210,7 +310,7 @@ import PersonaWire
         // It can still be Jan 2 at the hub while the watch and UTC already say Jan 3.
         let watchDate = try #require(ISO8601DateFormatter().date(from: "2026-01-03T04:00:00Z"))
         let reading = try WatchIntakeReading(JSONDecoder().decode(WatchIntakeReading.Answer.self, from: data), at: watchDate)
-        #expect(reading.portion(.water, at: watchDate).today == 750)
+        #expect(reading.portion(.water, at: watchDate)?.today == 750)
         let timeline = WatchIntakeTimeline.timeline(.init(date: watchDate, reading: reading, paired: true))
         #expect(timeline.entries.count == 2 && timeline.entries[1].cached)
         #expect(timeline.policy == .after(watchDate.addingTimeInterval(900)))
@@ -221,24 +321,33 @@ import PersonaWire
                                         nextDay: now.addingTimeInterval(3600), zone: "UTC")
         let entries = [WatchIntakeEntry(date: now, paired: true, needsHubUpdate: true),
                        .init(date: now), .init(date: now, paired: true),
-                       .init(date: now, reading: reading, paired: true, cached: true)]
+                       .init(date: now, reading: reading, paired: true, cached: true),
+                       .init(date: now, reading: reading, paired: true, expired: true),
+                       .init(date: now, paired: true, healthOff: true)]
         let output = ProcessInfo.processInfo.environment["PERSONA_WATCH_INTAKE_SHOTS"].map { URL(fileURLWithPath: $0) }
-        for scheme in [ColorScheme.light, .dark] {
-            let view = VStack(alignment: .leading, spacing: 16) {
-                ForEach(entries.indices, id: \.self) { index in
-                    HStack(spacing: 12) {
-                        WatchIntakeComplicationView(entry: entries[index], kind: .water, family: .accessoryCircular)
-                            .frame(width: 60, height: 60)
-                        WatchIntakeComplicationView(entry: entries[index], kind: .water, family: .accessoryRectangular)
-                            .frame(width: 172, height: 76)
+        for locale in ["en", "zh-Hans", "ja"] {
+            for scheme in [ColorScheme.light, .dark] {
+                let view = VStack(alignment: .leading, spacing: 16) {
+                    ForEach(entries.indices, id: \.self) { index in
+                        HStack(spacing: 12) {
+                            WatchIntakeComplicationView(entry: entries[index], kind: .water, family: .accessoryCircular,
+                                                        locale: Locale(identifier: locale))
+                                .frame(width: 60, height: 60)
+                            WatchIntakeComplicationView(entry: entries[index], kind: .water, family: .accessoryRectangular,
+                                                        locale: Locale(identifier: locale))
+                                .frame(width: 172, height: 76)
+                        }
                     }
                 }
+                .padding(20).frame(width: 296).background(scheme == .dark ? Color.black : .white)
+                .environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: locale))
+                let data = try #require(hostedImage(view, width: 296, scheme: scheme).pngData())
+                #expect(data.count > 1000)
+                if let output {
+                    try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
+                    try data.write(to: output.appendingPathComponent("states-\(locale)-\(scheme == .dark ? "dark" : "light").png"))
+                }
             }
-            .padding(20).frame(width: 296).background(scheme == .dark ? Color.black : .white)
-            .environment(\.colorScheme, scheme).environment(\.locale, Locale(identifier: "zh-Hans"))
-            let data = try #require(hostedImage(view, width: 296, scheme: scheme).pngData())
-            #expect(data.count > 1000)
-            if let output { try data.write(to: output.appendingPathComponent("states-\(scheme == .dark ? "dark" : "light").png")) }
         }
     }
 

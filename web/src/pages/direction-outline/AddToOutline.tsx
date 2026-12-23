@@ -3,9 +3,10 @@
 // added and locked, so no later summary changes or clears it. A message already in the outline says "✓ In outline".
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
+import { navigate } from "../../lib/router";
 import { outlineClient, outlineLeaves, type OutlineClient } from "../../lib/overview-outline";
 import { useOutlineDirection } from "./outline-direction";
-import { setOutlineOpen } from "./outline-pin";
+import { openOutlineDirection } from "./outline-routes";
 
 export { useOutlineDirection };
 
@@ -142,7 +143,9 @@ export function MessageOutlineAction({ conversation, anchor, text, client = outl
   if (adding) return <div className="mt-1"><AddToOutlineForm direction={direction} conversation={conversation} anchor={anchor} text={text} onDone={() => setAdding(false)} client={client} /></div>;
   return (
     <div data-outline-message={inOutline ? "in" : "out"} className={`mt-0.5 flex ${inOutline ? "" : "opacity-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100"}`}>
-      <button type="button" onClick={() => (inOutline ? setOutlineOpen(conversation, true) : setAdding(true))}
+      <button type="button" onClick={() => (inOutline
+        ? (direction ? openOutlineDirection(direction) : navigate({ name: "home" }))
+        : setAdding(true))}
         className={`rounded-control px-1 py-0.5 text-submeta transition-colors hover:bg-hover ${inOutline ? "text-accent" : "text-ink-3 hover:text-ink"}`}>
         {inOutline ? `✓ ${t("direction-outline.in_outline")}` : `+ ${t("direction-outline.add")}`}
       </button>

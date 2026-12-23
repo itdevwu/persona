@@ -314,7 +314,7 @@ var somedayNoDate = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
 // is covered by a related active or finished to-do (6.2 invariant 1; #10226) or its supervisor cancelled it (#24264).
 func (f *Facts) closed() bool {
 	if f.Canonical != nil {
-		return f.Canonical.Lifecycle == "closed" || f.Canonical.Lifecycle == "cancelled" ||
+		return f.Canonical.Lifecycle == "closed" || f.Canonical.Lifecycle == "cancelled" || f.Canonical.Lifecycle == "delivered" ||
 			f.Canonical.ExecutionState == "start_failed" && (f.Superseded || f.cancelledStart())
 	}
 	return f.DoneAt != nil && (f.StartError == "" || f.Superseded || f.cancelledStart())
@@ -349,11 +349,12 @@ func outsideDecisionRow(f Facts) bool { return strings.HasPrefix(f.ID, "todo_od_
 // carries its own steps, so a canonical parent rolls up its whole subtree as the task workspace nests it (#27083).
 func relate(list []Facts) []Facts { return relateAt(list, time.Time{}) }
 
-// maxNestedSteps bounds how deep a canonical step carries its own steps.
+// maxNestedSteps bounds both the indexed read and the canonical step rollup.
 const maxNestedSteps = 8
 
 func relateAt(list []Facts, now time.Time) []Facts {
 	out := slices.Clone(list)
+	routeLinkedInteractions(out) // Route before copying steps into their parents.
 	superseded := SupersededTargetsAt(list, now)
 	applySuperseded := func(f *Facts) {
 		if target, ok := superseded[f.ID]; ok {
@@ -364,7 +365,7 @@ func relateAt(list []Facts, now time.Time) []Facts {
 		}
 	}
 	steps := map[string][]Facts{}
-	for _, f := range list {
+	for _, f := range out {
 		if f.PartOf != "" && f.PartOf != f.ID && !outsideDecisionRow(f) {
 			f.Steps = nil
 			applySuperseded(&f)

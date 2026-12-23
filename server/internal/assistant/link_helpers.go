@@ -116,7 +116,3 @@ func sessionPath(machine, session string, assistant bool) string {
 func todoLink(web, id string) string {
 	return deeplink.Web(web, deeplink.Todo(id))
 }
-
-func linkNamer(l i18n.Lang, web string) func(*url.URL) string {
-	return outboundtext.LinkNamer(l, web)
-}

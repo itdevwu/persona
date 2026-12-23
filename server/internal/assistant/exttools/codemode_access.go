@@ -29,47 +29,47 @@ func CodeModeAllowed(enabled, assistant, guest bool, toolSet string) bool {
 // stays out of a read-only batch. State-changing, send/create/update/delete/run/cancel/
 // approve and human-wait pseudo-reads are excluded.
 var builtinReadOnly = map[string]bool{
+	// Knowledge reads. kb_relations is absent: its schema also adds and removes edges.
 	"kb_search": true, "kb_get": true, "kb_list": true, "kb_folder_read": true,
-	"kb_folder_search": true, "kb_graph": true, "kb_relations": true,
+	"kb_folder_search": true, "kb_graph": true,
 	"kb_agent_search": true, "kb_agent_read": true, "kb_history_status": true,
+	// To-do and task reads. Decision recording, gates, links and workspace actions write.
 	"todo_list": true, "todo_get": true, "todo_decisions": true,
-	"todo_repositories_get": true, "todo_workspace": true, "personal_todo_list": true,
-	"task_list": true, "task_get": true, "task_gates": true, "task_links": true,
-	"task_decisions": true, "task_trace": true,
-	"workspace_hierarchy_get": true, "workspace_progress_read": true,
-	"workspace_decision_groups": true, "workspace_directions": true,
-	"workspace_profiles": true, "workspace_attention_prefs": true,
+	"todo_repositories_get": true, "personal_todo_list": true,
+	"task_list": true, "task_get": true,
+	"workspace_hierarchy_get": true, "workspace_decision_groups": true,
+	// Session, Agent and direction reads. Modes, naming and progress reports act.
 	"conversations_list": true, "conversation_read": true,
-	"agents_list": true, "agent_read": true, "agent_modes": true,
+	"agents_list": true, "agent_read": true,
 	"a2a_read": true, "a2a_get": true, "a2a_sessions": true,
-	"direction_get": true, "direction_name": true, "leader_progress": true,
-	"list_agents": true, "search_knowledge": true,
+	"direction_get": true, "list_agents": true, "search_knowledge": true,
+	// Inbox, mail and meeting reads. meeting_upcoming can start a calendar grant.
 	"inbox_list": true, "inbox_get": true, "inbox_folders": true,
 	"mail_search": true, "mail_read": true, "mail_accounts": true,
-	"list_followups": true, "meeting_upcoming": true, "meeting_bookings": true,
+	"list_followups": true, "meeting_bookings": true,
 	"meeting_lines": true, "meeting_artifacts": true, "meeting_read_doc": true,
 	"imessage_chats": true, "imessage_read": true, "imessage_search": true,
 	"imessage_inbox_things": true,
 	"lark_messages":         true, "lark_chats": true, "lark_search": true,
 	"larkcli_chats": true, "larkcli_messages": true, "larkcli_search": true,
 	"lark_image": true, "list_places": true,
+	// Code-host and subscription reads; a dry run must not save or advance a subscription.
 	"repositories_list": true, "repository_get": true,
 	"github_read": true, "github_search": true, "github_diff": true,
-	"github_checks": true,
-	"resource_get":  true, "resource_status": true, "resource_lane": true,
+	"github_checks":     true,
 	"subscription_list": true, "subscription_get": true, "subscription_sources": true,
-	"subscription_dry_run": true, "connector_inbox_things": true,
-	"decision_record": true, "decisions_query": true, "rulebook_read": true,
-	"machines_list": true, "cloud_hosts": true, "iphone_status": true,
-	"phone_write_queue_list": true, "health_strength": true, "health_intake": true,
-	"computer_state": true, "home_terminal_read": true,
-	"browser_look": true, "browser_fetch_download": true,
-	"model_profiles_list": true, "model_profile_get": true, "model_probe": true,
-	"persona_settings": true, "view_get": true, "view_show": true,
-	"external_sources_read": true, "watch_source": true, "owner_messages": true,
+	"subscription_dry_run": true,
+	// Rules, machines, hosts and queued phone writes. Resource reads can advance leases.
+	"rulebook_read": true, "machines_list": true, "cloud_hosts": true,
+	"phone_write_queue_list": true,
+	// Terminal/model metadata, views, sources, owner messages and background-job status.
+	// model_probe spends a model request; view_show creates a card; decisions_query records delivery.
+	"home_terminal_read":  true,
+	"model_profiles_list": true, "model_profile_get": true,
+	"view_get": true, "external_sources_read": true, "owner_messages": true,
 	"bgjob_status":     true,
 	"voice_get_status": true, "voice_kb_get": true, "voice_todo_list": true,
-	"voice_answer_card": true, "dispatch_read": true, "space_local_review": true,
+	"dispatch_read": true,
 }
 
 // accessRegistry is the narrow ToolAccess subset of extmgr.Manager / exttools.Provider.

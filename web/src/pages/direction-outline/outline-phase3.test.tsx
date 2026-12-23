@@ -513,7 +513,7 @@ describe("review follow-ups of Phase 3", () => {
   for (const [name, change, props] of [
     ["view", () => press(q('[data-outline-view="unread"]')), {}],
     ["grouping", () => press(byText("[aria-pressed]", "By day")), {}],
-    ["scope", () => press(byText("[aria-pressed]", "Show all")), { place: "main-chat" as const, direction: "d1" }],
+    ["scope", undefined, { place: "direction-detail" as const, direction: "d1" }],
   ] as const) {
     it(`never draws the old tree back over a new ${name} when a pending move is refused and the read fails`, async () => {
       const f = fakeClient();
@@ -528,12 +528,13 @@ describe("review follow-ups of Phase 3", () => {
       await render({ client: f.client, ...props });
       if (name === "scope") {
         await key(handle("c"), "ArrowUp");
+        await render({ client: f.client, ...props, direction: "d2" });
       } else {
         await down("c");
         await over(rowOf("a"), 0.25);
         await up();
+        await change();
       }
-      await change();
       expect(q('[data-outline-node="z"]')).not.toBeNull();
       readFails = true;
       await act(async () => { refuse(); });

@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   fileThumbURL: vi.fn(),
   fileDownloadURL: vi.fn(),
 }));
-vi.mock("../../lib/store", () => ({ getSession: mocks.getSession }));
+vi.mock("../../lib/store", () => ({ getSession: mocks.getSession, subscribe: () => () => {}, getState: () => ({ conn: "online", machines: [] }) }));
 vi.mock("../../lib/api", () => ({ fileThumbURL: mocks.fileThumbURL, fileDownloadURL: mocks.fileDownloadURL, onCredentialChange: vi.fn() }));
 vi.mock("../../ui/icons", () => ({ Icon: ({ name }: { name: string }) => <span data-icon={name} /> }));
 vi.mock("./ImageViewer", () => ({
@@ -101,15 +101,22 @@ describe("AttachedPhotos with controlled resources", () => {
     fail();
     expect(images()).toEqual([`download:${paths[0]}:inline`]);
     expect(resolveDownloadURL).toHaveBeenCalledWith(paths[0], { inline: true });
-    loadImage(900, 300);
-    expect(gridStyle().width).toBe("320px");
     fail();
+    await act(async () => {});
     expect(images()).toEqual([]);
     expect(host.querySelector('[data-icon="image"]')).not.toBeNull();
     expect(gridStyle().width).toBe("200px");
     expect(mocks.getSession).not.toHaveBeenCalled();
     expect(mocks.fileThumbURL).not.toHaveBeenCalled();
     expect(mocks.fileDownloadURL).not.toHaveBeenCalled();
+  });
+
+  it("sizes a single photo from its original when the thumbnail did not come", async () => {
+    await mount({ paths: [paths[0]], ...controlled() });
+    act(() => host.querySelector("img")!.dispatchEvent(new Event("error")));
+    expect(images()).toEqual([`download:${paths[0]}:inline`]);
+    loadImage(900, 300);
+    expect(gridStyle().width).toBe("320px");
   });
 
   it("opens the lazy ImageViewer at the selected photo with controlled originals", async () => {

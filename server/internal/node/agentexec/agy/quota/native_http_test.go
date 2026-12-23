@@ -1,6 +1,8 @@
 package quota
 
 import (
+	"bufio"
+	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -8,8 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestAgyUsageACPRequiresVersionOne(t *testing.T) {
+	for _, result := range []string{`{"protocolVersion":2}`, `{}`, `null`, `{"protocolVersion":"1"}`, `{"protocolVersion":1}`} {
+		lines := bufio.NewScanner(strings.NewReader(`{"jsonrpc":"2.0","id":1,"result":` + result + "}\n" +
+			`{"jsonrpc":"2.0","id":2,"result":{"sessions":[]}}`))
+		var requests strings.Builder
+		got := ProbeACP(json.NewEncoder(&requests), lines)
+		want := result == `{"protocolVersion":1}`
+		if got != want || strings.Contains(requests.String(), `"method":"session/list"`) != want {
+			t.Errorf("initialize %s accepted = %v, requests = %s", result, got, requests.String())
+		}
+	}
+}
 
 func TestNewCSRFTokenAndWithServerTokenEnv(t *testing.T) {
 	tok1, err := NewCSRFToken()

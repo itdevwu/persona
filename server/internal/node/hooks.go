@@ -489,7 +489,15 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		// is the node's in-memory session × name table (fold_grants.go); it never
 		// becomes a Claude addRules rule for the meta-tool. Assistant sessions keep
 		// their hub-remembered AlwaysKeys path above and are not granted here.
-		if foldOK && !assistant && n.foldGrants.Allow(sid, foldInner) {
+		allowFoldGrant := func() bool {
+			guest, _, _, _, _ := n.guestSessionInfo(sid, in.Cwd)
+			if guest || n.isVisitorSession(sid) || n.isAssistantSession(sid) || n.taintEnforcesSession(sid) || n.isDispatchReadonly(sid) {
+				n.foldGrants.ClearSession(sid)
+				return false
+			}
+			return true
+		}
+		if foldOK && allowFoldGrant() && n.foldGrants.Allow(sid, foldInner) {
 			n.logf("fold grant allows %s through %s in session %s", foldInner, in.ToolName, short(sid))
 			var input map[string]any
 			_ = json.Unmarshal(in.ToolInput, &input)
@@ -510,14 +518,14 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		_ = json.Unmarshal(in.ToolInput, &input)
 		d := map[string]any{"behavior": "allow", "updatedInput": input}
 		switch {
-		case foldMeta && !assistant && !isGuest:
+		case foldMeta:
 			// "Always" on a folded meta-card grants only the unpacked original
 			// tool for this session in node memory. Never addRules the meta-tool
 			// name: a rule on persona_tool_call would wildcard every folded tool.
 			// A malformed envelope (foldOK=false) grants nothing; the MCP server
 			// rejects the call anyway, and the one-shot allow still lets the chain
 			// return its validation error.
-			if res.Always && foldOK && !n.taintEnforcesSession(sid) {
+			if res.Always && foldOK && !assistant && !isGuest && allowFoldGrant() {
 				n.foldGrants.Grant(sid, foldInner)
 				n.logf("fold always-grant %s for session %s", foldInner, short(sid))
 			}

@@ -12,9 +12,7 @@ vi.mock("../../lib/store", () => ({ useStore: (pick: (s: unknown) => unknown) =>
 
 import { AddToOutlineForm, draftOutlineTitle, MessageOutlineAction, resetOutlineAnchorsForTest } from "./AddToOutline";
 import { OutlineRules } from "./OutlineRules";
-import { PinnedOutline } from "./PinnedOutline";
-import { isOutlineOpen, resetOutlinePinForTest, setOutlineOpen } from "./outline-pin";
-import { OUTLINE_BACK, openOutlineDirection, openOutlineRow, outlineBackAddress, outlineDirectionRoute, outlineRowRoute } from "./outline-routes";
+import { openOutlineDirection, openOutlineRow, outlineDirectionRoute, outlineRowRoute } from "./outline-routes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -28,7 +26,6 @@ beforeEach(() => {
   document.body.append(host);
   root = createRoot(host);
   localStorage.clear();
-  resetOutlinePinForTest();
   resetOutlineAnchorsForTest();
   navigateMock.mockReset();
 });
@@ -167,9 +164,15 @@ describe("Add to outline", () => {
     await press(button("Add"));
     expect(c.add).toHaveBeenCalledWith(expect.objectContaining({ directionId: "dir-1", title: "Why did the job stop", groupTitle: "Job checks", sourceConversationId: "dir-1", sourceMessageAnchor: "item-7" }));
     expect(host.querySelector('[data-outline-message="in"]')?.textContent).toContain("In outline");
-    setOutlineOpen("dir-1", false);
     await press(button("In outline"));
-    expect(isOutlineOpen("dir-1")).toBe(true);
+    expect(navigateMock).toHaveBeenCalledWith({ name: "tasks", direction: "dir-1" });
+  });
+
+  it("opens the Overview for a main conversation's message already in the outline", async () => {
+    const c = client({ list: vi.fn(async () => parseOutlineAnswer({ sections: [{ key: "", nodes: [{ id: "n", kind: "question", source_message_anchor: "item-1" }] }] })) });
+    await render(<MessageOutlineAction conversation="main-1" anchor="item-1" text="hello" client={c} />);
+    await press(button("In outline"));
+    expect(navigateMock).toHaveBeenCalledWith({ name: "home" });
   });
 
   it("knows a message already in the outline, files the main conversation under \"\", and skips other chats", async () => {
@@ -193,41 +196,13 @@ describe("Add to outline", () => {
   });
 });
 
-describe("pinned outline", () => {
-  it("is open by default, closes with ×, leaves an Open outline bar, and reopens", async () => {
-    await render(<PinnedOutline conversation="dir-1" main={false} onOpen={() => {}} />);
-    expect(host.querySelector('[data-pinned-outline="open"]')).not.toBeNull();
-    expect(host.querySelector("[data-direction-outline]")?.getAttribute("data-direction-outline")).toBe("direction-chat");
-    await press(host.querySelector('[aria-label="Close outline"]'));
-    expect(host.querySelector('[data-pinned-outline="closed"]')).not.toBeNull();
-    expect(localStorage.getItem("persona.outline.closed.dir-1")).toBe("1");
-    await press(host.querySelector("[data-open-outline]"));
-    expect(host.querySelector('[data-pinned-outline="open"]')).not.toBeNull();
-    expect(localStorage.getItem("persona.outline.closed.dir-1")).toBeNull();
-  });
-
-  it("draws the main conversation's own outline and nothing for other chats", async () => {
-    await render(<PinnedOutline conversation="main-1" main onOpen={() => {}} />);
-    expect(host.querySelector("[data-direction-outline]")?.getAttribute("data-direction-outline")).toBe("main-chat");
-    await render(<PinnedOutline main={false} onOpen={() => {}} />);
-    expect(host.querySelector("[data-pinned-outline]")).toBeNull();
-  });
-
-  it("offers Back to outline after a jump from a row", async () => {
-    history.replaceState({ [OUTLINE_BACK]: "/" }, "");
-    await render(<PinnedOutline conversation="dir-1" main={false} onOpen={() => {}} />);
-    expect(host.querySelector("[data-outline-back]")).not.toBeNull();
-    history.replaceState(null, "");
-  });
-});
-
 describe("outline routes", () => {
   it("opens the source conversation at its anchor, or the main conversation", () => {
     expect(outlineRowRoute({ conversation: "c1", at: "item-2" })).toMatchObject({ name: "persona", sid: "c1", at: "item-2" });
     expect(outlineRowRoute({ conversation: "", at: "" }, "main-1")).toMatchObject({ name: "persona", sid: "main-1" });
     expect(outlineRowRoute({ conversation: "", at: "" })).toBeNull();
     openOutlineRow({ conversation: "c1", at: "item-2", node: {} as never });
-    expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ sid: "c1" }), false, { [OUTLINE_BACK]: expect.any(String) });
+    expect(navigateMock).toHaveBeenCalledWith(expect.objectContaining({ sid: "c1" }));
   });
 
   it("opens a direction's detail page, and the main conversation for its own header", () => {
@@ -236,7 +211,5 @@ describe("outline routes", () => {
     expect(navigateMock).toHaveBeenLastCalledWith({ name: "tasks", direction: "dir-1" });
     openOutlineDirection("", "main-1");
     expect(navigateMock).toHaveBeenLastCalledWith(expect.objectContaining({ sid: "main-1" }));
-    expect(outlineBackAddress({ [OUTLINE_BACK]: "/x" })).toBe("/x");
-    expect(outlineBackAddress(null)).toBeNull();
   });
 });

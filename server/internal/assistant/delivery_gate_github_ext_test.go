@@ -256,6 +256,9 @@ func TestDeliveryGateUnconfiguredTransitionRace(t *testing.T) {
 			}
 		}()
 	}
+	ext.mu.Lock()
+	ext.connected = true
+	ext.mu.Unlock()
 	connected.Store(true)
 	wg.Wait()
 

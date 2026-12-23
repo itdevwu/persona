@@ -526,9 +526,9 @@ const pageSink: ErrorSink = {
     if (sdk) sdk.capture(error, { level: chunk ? "warning" : "fatal", mechanism: boundary, componentStack });
     else reporter?.capture(error, { level: chunk ? "warning" : "fatal", mechanism: boundary, componentStack });
   },
-  error(error, mechanism) {
-    if (sdk) sdk.capture(error, { mechanism });
-    else reporter?.capture(error, { mechanism });
+  error(error, mechanism, level) {
+    if (sdk) sdk.capture(error, { mechanism, level });
+    else reporter?.capture(error, { mechanism, level });
   },
   pathPattern,
 };

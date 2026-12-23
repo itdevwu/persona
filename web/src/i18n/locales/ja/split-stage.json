@@ -18,6 +18,8 @@
   "search_sessions": "タイトル・プロジェクト・マシンで絞り込み…",
   "coding_agents": "コーディングエージェント",
   "no_matching_sessions": "一致するセッションがありません",
+  "searching_all": "すべてのセッションを検索中…",
+  "search_retrying": "すべてのセッションを検索できませんでした。再試行しています…",
   "empty_pane_title": "左からセッションをドラッグするか、下から選択してください",
   "split_horizontal": "左右に分割",
   "split_vertical": "上下に分割",

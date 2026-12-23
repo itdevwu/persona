@@ -47,6 +47,43 @@ import PersonaWire
         #expect(NotificationActions.categories.allSatisfy { item in categories.contains { $0.identifier == item.identifier } })
     }
 
+    @Test func quickOnlyButtonsAreValidWithoutUIButOtherUIlessButtonsRemainRejected() throws {
+        let quick: [String: Any] = ["shortcut": "reminder_drink", "occurrence_ref": "water-occurrence-123456"]
+        let info: [AnyHashable: Any] = ["extension_notification": [
+            "extension": "health",
+            "actions": [["id": "drink", "title": "Drink", "quick": quick]]
+        ]]
+        let payload = try #require(ExtensionNotificationActions.payload(info))
+        let category = try #require(ExtensionNotificationActions.category(identifier: "ext.health.hash", payload: payload))
+        #expect(category.actions.first is UNNotificationAction)
+        #expect(!(category.actions.first is UNTextInputNotificationAction))
+        let event = try #require(ExtensionNotificationEvent(id: "notice", info: info, category: "ext.health.hash",
+                                                            actionID: "drink", text: nil))
+        #expect(event.valid && event.action?.quick?.shortcut == "reminder_drink")
+
+        let traditional: [AnyHashable: Any] = ["extension_notification": [
+            "extension": "sample", "actions": [["id": "run", "title": "Run"]]]]
+        let oldEvent = ExtensionNotificationEvent(id: "old", info: traditional, category: "ext.sample.hash",
+                                                   actionID: "run", text: nil)
+        #expect(oldEvent?.valid == false)
+
+        var mixed = info
+        mixed["extension_notification"] = ["extension": "health", "ui": "home", "actions": [
+            ["id": "drink", "title": "Drink", "quick": quick],
+            ["id": "open", "title": "Open"]]]
+        #expect(ExtensionNotificationActions.payload(mixed) == nil)
+
+        var legacyInput = info
+        legacyInput["extension_notification"] = ["extension": "health", "actions": [
+            ["id": "drink", "title": "Drink", "quick": quick, "input": ["placeholder": "Amount"]]]]
+        #expect(ExtensionNotificationActions.payload(legacyInput) == nil)
+
+        var badOccurrence = info
+        badOccurrence["extension_notification"] = ["extension": "health", "actions": [
+            ["id": "drink", "title": "Drink", "quick": ["shortcut": "reminder_drink", "occurrence_ref": "bad"]]]]
+        #expect(ExtensionNotificationActions.payload(badOccurrence) == nil)
+    }
+
     @Test func payloadDoesNotAllowPathSegmentsToEscapeTheirExtension() {
         #expect(ExtensionNotificationActions.payload(["extension_notification": ["extension": "sample", "ui": "home"]])?.ui == "home")
         #expect(ExtensionNotificationActions.payload(["extension_notification": ["extension": "../../admin", "ui": "home"]]) == nil)

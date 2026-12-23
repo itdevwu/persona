@@ -121,6 +121,7 @@ const (
 	BusyConversationTurn     = "conversation_turn"
 	BusyConversationNeedsYou = "conversation_needs_you"
 	BusyMachineRedeploying   = "machine_redeploying"
+	BusyOther                = "other"
 )
 
 var (
@@ -297,7 +298,7 @@ func PublicUpdateView(v StatusView, lang i18n.Lang) StatusView {
 		// Only the count and a row identity are needed in the shared event. The authorized read can name the work.
 		out.Busy[i] = BusyItem{SessionID: strconv.Itoa(i + 1), Title: updateText(lang, "broadcast_busy")}
 		switch code := v.Busy[i].Code; code {
-		case BusyConversationTurn, BusyConversationNeedsYou, BusyMachineRedeploying:
+		case BusyConversationTurn, BusyConversationNeedsYou, BusyMachineRedeploying, BusyOther:
 			out.Busy[i].Code = code
 		}
 	}

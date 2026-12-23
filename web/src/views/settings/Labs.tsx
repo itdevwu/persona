@@ -39,6 +39,7 @@ import { MODEL_ROLES_FEATURE } from "../../lib/model-profiles";
 import { useStore } from "../../lib/store";
 import { workspaceLabsSource } from "../../lib/labs-workspace";
 import { selectionAutofocusLabsSource } from "../../lib/labs-selection-autofocus";
+import { directionOutlineLabsSource } from "../../lib/labs-direction-outline";
 import { selectionMenuLabsSource } from "../../lib/labs-selection-menu";
 import { meetingAutoJoinLabsSource } from "./labs-meeting-auto-join";
 import { onlineMeetingsLabsSource } from "./labs-online-meetings";
@@ -71,6 +72,7 @@ const stagedNewAgent = stagedNewAgentLabsSource();
 const graphNarrow = graphNarrowLabsSource();
 const selectionMenu = selectionMenuLabsSource();
 const selectionAutofocus = selectionAutofocusLabsSource();
+const directionOutline = directionOutlineLabsSource();
 const meetingAutoJoin = meetingAutoJoinLabsSource();
 const onlineMeetings = onlineMeetingsLabsSource();
 function labTocTitle(doc: ConfigurationDocument, group: ConfigurationGroup): string | undefined {
@@ -505,6 +507,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
     graph_narrow: anchored("graph-narrow-lab", <GraphNarrowLab labCard={labCard} />),
     selection_menu: anchored("selection-menu-lab", form(selectionMenu)),
     selection_autofocus: anchored("selection-autofocus-lab", form(selectionAutofocus)),
+    direction_outline: anchored("direction-outline-lab", form(directionOutline)),
   };
 
   if (!labCard) {
@@ -519,7 +522,7 @@ function LabCards({ manager, newIds = [], labCard }: { manager: string; newIds?:
   const categoryCards: Partial<Record<V2CategoryId, readonly (keyof typeof cards)[]>> = {
     appearance: ["rpg_role_icons", "visual_answers", "readable_work_rows", "graph_narrow"],
     "interface-layout": ["focused_directions", "sidebar_keep_place", "code_projects", "sidebar_derived_nav", "side_workspace", "task_detail_tabs", "verify_drawer"],
-    assistant: ["timeline_highlights", "main_context_menu", "session_insights", "selection_menu", "selection_autofocus"],
+    assistant: ["timeline_highlights", "main_context_menu", "session_insights", "selection_menu", "selection_autofocus", "direction_outline"],
     knowledge: ["kb_topic_tree"],
     automation: ["collaboration_workspace", "covered_by_task", "review_report"],
     agents: ["agents_highlights", "staged_new_agent", "terminal_local_output"],

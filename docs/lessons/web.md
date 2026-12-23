@@ -2343,6 +2343,19 @@ it has shown, and a component that falls back on a load error signs the file aga
 and tries once more first. The mock signs like the hub with `MOCK_URL_SIGN=1` (and `MOCK_URL_SIGN_TTL=<seconds>` for
 short lives in a shot run); without it, the web takes the blob path and never meets this.
 
+## An `<img>` without its own failure path keeps the browser's broken icon (#39379)
+
+A chat picture drawn by a bare `SignedImg` (a message's own images, a work step's thumbnail) had no `onError`: one failed
+load left Chromium's broken-image icon in a 200 px square (an `<img alt="">` sized by CSS draws the icon once its `src`
+failed, and nothing while it has none). Opening it full screen worked, because the viewer asks for the original with a
+new signature. `AttachedPhotos` did fall back, but counted failures for the life of the component, so a passing failure
+of both its sources was final, and a failed `POST /auth/url-sign` left every one of them an empty box with no error
+event at all. Every chat picture from the hub goes through `views/chat/ChatPicture.tsx`: its sources in order, a
+failed one signed afresh once, a failed sign counted as a failed load, a probe for the status, rounds with growing
+delays for passing failures, its own placeholder only for a picture that is gone. Image loads do not pass through
+`lib/api.ts`, so they leave no breadcrumb of their own; the component records them itself. Reproduce such a failure in
+real Chromium (`web/e2e/ui/chat-picture-retry.spec.ts`): jsdom draws no broken icon.
+
 ## Scan what the card shows, not the addresses the app made (#31897)
 
 The share studio clones the staged card and its redaction removes any attribute whose text matches a detector. The

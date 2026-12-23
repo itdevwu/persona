@@ -94,8 +94,6 @@ import { workspaceLab } from "../../../lib/labs";
 import { locateInSidebar, sidebarLocateTarget, type SidebarLocateTarget } from "../../../lib/sidebar-api";
 import { HOME_FEATURE } from "../../../lib/shell-entry";
 const ArchivedNotice = lazy(() => import("../../../ui/ArchivedNotice"));
-// The direction question outline (#38708): pinned above a direction's (or the main) conversation; closed, a slim bar reopens it.
-const PinnedOutline = lazyPage(() => import("../../../pages/direction-outline/PinnedOutline").then((m) => m.PinnedOutline));
 const TakeoverAction = lazy(() => import("../../chat/TakeoverAction"));
 const ClosedTaskNotice = lazy(() => import("../../chat/ClosedTaskNotice"));
 // Put in terminal on a reply's shell code blocks (ui/code-terminal.ts): its own chunk, loaded once one is drawn
@@ -752,6 +750,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   // the main conversation is titled with the current assistant's name once there are several
   const mainTitle = useAssistantTitle();
   const offlineLine = offline ?? ownerOffline;
+  const connOffline = useStore((s) => s.conn === "offline");
   const listed = useStore((s) => (s.sessions[mid] ?? []).find((x) => x.session_id === sid)?.subagents);
   // the same array while nothing a card shows changed (#5602): the context, and every exchange reading it, stay put
   const lastSubagents = useRef<Subagent[] | undefined>(undefined);
@@ -919,8 +918,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [mid, sid, sessionClearScope, clearPanelKind, live]);
   const isDirectionLeader = Boolean(assistant && !isMain && assistantInfo?.leaders?.includes(sid));
   const isPersistentAssistant = isMain || isDirectionLeader;
-  // A direction's conversation and the main one carry the direction question outline (#38708).
-  const outlineConversation = isPersistentAssistant && !embedded && !inPanel ? sid : undefined;
   const freshSession = Boolean(assistant && !embedded && !chrome && !readOnlySession && !isMain &&
     hubHas(hubFeatures, "assistant_new_segment") && canStartFreshSession(assistantInfo, session));
   const clears = clearsMain ? "main" : freshSession ? "fresh" : undefined;
@@ -3049,14 +3046,30 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [stopping, setStopping] = useState(false);
   const stopInFlight = useRef(false); // the press that comes before `stopping` has drawn
   const stopTimer = useRef(0); // an earlier stop's wait must not end a later stop's block
-  const stopDone = useCallback(() => {
+  const stopSeq = useRef(0); // generation guard so an earlier stop or its timer never settles a later stop or chat
+  const stopDone = useCallback((seq?: number) => {
+    if (seq !== undefined && seq !== stopSeq.current) return;
+    stopSeq.current += 1;
     clearTimeout(stopTimer.current);
+    stopTimer.current = 0;
     stopInFlight.current = false;
     setStopping(false);
   }, []);
+  useEffect(() => {
+    stopDone();
+    return () => {
+      stopSeq.current += 1;
+      clearTimeout(stopTimer.current);
+      stopTimer.current = 0;
+      stopInFlight.current = false;
+    };
+  }, [mid, sid, stopDone]);
   const interrupt = useCallback(async () => {
     const current = getSession(mid, sid);
     if (stopInFlight.current || !current || !canInterruptAgentRow(current, true)) return;
+    const seq = ++stopSeq.current;
+    clearTimeout(stopTimer.current);
+    stopTimer.current = 0;
     stopInFlight.current = true;
     setStopping(true);
     const waited = awaitingNow.current;
@@ -3068,13 +3081,14 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       if (cancelledQueuedIds.length) queuedRemoved(cancelledQueuedIds);
       toast(t("chat-chatview.interrupted"));
       if (waited) setStoppedInput({ chat: `${mid}/${sid}`, id: waited });
+      if (seq !== stopSeq.current) return;
       // The hub confirmed the turn ended: unlock now, even before its status push draws the idle row.
-      if (ack?.settled === true) stopDone();
-      else stopTimer.current = window.setTimeout(stopDone, STOP_SETTLE_MS);
+      if (ack?.settled === true) stopDone(seq);
+      else stopTimer.current = window.setTimeout(() => stopDone(seq), STOP_SETTLE_MS);
     } catch (e) {
       for (const qid of cancelledQueuedIds) queuedRemoving(qid, false);
       toast(t("chat-chatview.interrupt_failed", { error: errorText(e) }), "error");
-      stopDone();
+      stopDone(seq);
     }
   }, [mid, sid, queuedRemoving, queuedRemoved, stopDone]);
   // The chat slots modules fill (core/ChatSlots.tsx, core/module-host.ts ChatSlotComponents): what the page hands them.
@@ -3112,7 +3126,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     Boolean(!streaming && outgoing === 0 && !awaiting && session && (session.background_working || session.background_waiting || viewOf(session).reason?.kind === "background"));
   const foreground = !backgroundEnded && !backgroundRound;
   const foregroundWorking = !withdrawnTail && ((state === "working" && foreground) || awaiting);
-  const canInterrupt = sessionCan(session, "interrupt");
+  const canInterrupt = Boolean(!connOffline && sessionCan(session, "interrupt"));
   const canStopForeground = foreground && canInterrupt;
   const canStopBackgroundRound = working && backgroundRound && !backgroundEnded && !offlineLine && canInterrupt;
   const canStopWithEscape = canStopBackgroundRound || (foregroundWorking && canStopForeground);
@@ -4737,7 +4751,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         isChatActive={() => queueView.active}
         offline={offlineLine ? true : undefined}
         waitTasks={queuedWaitTasks.length > 0 ? queuedWaitTasks : undefined}
-        onStopWait={canStopForeground ? interrupt : undefined}
+        onStopWait={canStopForeground && !offlineLine ? interrupt : undefined}
         stoppingWait={stopping}
         onOpenBackgroundTask={embedded ? undefined : openBackgroundTask}
       />
@@ -5370,7 +5384,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           extraActions={!inPanel && !embedded ? renderPinExtraActions : undefined}
         />
       )}
-      {outlineConversation && <Suspense fallback={null}><PinnedOutline conversation={outlineConversation} main={isMain} mainConversation={mainConversation} manager={session?.manager || assistantManager || activeManager} /></Suspense>}
       <div ref={setStageEl} data-chat-stage className="shrink-0 empty:hidden" />
       <div className="relative min-h-0 flex-1">
         <ChatActionsContext.Provider value={actions}>

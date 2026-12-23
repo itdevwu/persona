@@ -27,6 +27,8 @@ type Request struct {
 	// secretCheck optionally flags sensitive/credential paths (the node root supplies its
 	// inbox secret-path decision).
 	secretCheck func(rawPath, cwd string) bool
+	// reportInvalid optionally receives the rules that did not validate, with a printf format.
+	reportInvalid func(format string, args ...any)
 }
 
 // NewRequest builds a Request from the node gate's extracted inputs.
@@ -41,6 +43,13 @@ func NewRequest(rawCommand, analysisCommand, cwd, home, pathEnv, permissionMode 
 		allowEligible:   allowEligible,
 		secretCheck:     secretCheck,
 	}
+}
+
+// WithInvalidReport returns r with a logger for the rules that do not validate. Each rule set is reported once,
+// on the first Match that carries a logger.
+func (r Request) WithInvalidReport(logf func(format string, args ...any)) Request {
+	r.reportInvalid = logf
+	return r
 }
 
 // Verdict is a matched rule together with the action and the conservative (uncertain) flag
@@ -74,6 +83,7 @@ func Match(rules []proto.CommandGateRule, req Request) (Verdict, bool) {
 		permissionMode:  req.permissionMode,
 		allowEligible:   req.allowEligible,
 		secretCheck:     req.secretCheck,
+		reportInvalid:   req.reportInvalid,
 	})
 	return Verdict{rule: v.rule, action: v.action, conservative: v.conservative}, ok
 }

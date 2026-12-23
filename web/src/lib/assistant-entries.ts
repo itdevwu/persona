@@ -113,7 +113,7 @@ const WAITS_ON_YOU: ReadonlySet<TodoStatus> = new Set(["needs_you", "interrupted
 /** A wrapper for carried steps has no request of its own just because its view includes theirs. */
 export function hasOwnWait(item: NeedsYouTask): boolean {
   return item.asks.length > 0 || taskAwaitsDecision(item.todo) || heldDelivery(item.todo)?.unblock === "user" ||
-    WAITS_ON_YOU.has(item.status) || item.todo.view?.reason === "owner_decides";
+    WAITS_ON_YOU.has(item.status) || (!item.steps && item.todo.view?.reason === "owner_decides");
 }
 
 const sessionKey = (mid: string, sid: string) => `${mid}/${sid}`;

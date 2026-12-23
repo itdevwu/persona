@@ -157,40 +157,88 @@ func DecodeRecord(record wire.Record) (Record, error) {
 	return Record{Key: record.Key, Seq: seq, SortKey: sortKey, Data: data}, nil
 }
 
+// scanConflictRestarts bounds full restarts of a sorted scan after a concurrent
+// write invalidates its cursor snapshot.
+const scanConflictRestarts = 3
+
 // Scan reads every record matching the parameters, following host cursors.
 // Limit is the host page size; zero uses the SDK maximum. HighSeq is the first
 // page's snapshot high water.
 func Scan(ctx context.Context, hub *ext.Hub, params wire.RecordsScanParams) ([]Record, int64, error) {
+	var out []Record
+	high, err := ScanEach(ctx, hub, params,
+		func() { out = nil },
+		func(record Record) (bool, error) {
+			out = append(out, record)
+			return true, nil
+		})
+	if err != nil {
+		return nil, 0, err
+	}
+	return out, high, nil
+}
+
+// ScanEach pages through a scan and visits decoded records in host order. The
+// visitor returns false to stop successfully without requesting another page.
+// For a sorted scan, storage_conflict invalidates the cursor snapshot; ScanEach
+// then calls reset, which must discard every result from the failed attempt,
+// and restarts from the original cursor with bounded retries. HighSeq comes
+// from the first page of the successful attempt and is zero when the host omits
+// it.
+func ScanEach(
+	ctx context.Context, hub *ext.Hub, params wire.RecordsScanParams,
+	reset func(), visit func(Record) (keepGoing bool, err error),
+) (int64, error) {
 	if params.Limit <= 0 || params.Limit > ext.RecordScanLimit {
 		params.Limit = ext.RecordScanLimit
 	}
-	var out []Record
-	var high int64
+	initial := params
+	restarts := 0
+
+attempt:
 	for {
-		page, err := hub.RecordsScan(ctx, params)
-		if err != nil {
-			return nil, 0, err
-		}
-		if high == 0 {
-			high, err = ParseSeq(page.HighSeq)
+		params = initial
+		var high int64
+		for {
+			page, err := hub.RecordsScan(ctx, params)
 			if err != nil {
-				return nil, 0, err
+				sorted := params.Order == "sort_asc" || params.Order == "sort_desc"
+				if sorted && IsConflict(err) && restarts < scanConflictRestarts {
+					restarts++
+					if reset != nil {
+						reset()
+					}
+					continue attempt
+				}
+				return 0, err
 			}
-		}
-		for i := range page.Records {
-			record, err := DecodeRecord(page.Records[i])
-			if err != nil {
-				return nil, 0, err
+			if high == 0 {
+				high, err = ParseSeq(page.HighSeq)
+				if err != nil {
+					return 0, err
+				}
 			}
-			out = append(out, record)
+			for i := range page.Records {
+				record, err := DecodeRecord(page.Records[i])
+				if err != nil {
+					return 0, err
+				}
+				keepGoing, err := visit(record)
+				if err != nil {
+					return 0, err
+				}
+				if !keepGoing {
+					return high, nil
+				}
+			}
+			if !page.HasMore {
+				return high, nil
+			}
+			if page.NextCursor == "" || page.NextCursor == params.Cursor {
+				return 0, ext.ErrRecordInvalid
+			}
+			params.Cursor = page.NextCursor
 		}
-		if !page.HasMore {
-			return out, high, nil
-		}
-		if page.NextCursor == "" || page.NextCursor == params.Cursor {
-			return nil, 0, ext.ErrRecordInvalid
-		}
-		params.Cursor = page.NextCursor
 	}
 }
 

@@ -12,13 +12,13 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
-	"github.com/nwverse/persona/server/internal/osproc"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -87,10 +87,15 @@ func (n *Node) closeAgyModelRunPool() {
 	}
 }
 
+var agyWarmKeychain = agy.ConfirmedKeychainStamp
+
 // agyWarmKeyFor is the key a request's worker has and how to start one, and the request with a managed launcher's
 // default model filled in. ok is false for a request that must run cold.
 func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builtinAgyBacked bool) (key modelpool.WarmKey, launch modelpool.Launch, req proto.ModelRunParams, ok bool, err error) {
 	req = p
+	if err := ctx.Err(); err != nil {
+		return key, launch, req, false, err
+	}
 	var proc modelpool.ProcKey
 	provider := ""
 	realDataRoot, sourceHome := n.agyDataRoot(), n.home
@@ -155,7 +160,15 @@ func (n *Node) agyWarmKeyFor(ctx context.Context, p proto.ModelRunParams, builti
 	if profileID == "" && provider == "" {
 		// agy's own sign-in: another account replaces the worker; agy's hourly refresh of the same account's token or
 		// moving the same account between token file and keychain does not (#20670).
-		signInStamp = agyEffectiveSignInStamp(filepath.Join(realDataRoot, "antigravity-oauth-token"), managedEnv)
+		confirmed := true
+		signInStamp = agy.EffectiveSignInStampWith(filepath.Join(realDataRoot, agy.LegacyTokenFile), managedEnv, agyRuntimeGOOS, func() string {
+			stamp := agyWarmKeychain(ctx)
+			confirmed = stamp != "" || agyRuntimeGOOS != "darwin"
+			return stamp
+		})
+		if !confirmed || ctx.Err() != nil {
+			return key, launch, req, false, ctx.Err()
+		}
 	}
 	key = modelpool.NewWarmKey(proc, provider, sha256.Sum256(settingsJSON), signInStamp, realDataRoot)
 	return key, launch, req, true, nil
@@ -188,6 +201,23 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 	}
 
 	pool := n.agyPool()
+	launcherKey := key.Proc().LauncherKey()
+	binary := sync.OnceValue(func() [32]byte {
+		target, err := n.agyWarmTarget(p, builtinAgyBacked, launch)
+		if err != nil {
+			return [32]byte{}
+		}
+		path := target.Bin()
+		if path == "" {
+			probeCtx, cancel := agygeminidir.ProbeContext(ctx)
+			defer cancel()
+			path, _ = shellAgentPath(probeCtx, p.Launcher)
+		}
+		return modelpool.AgyBinaryFingerprint(path)
+	})
+	if pool.StillUnsupported(launcherKey, binary) {
+		return proto.ModelRunAnswer{}, false, nil
+	}
 	worker, toDestroy, acquired := pool.acquire(key, p.Prompt)
 	if !acquired {
 		return proto.ModelRunAnswer{}, false, nil
@@ -203,6 +233,7 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 	}()
 
 	if worker == nil {
+		generation := binary()
 		var startOutcome agyWarmStartOutcome
 		worker, startOutcome, err = n.startAgyWarmWorker(ctx, p, builtinAgyBacked, key, launch, pool.Grace())
 		switch startOutcome {
@@ -212,7 +243,7 @@ func (n *Node) modelRunAgyWarm(ctx context.Context, p proto.ModelRunParams, buil
 				return proto.ModelRunAnswer{}, false, nil
 			}
 		case agyWarmStartUnsupported:
-			pool.MarkUnsupported(key.Proc().LauncherKey())
+			pool.MarkUnsupported(launcherKey, generation)
 			return proto.ModelRunAnswer{}, false, nil
 		case agyWarmStartFallbackNoCache:
 			return proto.ModelRunAnswer{}, false, nil
@@ -293,55 +324,15 @@ func (n *Node) startAgyWarmWorker(
 		return nil, agyWarmStartFallbackNoCache, nil
 	}
 
-	stdinR, stdinW, err := os.Pipe()
-	if err != nil {
-		return nil, agyWarmStartError, err
-	}
-	stdoutR, stdoutW, err := os.Pipe()
-	if err != nil {
-		_ = stdinR.Close()
-		_ = stdinW.Close()
-		return nil, agyWarmStartError, err
-	}
-	stderrR, stderrW, err := os.Pipe()
-	if err != nil {
-		_ = stdinR.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		return nil, agyWarmStartError, err
-	}
-
-	cmd.Stdin = stdinR
-	cmd.Stdout = stdoutW
-	cmd.Stderr = stderrW
-	cmd.SysProcAttr = osproc.SessionGroupAttr()
-	msysCmdLine(cmd)
-
-	if err := cmd.Start(); err != nil {
-		_ = stdinR.Close()
-		_ = stdinW.Close()
-		_ = stdoutR.Close()
-		_ = stdoutW.Close()
-		_ = stderrR.Close()
-		_ = stderrW.Close()
-		// Transient spawn/exec errors (e.g. ETXTBSY/EAGAIN during CLI upgrade) must not permanently disable warm reuse.
-		return nil, agyWarmStartFallbackNoCache, nil
-	}
-	// Close child ends in parent immediately so EOF propagates accurately and cmd.Wait never races readers.
-	_ = stdinR.Close()
-	_ = stdoutW.Close()
-	_ = stderrW.Close()
-
-	cleanupDir = false
 	w := modelpool.NewAgyWorker(key,
-		modelpool.WithAgyProcess(cmd, cmd.Process.Pid),
-		modelpool.WithAgyStdio(stdinW, stdoutR, stderrR),
 		modelpool.WithAgyDirs(workerDir, wsDir, iso.Home(), isoData),
 		modelpool.WithAgyStopGrace(stopGrace),
 		modelpool.WithAgyOutputSanitizer(agyOutputSanitizer{}),
 	)
-	w.Start()
+	if err := w.Start(cmd); err != nil {
+		return nil, agyWarmStartFallbackNoCache, nil
+	}
+	cleanupDir = false
 
 	initRaw, initRPCErr, initErr := w.Call(ctx, "initialize", map[string]any{
 		"protocolVersion":    1,

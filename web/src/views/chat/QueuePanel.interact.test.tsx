@@ -946,19 +946,28 @@ describe("QueuePanel status, always-visible Send now and photo thumbnails (#1087
       expect(img.src).toContain("sig=v1.test");
       expect(img.src).not.toContain("token=");
 
-      // first error: fall back to inline file download
+      const thumb = () => rows()[0].querySelector<HTMLImageElement>("[data-queue-photo-thumb]")!;
+      // first error: the same thumbnail signed again (#39379), then the inline file download
       errorImg(img);
       await settle();
-      const inlineImg = rows()[0].querySelector<HTMLImageElement>("[data-queue-photo-thumb]")!;
+      expect(thumb().src).toContain("/file/thumb?");
+      errorImg(thumb());
+      await settle();
+      const inlineImg = thumb();
       expect(inlineImg.src).toContain("/file/download?");
       expect(inlineImg.src).toContain("inline=1");
       expect(inlineImg.src).toContain("sig=v1.test");
 
-      // second error: fall back gracefully to photo icon
+      // the download fails too and the file is gone (the probe's 404): fall back gracefully to photo icon
+      vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 404 })));
       errorImg(inlineImg);
+      await settle();
+      errorImg(thumb());
+      await settle();
       expect(rows()[0].querySelector("[data-queue-photo-thumb]")).toBeNull();
       expect(rows()[0].querySelector("[data-queue-photo-fallback] svg")).not.toBeNull();
     } finally {
+      vi.unstubAllGlobals();
       resetSignedURLCache();
     }
   });

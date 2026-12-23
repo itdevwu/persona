@@ -11,7 +11,7 @@
       },
       "required": []
     },
-    "access": "read"
+    "access": "write"
   },
   {
     "name": "resource_acquire",
@@ -76,7 +76,7 @@
         "lease_id"
       ]
     },
-    "access": "read"
+    "access": "write"
   },
   {
     "name": "resource_renew",

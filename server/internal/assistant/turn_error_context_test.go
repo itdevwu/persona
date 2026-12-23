@@ -80,17 +80,3 @@ func TestContextTooLongListedStampsCodeAndUserKind(t *testing.T) {
 		}
 	}
 }
-
-// A context-overflow turn is neither an upstream streak nor a gateway/upstream failure to count.
-func TestContextTooLongIsNotUpstreamTurnFailure(t *testing.T) {
-	for _, text := range []string{
-		"Prompt is too long",
-		"prompt length 1202961 exceeds max length 1040384",
-		"context_length_exceeded",
-	} {
-		c := apiErrorTurn("s1", text)
-		if _, ok := gatewayOrUpstreamTurnFailure(c); ok {
-			t.Errorf("gatewayOrUpstreamTurnFailure(%q) = true, want false", text)
-		}
-	}
-}

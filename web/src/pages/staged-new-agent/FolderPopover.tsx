@@ -167,14 +167,14 @@ export function FolderSelector({
           title={pillTitle}
           onClick={onToggle}
           className={cx(
-            "touch-hit inline-flex h-8 max-w-64 min-w-0 shrink items-center gap-1.5 rounded-full border px-2.5 text-label font-medium whitespace-nowrap transition-colors duration-150",
+            "touch-hit inline-flex h-7 max-w-64 min-w-0 shrink items-center gap-1.5 rounded-lg px-2 text-label font-medium whitespace-nowrap transition-colors duration-150",
             hasErrorHighlight
               ? (advancedBlockerTone === "error"
-                  ? "border-red bg-surface text-red"
-                  : "border-accent bg-surface text-accent-ink")
+                  ? "bg-surface text-red ring-1 ring-red"
+                  : "bg-surface text-accent-ink ring-1 ring-accent")
               : open
-                ? "border-line-strong bg-hover text-ink"
-                : "border-line bg-surface text-ink-2 hover:border-line-strong hover:bg-hover hover:text-ink",
+                ? "bg-hover text-ink"
+                : "text-ink-2 hover:bg-hover hover:text-ink",
           )}
         >
           <Icon name={pillIcon} size={13} className={cx("shrink-0", hasErrorHighlight ? "" : "text-ink-3")} />

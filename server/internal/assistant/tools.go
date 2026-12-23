@@ -1022,7 +1022,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		}
 		if handoff != nil {
 			wire, _ := json.Marshal(taskHandoffReceipt{
-				TodoID: handoff.origin, ID: handoff.ID, Head: handoff.Head, ArtifactRef: handoff.ArtifactRef, Check: handoff.Target.Check,
+				TodoID: assistantwire.TaskID(handoff.origin), ID: assistantwire.TaskHandoffReceiptID(handoff.ID), Head: handoff.Head, ArtifactRef: handoff.ArtifactRef, Check: handoff.Target.Check,
 			})
 			text = prompts.RenderTodoHandoff(prompts.TodoHandoff{
 				Text: text, ReceiptJSON: string(wire), Until: handoff.until.Format(time.RFC3339),

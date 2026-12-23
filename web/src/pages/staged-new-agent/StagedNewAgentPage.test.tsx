@@ -9,6 +9,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { t } from "../../i18n";
 import { credentialOwner } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
 import type { NewAgentPreset } from "../../lib/new-agent";
@@ -425,7 +426,7 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     expect(q('[data-testid="new-agent-folder-trigger"]')).not.toBeNull();
   });
 
-  it("keeps effort selector available when all secondary launch controls are hidden, and keeps hidden active host controllable", async () => {
+  it("removes redundant effort select from MoreOptionsPopover, hides empty More trigger, and keeps hidden active host controllable", async () => {
     // Launcher exposes effort options via the model catalog, and machine has a remembered non-default host.
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
@@ -457,19 +458,192 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     act(() => root.render(<StagedNewAgentPage open preset={{ machineId: "mac", host: "orca" }} presetRev={1} onClose={() => {}} />));
     await flush();
 
-    // Active non-default host stays reachable through both its indicator and More popover.
+    // Active non-default host stays reachable through both its indicator and More popover,
+    // while effort stays unified inside NewAgentModel (no duplicate effort select in More).
     const hostIndicator = q<HTMLButtonElement>('[data-testid="new-agent-host-indicator"]');
     expect(hostIndicator).not.toBeNull();
     act(() => hostIndicator!.click());
     expect(q(`[data-testid="new-agent-more-popover"] [data-ui-placement="${AGENTS_LAUNCH_ENGINE_HOST}"]`)).not.toBeNull();
-    expect(q('[data-testid="new-agent-more-popover"] [data-testid="new-agent-effort"]')).not.toBeNull();
+    expect(q('[data-testid="new-agent-more-popover"] [data-testid="new-agent-effort"]')).toBeNull();
 
-    // Switching back to default host removes the host override from More, yet effort selector stays reachable.
+    // Switching back to default host clears the last active item in More, so the empty More trigger hides.
     const defaultHostBtn = [...document.body.querySelectorAll<HTMLButtonElement>('[data-testid="start-host"] button')][0];
     act(() => defaultHostBtn.click());
     await flush();
     expect(q('[data-testid="new-agent-host-indicator"]')).toBeNull();
-    expect(q(`[data-testid="new-agent-more-popover"] [data-ui-placement="${AGENTS_LAUNCH_ENGINE_HOST}"]`)).toBeNull();
-    expect(q('[data-testid="new-agent-more-popover"] [data-testid="new-agent-effort"]')).not.toBeNull();
+    expect(q('[data-testid="new-agent-more-trigger"]')).toBeNull();
+  });
+
+  it("renders frameless ghost config strip triggers and compact frameless MoreOptions rows", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") posts.push(url);
+        if (url.includes("/model-config/purposes/")) return json({ error: "not found" }, 404);
+        if (url.includes("/launchers/") && url.includes("/models")) {
+          return json({ agent: "claude", models: [{ id: "claude-sonnet", efforts: ["low", "high"] }] });
+        }
+        if (url.includes("/launchers")) return json({ launchers: [{ name: "claude", agent: "claude" }] });
+        if (url.endsWith("/worktree/status")) {
+          return json({ path: "/Users/me/code/remembered", checkouts: "/Users/me/code/.worktrees", dirty: 0, unmerged: 0 });
+        }
+        if (url.includes("/dirs?")) return json({ path: "/Users/me/code/remembered", parent: "/Users/me/code", entries: [] });
+        return json({});
+      }));
+
+      act(() => root.render(<StagedNewAgentPage open onClose={() => {}} />));
+      await flush();
+      await act(async () => {
+        vi.advanceTimersByTime(450);
+      });
+      await flush();
+
+      // Config strip triggers use lightweight ghost styling (h-7 rounded-lg, no border/bg-surface card shell).
+      for (const testId of ["new-agent-machine-trigger", "new-agent-folder-trigger", "new-agent-more-trigger", "new-agent-quick-start"]) {
+        const btn = q<HTMLButtonElement>(`[data-testid="${testId}"]`)!;
+        expect(btn).not.toBeNull();
+        expect(btn.className).toContain("h-7");
+        expect(btn.className).toContain("rounded-lg");
+        expect(btn.className).not.toContain("rounded-full");
+        expect(btn.className).not.toContain("border-line");
+        expect(btn.className).not.toContain("bg-surface");
+      }
+
+      // Open More Options popover: frameless worktree row puts hint in title and reveals branch/path only when toggled on.
+      act(() => q<HTMLButtonElement>('[data-testid="new-agent-more-trigger"]')!.click());
+      const popover = q<HTMLElement>('[data-testid="new-agent-more-popover"]')!;
+      expect(popover).not.toBeNull();
+      expect(popover.querySelector('[data-testid="new-agent-effort"]')).toBeNull();
+
+      const wtSection = popover.querySelector<HTMLElement>('[data-testid="new-agent-worktree"]')!;
+      expect(wtSection.className).not.toContain("bg-inset");
+      expect(wtSection.textContent).not.toContain(t("newagent.worktree_hint"));
+      expect(wtSection.querySelector(`[title="${t("newagent.worktree_hint")}"]`)).not.toBeNull();
+      expect(wtSection.querySelector("[data-worktree-branch]")).toBeNull();
+
+      const wtSwitch = wtSection.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+      act(() => wtSwitch.click());
+      expect(wtSection.querySelector("[data-worktree-branch]")).not.toBeNull();
+      expect(wtSection.querySelector("[data-worktree-path]")).not.toBeNull();
+
+      // Project document row in More renders in compact mode without outer mx-2 mt-2 offset.
+      const docContainer = popover.querySelector<HTMLElement>(`[data-ui-placement="${AGENTS_LAUNCH_PROJECT_DOCUMENT}"]`)!;
+      expect(docContainer).not.toBeNull();
+      expect(docContainer.innerHTML).not.toContain("mx-2 mt-2");
+      const docBtn = docContainer.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+      expect(docBtn.getAttribute("aria-expanded")).toBe("false");
+      act(() => docBtn.click());
+      expect(docBtn.getAttribute("aria-expanded")).toBe("true");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("silences healthy machine recommendations, moves headroom into trigger tooltip, and shows frameless notices only for actionable/error states", async () => {
+    let dispatchMode: "healthy" | "fallback" | "none" | "error" = "healthy";
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST") posts.push(url);
+      if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
+        if (dispatchMode === "healthy") {
+          return json({
+            complete: true,
+            excluded_count: 0,
+            machines: [],
+            auto_machine_id: "server",
+            hub_fallback: false,
+            recommendations: [
+              { machine_id: "server", name: "Build Server", eligible: true, rank: 1, summary: "32 GiB free RAM, 0 active" },
+              { machine_id: "mac", name: "MacBook", eligible: false, rank: 2, summary: "RAM below 4 GiB" },
+            ],
+          });
+        }
+        if (dispatchMode === "fallback") {
+          return json({
+            complete: true,
+            excluded_count: 0,
+            machines: [],
+            auto_machine_id: "mac",
+            hub_fallback: true,
+            recommendations: [
+              { machine_id: "mac", name: "MacBook", eligible: true, rank: 1, is_hub: true, summary: "14 GiB free RAM" },
+            ],
+          });
+        }
+        if (dispatchMode === "none") {
+          return json({
+            complete: true,
+            excluded_count: 0,
+            machines: [],
+            auto_machine_id: "",
+            hub_fallback: false,
+            recommendations: [
+              { machine_id: "mac", name: "MacBook", eligible: false, summary: "RAM below 4 GiB" },
+            ],
+          });
+        }
+        return json({ error: "unavailable" }, 503);
+      }
+      if (url.includes("/model-config/purposes/")) return json({ error: "not found" }, 404);
+      if (url.includes("/launchers/") && url.includes("/models")) return json({ agent: "claude", models: [] });
+      if (url.includes("/launchers")) return json({ launchers });
+      if (url.includes("/dirs?")) return json({ path: "/srv/home", parent: "/", entries: [] });
+      return json({});
+    }));
+
+    // 1. Healthy auto-recommended state: strip is silent, headroom is on machine trigger tooltip & popover.
+    act(() => root.render(<StagedNewAgentPage open key="healthy" onClose={() => {}} />));
+    await flush();
+    expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
+    const machineTrigger = q<HTMLButtonElement>('[data-testid="new-agent-machine-trigger"]')!;
+    expect(machineTrigger.title).toContain("32 GiB free RAM, 0 active");
+
+    // Switching manually to MacBook (ineligible & non-recommended) shows frameless inline notice below config strip with one-click switch.
+    act(() => machineTrigger.click());
+    expect(q('[data-testid="new-agent-machine-popover"]')?.textContent).toContain("32 GiB free RAM, 0 active");
+    act(() => q<HTMLButtonElement>('[data-machine-chip="mac"]')!.click());
+    await flush();
+
+    const strip = q('[data-testid="new-agent-config-strip"]')!;
+    const notice = q<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
+    expect(notice).not.toBeNull();
+    expect(strip.compareDocumentPosition(notice) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(notice.className).not.toContain("bg-inset");
+    expect(notice.className).not.toContain("shadow-hairline");
+    expect(notice.textContent).toContain("RAM below 4 GiB");
+    expect(notice.textContent).toContain(t("newagent.machine_rec_manual_hint", { name: "Build Server" }));
+
+    // One-click switch back to recommended machine silences the notice again.
+    act(() => q<HTMLButtonElement>('[data-testid="new-agent-machine-rec-switch"]')!.click());
+    await flush();
+    expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
+
+    // 2. Hub fallback shows frameless warning text (without Pill badge).
+    dispatchMode = "fallback";
+    act(() => root.render(<StagedNewAgentPage open key="fallback" onClose={() => {}} />));
+    await flush();
+    const fallbackNotice = q<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
+    expect(fallbackNotice).not.toBeNull();
+    expect(fallbackNotice.className).not.toContain("bg-inset");
+    expect(fallbackNotice.textContent).toContain("14 GiB free RAM");
+
+    // 3. No matching machine shows frameless warning text.
+    dispatchMode = "none";
+    act(() => root.render(<StagedNewAgentPage open key="none" onClose={() => {}} />));
+    await flush();
+    expect(q('[data-testid="new-agent-machine-recommendation"]')?.textContent).toContain(t("newagent.machine_rec_no_match"));
+
+    // 4. Error shows inline retry and recovers to silence when healthy.
+    dispatchMode = "error";
+    act(() => root.render(<StagedNewAgentPage open key="error" onClose={() => {}} />));
+    await flush();
+    const errorNotice = q<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
+    expect(errorNotice.textContent).toContain(t("newagent.machine_rec_unavailable"));
+    dispatchMode = "healthy";
+    const retryBtn = [...errorNotice.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("newagent.retry"))!;
+    act(() => retryBtn.click());
+    await flush();
+    expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
   });
 });

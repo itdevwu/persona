@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -221,11 +222,14 @@ type TellDelivery interface {
 
 // HealthTell owns receive, delivery and execution transitions.
 type HealthTell struct {
-	store          TellStore
-	delivery       TellDelivery
-	clock          healthapi.Clock
-	spaceID        string
-	installationID string
+	store    TellStore
+	delivery TellDelivery
+	clock    healthapi.Clock
+	spaceID  string
+
+	installationMu      sync.RWMutex
+	installationID      string
+	quickInstallationID string
 }
 
 // NewHealthTell constructs the inbox. A nil store fails closed on every write;
@@ -241,7 +245,40 @@ func (h *HealthTell) bind(spaceID, installationID string) {
 	if spaceID != "" {
 		h.spaceID = spaceID
 	}
+	h.installationMu.Lock()
 	h.installationID = installationID
+	h.installationMu.Unlock()
+}
+
+// BindQuickInstallation pins the Manager-authenticated installation generation used by quick actions. The stable
+// record pseudonym from initialization is a different identity, so it remains the pin for ordinary callers while
+// the first trusted quick generation is bound separately. A later generation in the same running namespace is
+// rejected instead of silently moving the inbox to another installation's idempotency namespace.
+func (h *HealthTell) BindQuickInstallation(installation string) error {
+	installation = strings.TrimSpace(installation)
+	if !validRoutingValue(installation, 128) {
+		return ErrUnverifiedCaller
+	}
+	h.installationMu.Lock()
+	defer h.installationMu.Unlock()
+	if h.quickInstallationID == "" {
+		h.quickInstallationID = installation
+		return nil
+	}
+	if h.quickInstallationID != installation {
+		return ErrSpaceMismatch
+	}
+	return nil
+}
+
+func (h *HealthTell) checkCaller(caller VerifiedCaller) error {
+	h.installationMu.RLock()
+	installationID := h.installationID
+	if caller.quick {
+		installationID = h.quickInstallationID
+	}
+	h.installationMu.RUnlock()
+	return caller.check(h.spaceID, installationID)
 }
 
 func (h *HealthTell) now() time.Time { return h.clock.Now().UTC() }
@@ -262,7 +299,7 @@ func (h *HealthTell) ReceiveQuick(ctx context.Context, caller VerifiedCaller, de
 }
 
 func (h *HealthTell) receive(ctx context.Context, caller VerifiedCaller, deviceID string, req TellRequest) (TellReceipt, error) {
-	if err := caller.check(h.spaceID, h.installationID); err != nil {
+	if err := h.checkCaller(caller); err != nil {
 		return TellReceipt{}, err
 	}
 	cmd, err := MapTellRequest(caller, req, h.now())
@@ -292,7 +329,7 @@ func (h *HealthTell) receive(ctx context.Context, caller VerifiedCaller, deviceI
 // QuickReceipt returns the tell behind a quick operation id. Only the device that submitted a quick tell may read
 // it through this surface; the ordinary owner inbox remains unchanged.
 func (h *HealthTell) QuickReceipt(ctx context.Context, caller VerifiedCaller, deviceID, clientID string) (Tell, error) {
-	if err := caller.check(h.spaceID, h.installationID); err != nil {
+	if err := h.checkCaller(caller); err != nil {
 		return Tell{}, err
 	}
 	if h.store == nil {
@@ -349,7 +386,7 @@ func (h *HealthTell) Counts(ctx context.Context) (TellCounts, error) {
 // is rejected; a repeated execution callback is idempotent. The caller is the
 // verified host/space binding, not a session supplied in request arguments.
 func (h *HealthTell) MarkExecuted(ctx context.Context, caller VerifiedCaller, id, executionID string) (Tell, error) {
-	if err := caller.check(h.spaceID, h.installationID); err != nil {
+	if err := h.checkCaller(caller); err != nil {
 		return Tell{}, err
 	}
 	if h.store == nil {

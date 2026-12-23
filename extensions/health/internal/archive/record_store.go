@@ -63,30 +63,31 @@ var (
 )
 
 type sampleDTO struct {
-	UUID         SampleUUID      `json:"uuid"`
-	Op           Op              `json:"op"`
-	Revision     int             `json:"revision"`
-	Of           SampleType      `json:"type"`
-	Class        Kind            `json:"class,omitempty"`
-	Start        Time            `json:"start,omitempty"`
-	End          Time            `json:"end,omitempty"`
-	TZ           string          `json:"tz,omitempty"`
-	TZSource     TZSource        `json:"tz_source,omitempty"`
-	Value        *float64        `json:"value,omitempty"`
-	ValueLabel   string          `json:"value_label,omitempty"`
-	Unit         string          `json:"unit,omitempty"`
-	SourceRef    string          `json:"source_ref,omitempty"`
-	DeviceRef    string          `json:"device_ref,omitempty"`
-	Metadata     json.RawMessage `json:"metadata,omitempty"`
-	Extra        json.RawMessage `json:"extra,omitempty"`
-	MetadataPart *fieldParts     `json:"metadata_part,omitempty"`
-	ExtraPart    *fieldParts     `json:"extra_part,omitempty"`
-	Associations []Association   `json:"associations,omitempty"`
-	Generation   int             `json:"generation,omitempty"`
-	ReceivedAt   Time            `json:"received_at,omitempty"`
-	DeletedAt    Time            `json:"deleted_at,omitempty"`
-	Reason       DeleteReason    `json:"reason,omitempty"`
-	Digest       string          `json:"digest,omitempty"`
+	UUID             SampleUUID      `json:"uuid"`
+	Op               Op              `json:"op"`
+	Revision         int             `json:"revision"`
+	Of               SampleType      `json:"type"`
+	Class            Kind            `json:"class,omitempty"`
+	Start            Time            `json:"start,omitempty"`
+	End              Time            `json:"end,omitempty"`
+	TZ               string          `json:"tz,omitempty"`
+	TZSource         TZSource        `json:"tz_source,omitempty"`
+	Value            *float64        `json:"value,omitempty"`
+	ValueLabel       string          `json:"value_label,omitempty"`
+	Unit             string          `json:"unit,omitempty"`
+	SourceRef        string          `json:"source_ref,omitempty"`
+	DeviceRef        string          `json:"device_ref,omitempty"`
+	Metadata         json.RawMessage `json:"metadata,omitempty"`
+	Extra            json.RawMessage `json:"extra,omitempty"`
+	MetadataPart     *fieldParts     `json:"metadata_part,omitempty"`
+	ExtraPart        *fieldParts     `json:"extra_part,omitempty"`
+	Associations     []Association   `json:"associations,omitempty"`
+	AssociationsPart *fieldParts     `json:"associations_part,omitempty"`
+	Generation       int             `json:"generation,omitempty"`
+	ReceivedAt       Time            `json:"received_at,omitempty"`
+	DeletedAt        Time            `json:"deleted_at,omitempty"`
+	Reason           DeleteReason    `json:"reason,omitempty"`
+	Digest           string          `json:"digest,omitempty"`
 }
 
 type fieldParts struct {
@@ -101,10 +102,11 @@ type observationDTO struct {
 }
 
 type progressDTO struct {
-	Kind     string       `json:"kind"`
-	StreamID StreamID     `json:"stream_id,omitempty"`
-	Stream   StreamStatus `json:"stream,omitempty"`
-	Progress TypeProgress `json:"progress,omitempty"`
+	Kind       string       `json:"kind"`
+	StreamID   StreamID     `json:"stream_id,omitempty"`
+	Stream     StreamStatus `json:"stream,omitempty"`
+	Progress   TypeProgress `json:"progress,omitempty"`
+	AnchorPart *fieldParts  `json:"anchor_part,omitempty"`
 }
 
 type sweepPrepDTO struct {
@@ -429,7 +431,7 @@ func (s *RecordStore) commitAttempt(
 	if err != nil {
 		return Result{}, false, err
 	}
-	progressOp, err := s.progressOperation(batch, now, progressRec, result.Reconcile)
+	progressOp, err := s.progressOperation(batch, now, progressRec, result.Reconcile, base.partData)
 	if err != nil {
 		return Result{}, false, err
 	}
@@ -603,6 +605,9 @@ func (s *RecordStore) buildBatchBase(
 		dto.Reason = DeletedByHealthKit
 		dto.DeletedAt = At(now)
 		dto.ReceivedAt = At(now)
+		if err := fitSampleDTO(&dto, base.partData); err != nil {
+			return nil, err
+		}
 		expected := int64(0)
 		sortKey := sampleSortKey(batch.Of, dto.Start, id)
 		if priorExists {
@@ -699,6 +704,20 @@ func uploadDTO(content resolvedContent, id SampleUUID, digest string, now time.T
 	for key, data := range extraParts {
 		parts[key] = data
 	}
+	if len(dto.Associations) > 0 {
+		raw := mustJSON(dto.Associations)
+		if len(raw) > inlineFieldBytes {
+			part, data := chunkStoredField(raw)
+			dto.Associations = nil
+			dto.AssociationsPart = part
+			for key, value := range data {
+				parts[key] = value
+			}
+		}
+	}
+	if err := fitSampleDTO(&dto, parts); err != nil {
+		return dto, nil, nil, err
+	}
 	return dto, refs, parts, nil
 }
 
@@ -709,6 +728,13 @@ func encodeStoredField(raw []byte) (json.RawMessage, *fieldParts, map[string][]b
 	if len(raw) <= inlineFieldBytes {
 		return json.RawMessage(append([]byte(nil), raw...)), nil, nil, nil
 	}
+	parts, data := chunkStoredField(raw)
+	return nil, parts, data, nil
+}
+
+// chunkStoredField splits one serialized field into content-addressed part
+// records. The digest and total size are verified again when it is restored.
+func chunkStoredField(raw []byte) (*fieldParts, map[string][]byte) {
 	digest := sha256.Sum256(raw)
 	digestHex := hex.EncodeToString(digest[:])
 	parts := &fieldParts{Digest: digestHex, Size: len(raw)}
@@ -719,7 +745,54 @@ func encodeStoredField(raw []byte) (json.RawMessage, *fieldParts, map[string][]b
 		parts.Keys = append(parts.Keys, key)
 		data[key] = append([]byte(nil), raw[start:end]...)
 	}
-	return nil, parts, data, nil
+	return parts, data
+}
+
+// fitSampleDTO measures the actual serialized record, including JSON escaping,
+// and moves inline fields to content chunks until the value is below the host
+// cap. Associations move first because they have no independent inline budget;
+// Extra and Metadata follow for pathological escaping in otherwise bounded
+// objects. The part operations join the same batch before the final plan check.
+func fitSampleDTO(dto *sampleDTO, parts map[string][]byte) error {
+	if len(mustJSON(dto)) < ext.RecordValueBytes {
+		return nil
+	}
+	if dto.AssociationsPart == nil && len(dto.Associations) > 0 {
+		part, data := chunkStoredField(mustJSON(dto.Associations))
+		dto.Associations = nil
+		dto.AssociationsPart = part
+		for key, value := range data {
+			parts[key] = value
+		}
+		if len(mustJSON(dto)) < ext.RecordValueBytes {
+			return nil
+		}
+	}
+	fields := []struct {
+		inline *json.RawMessage
+		part   **fieldParts
+	}{
+		{&dto.Extra, &dto.ExtraPart},
+		{&dto.Metadata, &dto.MetadataPart},
+	}
+	for _, field := range fields {
+		if *field.part != nil || len(*field.inline) == 0 {
+			continue
+		}
+		part, data := chunkStoredField(*field.inline)
+		*field.inline = nil
+		*field.part = part
+		for key, value := range data {
+			parts[key] = value
+		}
+		if len(mustJSON(dto)) < ext.RecordValueBytes {
+			return nil
+		}
+	}
+	if len(mustJSON(dto)) >= ext.RecordValueBytes {
+		return ErrPayloadTooLarge
+	}
+	return nil
 }
 
 func mustJSON(value any) []byte {
@@ -919,14 +992,17 @@ func (s *RecordStore) streamOperation(batch Batch, now time.Time, prior recordio
 
 func (s *RecordStore) progressOperation(
 	batch Batch, now time.Time, prior recordio.Record, reconcile Reconcile,
+	partData map[string][]byte,
 ) (wire.RecordOperation, error) {
 	var progress TypeProgress
+	var anchorPart *fieldParts
 	if prior.Seq > 0 {
 		var stored progressDTO
 		if err := json.Unmarshal(prior.Data, &stored); err != nil {
 			return wire.RecordOperation{}, err
 		}
 		progress = stored.Progress
+		anchorPart = stored.AnchorPart
 	}
 	oldGeneration := 0
 	exists := prior.Seq > 0
@@ -940,6 +1016,11 @@ func (s *RecordStore) progressOperation(
 	progress.Generation = batch.Generation
 	if batch.Anchor != "" {
 		progress.Anchor = batch.Anchor
+		anchorPart = nil
+	} else if anchorPart != nil {
+		// Preserve the previous external representation without reading and
+		// re-embedding an anchor that may be larger than the record itself.
+		progress.Anchor = ""
 	}
 	if changedGeneration {
 		progress.Samples = int64(len(batch.Samples))
@@ -957,7 +1038,19 @@ func (s *RecordStore) progressOperation(
 	}
 	progress.LastBatchAt = At(now)
 	key := progressRecordKey(batch.Stream.Install, batch.Of)
-	return recordio.PutJSON(colProgress, key, prior.Seq, []byte(key), progressDTO{Kind: "progress", StreamID: batch.Stream.Install, Progress: progress})
+	dto := progressDTO{Kind: "progress", StreamID: batch.Stream.Install, Progress: progress, AnchorPart: anchorPart}
+	if len(mustJSON(dto)) >= ext.RecordValueBytes && progress.Anchor != "" {
+		part, data := chunkStoredField([]byte(progress.Anchor))
+		dto.AnchorPart = part
+		dto.Progress.Anchor = ""
+		for partKey, value := range data {
+			partData[partKey] = value
+		}
+	}
+	if len(mustJSON(dto)) >= ext.RecordValueBytes {
+		return wire.RecordOperation{}, ErrPayloadTooLarge
+	}
+	return recordio.PutJSON(colProgress, key, prior.Seq, []byte(key), dto)
 }
 
 func planFits(ops []wire.RecordOperation) bool { return planFitsExtra(ops, 0) }
@@ -1013,27 +1106,27 @@ func (s *RecordStore) Changes(ctx context.Context, after Seq, limit int, types [
 	if err := validateTypeFilter(types); err != nil {
 		return ChangePage{}, err
 	}
-	records, high, err := recordio.Scan(ctx, s.hub, wire.RecordsScanParams{
+	selectedRecs := make([]recordio.Record, 0, limit+1)
+	selectedDTOs := make([]sampleDTO, 0, limit+1)
+	high, err := recordio.ScanEach(ctx, s.hub, wire.RecordsScanParams{
 		Collection: colSamples, Order: "seq_asc", AfterSeq: strconv.FormatInt(int64(after), 10),
-	})
-	if err != nil {
-		return ChangePage{}, err
-	}
-	selectedRecs := make([]recordio.Record, 0, min(len(records), limit+1))
-	selectedDTOs := make([]sampleDTO, 0, cap(selectedRecs))
-	for _, record := range records {
+	}, func() {
+		selectedRecs = nil
+		selectedDTOs = nil
+	}, func(record recordio.Record) (bool, error) {
 		var dto sampleDTO
 		if err := json.Unmarshal(record.Data, &dto); err != nil {
-			return ChangePage{}, err
+			return false, err
 		}
 		if len(types) > 0 && !containsType(types, dto.Of) {
-			continue
+			return true, nil
 		}
 		selectedRecs = append(selectedRecs, record)
 		selectedDTOs = append(selectedDTOs, dto)
-		if len(selectedRecs) > limit {
-			break
-		}
+		return len(selectedRecs) <= limit, nil
+	})
+	if err != nil {
+		return ChangePage{}, err
 	}
 	hasMore := len(selectedRecs) > limit
 	if hasMore {
@@ -1092,42 +1185,42 @@ func (s *RecordStore) Samples(ctx context.Context, query SampleQuery) (SamplePag
 		upper = append([]byte(query.Of), 0)
 		upper = append(upper, archiveTimeBound(query.Until)...)
 	}
-	records, high, err := recordio.Scan(ctx, s.hub, wire.RecordsScanParams{
-		Collection: colSamples, Order: "sort_asc", LowerB64: encodeB64(lower), UpperB64: encodeB64(upper),
-	})
-	if err != nil {
-		return SamplePage{}, err
-	}
 	chosenRecs := make([]recordio.Record, 0, limit+1)
 	chosenDTOs := make([]sampleDTO, 0, limit+1)
-	for _, record := range records {
+	high, err := recordio.ScanEach(ctx, s.hub, wire.RecordsScanParams{
+		Collection: colSamples, Order: "sort_asc", LowerB64: encodeB64(lower), UpperB64: encodeB64(upper),
+	}, func() {
+		chosenRecs = nil
+		chosenDTOs = nil
+	}, func(record recordio.Record) (bool, error) {
 		var dto sampleDTO
 		if err := json.Unmarshal(record.Data, &dto); err != nil {
-			return SamplePage{}, err
+			return false, err
 		}
 		if dto.Of != query.Of || dto.Start.IsZero() {
-			continue
+			return true, nil
 		}
 		if !query.IncludeDeleted && dto.Op == OpDelete {
-			continue
+			return true, nil
 		}
 		start := dto.Start.Time()
 		if !query.From.IsZero() && start.Before(query.From) {
-			continue
+			return true, nil
 		}
 		if !query.Until.IsZero() && !start.Before(query.Until) {
-			continue
+			return true, nil
 		}
 		if query.Cursor != "" {
 			if start.Before(afterAt) || start.Equal(afterAt) && string(dto.UUID) <= string(afterID) {
-				continue
+				return true, nil
 			}
 		}
 		chosenRecs = append(chosenRecs, record)
 		chosenDTOs = append(chosenDTOs, dto)
-		if len(chosenRecs) > limit {
-			break
-		}
+		return len(chosenRecs) <= limit, nil
+	})
+	if err != nil {
+		return SamplePage{}, err
 	}
 	hasMore := len(chosenRecs) > limit
 	if hasMore {
@@ -1174,6 +1267,9 @@ func (s *RecordStore) hydrateSamples(ctx context.Context, records []recordio.Rec
 		if dto.ExtraPart != nil {
 			partKeys = append(partKeys, dto.ExtraPart.Keys...)
 		}
+		if dto.AssociationsPart != nil {
+			partKeys = append(partKeys, dto.AssociationsPart.Keys...)
+		}
 	}
 	obs, err := recordio.GetMany(ctx, s.hub, colObservations, uniqueStrings(obsKeys))
 	if err != nil {
@@ -1197,12 +1293,22 @@ func (s *RecordStore) hydrateSamples(ctx context.Context, records []recordio.Rec
 		if err != nil {
 			return nil, err
 		}
+		associations := append([]Association(nil), dto.Associations...)
+		if dto.AssociationsPart != nil {
+			raw, err := restoreField(nil, dto.AssociationsPart, parts)
+			if err != nil {
+				return nil, err
+			}
+			if err := json.Unmarshal(raw, &associations); err != nil {
+				return nil, err
+			}
+		}
 		sample := Sample{
 			Seq: Seq(records[i].Seq), Op: dto.Op, UUID: dto.UUID, Revision: dto.Revision,
 			Of: dto.Of, Class: dto.Class, Start: dto.Start, End: dto.End, TZ: dto.TZ,
 			TZSource: dto.TZSource, Value: cloneFloat(dto.Value), ValueLabel: dto.ValueLabel,
 			Unit: dto.Unit, Metadata: Metadata(metadata), Extra: Extra(extra),
-			Associations: append([]Association(nil), dto.Associations...),
+			Associations: append([]Association(nil), associations...),
 			Generation:   dto.Generation, ReceivedAt: dto.ReceivedAt, DeletedAt: dto.DeletedAt, Reason: dto.Reason,
 		}
 		if dto.SourceRef != "" {
@@ -1324,10 +1430,29 @@ func (s *RecordStore) ArchiveStatus(ctx context.Context) (Status, error) {
 	}
 	streams := make(map[StreamID]*StreamStatus)
 	progress := make(map[StreamID][]TypeProgress)
+	storedProgress := make([]progressDTO, 0, len(progressRecords))
+	anchorKeys := make([]string, 0)
 	for _, record := range progressRecords {
 		var stored progressDTO
 		if err := json.Unmarshal(record.Data, &stored); err != nil {
 			return Status{}, err
+		}
+		storedProgress = append(storedProgress, stored)
+		if stored.AnchorPart != nil {
+			anchorKeys = append(anchorKeys, stored.AnchorPart.Keys...)
+		}
+	}
+	anchorParts, err := recordio.GetMany(ctx, s.hub, colParts, uniqueStrings(anchorKeys))
+	if err != nil {
+		return Status{}, err
+	}
+	for _, stored := range storedProgress {
+		if stored.AnchorPart != nil {
+			anchor, err := restoreField(nil, stored.AnchorPart, anchorParts)
+			if err != nil {
+				return Status{}, err
+			}
+			stored.Progress.Anchor = Anchor(anchor)
 		}
 		switch stored.Kind {
 		case "stream":

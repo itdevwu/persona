@@ -17,6 +17,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/rolepipeline"
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/todo/projection"
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/db"
@@ -67,70 +69,70 @@ func (s *Service) dispatchRolePipelineForTodo(ctx context.Context, todoID string
 	}
 }
 
-func (s *Service) hydrateTodoRolePipelines(ctx context.Context, list []listedTodo) {
+// Standalone row reads have no projection pass to supply the session snapshot.
+func (s *Service) hydrateTodoRolePipelines(ctx context.Context, list []listedTodo) error {
 	if !s.rolePipelineOn(ctx) {
-		for i := range list {
-			list[i].RolePipeline = nil
-		}
-		return
+		return nil
 	}
-	ids := make([]string, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for i := range list {
-		if id := list[i].ID; id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	if len(ids) == 0 {
-		return
-	}
-	loaded := map[string]*assistantwire.RolePipeline{}
-	var missing []string
-	s.rolePipelines.mu.Lock()
-	for _, id := range ids {
-		if p := s.rolePipelines.byTodo[id]; p != nil {
-			loaded[id] = p
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	s.rolePipelines.mu.Unlock()
-	for id, p := range s.loadMissingRolePipelines(ctx, missing) {
-		loaded[id] = p
-	}
-	s.projectRolePipelines(ctx, list, loaded)
+	_, err := s.todoFactsOf(ctx, list, s.location(ctx), s.todoViewNow())
+	return err
 }
 
-// projectRolePipelines builds the server's single authoritative pipeline summary for each row: stored document,
-// task phase/wait state and the bound stage session's live state fused into effective_state.
-func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, loaded map[string]*assistantwire.RolePipeline) {
-	if len(loaded) == 0 {
-		return
+func (s *Service) projectionPipelines(ctx context.Context, list []listedTodo) (map[string]*assistantwire.RolePipeline, error) {
+	if !s.rolePipelineOn(ctx) {
+		return nil, nil
 	}
-	now, lists := time.Now().UTC(), machineSessions{}
+	gen := s.todos.gen.Load()
+	host := rolePipelineStoreHost{s}
+	s.rolePipelines.mu.Lock()
+	loaded, missing := todolist.CachedPipelines(s.rolePipelines.byTodo, todoQueuedPlanIDs(list))
+	s.rolePipelines.mu.Unlock()
+	fresh, err := todolist.ReadPipelines(ctx, host.Store(), missing)
+	if err != nil {
+		return nil, err
+	}
+	for id, p := range fresh {
+		// A late read may describe the previous owner of a deleted and reused ID.
+		s.todos.mu.RLock()
+		if gen == s.todos.gen.Load() && s.todos.todos[id] != nil {
+			host.SetCached(id, p)
+		}
+		s.todos.mu.RUnlock()
+		loaded[id] = p
+		if current := host.Cached(id); current != nil {
+			host.ScheduleTimeout(ctx, id, current)
+			// Expired seats can settle synchronously.
+			loaded[id] = host.Cached(id)
+		}
+	}
+	return loaded, ctx.Err()
+}
+
+func (s *Service) projectRolePipelines(ctx context.Context, list []listedTodo, facts []projection.Facts, runs todoRunInputs, now time.Time) error {
+	loaded, err := s.projectionPipelines(ctx, list)
+	if err != nil {
+		return err
+	}
 	for i := range list {
 		p := loaded[list[i].ID]
 		if p == nil {
+			list[i].RolePipeline = nil
 			continue
 		}
 		t, supState, ask := list[i].Todo, list[i].Todo.Supervision.state(list[i].Todo), (*assistantwire.TodoDecisionAsk)(nil)
 		if list[i].Ask != nil {
 			ask = &list[i].Ask.TodoDecisionAsk
 		}
-		var agents []proto.Session
-		if rolepipeline.ObservesLive(p) || p.State == assistantwire.RolePipelineNeedsUser {
-			agents = s.taskAgentsIn(ctx, t, lists)
-		}
-		list[i].RolePipeline = rolepipeline.SummaryWithFacts(p, agents, now, rolepipeline.TaskFacts{
+		list[i].RolePipeline = todolist.PipelineSummary(p, rolepipeline.TaskFacts{
 			Done: t.DoneAt != nil, Cancelled: t.Cancelled(), StartFailed: t.StartError != "",
 			Waiting: t.WaitingKind != "" && t.WaitingKind != db.WaitingKindOwnerDecision && t.WaitingKind != db.WaitingKindOwnerAction ||
 				t.WaitState != nil && t.WaitState.WaitingOn != assistantwire.WaitUser || supState == reviewParked,
 			TakenOver:    externalRunActive(t.ExternalRun),
 			DecisionOpen: rolepipeline.OpenDecision(t.DoneAt != nil, list[i].decisionHidden(), supState == reviewNeedsUser, supState == reviewUserCheck, ask),
 			Reworking:    supState == reviewRework,
-		})
+		}, facts[i].Agents, runs.sessions, now)
 	}
+	return ctx.Err()
 }
 
 // loadMissingRolePipelines reads and caches the persisted rows for ids, at most one batch query.
@@ -767,6 +769,15 @@ func (h rolePipelineManagerHost) ResumePlan(ctx context.Context, todoID string, 
 func (h rolePipelineManagerHost) MarkReviewState(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error {
 	t, ok := h.s.todoNow(todoID)
 	if !ok {
+		if err := h.s.ensureTodosLoaded(ctx); err != nil {
+			return err
+		}
+		t, ok = h.s.todoNow(todoID)
+	}
+	if !ok {
+		if h.s.todoDB() == nil {
+			return nil
+		}
 		return rolepipeline.ErrNotFound
 	}
 	return h.s.markRolePipelineReview(ctx, t, p, now)

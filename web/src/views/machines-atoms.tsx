@@ -55,7 +55,7 @@ export function MachineCardAtom({
   return (
     <section className="overflow-hidden rounded-card bg-surface p-3.5 shadow-card">
       <div className="flex items-start gap-3">
-        <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-[9px]", online ? "bg-field text-ink-2" : "bg-inset text-ink-3")}>
+        <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-tile", online ? "bg-field text-ink-2" : "bg-inset text-ink-3")}>
           <Icon name="machine" size={16} />
         </span>
         <div className="min-w-0 flex-1">
@@ -101,7 +101,7 @@ export function SegmentedFaceAtom({
             key={o.v}
             data-selected={selected ? "true" : undefined}
             className={cx(
-              "relative z-[1] inline-flex min-h-7 items-center whitespace-nowrap rounded-[6px] px-2.5 py-1 text-tree-row transition-colors duration-150",
+              "relative z-[1] inline-flex min-h-7 items-center whitespace-nowrap rounded-chip px-2.5 py-1 text-tree-row transition-colors duration-150",
               selected ? "bg-surface font-medium text-ink shadow-btn" : "text-ink-3",
             )}
           >

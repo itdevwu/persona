@@ -121,7 +121,6 @@ type RowVisitor func(int, assistantwire.TodoSummary, *assistantwire.TodoWait, st
 // own placement for Core Tasks. Both use the same related execution evidence.
 func VisitReadRows(list []Facts, now time.Time, ranked bool, visit, visitOwn RowVisitor) {
 	related := relateAt(list, now)
-	routeLinkedInteractions(related)
 	placed := make([]placement, len(related))
 	for i := range related {
 		placed[i] = place(&related[i], now)

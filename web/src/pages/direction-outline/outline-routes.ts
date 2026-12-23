@@ -1,4 +1,4 @@
-// Where the outline's rows lead (#38708): a row opens its source conversation at its exact ?at= anchor (a task row
+// Where the outline's rows and actions lead (#38708): a row opens its source conversation at its exact ?at= anchor (a task row
 // opens the conversation that assigned or supervises it), and a direction header opens that direction's detail page.
 // "" is the main conversation; with no conversation at all the row opens the main conversation.
 import { conversationPage } from "../../lib/conversation-page";
@@ -16,18 +16,9 @@ export function outlineDirectionRoute(direction: string, manager?: string): Rout
   return { name: "tasks", direction, ...(manager ? { manager } : {}) };
 }
 
-/** The history state a row's jump leaves, so the conversation can offer "Back to outline". */
-export const OUTLINE_BACK = "outlineBack";
-
 export function openOutlineRow(target: OutlineOpenTarget, mainConversation?: string, manager?: string): void {
   const route = outlineRowRoute(target, mainConversation, manager);
-  if (route) navigate(route, false, { [OUTLINE_BACK]: location.pathname + location.search });
-}
-
-/** Where "Back to outline" returns, when this page was opened from an outline row. */
-export function outlineBackAddress(state: unknown = typeof history === "undefined" ? null : history.state): string | null {
-  const v = state && typeof state === "object" ? (state as Record<string, unknown>)[OUTLINE_BACK] : undefined;
-  return typeof v === "string" && v ? v : null;
+  if (route) navigate(route);
 }
 
 export function openOutlineDirection(direction: string, mainConversation?: string, manager?: string): void {

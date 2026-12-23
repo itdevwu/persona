@@ -581,6 +581,25 @@ func TestPluginSchemasFollowTheGoTypes(t *testing.T) {
 	}
 }
 
+func TestConnectorToolAccessIsClosedWireEnum(t *testing.T) {
+	s := loadSchemas(t)
+	tool := s.def(t, "ConnectorTool")["properties"].(map[string]any)
+	access := tool["access"].(map[string]any)
+	if access["$ref"] != "#/$defs/ConnectorToolAccess" {
+		t.Fatalf("ConnectorTool.access must reference its named definition, got %#v", access)
+	}
+	def := s.def(t, "ConnectorToolAccess")
+	if def["x-enum"] != "closed" {
+		t.Fatalf("ConnectorToolAccess must be closed, got %#v", def)
+	}
+	if wire.ConnectorToolAccessRead != "read" || wire.ConnectorToolAccessWrite != "write" {
+		t.Fatalf("generated access constants changed: %q, %q", wire.ConnectorToolAccessRead, wire.ConnectorToolAccessWrite)
+	}
+	if !wire.ConnectorToolAccessRead.Valid() || wire.ConnectorToolAccess("future_access").Valid() {
+		t.Fatal("generated access enum must accept read and reject an unknown value")
+	}
+}
+
 // The mention opt-in is a wire contract, not only a server-side branch: the manifest admits its kind, channel.receive
 // carries its origin/context and owner attestation, and the generated SDK exposes those same fields (#11130).
 func TestMentionChannelContractInSchemasAndGeneratedSDK(t *testing.T) {

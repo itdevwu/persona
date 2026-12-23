@@ -182,19 +182,6 @@ describe("DirectionOutline", () => {
     expect(heads).toEqual(["Today", "Yesterday", "Earlier"]);
   });
 
-  it("widens the main conversation's outline to every direction with Show all, and back", async () => {
-    const f = fakeClient(answer([leaf("a")]));
-    const onClose = vi.fn();
-    await render({ client: f.client, place: "main-chat", direction: "", onClose });
-    expect(f.queries[0]).toEqual({ direction: "", groupBy: "day", view: "all" });
-    await press([...host.querySelectorAll("button")].find((b) => b.textContent === "Show all")!);
-    expect(f.queries.at(-1)).toEqual({ direction: undefined, groupBy: "direction", view: "all" });
-    await press([...host.querySelectorAll("button")].find((b) => b.textContent === "This conversation only")!);
-    expect(f.queries.at(-1)?.direction).toBe("");
-    await press(q('[aria-label="Close outline"]'));
-    expect(onClose).toHaveBeenCalled();
-  });
-
   it("picks a view in a radio group, not tabs, one keyboard stop with the counts", async () => {
     const f = fakeClient(answer([leaf("a")]));
     await render({ client: f.client });

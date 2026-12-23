@@ -28,6 +28,8 @@ type fakeArchiveHost struct {
 
 	failNextSweepCommit error
 	commitHook          func(ops []wire.RecordOperation)
+	scanCalls           int
+	scanPageLimit       int
 }
 
 func newArchiveTestStore(t *testing.T) (*RecordStore, *MemoryStore, *fakeArchiveHost) {
@@ -87,6 +89,7 @@ func (h *fakeArchiveHost) scan(raw json.RawMessage) (any, error) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.scanCalls++
 	type item struct {
 		key    string
 		sort   string
@@ -127,6 +130,9 @@ func (h *fakeArchiveHost) scan(raw json.RawMessage) (any, error) {
 	limit := p.Limit
 	if limit <= 0 {
 		limit = ext.RecordScanLimit
+	}
+	if h.scanPageLimit > 0 {
+		limit = min(limit, h.scanPageLimit)
 	}
 	end := min(start+limit, len(items))
 	result := wire.RecordsScanResult{HighSeq: ext.RecordSequence(h.seq[p.Collection]), HasMore: end < len(items)}

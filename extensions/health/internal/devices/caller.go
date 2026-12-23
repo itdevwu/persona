@@ -44,6 +44,7 @@ type VerifiedCaller struct {
 	locale         string
 	approved       bool
 	requestID      string
+	quick          bool
 	valid          bool
 }
 

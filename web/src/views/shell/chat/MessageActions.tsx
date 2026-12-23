@@ -18,6 +18,7 @@ import { t } from "../../../i18n";
 import { clock } from "../../../lib/format";
 import { sendDraft, type QuotedTask } from "../../../lib/drafts";
 import type { ForwardPick } from "../../../lib/forward";
+import { useDirectionOutlineLab } from "../../../lib/labs";
 import { addContext, newContext } from "../../../lib/links";
 import type { StarOrigin } from "../../../lib/starred-rows";
 import type { MessagePinSource } from "../../../lib/message-pins";
@@ -272,7 +273,8 @@ export function MessageActions({
   const outlineAnchor = itemId ?? messageId;
   // The same direction and manager check MessageOutlineSlot makes, so More never offers a row the slot would refuse.
   const outlineDirection = useMessageOutlineDirection(outlineConversation, chat?.sourceManager);
-  const canOutline = Boolean(interactive && (bar || side) && !imageOnly && outlineConversation && outlineDirection !== undefined && outlineAnchor && text.trim());
+  const directionOutlineOn = useDirectionOutlineLab();
+  const canOutline = Boolean(directionOutlineOn && interactive && (bar || side) && !imageOnly && outlineConversation && outlineDirection !== undefined && outlineAnchor && text.trim());
   if (outline.inMenu && canOutline) message.push(
     // add-to-outline action bound by the message footer
     { key: "add-to-outline", placementId: MESSAGE_ADD_TO_OUTLINE, label: t("chat-messageactions.add_to_outline"), icon: "list", onSelect: () => setOutlineOpened(true) },

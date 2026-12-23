@@ -72,6 +72,36 @@ struct WaterReminderActionsTests {
         #expect(WaterReminderActions.request(category: "OTHER", action: WaterReminderActions.drink, info: ["health": ["reminder": "sample"]], text: nil) == nil)
     }
 
+    @Test func extensionQuickPayloadIsNeverClaimedByTheLegacyWaterRoute() {
+        let info: [AnyHashable: Any] = [
+            "health": ["reminder": "sample-reminder"],
+            "extension_notification": ["extension": "health", "actions": []]
+        ]
+        #expect(WaterReminderActions.request(category: "HEALTH_WATER", action: WaterReminderActions.drink,
+                                             info: info, text: nil) == nil)
+    }
+
+    @Test func validOccurrenceIsRetainedForTypedQuickExecution() throws {
+        let info: [AnyHashable: Any] = ["health": [
+            "reminder": "sample-reminder", "occurrence_ref": "water-occurrence-123456"]]
+        let request = try #require(WaterReminderActions.request(category: "HEALTH_WATER",
+                                                                action: WaterReminderActions.drink,
+                                                                info: info, text: nil))
+        #expect(request.occurrenceRef == "water-occurrence-123456")
+        let invalid = ["health": ["reminder": "sample", "occurrence_ref": "bad"]]
+        #expect(WaterReminderActions.request(category: "HEALTH_WATER", action: WaterReminderActions.drink,
+                                             info: invalid, text: nil)?.occurrenceRef == nil)
+    }
+
+    @Test func typedQuickAmountsAcceptCommonLocalizedUnitsButNotFractionsOrJunk() {
+        #expect(WaterReminderActions.quickAmount("300") == 300)
+        #expect(WaterReminderActions.quickAmount(" 300 ml ") == 300)
+        #expect(WaterReminderActions.quickAmount("300毫升") == 300)
+        #expect(WaterReminderActions.quickAmount("1,000") == 1000)
+        #expect(WaterReminderActions.quickAmount("300.5") == nil)
+        #expect(WaterReminderActions.quickAmount("lots") == nil)
+    }
+
     @Test func originNeverFallsBackAcrossHubs() {
         #expect(WaterReminderOrigin([:]).group(hubGroups: [:], groups: ["one"]) == "one")
         #expect(WaterReminderOrigin([:]).group(hubGroups: [:], groups: ["one", "two"]) == nil)

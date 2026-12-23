@@ -27,7 +27,7 @@ import type { BackgroundTask, Session } from "../../../lib/types";
 import { hasFinePointer } from "../../../lib/viewport";
 import { Button, Collapse, cx, Spinner, toast } from "../../../ui/atoms";
 import { Icon, type IconName } from "../../../ui/icons";
-import { SignedImg } from "../../../ui/SignedImg";
+import { ChatPicture, type PictureSource } from "../../chat/ChatPicture";
 import { t } from "../../../i18n";
 import { AmbientBackgroundWaitBar, CompactBackgroundWaitLabel, QueueWaitCausePill, QueueWaitInspector, ResolveOffline } from "../../chat/QueueBackgroundWait";
 import { useQueueEntries, type QueueCandidate, type QueueEntry, type QueueSnapshot } from "../../chat/queue-entries";
@@ -948,7 +948,7 @@ const SEND_NOW_PILL = "touch-hit inline-flex h-6 shrink-0 items-center gap-1 rou
 const ON_ACTIVE = "opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100";
 
 /** Small 28 px thumbnails for photos attached to a queued message (#10871). Uses local preview data URLs when freshly
- *  queued from this page, otherwise loads from the session's machine (file/thumb -> inline file/download -> icon fallback). */
+ *  queued from this page, otherwise loads from the session's machine (file/thumb -> inline file/download -> icon fallback, ChatPicture.tsx). */
 function QueuedPhotoThumbs({ paths, previews, count, mid, cwd, resolveThumbURL, resolveDownloadURL }: {
   paths: string[];
   previews?: string[];
@@ -958,7 +958,6 @@ function QueuedPhotoThumbs({ paths, previews, count, mid, cwd, resolveThumbURL, 
   resolveThumbURL?: (path: string, size: number) => string;
   resolveDownloadURL?: (path: string, options: { inline?: boolean }) => string;
 }) {
-  const [stage, setStage] = useState<Record<string, number>>({});
   if (count <= 0) return null;
   const shownCount = Math.min(count, MAX_PHOTO_THUMBS);
   const extra = count - shownCount;
@@ -968,52 +967,54 @@ function QueuedPhotoThumbs({ paths, previews, count, mid, cwd, resolveThumbURL, 
         const local = previews?.[i];
         const path = paths[i];
         const key = local ? `preview-${i}` : path || `preview-${i}`;
-        const candidates: string[] = [];
-        if (local) candidates.push(local);
+        // the page's own copy first, then the machine's thumbnail and the file; a failed one tries again (ChatPicture.tsx)
+        const sources: PictureSource[] = [];
+        if (local) sources.push({ url: local, stage: "local" });
         if (path) {
           if (resolveThumbURL) {
             const thumb = resolveThumbURL(path, PHOTO_THUMB_SIZE);
-            if (thumb) candidates.push(thumb);
+            if (thumb) sources.push({ url: thumb, stage: "thumb" });
           } else if (mid && !resolveDownloadURL) {
             try {
-              candidates.push(fileThumbURL(mid, path, cwd, PHOTO_THUMB_SIZE));
+              sources.push({ url: fileThumbURL(mid, path, cwd, PHOTO_THUMB_SIZE), stage: "thumb" });
             } catch {
               // environments without storage (e.g. Node static markup) fall back to the icon tile
             }
           }
           if (resolveDownloadURL) {
             const download = resolveDownloadURL(path, { inline: true });
-            if (download) candidates.push(download);
+            if (download) sources.push({ url: download, stage: "original" });
           } else if (mid && !resolveThumbURL) {
             try {
-              candidates.push(fileDownloadURL(mid, path, cwd, { inline: true }));
+              sources.push({ url: fileDownloadURL(mid, path, cwd, { inline: true }), stage: "original" });
             } catch {
               // environments without storage (e.g. Node static markup) fall back to the icon tile
             }
           }
         }
-        const cur = stage[key] ?? 0;
-        const src = candidates[cur];
+        const fallback = (
+          <span data-queue-photo-fallback className="flex size-full items-center justify-center text-ink-3">
+            <Icon name="image" size={13} />
+          </span>
+        );
         return (
           <span
             key={key}
             className="relative inline-flex size-7 shrink-0 items-center justify-center overflow-hidden rounded-chip border border-line bg-field text-ink-3"
           >
-            {src ? (
-              <SignedImg
-                src={src}
+            {sources.length ? (
+              <ChatPicture
+                kind="queue"
+                mid={resolveThumbURL || resolveDownloadURL ? undefined : mid || undefined}
+                sources={sources}
                 alt=""
                 loading="lazy"
                 decoding="async"
                 data-queue-photo-thumb
-                onError={() => setStage((s) => ({ ...s, [key]: (s[key] ?? 0) + 1 }))}
                 className="size-full object-cover"
+                fallback={fallback}
               />
-            ) : (
-              <span data-queue-photo-fallback className="flex size-full items-center justify-center text-ink-3">
-                <Icon name="image" size={13} />
-              </span>
-            )}
+            ) : fallback}
           </span>
         );
       })}

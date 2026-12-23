@@ -24,7 +24,7 @@ nonisolated struct ExtensionActionQuery: EntityStringQuery {
     private func all() async -> [ExtensionActionEntity] {
         await ExtensionSurfaceDirectory.refresh()
         return ExtensionSurfaceStore.shared.read().groups.sorted { $0.key < $1.key }.flatMap { group, state in
-            state.shortcuts.map { place in
+            state.shortcuts.filter { $0.quick == nil }.map { place in
                 ExtensionActionEntity(id: ExtensionSurfaceKey(group: group, owner: place.extension, contribution: place.id).id,
                                       title: place.title, source: state.credential.name + " · " + (place.extensionName ?? place.extension))
             }
@@ -82,7 +82,8 @@ struct RunExtensionActionIntent: AppIntent {
                 .refreshCatalog(group: key.group, expected: group)
             guard features.contains("extension_shortcuts"),
                   let current = ExtensionSurfaceStore.shared.read().groups[key.group], current.generation == group.generation,
-                  let place = current.shortcuts.first(where: { $0.extension == key.owner && $0.id == key.contribution }) else {
+                  let place = current.shortcuts.first(where: { $0.extension == key.owner && $0.id == key.contribution }),
+                  place.quick == nil else {
                 throw ExtensionActionUnavailable()
             }
             let values = try ExtensionActionValues.map(place, text: text, number: number, toggle: toggle, choice: choice, json: jsonValues)

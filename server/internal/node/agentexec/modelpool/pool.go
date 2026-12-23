@@ -76,7 +76,7 @@ type Pool struct {
 	closed        bool
 	slots         map[ProcKey]*slot
 	gen           uint64 // source of slot idle generations and LRU ticks
-	unsupported   map[string]bool
+	unsupported   map[string][32]byte
 	knownCommands map[string]map[string]struct{} // per launcher dynamic slash commands
 
 	idleTTL     time.Duration
@@ -90,7 +90,7 @@ type Pool struct {
 func NewPool(opts ...Option) *Pool {
 	p := &Pool{
 		slots:         map[ProcKey]*slot{},
-		unsupported:   map[string]bool{},
+		unsupported:   map[string][32]byte{},
 		knownCommands: map[string]map[string]struct{}{},
 	}
 	for _, opt := range opts {
@@ -181,14 +181,36 @@ func (s *slot) stopIdleTimerLocked() {
 func (p *Pool) IsUnsupported(launcherKey string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.unsupported[launcherKey]
+	_, ok := p.unsupported[launcherKey]
+	return ok
 }
 
-// MarkUnsupported records that a launcher cannot run warm workers.
-func (p *Pool) MarkUnsupported(launcherKey string) {
+// StillUnsupported checks a cached verdict without holding the pool lock during shell or disk I/O.
+func (p *Pool) StillUnsupported(launcherKey string, fingerprint func() [32]byte) bool {
+	p.mu.Lock()
+	previous, ok := p.unsupported[launcherKey]
+	p.mu.Unlock()
+	if !ok {
+		return false
+	}
+	if previous == fingerprint() {
+		return true
+	}
+	p.mu.Lock()
+	if p.unsupported[launcherKey] == previous {
+		delete(p.unsupported, launcherKey)
+	}
+	p.mu.Unlock()
+	return false
+}
+
+func (p *Pool) MarkUnsupported(launcherKey string, binary [32]byte) {
+	if binary == [32]byte{} {
+		return
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.unsupported[launcherKey] = true
+	p.unsupported[launcherKey] = binary
 }
 
 // RecordCommands merges dynamic slash commands learned for a launcher.
@@ -218,7 +240,7 @@ func (p *Pool) Acquire(key WarmKey, prompt string) (reused Worker, toDestroy Wor
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	proc := key.Proc()
-	if p.closed || p.unsupported[proc.LauncherKey()] {
+	if _, unsupported := p.unsupported[proc.LauncherKey()]; p.closed || unsupported {
 		return nil, nil, false
 	}
 	if PromptMatchesSlashCommand(prompt, p.stage1CommandsLocked(proc.LauncherKey())) {

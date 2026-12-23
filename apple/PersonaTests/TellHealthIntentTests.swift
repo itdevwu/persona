@@ -1,6 +1,7 @@
 import AppIntents
 import Foundation
 import Testing
+import PersonaWire
 @testable import Persona
 
 @MainActor struct TellHealthIntentTests {
@@ -15,7 +16,8 @@ import Testing
         let hub = FakeHub()
         hub.on("POST", path, json: "{\"id\":\"tell_sample\",\"status\":\"\(status)\",\"duplicate\":true}")
         let receipt = try await TellHealthFlow.send(hub.client.manager("another"), text: "  Sample sentence  ", features: features)
-        #expect(receipt.id == "tell_sample" && receipt.duplicate == true && receipt.message == String(localized: "Sent to Health"))
+        let expected = status == "received" ? String(localized: "Received by Health") : String(localized: "Delivered to Health")
+        #expect(receipt.id == "tell_sample" && receipt.duplicate == true && receipt.message == expected)
         let request = try #require(hub.requests.first)
         #expect(request.path == path && request.query.isEmpty && request.headers[APIClient.managerHeader] == nil)
         let raw = try JSONSerialization.jsonObject(with: #require(request.body))
@@ -28,7 +30,7 @@ import Testing
         hub.on("POST", path, json: #"{"id":"tell_initial","status":"received"}"#)
         let receipt = try await TellHealthFlow.send(hub.client, text: "Sample", features: features)
         #expect(receipt.id == "tell_initial" && receipt.duplicate == nil)
-        #expect(receipt.message == String(localized: "Sent to Health"))
+        #expect(receipt.message == String(localized: "Received by Health"))
     }
     @Test func aLostReceiptRetriesTheSameIDAndTheNextInvocationGetsAnother() async throws {
         let hub = FakeHub()
@@ -94,6 +96,27 @@ import Testing
         }
         #expect(hub.requests.count == 1)
     }
+    @Test func quickTellUsesTheSameOperationForReceiptRecoveryAndNeverLegacyWrites() async throws {
+        let hub = QuickHub(now: .now)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!, token: "token", name: "Phone")
+        try surfaces.replaceCredentials(["": credential])
+        let state = try #require(surfaces.read().groups[""])
+        let quick = ExtensionQuickActionClient(group: "", state: state, surfaces: surfaces,
+                                               store: ExtensionQuickActionStore(root: root.appendingPathComponent("Quick")),
+                                               transport: { request in try await hub.handle(request) })
+        let legacy = FakeHub()
+        let receipt = try await TellHealthFlow.send(legacy.client, text: "Strength training started",
+                                                    features: ["modules", "module.health", "quick_actions"], quick: quick)
+        #expect(receipt.status == "received" && receipt.message == String(localized: "Received by Health"))
+        let sent = await hub.snapshot()
+        #expect(sent.modes == ["discovery", "prepare", "execute", "receipt"])
+        #expect(Set(sent.operationIDs.filter { !$0.isEmpty }).count == 1)
+        #expect(legacy.requests.isEmpty)
+    }
+
     @Test func selectedWatchCredentialKeepsItsHubAndUsesForwardedCapabilities() async throws {
         let credential = ExtensionSurfaceCredential(url: URL(string: "https://watch.invalid")!, token: "sample-watch", name: "Sample", answerOnly: true, capabilities: ["modules", "module.health", TellHealthFlow.feature])
         let snapshot = ExtensionSurfaceSnapshot(groups: ["watch": .init(credential: credential)])

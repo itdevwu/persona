@@ -19,6 +19,10 @@ import PersonaWire
 
     func start(_ page: ExtensionViewModel) async -> ExtensionViewModel.Outcome {
         var outcome = ExtensionViewModel.Outcome()
+        if action?.quick != nil {
+            consumed = true
+            return outcome
+        }
         if !consumed, let action {
             consumed = true
             outcome = await page.perform(ExtensionAction(id: action.id), with: values)
@@ -31,6 +35,8 @@ import PersonaWire
 extension AppModel {
     @discardableResult func openExtension(_ link: ExtensionSystemLink, action: ExtensionNotifyAction? = nil,
                                          values: [String: String] = [:]) -> Bool {
+        // A restricted button executes through the typed quick route, never a page action.
+        if action?.quick != nil { return false }
         guard api(link.group) != nil else {
             toast = Toast(String(localized: "The hub this extension belongs to is disconnected. Nothing was done."), style: .error)
             return false
@@ -215,6 +221,7 @@ extension View {
         var api: (String) -> APIClient?
         var open: (ExtensionSystemLink, ExtensionNotifyAction?, [String: String]) -> Void
         var report: (String, String, String) async -> Void
+        var quickClient: ((String) -> ExtensionQuickActionClient?)? = nil
     }
 
     static func live(_ model: AppModel) -> Deps {
@@ -230,6 +237,9 @@ extension View {
             content.body = body
             try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "extension-result-" + id,
                                                                                    content: content, trigger: nil))
+        }, quickClient: { group in
+            guard let state = ExtensionSurfaceStore.shared.read().groups[group] else { return nil }
+            return ExtensionQuickActionClient(group: group, state: state)
         })
     }
 
@@ -247,6 +257,32 @@ extension View {
         }
         let route = ExtensionSystemLink(owner: event.payload.extension, ui: event.payload.ui,
                                         group: group, state: event.payload.state)
+        if let quick = event.action?.quick {
+            guard !Task.isCancelled else { return }
+            guard let occurrence = quick.occurrenceRef,
+                  let client = deps.quickClient?(group) else {
+                await deps.report(event.notificationID, String(localized: "Extension Action Didn't Finish"),
+                                  ExtensionQuickError(kind: .ticketInvalid).localizedDescription)
+                return
+            }
+            await deps.report(event.notificationID, String(localized: "Extension Action Running"),
+                              String(localized: "Confirming the action…"))
+            do {
+                let receipt = try await client.perform(extension: event.payload.extension, shortcut: quick.shortcut,
+                                                        occurrenceRef: occurrence)
+                guard !Task.isCancelled else { return }
+                await deps.report(event.notificationID, String(localized: "Extension Action Done"),
+                                  receipt.healthConfirmation)
+            } catch {
+                if !error.isCancellation, !Task.isCancelled {
+                    let message = (error as? ExtensionQuickError)?.errorDescription ?? error.localizedDescription
+                    await deps.report(event.notificationID, String(localized: "Extension Action Didn't Finish"), message)
+                }
+            }
+            return
+        }
+        if event.action == nil, event.payload.ui == nil,
+           event.payload.actions?.contains(where: { $0.quick != nil }) == true { return }
         if event.action == nil || event.action?.foreground == true {
             deps.open(route, event.action, event.values)
             return

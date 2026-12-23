@@ -89,6 +89,7 @@ type acpActionResult struct {
 // guardrails inspect: the native per-session systemPrompt.append capability and
 // the offered authentication methods.
 type warmInitializeResult struct {
+	ProtocolVersion   int `json:"protocolVersion"`
 	AgentCapabilities struct {
 		Meta struct {
 			Antigravity struct {
@@ -115,5 +116,5 @@ func ParseWarmInitialize(raw []byte) (appendCapable bool, authMethodIDs []string
 	for _, method := range res.AuthMethods {
 		ids = append(ids, method.ID)
 	}
-	return res.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append, ids, nil
+	return res.ProtocolVersion == 1 && res.AgentCapabilities.Meta.Antigravity.SystemPrompt.Append, ids, nil
 }

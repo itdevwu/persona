@@ -109,7 +109,7 @@ CROSS_CUTTING_TARGETS = (
     ),
     Target(
         name="assistant-prompt-guards",
-        packages=("./internal/assistant",),
+        packages=("./internal/assistant", "./internal/prompts"),
         tags=(
             "assistant_shard",
             "assistant_tools_prompts",

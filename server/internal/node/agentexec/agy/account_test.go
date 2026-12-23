@@ -1,6 +1,7 @@
 package agy
 
 import (
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -189,8 +190,13 @@ func TestKeychainStampReadsTheSecretOnlyAfterTheItemChanged(t *testing.T) {
 
 	// A failed read keeps the last answer.
 	last := c.read(program)
-	if got := c.read(filepath.Join(t.TempDir(), "missing-security")); got != last {
-		t.Fatalf("failed read: %q, want the last answer %q", got, last)
+	if got, confirmed := c.readContext(t.Context(), filepath.Join(t.TempDir(), "missing-security")); got != last || confirmed {
+		t.Fatalf("failed read: %q confirmed=%v, want unconfirmed %q", got, confirmed, last)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got, confirmed := c.readContext(ctx, program); got != last || confirmed {
+		t.Fatalf("cancelled read: %q confirmed=%v, want unconfirmed %q", got, confirmed, last)
 	}
 
 	if err := os.Remove(datesFile); err != nil {
@@ -314,14 +320,17 @@ echo "    \"mdat\"<timedate>=0x00  \"${mdat}\\000\""
 
 	var c keychainCache
 	setState("unreadable", "20261112163904Z", "20261202055253Z")
-	fallback := c.read(program)
+	fallback, confirmed := c.readContext(t.Context(), program)
+	if confirmed {
+		t.Fatal("an unreadable secret authorized worker reuse")
+	}
 	if want := "keychain:cdat:20261112163904Z"; fallback != want {
 		t.Fatalf("unreadable secret = %q, want %q", fallback, want)
 	}
 	if got := CanonicalKeychainStamp(fallback); got != fallback {
 		t.Fatalf("canonical fallback = %q, want %q", got, fallback)
 	}
-	if again := c.read(program); again != fallback || reads() != 1 {
+	if again, confirmed := c.readContext(t.Context(), program); confirmed || again != fallback || reads() != 1 {
 		t.Fatalf("unchanged dates while unreadable: %q after %d reads, want %q after 1", again, reads(), fallback)
 	}
 

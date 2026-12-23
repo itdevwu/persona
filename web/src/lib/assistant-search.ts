@@ -5,7 +5,7 @@ import { useStore } from "./store";
 // each new query cancelling the one before. Local matches (titles, last messages) show at once and the server's merge
 // in (super rule 5); without the hub's assistant_search feature, or on a 404 from the current assistant's manager (an
 // older build), there is nothing to merge and the local filter is the whole answer, as before.
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { api, ApiError, credentialOwner, enc, isAbort, subscribeCredentialOwner } from "./api";
 import { ownerHeaders, shownManager, useShownManager } from "./manager-choice";
 
@@ -66,8 +66,9 @@ export async function searchAssistantChats(query: string, signal?: AbortSignal, 
   }
 }
 
-/** The server's answer for `query` (trimmed) while `on`: undefined until it comes, and while nothing is typed. */
-export function useAssistantSearch(query: string, on: boolean, ownerManager?: string): { answer?: AssistantSearchAnswer; searching: boolean } {
+/** The server's answer for `query` (trimmed) while `on`: undefined until it comes, and while nothing is typed. `failed`:
+ *  the search could not be asked (not a manager without it, which answers nothing), until `retry` or another query. */
+export function useAssistantSearch(query: string, on: boolean, ownerManager?: string): { answer?: AssistantSearchAnswer; searching: boolean; failed: boolean; retry: () => void } {
   const q = query.trim();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const shown = useShownManager();
@@ -75,7 +76,8 @@ export function useAssistantSearch(query: string, on: boolean, ownerManager?: st
   const epoch = useStore(conversationDeletionScope);
   const revision = useStore(conversationDeletionRevision);
   const scope = JSON.stringify([owner, epoch, manager]);
-  const [state, setState] = useState<{ q: string; scope: string; answer?: AssistantSearchAnswer }>({ q: "", scope });
+  const [state, setState] = useState<{ q: string; scope: string; answer?: AssistantSearchAnswer; failed?: boolean }>({ q: "", scope });
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     setState({ q: "", scope });
     if (!on || !q) return;
@@ -83,15 +85,16 @@ export function useAssistantSearch(query: string, on: boolean, ownerManager?: st
     const id = window.setTimeout(() => {
       searchAssistantChats(q, ctrl.signal, ownerManager).then(
         (answer) => { if (!ctrl.signal.aborted && scope === searchScope(ownerManager)) setState({ q, scope, answer: answer ?? undefined }); },
-        (e) => { if (!isAbort(e) && !ctrl.signal.aborted && scope === searchScope(ownerManager)) setState({ q, scope }); },
+        (e) => { if (!isAbort(e) && !ctrl.signal.aborted && scope === searchScope(ownerManager)) setState({ q, scope, failed: true }); },
       );
     }, SEARCH_SETTLE_MS);
     return () => { clearTimeout(id); ctrl.abort(); };
-  }, [q, on, scope, ownerManager]);
+  }, [q, on, scope, ownerManager, attempt]);
   useEffect(() => { setState((s) => s.answer ? { ...s, answer: liveAnswer(s.answer) } : s); }, [revision]);
   const current = on && q && state.q === q && state.scope === scope;
   const answer = useMemo(() => current && state.answer ? liveAnswer(state.answer) : undefined, [current, state.answer, revision]);
-  return { answer, searching: Boolean(on && q && (!current || state.q !== q)) };
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  return { answer, searching: Boolean(on && q && (!current || state.q !== q)), failed: Boolean(current && state.failed), retry };
 }
 
 /** Characters a found chat's line keeps before its first match (#7045). The manager's snippet starts up to 40 before

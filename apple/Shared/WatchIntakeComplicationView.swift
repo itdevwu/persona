@@ -13,19 +13,28 @@ struct WatchIntakeComplicationView: View {
     var entry: WatchIntakeEntry
     var kind: WatchIntakeKind
     var family: WidgetFamily
+    /// Evidence/previews can pin a locale; production follows the app's selected interface language.
+    var locale: Locale? = nil
 
     private var portion: WatchIntakeReading.Portion? { entry.reading?.portion(kind, at: entry.date) }
     private var amount: String { (portion?.today ?? 0).formatted(.number.precision(.fractionLength(0...1))) }
     private var goal: String { (portion?.goal ?? 0).formatted(.number.precision(.fractionLength(0...1))) }
     private var unit: String {
-        kind == .water ? interfaceText("ml") : interfaceText("g") // perf-ok: bounded complication entry rendering
+        if let locale {
+            var resource = LocalizedStringResource(stringLiteral: kind == .water ? "ml" : "g")
+            resource.locale = locale
+            return String(localized: resource)
+        }
+        return kind == .water ? interfaceText("ml") : interfaceText("g") // perf-ok: bounded complication entry rendering
     }
     var message: LocalizedStringKey? {
+        if entry.healthOff { return "Health is switched off." }
         if entry.reading?.contains(kind) == false {
             return kind == .water ? "Add Water in Health" : "Add Protein in Health"
         }
         if entry.needsHubUpdate { return "Update the hub [Home Widgets]" }
         if !entry.paired { return "Open Persona on iPhone to connect [Watch Widgets]" }
+        if entry.expired { return "Today's amount is out of date [Watch Widgets]" }
         if portion == nil { return "Can't load intake [Watch Widgets]" }
         return nil
     }
@@ -80,7 +89,18 @@ struct WatchIntakeComplicationView: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(Text(kind.title))
         .accessibilityValue(spoken)
-        .environment(\.locale, LanguageStore.drawingLocale)
+        .accessibilityIdentifier("watch-intake-\(kind.rawValue)-\(String(describing: family))-\(stateID)")
+        .environment(\.locale, locale ?? LanguageStore.drawingLocale)
+    }
+
+    private var stateID: String {
+        if entry.healthOff { return "health-off" }
+        if entry.reading?.contains(kind) == false { return "not-added" }
+        if entry.needsHubUpdate { return "update-hub" }
+        if !entry.paired { return "unpaired" }
+        if entry.expired { return "expired" }
+        if portion == nil { return "unavailable" }
+        return entry.cached ? "cached" : "current"
     }
 
     private var spoken: Text {

@@ -22,13 +22,6 @@ const (
 
 func TestLimitFallbackAgyQuota(t *testing.T) {
 	at := time.Now().Add(-time.Minute)
-	t.Run("classification and relative reset", func(t *testing.T) {
-		got := limitOfTurn(proto.Session{TurnError: agyQuotaFailure, UpdatedAt: at})
-		if got.TurnErrorKind != proto.TurnErrorUsageLimit || got.TurnErrorResetsAt == nil || !got.TurnErrorResetsAt.Equal(at.Add(2*time.Hour+30*time.Minute)) {
-			t.Fatalf("agy quota was not decorated: %+v", got)
-		}
-	})
-
 	t.Run("configured order and continuation", func(t *testing.T) {
 		r, sends := newLimitFallbackRig(t)
 		ctx := context.Background()

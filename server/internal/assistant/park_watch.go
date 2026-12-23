@@ -419,13 +419,7 @@ func (s *Service) startParkWatchSweep(ctx context.Context, now time.Time) {
 	})
 }
 
-// agentParkWatchRequest admits a monitor only for the reporting agent's own task.
-type agentParkWatchRequest struct {
-	Condition parkWatch `json:"condition"`
-	Until     string    `json:"until"`
-	Wake      string    `json:"wake"`
-	Target    string    `json:"target"`
-}
+type agentParkWatchRequest = assistantwire.AgentWatchRequest
 
 func (s *Service) parkAgentWatch(ctx context.Context, t Todo, machine, session string, input agentParkWatchRequest, reason string, now time.Time) (string, error) {
 	if t.DoneAt != nil || t.Supervision == nil || taskapp.OwnerDecisionHeld(t.Supervision.state(t)) {

@@ -1032,10 +1032,11 @@ func withArg(l *assistantwire.TodoLine, name, value string) *assistantwire.TodoL
 	if l == nil {
 		return nil
 	}
-	args := map[string]string{name: value}
+	args := make(map[string]string, len(l.Args)+1)
 	for k, a := range l.Args {
 		args[k] = a
 	}
+	args[name] = value
 	return &assistantwire.TodoLine{Key: l.Key, Args: args}
 }
 
@@ -1108,12 +1109,7 @@ func nextChange(f *Facts, now time.Time, v assistantwire.TodoSummary) time.Time 
 // of a due day, when the board's due buckets move the to-do from later into today (DueMoments).
 func NextReadBoundary(facts *Facts, now time.Time) time.Time {
 	var next time.Time
-	if supervision := facts.Supervision; supervision != nil {
-		if parked := supervision.Parked; parked != nil && parked.FollowUpAt.After(now) {
-			next = parked.FollowUpAt
-		}
-	}
-	if _, day, _, ok := DueMoments(facts); ok && day.After(now) && (next.IsZero() || day.Before(next)) {
+	if _, day, _, ok := DueMoments(facts); ok && day.After(now) {
 		next = day
 	}
 	for _, at := range moments(facts, now) {
@@ -1167,6 +1163,9 @@ func moments(f *Facts, now time.Time) []time.Time {
 		add(u.Add(inactiveAfter))
 	}
 	add(f.DecisionLaterUntil)
+	if sv := f.Supervision; sv != nil && sv.Parked != nil {
+		add(sv.Parked.FollowUpAt)
+	}
 	add(lastActivity(f, now).Add(inactiveAfter))
 	if due, ok := dueEnd(f); ok {
 		add(due)

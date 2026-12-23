@@ -7,7 +7,7 @@ export interface ErrorSink {
   navigation(name: string): void;
   request(method: string, path: string, status: number): void;
   boundary(error: unknown, boundary: string, chunk: boolean, componentStack?: string | null): void;
-  error(error: unknown, mechanism?: string): void;
+  error(error: unknown, mechanism?: string, level?: "warning"): void;
   pathPattern?(path: string): string;
 }
 
@@ -106,7 +106,8 @@ export function reportBoundary(error: unknown, boundary: string, chunk: boolean,
   else buffer((s) => s.boundary(error, boundary, chunk, componentStack));
 }
 
-export function reportError(error: unknown, mechanism?: string) {
-  if (sink) sink.error(error, mechanism);
-  else buffer((s) => s.error(error, mechanism));
+/** An error, or with `level` a warning (a chat picture that gave up, views/chat/ChatPicture.tsx). */
+export function reportError(error: unknown, mechanism?: string, level?: "warning") {
+  if (sink) sink.error(error, mechanism, level);
+  else buffer((s) => s.error(error, mechanism, level));
 }

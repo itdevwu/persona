@@ -114,6 +114,42 @@ import PersonaWire
         #expect(opened == ["b/default", "b/open", "c/open"])
     }
 
+    @Test func quickButtonRecoversTheOriginalReceiptAndNeverOpensThePageOrLegacyWrite() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let surfaces = ExtensionSurfaceStore(root: root.appendingPathComponent("Extensions"))
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!, token: "token",
+                                                    deviceID: "phone", name: "Phone")
+        try surfaces.replaceCredentials(["": credential])
+        let state = try #require(surfaces.read().groups[""])
+        let now = Date.now
+        let hub = QuickHub(now: now)
+        let store = ExtensionQuickActionStore(root: root.appendingPathComponent("Quick"))
+        let client = ExtensionQuickActionClient(group: "", state: state, surfaces: surfaces, store: store,
+                                                transport: { request in try await hub.handle(request) })
+        let legacy = FakeHub()
+        var opened = false
+        var reports: [String] = []
+        let deps = ExtensionNotificationHandler.Deps(group: { _ in "" }, api: { _ in legacy.client },
+            open: { _, _, _ in opened = true },
+            report: { _, _, body in reports.append(body) }, quickClient: { _ in client })
+        let occurrence = "water-occurrence-123456"
+        let info: [AnyHashable: Any] = ["extension_notification": [
+            "extension": "health",
+            "actions": [["id": "drink", "title": "Drink", "foreground": true,
+                         "quick": ["shortcut": "reminder_drink", "occurrence_ref": occurrence]]]]]
+        let event = try #require(ExtensionNotificationEvent(id: UUID().uuidString, info: info,
+                                                            category: "ext.health.hash", actionID: "drink", text: nil))
+
+        await ExtensionNotificationHandler.handle(event, deps: deps)
+        let sent = await hub.snapshot()
+        #expect(!opened && legacy.requests.isEmpty)
+        #expect(sent.modes == ["discovery", "prepare", "execute", "receipt"])
+        #expect(Set(sent.operationIDs).count == 1)
+        #expect(sent.occurrenceRefs == [occurrence, occurrence, occurrence])
+        #expect(reports == [String(localized: "Confirming the action…"), String(localized: "Received by Health")])
+    }
+
     @Test func deepLinksRoundTripTheGroupAndOpaqueStateButRejectAmbiguity() throws {
         let link = ExtensionSystemLink(owner: "sample", ui: "home", group: "b", state: "day=1&range=周末")
         let url = try #require(link.url)

@@ -192,7 +192,7 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 		if paused {
 			cacheable = false
 			r.Err = errors.New("GitHub merge verification is paused; retry after the pause")
-		} else if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), s.githubAuthAvailable(ctx)); ok {
+		} else if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), func() bool { return s.githubAuthAvailable(ctx) }); ok {
 			cacheable = false
 			r.Err = err
 		} else if merged, sha, err := s.forge().PRMerge(ctx, repo, number); err != nil {
@@ -240,7 +240,7 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 	if down {
 		return deployResult{State: deployUnknown, Hub: hub, Err: fmt.Errorf("GitHub verification paused until %s; original failure: %v", resume.UTC().Format(time.RFC3339), reason)}
 	}
-	if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), s.githubAuthAvailable(ctx)); ok {
+	if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), func() bool { return s.githubAuthAvailable(ctx) }); ok {
 		return deployResult{State: deployUnknown, Hub: hub, Err: err}
 	}
 	r := s.compareGitHubNow(ctx, repo, number, hub)

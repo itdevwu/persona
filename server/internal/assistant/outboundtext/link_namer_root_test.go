@@ -1,13 +1,27 @@
 //go:build !assistant_shard || assistant_channels_ext
 
-package assistant
+package outboundtext_test
 
 import (
 	"net/url"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larkhost"
+	"github.com/nwverse/persona/server/internal/moduleswitch"
 )
+
+func needsLarkLayer(t testing.TB) {
+	t.Helper()
+	if !larkhost.InBuild(moduleswitch.Set{}) {
+		t.Skip("the lark module is not in this build")
+	}
+}
+
+func linkNamer(l i18n.Lang, web string) func(*url.URL) string {
+	return outboundtext.LinkNamer(l, web)
+}
 
 // A link's button says what it opens: a page of the hub's web app by the page, a Feishu document as one, any other
 // site by its name.

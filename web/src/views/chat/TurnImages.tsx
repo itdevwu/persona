@@ -7,9 +7,8 @@ import { fileDownloadURL, fileThumbURL } from "../../lib/api";
 import { openPanel, useReadOnlyFile } from "../../lib/panel";
 import type { TurnImage } from "../../lib/turn-images";
 import { copyText } from "../../ui/atoms";
-import { Icon } from "../../ui/icons";
-import { SignedImg } from "../../ui/SignedImg";
 import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
+import { ChatPicture, previewThenOriginal, type PictureSource } from "./ChatPicture";
 import { edgeMask, useEdgeFade } from "./edge-fade";
 import type { ViewerAction, ViewerImage } from "./ImageViewer";
 import { ImageViewer } from "./LazyImageViewer";
@@ -70,7 +69,10 @@ function Strip({ images, mid, sid, cwd, onOpen }: { images: TurnImage[]; mid: st
 function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid: string; sid: string; cwd?: string; h: number; onResize: () => void; onOpen: () => void }) {
   const itemSrc = useInlineImageSrc(img.item, mid, sid);
   const thumb = img.item ? itemSrc : fileThumbURL(mid, img.path!, cwd, 256);
-  const [failed, setFailed] = useState<string>();
+  // the thumbnail, then the file itself (the gallery's): a picture is a quiet glyph only once neither comes
+  const sources: PictureSource[] = img.item
+    ? previewThenOriginal(itemSrc, imageSrc(img.item, mid, sid))
+    : [{ url: thumb!, stage: "thumb" }, { url: fileDownloadURL(mid, img.path!, cwd, { inline: true }), stage: "original" }];
   const metadataRatio = imageAspectRatio(img);
   const { size, imageProps } = useIntrinsicImageSize(metadataRatio === undefined ? thumb : undefined);
   // Keep the strip's height fixed when a picture loads and its tile widens or narrows.
@@ -86,14 +88,17 @@ function Tile({ img, mid, sid, cwd, h, onResize, onOpen }: { img: TurnImage; mid
       className="group relative shrink-0 overflow-hidden rounded-[10px] bg-field shadow-hairline outline-none focus-visible:ring-2 focus-visible:ring-accent"
       style={{ width: w, height: h, animation: "fade-in 220ms ease-out both" }}
     >
-      {thumb !== undefined && failed === thumb ? (
-        // no thumbnail (the file is gone, or the machine cannot draw it): a quiet glyph; the gallery still tries the file
-        <span className="flex size-full items-center justify-center text-ink-3">
-          <Icon name="image" size={18} />
-        </span>
-      ) : (
-        <SignedImg key={thumb} src={thumb} alt="" loading="lazy" decoding="async" {...imageProps} onError={() => setFailed(thumb)} className="size-full object-contain" />
-      )}
+      <ChatPicture
+        kind="turn"
+        mid={img.item?.image?.source_machine ?? mid}
+        sources={sources}
+        alt=""
+        loading="lazy"
+        decoding="async"
+        imgRef={imageProps.ref}
+        onLoad={imageProps.onLoad}
+        className="size-full object-contain"
+      />
       <span className="selection-inverted pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/70 to-transparent px-1.5 pt-3 pb-1 text-left text-[10.5px] font-medium text-white opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100">
         {img.label}
       </span>

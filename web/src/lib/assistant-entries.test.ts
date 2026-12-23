@@ -306,6 +306,24 @@ describe("steps carried by an open request", () => {
     expect(result.running).toEqual([]);
   });
 
+  it("drops an empty wrapper whose view.reason rolled up owner_decides when all carried steps are deferred", () => {
+    const rolledParent: Todo = { ...parent, view: { ...parent.view!, reason: "owner_decides" } };
+    const step: Todo = {
+      ...confirmation,
+      agents: [],
+      supervision: { state: "needs_user", supervisor: "worker-supervisor" },
+      ask: { verdict: "Choose", outcome: "decide", asked_at: at },
+      view: { ...view, reason: "owner_decides" },
+    };
+    const filtered = entries([rolledParent, step], [], { [decisionLaterKey(step)]: true });
+    expect(filtered.needsYou).toEqual([]);
+
+    const quietStep: Todo = { ...step, quiet: true };
+    const visible = entries([rolledParent, quietStep]);
+    expect(visible.needsYou).toMatchObject([{ key: "task:request", steps: [{ key: "task:confirm" }] }]);
+    expect(directUserWaiting(visible.needsYou, { [decisionLaterKey(quietStep)]: true })).toEqual([]);
+  });
+
   it("keeps a carried verification visible in its supervisor's tray when its open parent belongs to another conversation", () => {
     const otherParent: Todo = { ...parent, origin: "other-conversation" };
     const step: Todo = {

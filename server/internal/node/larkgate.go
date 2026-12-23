@@ -200,7 +200,7 @@ func (n *Node) larkCheckOutcomeCore(ctx context.Context, session, cwd, command s
 				mode,
 				allowEligible,
 				n.inboxSecretPathDeniedIn,
-			))
+			).WithInvalidReport(n.logf))
 		}
 		return customVerdict, customRuleOK
 	}

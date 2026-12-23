@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -335,6 +336,104 @@ func TestUpdateBusyItemsCarryClosedCodes(t *testing.T) {
 		if c == "" || c == "other" {
 			t.Fatalf("code %q outside the closed set", c)
 		}
+	}
+}
+
+// A session_host_v1 node's conversations do not hold a Hub-only restart, but the
+// planned switch's native idle roster still refuses them. The refusal projection
+// must name those sessions instead of leaving waiting_idle with an empty list.
+func TestIdleRefusalProjectsSessionHostSwitchBlockers(t *testing.T) {
+	p := newPublisher(t, "v2-202611021700", 202611021700)
+	h, m, _, _ := updatingHub(t, p, "release")
+	m.info.Protocol = nodeproto.Version
+	m.info.Capabilities = []string{nodeproto.NativeIdle, nodeproto.SessionHost}
+	setSessions(m,
+		proto.Session{SessionID: "working", Status: proto.StatusWorking},
+		proto.Session{SessionID: "waiting", Status: proto.StatusIdle, State: proto.StateNeedsYou, PendingInteractions: 1},
+	)
+	if busy := h.updateBusy(); len(busy) != 0 {
+		t.Fatalf("session-hosted work should not be restart-busy: %+v", busy)
+	}
+	err := h.verifyIdleRoster(false)
+	if err == nil {
+		t.Fatal("the planned switch accepted busy session-hosted work")
+	}
+	device, reason, ok := updateprogram.IdleRefusalParts(err)
+	if !ok || device != "box" || reason != "session_busy_or_unknown" {
+		t.Fatalf("refusal = %v, parts %q %q %v", err, device, reason, ok)
+	}
+	items := h.idleRefusalBusy(err, h.updateBusy())
+	got := map[string]string{}
+	for _, item := range items {
+		got[item.SessionID] = item.Code
+		if item.MachineID != "box" || item.Machine == "" || item.Title == "" {
+			t.Fatalf("incomplete busy item: %+v", item)
+		}
+	}
+	if len(items) != 2 || got["working"] != busyConversationTurn || got["waiting"] != busyConversationNeedsYou {
+		t.Fatalf("projected blockers = %+v", items)
+	}
+}
+
+// Node-level refusals have no session to name. They stay in the documented closed
+// set as "other" and carry a readable machine row for the refusing computer.
+func TestIdleRefusalProjectsNodeLevelBlockers(t *testing.T) {
+	p := newPublisher(t, "v2-202611021700", 202611021700)
+	h, m, _, _ := updatingHub(t, p, "release")
+	m.online = false
+	err := h.verifyIdleRoster(false)
+	if err == nil {
+		t.Fatal("an offline node authorized the switch")
+	}
+	for _, refusal := range []error{err, updateprogram.IdleRefusal("box", "native_idle_rpc_failed")} {
+		items := h.idleRefusalBusy(refusal, nil)
+		if len(items) != 1 || items[0].Code != busyOther || items[0].Title == "" || items[0].MachineID != "box" {
+			t.Fatalf("node refusal %v projected as %+v", refusal, items)
+		}
+	}
+}
+
+func TestUpdateWaitingIdleProjectionClearsOrNowSkipsRoster(t *testing.T) {
+	for _, forceNow := range []bool{false, true} {
+		name := "idle clears projection"
+		if forceNow {
+			name = "now bypasses roster"
+		}
+		t.Run(name, func(t *testing.T) {
+			p := newPublisher(t, "v2-202611021700", 202611021700)
+			h, m, _, execs := updatingHub(t, p, "release")
+			h.upd.idleEvery = 10 * time.Millisecond
+			h.upd.manualIdle = 30 * time.Second
+			m.info.Protocol = nodeproto.Version
+			m.info.Capabilities = []string{nodeproto.NativeIdle, nodeproto.SessionHost}
+			setSessions(m, proto.Session{SessionID: "gate-task", Status: proto.StatusWorking})
+
+			ctx := context.Background()
+			if _, err := h.upd.check(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.upd.begin(ctx, false); err != nil {
+				t.Fatal(err)
+			}
+			waitForUpdate(t, h.upd, "the projected gate blocker", func() bool {
+				v := h.upd.view()
+				return v.State == "waiting_idle" && len(v.Busy) == 1 && v.Busy[0].SessionID == "gate-task"
+			})
+			if len(execs()) != 0 {
+				t.Fatal("the switch proceeded while the roster refused it")
+			}
+
+			if forceNow {
+				if err := h.upd.begin(ctx, true); err != nil {
+					t.Fatalf("request update now: %v", err)
+				}
+			} else {
+				setSessions(m) // the next native roster check can pass
+			}
+			waitForUpdate(t, h.upd, "switch after idle or explicit now", func() bool {
+				return len(execs()) == 1 && len(h.upd.view().Busy) == 0
+			})
+		})
 	}
 }
 

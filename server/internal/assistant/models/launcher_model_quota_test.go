@@ -222,6 +222,44 @@ func TestAGYQuotaProbeRequestsTheFailedModel(t *testing.T) {
 	}
 }
 
+func TestAGYSettledReplyRequiresCurrentAccount(t *testing.T) {
+	const model = "gemini-4-carbon"
+	scope := proto.RuntimeAccountQuotaScope("agy", "agy", "current")
+	other := proto.RuntimeAccountQuotaScope("agy", "agy", "previous")
+	failedAt := time.Now().UTC().Add(-time.Minute)
+	for _, status := range []string{proto.StatusDone, proto.StatusIdle} {
+		t.Run(status, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			s := newComponentOn(t, f, nil)
+			d := newFleetDevsT5()
+			d.add("l4", "l4")
+			f.setDevsT5(d)
+			s.RecordHealth(t.Context(), "l4", "agy", HealthResult{Agent: "agy", Model: model,
+				Kind: ErrKindUsageLimit, Err: "Individual quota reached. Resets in 1h.",
+				Scope: scope, Source: HealthSourceSession, At: failedAt})
+			settle := func(account, reply, kind, turnModel string, at time.Time, wantBlocked bool) {
+				t.Helper()
+				sess := proto.Session{SessionID: "reply", Launcher: "agy", Agent: "agy", Model: turnModel,
+					Status: status, LastText: reply, TurnErrorKind: kind, UpdatedAt: at}
+				sess.SetQuotaScope(account)
+				d.setSessions("l4", []proto.Session{sess})
+				s.LauncherLimitTurnSettled(t.Context(), "l4", sess.SessionID)
+				h := healthState(s, "l4", "agy")
+				if _, blocked := h.AgyModelQuota(model); blocked != wantBlocked {
+					t.Fatalf("account %q reply %q blocked = %v, want %v", account, reply, blocked, wantBlocked)
+				}
+			}
+			at := failedAt.Add(time.Second)
+			settle(scope, "stale", "", model, failedAt, true)
+			settle(other, "unrelated", "", model, at, true)
+			settle(scope, "  ", "", model, at, true)
+			settle(scope, "partial", "failed", model, at, true)
+			settle(scope, "other model", "", "gemini-4-neon-high", at, true)
+			settle(scope, "success", "", model, at, false)
+		})
+	}
+}
+
 func TestAGYSettledDoneReplyRecoversAndScopeMismatchPreservesOtherExhaustedModels(t *testing.T) {
 	s, f := launcherHealthHub(t)
 	ctx := context.Background()

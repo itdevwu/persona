@@ -30,14 +30,17 @@ struct TellHealthIntent: AppIntent {
     #endif
 
     private nonisolated func run() async throws -> HealthTellReceipt {
-        let (api, credential) = try await Task.detached {
+        let (api, state) = try await Task.detached {
             let snapshot = ExtensionSurfaceStore.shared.read()
             let api = try TellHealthFlow.client(snapshot: snapshot, selectedGroup: UserDefaults.standard.string(forKey: "hub.group"))
-            guard let credential = snapshot.groups[api.group]?.credential else { throw TellHealthFailure.unavailable }
-            return (api, credential)
+            guard let state = snapshot.groups[api.group] else { throw TellHealthFailure.unavailable }
+            return (api, state)
         }.value
-        let features = try await ExtensionSurfaceClient(credential: credential, clientMetadata: .init(surface: .intent)).features()
-        return try await TellHealthFlow.send(api, text: text, features: features)
+        let features = try await ExtensionSurfaceClient(credential: state.credential, clientMetadata: .init(surface: .intent)).features()
+        let quick = features.contains("quick_actions")
+            ? ExtensionQuickActionClient(group: api.group, state: state, manager: api.managerID ?? api.shownManager ?? "")
+            : nil
+        return try await TellHealthFlow.send(api, text: text, features: features, quick: quick)
     }
 }
 
@@ -47,7 +50,14 @@ nonisolated struct HealthTellReceipt: Decodable, Sendable {
     var id: String
     var status: String
     var duplicate: Bool?
-    var message: String { String(localized: "Sent to Health") }
+    var message: String {
+        switch status {
+        case ExtensionQuickReceiptStatus.received: String(localized: "Received by Health")
+        case ExtensionQuickReceiptStatus.delivered: String(localized: "Delivered to Health")
+        case ExtensionQuickReceiptStatus.executed: String(localized: "Executed in Health")
+        default: String(localized: "Sent to Health")
+        }
+    }
 }
 
 nonisolated enum TellHealthFailure: LocalizedError {
@@ -75,11 +85,23 @@ nonisolated enum TellHealthFlow {
 
     /// A new invocation has one UUID. Even a lost receipt retries that same request, at most three attempts.
     static func send(_ api: APIClient, text: String?, features: Set<String>,
+                     quick: ExtensionQuickActionClient? = nil, operationID: String? = nil,
                      pause: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) async throws -> HealthTellReceipt {
-        guard features.loadsHealth, features.contains(feature) else { throw TellHealthFailure.unavailable }
+        guard features.loadsHealth else { throw TellHealthFailure.unavailable }
         let text = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw TellHealthFailure.empty }
         guard text.utf8.count <= 8192 else { throw TellHealthFailure.tooLong }
+        if features.contains("quick_actions") {
+            guard let quick else { throw TellHealthFailure.unavailable }
+            do {
+                let receipt = try await quick.perform(extension: "health", shortcut: feature,
+                                                      input: .init(text: text), operationID: operationID)
+                return HealthTellReceipt(id: receipt.receiptId, status: receipt.status, duplicate: receipt.duplicate)
+            } catch let error as ExtensionQuickError where error.kind == .uncertain {
+                throw TellHealthFailure.uncertain(error.localizedDescription)
+            }
+        }
+        guard features.contains(feature) else { throw TellHealthFailure.unavailable }
         let body = Request(client_id: UUID().uuidString, text: text)
         for attempt in 0..<3 {
             try Task.checkCancellation()

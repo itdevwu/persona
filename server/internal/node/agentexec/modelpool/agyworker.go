@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -194,16 +195,6 @@ type AgyWorker struct {
 // AgyWorkerOption configures an AgyWorker at construction.
 type AgyWorkerOption func(*AgyWorker)
 
-// WithAgyProcess supplies the started command and its PID.
-func WithAgyProcess(cmd *exec.Cmd, pid int) AgyWorkerOption {
-	return func(w *AgyWorker) { w.cmd = cmd; w.pid = pid }
-}
-
-// WithAgyStdio supplies the parent ends of the stdin/stdout/stderr pipes.
-func WithAgyStdio(stdin, stdout, stderr *os.File) AgyWorkerOption {
-	return func(w *AgyWorker) { w.stdin, w.stdout, w.stderr = stdin, stdout, stderr }
-}
-
 // WithAgyDirs records the worker, workspace, isolated HOME and isolated data dirs.
 func WithAgyDirs(workerDir, wsDir, isoHome, isoData string) AgyWorkerOption {
 	return func(w *AgyWorker) {
@@ -221,9 +212,7 @@ func WithAgyOutputSanitizer(s OutputSanitizer) AgyWorkerOption {
 	return func(w *AgyWorker) { w.text = s }
 }
 
-// NewAgyWorker builds a worker with all coordination channels initialized. It does
-// not start the process wait/write/read goroutines; call Start after the command
-// has been started and its parent pipe ends closed.
+// NewAgyWorker prepares a worker before Start attaches its process and pipes.
 func NewAgyWorker(key WarmKey, opts ...AgyWorkerOption) *AgyWorker {
 	w := &AgyWorker{
 		key:           key,
@@ -248,15 +237,73 @@ func NewAgyWorker(key WarmKey, opts ...AgyWorkerOption) *AgyWorker {
 	return w
 }
 
-// Start launches the process-wait, write and stdout/stderr reader goroutines.
-func (w *AgyWorker) Start() {
+// Capture the executable before probing. An upgrade during initialize must not
+// attach the old process's verdict to the replacement.
+func AgyBinaryFingerprint(path string) [32]byte {
+	if path == "" {
+		return [32]byte{}
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return [32]byte{}
+	}
+	f, err := os.Open(resolved)
+	if err != nil {
+		return [32]byte{}
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() {
+		return [32]byte{}
+	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s\x00%d\x00%d\x00", resolved, st.ModTime().UnixNano(), st.Size())
+	if _, err := io.Copy(h, f); err != nil {
+		return [32]byte{}
+	}
+	return [32]byte(h.Sum(nil))
+}
+
+// Start owns the pipes so Wait can reap the process independently of the readers.
+func (w *AgyWorker) Start(cmd *exec.Cmd) error {
+	inR, inW, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer inR.Close()
+	outR, outW, err := os.Pipe()
+	if err != nil {
+		inW.Close()
+		return err
+	}
+	defer outW.Close()
+	errR, errW, err := os.Pipe()
+	if err != nil {
+		inW.Close()
+		outR.Close()
+		return err
+	}
+	defer errW.Close()
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = inR, outW, errW
+	cmd.SysProcAttr = osproc.SessionGroupAttr()
+	reap, err := StartAgyProcess(cmd)
+	if err != nil {
+		inW.Close()
+		outR.Close()
+		errR.Close()
+		return err
+	}
+	w.cmd, w.pid = cmd, cmd.Process.Pid
+	w.stdin, w.stdout, w.stderr = inW, outR, errR
 	go func() {
 		w.waitErr = w.cmd.Wait()
+		reap()
 		close(w.waitDone)
 	}()
 	go w.writeLoop()
 	go w.readStdoutLoop()
 	go w.readStderrLoop()
+	return nil
 }
 
 // PID is the child process id.
@@ -516,28 +563,34 @@ func (w *AgyWorker) Call(ctx context.Context, method string, params any, abortCh
 		return nil, nil, err
 	}
 
+	var resp rpcResponse
 	select {
-	case resp := <-ch:
-		if resp.Err != nil {
-			return nil, resp.Err, nil
-		}
-		return resp.Result, nil, nil
+	case resp = <-ch:
 	case <-abortCh:
 		return nil, nil, ErrAgyWarmAborted
 	case <-w.stdoutDone:
-		// Check if response arrived right before EOF.
 		select {
-		case resp := <-ch:
-			if resp.Err != nil {
-				return nil, resp.Err, nil
-			}
-			return resp.Result, nil, nil
+		case resp = <-ch:
 		default:
+			return nil, nil, errors.New("agy acp stdout closed")
+		}
+	case <-w.waitDone:
+		// Wait may beat the reader of the final frame. Bound the drain even
+		// when a descendant outside the process group inherited stdout.
+		select {
+		case resp = <-ch:
+		case <-ctx.Done():
+			return nil, nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
 			return nil, nil, errors.New("agy acp process exited")
 		}
 	case <-ctx.Done():
 		return nil, nil, ctx.Err()
 	}
+	if resp.Err != nil {
+		return nil, resp.Err, nil
+	}
+	return resp.Result, nil, nil
 }
 
 // ErrAgyWarmAborted is returned when a call is aborted by the startup-auth channel.
@@ -788,8 +841,6 @@ func (w *AgyWorker) Destroy() {
 					<-w.waitDone
 				}
 			}
-			// 3. Reap any surviving descendant in the process group before touching workerDir.
-			osproc.SweepGroup(w.pid, time.Second)
 		} else {
 			<-w.waitDone
 		}

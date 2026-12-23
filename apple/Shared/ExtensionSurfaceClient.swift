@@ -26,6 +26,7 @@ nonisolated struct ExtensionSurfaceCapabilitiesUnknown: LocalizedError {
 
 nonisolated struct ExtensionSurfaceHTTPError: Error, Sendable {
     var status: Int
+    var code: String? = nil
 }
 
 private nonisolated struct ExtensionSurfaceCapabilities: Decodable {
@@ -38,6 +39,10 @@ private nonisolated struct ExtensionSurfaceHello: Decodable {
 }
 
 private nonisolated struct ExtensionSurfaceAcknowledgement: Decodable {}
+
+private nonisolated struct ExtensionSurfaceErrorEnvelope: Decodable {
+    var code: String?
+}
 
 /// System processes use direct TLS (with pinned SPKI trust when paired against a self-signed hub), never app-only tunnels.
 /// Redirects are refused so the shared device token cannot be forwarded to an unexpected host.
@@ -87,6 +92,7 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
     var credential: ExtensionSurfaceCredential
     var transport: Transport? = nil
     var helloTransport: HelloTransport? = nil
+    var managerID: String? = nil
     var clientMetadata: RequestClientMetadata = .current
 
     func request<T: Decodable>(_ path: String, body: (any Encodable & Sendable)? = nil, method: String? = nil,
@@ -102,6 +108,9 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         var request = URLRequest(url: url)
         request.httpMethod = method ?? (body == nil ? "GET" : "POST")
         request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+        if let managerID, !managerID.isEmpty {
+            request.setValue(managerID, forHTTPHeaderField: "X-Persona-Manager")
+        }
         CloudflareAccess.apply(credential.access, to: &request, hub: credential.url)
         clientMetadata.apply(to: &request)
         request.setValue(ExtensionUIContext.appLocale, forHTTPHeaderField: "Accept-Language")
@@ -121,7 +130,11 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         // Access, not the hub, turned it away (its own 403 included): not a revoked pairing.
         try CloudflareAccessError.check(response, body: data, access: credential.access)
         guard let response = response as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
-            throw ExtensionSurfaceHTTPError(status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let code = data.count <= 65_536
+                ? try? JSONDecoder().decode(ExtensionSurfaceErrorEnvelope.self, from: data).code
+                : nil
+            throw ExtensionSurfaceHTTPError(status: status, code: code)
         }
         guard data.count <= 1_048_576 else { throw URLError(.dataLengthExceedsMaximum) }
         return try JSONDecoder().decode(T.self, from: data)
@@ -143,7 +156,7 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         do {
             let features = try await features()
             async let widgets = widgetCatalog(enabled: features.contains("extension_widgets"))
-            async let shortcuts = shortcutCatalog(enabled: features.contains("extension_shortcuts"))
+            async let shortcuts = shortcutCatalog(enabled: features.contains("extension_shortcuts"), includeQuick: true)
             let (w, s) = try await (widgets, shortcuts)
             // Answers that arrive after the app went to the background are dropped, not written (#11360).
             try Task.checkCancellation()
@@ -183,6 +196,9 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         guard let endpoint = url.url else { throw URLError(.badURL) }
         var request = URLRequest(url: endpoint, timeoutInterval: 15)
         request.setValue("Bearer \(credential.token)", forHTTPHeaderField: "Authorization")
+        if let managerID, !managerID.isEmpty {
+            request.setValue(managerID, forHTTPHeaderField: "X-Persona-Manager")
+        }
         CloudflareAccess.apply(credential.access, to: &request, hub: credential.url)
         clientMetadata.apply(to: &request)
         if let helloTransport { return try await helloTransport(request) }
@@ -225,9 +241,10 @@ nonisolated struct ExtensionSurfaceClient: Sendable {
         return try await request("/api/v1/extensions/-/widgets")
     }
 
-    private func shortcutCatalog(enabled: Bool) async throws -> ExtensionShortcutPlaces {
+    func shortcutCatalog(enabled: Bool, includeQuick: Bool = false) async throws -> ExtensionShortcutPlaces {
         guard enabled else { return ExtensionShortcutPlaces(shortcuts: []) }
-        return try await request("/api/v1/extensions/-/shortcuts")
+        return try await request("/api/v1/extensions/-/shortcuts",
+                                 query: includeQuick ? [.init(name: "quick", value: "1")] : [])
     }
 
     func widget(_ key: ExtensionSurfaceKey, family: String, store: ExtensionSurfaceStore = .shared) async -> ExtensionSurfaceCache? {

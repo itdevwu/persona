@@ -2,6 +2,7 @@
 import Foundation
 import Darwin
 import WidgetKit
+import PersonaWire
 
 nonisolated enum WatchIntakeKind: String, CaseIterable, Sendable {
     case water, protein
@@ -23,17 +24,23 @@ nonisolated struct WatchIntakeReading: Codable, Equatable, Sendable {
         var fraction: Double { goal > 0 ? max(0, min(1, today / goal)) : 0 }
     }
     var water: Portion
-    var protein: Portion
+    var protein: Portion?
     var nextDay: Date
     var zone: String
     var items: [String]?
+    /// Quick snapshots are authoritative only until the hub's bounded expiry; legacy answers leave this nil.
+    var validUntil: Date?
 
     func contains(_ kind: WatchIntakeKind) -> Bool { items?.contains(kind.rawValue) ?? true }
 
-    func portion(_ kind: WatchIntakeKind, at date: Date) -> Portion {
-        var value = kind == .water ? water : protein
-        if date >= nextDay { value.today = 0 }
-        return value
+    func isExpired(at date: Date) -> Bool {
+        date >= nextDay || (validUntil.map { date >= $0 } ?? false)
+    }
+
+    func portion(_ kind: WatchIntakeKind, at date: Date) -> Portion? {
+        // A new day or an expired snapshot has no confirmed total. Never turn that uncertainty into "0 today".
+        guard !isExpired(at: date) else { return nil }
+        return kind == .water ? water : protein
     }
 
     struct Answer: Decodable, Sendable {
@@ -65,16 +72,23 @@ nonisolated struct WatchIntakeReading: Codable, Equatable, Sendable {
         self.init(water: value.water, protein: value.protein, nextDay: boundary, zone: value.zone, items: value.items)
     }
 
-    init(water: Portion, protein: Portion, nextDay: Date, zone: String, items: [String]? = nil) {
+    init(water: Portion, protein: Portion? = nil, nextDay: Date, zone: String, items: [String]? = nil,
+         validUntil: Date? = nil) {
         self.water = water; self.protein = protein; self.nextDay = nextDay; self.zone = zone; self.items = items
+        self.validUntil = validUntil
     }
 }
 
 nonisolated struct WatchIntakeRecord: Codable, Sendable {
+    enum Source: String, Codable, Sendable { case legacy, quick }
+
     var generation: UUID
     var requestedAt: Date
     var reading: WatchIntakeReading?
     var needsHubUpdate = false
+    var source: Source? = nil
+    var scope: ExtensionQuickScope? = nil
+    var declaration: String? = nil
 }
 
 /// A separate, bounded file in the watch App Group. No credentials and no extension catalog/cache mutations.
@@ -93,9 +107,41 @@ nonisolated struct WatchIntakeStore: Sendable {
         )
     }
 
-    func intakeRecord(group: String, generation: UUID) -> WatchIntakeRecord? {
+    func intakeRecord(group: String, generation: UUID, scope: ExtensionQuickScope? = nil) -> WatchIntakeRecord? {
         let record = try? withIntakeFile(write: false) { $0[group] }
-        return record?.generation == generation ? record : nil
+        guard let record, record.generation == generation else { return nil }
+        if let expected = scope, record.scope != expected { return nil }
+        return record
+    }
+
+    func forget(group: String, generation: UUID, notNewerThan: Date = .distantFuture) throws {
+        try withIntakeFile { values in
+            guard let old = values[group], old.generation == generation,
+                  old.requestedAt <= notNewerThan else { return }
+            values[group] = nil
+        }
+    }
+
+    /// Removes another hub/account/manager/installation's projections instead of merely hiding them.
+    func prune(current: [String: ExtensionSurfaceGroup]) throws {
+        var stale = false
+        try withIntakeFile(write: false) { values in
+            stale = values.contains { id, record in
+                guard let state = current[id], state.generation == record.generation,
+                      let savedScope = record.scope else { return true }
+                let expected = ExtensionQuickScope(group: id, credential: state.credential, generation: state.generation)
+                return savedScope != expected
+            }
+        }
+        guard stale else { return }
+        try withIntakeFile { values in
+            values = values.filter { id, record in
+                guard let state = current[id], state.generation == record.generation,
+                      let savedScope = record.scope else { return false }
+                let expected = ExtensionQuickScope(group: id, credential: state.credential, generation: state.generation)
+                return savedScope == expected
+            }
+        }
     }
 
     func storeIntake(_ record: WatchIntakeRecord, group: String, current: [String: ExtensionSurfaceGroup]) throws {
@@ -157,6 +203,8 @@ nonisolated struct WatchIntakeEntry: TimelineEntry, Sendable {
     var paired = false
     var needsHubUpdate = false
     var cached = false
+    var expired = false
+    var healthOff = false
 }
 
 nonisolated enum WatchIntakeTimeline {
@@ -172,9 +220,18 @@ nonisolated enum WatchIntakeTimeline {
                                    cache: WatchIntakeStore = .shared, now: Date = .now) async -> WatchIntakeEntry {
         let snapshot = surfaces.read()
         guard let id = group(selected, in: snapshot), let state = snapshot.groups[id] else { return .init(date: now) }
-        let saved = cache.intakeRecord(group: id, generation: state.generation)
-        return .init(date: now, reading: saved?.reading, paired: true, needsHubUpdate: saved?.needsHubUpdate ?? false,
-                     cached: saved.map { now >= $0.requestedAt.addingTimeInterval(refreshInterval) } ?? false)
+        try? cache.prune(current: snapshot.groups)
+        if let capabilities = state.credential.capabilities, !Set(capabilities).loadsHealth {
+            try? cache.forget(group: id, generation: state.generation)
+            return .init(date: now, paired: true, healthOff: true)
+        }
+        let scope = ExtensionQuickScope(group: id, credential: state.credential, generation: state.generation)
+        let saved = cache.intakeRecord(group: id, generation: state.generation, scope: scope)
+        let expired = saved?.reading?.isExpired(at: now) ?? false
+        return .init(date: now, reading: saved?.reading, paired: true,
+                     needsHubUpdate: saved?.needsHubUpdate ?? false,
+                     cached: saved.map { expired || now >= $0.requestedAt.addingTimeInterval(refreshInterval) } ?? false,
+                     expired: expired)
     }
 
     @concurrent static func load(group selected: String?, surfaces: ExtensionSurfaceStore = .shared,
@@ -182,10 +239,88 @@ nonisolated enum WatchIntakeTimeline {
                                 now: Date = .now) async -> WatchIntakeEntry {
         let snapshot = surfaces.read()
         guard let id = group(selected, in: snapshot), let state = snapshot.groups[id] else { return .init(date: now) }
-        guard Set(state.credential.capabilities ?? []).loadsHealth else {
+        if let capabilities = state.credential.capabilities, !Set(capabilities).loadsHealth {
             return await cached(group: id, surfaces: surfaces, cache: cache, now: now)
         }
         let client = ExtensionSurfaceClient(credential: state.credential, transport: transport)
+        let features: Set<String>
+        if let forwarded = state.credential.capabilities {
+            features = Set(forwarded)
+        } else {
+            do {
+                features = try await client.features()
+                if !features.loadsHealth { return .init(date: now, paired: true, healthOff: true) }
+            } catch { return await offlineEntry(group: id, surfaces: surfaces, cache: cache, error: error, now: now) }
+        }
+        if features.contains("quick_actions") {
+            return await loadQuick(group: id, state: state, features: features, surfaces: surfaces, cache: cache,
+                                   transport: transport, now: now)
+        }
+        return await loadLegacy(group: id, state: state, client: client, surfaces: surfaces, cache: cache, now: now)
+    }
+
+    private static func loadQuick(group id: String, state: ExtensionSurfaceGroup, features: Set<String>,
+                                  surfaces: ExtensionSurfaceStore, cache: WatchIntakeStore,
+                                  transport: ExtensionSurfaceClient.Transport?, now: Date) async -> WatchIntakeEntry {
+        let scope = ExtensionQuickScope(group: id, credential: state.credential, generation: state.generation)
+        let quick = ExtensionQuickActionClient(group: id, state: state, surfaces: surfaces,
+                                               store: ExtensionQuickActionStore(root: nil), transport: transport)
+        do {
+            let source = ExtensionQuickSource.resolve(credential: state.credential, occurrenceRef: nil)
+            let place = try await quick.discover(extension: "health", shortcut: "water_today",
+                                                 source: source, occurrenceRef: nil)
+            let answer = try await quick.snapshot(place: place)
+            var protein: WatchIntakeReading.Portion?
+            var items: [String]?
+            // The bounded quick snapshot carries water only. Preserve the existing protein complication when the
+            // legacy summary is available for the same authoritative day; its failure never substitutes water data.
+            if features.contains("health_intake") {
+                let client = ExtensionSurfaceClient(credential: state.credential, transport: transport)
+                let legacyAnswer: WatchIntakeReading.Answer? = try? await client.request(
+                    "/api/v1/assistant/health/intake",
+                    query: [.init(name: "space", value: "health"), .init(name: "days", value: "1")])
+                if let legacyAnswer, let legacy = try? WatchIntakeReading(legacyAnswer, at: now),
+                   legacy.nextDay == JSON.parseDate(answer.dayEnd ?? ""), legacy.zone == answer.timezone {
+                    protein = legacy.protein
+                    items = legacy.items
+                }
+            }
+            let reading = try quickReading(answer, at: now, protein: protein, items: items)
+            try Task.checkCancellation()
+            let current = surfaces.read()
+            guard current.groups[id]?.generation == state.generation,
+                  current.groups[id]?.credential.sameAuthorization(as: state.credential) == true else {
+                return .init(date: now)
+            }
+            let declaration = ExtensionQuickActionClient.fingerprint(place.quick!)
+            let record = WatchIntakeRecord(generation: state.generation, requestedAt: now, reading: reading,
+                                           source: .quick, scope: scope, declaration: declaration)
+            try? cache.storeIntake(record, group: id, current: current.groups)
+            if cache.intakeRecord(group: id, generation: state.generation, scope: scope) != nil {
+                return await cached(group: id, surfaces: surfaces, cache: cache, now: now)
+            }
+            return .init(date: now, reading: reading, paired: true)
+        } catch {
+            if error is CancellationError || Task.isCancelled { return .init(date: now) }
+            if (error as? ExtensionSurfaceHTTPError)?.status == 401 { return .init(date: now) }
+            let status = (error as? ExtensionSurfaceHTTPError)?.status
+            let accessChanged = status == 403 || status == 404
+                || (error as? ExtensionQuickError).map { [.denied, .authorizationChanged, .notFound].contains($0.kind) } == true
+            if accessChanged {
+                try? cache.forget(group: id, generation: state.generation, notNewerThan: now)
+                var entry = await cached(group: id, surfaces: surfaces, cache: cache, now: now)
+                if (error as? ExtensionQuickError)?.kind == .authorizationChanged { entry = .init(date: now) }
+                return entry
+            }
+            // A failed quick read never falls back to the legacy Health endpoint or invents a zero day.
+            return await offlineEntry(group: id, surfaces: surfaces, cache: cache, error: error, now: now)
+        }
+    }
+
+    private static func loadLegacy(group id: String, state: ExtensionSurfaceGroup, client: ExtensionSurfaceClient,
+                                   surfaces: ExtensionSurfaceStore, cache: WatchIntakeStore,
+                                   now: Date) async -> WatchIntakeEntry {
+        let scope = ExtensionQuickScope(group: id, credential: state.credential, generation: state.generation)
         do {
             // This narrow wrapper decodes through the existing authenticated, redirect-refusing client.
             let answer: WatchIntakeReading.Answer = try await client.request("/api/v1/assistant/health/intake",
@@ -195,44 +330,81 @@ nonisolated enum WatchIntakeTimeline {
             let current = surfaces.read()
             guard current.groups[id]?.generation == state.generation,
                   current.groups[id]?.credential.sameAuthorization(as: state.credential) == true else { return .init(date: now) }
-            let record = WatchIntakeRecord(generation: state.generation, requestedAt: now, reading: reading)
+            let record = WatchIntakeRecord(generation: state.generation, requestedAt: now, reading: reading,
+                                           source: .legacy, scope: scope)
             try? cache.storeIntake(record, group: id, current: current.groups)
-            if cache.intakeRecord(group: id, generation: state.generation) != nil {
-                return await cached(group: selected, surfaces: surfaces, cache: cache, now: now)
+            if cache.intakeRecord(group: id, generation: state.generation, scope: scope) != nil {
+                return await cached(group: id, surfaces: surfaces, cache: cache, now: now)
             }
             return .init(date: now, reading: reading, paired: true)
         } catch {
             if let error = error as? ExtensionSurfaceHTTPError, [403, 404].contains(error.status), !Task.isCancelled {
                 let current = surfaces.read()
-                try? cache.storeIntake(.init(generation: state.generation, requestedAt: now, needsHubUpdate: true),
-                                group: id, current: current.groups)
-                var entry = await cached(group: selected, surfaces: surfaces, cache: cache, now: now)
+                try? cache.storeIntake(.init(generation: state.generation, requestedAt: now, reading: nil,
+                                             needsHubUpdate: true, source: .legacy, scope: scope),
+                                       group: id, current: current.groups)
+                var entry = await cached(group: id, surfaces: surfaces, cache: cache, now: now)
                 // Even an unavailable protected cache must not turn a hub's 403 into an invented zero.
-                let newer = cache.intakeRecord(group: id, generation: state.generation).map { $0.requestedAt > now } ?? false
+                let newer = cache.intakeRecord(group: id, generation: state.generation, scope: scope)
+                    .map { $0.requestedAt > now } ?? false
                 if current.groups[id]?.generation == state.generation, !newer { entry.needsHubUpdate = true }
                 return entry
             }
             if (error as? ExtensionSurfaceHTTPError)?.status == 401 { return .init(date: now) }
-            var entry = await cached(group: selected, surfaces: surfaces, cache: cache, now: now)
-            entry.cached = entry.reading != nil
-            return entry
+            return await offlineEntry(group: id, surfaces: surfaces, cache: cache, error: error, now: now)
         }
+    }
+
+    private static func offlineEntry(group id: String, surfaces: ExtensionSurfaceStore, cache: WatchIntakeStore,
+                                     error: Error, now: Date) async -> WatchIntakeEntry {
+        if error is CancellationError || Task.isCancelled { return .init(date: now) }
+        var entry = await cached(group: id, surfaces: surfaces, cache: cache, now: now)
+        entry.cached = entry.reading != nil
+        return entry
+    }
+
+    private static func quickReading(_ snapshot: ExtensionQuickSnapshot, at now: Date,
+                                     protein: WatchIntakeReading.Portion? = nil,
+                                     items: [String]? = nil) throws -> WatchIntakeReading {
+        guard let metric = snapshot.metrics.first(where: { $0.id == "water_today" }),
+              (0...8).contains(metric.scale), let goal = metric.goal,
+              let validUntil = JSON.parseDate(snapshot.validUntil), validUntil > now,
+              let dayEnd = snapshot.dayEnd.flatMap(JSON.parseDate), dayEnd > now,
+              let zone = snapshot.timezone, TimeZone(identifier: zone) != nil else {
+            throw ExtensionQuickError(kind: .malformed)
+        }
+        let divisor = pow(10.0, Double(metric.scale))
+        let today = Double(metric.value) / divisor
+        let goalValue = Double(goal) / divisor
+        guard today.isFinite, today >= 0, goalValue.isFinite, goalValue >= 0 else {
+            throw ExtensionQuickError(kind: .malformed)
+        }
+        return .init(water: .init(today: today, goal: goalValue), protein: protein,
+                     nextDay: dayEnd, zone: zone, items: items, validUntil: min(validUntil, dayEnd))
     }
 
     static func timeline(_ entry: WatchIntakeEntry) -> Timeline<WatchIntakeEntry> {
         var entries = [entry]
         let due = entry.date.addingTimeInterval(refreshInterval)
-        if entry.reading != nil, !entry.cached, due < (entry.reading?.nextDay ?? .distantFuture) {
+        let boundary = entry.reading?.nextDay
+        let validUntil = entry.reading?.validUntil
+        var nextRefresh = due
+        if let validUntil, validUntil > entry.date, validUntil < due,
+           boundary.map { validUntil < $0 } ?? true {
+            var expired = entry; expired.date = validUntil; expired.cached = true; expired.expired = true
+            entries.append(expired)
+            nextRefresh = min(nextRefresh, validUntil)
+        } else if entry.reading != nil, !entry.cached,
+                  boundary.map { due < $0 } ?? true {
             var stale = entry; stale.date = due; stale.cached = true
             entries.append(stale)
         }
-        if let boundary = entry.reading?.nextDay, boundary > entry.date, boundary != .distantFuture {
-            var next = entry; next.date = boundary; next.cached = true
+        if let boundary, boundary > entry.date, boundary != .distantFuture {
+            var next = entry; next.date = boundary; next.cached = true; next.expired = true
             entries.append(next)
+            nextRefresh = min(nextRefresh, boundary)
         }
-        let boundary = entry.reading?.nextDay
-        let refresh = boundary.flatMap { $0 > entry.date ? min(due, $0) : nil } ?? due
-        return Timeline(entries: entries, policy: .after(refresh))
+        return Timeline(entries: entries, policy: .after(nextRefresh))
     }
 }
 #endif

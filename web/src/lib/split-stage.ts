@@ -17,6 +17,11 @@ export type SplitDockRegion = "center" | "left" | "right" | "top" | "bottom";
 export interface SplitSessionTarget {
   mid: string;
   sid: string;
+  /** Display hints from the picker for a session outside the loaded rows (an older or archived one found by search):
+   *  it is a Persona chat, and the title it had. A loaded row always wins over them; they only spare the pane a bare
+   *  id (and an Agent's chat for a Persona chat) until its row is read, after a reload too. */
+  assistant?: true;
+  title?: string;
 }
 
 export interface SplitPaneNode {
@@ -426,11 +431,17 @@ function isValidTarget(v: unknown): v is SplitSessionTarget | null {
   return typeof o.mid === "string" && o.mid.length > 0 && typeof o.sid === "string" && o.sid.length > 0;
 }
 
+/** A stored target as the pane reads it: only hints of the right type survive. */
+function parseTarget(t: SplitSessionTarget | null): SplitSessionTarget | null {
+  if (!t) return null;
+  return { mid: t.mid, sid: t.sid, ...(t.assistant === true ? { assistant: true } : {}), ...(typeof t.title === "string" && t.title ? { title: t.title } : {}) };
+}
+
 function parseNode(v: unknown, depth = 0): SplitStageNode | null {
   if (depth > 8 || !v || typeof v !== "object") return null;
   const o = v as Record<string, unknown>;
   if (o.kind === "pane" && typeof o.id === "string" && o.id && isValidTarget(o.target)) {
-    return { kind: "pane", id: o.id, target: o.target };
+    return { kind: "pane", id: o.id, target: parseTarget(o.target) };
   }
   if (
     o.kind === "split" &&
@@ -560,6 +571,12 @@ function commit(next: SplitStageState) {
 
 export function getSplitStageState(): SplitStageState {
   return state;
+}
+
+/** Reads the stored layout again, as a page reload does. */
+export function reloadSplitStageForTests() {
+  state = readPersistedState();
+  listeners.forEach((fn) => fn());
 }
 
 export function resetSplitStageForTests() {

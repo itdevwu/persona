@@ -30,6 +30,10 @@ state pipelineOpen = false
 state selectedPipelineId = ""
 state swapRoles = []
 state swapping = false
+// Rich Core detail reads, reused only for the same id, manager and summary revision. This is in-memory UI cache,
+// bounded to the most recent 120 rows; the list remains the source of every refresh.
+state pipelineDetailCache = []
+state pipelineReadGeneration = 0
 
 // Role-orchestration pipeline helpers (Labs: collaboration_roles).
 func isMainChat() = selected.is_main == true || (selected.session_id != "" && selected.session_id == first(chats)?.session_id)
@@ -40,7 +44,9 @@ func mainChatId() = selected.is_main == true ? selected.session_id : (assistantM
 func todoDirection(t) = (t.effective_direction_id ?? "") != "" ? t.effective_direction_id : ((t.direction_id ?? "") != "" ? t.direction_id : ((t.supervision?.supervisor ?? "") != "" ? t.supervision?.supervisor : (t.origin ?? "")))
 func otherDirection(t) = todoDirection(t) != "" && todoDirection(t) != mainChatId() &&
     (!leadersKnown || indexOf(activeLeaders, todoDirection(t)) >= 0)
-func taskHome(t) = (t.conversation_id ?? "") != "" ? t.conversation_id : (t.origin ?? "")
+// Legacy rows can carry conversation_id. Core detail does not: its real ownership fields are origin and
+// supervision.supervisor, while effective_direction_id is the resolved direction carried by both summary and detail.
+func taskHome(t) = (t.conversation_id ?? "") != "" ? t.conversation_id : ((t.origin ?? "") != "" ? t.origin : (t.supervision?.supervisor ?? ""))
 func otherConversation(t) = taskHome(t) != "" && taskHome(t) != mainChatId() && taskHome(t) != backgroundSupervisor &&
     indexOf(activeLeaders, taskHome(t)) < 0 && count(filter(chats, c => c.session_id == taskHome(t))) > 0
 func pipeMatchesChat(t) = isMainChat() || t.effective_direction_id == selected.session_id || t.direction_id == selected.session_id || t.supervision?.supervisor == selected.session_id || t.origin == selected.session_id
@@ -56,18 +62,24 @@ func legacyHeldForBriefing(t) = t.ask?.outcome == "decide" && t.ask?.for_briefin
 // detail fan-out even though its runtime phase may share values such as "working" with the Core phase vocabulary.
 func taskNeedsDetail(t) = t.view == nil && taskClockOpen(t) &&
     (pipeActive(t) || t.phase == "needs_you" || t.ask_pending == true)
-func withTaskDetail(t, d) = [...t,
-    "origin": d?.origin ?? t.origin ?? "",
-    "conversation_id": d?.conversation_id ?? t.conversation_id ?? "",
-    "direction_id": d?.direction_id ?? t.direction_id ?? "",
-    "effective_direction_id": d?.effective_direction_id ?? t.effective_direction_id ?? "",
-    "supervision": d?.supervision ?? t.supervision,
-    "ask": d?.ask ?? t.ask
-]
+func samePipelineTask(a, b) = a.id == b.id && (a.manager ?? "") == (b.manager ?? "") && (a.updated_at ?? "") == (b.updated_at ?? "")
+func cachedPipelineDetail(t) = first(filter(pipelineDetailCache, c => c.id == t.id &&
+    c.manager == (t.manager ?? "") && c.updated_at == (t.updated_at ?? "")))?.detail
+func cachedPipelineTask(t) = (taskNeedsDetail(t) && cachedPipelineDetail(t) != nil) ? withTaskDetail(t, cachedPipelineDetail(t)) : t
+// Spread the real TaskSummary/taskDetailRow fields. In particular, do not read conversation_id or direction_id from
+// a Core detail: those exist only on legacy rows. Absent optional fields leave the summary's values untouched.
+func withTaskDetail(t, d) = [...t, ...d, "pipeline_detail_ready": true]
+// A run approval/question has a Core needs kind; awaits_reply emits no needs. External-run waits and failed starts
+// are row-2 urgent placements too, so they are not suppressed by a separately held owner decision.
+func pipelineRunAskPending(t) = t.needs != nil && t.needs?.kind != "" && t.needs?.kind != "decision"
+func pipelineOwnerAskPending(t) = t.ask?.outcome == "decide" || t.ask?.outcome == "cannot"
+func corePendingTask(t) = t.phase == "needs_you" && (
+    pipelineRunAskPending(t) || (t.start_error ?? "") != "" || t.external_run?.status == "waiting" ||
+    (!legacyHeldForBriefing(t) && (t.supervision?.state == "needs_user" || pipelineOwnerAskPending(t) ||
+        t.delivery?.unblock == "user"))
+)
 func pendingTask(t) = taskClockOpen(t) && pipeMatchesManager(t) && pendingMatchesChat(t) &&
-    (t.view != nil ? t.view?.section == "needs_you" && t.view?.reason != "can_wait"
-        : t.phase == "needs_you" ? !legacyHeldForBriefing(t)
-            : !legacyHeldForBriefing(t) && (t.supervision?.state == "needs_user" || t.ask?.outcome == "decide"))
+    (t.view != nil ? t.view?.section == "needs_you" && t.view?.reason != "can_wait" : corePendingTask(t))
 func pendingTasks() = filter(todos, t => pendingTask(t))
 func firstPipe() = first(urgentPipes()) ?? first(reworkPipes()) ?? first(runningPipes()) ?? first(readyPipes()) ?? first(reviewPipes()) ?? first(scopedPipes())
 func activeSinglePipe() = count(scopedPipes()) == 1 ? firstPipe() : first(filter(scopedPipes(), t => t.id == selectedPipelineId))
@@ -134,20 +146,9 @@ func pipelineTaskPath(cursor) = cursor == ""
     ? "/api/v1/tasks?include=owner_rows"
     : "/api/v1/tasks?include=owner_rows&cursor=\(qv(cursor))"
 
-async func enrichedPipelineTask(t) {
-    if !taskNeedsDetail(t) { return t }
-    try {
-        let reply = await hub.get("/api/v1/tasks/\(seg(t.id))", t.manager ?? "")
-        if reply?.task != nil { return withTaskDetail(t, reply.task) }
-    } catch _ {
-        return t
-    }
-    return t
-}
-
 // Follow Core Task pages with the same bounded, repeated-cursor guard as the To-dos screen. A legacy page has no
 // top-level phase and is already the complete rich ledger, so it is never followed with a Core cursor.
-async func loadPipelineTasks() {
+async func loadPipelineSummaries(generation) {
     var rows = []
     var cursor = ""
     var more = true
@@ -155,10 +156,9 @@ async func loadPipelineTasks() {
     for page in range(50) {
         if more {
             let list = await hub.get(pipelineTaskPath(cursor))
+            if generation != pipelineReadGeneration { return rows }
             let pageRows = list?.tasks ?? []
-            for t in pageRows {
-                rows = rows + [await enrichedPipelineTask(t)]
-            }
+            rows = rows + pageRows
             let next = list?.next_cursor ?? ""
             let legacyPage = count(filter(pageRows, t => t.view != nil)) > 0
             if next == "" || legacyPage || contains(seen, next) {
@@ -172,29 +172,65 @@ async func loadPipelineTasks() {
     return rows
 }
 
+// Only this many uncached detail reads start in one refresh. The summary list has already been published, so a slow
+// or over-large detail slice cannot hold the strip and pipeline dock hostage. Reads are sequential and each answer
+// updates its own row; a newer refresh or a changed summary revision discards the late answer.
+async func enrichPipelineDetails(rows, generation) {
+    var requested = 0
+    for t in rows {
+        if generation != pipelineReadGeneration { return }
+        if taskNeedsDetail(t) && cachedPipelineDetail(t) == nil {
+            if requested >= 30 { return }
+            requested = requested + 1
+            try {
+                let reply = await hub.get("/api/v1/tasks/\(seg(t.id))", t.manager ?? "")
+                if generation != pipelineReadGeneration { return }
+                let detail = reply?.task
+                let current = first(filter(todos, row => samePipelineTask(row, t)))
+                if detail != nil && detail.id == t.id && current != nil {
+                    let entry = ["id": t.id, "manager": t.manager ?? "", "updated_at": t.updated_at ?? "", "detail": detail]
+                    let kept = filter(pipelineDetailCache, c => !(c.id == t.id && c.manager == (t.manager ?? "")))
+                    let combined = kept + [entry]
+                    pipelineDetailCache = count(combined) > 120 ? slice(combined, count(combined) - 120, count(combined)) : combined
+                    todos = map(todos, row => samePipelineTask(row, t) ? withTaskDetail(row, detail) : row)
+                }
+            } catch _ {}
+        }
+    }
+}
+
 on loadPipelines() {
+    let generation = pipelineReadGeneration + 1
+    pipelineReadGeneration = generation
     try {
         let cfg = await hub.get("/api/v1/assistant")
+        if generation != pipelineReadGeneration { return }
         collaborationRoles = cfg?.collaboration_roles == true
         assistantMain = cfg?.main ?? ""
         backgroundSupervisor = cfg?.background_supervisor ?? ""
         leadersKnown = cfg?.leaders != nil
         activeLeaders = cfg?.leaders ?? []
     } catch _ {
+        if generation != pipelineReadGeneration { return }
         collaborationRoles = false
         assistantMain = ""
         backgroundSupervisor = ""
         leadersKnown = false
         activeLeaders = []
     }
+    if generation != pipelineReadGeneration { return }
     if !collaborationRoles {
         pipelineOpen = false
         selectedPipelineId = ""
     }
     try {
-        todos = await loadPipelineTasks()
+        let rows = await loadPipelineSummaries(generation)
+        if generation != pipelineReadGeneration { return }
+        // Paint the narrow rows and every cache hit before the first uncached detail request.
+        todos = map(rows, t => cachedPipelineTask(t))
+        await enrichPipelineDetails(rows, generation)
     } catch _ {
-        todos = []
+        if generation == pipelineReadGeneration { todos = [] }
     }
 }
 

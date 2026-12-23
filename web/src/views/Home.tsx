@@ -15,6 +15,7 @@ import { homeKey } from "../lib/folded-rows";
 import { agentKey } from "../lib/pins";
 import * as projection from "./overview/overview-actions";
 import { homeTasks } from "../lib/home-tasks";
+import { useDirectionOutlineLab } from "../lib/labs";
 import { lazyPage } from "../lib/lazy-page";
 import { disconnectExpected } from "../lib/machine-connection-state";
 import { stampedHeaders, chosenManager } from "../lib/manager-choice";
@@ -40,8 +41,11 @@ import { Computers, Knowledge, PersonaRunning, Tokens } from "./overview/Morning
 import { Today, Yesterday } from "./overview/MorningStory";
 import { AttentionCard } from "./overview/attention/AttentionCard.lazy";
 
-// The direction question outline (#38708) replaces the follow-up list and the Top-N digest: one outline by direction.
+// With its Labs switch on, the direction question outline (#38708) replaces the follow-up list and the Top-N digest.
 const OverviewOutline = lazyPage(() => import("../pages/direction-outline/OverviewOutline").then((m) => m.default));
+// Without the outline lab, Overview keeps the follow-up list and the Top-N digest it had before the outline.
+const FollowUps = lazyPage(() => import("./overview/MorningStory").then((m) => m.FollowUps));
+const OverviewDigest = lazyPage(() => import("./overview/digest/OverviewDigest").then((m) => m.OverviewDigest));
 const SupervisorProgress = lazyPage(() => import("./overview/SupervisorProgress").then((m) => m.default));
 
 const OverviewRequests = lazyPage(() => import("./overview/OverviewRequests").then((m) => m.default));
@@ -81,6 +85,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
   const taskRows = useStore((s) => s.taskRows);
   const routines = useRoutines();
   const main = useStore((s) => s.assistant?.main);
+  const directionOutlineOn = useDirectionOutlineLab();
 
   // the briefing routines' chats hold this morning's brief; the main chat holds today's card (made on the first ask)
   const briefChats = useMemo(() => briefConversations(routines ?? []), [routines]);
@@ -156,15 +161,17 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
       <div ref={scroller} className="min-h-0 flex-1 overflow-y-auto">
         <div className="mx-auto flex max-w-6xl flex-col px-5 pt-2 pb-16 sm:px-10">
           <Headline greeting={greeting(now)} date={now} done={done} meetings={meetings} follow={follow.rows.length} failed={failed} needs={needs} loading={loading || error} />
-          <div data-overview-outline className="pb-10">
-            <Suspense fallback={null}><OverviewOutline /></Suspense>
-          </div>
+          {directionOutlineOn && (
+            <div data-overview-outline className="pb-10">
+              <Suspense fallback={null}><OverviewOutline /></Suspense>
+            </div>
+          )}
           <div className="grid gap-x-10 gap-y-10 lg:grid-cols-5">
             <div className="flex min-w-0 flex-col gap-10 lg:col-span-3">
-              {/* drawn for Follow all too: with nothing waiting it still leads to every to-do */}
-              {(needs > 0 || loading || error || overviewHeaderPlacement.showFollowAll) && (
+              {/* with the outline on it is drawn for Follow all too: with nothing waiting it still leads to every to-do */}
+              {(needs > 0 || loading || error || (directionOutlineOn && overviewHeaderPlacement.showFollowAll)) && (
                 <Suspense fallback={<Loading />}>
-                  <OverviewRequests overview={overview} showFollowAll={overviewHeaderPlacement.showFollowAll}>
+                  <OverviewRequests overview={overview} showFollowAll={overviewHeaderPlacement.showFollowAll} outline={directionOutlineOn}>
                     {current.length > 0 && <OverviewNeedsYouDecisions todos={current} interactions={interactions} />}
                   </OverviewRequests>
                 </Suspense>
@@ -175,6 +182,11 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
                 </Suspense>
               )}
               <Yesterday rows={recap} fromBrief={Boolean(brief)} now={now} />
+              {!directionOutlineOn && (
+                <Suspense fallback={null}>
+                  <FollowUps rows={follow.rows} moreOverdue={follow.moreOverdue} showFollowAll={overviewHeaderPlacement.showFollowAll} />
+                </Suspense>
+              )}
               <Today rows={agenda} now={now} />
             </div>
             <div className="@container flex min-w-0 flex-col gap-10 lg:col-span-2 lg:border-l lg:border-line lg:pl-10">
@@ -182,6 +194,7 @@ export function Home({ onToggleSidebar }: { onToggleSidebar: () => void }) {
             </div>
           </div>
           <Suspense fallback={null}><SupervisorProgress /></Suspense>
+          {!directionOutlineOn && <Suspense fallback={null}><OverviewDigest /></Suspense>}
           <Suspense fallback={null}>
             <AttentionCard />
           </Suspense>

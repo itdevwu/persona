@@ -87,7 +87,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 				return routes.ListSnapshot{}, err
 			}
 		} else {
-			if s.todoViewsSeen(gen, p, nil) {
+			if s.todoViewsSeen(gen, writes, p, nil) {
 				s.todoViewDiffers()
 			}
 			if revision = s.taskListRevision(ctx, cfg, p, writes); revision == "" {
@@ -162,7 +162,7 @@ func (s *Service) currentTaskRevision(ctx context.Context, cfg Settings) string 
 }
 
 func (s *Service) taskListRevision(ctx context.Context, cfg Settings, p todoProjection, writes uint64) string {
-	if writes != s.trevision.writes.Load() {
+	if p.taskListErr != nil || writes != s.trevision.writes.Load() {
 		return ""
 	}
 	views := make([][32]byte, 0, len(p.tasks))

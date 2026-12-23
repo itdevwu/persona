@@ -263,7 +263,7 @@ func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 		}
 	}
 
-	gen, ids := s.todoViewGen(), map[string]bool{first: true}
+	gen, writes, ids := s.todoViewGen(), s.trevision.writes.Load(), map[string]bool{first: true}
 	hosted, _, hostErr := ownerWordsHost{s, s}.TaskViews(t.Context(), ids) // the progress card's read (#23246, #23240)
 	recheck, err := s.todoViewsOf(t.Context(), ids, s.todoViewNow())
 	if err != nil || hostErr != nil || hosted[first].Section != byID[first].Section || hosted[first].Reason != byID[first].Reason {
@@ -272,7 +272,7 @@ func TestTodosV2BlockersProjectionRanksAndRechecks(t *testing.T) {
 	if len(recheck.waits) != 1 || recheck.waits[0] == nil || recheck.waits[0].Kind != assistantwire.TodoWaitKindPrMerge {
 		t.Errorf("recheck lost the blocker wait: %+v", recheck.waits)
 	}
-	if s.todoViewsSeen(gen, recheck, ids) {
+	if s.todoViewsSeen(gen, writes, recheck, ids) {
 		t.Errorf("rechecking an unchanged blocker changed the published class: %+v", recheck.views)
 	}
 }
