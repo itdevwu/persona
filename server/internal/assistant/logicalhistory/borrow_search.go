@@ -165,11 +165,11 @@ func (s *Component) borrowUnderWay(ctx context.Context, c *db.LogicalConversatio
 // an owner's turn, and then does not show whether that turn holds a borrow: older pages are read back to the message
 // that started it. When that can't be reached, the stored history tells. A turn that may hold a borrow is left out: the
 // assistant may have repeated what it read.
-func (s *Component) withoutBorrow(ctx context.Context, st LogicalConversationStore, c *db.LogicalConversation, page durablehistory.Page) []proto.Item {
+func (s *Component) withoutBorrow(ctx context.Context, st LogicalConversationStore, c *db.LogicalConversation, page durablehistory.Page) ([]proto.Item, error) {
 	more := func(p durablehistory.Page) bool { return p.HasMore != nil && *p.HasMore }
 	head := slices.IndexFunc(page.Items, spaceborrow.OwnerInput)
 	if head == 0 || len(page.Items) == 0 || !more(page) || !s.host.IsMain(ctx, c.MachineID, c.SessionID) {
-		return spaceborrow.Without(c.SessionID, page.Items)
+		return spaceborrow.Without(c.SessionID, page.Items), nil
 	}
 	budget, _ := ctx.Value(borrowBudgetKey{}).(*borrowBudget)
 	if budget == nil {
@@ -201,16 +201,19 @@ func (s *Component) withoutBorrow(ctx context.Context, st LogicalConversationSto
 			why = s.borrowUnderWay(search, c, turn[0].Seq)
 			done()
 		}
+		if err := ctx.Err(); err != nil { // the caller gave up: nothing was found out
+			return nil, err
+		}
 		if why != "" {
 			s.host.Logf("assistant: a handoff of the main conversation goes without a turn that may hold a private borrow: %s", why)
 			if head < 0 {
-				return nil
+				return nil, nil
 			}
-			return spaceborrow.Without(c.SessionID, page.Items[head:])
+			return spaceborrow.Without(c.SessionID, page.Items[head:]), nil
 		}
 	}
 	kept := spaceborrow.Without(c.SessionID, items)
-	return slices.DeleteFunc(slices.Clone(kept), func(it proto.Item) bool { return it.Seq < first })
+	return slices.DeleteFunc(slices.Clone(kept), func(it proto.Item) bool { return it.Seq < first }), nil
 }
 
 // handoffItem is an item of seg as a handoff reads it: with agy's own wrapping of the owner's messages removed.

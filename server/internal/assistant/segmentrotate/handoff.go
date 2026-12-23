@@ -289,11 +289,11 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 			return prompts.HandoffTurn{}, false, true
 		}
 		text, cut := transcript.StripInjectedCut(item.Text)
+		if sent := transcript.Unclipped(proto.Item{Text: text, FullSize: item.FullSize}); sent != text {
+			text, cut = sent+"…", true // the node sent only the start of the words, not just of a block in front of them
+		}
 		if text == "" || handoffError(item.Role, text) {
 			return prompts.HandoffTurn{}, false, cut
-		}
-		if item.FullSize != 0 { // the node sent only the start of it
-			text, cut = text+"…", true
 		}
 		return prompts.HandoffTurn{Role: HandoffRole(item), Text: text}, true, cut
 	case proto.KindToolUse:

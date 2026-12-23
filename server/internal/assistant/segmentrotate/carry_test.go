@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/transcript"
 )
 
 func carryText(seq int, role, text string) proto.Item {
@@ -131,9 +132,13 @@ func TestAnIncompleteHistoryIsSummarized(t *testing.T) {
 		t.Fatalf("a tool output stored in part is not marked: %+v", got)
 	}
 	cut := shortConversation()
-	cut[4].FullSize = 32125 // the node sent only the start of the owner's message
-	if got := carry(t, cut, "", 0); !got.draft.Partial || !strings.Contains(got.draft.Summary, `Keep the totals in euros.…"}`) {
-		t.Fatalf("a message cut by the node is not marked: %+v", got)
+	cut[4] = transcript.LightItem(carryText(5, "user", strings.Repeat("Keep the totals in euros. ", 2000))) // the node sends only the start
+	if got := handedOver(t, cut[4]); cut[4].FullSize == 0 || !got.partial || !strings.HasSuffix(got.Text, "…") || strings.Contains(got.Text, "已截断") {
+		t.Fatalf("a message cut by the node is not marked: ...%s", got.Text[max(0, len(got.Text)-80):])
+	}
+	block := transcript.LightItem(carryText(5, "user", "<persona-context kind=\"context\" title=\"\">\n"+strings.Repeat("made-up background ", 4000)+"\n</persona-context>\nCarry on with the report."))
+	if got := handedOver(t, block); block.FullSize == 0 || got.partial || got.Text != "Carry on with the report." {
+		t.Fatalf("a whole message behind a cut block is marked as cut: %+v", got)
 	}
 	image := append(shortConversation(), proto.Item{Seq: 6, Role: "user", Kind: proto.KindImage})
 	if got := carry(t, image, "", 0); got.source != proto.HandoffSummaryTranscript || !got.draft.Partial {
@@ -145,6 +150,21 @@ func TestAnIncompleteHistoryIsSummarized(t *testing.T) {
 	if got := carry(t, nil, "", 0); got.source != proto.HandoffSummaryNone || got.fallback != "" || len(got.inputs) != 0 {
 		t.Fatalf("an empty conversation asked the model: %+v", got)
 	}
+}
+
+type handedTurn struct {
+	prompts.HandoffTurn
+	partial bool
+}
+
+// handedOver is an item as a handoff carries it.
+func handedOver(t *testing.T, it proto.Item) handedTurn {
+	t.Helper()
+	turn, ok, partial := HandoffTurnFromItem(it)
+	if !ok {
+		t.Fatalf("not carried: %+v", it)
+	}
+	return handedTurn{turn, partial}
 }
 
 // quotedSummary is the written summary of a rendered handoff.

@@ -158,8 +158,7 @@ func TestATurnWithNoStartInReachNeedsTheStoredHistory(t *testing.T) {
 				}
 				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 				if tc.want == borrowTimeout {
-					cancel()
-					ctx, cancel = context.WithTimeout(t.Context(), 200*time.Millisecond)
+					ctx = context.WithValue(ctx, borrowBudgetKey{}, &borrowBudget{back: borrowBackTimeout, search: 200 * time.Millisecond})
 				}
 				defer cancel()
 				page, err := New(host, nil).HandoffPage(ctx, &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Limit: pageItems, LazyImages: true})
@@ -261,6 +260,45 @@ func TestTheSearchReadsAgyRowsUnwrapped(t *testing.T) {
 	}
 	if got := handoffItem(logwire.Segment{Engine: "claude"}, wrapped); got.Text != wrapped.Text {
 		t.Fatal("another engine's text is changed")
+	}
+	envelope := proto.Item{Role: "assistant", Kind: proto.KindToolResult, Text: spaceborrow.Envelope("fake-id", "health", 2, "a private line")}
+	_, stored, conv := numbered(slices.Concat([]proto.Item{words("user", "Check the report."), envelope}, slices.Repeat([]proto.Item{wrapped, words("assistant", "Noted.")}, 1100)))
+	conv.Segments[0].Engine = "agy"
+	var log []string
+	host := segmentPageHost{turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: &storedTurns{sessions: stored}, log: &log}, stored}
+	page, err := New(host, nil).HandoffPage(t.Context(), &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Limit: 40, LazyImages: true})
+	if err != nil || len(page.Items) != 0 || !page.BorrowSkipped {
+		t.Fatalf("a wrapped relay ended the owner's turn: %d items, %v", len(page.Items), err)
+	}
+}
+
+// A caller that gave up is told so: nothing was found out about the turn.
+func TestACancelledHandoffIsNoTimeout(t *testing.T) {
+	_, stored, conv := numbered(slices.Repeat([]proto.Item{relayed("a report"), words("assistant", "Noted.")}, 1100))
+	ctx, cancel := context.WithCancel(t.Context())
+	store := &storedTurns{sessions: stored, fail: func(ctx context.Context) error { cancel(); <-ctx.Done(); return ctx.Err() }}
+	var log []string
+	host := segmentPageHost{turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: store, log: &log}, stored}
+	_, err := New(host, nil).HandoffPage(ctx, &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Limit: 40, LazyImages: true})
+	if !errors.Is(err, context.Canceled) || len(log) != 0 {
+		t.Fatalf("%v, log %q", err, log)
+	}
+}
+
+// With only background rounds and a borrowed turn on the page nothing said is left, and whoever waits for a whole
+// handoff is told so.
+func TestAHandoffWithNothingSaidLeftIsPartial(t *testing.T) {
+	envelope := proto.Item{Role: "assistant", Kind: proto.KindToolResult, Text: spaceborrow.Envelope("fake-id", "health", 2, "a private line")}
+	round := words("user", "a made-up check")
+	round.Source = &proto.MessageSource{Kind: proto.SourceSupervision}
+	items := slices.Concat(slices.Repeat([]proto.Item{round, words("assistant", "Noted.")}, 9),
+		[]proto.Item{words("user", "Check the report."), envelope, words("assistant", "It says so.")})
+	_, stored, conv := numbered(items)
+	var log []string
+	host := segmentPageHost{turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, store: &storedTurns{sessions: stored}, log: &log}, stored}
+	raw, err := New(host, nil).Call(t.Context(), &narrowLogicalStore{conv: conv}, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{"skip_background":true}`))
+	if err != nil || !strings.Contains(string(raw), `"partial":true`) {
+		t.Fatalf("%.200s %v", raw, err)
 	}
 }
 

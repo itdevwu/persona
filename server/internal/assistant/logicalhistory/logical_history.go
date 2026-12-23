@@ -218,9 +218,7 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 		if err != nil {
 			return nil, err
 		}
-		// Only a switch tells the new engine what is missing. The other callers take a partial handoff as one to wait
-		// for, so there it says that too only when nothing of the page is left.
-		partial, summary := page.Partial || page.BorrowSkipped && (p.ForSwitch || len(page.Items) == 0), ""
+		partial, summary := page.Partial, ""
 		var recent []prompts.HandoffTurn
 		if hs, ok := s.host.Store().(durablehistory.PageStore); ok {
 			segs := HistorySegments(c, false)
@@ -260,6 +258,9 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 			}
 			recent = append(recent, prompts.HandoffTurn{Role: role, Text: textfmt.Clip(text, 800)})
 		}
+		// Only a switch tells the new engine what is missing. The other callers take a partial handoff as one to wait
+		// for, so there it says that too only when nothing said is left.
+		partial = partial || page.BorrowSkipped && (p.ForSwitch || len(recent) == 0)
 		return s.host.Handoff(summary, recent, partial)
 	}
 	if p.UserInputs {
@@ -361,7 +362,10 @@ func (s *Component) HandoffPage(ctx context.Context, st ports.LogicalConversatio
 	if err != nil {
 		return page, err
 	}
-	kept := s.withoutBorrow(ctx, st, c, page)
+	kept, err := s.withoutBorrow(ctx, st, c, page)
+	if err != nil {
+		return page, err
+	}
 	page.Items, page.BorrowSkipped = kept, len(kept) != len(page.Items)
 	return page, nil
 }
