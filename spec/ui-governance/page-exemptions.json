@@ -355,6 +355,11 @@
       "client": "apple",
       "root": "apple/Persona/Views/Mail/",
       "rationale": "Apple Mail business views (message detail reader, stored mail fallback, account management and Outlook sign-in forms), matching the existing web/src/modules/mail/ root. The directory holds only mail page bodies and account sheets: shell tabs, Inbox hosts and registered slots stay outside it, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
+    },
+    {
+      "client": "web",
+      "root": "web/src/admin/pages/",
+      "rationale": "Standalone server-administration sub-app pages (/admin, built separately via build-subapps.mjs); verified independent of main client shell, conversation, and navigation surfaces."
     }
   ]
 }
