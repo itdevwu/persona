@@ -80,7 +80,7 @@ func TestFleetSessionsPatchMatchesWholeLists(t *testing.T) {
 			if err := json.Unmarshal(params, &fromWire); err != nil {
 				t.Fatal(err)
 			}
-			got, _ := patched.m.fleetList.apply(fromWire, patched.h.busMaxMessage()-assistantwire.FleetSessionsEnvelopeBytes)
+			got, _, _ := patched.m.fleetList.Apply(nil, fromWire, patched.h.busMaxMessage()-assistantwire.FleetSessionsEnvelopeBytes)
 			if !bytes.Equal(got, full) {
 				t.Fatalf("%s: rebuilt\n%s\nwhole\n%s", step.name, got, full)
 			}
@@ -155,7 +155,7 @@ func TestFleetSessionsPatchDropsAndResyncs(t *testing.T) {
 
 func TestFleetSessionsPatchOwnershipAndHandshake(t *testing.T) {
 	x := newMemoHub(t)
-	if hello := (assistantLink{x.h}).helloBase(); !hello.SessionsPatch {
+	if hello := (assistantLink{x.h}).helloBase(); !hello.SessionsPatch || !hello.TodosTold {
 		t.Fatal("the hub did not advertise session list patches")
 	}
 	owner, wire := fleetPatchConn(x)

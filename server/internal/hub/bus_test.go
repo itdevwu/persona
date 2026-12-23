@@ -239,7 +239,7 @@ func TestBusHello(t *testing.T) {
 			ContextViewPush:     true, // input notifications with visual evidence open the question for an answer (#24465)
 			QuestionBodyPush:    true,
 			TodoAnswerDelivery:  true, // a recorded answer is pending until its delivery settles (#25416)
-			ModelOverrideWrites: true, ModelSwitchAll: true, UnverifiedP0Held: true,
+			ModelOverrideWrites: true, ModelSwitchAll: true, UnverifiedP0Held: true, TodosTold: true,
 			NotifyOccurrences: true,
 		}}
 	// Push grading is on unless the owner switched it off (#22529): the hello carries the switch and effective rules.

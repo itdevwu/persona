@@ -658,3 +658,33 @@ func TestSessionIsAssistantSubagent(t *testing.T) {
 		}
 	}
 }
+
+func TestTodoIDsAreEveryTodoARowNames(t *testing.T) {
+	var s Session
+	if ids := s.TodoIDs(); len(ids) != 0 {
+		t.Fatalf("a row on none names %v", ids)
+	}
+	s.Todo = &TodoRef{ID: "open"}
+	s.SetCompletedTodo(&TodoRef{ID: "done"})
+	s.SetCreationID("started")
+	s.SetArchiveSource(&ArchiveSource{Kind: ArchiveSourceAssistant, TodoID: "retired"})
+	if ids := s.TodoIDs(); !slices.Equal(ids, []string{"open", "done", "started", "retired"}) {
+		t.Fatalf("it names %v", ids)
+	}
+	s.SetCreationID("open")
+	s.SetArchiveSource(&ArchiveSource{Kind: ArchiveSourceAssistant, TodoID: "done"})
+	if ids := s.TodoIDs(); !slices.Equal(ids, []string{"open", "done"}) {
+		t.Fatalf("each once: %v", ids)
+	}
+}
+
+// A card is kept to be asked again without a title it was lent, which would pass for its session's own when it is read back.
+func TestAStoredCardHasNoTitleItWasLent(t *testing.T) {
+	ix := Interaction{ID: "ix", TaskTitle: "T"}
+	if kept := ix.WithTodoTitle("Lent", "").Stored(); kept.SessionTitle != "" || kept.ID != "ix" {
+		t.Errorf("kept with %q", kept.SessionTitle)
+	}
+	if kept := ix.WithOwnTitle("Own").Stored(); kept.SessionTitle != "Own" {
+		t.Errorf("its own title is kept as %q", kept.SessionTitle)
+	}
+}

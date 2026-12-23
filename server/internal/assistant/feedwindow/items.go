@@ -79,3 +79,16 @@ func FilterViewSnapshot[V, A any](views map[string]V, actions map[string]A, hidd
 		}
 	}
 }
+
+// ConversationsAbout are the conversations the items of kinds in feed (by conversation) about each of refs were written in, by ref.
+func ConversationsAbout(feed map[string][]assistantwire.FeedItem, refs, kinds []string) map[string][]string {
+	out := map[string][]string{}
+	for _, list := range feed {
+		for _, it := range list {
+			if slices.Contains(refs, it.Ref) && slices.Contains(kinds, it.Kind) && !slices.Contains(out[it.Ref], it.Conversation) {
+				out[it.Ref] = append(out[it.Ref], it.Conversation)
+			}
+		}
+	}
+	return out
+}

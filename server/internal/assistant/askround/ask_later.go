@@ -90,9 +90,10 @@ func Save(ctx context.Context, h Host, b *Book) error {
 	if st == nil {
 		return nil
 	}
-	list := b.list
-	if list == nil {
-		list = []AskLater{}
+	list := make([]AskLater, len(b.list))
+	for i, a := range b.list {
+		a.Interaction = a.Interaction.Stored()
+		list[i] = a
 	}
 	return st.PutSetting(ctx, AskLaterKey, list)
 }

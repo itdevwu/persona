@@ -8,6 +8,7 @@
 package extsocket
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"slices"
@@ -31,6 +32,7 @@ type State struct {
 	machineOwner func(machine string) string
 	sessionSpace SessionSpace
 	subscribed   func(machine, sid string) bool
+	told         TodosTold
 	seen         map[string]struct{}
 	order        []string
 }
@@ -38,10 +40,22 @@ type State struct {
 // New is the state of an extension's socket for manager and its scopes, with spacesHidden saying whether its
 // manager's spaces are hidden from it. machineOwner, sessionSpace and subscribed are the hub's lookups.
 func New(manager string, scopes []string, spacesHidden bool, machineOwner func(machine string) string,
-	sessionSpace SessionSpace, subscribed func(machine, sid string) bool) State {
+	sessionSpace SessionSpace, subscribed func(machine, sid string) bool, told TodosTold) State {
 	return State{manager: manager, scopes: scopes, spacesHidden: spacesHidden,
-		machineOwner: machineOwner, sessionSpace: sessionSpace, subscribed: subscribed}
+		machineOwner: machineOwner, sessionSpace: sessionSpace, subscribed: subscribed, told: told}
 }
+
+// TodosTold gives what a socket sends as the extension reads it, about no to-do it may not be told of; false for what stays as
+// it is. Nil for an extension that is told of every to-do.
+type TodosTold interface {
+	ToldRow(machine string, row proto.Session) (proto.Session, bool)
+	ToldCard(ix proto.Interaction) (proto.Interaction, bool)
+	// ToldItems are a transcript's: a task's notice has its to-do's id.
+	ToldItems(items []proto.Item) ([]proto.Item, bool)
+}
+
+// Apart reports whether the socket's extension is not told of every to-do.
+func (s *State) Apart() bool { return s.told != nil }
 
 // Command reports whether an extension's socket accepts command: its link subscribes, unsubscribes and pings,
 // nothing else.
@@ -237,7 +251,7 @@ func (s *State) Frame(data []byte) []byte {
 		if json.Unmarshal(frame["sessions"], &rows) != nil {
 			return nil
 		}
-		shown := make([]proto.Session, 0, len(rows))
+		shown, apart := make([]proto.Session, 0, len(rows)), false
 		for _, row := range rows {
 			if s.manager != "" && cmp.Or(row.Manager, s.machineOwner(cmp.Or(row.MachineID, mid))) != s.manager {
 				continue
@@ -245,9 +259,13 @@ func (s *State) Frame(data []byte) []byte {
 			if s.spacesHidden && sessionlist.SpaceSession(&row) {
 				continue
 			}
+			if s.told != nil {
+				told, changed := s.told.ToldRow(cmp.Or(row.MachineID, mid), row)
+				row, apart = told, apart || changed
+			}
 			shown = append(shown, row)
 		}
-		if len(shown) == len(rows) {
+		if len(shown) == len(rows) && !apart {
 			return data
 		}
 		raw, err := json.Marshal(shown)
@@ -266,6 +284,20 @@ func (s *State) Frame(data []byte) []byte {
 			return nil
 		}
 		s.noteInteraction(ev.Interaction.ID)
+		if s.told != nil {
+			if card, changed := s.told.ToldCard(ev.Interaction); changed {
+				raw, err := json.Marshal(card)
+				if err != nil {
+					return nil
+				}
+				frame["interaction"] = raw // the rest stays: event_seq is where a socket that comes back goes on
+				b, err := json.Marshal(frame)
+				if err != nil {
+					return nil
+				}
+				return b
+			}
+		}
 		return data
 	case "interaction_resolved":
 		// Only a card this socket saw may be withdrawn, and only its type, id and created_at: the answers, reason
@@ -296,7 +328,32 @@ func (s *State) Frame(data []byte) []byte {
 			!s.SessionVisible(mid, sid) || !s.subscribed(mid, sid) {
 			return nil
 		}
+		if s.told != nil && bytes.Contains(frame["items"], []byte(`"todo_id"`)) {
+			return s.itemsTold(data, frame)
+		}
 		return data
 	}
 	return nil
+}
+
+// itemsTold is data, the items frame it was read into, with its items as the extension reads them: data itself when they are so.
+func (s *State) itemsTold(data []byte, frame map[string]json.RawMessage) []byte {
+	var items []proto.Item
+	if json.Unmarshal(frame["items"], &items) != nil {
+		return nil
+	}
+	items, changed := s.told.ToldItems(items)
+	if !changed {
+		return data
+	}
+	raw, err := json.Marshal(items)
+	if err != nil {
+		return nil
+	}
+	frame["items"] = raw
+	b, err := json.Marshal(frame)
+	if err != nil {
+		return nil
+	}
+	return b
 }

@@ -415,6 +415,51 @@ func (s *Session) SetHiddenByDirectory(hidden bool) {
 	s.setHierarchy(h)
 }
 
+// TodoIDs are the to-dos the row names, each once: the one it is on, open or completed, and those it was started for (CreationID)
+// and archived with (ArchiveSource).
+func (s *Session) TodoIDs() []string {
+	var ids []string
+	add := func(id string) {
+		if id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	if s.Todo != nil {
+		add(s.Todo.ID)
+	}
+	if done := s.CompletedTodo(); done != nil {
+		add(done.ID)
+	}
+	add(s.CreationID())
+	if src := s.ArchiveSource(); src != nil {
+		add(string(src.TodoID))
+	}
+	return ids
+}
+
+// WithTodos is the row naming only the to-dos named says of (TodoIDs), and whether it is not the row itself: one on another to-do
+// reads as one on none, neither started for one nor archived with one. The row itself is not changed.
+func (s Session) WithTodos(named func(id string) bool) (_ Session, changed bool) {
+	if s.Todo != nil && !named(s.Todo.ID) {
+		s.Todo, changed = nil, true
+	}
+	if done := s.CompletedTodo(); done != nil && !named(done.ID) {
+		s.SetCompletedTodo(nil)
+		changed = true
+	}
+	if id := s.CreationID(); id != "" && !named(id) {
+		s.SetCreationID("")
+		changed = true
+	}
+	if src := s.ArchiveSource(); src != nil && src.TodoID != "" && !named(string(src.TodoID)) {
+		src = src.Clone()
+		src.TodoID = ""
+		s.SetArchiveSource(src)
+		changed = true
+	}
+	return s, changed
+}
+
 // CompletedTodo is the last completed association for navigation, never active work.
 func (s *Session) CompletedTodo() *TodoRef {
 	if s.Hierarchy == nil {

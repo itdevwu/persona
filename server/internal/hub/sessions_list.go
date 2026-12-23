@@ -86,6 +86,22 @@ func (h *Hub) sessionListIndex() *sessionlist.Index {
 	return h.listCache.TransportIndex()
 }
 
+// sessionListIndexFor is the index r's sessions are listed from: an extension's names only the to-dos it may be told of.
+func (h *Hub) sessionListIndexFor(r *http.Request) *sessionlist.Index {
+	index := h.sessionListIndex()
+	if h.toldTo(r) == nil {
+		return index
+	}
+	h.sessionsMu.Lock()
+	defer h.sessionsMu.Unlock()
+	if h.listCache.EnableTold() {
+		for _, m := range h.machinesNow() {
+			h.reindexLocked(m)
+		}
+	}
+	return h.listCache.ToldIndex()
+}
+
 // indexSessionsLocked consumes the same encoded whole rows used by the legacy
 // push path. Bounded rows add the scalar origin; summaries encode once per update.
 // A row whose encoded bytes the index already holds keeps its indexed payloads
@@ -115,15 +131,17 @@ func (h *Hub) indexStampedLocked(mid string, list []proto.Session, stamp bool, m
 		return // no paginated reader yet; legacy users pay no indexing overhead
 	}
 	parents := shownSessions{}
-	plan := sessioncache.PlanIndexPass(sessioncache.IndexPass{
+	pass := sessioncache.IndexPass{
 		Mid: mid, List: list, Encoded: encoded, Stamp: stamp, Manager: manager, AllowReuse: reuse,
 		ReuseItems: func(ids []string) []sessionlist.Item {
 			return h.listCache.TransportIndex().Items(ids) // what each row was indexed as, to compare
 		},
 		ParentShown: func(pm, sid string) bool { return parents.lists(h, pm, sid) },
-	})
+	}
+	plan := sessioncache.PlanIndexPass(pass)
 	h.listCache.NoteAlignment(mid, plan.Aligned)
 	h.listCache.TransportIndex().ReplaceOwned(mid, plan.Manager, plan.Items)
+	h.listCache.IndexTold(pass, plan, h.reported.told.Of(toldHost{h}, mid))
 	h.listCache.MarkIndexed(mid)
 	if len(plan.CrossParents) > 0 || h.listCache.HasCrossFolds() {
 		h.updateCrossFoldedLocked(mid, plan.CrossParents)
@@ -234,7 +252,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 			return
 		}
 	}
-	index := h.sessionListIndex()
+	index := h.sessionListIndexFor(r)
 	// Machine disappearance does not always carry a final sessions event.
 	h.pruneSessionListMachines()
 	// An extension's token: its manager's machines only (ownership.go), as if it had asked for those.
@@ -307,7 +325,7 @@ func (h *Hub) pagedSessions(w http.ResponseWriter, r *http.Request, manager stri
 		return
 	}
 	if opts.ID != "" && opts.IncludeArchived && len(page.Sessions) == 0 {
-		if row, ok := h.archivedExactRow(opts, r.URL.Query().Get("session_id")); ok {
+		if row, ok := h.archivedExactRow(r, opts, r.URL.Query().Get("session_id")); ok {
 			page.Sessions = []any{row}
 			page.Total = 1
 		}
@@ -402,9 +420,14 @@ func (h *Hub) pruneSessionListMachines() bool {
 func (h *Hub) reindexSessions(m *Machine) {
 	h.sessionsMu.Lock()
 	defer h.sessionsMu.Unlock()
-	if !h.listCache.Indexed(m.cfg.ID) {
-		return // no paginated reader yet, or the machine was pruned
+	if h.listCache.Indexed(m.cfg.ID) { // a paginated reader, and the machine was not pruned
+		h.reindexLocked(m)
 	}
+}
+
+// reindexLocked indexes m's kept list, and hints at what that changed of the list the apps page through: a list that is kept
+// already may still wait to be sent (broadcastSessions), which then finds nothing new. sessionsMu is held.
+func (h *Hub) reindexLocked(m *Machine) {
 	before := h.listCache.TransportIndex().Revision()
 	h.indexKeptLocked(m)
 	revision := h.listCache.TransportIndex().Revision()
@@ -557,7 +580,7 @@ const featureSessionsSearch = "sessions_search"
 func (h *Hub) runtimeSearchContext(r *http.Request, opts sessionlist.Options) (*sessionlist.SearchContext, error) {
 	ctx := &sessionlist.SearchContext{Document: sessionsearch.Document, MachineNames: map[string]string{}, Pinned: map[string]bool{}, Errors: map[string]bool{}, Now: time.Now()}
 	if opts.IncludeArchived {
-		ctx.ArchivedItems = h.archivedSearchItems(opts.Manager, opts.AllowedMachines)
+		ctx.ArchivedItems = h.archivedSearchItems(r, opts.Manager, opts.AllowedMachines)
 	}
 	machines := h.machineList()
 	ctx.MachineNames = sessioncache.SearchMachineNames(machines)

@@ -54,10 +54,10 @@ func Interaction(machine string, sess proto.Session, text string, d *screen.Dial
 		id += "_" + d.Rev
 	}
 	return proto.Interaction{
-		ID: id, MachineID: machine, SessionID: sess.SessionID, SessionTitle: sess.Title, Cwd: sess.Cwd, Kind: proto.IxScreen,
+		ID: id, MachineID: machine, SessionID: sess.SessionID, Cwd: sess.Cwd, Kind: proto.IxScreen,
 		CreatedAt: now, ExpiresAt: now.Add(24 * time.Hour), Screen: Trim(text), Dialog: d, Secret: screen.SecretPrompt(text),
 		TerminalOnly: sess.Agent == "codex" && screen.CodexHooksReview(text),
-	}
+	}.WithOwnTitle(sess.Title)
 }
 
 // NativePermission identifies the shared app-server's permission cards. Other

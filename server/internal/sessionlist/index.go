@@ -382,6 +382,7 @@ type snapshot struct {
 	binding binding
 	result  *result
 	expires time.Time
+	ended   bool // before its time (EndCursors)
 }
 
 // Index is safe for concurrent use. Its zero value is ready to use; do not copy
@@ -570,6 +571,15 @@ func (i *Index) Items(ids []string) []Item {
 		}
 	}
 	return out
+}
+
+// EndCursors ends every cursor given so far, as when its time is over: what its next page holds is not to be read any more.
+func (i *Index) EndCursors() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	for _, s := range i.snapshots { // kept until then, to tell a cursor of another query as before
+		s.ended = true
+	}
 }
 
 func (i *Index) pruneSnapshots() {

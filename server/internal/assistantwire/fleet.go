@@ -185,6 +185,9 @@ type FleetSessions struct {
 	Sessions  []proto.Session   `json:"sessions"`
 	Muted     []string          `json:"muted,omitempty"`
 	Spaces    []FleetSpace      `json:"spaces,omitempty"`
+	// TodosTold are the to-dos of these rows and of the computer's pending cards that extensions may be told of by name,
+	// by id in order. Any other is not named to them, and none is when a manager does not say.
+	TodosTold []wireids.TodoID `json:"todos_told,omitempty"`
 }
 
 // FleetSessionsEnvelopeBytes is the size of the bus event line around FleetSessions params. A patch must rebuild
@@ -193,7 +196,7 @@ const FleetSessionsEnvelopeBytes = len("{\"event\":\"" + EventFleetSessions + "\
 
 // FleetSessionsPatch counts patches since the last whole list in Base (zero for the first patch). Rows contains
 // the original JSON of changed or new rows. Order, when present, replaces the whole order and drops unlisted ids.
-// Muted and Spaces replace their whole fields when present, with an empty array clearing the field.
+// Muted, Spaces and TodosTold replace their whole fields when present, with an empty array clearing the field.
 type FleetSessionsPatch struct {
 	MachineID wireids.MachineID                     `json:"machine_id"`
 	Base      *int                                  `json:"base"`
@@ -201,6 +204,7 @@ type FleetSessionsPatch struct {
 	Order     *[]wireids.SessionID                  `json:"order,omitempty"`
 	Muted     *[]string                             `json:"muted,omitempty"`
 	Spaces    *[]FleetSpace                         `json:"spaces,omitempty"`
+	TodosTold *[]wireids.TodoID                     `json:"todos_told,omitempty"`
 }
 
 // FleetSessionRow is one row of a FleetSessions list (a proto.Session) as the manager encoded it. The hub splices it
@@ -236,6 +240,8 @@ type FleetArchived struct {
 // FleetInteraction is EventFleetInteraction's params.
 type FleetInteraction struct {
 	Interaction proto.Interaction `json:"interaction"`
+	// Titles says whose its task_title and session_title are, for the hub alone (FleetSessions.TodosTold).
+	Titles proto.CardTitles `json:"titles,omitzero"`
 }
 
 // InteractionCreatedAtHeader carries the exact displayed occurrence on an
@@ -261,6 +267,8 @@ type FleetResolved struct {
 // FleetInteractions is EventFleetInteractions' params, oldest first.
 type FleetInteractions struct {
 	Interactions []proto.Interaction `json:"interactions"`
+	// Titles are the FleetInteraction.Titles of each, by its id.
+	Titles map[wireids.InteractionID]proto.CardTitles `json:"titles,omitempty"`
 }
 
 // FleetLive is EventFleetLive's params.

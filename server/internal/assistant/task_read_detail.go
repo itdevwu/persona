@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/startfailure"
 	"github.com/nwverse/persona/server/internal/assistant/task/gates"
 	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
@@ -113,8 +114,8 @@ func (s *Service) extensionTaskAllowed(w http.ResponseWriter, r *http.Request, t
 	if r.Header.Get(RoleHeader) != roleExtension {
 		return true
 	}
-	v, decided, err := s.extensionTodoVerdict(r.Context(), task.ID, &task, sessionsReadMap(sessions))
-	return !writeTaskSubjectRefusal(w, v, decided, err, assistantwire.CodeTaskNotFound, i18n.Err("assistant-task_reads.not_found"))
+	v, decided, err := s.extensionTodoVerdict(r.Context(), task.ID, &task, fleetinventory.BySession(sessions))
+	return !taskRefusal().Refuse(w, !decided || v == todoHidden, v == todoUntold, err)
 }
 
 func (s *Service) readTaskDetail(w http.ResponseWriter, r *http.Request) {

@@ -455,12 +455,13 @@ func (s *Service) show(ix proto.Interaction) {
 // ending the id would take it off the hub. cardTell keeps a newer card's tell from coming between the check and the
 // end told here; it is not fleet.mu, since a tell is a write on the hub's connection.
 func (s *Service) tellCard(ix proto.Interaction) {
+	s.fleet.told.Card(toldHost{s}, ix.MachineID, fleetinventory.CardTodos([]proto.Interaction{ix}, s.sessionRuns))
 	s.fleet.cardTell.Lock()
 	defer s.fleet.cardTell.Unlock()
 	if !screencard.CurrentOccurrence(ix, s.pendingIx) {
 		return // do not publish a late announcement for a withdrawn screen
 	}
-	if err := s.hub.Tell(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: ix}); err != nil {
+	if err := s.hub.Tell(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: ix, Titles: ix.Titles}); err != nil {
 		return // the hub did not get it: nothing of it to take back (its handshake gets the pending cards again)
 	}
 	held := func() bool {
@@ -1925,7 +1926,7 @@ func (s *Service) tellPendingInteractions(ctx context.Context) {
 	defer s.fleet.cardTell.Unlock()
 	s.fleet.cardEnd.Lock()
 	defer s.fleet.cardEnd.Unlock()
-	s.hub.Tell(assistantwire.EventFleetInteractions, assistantwire.FleetInteractions{Interactions: s.pendingDisplayInteractions(ctx)})
+	s.hub.Tell(assistantwire.EventFleetInteractions, fleetinventory.TellCards(s.pendingDisplayInteractions(ctx)))
 }
 
 func (s *Service) tellResolved(done assistantwire.FleetResolved) {

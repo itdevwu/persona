@@ -115,7 +115,7 @@ func (h *Hub) decoratedArchivedSession(m *Machine, sid string) (proto.Session, b
 
 // archivedExactRow resolves an exact machine_id + session_id lookup against the hub's archived session cache when
 // opts.IncludeArchived is enabled and the active index did not contain the row.
-func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool) {
+func (h *Hub) archivedExactRow(r *http.Request, opts sessionlist.Options, sid string) (any, bool) {
 	if !opts.IncludeArchived || opts.Machine == "" || sid == "" {
 		return nil, false
 	}
@@ -131,7 +131,7 @@ func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool)
 	if !ok {
 		return nil, false
 	}
-	item, ok := sessioncache.ArchivedListItem(m.cfg.ID, owner, row)
+	item, ok := sessioncache.ArchivedListItem(m.cfg.ID, owner, h.toldTo(r).Row(m.cfg.ID, row))
 	if !ok || !opts.MatchesExact(item, owner) {
 		return nil, false
 	}
@@ -143,7 +143,7 @@ func (h *Hub) archivedExactRow(opts sessionlist.Options, sid string) (any, bool)
 
 // archivedSearchItems collects archived Agent sessions visible to the caller for ranked runtime search when
 // include_archived=1 is requested. Authorization and deletion filters run before any search document is decoded.
-func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []sessionlist.ArchivedItem {
+func (h *Hub) archivedSearchItems(r *http.Request, manager string, allowedMachines []string) []sessionlist.ArchivedItem {
 	sources := make([]sessioncache.ArchiveSource, 0)
 	for _, m := range h.machinesNow() {
 		mid := m.cfg.ID
@@ -161,7 +161,7 @@ func (h *Hub) archivedSearchItems(manager string, allowedMachines []string) []se
 	rows := sessioncache.CollectArchiveRows(sources, manager, allowedMachines)
 	out := make([]sessionlist.ArchivedItem, 0, len(rows))
 	for _, row := range rows {
-		item, ok := sessioncache.ArchivedListItem(row.MachineID, row.Manager, row)
+		item, ok := sessioncache.ArchivedListItem(row.MachineID, row.Manager, h.toldTo(r).Row(row.MachineID, row))
 		if !ok {
 			continue
 		}
@@ -182,7 +182,7 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 	err := m.call(ctx, "session.info", map[string]any{"session_id": sid}, &out)
 	if err != nil {
 		if hasArchived && !errors.Is(r.Context().Err(), context.Canceled) {
-			writeJSON(w, archivedRow)
+			writeJSON(w, h.toldTo(r).Row(m.cfg.ID, archivedRow))
 			return
 		}
 		if h.nodeOutdated(w, r, err, "", nil) {
@@ -191,17 +191,14 @@ func (h *Hub) sessionInfo(w http.ResponseWriter, r *http.Request, m *Machine) {
 		readCallErr(w, r, err)
 		return
 	}
-	if !hasArchived {
-		writeRawJSON(w, out)
-		return
+	out = h.toldTo(r).Info(out)
+	if hasArchived {
+		if info := sessioncache.ArchivedInfo(out, h.toldTo(r).Row(m.cfg.ID, archivedRow), m.cfg.ID, sid); info != nil {
+			writeJSON(w, info)
+			return
+		}
 	}
-	var obj map[string]any
-	if json.Unmarshal(out, &obj) != nil || obj == nil {
-		writeRawJSON(w, out)
-		return
-	}
-	sessioncache.OverlayArchivedInfo(obj, archivedRow, m.cfg.ID, sid)
-	writeJSON(w, obj)
+	writeRawJSON(w, out)
 }
 
 // The catalog of a paged runtime list (catalog=1, featureSessionsCatalog): the projects and the spaces its sessions
@@ -368,7 +365,7 @@ func (h *Hub) sessionItemsWindow(ctx context.Context, w http.ResponseWriter, r *
 	}
 	h.noteInlineViewPage(m.cfg.ID, string(p.SessionID), out.Items, out.History, out.MoreAfter || p.BeforeSeq > 0)
 	lang := h.requestLang(r)
-	out.Items = clientItemsCompat(lang, h.requestWants(r, featureCardRing), h.requestWants(r, featureMarkdownCloseout), h.requestWants(r, proto.FeatureToolViews), transcripttext.Items(lang, h.withInjected(out.Items)))
+	out.Items = clientItemsCompat(lang, h.requestWants(r, featureCardRing), h.requestWants(r, featureMarkdownCloseout), h.requestWants(r, proto.FeatureToolViews), transcripttext.Items(lang, h.toldTo(r).Items(h.withInjected(out.Items))))
 	h.ttft.Annotate(m.cfg.ID, string(p.SessionID), out.Items, false)
 	out.Items = proto.WithoutImageData(out.Items)
 	writeItemsJSON(w, out)

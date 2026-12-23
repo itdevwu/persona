@@ -1,8 +1,11 @@
 package fleetinventory
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -46,5 +49,31 @@ func TestFileCardsUnderTheRowsOnTheWayUp(t *testing.T) {
 	got = FileCards([]proto.Interaction{card}, map[string]map[string]bool{"mac": {"s-root": true}}, same, place)
 	if len(got) != 1 || len(got[[2]string{"mac", "s-root"}]) != 1 {
 		t.Errorf("want only s-root: filed %v", got)
+	}
+}
+
+// A card may name its own to-do, the one its session's title is of and any its session was ever put on.
+func TestTheTodosOfCards(t *testing.T) {
+	runs := func(sessions map[string]bool) spacework.Runs {
+		out := spacework.Runs{}
+		for _, r := range [][2]string{{"s1", "now"}, {"s1", "before"}, {"s1", "now"}, {"s2", "other"}} {
+			if sessions[r[0]] {
+				out.Add(r[0], r[1], "mac", "")
+			}
+		}
+		return out
+	}
+	cards := []proto.Interaction{{ID: "a", SessionID: "s1", TodoID: "own", ToolInput: json.RawMessage(`{"todo_id":"asked"}`)}, proto.Interaction{ID: "b", SessionID: "s3"}.WithTodoTitle("Lent", "deleted"), {ID: "c"}}
+	if got := CardTodos(cards, runs); !slices.Equal(got, []string{"asked", "before", "deleted", "now", "own"}) {
+		t.Errorf("the to-dos cards may name: %v", got)
+	}
+	if got := TellCards(cards); len(got.Interactions) != 3 || len(got.Titles) != 3 || got.Titles["b"].SessionTodo != "deleted" || got.Titles["b"].Own {
+		t.Errorf("whose their titles are: %v", got)
+	}
+	if got := CardsOn("mac", map[string]string{"x": "mac", "y": "pc"}, func(on string) proto.Interaction { return proto.Interaction{ID: "on " + on, MachineID: on} }); len(got) != 1 || got[0].ID != "on mac" {
+		t.Errorf("the cards of one computer: %v", got)
+	}
+	if got := CardTodos(nil, nil); len(got) != 0 {
+		t.Errorf("no card: %v", got)
 	}
 }

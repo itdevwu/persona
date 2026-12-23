@@ -1,6 +1,8 @@
 package proto
 
 import (
+	"bytes"
+	"cmp"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -223,6 +225,98 @@ type GatedCommandSummary struct {
 	LocalFiles   bool             `json:"local_files,omitempty"`
 }
 
+// CardTitles says whose the titles of an Interaction are. The zero CardTitles does not know, and a title nobody knows the source
+// of may be any to-do's.
+type CardTitles struct {
+	// Own: SessionTitle is the session's own, or names nothing.
+	Own bool `json:"own,omitempty"`
+	// SessionTodo is the to-do whose title SessionTitle is: a session without one is given its to-do's.
+	SessionTodo wireids.TodoID `json:"session_todo,omitempty"`
+	// TaskTodo is the to-do whose title TaskTitle is.
+	TaskTodo wireids.TodoID `json:"task_todo,omitempty"`
+}
+
+// WithOwnTitle is ix with title for its session's: the session's own, or one that names nothing.
+func (ix Interaction) WithOwnTitle(title string) Interaction {
+	ix.SessionTitle, ix.Titles.Own, ix.Titles.SessionTodo = title, true, ""
+	return ix
+}
+
+// Stored is ix as it is kept in storage to be asked again: without a title it was lent. Read back, that would pass for its
+// session's own, and it is lent the title of then.
+func (ix Interaction) Stored() Interaction {
+	if ix.Titles.SessionTodo != "" {
+		return ix.WithOwnTitle("")
+	}
+	return ix
+}
+
+// WithTodoTitle is ix with title for its session's, which is the title of to-do todo ("" one not known).
+func (ix Interaction) WithTodoTitle(title string, todo wireids.TodoID) Interaction {
+	ix.SessionTitle, ix.Titles.Own, ix.Titles.SessionTodo = title, false, cmp.Or(todo, "unknown")
+	return ix
+}
+
+// InputTodos are the to-dos the card's tool input names by id, in no order.
+func (ix Interaction) InputTodos() (ids []wireids.TodoID) {
+	ix.editInput(func(id string) string { ids = append(ids, wireids.TodoID(id)); return id })
+	return ids
+}
+
+// WithInputTodos is ix with an empty string in its tool input for each to-do named does not name, and whether there was one. ix's
+// own input is not changed.
+func (ix Interaction) WithInputTodos(named func(id wireids.TodoID) bool) (_ Interaction, changed bool) {
+	input := ix.editInput(func(id string) string {
+		if named(wireids.TodoID(id)) {
+			return id
+		}
+		changed = true
+		return ""
+	})
+	if changed {
+		ix.ToolInput = input
+	}
+	return ix, changed
+}
+
+// editInput is the card's tool input with edit's answer in the place of each id of a to-do.
+func (ix Interaction) editInput(edit func(id string) string) json.RawMessage {
+	if !bytes.Contains(ix.ToolInput, []byte(`"todo_`)) { // the name of the field, or how an id begins
+		return ix.ToolInput
+	}
+	var input any
+	d := json.NewDecoder(bytes.NewReader(ix.ToolInput))
+	d.UseNumber()
+	if d.Decode(&input) != nil {
+		return ix.ToolInput
+	}
+	edited, err := json.Marshal(editTodoIDs("", input, edit))
+	if err != nil {
+		return ix.ToolInput
+	}
+	return edited
+}
+
+// editTodoIDs is v, the value of field key, with each to-do's id in it edited: what todo_id says, and what id, ids and todo_ids say
+// when it reads like one.
+func editTodoIDs(key string, v any, edit func(id string) string) any {
+	switch v := v.(type) {
+	case map[string]any:
+		for k := range v {
+			v[k] = editTodoIDs(k, v[k], edit)
+		}
+	case []any:
+		for i := range v {
+			v[i] = editTodoIDs(key, v[i], edit)
+		}
+	case string:
+		if v != "" && (key == "todo_id" || strings.HasPrefix(v, "todo_") && slices.Contains([]string{"id", "ids", "todo_ids"}, key)) {
+			return edit(v)
+		}
+	}
+	return v
+}
+
 type Interaction struct {
 	// CanAttachReceipt advertises a tool-result hook for this specific card.
 	CanAttachReceipt          bool            `json:"can_attach_receipt,omitempty"`
@@ -254,6 +348,8 @@ type Interaction struct {
 	SessionID    string `json:"session_id"`
 	SessionTitle string `json:"session_title,omitempty"`
 	TaskTitle    string `json:"task_title,omitempty"` // the task its agent works for (docs/assistant/unified-entry.md), set when sent to clients
+	// Titles says whose the two titles are, for the manager; it goes to the hub beside the card and to no client.
+	Titles CardTitles `json:"-"`
 	// TodoID is the manager-owned binding of this interaction's creation to a todo. It never follows a later
 	// session reassignment; empty on legacy interactions, whose answers cannot be attributed to a todo.
 	TodoID    wireids.TodoID `json:"todo_id,omitempty"`

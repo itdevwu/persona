@@ -608,6 +608,20 @@ func TestCursorExpiryBindingAndEviction(t *testing.T) {
 	}
 }
 
+// EndCursors ends the cursors given so far and no later ones. One of another query is told so as before.
+func TestEndCursors(t *testing.T) {
+	var i Index
+	i.EndCursors()
+	i.Replace("batch", []Item{testItem("a", 1), testItem("b", 2)})
+	first := mustQuery(t, &i, Options{Limit: 1})
+	i.EndCursors()
+	_, err := i.Query(Options{Cursor: first.NextCursor, Limit: 1})
+	requireCode(t, err, "cursor_expired")
+	_, err = i.Query(Options{Cursor: first.NextCursor, Limit: 1, Machine: "machine-a"})
+	requireCode(t, err, "invalid_query")
+	mustQuery(t, &i, Options{Cursor: mustQuery(t, &i, Options{Limit: 1}).NextCursor, Limit: 1})
+}
+
 func TestCacheBoundAndHistoricalReferences(t *testing.T) {
 	var i Index
 	i.Replace("batch", []Item{testItem("a", 1), testItem("b", 2)})

@@ -771,6 +771,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 		return nil
 	}
 	if old == c {
+		h.reported.told.ForgetOlder(toldHost{h}, c.ident.ID, c.listEpoch())
 		if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
 			go h.pushNodeFeatures(p.ID)
 		}
@@ -787,6 +788,7 @@ func (h *Hub) busAccept(ctx context.Context, c *busConn, p busPresence) error {
 }
 
 func (h *Hub) afterManagerConnected(ctx context.Context, c *busConn, p, prevPresence busPresence) {
+	h.reported.told.ForgetOlder(toldHost{h}, c.ident.ID, c.listEpoch())
 	if p.Role == bus.RoleManager && !slices.Equal(disabledNodeModules(prevPresence.Features), disabledNodeModules(p.Features)) {
 		go h.pushNodeFeatures(p.ID)
 	}
@@ -1010,6 +1012,7 @@ func (h *Hub) busEnded(c *busConn) {
 			h.busSeen(ctx, c.ident.ID, nil)
 			return
 		}
+		h.reported.told.Forget(toldHost{h}, c.ident.ID, c.listEpoch())
 		if h.bus.handover.IsHolding(c.ident.ID) {
 			return
 		}

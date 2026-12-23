@@ -25,7 +25,7 @@ func sessionReviewInteraction(e Review) proto.Interaction {
 	if e.EndedAt != nil {
 		created = *e.EndedAt
 	}
-	return codereview.BuildInteraction(assistantwire.SessionReviewCardInput{
+	ix := codereview.BuildInteraction(assistantwire.SessionReviewCardInput{
 		ID:                wireids.InteractionID(e.ID),
 		MachineID:         wireids.MachineID(e.MachineID),
 		SessionID:         wireids.SessionID(e.SessionID),
@@ -40,6 +40,7 @@ func sessionReviewInteraction(e Review) proto.Interaction {
 		BlockingCount:     e.BlockingCount,
 		CreatedAt:         created,
 	})
+	return ix.WithOwnTitle(ix.SessionTitle) // its session's label
 }
 
 // PendingCards adds to kept the cards of the reviews whose findings wait for the owner and have not expired, except

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/spacework"
 	"github.com/nwverse/persona/server/internal/assistant/task/rounds"
 	"github.com/nwverse/persona/server/internal/assistant/todo/timeline/history"
@@ -16,7 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -101,7 +101,7 @@ func (s *Service) todoRoundsHandler(w http.ResponseWriter, r *http.Request) {
 			if !s.extensionTaskAllowed(w, r, list[0].Todo, sessions) {
 				return
 			}
-		} else if !s.extensionTodoAllowed(ctx, w, id, &list[0].Todo, sessionsReadMap(sessions)) {
+		} else if !s.extensionTodoAllowed(ctx, w, id, &list[0].Todo, fleetinventory.BySession(sessions)) {
 			return
 		}
 	}
@@ -139,20 +139,7 @@ func (s *Service) conversationSpace(ctx context.Context, id string) (string, boo
 // its computer lists it (runSpace). Every link counts: one hidden space hides the ref however another reads (#35958);
 // the slice is always non-empty, and [0] is the deterministic representative for single-space consumers.
 func (s *Service) leaderSpaces(ctx context.Context, machine, sid string) ([]string, bool) {
-	s.todos.mu.RLock()
-	var cwd []string
-	kept := false
-	for _, t := range s.todos.todos {
-		for _, a := range t.Agents {
-			if a.MachineID == machine && a.SessionID == sid && a.Cwd != "" {
-				kept = true
-				if sp := identity.SpaceAt(a.Cwd); sp != "" {
-					cwd = append(cwd, sp)
-				}
-			}
-		}
-	}
-	s.todos.mu.RUnlock()
+	cwd, kept := s.sessionRuns(map[string]bool{sid: true}).LeaderDirs(machine, sid)
 	return spacework.LeaderSpaces(cwd, kept, func() (string, bool, error) {
 		list, err := s.todoRunSessions(ctx, machine, map[string]bool{sid: true})
 		if err != nil {
@@ -161,6 +148,20 @@ func (s *Service) leaderSpaces(ctx context.Context, machine, sid string) ([]stri
 		sp, found := spacework.RunSessionSpace(list, sid)
 		return sp, found, nil
 	})
+}
+
+// sessionRuns are the runs the to-dos keep of sessions, released, dismissed and done ones too.
+func (s *Service) sessionRuns(sessions map[string]bool) (runs spacework.Runs) {
+	s.todos.mu.RLock()
+	defer s.todos.mu.RUnlock()
+	for id, t := range s.todos.todos {
+		for _, a := range t.Agents {
+			if sessions[a.SessionID] {
+				runs.Add(a.SessionID, id, a.MachineID, a.Cwd)
+			}
+		}
+	}
+	return runs
 }
 
 // todoItemDetail is what GET /api/v1/todos/{id} answers beside to-do t's row raw, whose active runs' sessions are

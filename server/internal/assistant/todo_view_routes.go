@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
 	"github.com/nwverse/persona/server/internal/assistant/overviewoutline"
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
@@ -448,7 +449,7 @@ func (s *Service) todoViewRoutes() {
 			}
 			// Its runs' sessions as its view read them: the timeline asks no computer again.
 			item := todoItem{Todo: raw, TodoReconcileDetail: assistantwire.TodoReconcileDetail{TodoItemDetail: s.todoItemDetail(r.Context(), t.Todo, raw, sessions, ext)}}
-			if ext && !s.extensionTodoAllowed(r.Context(), w, id, &t.Todo, sessionsReadMap(sessions)) {
+			if ext && !s.extensionTodoAllowed(r.Context(), w, id, &t.Todo, fleetinventory.BySession(sessions)) {
 				return
 			}
 			if !ext {

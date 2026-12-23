@@ -1,14 +1,17 @@
 package hub
 
 import (
+	"encoding/json"
 	"net/http"
 	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -77,20 +80,7 @@ func (h *Hub) withoutSpaceSessions(r *http.Request, list []proto.Session) []prot
 	if !h.spacesHidden(r) {
 		return list
 	}
-	for i := range list {
-		if !spaceSession(&list[i]) {
-			continue
-		}
-		out := make([]proto.Session, i, len(list)-1)
-		copy(out, list[:i])
-		for j := i + 1; j < len(list); j++ {
-			if !spaceSession(&list[j]) {
-				out = append(out, list[j])
-			}
-		}
-		return out
-	}
-	return list
+	return sessionlist.WithoutSpaces(list)
 }
 
 // hiddenFromExtensions: an extension's token is not shown card ix (extsocket.HiddenFromExtensions).
@@ -224,4 +214,91 @@ func (h *Hub) publicSessionForControl(m *Machine, id string) bool {
 	s, ok := m.session(id)
 	return ok && !spaceSession(&s) && !s.HiddenByDirectory() && !s.IsDeleted() &&
 		!sessionHiddenByDeletion(s, h.deletedAt(m.cfg.ID))
+}
+
+// toldTo is what r's token reads of the to-dos on rows, cards and chats: about no to-do it may not be told of by name for an
+// extension's token (extsocket.ToldBook), nil for any other reader and for an extension of the user's own (ownerExtension), which
+// is shown every space.
+func (h *Hub) toldTo(r *http.Request) *extsocket.ToldView {
+	if !extensionToken(r) || h.ownerExtension(r) {
+		return nil
+	}
+	return h.reported.told.View(toldHost{h})
+}
+
+// toldHost is the hub as the book of what extensions may be told of asks it (extsocket.ToldHost).
+type toldHost struct{ h *Hub }
+
+func (t toldHost) Owner(machine string) (string, bool) {
+	m := t.h.localMachine(machine)
+	return t.h.machineOwner(machine), m != nil && m.cfg.ID == machine
+}
+
+func (t toldHost) Current(manager string, conn *byte) bool {
+	return conn == nil || t.h.busConnOf(manager).listEpoch() == conn
+}
+
+func (t toldHost) Rows(machine string) []proto.Session {
+	if m := t.h.localMachine(machine); m != nil {
+		return m.keptSessions()
+	}
+	return nil
+}
+
+func (t toldHost) Cards() []proto.Interaction { return t.h.pendingInteractions() }
+
+func (t toldHost) Sent(machine string) []sentSession {
+	t.h.sessionsMu.Lock()
+	defer t.h.sessionsMu.Unlock()
+	return t.h.sessionsSent[machine]
+}
+
+func (t toldHost) sockets() (out []*client) {
+	t.h.mu.Lock()
+	defer t.h.mu.Unlock()
+	for c := range t.h.clients {
+		if c.role == roleExtension && c.extSocket.Apart() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (t toldHost) SendSessions(machine string) {
+	h := t.h
+	h.sessionsMu.Lock()
+	defer h.sessionsMu.Unlock()
+	if m := h.localMachine(machine); m != nil && h.listCache.Enabled() {
+		h.reindexLocked(m)
+	}
+	rows, sent := h.sessionsSent[machine]
+	sockets := t.sockets()
+	if !sent || len(sockets) == 0 {
+		return
+	}
+	full := sessioncache.SessionsMessage(machine, rows)
+	var localized sessioncache.AttentionFrames
+	for _, c := range sockets {
+		c.queueProjected(localized.For(c.lang(), compat.ProjectJSON(full, c.canonical())))
+	}
+}
+
+func (t toldHost) EndCursors() { t.h.listCache.ToldIndex().EndCursors() }
+
+func (t toldHost) SendCard(ix proto.Interaction) {
+	t.h.bus.audience.broadcast.Lock() // in the order of what else is told of the card
+	defer t.h.bus.audience.broadcast.Unlock()
+	kept, pending := t.h.pendingInteraction(ix.ID)
+	frame, err := json.Marshal(proto.NewInteractionEvent(kept)) // the card as it is by now
+	if !pending || !kept.CreatedAt.Equal(ix.CreatedAt) || err != nil {
+		return
+	}
+	for _, c := range t.sockets() {
+		c.mu.Lock()
+		if (ix.Kind != proto.IxElicitation || c.meta.features["elicitation"]) &&
+			(ix.MirrorOf == "" || c.meta.features[featureApprovalMirrors] || c.urlFeatures[featureApprovalMirrors]) {
+			c.queueProjected(compat.ProjectJSON(i18n.ExtensionEvent(c.frameLangLocked(), frame), c.canonical()))
+		}
+		c.mu.Unlock()
+	}
 }

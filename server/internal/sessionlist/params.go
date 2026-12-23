@@ -471,6 +471,9 @@ func (i *Index) cursorSnapshot(o Options) (*snapshot, string, int, error) {
 	if s.binding != o.binding() {
 		return nil, "", 0, failure("invalid_query", "cursor does not match the query")
 	}
+	if s.ended {
+		return nil, "", 0, failure("cursor_expired", "cursor was ended by a change of what its reader may be told")
+	}
 	if parts.offset >= len(s.result.events) {
 		return nil, "", 0, failure("invalid_query", "cursor offset is outside its snapshot")
 	}

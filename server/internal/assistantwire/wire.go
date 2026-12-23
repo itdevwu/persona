@@ -84,6 +84,9 @@ type Hello struct {
 	// SessionsPatch: the hub takes incremental machine lists (EventFleetSessionsPatch, #24003). An older hub
 	// omits it, and the manager tells whole lists as before.
 	SessionsPatch bool `json:"sessions_patch,omitempty"`
+	// TodosTold: the hub leaves out of what an extension reads the to-dos a list does not name in TodosTold, and takes a patch of
+	// that field alone without touching the rows. An older hub never sends it; a manager then does not say which may be named.
+	TodosTold bool `json:"todos_told,omitempty"`
 	// ApprovalMirrors: the hub validates deterministic display copies, normalizes their actions to the authoritative
 	// interaction and withdraws them with it. An older hub omits this; the manager then sends only authoritative cards.
 	ApprovalMirrors bool `json:"approval_mirrors,omitempty"`

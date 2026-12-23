@@ -13,7 +13,6 @@ import (
 	todoview "github.com/nwverse/persona/server/internal/assistant/todo/projection"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
-	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/stoploss"
 )
@@ -72,7 +71,7 @@ func (h taskRoutesHost) ScopeTodo(fn http.HandlerFunc, allowed func(http.Respons
 
 func (h taskRoutesHost) ExtensionSeesTask(ctx context.Context, w http.ResponseWriter, id string) bool {
 	verdict, decided, err := h.s.extensionTodoVerdict(ctx, id, nil, nil)
-	return !writeTaskSubjectRefusal(w, verdict, decided, err, assistantwire.CodeTaskNotFound, i18n.Err("assistant-task_reads.not_found"))
+	return !taskRefusal().Refuse(w, !decided || verdict == todoHidden, verdict == todoUntold, err)
 }
 
 func (h taskRoutesHost) EnsureTodosLoaded(ctx context.Context) error {

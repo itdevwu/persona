@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 func (r *fleetReport) tagsKnown() bool {
@@ -176,7 +177,7 @@ func (s *Service) withTask(ix proto.Interaction) proto.Interaction {
 	l, ok := r.links[[2]string{ix.MachineID, ix.SessionID}]
 	r.mu.RUnlock()
 	if ok && l.Task {
-		ix.TaskTitle = l.Title
+		ix.TaskTitle, ix.Titles.TaskTodo = l.Title, wireids.TodoID(l.TodoID)
 	}
 	ix = s.resolveInteractionSessionTitleCached(ix)
 	ix.FoldedUnderMachineID, ix.FoldedUnder, ix.FoldedAs, ix.FoldedSide = s.foldedUnderWithMachine(ix.MachineID, ix.SessionID)

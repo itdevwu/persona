@@ -128,7 +128,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if partial {
-		writeTodoUntold(w)
+		taskRefusal().Refuse(w, false, true, nil)
 		return
 	}
 	routes.ServeListPage(w, r, page, snapshot)

@@ -21,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/buswire"
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -45,6 +46,7 @@ import (
 
 // fleetCache is what the manager last told of the interactions and the fleet.
 type fleetCache struct {
+	told         extsocket.ToldBook // the to-dos extensions may be told of by name, with a lock of its own (extension_private.go)
 	mu           sync.Mutex
 	interactions map[string]proto.Interaction
 	muted        map[string][]string                 // machine → its sessions whose pushes are off, as the manager said
@@ -102,6 +104,7 @@ func init() {
 			return
 		}
 		p.Interaction.Manager = c.managerID() // its manager's (ownership.go)
+		h.reported.told.KeepTitles(toldHost{h}, c.managerID(), []proto.Interaction{p.Interaction}, map[wireids.InteractionID]proto.CardTitles{wireids.InteractionID(p.Interaction.ID): p.Titles})
 		f := &h.reported
 		f.mu.Lock()
 		raised := true // a card the hub did not have, or a later occurrence under its id: not one told again
@@ -220,6 +223,7 @@ func init() {
 		if json.Unmarshal(params, &p) != nil {
 			return
 		}
+		h.reported.told.KeepTitles(toldHost{h}, c.managerID(), p.Interactions, p.Titles)
 		h.takeFleetInteractionsFrom(c.managerID(), p.Interactions)
 	})
 	handleBusEvent(assistantwire.EventFleetLive, func(h *Hub, c *busConn, params json.RawMessage) {

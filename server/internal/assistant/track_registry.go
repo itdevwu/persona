@@ -320,6 +320,7 @@ func (s *Service) invalidateTracks(slug, kind string) {
 		}
 	}
 	r.mu.Unlock()
+	s.fleet.told.RulesChanged(toldHost{s})
 }
 
 // trackEntryOf is the registered track slug, archived or not.

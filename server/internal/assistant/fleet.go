@@ -125,6 +125,7 @@ type fleetBook struct {
 	// the lists reach the hub in order.
 	sentMu  sync.Mutex
 	sent    sessionspatch.History
+	told    fleetinventory.ToldBook // the to-dos extensions may be told of by name (toldHost)
 	sidebar sidebar.Publisher
 	// views and archViews: the arrays the views of each list and of its archived rows told apart are decided in
 	// (fleet_views.go), under sentMu.

@@ -23,6 +23,17 @@ func fixture(t *testing.T, name string) string {
 	return string(b)
 }
 
+// A screen card has its session's own title, whatever the session is called by the time it is read.
+func TestAScreenCardHasItsSessionsOwnTitle(t *testing.T) {
+	ix := CleanTitle(Interaction("mac", proto.Session{SessionID: "s1", Title: "Plan a trip"}, "a screen", nil, time.Now()))
+	if ix.SessionTitle != "Plan a trip" || ix.Titles != (proto.CardTitles{Own: true}) {
+		t.Fatalf("%q of %+v", ix.SessionTitle, ix.Titles)
+	}
+	if lent := CleanTitle(ix.WithTodoTitle("Book a flight", "todo_1")); lent.Titles != (proto.CardTitles{SessionTodo: "todo_1"}) {
+		t.Fatalf("a title it was lent since is %+v", lent.Titles)
+	}
+}
+
 // #23309: a command whose start is above the read. The card leads with Claude Code's warning (only a command card shows
 // it on its own), then says the command is cut, in the reader's language, right above its last rows. What is compared
 // before a key is pressed (Rev, the node's) is the same in every language and with or without those words.

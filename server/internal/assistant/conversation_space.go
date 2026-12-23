@@ -96,6 +96,7 @@ func (s *Service) noteConversationSpaces(ctx context.Context, rows []db.Conversa
 		}
 	}
 	b.mu.Unlock()
+	s.fleet.told.Noted(toldHost{s}, fresh)
 	if written && durable {
 		s.invalidateSpaceCatalog()
 		s.adoptSpaceConversations(ctx, st, fresh)
@@ -297,6 +298,7 @@ func (s *Service) conversationSpacesListed(machine string, list []proto.Session)
 	start := !b.writing
 	b.writing = true
 	b.mu.Unlock()
+	s.fleet.told.Learned(toldHost{s}, rows)
 	if start {
 		go s.writeListedSpaces()
 	}

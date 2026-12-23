@@ -2,10 +2,12 @@ package extsocket_test
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
+	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/sessionlist"
 )
@@ -23,7 +25,7 @@ func (w fakeWorld) newState(manager string, scopes []string, spacesHidden bool) 
 			s, ok := w.sessions[[2]string{machine, sid}]
 			return ok, ok && sessionlist.SpaceSession(&s)
 		},
-		func(machine, sid string) bool { return w.subscribed[[2]string{machine, sid}] })
+		func(machine, sid string) bool { return w.subscribed[[2]string{machine, sid}] }, nil)
 }
 
 // TestExtensionSocketFramesAreProjected: an extension's socket sees its own manager's machines and visible
@@ -193,5 +195,58 @@ func TestExtensionSocketSessionsFrameManagerIsolation(t *testing.T) {
 	got := s.Frame([]byte(`{"type":"sessions","machine_id":"mb","sessions":[{"session_id":"b1","title":"B-SESSION"},{"session_id":"bh","title":"HEALTH-SESSION","space":"health"}]}`))
 	if got == nil || !containsSession(got, "b1") || containsSession(got, "bh") {
 		t.Fatalf("envelope-scoped own sessions frame projection = %s", got)
+	}
+}
+
+// onlyTold names the to-dos in it.
+type onlyTold map[string]bool
+
+func (o onlyTold) ToldRow(_ string, row proto.Session) (proto.Session, bool) {
+	if row.Todo == nil || o[row.Todo.ID] {
+		return row, false
+	}
+	row.Todo = nil
+	return row, true
+}
+
+func (o onlyTold) ToldCard(ix proto.Interaction) (proto.Interaction, bool) {
+	if ix.TodoID == "" || o[ix.TodoID.String()] {
+		return ix, false
+	}
+	ix.TodoID = ""
+	return ix, true
+}
+
+func (o onlyTold) ToldItems(items []proto.Item) ([]proto.Item, bool) {
+	return sessioncache.ToldItems(items, func(id string) bool { return o[id] })
+}
+
+// A frame about to-dos the extension may be told of is the one the apps get, byte for byte. Of any other it says nothing.
+func TestExtensionSocketFramesNameTheTodosItMayBeToldOf(t *testing.T) {
+	w := fakeWorld{owners: map[string]string{"mb": "assistant"}, sessions: map[[2]string]proto.Session{{"mb", "s1"}: {MachineID: "mb", SessionID: "s1", Cwd: "/work"}},
+		subscribed: map[[2]string]bool{{"mb", "s1"}: true}}
+	frames := map[string]string{
+		"a list":       `{"type":"sessions", "machine_id":"mb","sessions":[{"machine_id":"mb","session_id":"s1","cwd":"/work","todo":{"id":"todo_a1","title":"Count the chairs"}}]}`,
+		"a card":       `{"event_seq":7, "type":"interaction", "interaction":{"id":"ix1","machine_id":"mb","session_id":"s1","cwd":"/work","kind":"question","summary":"Now?","todo_id":"todo_a1"}}`,
+		"a transcript": `{"type":"items", "machine_id":"mb","session_id":"s1","items":[{"id":"1","role":"user","kind":"text","injected":{"kind":"task_notice","todo_id":"todo_a1","line":"Done"}},{"id":"2","role":"assistant","kind":"text","text":"ok"}]}`,
+	}
+	for name, frame := range frames {
+		read := func(told extsocket.TodosTold) string {
+			s := extsocket.New("assistant", []string{extwire.ScopeAgentsRead}, true, func(machine string) string { return w.owners[machine] },
+				func(machine, sid string) (bool, bool) { _, ok := w.sessions[[2]string{machine, sid}]; return ok, false },
+				func(machine, sid string) bool { return w.subscribed[[2]string{machine, sid}] }, told)
+			return string(s.Frame([]byte(frame)))
+		}
+		if got := read(onlyTold{"todo_a1": true}); got != frame {
+			t.Errorf("%s about a to-do it may be told of:\n got %s\nwant %s", name, got, frame)
+		}
+		if got := read(nil); got != frame {
+			t.Errorf("%s to an extension told of every to-do: %s", name, got)
+		}
+		if got := read(onlyTold{}); got == "" || strings.Contains(got, "todo_a1") || strings.Contains(got, "chairs") || !strings.Contains(got, `"s1"`) {
+			t.Errorf("%s about a to-do it may not be told of: %s", name, got)
+		} else if strings.Contains(frame, `"event_seq":7`) != strings.Contains(got, `"event_seq":7`) {
+			t.Errorf("%s without its place among the events, where a socket that comes back goes on: %s", name, got)
+		}
 	}
 }

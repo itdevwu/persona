@@ -24,7 +24,7 @@ func TestFleetSessionsPatchFallbacks(t *testing.T) {
 		}
 		return b
 	}
-	base, patch := patchFleetSessions(first, encode(first), nil)
+	base, patch := patchFleetSessions(first, encode(first), nil, false)
 	if base == nil || patch != nil {
 		t.Fatal("first list must set a base and go whole")
 	}
@@ -39,7 +39,7 @@ func TestFleetSessionsPatchFallbacks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			msg := assistantwire.FleetSessions{MachineID: "box", Sessions: tc.rows}
-			if saved, patch := patchFleetSessions(msg, encode(msg), base); saved != nil || patch != nil {
+			if saved, patch := patchFleetSessions(msg, encode(msg), base, false); saved != nil || patch != nil {
 				t.Fatal("unindexable list must go whole and cannot be a base")
 			}
 		})
@@ -50,7 +50,7 @@ func TestFleetSessionsPatchFallbacks(t *testing.T) {
 	for i := n; i < len(over); i++ {
 		over[i] = ' '
 	}
-	if saved, patch := patchFleetSessions(first, over, base); saved != nil || patch != nil {
+	if saved, patch := patchFleetSessions(first, over, base, false); saved != nil || patch != nil {
 		t.Fatal("a patch would bypass the whole list's bus limit")
 	}
 }

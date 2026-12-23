@@ -2,9 +2,58 @@ package fleetinventory
 
 import (
 	"cmp"
+	"slices"
 
+	"github.com/nwverse/persona/server/internal/assistant/spacework"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// SessionRuns gives the runs the to-dos keep of sessions.
+type SessionRuns func(sessions map[string]bool) spacework.Runs
+
+// CardsOn are the cards of pending raised on machine, card being each one's.
+func CardsOn[P any](machine string, pending map[string]P, card func(P) proto.Interaction) (cards []proto.Interaction) {
+	for _, p := range pending {
+		if ix := card(p); ix.MachineID == machine {
+			cards = append(cards, ix)
+		}
+	}
+	return cards
+}
+
+// CardTodos are the to-dos cards may name: each one's own, those its input names, the one its session's title is of, and those its
+// session was ever put on, one of which its task's title is of.
+func CardTodos(cards []proto.Interaction, of SessionRuns) (ids []string) {
+	if len(cards) == 0 {
+		return nil
+	}
+	sessions := map[string]bool{}
+	for _, ix := range cards {
+		sessions[ix.SessionID] = true
+	}
+	delete(sessions, "")
+	runs := of(sessions)
+	for _, ix := range cards {
+		ids = append(append(ids, ix.TodoID.String(), ix.Titles.SessionTodo.String()), runs.Todos(ix.SessionID)...)
+		for _, id := range ix.InputTodos() {
+			ids = append(ids, id.String())
+		}
+	}
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+	return slices.DeleteFunc(ids, func(id string) bool { return id == "" })
+}
+
+// TellCards are cards as the hub is told of them, with whose the titles of each are.
+func TellCards(cards []proto.Interaction) assistantwire.FleetInteractions {
+	titles := make(map[wireids.InteractionID]proto.CardTitles, len(cards))
+	for _, ix := range cards {
+		titles[wireids.InteractionID(ix.ID)] = ix.Titles
+	}
+	return assistantwire.FleetInteractions{Interactions: cards, Titles: titles}
+}
 
 // FileCards files pending cards (snap, unclaimed, as the hub holds them) under the sessions in want (by machine, the
 // session ids) whose task runs see them, for the task views alone (assistant todoRunCards): a card's own session, the

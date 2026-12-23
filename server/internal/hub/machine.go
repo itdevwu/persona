@@ -73,7 +73,7 @@ type Machine struct {
 	// fleetList is the patch base, before local changes such as the deleted-conversation overlay. Its lock orders
 	// acceptance of whole lists and patches across bus connections.
 	fleetListMu sync.Mutex
-	fleetList   fleetListBase
+	fleetList   sessioncache.FleetList
 	// archived are the archived rows the manager archivedBy tells apart from its list (fleet.archived, #6836), in the
 	// order told, and archivedAt each one's index by id. The apps never get them (Hub.shown leaves archived rows out);
 	// everything else that read the manager's list when they were in it reads them too (session, sessionList,

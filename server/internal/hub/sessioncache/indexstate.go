@@ -18,6 +18,8 @@ import (
 type indexState struct {
 	once      sync.Once
 	index     sessionlist.Index
+	told      sessionlist.Index // the rows as extensions read them (Told)
+	toldOn    bool
 	machines  map[string]bool
 	unaligned map[string]bool
 	crossFold CrossFoldBook
@@ -98,6 +100,7 @@ func (s *IndexState) MachineIDs() []string {
 // can re-index dependents before forgetting the parent. Caller holds sessionsMu.
 func (s *IndexState) DropMachine(mid string) {
 	s.index.RemoveSource(mid)
+	s.told.RemoveSource(mid)
 	delete(s.machines, mid)
 	delete(s.unaligned, mid)
 }

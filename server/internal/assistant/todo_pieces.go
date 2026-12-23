@@ -117,7 +117,7 @@ func (s *Service) checkPiecesForExtension(ctx context.Context, w http.ResponseWr
 	}
 	out, err := s.checkPiecesNow(id, p, verdicts)
 	if errors.Is(err, errPieceTargetUntold) {
-		writeTodoScopeRefusal(w, todoUntold, true, storeErr)
+		todoRefusal().Refuse(w, false, true, storeErr)
 		return db.TodoEdit{}, nil, true
 	}
 	if errors.Is(err, db.ErrTodoNotFound) {

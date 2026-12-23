@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
 
 // isGenericInteractionTitle reports whether title is empty or a generic placeholder
@@ -275,13 +276,13 @@ func (s *Service) cachedDirectionTitle(cfg Settings, sid string, stored shownTit
 	return name, machine, name != ""
 }
 
-// resolveInteractionLinkTitle resolves a non-generic linked todo/task title from ix.TaskTitle or s.fleet.rep.links.
-func (s *Service) resolveInteractionLinkTitle(ix proto.Interaction, allowNonTask bool) string {
+// resolveInteractionLinkTitle resolves a non-generic linked todo/task title from ix.TaskTitle or s.fleet.rep.links, and the to-do it is of.
+func (s *Service) resolveInteractionLinkTitle(ix proto.Interaction, allowNonTask bool) (string, wireids.TodoID) {
 	if cand := transcript.Title(ix.TaskTitle); !isGenericInteractionTitle(cand) {
-		return cand
+		return cand, ix.Titles.TaskTodo
 	}
 	if ix.MachineID == "" {
-		return ""
+		return "", ""
 	}
 	canonIx := s.canonical(ix.MachineID)
 	r := &s.fleet.rep
@@ -293,23 +294,27 @@ func (s *Service) resolveInteractionLinkTitle(ix proto.Interaction, allowNonTask
 	r.mu.RUnlock()
 	if ok && (l.Task || allowNonTask) {
 		if cand := transcript.Title(l.Title); !isGenericInteractionTitle(cand) {
-			return cand
+			return cand, wireids.TodoID(l.TodoID)
 		}
 	}
-	return ""
+	return "", ""
 }
 
 // resolveInteractionSessionTitleCached is the pure in-memory hot-path resolver used by withTask:
 // zero DB, zero hub RPC, zero map cloning, nil-hub safe, and fail-closed when space or main identity cannot be verified.
 func (s *Service) resolveInteractionSessionTitleCached(ix proto.Interaction) proto.Interaction {
-	if s == nil || ix.SessionID == "" || ix.MirrorOf != "" {
+	if s == nil || ix.MirrorOf != "" {
 		return ix
+	}
+	if ix.SessionID == "" {
+		return ix.WithOwnTitle(ix.SessionTitle) // on no to-do, so not a to-do's
 	}
 	cleaned := transcript.Title(ix.SessionTitle)
 	if !isGenericInteractionTitle(cleaned) {
 		ix.SessionTitle = cleaned
 		return ix
 	}
+	ix = ix.WithOwnTitle(ix.SessionTitle) // it names nothing, until it is given a to-do's
 	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix
 	}
@@ -338,28 +343,25 @@ func (s *Service) resolveInteractionSessionTitleCached(ix proto.Interaction) pro
 		if name, dirMachine, ok := s.cachedDirectionTitle(cfg, ix.SessionID, stored, hasStored); ok &&
 			s.interactionSameMachine(ix.MachineID, dirMachine, cfg.MachineID) {
 			if cand := transcript.Title(name); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix
+				return ix.WithOwnTitle(cand)
 			}
 		}
 		// 2. Stored conversation title from loaded in-memory titles.
 		if hasStored && s.interactionSameMachine(ix.MachineID, stored.machine, cfg.MachineID) {
 			if cand := transcript.Title(stored.title); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix
+				return ix.WithOwnTitle(cand)
 			}
 		}
 		// 3. Live node session title (non-main only).
 		if hasSess {
 			if cand := transcript.Title(sess.Title); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix
+				return ix.WithOwnTitle(cand)
 			}
 		}
 	}
 	// 4. Linked todo/task title (task titles already live on wire; non-task links require verified local space).
-	if cand := s.resolveInteractionLinkTitle(ix, !isMain && mainChecked && localSpaceKnown); cand != "" {
-		ix.SessionTitle = cand
+	if cand, todo := s.resolveInteractionLinkTitle(ix, !isMain && mainChecked && localSpaceKnown); cand != "" {
+		return ix.WithTodoTitle(cand, todo)
 	}
 	return ix
 }
@@ -384,7 +386,7 @@ func (s *Service) resolveAskUserSessionTitle(ctx context.Context, ix proto.Inter
 	mainChecked := hasCfg || !s.interactionSessionIsAssistant(resolved.MachineID, sess)
 	if !isMain && mainChecked {
 		if cand := transcript.Title(sess.Title); !isGenericInteractionTitle(cand) {
-			resolved.SessionTitle = cand
+			resolved = resolved.WithOwnTitle(cand)
 		}
 	}
 	return resolved
@@ -396,9 +398,13 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 	}
 	cleaned := transcript.Title(ix.SessionTitle)
 	if !isGenericInteractionTitle(cleaned) {
+		if ix.Titles.SessionTodo == "" { // as it came from its node or from the tool that asks
+			return ix.WithOwnTitle(cleaned), false
+		}
 		ix.SessionTitle = cleaned
 		return ix, false
 	}
+	ix = ix.WithOwnTitle(ix.SessionTitle)
 	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix, true
 	}
@@ -468,8 +474,7 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 					if d := s.directionOf(ix.SessionID); (d == nil || d.Outside == nil) &&
 						s.interactionSameMachine(ix.MachineID, s.directionMachine(ctx, cfg, ix.SessionID), cfg.MachineID) {
 						if cand := transcript.Title(name); !isGenericInteractionTitle(cand) {
-							ix.SessionTitle = cand
-							return ix, false
+							return ix.WithOwnTitle(cand), false
 						}
 					}
 				}
@@ -478,27 +483,24 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 		// 2. Stored conversation title for the same session and machine.
 		if t, ok := loadTitles()[ix.SessionID]; ok && s.interactionSameMachine(ix.MachineID, t.machine, cfg.MachineID) {
 			if cand := transcript.Title(t.title); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix, false
+				return ix.WithOwnTitle(cand), false
 			}
 		}
 		// 3. Live node session title (non-main sessions only; main's raw first message is never its title).
 		if hasSess {
 			if cand := transcript.Title(sess.Title); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix, false
+				return ix.WithOwnTitle(cand), false
 			}
 		}
 		if hasExtraSess {
 			if cand := transcript.Title(extraSess.Title); !isGenericInteractionTitle(cand) {
-				ix.SessionTitle = cand
-				return ix, false
+				return ix.WithOwnTitle(cand), false
 			}
 		}
 	}
 	// 4. Linked todo / task title for this exact session.
-	if cand := s.resolveInteractionLinkTitle(ix, !isMain && mainChecked && spaceVerified); cand != "" {
-		ix.SessionTitle = cand
+	if cand, todo := s.resolveInteractionLinkTitle(ix, !isMain && mainChecked && spaceVerified); cand != "" {
+		return ix.WithTodoTitle(cand, todo), false
 	}
 	return ix, false
 }

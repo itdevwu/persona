@@ -242,6 +242,7 @@ func (h *Hub) machineHandedOver(mid, to string) {
 	defer h.pinsChanged()
 	defer h.deletedSessionsChanged()
 	if m := h.localMachine(mid); m != nil {
+		defer h.reported.told.Drop(toldHost{h}, m.cfg.ID)()
 		why := i18n.Localize(errAssistantOffline, h.userLang())
 		m.mu.Lock()
 		m.owner = to

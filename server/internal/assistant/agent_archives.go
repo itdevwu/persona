@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/archiveread"
+	"github.com/nwverse/persona/server/internal/assistant/fleetinventory"
 	"github.com/nwverse/persona/server/internal/assistant/idleclose"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -384,6 +385,7 @@ func (svc *Service) listArchivedSessions(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
+	out = fleetinventory.ReadBy(ext && !readerGrant(ctx).Owner, out, func(ids []string) map[string]bool { return svc.todosHidden(ctx, ids, nil) })
 	idleclose.SortArchivedSessions(out, runtimeListID)
 	apierr.WriteJSON(w, map[string]any{"sessions": out})
 }
