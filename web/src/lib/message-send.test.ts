@@ -448,4 +448,63 @@ describe("per-message hub feedback", () => {
     vi.advanceTimersByTime(60_000);
     expect(messageFeedback("example", "chat", "img-only-2")).toBe("");
   });
+  it("rejects candidate items carrying a different client_msg_id during untagged echo matching", () => {
+    observeMessageItems("example", "chat", [{ id: "prev", seq: 20, role: "assistant", kind: "text", text: "Prior reply" }]);
+    const imgFlight = beginMessageSend("example", "chat", "my-img", "", { hasImages: true });
+    const textFlight = beginMessageSend("example", "chat", "my-text", "Same prompt");
+    imgFlight.finish("delivered");
+    textFlight.finish("delivered");
+
+    observeMessageItems("example", "chat", [
+      { id: "other-pic", seq: 21, role: "user", kind: "image", client_msg_id: "other-img", image: { mime: "image/png", lazy: true } },
+      { id: "other-txt", seq: 22, role: "user", kind: "text", client_msg_id: "other-text", text: "Same prompt" },
+      { id: "other-reply", seq: 23, role: "assistant", kind: "text", text: "Reply to other messages" },
+    ]);
+    expect(imgFlight.echoed()).toBe(false);
+    expect(textFlight.echoed()).toBe(false);
+    expect(messageFeedback("example", "chat", "my-img")).toBe("processing");
+    expect(messageFeedback("example", "chat", "my-text")).toBe("processing");
+  });
+  it("claims each untagged candidate item at most once across concurrent flights", () => {
+    observeMessageItems("example", "chat", [{ id: "prev", seq: 30, role: "assistant", kind: "text", text: "Prior reply" }]);
+    const imgA = beginMessageSend("example", "chat", "img-a", "", { hasImages: true });
+    const imgB = beginMessageSend("example", "chat", "img-b", "", { hasImages: true });
+    imgA.finish("delivered");
+    imgB.finish("delivered");
+
+    // One untagged image echo arrives: only imgA claims it; imgB stays un-echoed.
+    observeMessageItems("example", "chat", [
+      { id: "u-img-1", seq: 31, role: "user", kind: "image", image: { mime: "image/png", lazy: true } },
+    ]);
+    expect(imgA.echoed()).toBe(true);
+    expect(imgB.echoed()).toBe(false);
+
+    // Assistant reply settles imgA; imgB must still not claim u-img-1 after imgA ends.
+    observeMessageItems("example", "chat", [
+      { id: "u-img-1", seq: 31, role: "user", kind: "image", image: { mime: "image/png", lazy: true } },
+      { id: "a-img-1", seq: 32, role: "assistant", kind: "text", text: "Handled first image" },
+    ]);
+    expect(messageFeedback("example", "chat", "img-a")).toBe("");
+    expect(imgB.echoed()).toBe(false);
+    expect(messageFeedback("example", "chat", "img-b")).toBe("processing");
+
+    // Second untagged image echo arrives and claims imgB.
+    observeMessageItems("example", "chat", [
+      { id: "u-img-1", seq: 31, role: "user", kind: "image", image: { mime: "image/png", lazy: true } },
+      { id: "a-img-1", seq: 32, role: "assistant", kind: "text", text: "Handled first image" },
+      { id: "u-img-2", seq: 33, role: "user", kind: "image", image: { mime: "image/png", lazy: true } },
+    ]);
+    expect(imgB.echoed()).toBe(true);
+
+    // Same single-claim guarantee for concurrent identical text prompts.
+    const txtA = beginMessageSend("example", "chat", "txt-a", "Continue");
+    const txtB = beginMessageSend("example", "chat", "txt-b", "Continue");
+    txtA.finish("delivered");
+    txtB.finish("delivered");
+    observeMessageItems("example", "chat", [
+      { id: "u-txt-1", seq: 34, role: "user", kind: "text", text: "Continue" },
+    ]);
+    expect(txtA.echoed()).toBe(true);
+    expect(txtB.echoed()).toBe(false);
+  });
 });

@@ -1453,7 +1453,7 @@ describe("messages kept across a reload", () => {
   it.each([
     { label: "302 redirect", reply: () => new Response(null, { status: 302 }) },
     { label: "511 HTML auth refusal", reply: () => new Response("<html>sign in</html>", { status: 511, headers: { "Content-Type": "text/html" } }) },
-  ])("does not persist a red failed outbox bubble across reload on edge auth $label", async ({ reply }) => {
+  ])("recovers plain text to draft without persisting a red failed outbox bubble on edge auth $label", async ({ reply }) => {
     setPairedToken("test");
     vi.mocked(reloadForSignIn).mockClear();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply()));
@@ -1463,13 +1463,71 @@ describe("messages kept across a reload", () => {
     expect(toast).toHaveBeenCalledWith(t("lib-api.edge_auth_expired"), "error");
     expect(outbox()["m/s"] ?? []).toEqual([]);
     expect([...store.keys()].filter((k) => k.startsWith("outbox-msg:m/s/"))).toEqual([]);
+    expect(store.get("draft:m/s")).toBe("check status after login");
 
     reload();
     restoreOutbox("m", "s");
     expect(outbox()["m/s"]).toBeUndefined();
+    expect(store.get("draft:m/s")).toBe("check status after login");
   });
 
-  it("drops pre-saved outgoing entries when keepFailed or keepOutgoing receives edge_auth_required", () => {
+  it.each([
+    { label: "302 redirect", reply: () => new Response(null, { status: 302 }) },
+    { label: "511 HTML auth refusal", reply: () => new Response("<html>sign in</html>", { status: 511, headers: { "Content-Type": "text/html" } }) },
+  ])("preserves an existing failed bubble when retryOutbox hits edge auth $label", async ({ reply }) => {
+    setPairedToken("test");
+    keepFailed(
+      "m",
+      "s",
+      { id: "prior-failed", text: "Long failed message that must not vanish on retry", images: [], at: Date.now() },
+      new ApiError(409, "input draft present", { code: "input_draft", clearable: "stale input", delivered: "none" }),
+    );
+    const before = outbox()["m/s"]?.[0];
+    expect(before).toMatchObject({ id: "prior-failed", state: "failed", clearable: "stale input", newId: true });
+
+    vi.mocked(reloadForSignIn).mockClear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(reply()));
+    const ok = await retryOutbox("m", "s", "prior-failed", "stale input");
+    expect(ok).toBe(false);
+    expect(reloadForSignIn).toHaveBeenCalledOnce();
+    expect(toast).toHaveBeenCalledWith(t("lib-api.edge_auth_expired"), "error");
+    const after = outbox()["m/s"]?.[0];
+    expect(after).toMatchObject({
+      text: "Long failed message that must not vanish on retry",
+      state: "failed",
+      code: "input_draft",
+      clearable: "stale input",
+    });
+
+    reload();
+    restoreOutbox("m", "s");
+    expect(outbox()["m/s"]).toMatchObject([
+      {
+        text: "Long failed message that must not vanish on retry",
+        state: "failed",
+        code: "input_draft",
+        clearable: "stale input",
+      },
+    ]);
+  });
+
+  it("keeps a structured handoff retryable across reload instead of dropping context on edge auth", async () => {
+    setPairedToken("test");
+    vi.mocked(reloadForSignIn).mockClear();
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValueOnce(new Response(null, { status: 302 })));
+    const payload = '<persona-context kind="inbox" title="Quarterly review">Detailed notes</persona-context>\n\nSummarize the key blockers';
+    const ok = await sendToSession("m", "s", { text: payload });
+    expect(ok).toBe(false);
+    expect(reloadForSignIn).toHaveBeenCalledOnce();
+    expect(outbox()["m/s"]).toMatchObject([{ text: payload, state: "failed", code: "edge_auth_required", newId: false }]);
+    expect(store.get("draft:m/s")).toBeUndefined();
+
+    reload();
+    restoreOutbox("m", "s");
+    expect(outbox()["m/s"]).toMatchObject([{ text: payload, state: "failed", code: "edge_auth_required" }]);
+  });
+
+  it("recovers plain text to draft and drops pre-saved outgoing entry when keepFailed receives edge_auth_required", () => {
     const key = "m/s";
     keepOutgoing(key, { id: "edge-1", text: "draft words", images: [], at: Date.now(), state: "sending" });
     expect(store.has("outbox-msg:m/s/edge-1")).toBe(true);
@@ -1477,9 +1535,7 @@ describe("messages kept across a reload", () => {
     keepFailed("m", "s", { id: "edge-1", text: "draft words", images: [], at: Date.now() }, new ApiError(302, t("lib-api.edge_auth_expired"), { code: "edge_auth_required", reloading: true }, false));
     expect(outbox()[key] ?? []).toEqual([]);
     expect(store.has("outbox-msg:m/s/edge-1")).toBe(false);
-
-    keepOutgoing(key, { id: "edge-2", text: "never persist", images: [], at: Date.now(), state: "failed", code: "edge_auth_required" });
-    expect(store.has("outbox-msg:m/s/edge-2")).toBe(false);
+    expect(store.get("draft:m/s")).toBe("draft words");
   });
 });
 

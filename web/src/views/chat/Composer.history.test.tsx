@@ -174,4 +174,40 @@ describe("composer sent history", () => {
     autosave();
     expect(saved()).toBe("Please try again");
   });
+
+  it("keeps collapsed pasted blocks together with typed text in localStorage across edge-auth rejection and pagehide", async () => {
+    onSend.mockImplementationOnce(async ({ text }) => {
+      // Mirrors ChatView's edge-auth catch: persist full unsent text immediately and return false.
+      localStorage.setItem(`draft:${key}`, text);
+      return false;
+    });
+    mount();
+    type("Check these error lines");
+    await act(async () => { addComposerPasted(key, "Collapsed long pasted output"); });
+
+    await act(async () => send().click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({
+      text: "Collapsed long pasted output\n\nCheck these error lines",
+      images: [],
+    });
+    expect(field().value).toBe("Check these error lines");
+    expect(getComposerPasted(key).map((block) => block.text)).toEqual(["Collapsed long pasted output"]);
+
+    // Firing pagehide immediately (as reloadForSignIn triggers) must not overwrite localStorage with typed-only text.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines");
+
+    // Even after a later edit debounces to typed-only storage, a subsequent pagehide still folds the pasted block back in.
+    type("Check these error lines now");
+    autosave();
+    expect(saved()).toBe("Check these error lines now");
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines now");
+
+    // Unmounting after pagehide (simulated reload teardown) must not revert the persisted merged draft.
+    act(() => root.unmount());
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines now");
+    for (const block of getComposerPasted(key)) removeComposerPasted(key, block.id);
+    root = createRoot(host);
+  });
 });

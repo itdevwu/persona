@@ -7,7 +7,7 @@ import { conversationDeleted, conversationKeyDeleted, onConversationDeleted } fr
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, ApiError, credentialOwner, errorText, getToken, isEdgeAuthError, isWriteBlockedByCompat, onCredentialChange, sessionPath } from "./api";
-import { EDGE_AUTH_ERROR_CODE } from "./edge-auth";
+import { recoverUnsentDraft } from "./drafts";
 import { conversationKey } from "./assistant-chat";
 import { showLauncherNote } from "./assistant-start";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
@@ -320,16 +320,26 @@ function failedWith(err: unknown): FailureDetails & Pick<OutboxEntry, "state" | 
   };
 }
 
+/** Recover a plain-text message back into the conversation's draft before dropping an outbox entry on edge auth expiry.
+ *  Returns false when the message carries structured contexts, attached files, or images that a plain draft would lose. */
+function recoverEdgeAuthToDraft(key: string, entry: Pick<OutboxEntry, "text" | "images">): boolean {
+  if (entry.images.length > 0) return false;
+  const parsed = parseUserText(entry.text);
+  if (parsed.contexts.length > 0 || parsed.files.length > 0 || parsed.photos.length > 0 || parsed.side) return false;
+  if (!parsed.text.trim()) return false;
+  return recoverUnsentDraft(key, parsed.text);
+}
+
 /** A message this conversation's own composer sent that did not go (ChatView): from now on a failed bubble here, with
  *  why, "Retry" and "Delete", where it was sent; the box stays empty (#1122). */
 export function keepFailed(mid: string, sid: string, sent: Pick<OutboxEntry, "id" | "text" | "images" | "at" | "launcher" | "model" | "editGroupId" | "reuseImagesFromItemId" | "afterRewind">, err: unknown) {
   const key = outboxKey(mid, sid);
-  if (isEdgeAuthError(err)) {
+  if (isEdgeAuthError(err) && recoverEdgeAuthToDraft(key, sent)) {
     write(key, list(key).filter((e) => e.id !== sent.id));
     forgetOutgoing(key, sent.id);
     return;
   }
-  write(key, [...list(key).filter((e) => e.id !== sent.id), { ...sent, ...failedWith(err) }]);
+  write(key, [...list(key).filter((e) => e.id !== sent.id), { ...sent, ...failedWith(err), ...(isEdgeAuthError(err) ? { newId: false } : {}) }]);
 }
 
 // ── one conversation's sends, in order ──────────────────
@@ -379,10 +389,6 @@ const lastRestore = new Map<string, { revision: number; entries: OutboxEntry[] |
  *  only as long as the page. */
 export function keepOutgoing(key: string, e: Outgoing) {
   if (conversationKeyDeleted(key)) return;
-  if (e.state === "failed" && e.code === EDGE_AUTH_ERROR_CODE) {
-    forgetOutgoing(key, e.id);
-    return;
-  }
   keptRevision++;
   const hasText = Boolean(e.text.trim());
   const hasImages = e.images.length > 0;
@@ -576,7 +582,7 @@ export function relayNotice(reply?: DeliveryReply): string | undefined {
   return undefined;
 }
 
-async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0 })): Promise<boolean> {
+async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: string, flight = beginMessageSend(mid, sid, e.id, e.text, { hasImages: e.images.length > 0 }), previous?: OutboxEntry): Promise<boolean> {
   const key = outboxKey(mid, sid);
   try {
     // stays sending through a gap (a hub restart); the client_msg_id is the op id
@@ -619,8 +625,17 @@ async function deliver(mid: string, sid: string, e: OutboxEntry, clearDraft?: st
     if (flight.current() && flight.echoed()) return true;
     if (isEdgeAuthError(err)) {
       if (flight.current()) flight.finish("failed");
-      write(key, list(key).filter((x) => x.id !== e.id));
-      forgetOutgoing(key, e.id);
+      if (previous) {
+        // Retrying an existing failed bubble must never delete its text or retry state on edge sign-in expiry.
+        const restored: OutboxEntry = { ...previous, id: e.id, newId: e.id === previous.id ? previous.newId : false };
+        write(key, list(key).map((x) => (x.id === e.id ? restored : x)));
+      } else if (recoverEdgeAuthToDraft(key, e)) {
+        write(key, list(key).filter((x) => x.id !== e.id));
+        forgetOutgoing(key, e.id);
+      } else {
+        // Structured handoff or attachment payload that a plain text draft would lose: keep it retryable across sign-in.
+        update(key, e.id, { ...failedWith(err), newId: false });
+      }
       toast(failureText(err), "error");
       return false;
     }
@@ -872,7 +887,7 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0 });
   noteWritten(next.id, next.at);
   write(key, list(key).map((x) => (x.id === id ? next : x)));
-  return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight) };
+  return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight, e) };
 }
 
 /** Drops one message from the conversation's outbox, and its copy kept for reloads; nothing is sent. A failed one is

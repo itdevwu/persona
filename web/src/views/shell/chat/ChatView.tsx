@@ -62,7 +62,7 @@ import { claimRestore, noteOwnSend, withdrawnOwnSend } from "../../../lib/own-se
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../../lib/assistant-chat";
 import { splitSkillDraft } from "../../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../../lib/todos";
-import { sendDraft, storeDraft, storedPageDraft, type CommentImagePicker } from "../../../lib/drafts";
+import { sendDraft, storeDraft, storedPageDraft, withUnsent, type CommentImagePicker } from "../../../lib/drafts";
 import { backgroundSource, projectChatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, savedReply, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../../lib/turns";
 import { collectBlockedReviewIds } from "../../../lib/internal-card-review";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../../lib/background-fold";
@@ -2802,7 +2802,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         if (isEdgeAuthError(e)) {
           forgetOutgoing(key, id);
           const recovered = parseUserText(out.text).text;
-          if (recovered.trim() && !storedPageDraft(draftKey).trim()) storeDraft(draftKey, recovered);
+          if (recovered.trim()) {
+            const existing = storedPageDraft(draftKey);
+            storeDraft(draftKey, existing.trim() ? withUnsent(existing, recovered) : recovered);
+          }
           toast(errorText(e), "error");
           return false;
         }

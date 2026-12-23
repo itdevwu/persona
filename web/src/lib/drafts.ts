@@ -595,6 +595,19 @@ export function sendDraft(key: string, e: DraftEvent): boolean {
   return true;
 }
 
+/** Restores an unsent plain-text message to the conversation's draft and persists it immediately so a pending
+ *  page reload (such as edge sign-in expiry) cannot drop it before a mounted composer debounces. */
+export function recoverUnsentDraft(key: string, text: string): boolean {
+  if (conversationKeyDeleted(key) || !text.trim()) return false;
+  const ls = listeners.get(key);
+  if (ls?.size) {
+    storeDraft(key, withUnsent(storedPageDraft(key), text));
+    ls.forEach((l) => l({ type: "unsent", text }));
+    return true;
+  }
+  return sendDraft(key, { type: "unsent", text });
+}
+
 onConversationDeleted((mid, sid) => {
   const key = `${mid}/${sid}`;
   try { storeDraft(key, ""); } catch { /* Storage can be unavailable. */ }

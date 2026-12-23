@@ -28,6 +28,7 @@ interface Flight {
 }
 const observed = new Map<string, { scope: string; mid: string; sid: string; seq: number; done: boolean; wentIn?: boolean }>();
 const pages = new Map<string, { scope: string; seq: number }>();
+const claimedInputs = new Map<string, { scope: string; by: Map<string, string> }>();
 const flights = new Map<string, Flight>();
 // Pending requests are not a UI cache: eviction must not cancel dispatch or discard its HTTP result.
 const requests = new Map<string, Flight>();
@@ -266,8 +267,10 @@ export function useMessageFeedbackDelivered(mid: string, sid: string, id?: strin
   return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedbackDelivered(mid, sid, id, exclude), () => false);
 }
 const ATTACHED_IMAGE_RE = /<attached_images>[\s\S]*?<\/attached_images>|\[Image #\d+\]/;
+const itemClaimKey = (item: Item) => (item.id ? `id:${item.id}` : `seq:${item.seq}`);
 function matchesUntaggedInput(e: Flight, item: Item): boolean {
   if (e.baseSeq === undefined || item.seq <= e.baseSeq) return false;
+  if (item.client_msg_id && item.client_msg_id !== e.id) return false;
   if (item.role !== "user" || item.queued || item.withdrawn || item.injected || item.source || item.from) return false;
   if (e.hasImages) {
     if (item.kind === "image") return true;
@@ -292,7 +295,15 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
   }
   pages.set(pageKey, { scope: owner, seq });
   if (pages.size > 128) pages.delete(pages.keys().next().value!);
+  let claimedPage = claimedInputs.get(pageKey);
+  if (!claimedPage || claimedPage.scope !== owner) {
+    claimedPage = { scope: owner, by: new Map() };
+    claimedInputs.set(pageKey, claimedPage);
+    if (claimedInputs.size > 128) claimedInputs.delete(claimedInputs.keys().next().value!);
+  }
+  const pageClaims = claimedPage.by;
   for (const item of items) if (item.client_msg_id) {
+    pageClaims.set(itemClaimKey(item), item.client_msg_id);
     const id = key(mid, sid, item.client_msg_id);
     const known = scopedObservation(id, owner);
     // a message Claude Code took back (#24231) is over: nothing processes it, and no later receipt opens it again
@@ -306,7 +317,12 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
   let changed = false;
   for (const e of flights.values()) {
     if (!current(e) || e.mid !== mid || e.sid !== sid || !e.feedback) continue;
-    const input = items.find((i) => matchesUntaggedInput(e, i));
+    const input = items.find((i) => pageClaims.get(itemClaimKey(i)) === e.id)
+      ?? items.find((i) => !pageClaims.has(itemClaimKey(i)) && matchesUntaggedInput(e, i));
+    if (input) {
+      pageClaims.set(itemClaimKey(input), e.id);
+      while (pageClaims.size > 256) pageClaims.delete(pageClaims.keys().next().value!);
+    }
     if (input && !e.echoed) {
       e.echoed = true;
       e.handoff = false;
@@ -322,13 +338,14 @@ export function observeMessageItems(mid: string, sid: string, items: Item[]) {
       changed = true;
     }
   }
+  while (pageClaims.size > 256) pageClaims.delete(pageClaims.keys().next().value!);
   if (changed) publish();
 }
 /** Whether this page has seen the message go in: its line in the transcript, or for one still queued, the work after it. */
 export const messageWentIn = (mid: string, sid: string, id: string): boolean => scopedObservation(key(mid, sid, id))?.wentIn === true;
 export function resetMessageFeedback() {
   managerGeneration++; requests.clear();
-  observed.clear(); pages.clear();
+  observed.clear(); pages.clear(); claimedInputs.clear();
   for (const e of flights.values()) clearTimeout(e.timer);
   flights.clear();
   publish();
@@ -370,6 +387,7 @@ function handoffAuthority() {
 }
 
 onConversationDeleted((mid, sid) => {
+  claimedInputs.delete(key(mid, sid, ""));
   for (const [k, flight] of new Map([...flights, ...requests])) {
     if (flight.mid !== mid || flight.sid !== sid) continue;
     flight.retired = true;

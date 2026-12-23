@@ -57,9 +57,9 @@ import {
   type Attachment,
 } from "../../../lib/composer-images";
 import { hasImageDraft } from "../../../lib/composer-images-index";
-import { addComposerPasted, getComposerPasted, moveComposerPasted, removeComposerPasted, takeComposerPasted, useComposerPasted } from "../../../lib/composer-pasted";
+import { addComposerPasted, getComposerPasted, moveComposerPasted, removeComposerPasted, takeComposerPasted, useComposerPasted, type PastedBlock } from "../../../lib/composer-pasted";
 import { activateComposer, addContext, getContexts, moveContexts, newContext, registerComposer, removeContext, useContexts, withContexts, type ContextRef, type ComposerHandle } from "../../../lib/links";
-import { addQuote, getQuotes, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
+import { addQuote, getQuotes, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, storedPageDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
 import { mentionAt, type MentionToken } from "../../../lib/mentions";
 import { skillContext, skillDraft, splitSkillDraft } from "../../../lib/skill-mentions";
 import { contextXML } from "../../../lib/context-xml";
@@ -564,6 +564,9 @@ function ComposerBody({
     const shown = draftNow.current;
     const previous = history.previousDraft(shown);
     const kept = previous === undefined ? shown : restoreSkills(previous);
+    const next = joinDrafts(value, kept);
+    draftNow.current = next;
+    unsaved.current = { key: draftKey, text: skillDraft(getContexts(draftKey), writeInlineDraft(next)), current: canWriteDraft };
     setDraft((cur) => joinDrafts(value, cur === shown ? kept : cur));
   };
   useEffect(() => {
@@ -687,15 +690,38 @@ function ComposerBody({
   // backgrounded or the screen locked — mobile WebViews often skip pagehide there), so the last words typed before
   // switching are not lost (#4591).
   const unsaved = useRef<{ key: string; text: string; current: () => boolean } | null>(null);
+  const pastedFlushed = useRef<{ key: string; hiddenOnly: boolean } | null>(null);
   const saveDraft = useCallback(() => {
     const u = unsaved.current;
     if (!u) return;
     unsaved.current = null;
     if (u.current()) {
+      pastedFlushed.current = null;
       storeDraft(u.key, u.text);
       if (persistedDraft.current?.key === u.key) persistedDraft.current = { key: u.key, text: u.text };
     }
   }, []);
+  const flushForHide = useCallback((hiddenOnly: boolean) => {
+    const pasted = editingPrompt || recallRef.current ? [] : getComposerPasted(draftKey);
+    if (!pasted.length) {
+      saveDraft();
+      return;
+    }
+    if (!canWriteDraft()) return;
+    const u = unsaved.current;
+    unsaved.current = null;
+    const base = u && u.key === draftKey ? u.text : storedTextRef.current;
+    const split = splitSkillDraft(base);
+    const body = readInlineDraft(split.text);
+    const hasBody = editorText(body).trim().length > 0;
+    const merged = skillDraft(
+      split.skills,
+      writeInlineDraft(joinInline([pasted.map((b: PastedBlock) => b.text).join("\n\n")], hasBody ? ["\n\n"] : [], hasBody ? body : [])),
+    );
+    storeDraft(draftKey, merged);
+    if (persistedDraft.current?.key === draftKey) persistedDraft.current = { key: draftKey, text: merged };
+    pastedFlushed.current = { key: draftKey, hiddenOnly };
+  }, [draftKey, editingPrompt, canWriteDraft, saveDraft]);
   // The render that moves the box to another conversation still holds the old words: they are not that one's draft
   // (the box reads its own next, and this runs again if it differs).
   const savedFor = useRef(draftKey);
@@ -721,19 +747,37 @@ function ComposerBody({
     return () => clearTimeout(t);
   }, [doc, draftKey, saveDraft, storedText, recall, canWriteDraft, editingPrompt]);
   useLayoutEffect(() => {
-    // visibilitychange to hidden reaches mobile WebViews that never fire pagehide; saveDraft is a no-op without unsaved words
+    // visibilitychange to hidden reaches mobile WebViews that never fire pagehide; saveDraft is a no-op without unsaved words.
+    // Collapsed pasted blocks live only in memory, so pagehide / hidden folds them into the stored draft to survive reload
+    // (e.g. edge sign-in expiry), while returning visible or switching conversations after a hidden event restores typed-only
+    // storage so in-memory blocks are not duplicated.
+    const flushOnPageHide = () => flushForHide(false);
     const flushOnHidden = () => {
-      if (document.visibilityState === "hidden") saveDraft();
+      if (document.visibilityState === "hidden") flushForHide(true);
+      else if (pastedFlushed.current?.key === draftKey && getComposerPasted(draftKey).length && canWriteDraft()) {
+        pastedFlushed.current = null;
+        const next = unsaved.current?.key === draftKey ? unsaved.current.text : storedTextRef.current;
+        storeDraft(draftKey, next);
+        if (persistedDraft.current?.key === draftKey) persistedDraft.current = { key: draftKey, text: next };
+      }
     };
-    addEventListener("pagehide", saveDraft);
+    addEventListener("pagehide", flushOnPageHide);
     document.addEventListener("visibilitychange", flushOnHidden);
     return () => {
-      removeEventListener("pagehide", saveDraft);
+      removeEventListener("pagehide", flushOnPageHide);
       document.removeEventListener("visibilitychange", flushOnHidden);
+      if (pastedFlushed.current?.key === draftKey && pastedFlushed.current.hiddenOnly && getComposerPasted(draftKey).length && canWriteDraft()) {
+        pastedFlushed.current = null;
+        const next = unsaved.current?.key === draftKey ? unsaved.current.text : storedTextRef.current;
+        unsaved.current = null;
+        storeDraft(draftKey, next);
+        if (persistedDraft.current?.key === draftKey) persistedDraft.current = { key: draftKey, text: next };
+        return;
+      }
       // only this conversation's: on a switch the box still holds the old words under the new key for one render
       if (unsaved.current?.key === draftKey) saveDraft();
     };
-  }, [draftKey, saveDraft]);
+  }, [draftKey, canWriteDraft, saveDraft, flushForHide]);
   useEffect(() => {
     if (editingPrompt) return;
     return onStoredDraftChange(draftKey, (next) => {
@@ -1309,7 +1353,11 @@ function ComposerBody({
         recoverUnsent(value);
       } else {
         const unsent = skillDraft(refs, writeInlineDraft(value));
-        if (unsent) sendDraft(draftKey, { type: "unsent", text: unsent });
+        const fullUnsent = skillDraft(refs, writeInlineDraft(fullDoc));
+        const existing = storedPageDraft(draftKey);
+        if (unsent && existing !== fullUnsent && existing !== fullText) {
+          sendDraft(draftKey, { type: "unsent", text: unsent });
+        }
       }
       refs.forEach((r) => addContext(draftKey, r));
       // the files back above this conversation's box: they are on the machine, ready to go again; ones over the
