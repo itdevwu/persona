@@ -807,6 +807,14 @@ func (s *Service) start(ctx context.Context, p StartParams) (proto.Session, erro
 	return s.startConversationOn(ctx, p, false)
 }
 
+func (s *Service) beginPageRoutineStart(ctx context.Context, machine string, p StartParams, main bool) string {
+	if p.Origin != OriginTask {
+		return ""
+	}
+	source := s.startModelSource(ctx, p, main)
+	return s.pageRoutine().Begin(ctx, machine, source.Routine, p.OriginRef, p.NewSessionID)
+}
+
 func (s *Service) startConversationOn(ctx context.Context, p StartParams, main bool) (sess proto.Session, err error) {
 	if p.Space == SpaceHealth && !s.healthOn() {
 		return proto.Session{}, badRequest(errHealthDisabled)

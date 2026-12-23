@@ -1,6 +1,7 @@
 package intake
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -105,8 +106,8 @@ func ComputeDefaultItems(hasIntakeSetting, hasEntries, waterPending bool) []Item
 // It performs no I/O, clock reads or identity selection and is deterministic
 // for identical input bytes after JSON decoding.
 func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
-	var in LegacyInput
-	if err := json.Unmarshal(raw, &in); err != nil {
+	in, hasSettings, err := decodeLegacyInput(raw)
+	if err != nil {
 		return legacyio.DomainResult{}, fmt.Errorf("%w: intake input: %v", legacyio.ErrInvalidSource, err)
 	}
 	ops := make([]legacyio.Op, 0, len(in.Entries)+4)
@@ -117,38 +118,42 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 		}
 		ops = append(ops, op)
 	}
-	if in.Settings != nil {
+	if hasSettings {
 		settings := DefaultSettings()
-		old := in.Settings
-		if old.Water.Goal != nil {
-			settings.Water.Goal = *old.Water.Goal
+		if in.Settings != nil {
+			old := in.Settings
+			if old.Water.Goal != nil {
+				settings.Water.Goal = *old.Water.Goal
+			}
+			if old.Water.Cup != nil {
+				settings.Water.Cup = *old.Water.Cup
+			}
+			if old.Water.Remind != nil {
+				settings.Water.Remind = *old.Water.Remind
+			}
+			if old.Water.Start != "" {
+				settings.Water.Start = old.Water.Start
+			}
+			if old.Water.End != "" {
+				settings.Water.End = old.Water.End
+			}
+			if old.Water.Interval != nil {
+				settings.Water.Interval = *old.Water.Interval
+			}
+			if old.Water.Weekends != nil {
+				settings.Water.Weekends = *old.Water.Weekends
+			}
+			if old.Water.StopWhenDone != nil {
+				settings.Water.StopWhenDone = *old.Water.StopWhenDone
+			}
+			if old.Protein.Goal != nil {
+				settings.Protein.Goal = *old.Protein.Goal
+			}
 		}
-		if old.Water.Cup != nil {
-			settings.Water.Cup = *old.Water.Cup
-		}
-		if old.Water.Remind != nil {
-			settings.Water.Remind = *old.Water.Remind
-		}
-		if old.Water.Start != "" {
-			settings.Water.Start = old.Water.Start
-		}
-		if old.Water.End != "" {
-			settings.Water.End = old.Water.End
-		}
-		if old.Water.Interval != nil {
-			settings.Water.Interval = *old.Water.Interval
-		}
-		if old.Water.Weekends != nil {
-			settings.Water.Weekends = *old.Water.Weekends
-		}
-		if old.Water.StopWhenDone != nil {
-			settings.Water.StopWhenDone = *old.Water.StopWhenDone
-		}
-		if old.Protein.Goal != nil {
-			settings.Protein.Goal = *old.Protein.Goal
-		}
-		if err := settings.Validate(); err != nil {
-			return legacyio.DomainResult{}, fmt.Errorf("%w: health.intake: %v", legacyio.ErrInvalidSource, err)
+		if settings.Validate() != nil {
+			// Match the old reader: one damaged health.intake value is ignored
+			// in favor of defaults, without blocking entries or other state.
+			settings = DefaultSettings()
 		}
 		op, err := legacyio.Put(LegacyDomain, recordCollectionState, recordStateSettings,
 			[]byte(recordStateSettings), settings, 0)
@@ -193,7 +198,7 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 		ops = append(ops, op)
 	}
 
-	defaults := ComputeDefaultItems(in.Settings != nil, len(in.Entries) > 0, in.WaterPending)
+	defaults := ComputeDefaultItems(hasSettings, len(in.Entries) > 0, in.WaterPending)
 	marker, err := legacyio.Put(LegacyDomain, recordCollectionState, legacyDefaultsKey,
 		[]byte(legacyDefaultsKey), legacyDefaultsDTO{Items: defaults}, 0)
 	if err != nil {
@@ -201,6 +206,267 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 	}
 	ops = append(ops, marker)
 	return legacyio.Finalize(LegacyDomain, ops, nil)
+}
+
+// decodeLegacyInput keeps one damaged health.intake value from rejecting the
+// frozen envelope. Other fields and entries still use strict decoding. The
+// returned hasSettings reports a present, non-null legacy setting even when
+// its contents are unusable, preserving the old "owner has Intake state"
+// default-item rule.
+func decodeLegacyInput(raw []byte) (LegacyInput, bool, error) {
+	var in LegacyInput
+	settingsRaw, present, err := decodeLegacyEnvelope(raw, &in)
+	if err != nil {
+		cleaned, ok := recoverInvalidLegacySettings(raw)
+		if !ok {
+			return LegacyInput{}, false, err
+		}
+		in = LegacyInput{}
+		if _, _, retryErr := decodeLegacyEnvelope(cleaned, &in); retryErr != nil {
+			// The envelope has another malformed field; preserve the original
+			// invalid-source failure rather than partially migrating it.
+			return LegacyInput{}, false, err
+		}
+		return in, true, nil
+	}
+	if !present || bytes.Equal(bytes.TrimSpace(settingsRaw), []byte("null")) {
+		return in, false, nil
+	}
+	settings, err := parseLegacyIntakeSettings(settingsRaw)
+	if err != nil {
+		return in, true, nil
+	}
+	in.Settings = &settings
+	return in, true, nil
+}
+
+func decodeLegacyEnvelope(raw []byte, in *LegacyInput) (json.RawMessage, bool, error) {
+	type plainLegacyInput LegacyInput
+	var envelope struct {
+		*plainLegacyInput
+		Settings json.RawMessage `json:"settings"`
+	}
+	envelope.plainLegacyInput = (*plainLegacyInput)(in)
+	if err := json.Unmarshal(raw, &envelope); err != nil {
+		return nil, false, err
+	}
+	return envelope.Settings, envelope.Settings != nil, nil
+}
+
+func parseLegacyIntakeSettings(raw json.RawMessage) (LegacySettings, error) {
+	var settings LegacySettings
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		// Some historical setting rows stored the JSON document as a string.
+		var encoded string
+		if err := json.Unmarshal(trimmed, &encoded); err != nil {
+			return LegacySettings{}, err
+		}
+		trimmed = []byte(encoded)
+	}
+	if err := json.Unmarshal(trimmed, &settings); err != nil {
+		return LegacySettings{}, err
+	}
+	return settings, nil
+}
+
+// recoverInvalidLegacySettings replaces only the top-level settings value
+// with null. It is used only after strict envelope decoding failed; if the
+// remainder cannot be decoded, the original error is returned.
+func recoverInvalidLegacySettings(raw []byte) ([]byte, bool) {
+	start, ok := topLevelLegacyValueStart(raw, "settings")
+	if !ok {
+		return nil, false
+	}
+	end, ok := legacySettingsValueEnd(raw, start)
+	if !ok || end <= start {
+		return nil, false
+	}
+	cleaned := make([]byte, 0, len(raw)+4)
+	cleaned = append(cleaned, raw[:start]...)
+	cleaned = append(cleaned, "null"...)
+	cleaned = append(cleaned, raw[end:]...)
+	return cleaned, true
+}
+
+func topLevelLegacyValueStart(raw []byte, wantKey string) (int, bool) {
+	i := skipLegacyJSONSpace(raw, 0)
+	if i >= len(raw) || raw[i] != '{' {
+		return 0, false
+	}
+	i = skipLegacyJSONSpace(raw, i+1)
+	for i < len(raw) {
+		if raw[i] == '}' {
+			return 0, false
+		}
+		keyEnd, ok := scanLegacyJSONString(raw, i)
+		if !ok {
+			return 0, false
+		}
+		var key string
+		if err := json.Unmarshal(raw[i:keyEnd], &key); err != nil {
+			return 0, false
+		}
+		i = skipLegacyJSONSpace(raw, keyEnd)
+		if i >= len(raw) || raw[i] != ':' {
+			return 0, false
+		}
+		i = skipLegacyJSONSpace(raw, i+1)
+		if key == wantKey {
+			return i, true
+		}
+		next, ok := skipLegacyJSONValue(raw, i)
+		if !ok {
+			return 0, false
+		}
+		i = skipLegacyJSONSpace(raw, next)
+		if i < len(raw) && raw[i] == ',' {
+			i = skipLegacyJSONSpace(raw, i+1)
+			continue
+		}
+		return 0, false
+	}
+	return 0, false
+}
+
+func legacySettingsValueEnd(raw []byte, start int) (int, bool) {
+	// Prefer the next known top-level member. This also recovers an
+	// unbalanced settings object, where naive bracket counting would swallow
+	// the rest of the envelope. Nested settings keys never use these names.
+	for i := start; i < len(raw); i++ {
+		if raw[i] == '"' {
+			if end, ok := scanLegacyJSONString(raw, i); ok {
+				i = end - 1
+				continue
+			}
+		}
+		if raw[i] == ',' && legacyEnvelopeKeyAhead(raw, i+1) {
+			return i, true
+		}
+	}
+	if end := trailingLegacyEnvelopeClose(raw); end > start {
+		// Settings is the last known member. Replace through everything up
+		// to the envelope's own closing brace; naive bracket counting cannot
+		// tell an unbalanced settings object from the outer object.
+		return end, true
+	}
+	if end, ok := skipLegacyJSONValue(raw, start); ok && end > start {
+		return end, true
+	}
+	return 0, false
+}
+
+func trailingLegacyEnvelopeClose(raw []byte) int {
+	end := len(raw) - 1
+	for end >= 0 {
+		switch raw[end] {
+		case ' ', '\t', '\r', '\n':
+			end--
+		default:
+			if raw[end] == '}' {
+				return end
+			}
+			return -1
+		}
+	}
+	return -1
+}
+
+func legacyEnvelopeKeyAhead(raw []byte, pos int) bool {
+	i := skipLegacyJSONSpace(raw, pos)
+	end, ok := scanLegacyJSONString(raw, i)
+	if !ok {
+		return false
+	}
+	var key string
+	if err := json.Unmarshal(raw[i:end], &key); err != nil {
+		return false
+	}
+	i = skipLegacyJSONSpace(raw, end)
+	if i >= len(raw) || raw[i] != ':' {
+		return false
+	}
+	switch key {
+	case "entries", "items", "reminder", "water_import", "water_pending":
+		return true
+	default:
+		return false
+	}
+}
+
+func skipLegacyJSONValue(raw []byte, start int) (int, bool) {
+	i := skipLegacyJSONSpace(raw, start)
+	if i >= len(raw) {
+		return 0, false
+	}
+	switch raw[i] {
+	case '"':
+		return scanLegacyJSONString(raw, i)
+	case '{', '[':
+		depth := 0
+		for i < len(raw) {
+			if raw[i] == '"' {
+				end, ok := scanLegacyJSONString(raw, i)
+				if !ok {
+					return 0, false
+				}
+				i = end
+				continue
+			}
+			switch raw[i] {
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return i + 1, true
+				}
+			}
+			i++
+		}
+		return 0, false
+	default:
+		for i < len(raw) {
+			switch raw[i] {
+			case ',', '}', ']', ' ', '\t', '\r', '\n':
+				return i, true
+			}
+			i++
+		}
+		return i, true
+	}
+}
+
+func scanLegacyJSONString(raw []byte, start int) (int, bool) {
+	if start >= len(raw) || raw[start] != '"' {
+		return 0, false
+	}
+	escaped := false
+	for i := start + 1; i < len(raw); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch raw[i] {
+		case '\\':
+			escaped = true
+		case '"':
+			return i + 1, true
+		}
+	}
+	return 0, false
+}
+
+func skipLegacyJSONSpace(raw []byte, i int) int {
+	for i < len(raw) {
+		switch raw[i] {
+		case ' ', '\t', '\r', '\n':
+			i++
+		default:
+			return i
+		}
+	}
+	return i
 }
 
 func convertLegacyEntry(row LegacyEntry) (legacyio.Op, error) {

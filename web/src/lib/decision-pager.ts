@@ -1,9 +1,12 @@
-import { taskRequestRouting, type AssistantEntriesInput } from "./assistant-entries";
+import { directUserInteraction, taskRequestRouting, type AssistantEntriesInput } from "./assistant-entries";
+import { rowKey } from "./child-sessions";
+import { childCards } from "./folded-rows";
 import { sameManager } from "./manager-choice";
 import { taskCardSlots, taskInConversation } from "./task-cards";
 import { byTime } from "./times";
+import { ownerRequestElsewhere } from "./todo-triage";
 import type { Interaction } from "./types";
-import type { SessionLookup } from "./todos";
+import { heldForBriefing, type SessionLookup } from "./todos";
 
 export type DecisionCard = { interaction: Interaction; taskTitle?: string };
 
@@ -11,9 +14,13 @@ export function decisionKey(ix: Interaction): string {
   return JSON.stringify([ix.manager ?? "", ix.machine_id, ix.session_id, ix.id]);
 }
 
-type TaskDecisionInput = Pick<AssistantEntriesInput, "conversation" | "conversationMachine" | "main" | "manager" | "todos" | "interactions" | "feed" | "plans" | "cards"> & { lookup: SessionLookup };
+type TaskDecisionInput = Pick<AssistantEntriesInput, "conversation" | "conversationMachine" | "main" | "manager" | "todos" | "interactions" | "feed" | "plans" | "cards"> & {
+  lookup: SessionLookup;
+  /** Chat also needs these identities to suppress an old fold into the original conversation. */
+  includeHandoffs?: boolean;
+};
 
-export function taskDecisionCards(input: TaskDecisionInput): DecisionCard[] {
+function routedTaskRequests(input: TaskDecisionInput) {
   const { conversation, main, manager, feed, plans, cards, lookup } = input;
   const interactions = input.interactions.filter((ix) => sameManager(ix.manager, manager));
   if (!interactions.length) return [];
@@ -26,9 +33,36 @@ export function taskDecisionCards(input: TaskDecisionInput): DecisionCard[] {
   });
   // Route only the tasks that belong here; a task merely watched by the main conversation cannot take a request's home.
   const scopedTasks = orderedTasks.filter((todo) => taskInConversation(todo, conversation));
-  const { requestsFor } = taskRequestRouting(scopedTasks, interactions, lookup, conversation, input.conversationMachine);
-  return scopedTasks.flatMap((todo) =>
-    requestsFor(todo).asks.map((interaction) => ({ interaction, taskTitle: todo.title })));
+  // After a handback the previous supervisor can lose its task slot before the worker fold updates.
+  // Use those bindings only to suppress the old card, never to add a task to this conversation.
+  const folded = input.conversationMachine ? childCards(interactions, input.conversationMachine, conversation)
+    : interactions.filter((ix) => ix.folded_under === conversation);
+  const workers = new Set(folded.filter((ix) => !ix.delegating && !directUserInteraction(ix)).map((ix) => rowKey(ix.machine_id, ix.session_id)));
+  const previous = workers.size ? todos.filter((todo) => !taskInConversation(todo, conversation) &&
+    ownerRequestElsewhere(todo, conversation) && todo.agents?.some((a) => !a.released_at && workers.has(rowKey(a.machine_id, a.session_id)))) : [];
+  const { requestsFor, formerFold } = taskRequestRouting([...scopedTasks, ...previous], interactions, lookup, conversation, input.conversationMachine);
+  return [
+    ...scopedTasks.map((todo) => ({
+      todo, asks: requestsFor(todo).asks, handedOff: formerFold(todo) || ownerRequestElsewhere(todo, conversation, main === conversation),
+    })),
+    ...previous.filter(formerFold).map((todo) => ({
+      todo, handedOff: true, asks: requestsFor(todo).asks.filter((ix) => folded.includes(ix) && !directUserInteraction(ix)),
+    })),
+  ];
+}
+
+/** A stale worker fold must not add a sidebar badge for a request owned elsewhere or held for briefing. */
+export function withheldRowCards(input: TaskDecisionInput): Set<Interaction> {
+  return new Set(routedTaskRequests(input).flatMap(({ todo, asks, handedOff }) =>
+    handedOff || heldForBriefing(todo) ? asks.filter((ix) => !directUserInteraction(ix)) : []));
+}
+
+export function taskDecisionCards(input: TaskDecisionInput): (DecisionCard & { handedOff?: boolean })[] {
+  return routedTaskRequests(input).flatMap(({ todo, asks, handedOff }) => asks.flatMap((interaction) => {
+    const card = { interaction, taskTitle: todo.title };
+    if (!handedOff || directUserInteraction(interaction)) return [card];
+    return input.includeHandoffs ? [{ ...card, handedOff: true }] : [];
+  }));
 }
 
 /** Keep the conversation's blocking cards in their incoming order, then show the tasks' oldest cards. */

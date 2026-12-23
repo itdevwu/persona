@@ -283,6 +283,34 @@ struct RFBFrameTests {
         client.close()
     }
 
+    @MainActor @Test func addingALayerAfterDetachDoesNotReplayTheOldFrame() async throws {
+        let script = Self.greeting(8, 8) + [Self.raw(0, 0, 8, 8, [10, 20, 30, 0])]
+        let old = RFBClient(transport: PacedTransport(script, every: .milliseconds(2), holds: true)) { nil }
+        let replacement = RFBClient(transport: PacedTransport([], every: .milliseconds(2), holds: true)) { nil }
+        let sink = RFBFrameSink()
+        let oldLayer = AVSampleBufferDisplayLayer()
+        sink.add(oldLayer, timed: true)
+        sink.cut(CGRect(x: 0, y: 0, width: 4, height: 4), of: CGSize(width: 8, height: 8))
+        sink.attach(old) { _, _ in }
+        old.start()
+        defer { old.close(); sink.detach() }
+        for _ in 0..<100 where sink.latestCutBuffer == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(sink.latestBuffer != nil && sink.latestCutBuffer != nil)
+
+        let pending = AVSampleBufferDisplayLayer()
+        sink.add(pending) // The cached frame is queued for a main-actor hop.
+        sink.detach()
+        sink.attach(replacement) { _, _ in }
+        let page = AVSampleBufferDisplayLayer(), small = AVSampleBufferDisplayLayer()
+        sink.add(page)
+        sink.add(small, timed: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(sink.latestBuffer == nil && sink.latestCutBuffer == nil)
+        #expect(pending.sampleBufferRenderer.status == .unknown)
+        #expect(page.sampleBufferRenderer.status == .unknown && small.sampleBufferRenderer.status == .unknown)
+        withExtendedLifetime(oldLayer) {} // Keep the sink's weak timed layer present for the first copy.
+    }
+
     /// Pixels of `pb` that are not the framebuffer's at `part` (its size checked too: a wrong size counts every pixel).
     private func wrongPixels(_ pb: CVPixelBuffer, _ client: RFBClient, at part: CGRect) -> Int {
         let pw = Int(part.width), ph = Int(part.height), ox = Int(part.minX), oy = Int(part.minY)

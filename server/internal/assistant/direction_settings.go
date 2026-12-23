@@ -237,7 +237,7 @@ func (s *Service) directionApprovalNames(ctx context.Context, cfg Settings, befo
 			continue
 		}
 		space := runSpace(session)
-		if s.justMeNow(machine, id) || session.HiddenByDirectory() || s.hiddenByDirectory(machine, session) ||
+		if s.meetingHooks().JustMeNow(machine, id) || session.HiddenByDirectory() || s.hiddenByDirectory(machine, session) ||
 			space != "" && interactionTrackPolicyBlocked(s.trackPolicy(ctx, space)) {
 			names[id] = id
 		} else if name == id && session.Title != id {

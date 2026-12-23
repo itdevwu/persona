@@ -452,13 +452,13 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 			return false
 		}
 		for _, m := range []string{hintMachine, cfg.MachineID, cfg.mainRouteMachine(), s.conversationMachine(ctx, sid, "")} {
-			if m != "" && s.justMeNow(m, sid) {
+			if m != "" && s.meetingHooks().JustMeNow(m, sid) {
 				return true
 			}
 		}
 		return false
 	}
-	if a != nil && a.MachineID != "" && a.SessionID != "" && s.justMeNow(a.MachineID, a.SessionID) {
+	if a != nil && a.MachineID != "" && a.SessionID != "" && s.meetingHooks().JustMeNow(a.MachineID, a.SessionID) {
 		return true
 	}
 	if checkJustMeSession(t.Origin) {
@@ -468,7 +468,7 @@ func (s *Service) askPolicyBlocked(ctx context.Context, t Todo, a *acceptAsk) bo
 		return true
 	}
 	for _, ag := range t.Agents {
-		if ag.MachineID != "" && ag.SessionID != "" && s.justMeNow(ag.MachineID, ag.SessionID) {
+		if ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID) {
 			return true
 		}
 		if ag.Cwd != "" {

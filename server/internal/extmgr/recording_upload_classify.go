@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/kb"
 )
@@ -15,7 +16,7 @@ import (
 // recordingUploadClassifier is implemented by the Assistant's recording Ports. It reports whether a PUT upload must
 // use the legacy track/KB writer. The Manager only classifies; it never parses or stores recording business data.
 type uploadOwnershipClassifier interface {
-	ClassifyUpload(ctx context.Context, id string, body []byte) bool
+	ClassifyUpload(ctx context.Context, id string, body []byte) (int, error)
 }
 
 // recordingHostRaw returns the current independent host provider, falling back to the legacy Capture for embedders
@@ -48,27 +49,38 @@ func (h *Manager) uploadClassifier() uploadOwnershipClassifier {
 
 // classifyUploadOwnership applies the bounded ownership rules to a selected recording-extension PUT. The body is
 // restored for the selected writer on a pass-through. A nil classifier keeps the historical extension behavior.
-func (h *Manager) classifyUploadOwnership(r *http.Request, hp *hubExtension) (legacy bool, body []byte) {
+func (h *Manager) classifyUploadOwnership(r *http.Request, hp *hubExtension) (owner int, body []byte, err error) {
 	if hp == nil || hp.id != recordingExtensionID || r.Method != http.MethodPut {
-		return false, nil
+		return 0, nil, nil
 	}
 	id := recordingUploadID(r.URL.EscapedPath())
 	if id == "" || r.Body == nil {
-		return false, nil
+		return 0, nil, nil
 	}
 	classifier := h.uploadClassifier()
 	if classifier == nil {
-		return false, nil
+		return 0, nil, meetingbook.ErrRecordingOwnershipUnavailable
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, 16<<20+1))
-	if err != nil {
-		return false, nil
+	raw, readErr := io.ReadAll(io.LimitReader(r.Body, 16<<20+1))
+	if readErr != nil {
+		return 0, nil, meetingbook.NewUploadClassificationError(http.StatusBadRequest, "bad_recording_upload")
 	}
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(raw), r.Body))
-	if decoded, err := url.PathUnescape(id); err == nil {
+	if decoded, decodeErr := url.PathUnescape(id); decodeErr == nil {
 		id = decoded
 	}
-	return classifier.ClassifyUpload(r.Context(), id, raw), raw
+	owner, err = classifier.ClassifyUpload(r.Context(), id, raw)
+	return owner, raw, err
+}
+
+func writeUploadClassificationError(w http.ResponseWriter, err error) {
+	status, code := http.StatusServiceUnavailable, "recording_ownership_unavailable"
+	if typedStatus, typedCode, ok := meetingbook.UploadClassificationStatus(err); ok {
+		status, code = typedStatus, typedCode
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte(`{"code":"` + code + `","error":"` + code + `"}`))
 }
 
 // recordingUploadID extracts the single id segment of /api/v1/recordings/{id}. The resident day-audio setting never

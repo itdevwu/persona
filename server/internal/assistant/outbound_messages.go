@@ -94,7 +94,7 @@ func (s *Service) todoRestrictedForOutbound(ctx context.Context, machine string,
 		}
 	}
 	for _, ag := range t.Agents {
-		if (ag.Cwd != "" && identity.SpaceAt(ag.Cwd) != "" && s.trackPolicy(ctx, identity.SpaceAt(ag.Cwd)).strictness() > 0) || (ag.SessionID != "" && s.selfPolicy(ctx, ag.SessionID).strictness() > 0) || (ag.MachineID != "" && ag.SessionID != "" && s.justMeNow(ag.MachineID, ag.SessionID)) {
+		if (ag.Cwd != "" && identity.SpaceAt(ag.Cwd) != "" && s.trackPolicy(ctx, identity.SpaceAt(ag.Cwd)).strictness() > 0) || (ag.SessionID != "" && s.selfPolicy(ctx, ag.SessionID).strictness() > 0) || (ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID)) {
 			return true
 		}
 	}
@@ -120,7 +120,7 @@ func (s *Service) outboundShadowPrivacyBlocked(ctx context.Context, text string)
 func (s *Service) recordNodeDocWrite(ctx context.Context, machine string, params json.RawMessage) {
 	sessionID, _, _ := outboundvoice.ParseNodeSentMeta(params)
 	if sessionID != "" {
-		if s.justMeNow(machine, sessionID) || s.selfPolicy(ctx, sessionID).strictness() > 0 || s.outboundSendBlocked(ctx, machine, sessionID) {
+		if s.meetingHooks().JustMeNow(machine, sessionID) || s.selfPolicy(ctx, sessionID).strictness() > 0 || s.outboundSendBlocked(ctx, machine, sessionID) {
 			return
 		}
 		if c, ok := s.session(ctx, machine, sessionID); ok && s.trackPolicy(ctx, runSpace(c)).strictness() > 0 {
@@ -484,7 +484,7 @@ func (s *Service) verifyOutboundReplyTarget(ctx context.Context, channel, identi
 }
 
 func (s *Service) outboundSendBlocked(ctx context.Context, machine, session string) bool {
-	if s.selfPolicy(ctx, session).ConfirmOutbound || s.justMeNow(machine, session) {
+	if s.selfPolicy(ctx, session).ConfirmOutbound || s.meetingHooks().JustMeNow(machine, session) {
 		return true
 	}
 	if t, open := s.openTodoOfAgent(machine, session); open && s.todoPolicyBlocked(ctx, machine, t) {
@@ -612,7 +612,7 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 		if s.knowledge != nil {
 			eng, _ = s.knowledge.Get(ctx)
 		}
-		restricted := isOutwardReader(ctx) || s.selfPolicy(ctx, session).strictness() > 0 || s.justMeNow(machine, session)
+		restricted := isOutwardReader(ctx) || s.selfPolicy(ctx, session).strictness() > 0 || s.meetingHooks().JustMeNow(machine, session)
 		if !restricted && session != "" {
 			if sess, ok := s.session(ctx, machine, session); ok && s.trackPolicy(ctx, runSpace(sess)).strictness() > 0 {
 				restricted = true
@@ -980,10 +980,10 @@ func (s *Service) toolMessageSend(ctx context.Context, machine, session string, 
 			if s.outboundComposers().CheckAsyncEligibility(asyncReq) {
 				if s.preparedCardHasLiveOrigin(ctx, machine, session) {
 					fixedCreatedAt := time.Now().UTC().Truncate(time.Microsecond)
-					placeholderIx := approvaldurable.NewMessageSendPlaceholderIx(a.ID, machine, session, outboundtext.FormatTarget(lang, in.Target, chatTitle), needsPrivacyReview || s.justMeNow(machine, session), fixedCreatedAt, approvalWaitingWindow)
+					placeholderIx := approvaldurable.NewMessageSendPlaceholderIx(a.ID, machine, session, outboundtext.FormatTarget(lang, in.Target, chatTitle), needsPrivacyReview || s.meetingHooks().JustMeNow(machine, session), fixedCreatedAt, approvalWaitingWindow)
 					cancelPlaceholder := func(cctx context.Context, msg string) {
 						s.approvalDurable().CancelAsyncPlaceholder(cctx, placeholderIx, s.approvalJournalAborted, func(fc context.Context, ixCancel proto.Interaction) {
-							ixCancel.Private = needsPrivacyReview || s.justMeNow(machine, session)
+							ixCancel.Private = needsPrivacyReview || s.meetingHooks().JustMeNow(machine, session)
 							s.approvals.Finished(journalPort(s), fc, ixCancel, "cancelled", msg, true)
 						})
 					}

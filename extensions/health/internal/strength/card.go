@@ -136,7 +136,15 @@ func (s *Strength) settledCardResult(ctx context.Context, draft Draft, action Ca
 
 func cardReceiptOutcome(receipt Receipt, action CardAction) CardActionResult {
 	outcome := CardOutcomeAnswered
-	if receipt.Action == action.Action && receipt.CommandID == action.CommandID && receipt.CardVersion == action.Version {
+	commandID, cardVersion := receipt.CommandID, receipt.CardVersion
+	if receipt.LegacyClientMsgID != "" {
+		// Migrated and old-card receipts retain the facts the original click
+		// carried; the canonical command key and the draft's current card
+		// version are different after settlement.
+		commandID = CommandID(receipt.LegacyClientMsgID)
+		cardVersion = receipt.LegacyCardVersion
+	}
+	if receipt.Action == action.Action && commandID == action.CommandID && cardVersion == action.Version {
 		outcome = CardOutcomeDone
 	}
 	return CardActionResult{

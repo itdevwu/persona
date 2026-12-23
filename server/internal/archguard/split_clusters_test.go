@@ -423,7 +423,8 @@ var movedClusters = []struct {
 	{"assistant", "assistant/northstar", []string{"north_star.go", "north_star_cli"}, nil},
 	// The kept owner messages (#7891): an owner's message the hub could not hand a conversation, saved, sent once the
 	// conversation can start, looked for when its first attempt's outcome is unknown, and its retry and drop routes.
-	// undelivered_wire.go is the root's side (the Host, the shared lock and the forwarders) and matches no prefix.
+	// relay_later.go keeps construction, the shared lock and the supervisor-settle entries; kernel/assembly supplies
+	// the Host and registers the routes and loop through kernel/seam. None matches a prefix.
 	{"assistant", "assistant/undelivered", []string{"undelivered.go"}, nil},
 	// The notifications log (#7891): the durable log of notify_user's and the scheduled tasks' pushes, the scheduled
 	// runs merged into it, the owner's handled state, the hub's late delivery failures and the two routes.
@@ -558,10 +559,10 @@ var movedClusters = []struct {
 	// tests keep their files' names.
 	{"assistant", "assistant/convattention", []string{"conversation_attention"}, nil},
 	// The idle fresh_segment rotation (#7891): the minute loop and its sweep, the fences, the segment probe, the
-	// automatic switch batch, what a settled batch leaves and the last rotation's receipt. autofresh_wire.go (the Host,
-	// the policy read from the settings and the manager's config, and the loop's forwarder) and
-	// auto_fresh_segment_settings.go stay in the root and match no prefix; the root's integration tests keep their
-	// files' names.
+	// automatic switch batch, what a settled batch leaves and the last rotation's receipt.
+	// auto_fresh_segment_settings.go keeps construction and the policy read from the settings and the manager's
+	// config; kernel/assembly supplies the Host and registers the loop. None matches a prefix; the root's integration
+	// tests keep their files' names.
 	{"assistant", "assistant/autofresh", []string{"auto_fresh_segment.go"}, nil},
 	// The independent session review (#7891, #1808): the book, its two routes, the tick, the reviewer's turn end and
 	// the result card's Send and Dismiss. sessionreview_wire.go (the accessor whose routes service.go binds, the Host,
@@ -571,9 +572,9 @@ var movedClusters = []struct {
 	{"assistant", "assistant/sessionreview", []string{"agents_session_review"}, nil},
 	// A dashboard page's bound routine (#7891, #13020): the routine following its page, the data grant a routine's run
 	// gets for its own page, the run's header and skip checks, and the routine's rule in the owner's words.
-	// pageroutine_wire.go (the Host, the origin book's read and the forwarders orchestration_policy.go, tools.go,
-	// tool_loading.go and four other root files call) matches no prefix; the root's integration tests keep their files'
-	// names.
+	// origins.go keeps construction and the origin/task entries, start.go, schedule_wire.go, dispatch_guard.go and
+	// mcp_tools_changes.go keep the other root entries, and kernel/assembly supplies the Host. None matches a prefix;
+	// the root's integration tests keep their files' names.
 	{"assistant", "assistant/pageroutine", []string{"pages_routine"}, nil},
 	// The view errors a conversation's next message tells (#7891): the block built from the view errors its replies drew,
 	// peeked for the next message and acked once it is delivered, and the scrub the inline views run on a problem
@@ -690,10 +691,11 @@ var movedClusters = []struct {
 	// keep their file's name.
 	{"assistant", "assistant/workouts", []string{"workouts"}, nil},
 	// The secret cards (#7891): the password card, whose commands the target computer's node runs with the password the
-	// user typed, and the 1Password store's one approved write of sealed fields. secrets_wire.go (the Host, the alias of
-	// the approved writes the Service keeps, the password card's wait the root's tests shorten, and the forwarders
-	// tools.go, fleet_tools.go, fleet_ix.go and fleet_routes.go call) matches neither prefix; the root's integration
-	// tests keep their files' names, and secret_fill.go and secret_handoff.go (the hand-off types) stay in the root.
+	// user typed, and the 1Password store's one approved write of sealed fields. secret_handoff.go keeps construction,
+	// the tool entries, the password card's wait the root's tests shorten and the environment refusal;
+	// fleet_sessions.go keeps the session-ledger check, and kernel/assembly supplies the Host. None matches a prefix;
+	// the root's integration tests keep their files' names, and secret_fill.go and secret_handoff.go (the hand-off
+	// types) stay in the root.
 	{"assistant", "assistant/secrets", []string{"secret_store", "secret_run"}, nil},
 	// The built-in manager's own database (#7891): where it runs, the provisioning of its database, the one move of its
 	// data with the free-space check, the share a manager on the hub's database holds, drop-shared-tables' drop, and

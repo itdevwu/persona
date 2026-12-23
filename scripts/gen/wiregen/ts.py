@@ -9,6 +9,11 @@ from .model import DEFAULT_HEADER, Call, Def, Field, SchemaError, TypeRef
 from .names import comment, plural, sentence, upper_snake
 
 
+# The built-in types each flavor's output names. A definition is declared (or imported) under its own name in the same
+# module, so one with such a name would replace the built-in type everywhere in that file.
+BUILT_INS = {"ts": ("Record",), "arkts": ("Record", "Object")}
+
+
 def lower_camel_id(name: str) -> str:
     """An ID type's constructor: SessionID → sessionID."""
     return name[:1].lower() + name[1:]
@@ -52,6 +57,10 @@ def gen_ts(defs: dict[str, Def], calls: list[Call] | None = None, header: list[s
     """TypeScript, or with flavor "arkts" the subset HarmonyOS's ArkTS accepts (an ID is a plain string alias there:
     ArkTS has no intersection types to brand it with). defects names the class whose unknownEnum hook closed enums
     with x-unknown "count" call. modules: the module each shared file's IDs (Def.external) are imported from."""
+    for name in BUILT_INS[flavor]:
+        if name in defs:
+            raise SchemaError(f"{name}: the generated TypeScript would shadow the built-in {name} it uses itself: "
+                              "rename the definition")
     out = [*(header or DEFAULT_HEADER), ""]
     out += external_imports(defs, modules)
     if any(d.count_unknown for d in defs.values()):

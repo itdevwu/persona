@@ -85,4 +85,32 @@ class DirectTextTest {
         }
         assertFalse(commitOnce(query, { false }) { error("unknown contents") })
     }
+
+    @Test
+    fun idNameSegmentStripsPackageAndTypePrefixes() {
+        assertEquals("search_src_text", idNameSegment("com.taobao.idlefish:id/search_src_text"))
+        assertEquals("search_src_text", idNameSegment("search_src_text"))
+        assertEquals(null, idNameSegment(""))
+        assertEquals(null, idNameSegment(null))
+    }
+
+    @Test
+    fun wholeTextReadbackRequiresZeroOffsetToRuleOutAppend() {
+        val expected = "机械键盘"
+        // offset == 0 with exact text and end cursor: verified.
+        assertTrue(wholeTextReadbackMatches(expected, expected, expected.length, expected.length, offset = 0))
+        // A non-zero offset means the slice is only a suffix: an appended write can still match, so reject.
+        assertFalse(wholeTextReadbackMatches(expected, expected, expected.length, expected.length, offset = 3))
+        // Cursor not at the end.
+        assertFalse(wholeTextReadbackMatches(expected, expected, 2, 2, offset = 0))
+        // Text differs.
+        assertFalse(wholeTextReadbackMatches(expected, "old${expected}", expected.length, expected.length, offset = 0))
+        assertFalse(wholeTextReadbackMatches(expected, null, expected.length, expected.length, offset = 0))
+    }
+
+    @Test
+    fun surroundingSelectionUsesAbsoluteOffsetRange() {
+        assertEquals(3 to 7, selectSurroundingRange(offset = 3, surroundingLength = 4))
+        assertEquals(null, selectSurroundingRange(offset = 0, surroundingLength = 0))
+    }
 }

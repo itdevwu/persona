@@ -58,6 +58,8 @@ import PersonaScreenKit
     @ObservationIgnored private(set) var connection = 0
 
     @ObservationIgnored private var client: RFBClient?
+    @ObservationIgnored private var clientGeneration: UInt64 = 0
+    @ObservationIgnored private let transport: @MainActor (RFBSession, String) -> RFBTransport?
     @ObservationIgnored private let sink = RFBFrameSink()
     @ObservationIgnored private var asked: CheckedContinuation<RFBClient.Credentials?, Never>?
     @ObservationIgnored private var typed: (RFBClient.Credentials, remember: Bool)?
@@ -66,8 +68,9 @@ import PersonaScreenKit
     /// Keys and pastes in the order they were made (#2374): a paste waits on the hub, so what follows waits behind it.
     @ObservationIgnored private var input: RFBInputQueue!
 
-    init(ref: MachineRef) {
+    init(ref: MachineRef, transport: @escaping @MainActor (RFBSession, String) -> RFBTransport? = { $0.hubTransport(pair: $1) }) {
         self.ref = ref
+        self.transport = transport
         #if os(iOS) && canImport(PersonaScreenKit)
         video.onShowing = { [weak self] on in self?.client?.holdUpdates(on) }
         #endif
@@ -80,51 +83,92 @@ import PersonaScreenKit
     }
 
     func start() {
-        guard client == nil, let api = AppModel.shared.api(ref.group) else {
-            if AppModel.shared.api(ref.group) == nil { phase = .closed(String(localized: "Can't reach the hub")) }
+        guard client == nil else { return }
+        let pair = RFBWebSocket.newPair()
+        guard let t = transport(self, pair) else {
+            phase = .closed(String(localized: "Can't reach the hub"))
             return
         }
-        let pair = RFBWebSocket.newPair()
         self.pair = pair
-        #if os(iOS) && canImport(PersonaScreenKit)
-        if ScreenRoutes.enabled {
-            ScreenRoutes.listeners[pair] = { [weak self] change in self?.video.routeChanged(change) }
-            ScreenRoutes.meters[pair] = { [weak self] stats, why in self?.video.measured(stats, unavailable: why) }
-            ScreenRoutes.flows[pair] = { [weak self] status in self?.video.flowChanged(status) }
+        run { generation in
+            RFBClient(transport: t) { [weak self] in await self?.credentials(generation: generation) }
         }
-        #endif
-        let port = AppModel.shared.screenPort(ref) // a Linux desktop's own VNC port (#18142), else 5900
-        run(RFBClient(transport: Self.transport(api: api, ref: ref, port: port, pair: pair)) { [weak self] in await self?.credentials() })
     }
 
     /// The hub's relay of Screen Sharing for this connection (opening it connects). With direct routes on it asks for a
     /// screen session (#6398): with a hub and a node that offer one, RFB is the session's channel; otherwise it is the
     /// same raw stream.
-    private static func transport(api: APIClient, ref: MachineRef, port: Int, pair: String) -> RFBTransport {
+    private func hubTransport(pair: String) -> RFBTransport? {
+        guard let api = AppModel.shared.api(ref.group) else { return nil }
+        let port = AppModel.shared.screenPort(ref) // a Linux desktop's own VNC port (#18142), else 5900
         #if os(iOS) && canImport(PersonaScreenKit)
         if ScreenRoutes.enabled {
             let ws = RFBWebSocket(api: api, machine: ref.id, port: port, pair: pair, protocols: [ScreenLinkWire.subprotocol, "binary"])
-            let group = ref.group, machine = ref.id
-            return ScreenLinkRFBTransport(ScreenLinkRFBStream(socket: ScreenLinkRelaySocket(ws)) {
-                ScreenRoutes.opened($0, pair: pair, group: group, machine: machine)
-            })
+            return screenLinkTransport(ScreenLinkRelaySocket(ws), pair: pair)
         }
         #endif
         return RFBWebSocket(api: api, machine: ref.id, port: port, pair: pair)
     }
 
-    /// Follows this client and starts it: start's over the hub's relay, or a test's over a scripted transport.
+    #if os(iOS) && canImport(PersonaScreenKit)
+    func screenLinkTransport(_ socket: ScreenLinkSocket, pair: String) -> RFBTransport {
+        ScreenRoutes.listeners[pair] = { [weak self] change in self?.video.routeChanged(change) }
+        ScreenRoutes.meters[pair] = { [weak self] stats, why in self?.video.measured(stats, unavailable: why) }
+        ScreenRoutes.flows[pair] = { [weak self] status in self?.video.flowChanged(status) }
+        let group = ref.group, machine = ref.id
+        return ScreenLinkRFBTransport(ScreenLinkRFBStream(socket: socket, onRaw: {
+            Task { @MainActor in ScreenRoutes.remove(pair: pair) }
+        }, onSession: {
+            ScreenRoutes.opened($0, pair: pair, group: group, machine: machine)
+        }))
+    }
+    #endif
+
+    /// Runs a scripted client in place of the current one (tests).
     func run(_ c: RFBClient) {
-        c.onState = { [weak self] s in Task { @MainActor in self?.state(s) } }
-        c.onCutText = { [weak self] text in Task { @MainActor in self?.macClipboard = text } }
-        c.onCursor = { [weak self] cursor in Task { @MainActor in self?.cursor = cursor } }
-        c.onResize = { [weak self] w, h in Task { @MainActor in self?.resized(width: w, height: h) } }
-        c.onScreens = { [weak self] screens in Task { @MainActor in self?.screens = screens } }
+        disconnect()
+        run { _ in c }
+    }
+
+    private func run(_ makeClient: (UInt64) -> RFBClient) {
+        clientGeneration &+= 1
+        let generation = clientGeneration
+        let c = makeClient(generation)
+        c.onState = { [weak self] s in
+            Task { @MainActor in
+                guard let self, self.clientGeneration == generation else { return }
+                self.state(s)
+            }
+        }
+        c.onCutText = { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.clientGeneration == generation else { return }
+                self.macClipboard = text
+            }
+        }
+        c.onCursor = { [weak self] cursor in
+            Task { @MainActor in
+                guard let self, self.clientGeneration == generation else { return }
+                self.cursor = cursor
+            }
+        }
+        c.onResize = { [weak self] w, h in
+            Task { @MainActor in
+                guard let self, self.clientGeneration == generation else { return }
+                self.resized(width: w, height: h)
+            }
+        }
+        c.onScreens = { [weak self] screens in
+            Task { @MainActor in
+                guard let self, self.clientGeneration == generation else { return }
+                self.screens = screens
+            }
+        }
         sink.attach(c) { [weak self, weak c] fps, latency in
             // Stamped here, when the frame was copied: a report still queued from before a suspension keeps its time.
             let at = Date.now, bytes = c?.received ?? 0
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.clientGeneration == generation else { return }
                 self.fps = fps
                 self.latency = latency
                 self.lastFrame = at
@@ -150,12 +194,23 @@ import PersonaScreenKit
     }
 
     func close() {
+        disconnect()
+        if case .closed = phase {} else { phase = .closed(nil) }
+    }
+
+    private func disconnect() {
+        clientGeneration &+= 1
+        #if os(iOS) && canImport(PersonaScreenKit)
+        if let pair { ScreenRoutes.remove(pair: pair) }
+        video.resetRoutes()
+        #endif
+        pair = nil
         sink.detach()
         client?.close()
         client = nil
-        asked?.resume(returning: nil)
+        let pending = asked
         asked = nil
-        if case .closed = phase {} else { phase = .closed(nil) }
+        pending?.resume(returning: nil)
     }
 
     /// Shown in this layer from now on (until it goes). Updates are always asked for the whole screen, even when one
@@ -198,7 +253,8 @@ import PersonaScreenKit
     // MARK: Signing in
 
     /// What the client asks when the Mac wants a sign-in: the kept one first, else wait for the form.
-    private func credentials() async -> RFBClient.Credentials? {
+    private func credentials(generation: UInt64) async -> RFBClient.Credentials? {
+        guard clientGeneration == generation else { return nil }
         if !refusedKept, let kept = ScreenCredentials.load(ref) {
             typed = nil
             return .init(account: kept.account, password: kept.password)
@@ -230,9 +286,7 @@ import PersonaScreenKit
     func reconnect() { restart() }
 
     private func restart() {
-        sink.detach()
-        client?.close()
-        client = nil
+        disconnect()
         start()
     }
 
@@ -260,12 +314,11 @@ import PersonaScreenKit
                 return
             }
             typed = nil
+            disconnect()
             phase = .signIn(failed: why.isEmpty || why.contains("Authentication") ? String(localized: "Wrong account or password") : String(localized: "Couldn't sign in: \(why)"))
-            client = nil
         case .failed(let why):
-            if case .closed = phase { return }
+            disconnect()
             phase = .closed(why)
-            client = nil
         case .closed:
             break
         }

@@ -398,9 +398,9 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 		worker := proto.Session{SessionID: "worker-jm", Cwd: "/code/app", Status: proto.StatusIdle, StartedByPersona: true}
 		e.sessions("mac", worker)
 		e.f.setSessions("mac", worker)
-		e.s.justMeSent("server", "lead1")
-		e.s.justMeStarted("server", "lead1", true, false)
-		if !e.s.justMeNow("server", "lead1") {
+		e.s.meetingHooks().JustMeSent("server", "lead1")
+		e.s.meetingHooks().JustMeStarted("server", "lead1", true, false)
+		if !e.s.meetingHooks().JustMeNow("server", "lead1") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
 		if e.s.sameOwnerInternalAgentSend(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {
@@ -437,9 +437,9 @@ func TestSameOwnerInternalAgentSendStillGatesIsolatedAndExternalBoundaries(t *te
 		needsRecordingModule(t) // Just me is the recording module's
 		e := newRouteEnv(t, nil, true)
 		worker := e.agents[0]
-		e.s.justMeSent("server", "lead1")
-		e.s.justMeStarted("server", "lead1", true, false)
-		if !e.s.justMeNow("server", "lead1") {
+		e.s.meetingHooks().JustMeSent("server", "lead1")
+		e.s.meetingHooks().JustMeStarted("server", "lead1", true, false)
+		if !e.s.meetingHooks().JustMeNow("server", "lead1") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
 		if e.s.ownedAgentFollowUp(t.Context(), "server", "lead1", Device{ID: "mac"}, worker) {

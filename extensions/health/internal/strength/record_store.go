@@ -945,7 +945,7 @@ func (s *RecordStore) SettleDraft(ctx context.Context, command SettlementCommand
 		if len(command.LegacyClientMsgID) > 256 {
 			return SettlementResult{}, ErrInvalidCommand
 		}
-		command.CommandID = LegacyCommandID(command.LegacyClientMsgID)
+		command.CommandID = legacyReceiptCommandID(string(command.DraftID), command.LegacyClientMsgID)
 	}
 
 	// The durable command receipt wins over every card/draft version check.

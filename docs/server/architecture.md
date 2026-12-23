@@ -1830,8 +1830,9 @@ freezes and the rolling-upgrade gates — is recorded in
   conversation (`assistant.keep_undelivered`), saved in order, sent once the conversation can start, looked for rather
   than sent again when its first attempt's outcome is unknown, and the `/undelivered/{msg}` retry and drop routes,
   `undelivered.go` moved with the codemod (`server/scripts/assistant_extract/undelivered.map` has the replay command and
-  the hand edits). The root reaches it through `s.keptMessages()` (`undelivered_wire.go`, with its `Host` over
-  `platform.Base` and `platform.Routes`), which makes it on first use. The hub and the computers come through the
+  the hand edits). The root reaches it through `s.keptMessages()` (`relay_later.go`), which makes it on first use;
+  `kernel/assembly` supplies its `Host` over `platform.Base` and `platform.Routes` and registers its routes and loop
+  through `kernel/seam`. The hub and the computers come through the
   `Host` as their ports (`ports.Hub` for a credential's revocation, `ports.Devices` for the held Agent messages the
   Retry and Delete routes fall through to); what the book asks of the rest stays behind it as single steps (voiding a
   human send, draining a conversation's queue, claiming and settling a supervisor's choice that waits on a kept
@@ -1986,14 +1987,15 @@ freezes and the rolling-upgrade gates — is recorded in
   conversation, what a settled batch leaves (cooldown, backoff, pruning) and the last rotation's receipt the logical
   switch's view shows. `auto_fresh_segment.go` moved with the codemod (`server/scripts/assistant_extract/autofresh.map`
   has the replay command and the hand edits). It holds no state (its cooldowns are the conversation switch book's
-  `Rotations`), so the root makes it at each use through `s.autoFresh()` (`autofresh_wire.go`, with its `Host` over
-  `platform.Base`) and the `Service` gains no field; the component is the rotation book's `segmentrotate.Host`
+  `Rotations`), so the root makes it at each use through `s.autoFresh()` (`auto_fresh_segment_settings.go`), and
+  `kernel/assembly` supplies its `Host` over `platform.Base` and registers its minute loop through `kernel/seam`; the
+  `Service` gains no field and the component is the rotation book's `segmentrotate.Host`
   itself. Its `Host` asks in narrow words: the policy in force, the owner's roles (the main conversation, its route's
   machine and the leaders, as a value rather than the settings), a target's machine (none for an outside or ended
   direction, rather than the directions), whether the settings rotate a conversation, and a conversation's busy
   states. The policy stays in the root, read from the owner's saved settings and the manager's own config
-  (`autoFreshSegmentPolicy` in the wire file, and `auto_fresh_segment_settings.go`, which the settings files call), and
-  `service_run.go` starts the loop through a one-line forwarder. The root's integration tests of the policy and the
+  (`autoFreshSegmentPolicy` and `readAutoFreshSegmentConfig` in `auto_fresh_segment_settings.go`, which the settings
+  files call). The root's integration tests of the policy and the
   switch stay in the root and read the persisted cooldown through `hooks.go`; the component's own tests run on a
   `platformtest.FakeBase`.
 - **The independent session review** is `assistant/sessionreview` (#7891, #1808): the explicit, read-only review of one
@@ -2022,13 +2024,16 @@ freezes and the rolling-upgrade gates — is recorded in
   run's header and the checks that skip a run, and the routine's rule in the owner's words for a watch draft's preview.
   `pages_routine.go` moved with the codemod (`server/scripts/assistant_extract/pageroutine.map` has the replay command
   and the hand edits). It holds no state, so the `Service` gains no field: the root makes it at each use through
-  `s.pageRoutine()` (`pageroutine_wire.go`, with its `Host` over `platform.Base`). The routines are the schedule's tasks
+  `s.pageRoutine()` (`origins.go`), and `kernel/assembly` supplies its `Host` over `platform.Base` and
+  `platform.SessionLookup`. The routines are the schedule's tasks
   and the pages are the views', so its `Host` hands over those two components, as the schedule's hands over the
-  knowledge and the models; the rest are narrow questions in its own words, and the wire file reads the origin book and
-  answers a session's recorded origin as values, so no root type is in its signatures. The views and the schedule ask it
-  through the root's adapters of their own `Host`s, which do not widen. `orchestration_policy.go`, `tools.go`,
-  `tool_loading.go`, `fleet_tools.go`, `inbox_bulk.go`, `externalsources_wire.go` and `modules_ports.go` compile
-  unchanged through one-line forwarders in the wire file. The root's integration tests (`pages_routine_test.go`) run the
+  knowledge and the models; the rest are narrow questions in its own words, and the constructor reads the origin book
+  and answers a session's recorded origin as values, so no root type is in its signatures. The views and the schedule
+  ask it through the root's adapters of their own `Host`s, which do not widen. The origin, task and pending-start
+  entries stay in `origins.go`, the start entry in `start.go`, the run-recorded entry in `schedule_wire.go`, the guard
+  identity and grant entries beside their capture in `dispatch_guard.go`, and the revision invalidation in
+  `mcp_tools_changes.go`; their production and test callers keep the same names. The root's integration tests
+  (`pages_routine_test.go`) run the
   routines through a whole `Service` and the pages' tool and stay in the root, with the run header's prompt goldens; the
   component's own tests run on a `platformtest.FakeBase`.
 - **The Core Task's record tools** are `assistant/task/records` (#7891; step 1 of the move plan on #19908): the MCP
@@ -2307,15 +2312,15 @@ freezes and the rolling-upgrade gates — is recorded in
   (`docs/assistant/assistant.md` "Password card"). `secret_run.go` and `secret_store.go` moved with the codemod
   (`server/scripts/assistant_extract/secrets.map` has the replay command, which runs after the commit that prepared the
   root's side, and the hand edits). Its one state is the approved writes: the `Service`'s `storeApprovals` keeps its
-  name, its type being the root's alias of the component's `Approvals`, which `New` is handed, so the `Service` gains
-  no field and `service.go` is not edited. The root makes it at each use through `s.secretCards()`
-  (`secrets_wire.go`, with its `Host` over `platform.Base`). The `Host` asks in its own words: the ask on the manager's
+  name with the component's `Approvals` type, which `New` is handed, so the `Service` gains
+  no field. The root makes it at each use through `s.secretCards()` (`secret_handoff.go`), and `kernel/assembly`
+  supplies its `Host` over `platform.Base`. The `Host` asks in its own words: the ask on the manager's
   own secret or form card (the card's source stays tagged in the root, where `card_layers_test.go` reads it), the
   device the hub vouched for on a hand-off card's claim (the claim stays in the root), the three card waits the root's
-  tests shorten, the machines, the sessions and the provider values. `secretRunCardWait` stays in the wire file, where
-  `owner_card_expiry.go` reads it, and so does `errSecretRunEnv`, which only `fleet_ix.go` and `fleet_routes.go` read.
-  `tools.go`, `fleet_tools.go`, `fleet_ix.go` and `fleet_routes.go` compile unchanged, `tools.go` and `fleet_tools.go`
-  through one-line forwarders in the wire file. The root's integration tests run the cards through a whole `Service`
+  tests shorten, the machines, the sessions and the provider values. `secretRunCardWait` and `errSecretRunEnv` stay in
+  `secret_handoff.go`; the latter is only read by `fleet_ix.go` and `fleet_routes.go`, and the session-ledger check
+  lives in `fleet_sessions.go` beside the reads it combines.
+  `tools.go` and `fleet_tools.go` keep the two tool entries in `secret_handoff.go`. The root's integration tests run the cards through a whole `Service`
   (the fleet rig, the hand-off rig) and reach the outcome's shape, its statuses and the store's arguments through
   `hooks.go`; the checks before the card, the card's summary, its endings and the approved writes kept across the
   component's uses are the component's own tests, on a `platformtest.FakeBase`. What `agent_start`'s answer says of a

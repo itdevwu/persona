@@ -558,7 +558,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			if s.isPageRoutineConversation(ctx, machine, session) {
 				return proto.TextResult("phone_notify is not available to a dashboard routine; update the dashboard with page patch and Persona handles alerts", true)
 			}
-			if s.justMeNow(machine, session) {
+			if s.meetingHooks().JustMeNow(machine, session) {
 				// A Just me turn (meeting_justme.go): a phone on the table shows its notifications to the room. As notify_user's: nothing goes out, the text stays in the conversation, which the meeting page shows.
 				return proto.TextResult(justMeNotice(s.lang(ctx)), false)
 			}

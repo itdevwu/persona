@@ -1,6 +1,6 @@
 import { useRpgRoleIcons } from "../../../ui/RpgRoleIcon";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { isOpenPipelineState, rolePipelineEffectiveState } from "../../assistant/role-pipeline-status";
+import { isOpenPipelineState, rolePipelineEffectiveState } from "../../assistant/role-pipeline-open";
 import type { AssistantView } from "../../../lib/extension-wire";
 import { summaryStatus } from "../../../lib/summary-card";
 import { LiveCard } from "../../../ui/AssistantCard";
@@ -20,6 +20,7 @@ import { EDITABLE } from "../../../lib/shortcuts";
 import { stateName } from "../../../lib/state-labels";
 import { useStore } from "../../../lib/store";
 import { openAsk, personalVerificationAsk } from "../../../lib/todos";
+import { answerableDecisionAsk, ownerDeliveryApproval } from "../../../lib/todo-triage";
 import { latestReview, reviewState } from "../../../lib/supervision";
 import { acceptanceRecheckText } from "../../assistant/acceptance-recheck";
 import { useCachedDirectionNames } from "../../../lib/direction-names";
@@ -35,7 +36,7 @@ import { StatusMark } from "../../../ui/StatusMark";
 import { cardLine } from "../../chat/dock";
 import { TaskActivityDetail } from "../../assistant/TaskActivityDetail";
 import type { AssistantTray } from "../../assistant/Tasks";
-import { AssistantReviewRow, FinishedTasks, isDecision, NeedsYouBody, OpenEntry, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
+import { AssistantReviewRow, FinishedTasks, isDecision, NeedsYouBody, openWaitingSession, ParkedTasks, ProgressTaskRow, waitingSessionTitle, waitsLabel, WrapUpTasks } from "../../assistant/TaskRows";
 import { DisclosureChevron } from "../../../ui/Disclosure";
 import { DisclosureBody, DisclosureHeader } from "../../../ui/DisclosureSection";
 import { conversationTitle } from "../../assistant/conversations";
@@ -62,6 +63,12 @@ function foldedRow(item: NeedsYouItem, calmVerify = false): { title: string; lin
   if (item.kind === "message") return { title: [field(item.item, "sender"), field(item.item, "chat")].filter(Boolean).join(" · ") || t("assistant-tasks.task_fallback"), line: field(item.item, "text"), kicker: stateName("needs_you") };
   if (item.kind === "agent") return item.asks.length ? { title: waitingSessionTitle(item.session), line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) } : undefined;
   if (item.asks.length) return { title: item.todo.title, line: cardLine(item.asks[0]), kicker: interactionKicker(item.asks[0]) };
+  if (!item.approvalElsewhere && ownerDeliveryApproval(item.todo)) {
+    const decision = answerableDecisionAsk(item.todo, item.decisionDeferred);
+    return decision
+      ? { title: item.todo.title, line: decision.verdict, kicker: stateName("needs_you") }
+      : { title: item.todo.title, line: item.todo.delivery?.gate, kicker: t("assistant-tasks.delivery_ok") };
+  }
   // In the urgent Needs-you tray a verification whose Pass round has not arrived is already one line (the body's
   // open-task button), so it has no folded form. The calm To verify tray keeps its folded note + one-click Pass.
   if (!calmVerify && reviewState(item.todo) === "user_check" && !personalVerificationAsk(item.todo)) return undefined;
@@ -158,7 +165,8 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
   }, [open]);
   const steps = item.kind === "task" ? item.steps : undefined;
   const firstStep = steps?.[0];
-  const showStep = firstStep && item.kind === "task" && !item.asks.length && !openAsk(item.todo) && !isDecision(item.todo);
+  const showStep = firstStep && item.kind === "task" && !item.asks.length && !openAsk(item.todo) && !isDecision(item.todo) &&
+    (item.approvalElsewhere || !ownerDeliveryApproval(item.todo));
   const shown = showStep ? firstStep : item;
   // where the task the row shows came from (#18618), unless the Needs you group heading it sits under names that one
   const source = shown.kind === "task" ? taskSourceId(shown.todo, conversation) : undefined;
@@ -184,9 +192,12 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
       else openTask(shown.todo.id);
     } : undefined;
   const line = !open && folded.line && folded.line !== folded.kicker ? folded.line : undefined;
-  const time = !open ? needsYouTime(shown) : undefined;
-  const decisionTitle = open && shown.kind === "task" && isDecision(shown.todo);
-  const choiceStart = decisionTitle && !verify && !window.personaDesktop && !steps?.some(step => step !== shown);
+  const delivery = shown.kind === "task" && ownerDeliveryApproval(shown.todo);
+  const deliveryDecision = delivery && !shown.approvalElsewhere && answerableDecisionAsk(shown.todo, shown.decisionDeferred);
+  const time = !open && (!delivery || deliveryDecision || shown.asks.length) ? needsYouTime(shown) : undefined;
+  const decisionTitle = open && shown.kind === "task" && isDecision(shown.todo) && (!delivery || Boolean(deliveryDecision));
+  const choiceStart = decisionTitle && shown.kind === "task" && shown.asks.length === 0 &&
+    !verify && !window.personaDesktop && !steps?.some(step => step !== shown);
   const nameWrap = decisionTitle ? "[overflow-wrap:anywhere] sm:truncate" : "truncate";
   const directionPill = (cls: string) => directionLabel ? (
     <span data-needs-direction={directionId} title={directionLabel} className={cx(pillClass({ tone: "outline" }), "max-w-full text-ink-2", cls)}>
@@ -258,8 +269,7 @@ function NeedsYouRow({ item, conversation, group, open, onToggle, onOpenChat, ve
       )}
       {steps?.filter((step) => step !== shown).map((step) => (
         <div key={openKey(step)} className="flex min-w-0 flex-col gap-1">
-          <OpenEntry title={step.todo.title} onOpen={() => openTask(step.todo.id)} />
-          <NeedsYouBody item={step} nested onOpenChat={onOpenChat} tray />
+          <NeedsYouBody item={step} nested step onOpenChat={onOpenChat} tray />
         </div>
       ))}
     </div>

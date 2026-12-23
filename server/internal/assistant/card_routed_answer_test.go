@@ -558,8 +558,8 @@ func TestRoutedApprovalOfUnlistedSourceAnswersFromCard(t *testing.T) {
 	e.f.devices = []Device{{ID: "server", Name: "Server", Online: true}, {ID: "mac", Name: "Mac", Online: true}, {ID: "other-box", Name: "mac-old", Online: true}}
 	e.f.mu.Unlock()
 	e.s.invalidateDevicesList()
-	e.s.justMeSent("mac", "unlisted-justme-01")
-	e.s.justMeStarted("mac", "unlisted-justme-01", true, false)
+	e.s.meetingHooks().JustMeSent("mac", "unlisted-justme-01")
+	e.s.meetingHooks().JustMeStarted("mac", "unlisted-justme-01", true, false)
 	sc := e.s.schedule().LoadSchedule(t.Context()) // a routine's run on a computer no list shows, which this manager did not start
 	run := schedule.Task{ID: "task_unlisted", Repeat: schedule.RepeatInterval, EveryMinutes: 30, Enabled: true, RunMachineID: "mac", RunSessionID: "unlisted-routine-01"}
 	func() { sc.Mu.Lock(); defer sc.Mu.Unlock(); sc.Tasks = append(sc.Tasks, run) }()

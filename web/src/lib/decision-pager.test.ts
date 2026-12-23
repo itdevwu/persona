@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { decisionCards, decisionDots, decisionKey, decisionPosition, taskDecisionCards } from "./decision-pager";
+import { decisionCards, decisionDots, decisionKey, decisionPosition, taskDecisionCards, withheldRowCards } from "./decision-pager";
 import { blockedDecisionSkip, decisionSource } from "./decision-details";
 import type { Interaction, Item } from "./types";
-import { makeSessionLookup } from "./todos";
+import { makeSessionLookup, type Todo } from "./todos";
 
 function question(id: string, extra: Partial<Interaction> = {}): Interaction {
   return { id, machine_id: "machine", session_id: "session", kind: "question", ...extra };
@@ -100,6 +100,61 @@ describe("assistant decisions", () => {
       interactions: [ask], feed: [], plans: {}, lookup: makeSessionLookup([]),
     };
     expect(taskDecisionCards(input)).toEqual([{ interaction: ask, taskTitle: todo.title }]);
+  });
+
+  it.each(["main", "origin"])("routes quiet task approvals away from %s after a handoff while keeping direct requests", (origin) => {
+    const at = "2026-11-24T11:00:00Z";
+    const task: Todo = {
+      id: "task", title: "Check the release", origin, quiet: true, phase: "pending_review", created_at: at, updated_at: at,
+      supervision: { supervisor: "current", state: "user_check" }, delivery: { state: "pr", unblock: "user" },
+      agents: [{ machine_id: "machine", session_id: "session", linked_at: at }],
+    };
+    const permission = question("permission", { kind: "permission" });
+    const plan = question("plan", { kind: "plan" });
+    const direct = question("direct");
+    const escalated = question("escalated", { kind: "permission", delegate: { reason: "Needs your approval" } });
+    const input = {
+      main: "main", interactions: [permission, plan, direct, escalated], feed: [], plans: {}, lookup: makeSessionLookup([]),
+    };
+    const cards = (conversation: string, todo = task) => taskDecisionCards({ ...input, conversation, todos: [todo] });
+    const ids = (rows: ReturnType<typeof cards>) => rows.map(({ interaction }) => interaction.id).sort();
+    expect(ids(cards(origin))).toEqual(["direct", "escalated"]);
+    expect(ids(cards(origin, { ...task, phase: "future_phase" as Todo["phase"] }))).toEqual(["direct", "escalated"]);
+    expect(ids(cards(origin, { ...task, phase: "needs_you", delivery: undefined,
+      supervision: { supervisor: "current", state: "needs_user" } }))).toEqual(["direct", "escalated"]);
+    expect(ids(cards(origin, { ...task, delivery: undefined }))).toEqual(["direct", "escalated", "permission", "plan"]);
+    expect(ids(cards("current"))).toEqual(["direct", "escalated", "permission", "plan"]);
+    expect(ids(cards(origin, { ...task, quiet: false }))).toEqual(["direct", "escalated", "permission", "plan"]);
+    const own = question("own", { session_id: origin, kind: "permission" });
+    expect(decisionCards([own], cards(origin))[0]).toEqual({ interaction: own });
+  });
+
+  it("routes only bound worker requests after handback across machines", () => {
+    const at = "2026-11-24T11:00:00Z";
+    const agent = { machine_id: "machine", session_id: "session", linked_at: at };
+    const task: Todo = {
+      id: "review", title: "Choose a release date", quiet: true, origin: "current", created_at: at, updated_at: at,
+      supervision: { supervisor: "current", state: "needs_user" }, agents: [agent],
+      ask: { outcome: "decide", asked_at: at, verdict: "Choose a date", recommend: "Friday" },
+    };
+    const fold = { folded_under: "previous", folded_under_machine_id: "hub" };
+    const permission = question("approval", { ...fold, kind: "permission" });
+    const direct = question("question", fold);
+    const escalated = question("escalated", { ...fold, kind: "permission", delegate: { reason: "Please approve" } });
+    const standalone = question("another", { ...fold, kind: "permission", machine_id: "other" });
+    const input = {
+      conversation: "previous", conversationMachine: "hub", main: "main", todos: [task],
+      interactions: [permission, direct, escalated, standalone], feed: [], plans: {}, lookup: makeSessionLookup([]),
+    };
+    expect(taskDecisionCards({ ...input, conversation: "current" })).toEqual([{ interaction: permission, taskTitle: task.title }]);
+    expect(taskDecisionCards(input)).toEqual([]);
+    expect(withheldRowCards(input)).toEqual(new Set([permission]));
+    expect(withheldRowCards({ ...input, conversationMachine: "unrelated" }).size).toBe(0);
+    for (const patch of [{ quiet: false }, { done_at: at }, { agents: [{ ...agent, released_at: at }] }, { manager: "remote" }]) {
+      const todos = [{ ...task, ...patch }];
+      expect(taskDecisionCards({ ...input, conversation: "current", todos })).toEqual([]);
+      expect(withheldRowCards({ ...input, todos }).size).toBe(0);
+    }
   });
 
   it("keeps terminal requests and approvals in their existing answer channels", () => {

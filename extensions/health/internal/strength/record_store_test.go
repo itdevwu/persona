@@ -23,13 +23,13 @@ var recordNow = time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 type strengthRecordHub struct {
 	mu      sync.Mutex
 	seq     map[string]int64
-	records map[string]map[string]wire.Record
+	records map[string]map[string]wire.StorageRecord
 	request uint64
 }
 
 func newStrengthRecordStore(t *testing.T) (*RecordStore, *strengthRecordHub, *ext.Hub) {
 	t.Helper()
-	hub := &strengthRecordHub{seq: map[string]int64{}, records: map[string]map[string]wire.Record{}}
+	hub := &strengthRecordHub{seq: map[string]int64{}, records: map[string]map[string]wire.StorageRecord{}}
 	var sdkHub *ext.Hub
 	program := ext.Program{
 		ID: "strength-record-test", Version: "1.0.0",
@@ -83,7 +83,7 @@ func (h *strengthRecordHub) scan(raw json.RawMessage) (any, error) {
 	defer h.mu.Unlock()
 	type item struct {
 		sortKey []byte
-		record  wire.Record
+		record  wire.StorageRecord
 	}
 	items := make([]item, 0, len(h.records[p.Collection]))
 	after, _ := strconv.ParseInt(p.AfterSeq, 10, 64)
@@ -151,7 +151,7 @@ func (h *strengthRecordHub) commit(raw json.RawMessage) (any, error) {
 	}
 	for _, op := range p.Ops {
 		if h.records[op.Collection] == nil {
-			h.records[op.Collection] = map[string]wire.Record{}
+			h.records[op.Collection] = map[string]wire.StorageRecord{}
 		}
 		h.seq[op.Collection]++
 		seq := h.seq[op.Collection]
@@ -164,7 +164,7 @@ func (h *strengthRecordHub) commit(raw json.RawMessage) (any, error) {
 			if op.DataB64 != nil {
 				data = *op.DataB64
 			}
-			h.records[op.Collection][op.Key] = wire.Record{
+			h.records[op.Collection][op.Key] = wire.StorageRecord{
 				Key: op.Key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq),
 				SortKeyB64: sortKey, DataB64: data,
 			}

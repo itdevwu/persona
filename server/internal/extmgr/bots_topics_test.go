@@ -782,3 +782,43 @@ func TestTopicBotsOwnPostIsDropped(t *testing.T) {
 		t.Fatalf("handed %v: only the marker should have been", got)
 	}
 }
+
+// In an opted-in ordinary (non-topic) group, top-level messages carry no thread_id. The owner's explicit @-mention of
+// the bot is handed over marked FeishuFromGroupMention so the assistant can open a thread under it; unmentioned
+// messages, mentions of others, and non-opted-in groups stay dropped silently.
+func TestTopicOwnerMentionInOrdinaryGroupReachesTheAssistant(t *testing.T) {
+	needsLarkModule(t)
+	w := newBotWorld(t)
+	w.pair(t)
+	w.topicsOn(t, topicChat)
+	mentionBot := []map[string]any{{"key": "@_user_1", "id": map[string]any{"open_id": "ou_bot"}, "name": "Persona"}}
+	mentionOther := []map[string]any{{"key": "@_user_1", "id": map[string]any{"open_id": "ou_someone"}, "name": "Someone"}}
+
+	total := w.api.total()
+	// Plain top-level message, mention of another user, and @bot in an unopted group must stay silent.
+	w.send(t, groupEvent("om_plain", "ou_me", "随便聊聊", topicChat, ""))
+	w.send(t, botMessageEvent("om_other_at", "ou_me", "text", textContent("@_user_1 看下这个"), map[string]any{
+		"chat_type": "group", "chat_id": topicChat, "mentions": mentionOther,
+	}))
+	w.send(t, botMessageEvent("om_unopted_at", "ou_me", "text", textContent("@_user_1 帮我看下"), map[string]any{
+		"chat_type": "group", "chat_id": topicOther, "mentions": mentionBot,
+	}))
+	// Owner's top-level @bot in the opted-in group reaches the assistant with FeishuFromGroupMention.
+	w.send(t, botMessageEvent("om_top_at", "ou_me", "text", textContent("@_user_1 帮我整理方案"), map[string]any{
+		"chat_type": "group", "chat_id": topicChat, "mentions": mentionBot,
+	}))
+	w.quiet(t, total, "om_marker")
+
+	got := w.handed()
+	if len(got) != 2 || got[0] != "om_top_at" || got[1] != "om_marker" {
+		t.Fatalf("handed %v, want [om_top_at om_marker]", got)
+	}
+	var m assistantwire.FeishuMessage
+	_ = json.Unmarshal(w.a.got(assistantwire.MethodFeishuMessage)[0], &m)
+	if m.From != assistantwire.FeishuFromGroupMention || m.Action != "" {
+		t.Fatalf("from %q action %q, want %q / empty", m.From, m.Action, assistantwire.FeishuFromGroupMention)
+	}
+	if set := w.settings(); set.Owner.ChatID != "oc_p2p" {
+		t.Fatalf("ordinary group mention moved the owner's private chat to %q", set.Owner.ChatID)
+	}
+}

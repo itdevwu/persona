@@ -1,4 +1,4 @@
-#if canImport(PersonaScreenKit)
+#if os(iOS) && canImport(PersonaScreenKit)
 import CoreVideo
 import Foundation
 import PersonaScreenKit
@@ -112,12 +112,25 @@ struct ScreenVideoTests {
     }
 
     @Test func aQuietStreamEnds() async throws {
-        let t = VideoScript([try Self.prefix(messages: 2)], holds: true)
+        let t = CloseBlockedVideoTransport(first: try Self.prefix(messages: 2))
         let seen = Events()
-        let s = ScreenVideoStream(transport: t, start: Self.start, silence: .milliseconds(300)) { seen.add($0) }
+        let s = ScreenVideoStream(transport: t, start: Self.start, silence: .milliseconds(50)) { seen.add($0) }
         s.run()
-        try await seen.until { $0.last?.hasPrefix("ended") == true }
+        defer { s.close() }
+        try await seen.until(timeout: .seconds(2)) { $0.last?.hasPrefix("ended") == true }
         #expect(seen.all == ["hello hevc 960x600", "ended silent"])
+        #expect(t.closedWhileBlocked)
+    }
+
+    @Test func openingTimeoutClosesABlockedStart() async throws {
+        let t = CloseBlockedVideoTransport(blockStart: true)
+        let seen = Events()
+        let s = ScreenVideoStream(transport: t, start: Self.start, opening: .milliseconds(50)) { seen.add($0) }
+        s.run()
+        defer { s.close() }
+        try await seen.until(timeout: .seconds(2)) { $0.last?.hasPrefix("ended") == true }
+        #expect(seen.all == ["ended silent"])
+        #expect(t.closedWhileBlocked)
     }
 
     /// Paused capture sends no heartbeats: the stream waits for `resumed` instead of counting the silence.
@@ -258,6 +271,109 @@ struct ScreenVideoTests {
         link.rfb(nil)
         #expect(link.retryAt == nil, "a new connection tries at once")
         #expect(link.fallback == .lost, "kept: the page shows it only while VNC is live, so a reconnection doesn't blink it")
+    }
+
+    @MainActor @Test func theLinkIgnoresEventsFromReplacedAndStoppedStreams() async throws {
+        let link = ScreenVideoLink()
+        var said: [ScreenVideoFallback?] = [], shown: [Bool] = []
+        link.onFallback = { said.append($0) }
+        link.onShowing = { shown.append($0) }
+        link.transport = { _ in VideoScript([], holds: true) }
+        defer { link.want(nil) }
+        let hello = HelloMessage(version: 1, codec: "hevc", display: 0, width: 640, height: 480)
+        var pixelBuffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, 2, 2, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
+        let picture = try #require(pixelBuffer)
+        link.want(.init(display: nil, rect: nil))
+        link.rfb(.init(group: "", machine: "macbook", pair: "first"))
+        let old = link.streamEvents(tiers: nil)
+        old(.picture(picture, decodeMs: 0))
+        old(.paused("locked"))
+        old(.ended(.closed))
+        link.rfb(.init(group: "", machine: "macbook", pair: "second"))
+        let current = link.streamEvents(tiers: nil)
+        current(.hello(hello))
+        try await Self.until { link.size == CGSize(width: 640, height: 480) }
+        #expect(link.retryAt == nil)
+
+        old(.hello(.init(version: 1, codec: "h264", display: 0, width: 320, height: 240)))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(link.size == CGSize(width: 640, height: 480))
+        current(.hello(.init(version: 1, codec: "h264", display: 0, width: 800, height: 600)))
+        current(.ended(.closed))
+        link.hold("test", true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(link.size == CGSize(width: 640, height: 480))
+        #expect(link.retryAt == nil)
+        #expect(said.isEmpty && shown.isEmpty)
+    }
+
+    @MainActor @Test func aPendingOldPictureDoesNotDelayTheReplacementStreamsFirstPicture() async throws {
+        let link = ScreenVideoLink()
+        link.transport = { _ in VideoScript([], holds: true) }
+        defer { link.want(nil) }
+        func picture(width: Int) throws -> CVPixelBuffer {
+            var frame: CVPixelBuffer?
+            CVPixelBufferCreate(nil, width, 2, kCVPixelFormatType_32BGRA, nil, &frame)
+            return try #require(frame)
+        }
+        let oldFrame = try picture(width: 2), currentFrame = try picture(width: 4)
+        link.want(.init(display: nil, rect: nil))
+        link.rfb(.init(group: "", machine: "macbook", pair: "first"))
+        let old = link.streamEvents(tiers: nil)
+        old(.picture(oldFrame, decodeMs: 0))
+        link.rfb(.init(group: "", machine: "macbook", pair: "second"))
+        let current = link.streamEvents(tiers: nil)
+        current(.picture(currentFrame, decodeMs: 0))
+        old(.picture(oldFrame, decodeMs: 0))
+        try await Self.until { link.showing }
+        #expect(link.latest.map { CVPixelBufferGetWidth($0) } == 4)
+    }
+
+    @MainActor @Test func reconnectClearsRouteStatsBeforeVideoStartsOnTheNextPair() async throws {
+        let server: [UInt8] = [0, 4, 0, 3] + [UInt8](repeating: 0, count: 20)
+        let session = RFBSession(ref: MachineRef(id: "fixture")) { _, _ in
+            VideoScript([Array("RFB 003.008\n".utf8), [1, 1], [0, 0, 0, 0], server], holds: true)
+        }
+        defer { session.close() }
+        let link = session.video
+        var video: [VideoScript] = []
+        link.transport = { _ in
+            let stream = VideoScript([], holds: true)
+            video.append(stream)
+            return stream
+        }
+        func sent(_ t: VideoScript) throws -> [ScreenVideoMessage] {
+            var parser = ScreenVideoParser()
+            return try t.sent.flatMap { try parser.push(Data($0)) }.map { try ScreenVideoMessage.decode(type: $0.type, body: $0.body) }
+        }
+        func start(_ t: VideoScript) throws -> StartMessage? {
+            for case let .start(message) in try sent(t) { return message }
+            return nil
+        }
+        link.want(.init(display: nil, rect: nil))
+        session.start()
+        let lan = LinkStats(kind: .lan, via: .wifi)
+        link.routeChanged(.init(from: nil, to: lan, reason: .start))
+        link.measured(lan, unavailable: "fixture")
+        try await Self.until { video.first.map { (try? start($0)) != nil } == true }
+        let first = try #require(video.first)
+        let initialStart = try start(first)
+        let initial = try #require(initialStart)
+        #expect(initial.path == UpdateMessage.Path(lan))
+
+        session.reconnect()
+        #expect(link.route == nil && link.link == nil && link.directUnavailable == nil && link.udp == nil)
+        try await Self.until { video.count == 2 && (try? start(video[1])) != nil }
+        let second = try #require(video.dropFirst().first)
+        let restartedStart = try start(second)
+        let restarted = try #require(restartedStart)
+        #expect(restarted.path == nil)
+
+        let relay = LinkStats(kind: .relay, via: .wifi)
+        link.routeChanged(.init(from: nil, to: relay, reason: .start))
+        let update = ScreenVideoMessage.update(.init(path: .init(relay)))
+        try await Self.until { (try? sent(second).contains(update)) == true }
     }
 
     /// The line goes by itself once video is back: the Mac locked (`paused`), then unlocked (`resumed`, a fresh
@@ -480,9 +596,54 @@ private final class Events: @unchecked Sendable {
         lock.withLock { events.append(word) }
     }
 
-    func until(_ done: ([String]) -> Bool) async throws {
-        for _ in 0..<500 where !done(all) { try await Task.sleep(for: .milliseconds(10)) }
+    func until(timeout: Duration = .seconds(5), _ done: ([String]) -> Bool) async throws {
+        let deadline = ContinuousClock.now + timeout
+        while !done(all), ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(done(all), "never came: \(all)")
+    }
+}
+
+/// Models a transport whose I/O can only be woken by close, even after the caller is cancelled.
+private final class CloseBlockedVideoTransport: RFBTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private let blockStart: Bool
+    private var first: [UInt8]?
+    private var waiter: CheckedContinuation<[UInt8], Error>?
+    private var closed = false
+    private var wokeWaiter = false
+    var closedWhileBlocked: Bool { lock.withLock { wokeWaiter } }
+
+    init(first: [UInt8]? = nil, blockStart: Bool = false) {
+        self.first = first
+        self.blockStart = blockStart
+    }
+
+    func send(_ bytes: [UInt8]) async throws {
+        if blockStart { _ = try await receive() }
+    }
+
+    func receive() async throws -> [UInt8] {
+        try await withCheckedThrowingContinuation { k in
+            lock.withLock {
+                if closed { k.resume(throwing: URLError(.networkConnectionLost)) }
+                else if let first {
+                    self.first = nil
+                    k.resume(returning: first)
+                } else {
+                    waiter = k
+                }
+            }
+        }
+    }
+
+    func close() {
+        let pending = lock.withLock {
+            closed = true
+            if waiter != nil { wokeWaiter = true }
+            defer { waiter = nil }
+            return waiter
+        }
+        pending?.resume(throwing: URLError(.networkConnectionLost))
     }
 }
 

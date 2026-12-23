@@ -188,6 +188,77 @@ func TestLegacyWeightRejectsImprecision(t *testing.T) {
 	}
 }
 
+func TestCardReceiptOutcomeUsesLegacyFactsForMigratedRetry(t *testing.T) {
+	receipt := Receipt{
+		CommandID: "legacyact_migrated", DraftID: "draft-1",
+		Action: SettleSave, CardVersion: 9,
+		LegacyClientMsgID: "client-msg-1", LegacyCardVersion: 4,
+	}
+	exactClick := CardAction{
+		CommandID: "client-msg-1", Action: SettleSave, Version: 4, Declared: true,
+	}
+	if got := cardReceiptOutcome(receipt, exactClick); got.Outcome != CardOutcomeDone {
+		t.Fatalf("exact pre-migration click = %q, want %q (result %+v)",
+			got.Outcome, CardOutcomeDone, got)
+	}
+	wrongVersion := exactClick
+	wrongVersion.Version = 9
+	if got := cardReceiptOutcome(receipt, wrongVersion); got.Outcome != CardOutcomeAnswered {
+		t.Fatalf("different card version = %q, want %q", got.Outcome, CardOutcomeAnswered)
+	}
+	wrongClient := exactClick
+	wrongClient.CommandID = "client-msg-2"
+	if got := cardReceiptOutcome(receipt, wrongClient); got.Outcome != CardOutcomeAnswered {
+		t.Fatalf("different client message = %q, want %q", got.Outcome, CardOutcomeAnswered)
+	}
+	wrongAction := exactClick
+	wrongAction.Action = SettleDiscard
+	if got := cardReceiptOutcome(receipt, wrongAction); got.Outcome != CardOutcomeAnswered {
+		t.Fatalf("different action = %q, want %q", got.Outcome, CardOutcomeAnswered)
+	}
+}
+
+func TestLegacyReceiptCommandIDsAreDraftScoped(t *testing.T) {
+	first := legacySettledDraft()
+	second := legacySettledDraft()
+	second.ID = "33333333-3333-5333-8333-333333333333"
+	second.CardID = "health-strength-33333333-3333-5333-8333-333333333333"
+	if first.Body == nil || second.Body == nil {
+		t.Fatal("test drafts need settled bodies")
+	}
+	result, err := ConvertLegacy(mustLegacyJSON(t, LegacyInput{Drafts: []LegacyDraftRow{first, second}}))
+	if err != nil {
+		t.Fatalf("two drafts sharing client_msg_id collided: %v", err)
+	}
+	byKey := opsByKey(result.Ops)
+	firstDraft := decodeRecord[draftDTO](t, byKey[draftRecordKey(DraftID(first.ID))])
+	secondDraft := decodeRecord[draftDTO](t, byKey[draftRecordKey(DraftID(second.ID))])
+	if firstDraft.SettlementCommand == "" || secondDraft.SettlementCommand == "" ||
+		firstDraft.SettlementCommand == secondDraft.SettlementCommand {
+		t.Fatalf("settlement commands not draft-scoped: %q / %q",
+			firstDraft.SettlementCommand, secondDraft.SettlementCommand)
+	}
+	firstReceipt := decodeRecord[receiptDTO](t, byKey[receiptRecordKey(firstDraft.SettlementCommand)])
+	secondReceipt := decodeRecord[receiptDTO](t, byKey[receiptRecordKey(secondDraft.SettlementCommand)])
+	if firstReceipt.DraftID != firstDraft.ID || secondReceipt.DraftID != secondDraft.ID {
+		t.Fatalf("receipts resolved to wrong drafts: %q/%q want %q/%q",
+			firstReceipt.DraftID, secondReceipt.DraftID, firstDraft.ID, secondDraft.ID)
+	}
+	if firstReceipt.LegacyClientMsgID != "client-msg-1" || secondReceipt.LegacyClientMsgID != "client-msg-1" {
+		t.Fatalf("original client ids not preserved: %q / %q",
+			firstReceipt.LegacyClientMsgID, secondReceipt.LegacyClientMsgID)
+	}
+}
+
+func mustLegacyJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func legacyOpenPlanDraft() LegacyDraftRow {
 	created := time.Date(2026, 12, 23, 1, 0, 0, 0, time.UTC)
 	return LegacyDraftRow{

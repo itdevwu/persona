@@ -825,6 +825,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const shownManager = useShownManager();
   const skillManager = useStore((s) => session?.manager ?? assistantManager ?? s.machines.find((m) => m.id === mid)?.manager) ?? shownManager;
   const collaborationRoles = collaborationRolesEnabled(assistantInfo, skillManager);
+  const taskFeed = useFeed((s) => (assistant ? (s.feeds[sid] ?? NO_FEED) : NO_FEED));
+  const decisionPlans = useFeed((s) => assistant ? s.plans : undefined);
+  const decisionSlots = useFeed((s) => assistant ? s.taskCards[sid] : undefined);
+  const routedDecisions = useStoreRows((s) => assistant && decisionPlans && s.interactions.length ? taskDecisionCards({
+    conversation: sid, conversationMachine: mid, main: s.assistant?.main, manager: skillManager, todos: s.todos, interactions: s.interactions,
+    lookup: taskSessionLookup(s), feed: taskFeed, plans: decisionPlans, cards: decisionSlots, includeHandoffs: true,
+  }) : []);
+  // A worker can still be folded under this conversation after its task moved to another supervisor.
+  const handedOff = useMemo(() => new Set(routedDecisions.filter((card) => card.handedOff).map((card) => card.interaction)), [routedDecisions]);
+  const allTaskDecisions = useMemo(() => routedDecisions.filter((card) => !card.handedOff), [routedDecisions]);
   // its own requests and those of the child sessions folded under it (#5120, including cross-machine children via
   // folded_under_machine_id): a child's are answered here, in the order they came, each saying which child asks; a
   // side session's chat (#7944) takes the cards of the rows that belong to it; main chat also surfaces user-facing cards
@@ -833,7 +843,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     (ix.machine_id === mid && (ix.session_id === sid || ix.folded_side === sid)) ||
     ((ix.folded_under_machine_id || ix.machine_id) === mid && ix.folded_under === sid) ||
     (isMain && !embedded && isBackgroundSupervisorInteraction(assistantInfo, ix, skillManager));
-  const interactions = useStore((s) => s.interactions.filter(ownCard));
+  const interactions = useStore((s) => s.interactions.filter(ownCard).filter((ix) => !handedOff.has(ix)));
   const answered = useStore((s) => Object.values(s.answered).filter((a) => ownCard(a.ix)));
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
@@ -3004,7 +3014,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return send({ text: "/compact", images: [] });
   }, [send, sid]);
   // The assistant's tasks (docs/assistant/unified-entry.md): the conversation's feed, and the main one's "Today" card.
-  const taskFeed = useFeed((s) => (assistant ? (s.feeds[sid] ?? NO_FEED) : NO_FEED));
   const earlierFeed = useFeed((s) => live.beforeClear ? s.beforeClearFeeds[sid] ?? NO_FEED : NO_FEED);
   useEffect(() => {
     if (!assistant || !live.beforeClear) return;
@@ -3083,6 +3092,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     };
   }, [mid, sid, stopDone]);
   const interrupt = useCallback(async () => {
+    // An offline hub cannot take a stop. The composer's Stop and Esc hide already; this same gate stays inside the
+    // callback so a caller that outlived the connection (a ⋯ menu opened while online, a row kept from the last working
+    // state) never posts an interrupt to a hub that cannot receive it.
+    if (getState().conn === "offline") return;
     const current = getSession(mid, sid);
     if (stopInFlight.current || !current || !canInterruptAgentRow(current, true)) return;
     const seq = ++stopSeq.current;
@@ -4877,12 +4890,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [interactions, elsewhere, embedded, isMain, assistantInfo, skillManager, mid, sid]);
   // A card belongs to the visible child pane, To Decide, or the stack. A task request must not appear in two places.
   const turnSplit = useMemo(() => (assistant ? splitTurnAsks(docked, mid, sid) : { turn: [], rest: docked }), [assistant, docked, mid, sid]);
-  const decisionPlans = useFeed((s) => assistant ? s.plans : undefined);
-  const decisionSlots = useFeed((s) => assistant ? s.taskCards[sid] : undefined);
-  const allTaskDecisions = useStoreRows((s) => assistant && decisionPlans && s.interactions.length ? taskDecisionCards({
-    conversation: sid, conversationMachine: mid, main: s.assistant?.main, manager: skillManager, todos: s.todos, interactions: s.interactions,
-    lookup: taskSessionLookup(s), feed: taskFeed, plans: decisionPlans, cards: decisionSlots,
-  }) : []);
   const taskDecisions = useMemo(() => allTaskDecisions.filter(({ interaction }) => !elsewhere(interaction)), [allTaskDecisions, elsewhere]);
   // Use the capsule row's existing height so Jump to Bottom cannot cover the last line or resize the viewport.
   const jumpByDecision = !jumpInDock && !takeover && !picker && !composerLockedByHistory && (turnSplit.turn.length > 0 || taskDecisions.length > 0);
@@ -6365,7 +6372,10 @@ export const Header = memo(function Header({
     groupPlacement && groupPlacement.visibility !== "hidden" ? menu.anchor : null,
     menu.close,
   );
-  const allowed = session ? sessionMenuActions(session) : [];
+  // An offline hub cannot take a stop: the ⋯ Interrupt row hides with the composer's Stop, so a row kept from the last
+  // working state never offers an action that would post to an unreachable hub (ChatView interrupt gates it again).
+  const connOffline = useStore((s) => s.conn === "offline");
+  const allowed = (session ? sessionMenuActions(session) : []).filter((action) => !(connOffline && action === "stop"));
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../../lib/attach-live").then((m) => m.attachLive(session));
   const manualRead = useManualRead();

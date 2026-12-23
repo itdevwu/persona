@@ -18,7 +18,7 @@ type (
 // taskAnswered: the user dealt with a card of one of the task's agents; the conversation keeps a record of it.
 func (s *Service) taskAnswered(ctx context.Context, ix proto.Interaction, r proto.Resolution, status string) {
 	t, ok := s.taskOf(ctx, ix.MachineID, ix.SessionID)
-	if !ok || status == "failed" {
+	if !ok || !cardanswer.ShouldAppendFeed(ix, r, status) {
 		return
 	}
 	body := cardanswer.FeedBody(s.lang(ctx), ix, r) // the record stays in the language the user had when they answered

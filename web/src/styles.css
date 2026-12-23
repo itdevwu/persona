@@ -1162,7 +1162,9 @@ a.path-link { text-decoration-color: transparent; }
 .path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }
 .prose-j strong { font-weight: 600; }
 
-:root {
+/* Reply highlighting's palettes (src/ui/look.ts REPLY_HIGHLIGHTS). The attribute is on <html> for the page and on each card in
+   Settings, which shows its own palette whatever the page uses. Auto comes first: it is also what an element without one inherits. */
+:root, [data-reply-highlight="auto"] {
   --reply-highlight-strong: #c50e36;
   --reply-highlight-h2: #a84207;
   --reply-highlight-heading: #8a5812;
@@ -1171,7 +1173,7 @@ a.path-link { text-decoration-color: transparent; }
   --reply-highlight-marker: #116e73;
   --reply-highlight-quote: #91497e;
 }
-.dark {
+.dark, .dark [data-reply-highlight="auto"] {
   --reply-highlight-strong: #f38ba8;
   --reply-highlight-h2: #fab387;
   --reply-highlight-heading: #f9e2af;
@@ -1180,13 +1182,78 @@ a.path-link { text-decoration-color: transparent; }
   --reply-highlight-marker: #94e2d5;
   --reply-highlight-quote: #f5c2e7;
 }
-/* Codex's Markdown scope colors, adjusted only where Persona's smaller text needs a higher contrast floor. All bold
+[data-reply-highlight="soft"] {
+  --reply-highlight-strong: #596082;
+  --reply-highlight-h2: #596082;
+  --reply-highlight-heading: #596082;
+  --reply-highlight-code: #476859;
+  --reply-highlight-link: #33658e;
+  --reply-highlight-marker: #446769;
+  --reply-highlight-quote: #695c73;
+}
+:is(.dark, .dark *)[data-reply-highlight="soft"] {
+  --reply-highlight-strong: #c8cfef;
+  --reply-highlight-h2: #c1c9e9;
+  --reply-highlight-heading: #bbc2e2;
+  --reply-highlight-code: #a7cfbc;
+  --reply-highlight-link: #95c3eb;
+  --reply-highlight-marker: #9ac0c1;
+  --reply-highlight-quote: #c5b8cf;
+}
+[data-reply-highlight="warm"] {
+  --reply-highlight-strong: #944f29;
+  --reply-highlight-h2: #905021;
+  --reply-highlight-heading: #8c541f;
+  --reply-highlight-code: #6c6221;
+  --reply-highlight-link: #a93f28;
+  --reply-highlight-marker: #825820;
+  --reply-highlight-quote: #795a4f;
+}
+:is(.dark, .dark *)[data-reply-highlight="warm"] {
+  --reply-highlight-strong: #f4bca0;
+  --reply-highlight-h2: #f1ba96;
+  --reply-highlight-heading: #efbc93;
+  --reply-highlight-code: #d6cc93;
+  --reply-highlight-link: #f59d88;
+  --reply-highlight-marker: #dcb282;
+  --reply-highlight-quote: #d3b7ad;
+}
+[data-reply-highlight="cool"] {
+  --reply-highlight-strong: #5458b2;
+  --reply-highlight-h2: #3d5dab;
+  --reply-highlight-heading: #2c62a3;
+  --reply-highlight-code: #1e6c64;
+  --reply-highlight-link: #016795;
+  --reply-highlight-marker: #246b73;
+  --reply-highlight-quote: #5f5e7e;
+}
+:is(.dark, .dark *)[data-reply-highlight="cool"] {
+  --reply-highlight-strong: #b0b9f8;
+  --reply-highlight-h2: #a6c1f9;
+  --reply-highlight-heading: #a1c7f8;
+  --reply-highlight-code: #8ed8ce;
+  --reply-highlight-link: #81c7f4;
+  --reply-highlight-marker: #86cbd3;
+  --reply-highlight-quote: #b7b7d7;
+}
+/* One hue: the theme color's text ink, which every tone already keeps readable, drawn toward the body ink for the roles that
+   repeat within a paragraph. */
+[data-reply-highlight="accent"] {
+  --reply-highlight-strong: color-mix(in srgb, var(--accent-ink) 70%, var(--ink));
+  --reply-highlight-h2: var(--accent-ink);
+  --reply-highlight-heading: var(--accent-ink);
+  --reply-highlight-code: color-mix(in srgb, var(--accent-ink) 80%, var(--ink));
+  --reply-highlight-link: var(--accent-ink);
+  --reply-highlight-marker: var(--accent-ink);
+  --reply-highlight-quote: var(--ink-2);
+}
+/* Auto is Codex's Markdown scope colors, adjusted only where Persona's smaller text needs a higher contrast floor. All bold
    spans share one color; H1/H2 have their own scopes and H3–H6 use the common heading fallback. Extension content
    themes own their prose. File links, code blocks, cards and work details keep their existing styles. */
 @media (forced-colors: none) {
   :where(
-    :root[data-reply-highlight="auto"]:not([data-extension-theme], :has(> head > style[data-extension-theme-tokens])) [data-chat-scroll],
-    [data-reply-highlight-preview="after"]
+    :root[data-reply-highlight]:not([data-extension-theme], :has(> head > style[data-extension-theme-tokens])) [data-chat-scroll],
+    [data-reply-highlight-preview][data-reply-highlight]
   ) {
     & :is([data-answer]:not(:where([data-work-detail] *)) > .prose-j, [data-reply-preview-prose]) {
       & strong:not(:where(a *, code *, pre *, blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-strong); }

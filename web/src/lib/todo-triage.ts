@@ -3,9 +3,9 @@
 // never from what an agent says about itself. The rules are the SOP's table, in its order; the first that holds wins.
 
 import { acceptanceStands, decisionDismissed, latestReview, reviewState } from "./supervision";
-import { activeDecisionLater, coreAgentAsks, failedToStart, heldDelivery, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { CORE_TASK_PHASES } from "./task-core-wire";
+import { activeDecisionLater, askOptions, coreAgentAsks, failedToStart, heldDelivery, heldForBriefing, isCancelled, isClosedForHistory, isSupersededFailedStart, normalizedPR, openAsk, openMergePRs, PR_STATUS_FRESH_MS, readableTodoView, todoDueBy, todoStatus, waitsForOwner, type PRFacts, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 export { normalizedPR, openMergePRs, PR_STATUS_FRESH_MS };
-import { TODO_LIST_SECTIONS, TODO_REASONS } from "./todo-view-wire";
 
 /** Where a to-do shows: merge waits join explicit holds on the web (#9325); cancelled stays apart from Done (#5732). */
 export type TriageSection = "waiting" | "working" | "parked" | "just_done" | "check" | "other" | "shelved" | "done" | "cancelled" | "can_wait" | "todo";
@@ -284,9 +284,6 @@ export function agentOnIt(t: Triage): boolean {
  *  the mark keep one rule. */
 export type OwnerNeed = OwnerWait | "unattended";
 
-const VIEW_SECTIONS: ReadonlySet<string> = new Set(TODO_LIST_SECTIONS);
-const VIEW_REASONS: ReadonlySet<string> = new Set(TODO_REASONS);
-
 /**
  * What a to-do waits on its owner for by the hub's view of it (`view`, #10226), when the hub sent one this web knows:
  * Needs you only, and Can wait's own decisions. The view already leaves with their supervisor what a supervising
@@ -295,9 +292,9 @@ const VIEW_REASONS: ReadonlySet<string> = new Set(TODO_REASONS);
  * view this web can read and no Core phase, so the web's own triage decides (waitsOnOwner).
  */
 export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
-  const v = todo.view;
-  if (!v) return coreWaitsOnOwner(todo);
-  if (!VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
+  if (!todo.view) return coreWaitsOnOwner(todo);
+  const v = readableTodoView(todo.view);
+  if (!v) return undefined;
   if (v.reason === "finished_unseen") return null;
   if (heldDelivery(todo)?.unblock === "user" && v.phase === "needs_you") return "delivery_ok";
   if (v.section === "can_wait") return v.reason === "can_wait" ? "owner_decides" : null;
@@ -337,7 +334,7 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
     case "rest":
       return "owner_decides";
   }
-  // TodoReason is closed and VIEW_REASONS let through only its values: a new one fails to compile above.
+  // TodoReason is closed: a new value fails to compile above.
   const exhaustive: never = v.reason;
   return exhaustive;
 }
@@ -346,22 +343,49 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
  * Whether the hub's own projection files this to-do under Needs you, before the quiet, closure and parent rules: a
  * legacy view whose section is Needs you, or a Core summary/detail row with no view whose manager phase is needs_you.
  * The one rule shared by `hubNeedsYou` and the main-chat quiet decision projection (`assistant-entries`,
- * `direct-waiting`). undefined: no view this web can read and no Core phase.
+ * `direct-waiting`). An absent or unrecognized projection leaves the result undefined.
  */
 export function hubNeedsYouSection(todo: Pick<Todo, "view" | "phase">): boolean | undefined {
-  const v = todo.view;
-  if (v) {
-    if (!VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
-    return v.section === "needs_you";
+  if (todo.view) {
+    const view = readableTodoView(todo.view);
+    return view && view.section === "needs_you";
   }
-  return todo.phase === undefined ? undefined : todo.phase === "needs_you";
+  return CORE_TASK_PHASES.some((phase) => phase === todo.phase) ? todo.phase === "needs_you" : undefined;
+}
+
+/** Core uses pending_review for user_check even when the delivery still requires the owner. */
+export function ownerDeliveryApproval(todo: Todo): boolean {
+  if (heldDelivery(todo)?.unblock !== "user" || isCancelled(todo) || isClosedForHistory(todo)) return false;
+  return hubNeedsYouSection(todo) !== false || (!todo.view && todo.phase === "pending_review" && reviewState(todo) === "user_check");
+}
+
+/** A quiet task's owner request follows its supervisor even when its section is unreadable. */
+export function quietOwnerRequestSupervisor(todo: Todo): string | undefined {
+  if (!todo.quiet || todo.done_at || isCancelled(todo) || isClosedForHistory(todo)) return undefined;
+  const ask = openAsk(todo);
+  if (ownerDeliveryApproval(todo) || reviewState(todo) === "needs_user" || ask?.outcome === "decide" || ask?.outcome === "cannot") {
+    return todo.supervision?.supervisor;
+  }
+}
+
+/** Main gathers requests across Assistant unless Main itself handed this task to someone else. */
+export function ownerRequestElsewhere(todo: Todo, conversation: string, isMain = false): boolean {
+  const supervisor = quietOwnerRequestSupervisor(todo);
+  return Boolean(supervisor && supervisor !== conversation && (!isMain || todo.origin === conversation));
+}
+
+/** The current decision with an answer the owner can submit from the task row. */
+export function answerableDecisionAsk(todo: Todo, locallyDeferred = false) {
+  if (todo.done_at || isCancelled(todo) || locallyDeferred || decisionDismissed(todo) || activeDecisionLater(todo) || heldForBriefing(todo)) return undefined;
+  const ask = openAsk(todo);
+  if (ask?.outcome === "decide" && (ask.questions?.length || askOptions(ask).length || ask.recommend)) return ask;
 }
 
 /**
  * Whether the hub counts this to-do in its `needs_you` (projection Counts, `GET todos` counts.needs_you): its view's
  * section is Needs you, it is not quiet, and it is not a step an open parent carries (a step is counted with its
  * parent; a to-do the owner answers on its own, `todo_od_…`, never is). A Core summary row, which has no view, is
- * counted by its needs_you phase. undefined: no view this web can read and no Core phase.
+ * counted by its needs_you phase. An unreadable projection leaves the result undefined.
  * `open` says whether a to-do of this list is still open by its view, for the parent test.
  */
 export function hubNeedsYou(todo: Todo, open: (id: string) => boolean): boolean | undefined {
@@ -375,8 +399,9 @@ export function hubNeedsYou(todo: Todo, open: (id: string) => boolean): boolean 
  *  a failed start to retry, its Agent's ask, a hold for the owner's OK, else the task's own decision. undefined for a
  *  row that is not one. */
 function coreWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
-  if (todo.phase === undefined) return undefined;
-  if (todo.phase !== "needs_you" || isClosedForHistory(todo)) return null;
+  const needsYou = hubNeedsYouSection(todo);
+  if (needsYou === undefined) return undefined;
+  if (!needsYou || isClosedForHistory(todo)) return null;
   if (failedToStart(todo)) return "failed_start";
   if (heldDelivery(todo)?.unblock === "user") return "delivery_ok";
   return coreAgentAsks(todo) ? "agent_asks" : "owner_decides";

@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { contrast, pageToken } from "./extension-theme";
 import {
   ACCENT_PRESETS, accentChoice, accentCSS, accentTokens, applyLook, DEFAULT_GLASS_TRANSLUCENCY, glassTranslucency, personaAccent,
-  PRESET_COLORS, replyHighlight, REPLY_HIGHLIGHT_KEY, savedPersonaAccent, setAccentChoice, setExtensionThemeActive, setGlassTranslucency, setPersonaAccent,
+  PRESET_COLORS, replyHighlight, REPLY_HIGHLIGHT_KEY, REPLY_HIGHLIGHTS, savedPersonaAccent, setAccentChoice, setExtensionThemeActive, setGlassTranslucency, setPersonaAccent,
   setReplyHighlight, setSurfaceStyle, setTextSize, setUiPreset, surfaceStyle, textSize, UI_PRESET_KEY, uiPreset,
   setTrayHeight, trayHeight, TRAY_HEIGHT_KEY,
   CHAT_WIDTH_KEY, CHAT_COMPOSER_WIDTH_KEY,
@@ -101,6 +101,25 @@ describe("主题色", () => {
     setReplyHighlight("off");
     expect(document.documentElement.dataset.replyHighlight).toBeUndefined();
     expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe("off");
+  });
+
+  it("keeps each saved palette, and the Off and Auto saved before there were palettes", () => {
+    for (const value of REPLY_HIGHLIGHTS) {
+      localStorage.setItem(REPLY_HIGHLIGHT_KEY, value);
+      applyLook();
+      expect(replyHighlight()).toBe(value);
+      expect(document.documentElement.dataset.replyHighlight).toBe(value === "off" ? undefined : value);
+      setReplyHighlight(value);
+      expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe(value);
+    }
+  });
+
+  it("shows a palette it doesn't know as Off without discarding it", () => {
+    localStorage.setItem(REPLY_HIGHLIGHT_KEY, "from-a-newer-page");
+    applyLook();
+    expect(replyHighlight()).toBe("off");
+    expect(document.documentElement.dataset.replyHighlight).toBeUndefined();
+    expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe("from-a-newer-page");
   });
 
   it("migrates the old accent-only opt-in once without reopening an explicit Off choice", () => {

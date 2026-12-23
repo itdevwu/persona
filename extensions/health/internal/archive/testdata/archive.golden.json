@@ -9,7 +9,7 @@
     "archive_samples": 3
   },
   "max_seq": 103,
-  "digest": "57aac0bab83b2ba7bc3562bbcd68c09be08295bf7dc84e73808157710ff9b515",
+  "digest": "1f194a01d65def03ad99d630f38446ddbdf8def3c6e77c0ee0c2b3f5a81289c2",
   "records": [
     {
       "collection": "archive_batches",
@@ -183,7 +183,7 @@
         "generation": 3,
         "received_at": "2026-12-20T04:00:00.000Z",
         "deleted_at": null,
-        "digest": "16eed905603cbb25754b4bde2eac3f558d85fc3a637b85794cdd43eb52c494ff",
+        "digest": "feabca4c3e6ffb3707d2cfa0456806ce24d8a107939754df4b6adfb01ba7ecdf",
         "legacy_source_id": 7,
         "legacy_device_id": 9,
         "legacy_times": {

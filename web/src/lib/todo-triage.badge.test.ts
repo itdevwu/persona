@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Interaction, Session } from "./types";
 import { makeSessionLookup, type Todo } from "./todos";
 import type { TodoSummary } from "./todo-view-wire";
-import { ownerBadge, ownerNeeds, triage, triageTodos, viewWaitsOnOwner, waitsOnOwner } from "./todo-triage";
+import { hubNeedsYou, hubNeedsYouSection, ownerBadge, ownerNeeds, triage, triageTodos, viewWaitsOnOwner, waitsOnOwner } from "./todo-triage";
 
 const NOW = Date.parse("2026-11-10T12:00:00Z");
 const hoursAgo = (h: number) => new Date(NOW - h * 3600_000).toISOString();
@@ -185,6 +185,26 @@ describe("the badge's rules", () => {
     // an outside decision has its own answer home: never carried
     expect(counted([personal("goal", { view: v("needs_you") }), task("todo_od_1", { part_of: "goal", view: v("needs_you") })]).sort()).toEqual(["goal", "todo_od_1"]);
     expect(counted([task("q", { quiet: true, view: v("needs_you") })])).toEqual([]);
+  });
+
+  it("distinguishes unknown projections from known non-Needs-you phases", () => {
+    const td = task("asking", { agents: [agent("ask")] });
+    const view: TodoSummary = { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 };
+    const unreadable: Todo[] = [
+      { ...td, phase: "future_phase" as Todo["phase"] },
+      { ...td, view: { ...view, section: "future_section" as TodoSummary["section"] } },
+      { ...td, view: { ...view, reason: "future_reason" as TodoSummary["reason"] } },
+    ];
+    for (const row of unreadable) {
+      expect(hubNeedsYouSection(row)).toBeUndefined();
+      expect(hubNeedsYou(row, () => false)).toBeUndefined();
+      expect(viewWaitsOnOwner(row)).toBeUndefined();
+      expect(counted([row])).toEqual(["asking"]);
+      expect(counted([{ ...row, quiet: true }])).toEqual([]);
+    }
+    expect(hubNeedsYouSection({ phase: "pending_review" })).toBe(false);
+    expect(hubNeedsYouSection({ phase: "done" })).toBe(false);
+    expect(hubNeedsYouSection({ view })).toBe(true);
   });
 
   it("distinguishes an unseen completion from a supervisor's request for a decision", () => {

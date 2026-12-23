@@ -1,8 +1,5 @@
 package assistant
 
-// What the recording module asks of the core (internal/recordinghost.Host): recordingHost hands each on to the
-// Service, and holds the parts of the core's work that are only the module's question (attendeeMachine, attendeeRow,
-// turnSettling).
 import (
 	"context"
 	"errors"
@@ -20,8 +17,6 @@ import (
 	"github.com/nwverse/persona/server/internal/transcribejob"
 )
 
-// attendeeMachine says whether machine is one this manager carries, and whether its node can be reached now: the
-// devices' own list when the manager has them (the fleet), else the hub's.
 func (s *Service) attendeeMachine(ctx context.Context, machine string) (ours, online bool) {
 	if s.devs == nil {
 		d, ok := s.device(ctx, machine)
@@ -35,8 +30,6 @@ func (s *Service) attendeeMachine(ctx context.Context, machine string) (ours, on
 	return false, false
 }
 
-// attendeeRow is machine's session as the apps get it (its state, cards and origin decorated), and whether it is
-// listed there.
 func (s *Service) attendeeRow(ctx context.Context, machine, id string) (proto.Session, bool, error) {
 	if s.fleetOn() {
 		if _, ok := s.fleetMachine(machine); !ok {
@@ -60,27 +53,32 @@ func (s *Service) attendeeRow(ctx context.Context, machine, id string) (proto.Se
 	return proto.Session{}, false, nil
 }
 
-// turnSettling: machine's session's last turn ended less than its push's delay ago (and a little more) and is still
-// followed: its push and the hooks of its end are decided against the session as it is then, so a batch waits.
 func (s *Service) turnSettling(machine, id string, now time.Time) bool {
 	ended, ok := s.turnsBook().EndedAt(machine + "/" + id)
 	return ok && now.Sub(ended) < s.notifyTimings().doneDelay()+15*time.Second
 }
 
-// kbOwnerLanguage is the owner's language (kb.Engine.OwnerLanguage): what the minutes, summary and recap of a
-// recording that says no language of its own are written in.
 func (s *Service) kbOwnerLanguage() i18n.Lang { return s.lang(s.runCtx()) }
 
-// recordingHost is the core as the recording module reaches it (recordinghost.Host), with the resident book's SessionPort embedded.
 type recordingHost struct {
 	s *Service
 	meetingbook.Port
+	Ports *meetingbook.Ports
 }
 
 var _ recordinghost.Host = recordingHost{}
 
 func (h recordingHost) Logf(format string, args ...any) { h.s.logf(format, args...) }
 func (h recordingHost) Handle(pattern string, fn http.HandlerFunc) {
+	next := fn
+	fn = func(w http.ResponseWriter, r *http.Request) {
+		release, ok := h.s.enterRecordingWriter(w, r)
+		if !ok {
+			return
+		}
+		defer release()
+		next(w, r)
+	}
 	if wrapped, handled := h.s.knowledge.ResidentRecordingRoute(pattern, fn); handled {
 		if wrapped != nil {
 			h.s.handle(pattern, wrapped)
@@ -89,12 +87,10 @@ func (h recordingHost) Handle(pattern string, fn http.HandlerFunc) {
 	}
 	h.s.handle(pattern, fn)
 }
-func (h recordingHost) RunCtx() context.Context         { return h.s.runCtx() }
-func (h recordingHost) Hello(ctx context.Context) Hello { return h.s.hello(ctx) }
-func (h recordingHost) Event(ctx context.Context, ev map[string]any) {
-	h.s.event(ctx, ev)
-}
-func (h recordingHost) Lang(ctx context.Context) i18n.Lang { return h.s.lang(ctx) }
+func (h recordingHost) RunCtx() context.Context                      { return h.s.runCtx() }
+func (h recordingHost) Hello(ctx context.Context) Hello              { return h.s.hello(ctx) }
+func (h recordingHost) Event(ctx context.Context, ev map[string]any) { h.s.event(ctx, ev) }
+func (h recordingHost) Lang(ctx context.Context) i18n.Lang           { return h.s.lang(ctx) }
 func (h recordingHost) AppLang(ctx context.Context, lang string) i18n.Lang {
 	return h.s.appLang(ctx, lang)
 }
@@ -130,7 +126,6 @@ func (h recordingHost) KBWake()                             { h.s.knowledge.Wake
 func (h recordingHost) KBReadOnly(ctx context.Context) bool { return h.s.knowledge.ReadOnly(ctx) }
 func (h recordingHost) KBConnected() bool                   { return h.s.knowledge.Connected() }
 
-// Setting and PutSetting read and write the manager's settings rows; without a store none is read or written.
 func (h recordingHost) Setting(ctx context.Context, key string, out any) (bool, error) {
 	if st := h.s.store(); st != nil {
 		return st.Setting(ctx, key, out)
@@ -143,7 +138,6 @@ func (h recordingHost) PutSetting(ctx context.Context, key string, v any) error 
 	}
 	return nil
 }
-
 func (h recordingHost) Notify(ctx context.Context, n Notification) (NotifyResult, error) {
 	if src := recordingwire.CardSource(ctx); src != "" {
 		ctx = withCardLedger(ctx, src, n.SessionID)
@@ -153,7 +147,6 @@ func (h recordingHost) Notify(ctx context.Context, n Notification) (NotifyResult
 func (h recordingHost) NoteCard(ctx context.Context, source string, n Notification, res NotifyResult) {
 	h.s.noteCardResult(ctx, source, n, res)
 }
-
 func (h recordingHost) ChannelsPushed(machine, session, title, body string) {
 	h.s.channelsPushed(machine, session, title, body)
 }
@@ -164,7 +157,6 @@ func (h recordingHost) ChannelPushTo(ctx context.Context, machine, session, titl
 	return h.s.channelPushTo(ctx, machine, session, title, body, ref, took)
 }
 
-// ActionTodos makes the to-dos of actions of list (kind: the minutes' or a day recap's, which names their ids).
 func (h recordingHost) ActionTodos(ctx context.Context, list []recordingwire.MinutesAction, actions []string, kind, recording string, version int,
 	note func(recordingwire.MinutesAction) string) ([]any, map[string]string, map[string]string, error) {
 	todoID := func(aid string) string { return minutesTodoID(recording, version, aid) }
@@ -185,7 +177,6 @@ func (h recordingHost) ActionTodo(ctx context.Context, todoID string) string {
 	return h.s.actionTodo(ctx, todoID)
 }
 
-// MeetingAnswerModel uses the configured meeting.answer model unless a test supplied one.
 func (h recordingHost) MeetingAnswerModel() recordingwire.Model {
 	if h.s.meetingModel != nil {
 		return h.s.meetingModel
@@ -195,7 +186,6 @@ func (h recordingHost) MeetingAnswerModel() recordingwire.Model {
 func (h recordingHost) ApplyModel(ctx context.Context, purpose string, params map[string]any) error {
 	return h.s.models().ApplyModel(ctx, purpose, params)
 }
-
 func (h recordingHost) Call(ctx context.Context, device, method string, params, out any) error {
 	return h.s.call(ctx, device, method, params, out)
 }
@@ -222,7 +212,6 @@ func (h recordingHost) TitleFixed(machine, id string, started time.Time, kind, t
 	h.s.titleFixed(machine, id, started, kind, topic)
 }
 
-// CanonicalMachine is machine as the devices name it (an id another one absorbed: that one).
 func (h recordingHost) CanonicalMachine(machine string) string {
 	if h.s.devs != nil {
 		return h.s.devs.Canonical(machine)
@@ -249,7 +238,6 @@ func (h recordingHost) IsMainOn(ctx context.Context, machine, session string) bo
 func (h recordingHost) LastSeq(ctx context.Context, machine, sid string) int {
 	return h.s.lastSeq(ctx, machine, sid)
 }
-
 func (h recordingHost) ConversationOrigins() (map[string]recordinghost.Origin, bool) {
 	m, ok := h.s.conversationOrigins()
 	if !ok {
@@ -272,12 +260,10 @@ func (h recordingHost) OriginSet(ctx context.Context, machine, id, origin, ref, 
 	h.s.originSet(ctx, machine, id, origin, ref, ext)
 }
 func (h recordingHost) OriginDrop(ctx context.Context, id string) { h.s.originDrop(ctx, id) }
-
 func (h recordingHost) TranscriptionTarget(ctx context.Context) (ref, choice string, err error) {
 	return h.s.transcriptionTarget(ctx)
 }
 
-// TranscriptionInfo is contribution ref's info; transcribejob.ErrNoTranscribers without an extensions layer.
 func (h recordingHost) TranscriptionInfo(ctx context.Context, ref string) (extwire.TranscriptionInfo, error) {
 	if h.s.trans == nil {
 		return extwire.TranscriptionInfo{}, transcribejob.ErrNoTranscribers
@@ -288,7 +274,6 @@ func (h recordingHost) DialJob(ctx context.Context, ref string) (*transcribejob.
 	return h.s.extTranscribe().DialJob(ctx, ref)
 }
 func (h recordingHost) TranscriptionReadyAwait() bool { return h.s.transcriptionReadyAwait() }
-
 func (h recordingHost) InSpaceRecording(ctx context.Context, rawID string) bool {
 	return h.s.inSpaceRecording(ctx, rawID)
 }
@@ -296,8 +281,6 @@ func (h recordingHost) PutSpaceRecordingRoute(w http.ResponseWriter, r *http.Req
 	h.s.putSpaceRecordingRoute(w, r, u, clean)
 }
 
-// DeleteSpaceRecording answers DELETE /api/v1/recordings/{id} for recording id when it was saved into a track
-// (space_recordings.go); false, having answered nothing, for any other.
 func (h recordingHost) DeleteSpaceRecording(w http.ResponseWriter, r *http.Request, id string) bool {
 	row, ok := h.s.spaceRecordingOf(r.Context(), id)
 	if !ok {
@@ -315,5 +298,4 @@ func (h recordingHost) SpaceRecordingStates(ctx context.Context) (kept []recordi
 	return h.s.spaceRecordingStates(ctx)
 }
 
-// todosOfRecap names a day recap's action items to ActionTodos (the module's todosOfRecap).
 const todosOfRecap = "recap"

@@ -9,34 +9,12 @@ import { BUILTIN_PAGE_COLORS, SIDEBAR_ICON_MODES, type SidebarIconMode } from ".
 import { cx } from "../../ui/atoms";
 import { CodingAgentAvatar } from "../../ui/CodingAgentAvatar";
 import { Icon, type IconName } from "../../ui/icons";
-import { TRAY_HEIGHTS, type ChatComposerWidth, type ChatWidth, type SurfaceStyle, type TrayHeight } from "../../ui/look";
+import { REPLY_HIGHLIGHTS, TRAY_HEIGHTS, type ChatComposerWidth, type ChatWidth, type ReplyHighlight, type SurfaceStyle, type TrayHeight } from "../../ui/look";
 import { onSegmentKey } from "../../ui/Segmented";
 import { PersonaProgressOrbit, StatusMark } from "../../ui/StatusMark";
 import { PersonaAvatar } from "../assistant/Persona";
 
 const previewPanel = "mx-4 mb-3.5 rounded-card border border-line bg-inset/70 px-3.5 py-3";
-
-export function ReplyHighlightPreview({ selected }: { selected: boolean }) {
-  return (
-    <div className="mx-4 mt-1 mb-3 grid grid-cols-1 gap-2 sm:grid-cols-2" aria-hidden="true">
-      {(["before", "after"] as const).map((state) => (
-        <div
-          key={state}
-          data-reply-highlight-preview={state}
-          data-selected={(state === "after") === selected}
-          className={cx("min-w-0 rounded-control border bg-inset p-2.5", (state === "after") === selected ? "border-accent" : "border-line")}
-        >
-          <p className="mb-2 text-label font-medium text-ink-2">{t("ui-look.reply_highlight_" + state)}</p>
-          <div data-reply-preview-prose className="prose-j prose-sm">
-            <h3>{t("ui-look.reply_highlight_heading")}</h3>
-            <p><strong>{t("ui-look.reply_highlight_bold")}</strong> <code>logs/</code></p>
-            <p><a>{t("ui-look.reply_highlight_link")}</a></p>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
 
 const agentExamples = [
   { name: "Claude", session: { agent: "claude", host: "orca" } },
@@ -63,12 +41,13 @@ export function AgentIconPreview() {
 type ChoiceProps<T> = { value: T; onChange: (value: T) => void };
 
 function PreviewChoices<T extends string>({
-  anchor, label, hint, value, onChange, options,
+  anchor, label, hint, value, onChange, options, columns = "grid-cols-2",
 }: ChoiceProps<T> & {
   anchor: string;
   label: string;
   hint: string;
   options: readonly { value: T; label: string; sketch: ReactNode }[];
+  columns?: string;
 }) {
   const hintId = useId();
   return (
@@ -80,7 +59,7 @@ function PreviewChoices<T extends string>({
         aria-label={label}
         aria-describedby={hintId}
         data-appearance-preview={anchor}
-        className="mt-3 grid grid-cols-2 gap-2"
+        className={cx("mt-3 grid gap-2", columns)}
       >
         {options.map((option, index) => {
           const selected = value === option.value;
@@ -109,6 +88,33 @@ function PreviewChoices<T extends string>({
         })}
       </div>
     </div>
+  );
+}
+
+/** One card per palette, each the same short reply in its own colors (styles.css scopes a palette to `data-reply-highlight`)
+ *  on the chat's background, so the chosen card's tint does not change how they look. */
+export function ReplyHighlightPreviews(props: ChoiceProps<ReplyHighlight>) {
+  return (
+    <PreviewChoices
+      {...props}
+      anchor="reply-highlight"
+      label={t("ui-look.reply_highlight")}
+      hint={t("ui-look.reply_highlight_hint")}
+      columns="grid-cols-2 sm:grid-cols-3"
+      options={REPLY_HIGHLIGHTS.map((value) => ({
+        value,
+        label: t(`ui-look.reply_highlight_${value}`),
+        sketch: (
+          <div data-reply-highlight-preview="" data-reply-highlight={value === "off" ? undefined : value}>
+            <div data-reply-preview-prose="" className="prose-j prose-sm rounded-control bg-page px-2.5 py-2">
+              <h3>{t("ui-look.reply_highlight_heading")}</h3>
+              <p><strong>{t("ui-look.reply_highlight_bold")}</strong> <code>logs/</code></p>
+              <p><a>{t("ui-look.reply_highlight_link")}</a></p>
+            </div>
+          </div>
+        ),
+      }))}
+    />
   );
 }
 

@@ -20,8 +20,8 @@
 #   of its own, so the Service gains no field), and the adapter, autocompactHost renamed autoCompactHost, with the
 #   Service in a field: it embeds nothing, and its methods take a pointer (New gets &autoCompactHost{s}), so the
 #   compiler writes it no wrappers. The adapter answers Settings itself with mainAutoCompactSettings' body (that method
-#   goes), and Call, Logf and BackgroundRunning. s.zzautocompact.X becomes s.autoCompact().X in autofresh_wire.go,
-#   the original conversation-switch shell, main_auto_rotate.go and main_auto_compact.go.
+#   goes), and Call, Logf and BackgroundRunning. s.zzautocompact.X becomes s.autoCompact().X in the original autofresh
+#   shell, the original conversation-switch shell, main_auto_rotate.go and main_auto_compact.go.
 # - The book, the Service's mainAutoCompact, is the component's book field (New takes it), not a Host method:
 #   c.host.MainAutoCompact().X becomes c.book.X.
 # - autocompact/host.go is by hand: the package doc, the layer, a Host that names platform.Base's Call and Logf rather
@@ -34,7 +34,7 @@
 # What stays in the root, and why: the setting parsers and their Service methods (profile.go, profile_write.go and
 # settings_tool.go call them: Settings v2); compactRole and the conversations mainAutoCompactSessions tracks on a
 # machine, whose cfg.Leaders reads archguard's supervision_sites.txt freezes by file and declaration; isMainSession
-# (autofresh_wire.go, main_auto_rotate.go, promise_check.go, start.go); isMainAutoCompactPreemptibleRelay and the
+# (the original autofresh shell, main_auto_rotate.go, promise_check.go, start.go); isMainAutoCompactPreemptibleRelay and the
 # relay check of maybeCompactMainBeforeRelay (a relayMsg, conversations.go's; relay_drain.go and relay_once.go call
 # them); readMainSession (main_auto_rotate.go, and the Host's ReadSession); mainAutoCompactInFlight (relay_drain.go);
 # and the root's tests, which run the compaction through a whole Service. The debt: the four forwarders under the old

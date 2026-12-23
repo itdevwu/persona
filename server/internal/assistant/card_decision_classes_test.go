@@ -175,9 +175,9 @@ func TestAskUserPrivateInternalAndOverdueDeadline(t *testing.T) {
 		t.Run("tool_rejects_during_just_me", func(t *testing.T) {
 			needsRecordingModule(t)
 			e := newRouteEnv(t, nil, true)
-			e.s.justMeSent("server", "conv1")
-			e.s.justMeStarted("server", "conv1", true, false)
-			if !e.s.justMeNow("server", "conv1") {
+			e.s.meetingHooks().JustMeSent("server", "conv1")
+			e.s.meetingHooks().JustMeStarted("server", "conv1", true, false)
+			if !e.s.meetingHooks().JustMeNow("server", "conv1") {
 				t.Fatal("fixture did not activate Just me turn")
 			}
 			if _, err := e.s.toolAskUser(context.Background(), "server", "conv1", args); err == nil {

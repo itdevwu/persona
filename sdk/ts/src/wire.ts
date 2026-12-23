@@ -12861,7 +12861,7 @@ export interface StorageBlobReadResult {
   eof: boolean;
 }
 
-export interface Record {
+export interface StorageRecord {
   key: string;
   revision: string;
   seq: string;
@@ -12872,7 +12872,7 @@ export interface Record {
 export interface RecordLookup {
   key: string;
   found: boolean;
-  record?: Record;
+  record?: StorageRecord;
 }
 
 export interface RecordsGetParams {
@@ -12898,7 +12898,7 @@ export interface RecordsScanParams {
 
 export interface RecordsScanResult {
   high_seq: string;
-  records: Record[];
+  records: StorageRecord[];
   next_cursor?: string;
   has_more: boolean;
 }

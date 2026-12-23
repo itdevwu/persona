@@ -641,6 +641,13 @@ describe("a Persona conversation on Codex whose computer reports no permission c
     expect(panel().textContent).not.toContain(t("chat-sessiondialogs.permission_next_turn"));
   });
 
+  it("names a waiting level for the next message, as the model pill does", () => {
+    show(older({ model: "gpt-5.5", effort: "high", pending_effort: "low" }));
+    const line = host.querySelector("[data-session-change]")!.textContent!;
+    expect(line.split("\n")).toHaveLength(2);
+    expect(line.split("\n")[1].startsWith(t("chat-modelpill.current_and_next", { current: "", next: "" }).split("\n")[1].trimEnd())).toBe(true);
+  });
+
   it("leaves a Codex Agent, and choices a newer node withdrew, without a change", () => {
     for (const s of [older({ assistant: false }), older({ capabilities: { read: true, send: true, permission_modes: [] } as Session["capabilities"] })]) {
       act(() => root.render(<><PermissionPicker session={s} assistant={s.assistant} /><SessionChangeStatus session={s} /></>));

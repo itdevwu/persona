@@ -217,3 +217,31 @@ func TestFeedBody(t *testing.T) {
 		}
 	}
 }
+
+func TestShouldAppendFeedSuppressesAssistantAutoApprovedPermission(t *testing.T) {
+	yes, no := true, false
+	perm := proto.Interaction{Kind: proto.IxPermission, ToolName: "Bash"}
+	plan := proto.Interaction{Kind: proto.IxPlan}
+	ask := proto.Interaction{Kind: proto.IxQuestion}
+	for _, tc := range []struct {
+		name   string
+		ix     proto.Interaction
+		r      proto.Resolution
+		status string
+		want   bool
+	}{
+		{name: "failed status", ix: ask, r: proto.Resolution{Answers: map[string]string{"q": "a"}}, status: "failed", want: false},
+		{name: "assistant auto approved permission suppressed", ix: perm, r: proto.Resolution{Allow: &yes, AnsweredBy: proto.AnsweredByAssistant, Reason: "safe local check"}, status: "resolved", want: false},
+		{name: "owner approved permission kept", ix: perm, r: proto.Resolution{Allow: &yes}, status: "resolved", want: true},
+		{name: "assistant denied permission kept", ix: perm, r: proto.Resolution{Allow: &no, AnsweredBy: proto.AnsweredByAssistant, Reason: "unsafe"}, status: "resolved", want: true},
+		{name: "assistant answered question kept", ix: ask, r: proto.Resolution{Answers: map[string]string{"q": "a"}, AnsweredBy: proto.AnsweredByAssistant}, status: "resolved", want: true},
+		{name: "assistant approved plan kept", ix: plan, r: proto.Resolution{Approve: &yes, AnsweredBy: proto.AnsweredByAssistant}, status: "resolved", want: true},
+		{name: "assistant cancelled permission kept", ix: perm, r: proto.Resolution{Allow: &yes, Cancel: true, AnsweredBy: proto.AnsweredByAssistant}, status: "resolved", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ShouldAppendFeed(tc.ix, tc.r, tc.status); got != tc.want {
+				t.Fatalf("ShouldAppendFeed() = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}

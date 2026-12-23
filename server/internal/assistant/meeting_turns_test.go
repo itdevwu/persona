@@ -27,14 +27,14 @@ func TestMeetingTurnAgentUserPrompt(t *testing.T) {
 	done := work
 	done.Status = proto.StatusDone
 	ft.sessions("mac", done)
-	sent, err := s.meetingTurnSent("mac", "s1", "rec", false)
+	sent, err := s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ft.sessions("mac", work)
 	running := func(session string) bool {
 		t.Helper()
-		on, err := s.meetingTurnRunning(ctx, "mac", session)
+		on, err := s.meetingHooks().TurnRunning(ctx, "mac", session)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -51,22 +51,22 @@ func TestMeetingTurnAgentUserPrompt(t *testing.T) {
 	prompt("s1", nil)
 	prompt("s1", map[string]any{"prompt_source": "user", "spooled_at": sent.Add(-time.Second), "spool_id": "e1"})
 	ft.event("mac", "hook.event", map[string]any{"session_id": "s1", "event": "Stop", "prompt_source": "user"})
-	if !running("s1") || !s.meetingTurnNow("mac", "s1") {
+	if !running("s1") || !s.meetingHooks().TurnNow("mac", "s1") {
 		t.Fatal("a prompt that is not the user's own ended the meeting turn")
 	}
 	if _, refused := s.meetingRefuses(ctx, "mac", "s1", "todo_add", false); !refused {
 		t.Fatal("the meeting turn's tools are not refused")
 	}
 	prompt("s1", map[string]any{"prompt_source": "user"})
-	if running("s1") || s.meetingTurnNow("mac", "s1") {
+	if running("s1") || s.meetingHooks().TurnNow("mac", "s1") {
 		t.Fatal("the user's own message did not end the Agent's meeting turn")
 	}
 	if _, refused := s.meetingRefuses(ctx, "mac", "s1", "todo_add", false); refused {
 		t.Fatal("the user's turn is refused tools")
 	}
 
-	_, _ = s.meetingTurnSent("mac", "c1", "rec", true)
-	s.meetingTurnStarted("mac", "c1", true)
+	_, _ = s.meetingHooks().TurnSent(context.Background(), "mac", "c1", "rec", true)
+	s.meetingHooks().TurnStarted("mac", "c1", true)
 	prompt("c1", map[string]any{"prompt_source": "user"})
 	if !running("c1") {
 		t.Fatal("a Persona chat's hook ended its meeting turn (the hub tells its user's messages)")
@@ -114,11 +114,11 @@ func TestMeetingTurnIsSideExchange(t *testing.T) {
 	done := work
 	done.Status, done.LastText = proto.StatusDone, "Notes: Ada keeps the cap."
 	ft.sessions("mac", done)
-	if _, err := s.meetingTurnSent("mac", "s1", "rec", false); err != nil {
+	if _, err := s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false); err != nil {
 		t.Fatal(err)
 	}
 	ft.sessions("mac", work)
-	if !s.meetingTurnNow("mac", "s1") || !s.quietTaskTurn(context.Background(), "mac", "s1") {
+	if !s.meetingHooks().TurnNow("mac", "s1") || !s.quietTaskTurn(context.Background(), "mac", "s1") {
 		t.Fatal("the batch's turn is not a meeting turn")
 	}
 	ft.sessions("mac", done)
@@ -139,7 +139,7 @@ func TestMeetingTurnIsSideExchange(t *testing.T) {
 	user := work
 	user.UpdatedAt = time.Now()
 	ft.sessions("mac", user)
-	if s.meetingTurnNow("mac", "s1") {
+	if s.meetingHooks().TurnNow("mac", "s1") {
 		t.Fatal("the turn after the meeting turn is one")
 	}
 	answer := user
@@ -167,7 +167,7 @@ func TestMeetingTurnToolsOnlyRead(t *testing.T) {
 	f.hello.Locale = "en"
 	s := newTestService(t, f)
 	ctx := context.Background()
-	_, _ = s.meetingTurnSent("server", "c1", "rec", true)
+	_, _ = s.meetingHooks().TurnSent(context.Background(), "server", "c1", "rec", true)
 	for _, name := range meetingTurnTools {
 		if _, refused := s.meetingRefuses(ctx, "server", "c1", name, false); refused {
 			t.Errorf("%s refused during a meeting turn", name)
@@ -189,8 +189,8 @@ func TestMeetingTurnToolsOnlyRead(t *testing.T) {
 	if _, refused := s.meetingRefuses(ctx, "server", "c2", "todo_add", false); refused {
 		t.Error("another session's tools refused")
 	}
-	s.meetingTurnStarted("server", "c1", false)
-	s.meetingTurnEnded("server", "c1")
+	s.meetingHooks().TurnStarted("server", "c1", false)
+	s.meetingHooks().TurnEnded("server", "c1")
 	if _, refused := s.meetingRefuses(ctx, "server", "c1", "todo_add", false); refused {
 		t.Error("tools refused after the meeting turn ended")
 	}
@@ -226,19 +226,19 @@ func TestMeetingTurnSessionlessAgentCalls(t *testing.T) {
 	if res := call("phone_notify"); !toPhone(res) {
 		t.Fatalf("no meeting turn: %+v", res)
 	}
-	_, _ = s.meetingTurnSent("server", "c1", "rec", true)
-	s.meetingTurnStarted("server", "c1", true)
+	_, _ = s.meetingHooks().TurnSent(context.Background(), "server", "c1", "rec", true)
+	s.meetingHooks().TurnStarted("server", "c1", true)
 	if res := call("phone_notify"); !toPhone(res) {
 		t.Fatalf("a Persona chat's meeting turn refused a call that is not its: %+v", res)
 	}
 
-	_, _ = s.meetingTurnSent("server", "a1", "rec", false)
+	_, _ = s.meetingHooks().TurnSent(context.Background(), "server", "a1", "rec", false)
 	for _, name := range []string{"phone_notify", "mail_send", "todo_add", "dispatch_start", "report_to_supervisor"} {
 		if res := call(name); !res.IsError || !needsUser(res.Content[0].Text) {
 			t.Errorf("%s with no session during an Agent's meeting turn (not yet seen starting): %+v", name, res)
 		}
 	}
-	s.meetingTurnStarted("server", "a1", true)
+	s.meetingHooks().TurnStarted("server", "a1", true)
 	if res := call("phone_notify"); !res.IsError || !needsUser(res.Content[0].Text) {
 		t.Errorf("phone_notify with no session during an Agent's meeting turn: %+v", res)
 	}
@@ -263,7 +263,7 @@ func TestMeetingTurnSessionlessAgentCalls(t *testing.T) {
 		t.Error("another session that names itself refused")
 	}
 
-	s.meetingTurnEnded("server", "a1")
+	s.meetingHooks().TurnEnded("server", "a1")
 	if res := call("phone_notify"); !toPhone(res) {
 		t.Fatalf("after the meeting turn ended: %+v", res)
 	}
@@ -288,7 +288,7 @@ func TestMeetingTurnStuckEnds(t *testing.T) {
 	done.Status, done.LastText = proto.StatusDone, "Notes."
 	running := func(s *Service) bool {
 		t.Helper()
-		on, err := s.meetingTurnRunning(ctx, "mac", "s1")
+		on, err := s.meetingHooks().TurnRunning(ctx, "mac", "s1")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +297,7 @@ func TestMeetingTurnStuckEnds(t *testing.T) {
 
 	// A restart while the meeting turn ran; it ended meanwhile.
 	ft.sessions("mac", done)
-	if _, err := s.meetingTurnSent("mac", "s1", "rec", false); err != nil {
+	if _, err := s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false); err != nil {
 		t.Fatal(err)
 	}
 	ft.sessions("mac", work)
@@ -313,7 +313,7 @@ func TestMeetingTurnStuckEnds(t *testing.T) {
 	old := done
 	old.UpdatedAt = time.Now().Add(-time.Hour) // the row says nothing new: the first list after a restart is enough
 	again.sessions("mac", old)
-	if running(again.s) || !again.s.meetingTurnNow("mac", "s1") {
+	if running(again.s) || !again.s.meetingHooks().TurnNow("mac", "s1") {
 		t.Fatal("a meeting turn that ended during a restart still runs (or its end was dropped before its hooks ran)")
 	}
 	// The attendee after the restart: its computer and row as the module's attendee check reads them, and no turn
@@ -332,7 +332,7 @@ func TestMeetingTurnStuckEnds(t *testing.T) {
 		"offline":      {proto.StatusOffline},
 	} {
 		again.sessions("mac", done)
-		if _, err := s.meetingTurnSent("mac", "s1", "rec", false); err != nil {
+		if _, err := s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false); err != nil {
 			t.Fatal(err)
 		}
 		row := work
@@ -355,32 +355,32 @@ func TestMeetingTurnStuckEnds(t *testing.T) {
 
 	// Rows that end nothing: one from before the batch (not a restart), one still waiting on a card.
 	again.sessions("mac", done)
-	sent, _ := s.meetingTurnSent("mac", "s1", "rec", false)
-	s.meetingTurnStarted("mac", "s1", true)
+	sent, _ := s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false)
+	s.meetingHooks().TurnStarted("mac", "s1", true)
 	stale := done
 	stale.UpdatedAt = sent.Add(-time.Second)
 	blocked := work
 	blocked.Status, blocked.UpdatedAt = proto.StatusBlocked, time.Now()
-	if s.meetingTurnStopped("mac", "s1", stale, false) || s.meetingTurnStopped("mac", "s1", blocked, true) || !running(s) {
+	if s.meetingHooks().TurnStopped("mac", "s1", stale, false) || s.meetingHooks().TurnStopped("mac", "s1", blocked, true) || !running(s) {
 		t.Fatal("a row from before the batch, or one waiting on a card, ended the meeting turn")
 	}
 	fresh := done
 	fresh.UpdatedAt = sent.Add(time.Second)
-	if !s.meetingTurnStopped("mac", "s1", fresh, false) || running(s) {
+	if !s.meetingHooks().TurnStopped("mac", "s1", fresh, false) || running(s) {
 		t.Fatal("a stopped row from after the batch did not end it")
 	}
 
 	// None runs past meetingTurnRunMax.
 	now := time.Now()
 	recClock(s, func() time.Time { return now })
-	_, _ = s.meetingTurnSent("mac", "s1", "rec", false)
-	s.meetingTurnStarted("mac", "s1", true)
+	_, _ = s.meetingHooks().TurnSent(context.Background(), "mac", "s1", "rec", false)
+	s.meetingHooks().TurnStarted("mac", "s1", true)
 	now = now.Add(meetingTurnRunMax - time.Minute)
 	if !running(s) {
 		t.Fatal("a long meeting turn ended early")
 	}
 	now = now.Add(2 * time.Minute)
-	if running(s) || !s.meetingTurnNow("mac", "s1") {
+	if running(s) || !s.meetingHooks().TurnNow("mac", "s1") {
 		t.Fatal("a meeting turn stuck running past its bound")
 	}
 }

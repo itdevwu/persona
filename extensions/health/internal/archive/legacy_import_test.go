@@ -159,6 +159,114 @@ func TestLegacySameSampleDigestMatchesUploadCanonicalization(t *testing.T) {
 	}
 }
 
+func TestLegacyMigratedSampleDigestIncludesDevice(t *testing.T) {
+	received := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	sourceID, deviceID := int64(7), int64(9)
+	device := LegacyDeviceRow{
+		ID: deviceID, Name: "Watch", Model: "Watch7,1", Hardware: "h", ProductType: "Watch",
+	}
+	row := LegacySampleRow{
+		UUID: "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa", Seq: 1, Revision: 4,
+		Type: "HKQuantityTypeIdentifierHeartRate", Kind: "quantity",
+		TZ: "Asia/Shanghai", TZSource: TZFromSample, Value: floatPointer(72), Unit: "count/min",
+		SourceID: &sourceID, DeviceID: &deviceID,
+		Metadata: json.RawMessage(`{"b":2,"a":1}`), Associations: json.RawMessage(`[]`),
+		StreamID: "s", ReceivedAt: received,
+	}
+	result, err := ConvertLegacy(mustLegacyJSON(t, LegacyInput{
+		Sources: []LegacySourceRow{{ID: sourceID, BundleID: "b", Name: "n", Version: "v"}},
+		Devices: []LegacyDeviceRow{device},
+		Samples: []LegacySampleRow{row},
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dto := decodeRecord[sampleDTO](t, opsByKey(result.Ops)[row.UUID])
+
+	upload := UploadSample{
+		UUID: SampleUUID(row.UUID), TZ: row.TZ, Value: row.Value, Unit: row.Unit,
+		Metadata: Metadata(row.Metadata), Associations: []Association{},
+	}
+	sourceIndex, deviceIndex := 0, 0
+	upload.Source = &sourceIndex
+	upload.Device = &deviceIndex
+	batch := Batch{
+		Of: row.Type, Class: row.Kind, Stream: Stream{TimeZone: row.TZ},
+		Sources: []Source{{BundleID: "b", Name: "n", Version: "v"}},
+		Devices: []Device{{
+			Name: device.Name, Model: device.Model, Hardware: device.Hardware,
+			ProductType: ProductType(device.ProductType),
+		}},
+	}
+	content := resolveContent(batch, &upload)
+	if got := content.digest(); dto.Digest != fmtHex(got[:]) {
+		t.Fatalf("digest mismatch with resolved device:\n migrated %s\n upload   %x", dto.Digest, got)
+	}
+}
+
+func TestLegacyArchivePartsDeduplicateAcrossSamplesAndProgress(t *testing.T) {
+	received := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
+	largeMetadata := json.RawMessage(storedObjectOfSize(100<<10, 'm'))
+	base := func(uuid string, seq int64) LegacySampleRow {
+		return LegacySampleRow{
+			UUID: uuid, Seq: seq, Revision: 1,
+			Type: "HKQuantityTypeIdentifierHeartRate", Kind: "quantity",
+			StartAt: &received, TZ: "UTC", TZSource: TZFromSample,
+			Metadata: largeMetadata, StreamID: "stream-1", ReceivedAt: received,
+		}
+	}
+	input := LegacyInput{
+		Samples: []LegacySampleRow{
+			base("aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa", 1),
+			base("bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb", 2),
+		},
+		Progress: []LegacyProgressRow{{
+			StreamID: "stream-1", Type: "HKQuantityTypeIdentifierHeartRate", Kind: "quantity",
+			Phase: PhaseIncremental, Generation: 1, Anchor: string(largeMetadata),
+			Samples: 2, Reconcile: ReconcileHeld,
+		}},
+	}
+	result, err := ConvertLegacy(mustLegacyJSON(t, input))
+	if err != nil {
+		t.Fatalf("identical content-addressed parts must be emitted once: %v", err)
+	}
+	byKey := opsByKey(result.Ops)
+	first := decodeRecord[sampleDTO](t, byKey["aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa"])
+	second := decodeRecord[sampleDTO](t, byKey["bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb"])
+	progress := decodeRecord[progressDTO](t, byKey[progressRecordKey("stream-1", input.Progress[0].Type)])
+	if first.MetadataPart == nil || second.MetadataPart == nil || progress.AnchorPart == nil {
+		t.Fatalf("large field was not sharded: first=%+v second=%+v progress=%+v",
+			first.MetadataPart, second.MetadataPart, progress.AnchorPart)
+	}
+	wantKeys := first.MetadataPart.Keys
+	if len(wantKeys) < 2 || len(second.MetadataPart.Keys) != len(wantKeys) ||
+		len(progress.AnchorPart.Keys) != len(wantKeys) {
+		t.Fatalf("part counts differ: %d / %d / %d", len(wantKeys),
+			len(second.MetadataPart.Keys), len(progress.AnchorPart.Keys))
+	}
+	for i, key := range wantKeys {
+		if second.MetadataPart.Keys[i] != key || progress.AnchorPart.Keys[i] != key {
+			t.Fatalf("part key %d differs: %s / %s / %s", i, key,
+				second.MetadataPart.Keys[i], progress.AnchorPart.Keys[i])
+		}
+		if _, ok := byKey[key]; !ok {
+			t.Fatalf("missing part operation %s", key)
+		}
+	}
+	if result.Counts[colParts] != int64(len(wantKeys)) {
+		t.Fatalf("archive_parts count = %d, want %d", result.Counts[colParts], len(wantKeys))
+	}
+}
+
+func mustLegacyJSON(t *testing.T, value any) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func fmtHex(b []byte) string {
 	const digits = "0123456789abcdef"
 	out := make([]byte, len(b)*2)

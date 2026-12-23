@@ -53,7 +53,7 @@ func TestMeetingJustMe(t *testing.T) {
 		!strings.HasSuffix(text, "Should I push back on the vendor?") || strings.Count(text, "</persona-context>") != 1 {
 		t.Fatalf("message %v", sent[0])
 	}
-	if !r.s.justMeNow("server", "c-main") {
+	if !r.s.meetingHooks().JustMeNow("server", "c-main") {
 		t.Fatal("the turn is not marked")
 	}
 	res := r.s.Tool(context.Background(), ToolCall{Name: "notify_user", Arguments: json.RawMessage(`{"title":"t","body":"b"}`), MachineID: "server", SessionID: "c-main"})
@@ -80,13 +80,13 @@ func TestMeetingJustMe(t *testing.T) {
 		t.Fatalf("stored with the recording: %+v", l.Asks)
 	}
 	// The turn runs and ends: the mark stays a little for what is decided after the end, then a new turn drops it.
-	r.s.justMeStarted("server", "c-main", true, false)
-	r.s.justMeEnded("server", "c-main", false)
-	if !r.s.justMeNow("server", "c-main") {
+	r.s.meetingHooks().JustMeStarted("server", "c-main", true, false)
+	r.s.meetingHooks().JustMeEnded("server", "c-main", false)
+	if !r.s.meetingHooks().JustMeNow("server", "c-main") {
 		t.Fatal("the mark went with the turn's end")
 	}
-	r.s.justMeStarted("server", "c-main", true, false)
-	if r.s.justMeNow("server", "c-main") {
+	r.s.meetingHooks().JustMeStarted("server", "c-main", true, false)
+	if r.s.meetingHooks().JustMeNow("server", "c-main") {
 		t.Fatal("the next turn is still marked")
 	}
 
@@ -109,14 +109,14 @@ func TestMeetingJustMeStartsTheMainChat(t *testing.T) {
 		!strings.HasSuffix(sends[0]["text"].(string), "Quick question") {
 		t.Fatalf("start %v (%s)", sends, sid)
 	}
-	if !r.s.justMeNow("server", sid) {
+	if !r.s.meetingHooks().JustMeNow("server", sid) {
 		t.Fatal("the new main chat's turn is not marked")
 	}
 }
 
 // nodeCardFor is a card as the manager marks it before it shows it (fleet_ix.go waitInteraction).
 func nodeCardFor(s *Service, ix proto.Interaction) proto.Interaction {
-	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	ix.Private = ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID)
 	return ix
 }
 

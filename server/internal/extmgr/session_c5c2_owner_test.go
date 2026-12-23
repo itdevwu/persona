@@ -60,13 +60,15 @@ func TestSessionC5c2OwnerActionFailClosedAndBinding(t *testing.T) {
 	}
 
 	grants := &c5c2GrantFake{approver: "phone-1"}
-	h.bridge.setC5c2OwnerActions(grants, func(string) (string, string) { return "storage-rec", "7" })
+	h.bridge.setC5c2OwnerActions(grants, func(string) (string, string) { return "storage-rec", "999" })
 	status, _ = h.bridge.c5c2Raw(t, h.token, "/session/bound/send", body)
 	if status != 200 {
 		t.Fatalf("with grant status = %d", status)
 	}
 	if grants.lastRaw != "ref-1" || grants.lastRec != "rec-1" || grants.lastMac != "m1" || grants.lastSes != "agent-1" ||
-		grants.lastKey != "storage-rec" || grants.lastGen != "7" {
+		grants.lastKey != "storage-rec" || grants.lastGen != "1" {
+		// The binding callback's "999" is the latest registry generation and must not override the authenticated
+		// grant's own sequence (the first grant in this harness is 1).
 		t.Fatalf("consume binding = %+v", grants)
 	}
 

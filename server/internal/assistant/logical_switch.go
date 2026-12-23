@@ -155,7 +155,7 @@ func (s *Service) convswitch() *convswitch.Component {
 			valid = s.limitFallbackStillStopped(ctx, machine, id, row, fb) &&
 				s.limitFallbackPassedOver(ctx, item.Before.Machine, item.Target.Launcher, item.Before.Model) == ""
 			return valid, fb.FailedTurnAt.IsZero() &&
-				(s.conversationSwitchBusy(machine, id, row) || s.meetingTurnNow(machine, id))
+				(s.conversationSwitchBusy(machine, id, row) || s.meetingHooks().TurnNow(machine, id))
 		},
 		LimitRestoreNodeOffline: s.limitRestoreNodeOffline,
 		LinkDown: func(err error) bool {

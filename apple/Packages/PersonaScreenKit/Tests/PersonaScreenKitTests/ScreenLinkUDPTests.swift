@@ -424,6 +424,33 @@ final class ScreenLinkUDPTests: XCTestCase {
         XCTAssertEqual(after, next)
     }
 
+    func testClosingVideoLetsTheNextChannelReuseTheFlow() async throws {
+        let r = try await rig()
+        defer { r.s.rfb().close() }
+        await until("video on UDP") { r.route.usedOnUDP() }
+        r.video.close()
+        let closed = expectation(description: "the UDP-carried channel ended")
+        Task {
+            defer { closed.fulfill() }
+            do { _ = try await r.video.receive(); XCTFail("the closed channel received bytes") } catch {}
+        }
+        await fulfillment(of: [closed], timeout: 1)
+
+        let (phone, node) = PipeEnd.pair()
+        defer { node.close() }
+        try await FakeNode(node).say(.resumed([ScreenLinkOffset(3, 0)]))
+        let next = try await r.s.attachVideo(phone)
+        await until("the existing flow carries the new channel", timeout: 3) {
+            r.route.udpMessages().contains { message in
+                if case let .use(entries) = message { return entries.contains { $0.channel == 3 } }
+                return false
+            }
+        }
+        let received = Received(next), picture = frame(3, size: 100)
+        r.route.video(picture, ch: 3, at: 0)
+        await until("the new channel received its frame", timeout: 3) { received.data == picture }
+    }
+
     /// Muting flows (the DEBUG command channel's `screenFlow mute`, as a network dropping UDP) sends the video back to
     /// the route's TLS connection.
     func testMutedFlowsFallBackToTheRoute() async throws {

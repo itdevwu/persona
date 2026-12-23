@@ -61,27 +61,37 @@ enum ScreenRoutes {
     /// Each live screen's routes as last measured and the one in use, by pair (the DEBUG command channel reads them).
     @MainActor static var latest: [String: (routes: [String: LinkStats], current: String, change: PathChange?)] = [:]
 
+    @MainActor static func remove(pair: String) {
+        listeners[pair] = nil
+        meters[pair] = nil
+        flows[pair] = nil
+        latestFlow[pair] = nil
+        latest[pair] = nil
+        ScreenLinkRegistry.shared.remove(pair)
+    }
+
     /// A session opened for pair: register it for the video stream and start probing its direct routes.
     nonisolated static func opened(_ s: ScreenLinkSession, pair: String, group: String, machine: String) {
         ScreenLinkRegistry.shared.set(s, for: pair)
-        if udpEnabled { Task { await s.enableUDP(ScreenUDPSetup { ScreenUDPAESGCM(key: $0) }) } }
+        let useUDP = udpEnabled
         Task { @MainActor in
+            // Close can remove the pair before this hop runs.
+            guard listeners[pair] != nil else {
+                ScreenLinkRegistry.shared.remove(pair)
+                return
+            }
             let p = ScreenLinkProber(session: s, pair: pair, group: group, machine: machine)
             probers[pair] = p
+            if useUDP { Task { await s.enableUDP(ScreenUDPSetup { ScreenUDPAESGCM(key: $0) }) } }
             await p.run()
             probers[pair] = nil
-            listeners[pair] = nil
-            meters[pair] = nil
-            flows[pair] = nil
-            latestFlow[pair] = nil
-            latest[pair] = nil
-            ScreenLinkRegistry.shared.remove(pair)
+            remove(pair: pair)
         }
     }
 
     /// One of the hub's relays of pair's live screen opened again to rejoin its session (attach), nil without the hub.
     @MainActor static func reopenRelay(group: String, machine: String, pair: String, video: Bool) -> ScreenLinkRelaySocket? {
-        guard let api = AppModel.shared.api(group) else { return nil }
+        guard listeners[pair] != nil, let api = AppModel.shared.api(group) else { return nil }
         let port = AppModel.shared.screenPort(MachineRef(group: group, id: machine)) // a Linux desktop's own VNC port (#18142)
         let path = video ? "/api/v1/machines/\(machine)/screen/video/connect" : RFBWebSocket.path(machine: machine, port: port)
         return ScreenLinkRelaySocket(RFBWebSocket(api: api, path: path, pair: pair, protocols: [ScreenLinkWire.subprotocol], attach: true))
@@ -351,8 +361,9 @@ actor ScreenLinkProber {
             case let .routes(routes, current, decision):
                 let stats = routes[current], why = paths?.unavailable, pair = pair
                 await MainActor.run {
-                    ScreenRoutes.meters[pair]?(stats, why)
+                    guard let meter = ScreenRoutes.meters[pair] else { return }
                     ScreenRoutes.latest[pair] = (routes, current, ScreenRoutes.latest[pair]?.change)
+                    meter(stats, why)
                 }
                 if case let .move(to, reason) = decision {
                     let kind = routes[to]?.kind.rawValue ?? "?"
@@ -375,8 +386,9 @@ actor ScreenLinkProber {
             case let .flow(status):
                 let pair = pair
                 await MainActor.run {
-                    ScreenRoutes.flows[pair]?(status)
+                    guard let flow = ScreenRoutes.flows[pair] else { return }
                     ScreenRoutes.latestFlow[pair] = status
+                    flow(status)
                 }
             case let .reopen(video):
                 let group = group, machine = machine, pair = pair

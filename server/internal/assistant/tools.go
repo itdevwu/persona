@@ -422,7 +422,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if s.justMeNow(machine, self) {
+		if s.meetingHooks().JustMeNow(machine, self) {
 			// A Just me turn (meeting_justme.go): no push and no copy anywhere; the text stays in the conversation,
 			// which the meeting page shows.
 			return justMeNotice(s.lang(ctx)), nil
@@ -2149,7 +2149,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}); err != nil {
 		return "", err
 	}
-	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
+	if a.DecisionScope == "internal" && s.meetingHooks().JustMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
 	args, expires, err := askvalidation.StoredInput(args, a, deadline, now, askUserWait)

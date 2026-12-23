@@ -40,8 +40,8 @@ func newScanTestHub(t *testing.T, answer func(wire.RecordsScanParams) (wire.Reco
 	return hub
 }
 
-func scanTestRecord(key string, seq int64) wire.Record {
-	return wire.Record{
+func scanTestRecord(key string, seq int64) wire.StorageRecord {
+	return wire.StorageRecord{
 		Key:        key,
 		Revision:   ext.RecordSequence(seq),
 		Seq:        ext.RecordSequence(seq),

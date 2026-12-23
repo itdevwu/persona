@@ -101,10 +101,10 @@ func seedRecord(t *testing.T, hub *strengthRecordHub, collection, key string, va
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
 	if hub.records[collection] == nil {
-		hub.records[collection] = map[string]wire.Record{}
+		hub.records[collection] = map[string]wire.StorageRecord{}
 	}
 	hub.seq[collection] = 1
-	hub.records[collection][key] = wire.Record{
+	hub.records[collection][key] = wire.StorageRecord{
 		Key: key, Revision: "1", Seq: "1",
 		SortKeyB64: base64.StdEncoding.EncodeToString([]byte(key)),
 		DataB64:    base64.StdEncoding.EncodeToString(raw),

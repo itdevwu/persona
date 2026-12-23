@@ -545,7 +545,7 @@ func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid
 			return false
 		}
 		seenMachine[m] = true
-		return s.justMeNow(m, sid)
+		return s.meetingHooks().JustMeNow(m, sid)
 	}
 	if checkJustMe(hintMachine) || checkJustMe(cfg.MachineID) || checkJustMe(cfg.mainRouteMachine()) || checkJustMe(s.conversationMachine(ctx, sid, "")) {
 		return true
@@ -582,7 +582,7 @@ func (s *Service) ownerStyleTodoBlocked(ctx context.Context, t Todo) bool {
 		return true
 	}
 	for _, ag := range t.Agents {
-		if ag.MachineID != "" && ag.SessionID != "" && s.justMeNow(ag.MachineID, ag.SessionID) {
+		if ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID) {
 			return true
 		}
 		if ag.Cwd != "" {

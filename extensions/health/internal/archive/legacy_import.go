@@ -139,6 +139,9 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 
 	ops := make([]legacyio.Op, 0, len(in.Samples)*2+len(in.Streams)+len(in.Batches)+len(in.Progress)+2)
 	refs := make(map[string][]byte)
+	// Content-addressed chunks are shared across every row: identical large
+	// fields must produce one archive_parts operation in the final batch.
+	parts := make(map[string][]byte)
 	for _, row := range in.Sources {
 		source := Source{BundleID: BundleID(row.BundleID), Name: row.Name, Version: row.Version}
 		key, data, err := refKey("src_", source)
@@ -174,7 +177,7 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 		refs[key] = data
 	}
 	for _, row := range in.Samples {
-		sampleOps, err := convertLegacySample(row, sources, devices, refs)
+		sampleOps, err := convertLegacySample(row, sources, devices, refs, parts)
 		if err != nil {
 			return legacyio.DomainResult{}, err
 		}
@@ -195,11 +198,18 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 		ops = append(ops, op)
 	}
 	for _, row := range in.Progress {
-		progressOps, err := convertLegacyProgress(row)
+		progressOps, err := convertLegacyProgress(row, parts)
 		if err != nil {
 			return legacyio.DomainResult{}, err
 		}
 		ops = append(ops, progressOps...)
+	}
+	for key, data := range parts {
+		op, err := legacyio.RawPut(LegacyDomain, colParts, key, []byte(key), data, 0)
+		if err != nil {
+			return legacyio.DomainResult{}, err
+		}
+		ops = append(ops, op)
 	}
 	for _, row := range in.Batches {
 		op, err := convertLegacyBatch(row)
@@ -224,7 +234,7 @@ func ConvertLegacy(raw json.RawMessage) (legacyio.DomainResult, error) {
 
 func convertLegacySample(
 	row LegacySampleRow, sources map[int64]LegacySourceRow, devices map[int64]LegacyDeviceRow,
-	refs map[string][]byte,
+	refs map[string][]byte, parts map[string][]byte,
 ) ([]legacyio.Op, error) {
 	if row.UUID == "" || row.Seq <= 0 || row.ReceivedAt.IsZero() {
 		return nil, fmt.Errorf("%w: archive sample %q missing seq/received_at", legacyio.ErrInvalidSource, row.UUID)
@@ -288,12 +298,13 @@ func convertLegacySample(
 			refs[key] = data
 		}
 	}
+	var resolvedDevice Device
 	if row.DeviceID != nil {
 		device, ok := devices[*row.DeviceID]
 		if !ok {
 			return nil, fmt.Errorf("%w: sample %q references missing device %d", legacyio.ErrInvalidSource, row.UUID, *row.DeviceID)
 		}
-		resolvedDevice := Device{Name: device.Name, Model: device.Model, Hardware: device.Hardware, ProductType: ProductType(device.ProductType)}
+		resolvedDevice = Device{Name: device.Name, Model: device.Model, Hardware: device.Hardware, ProductType: ProductType(device.ProductType)}
 		key, data, err := refKey("dev_", resolvedDevice)
 		if err != nil {
 			return nil, err
@@ -304,7 +315,6 @@ func convertLegacySample(
 		}
 	}
 
-	parts := make(map[string][]byte)
 	if err := attachLegacyField(&dto.Metadata, &dto.MetadataPart, row.Metadata, parts); err != nil {
 		return nil, fmt.Errorf("sample %q metadata: %w", row.UUID, err)
 	}
@@ -333,7 +343,7 @@ func convertLegacySample(
 	content := resolvedContent{
 		Of: dto.Of, Class: dto.Class, Start: dto.Start, End: dto.End,
 		TZ: dto.TZ, TZSource: dto.TZSource, Value: cloneFloat(dto.Value),
-		ValueLabel: dto.ValueLabel, Unit: dto.Unit, Source: resolvedSource,
+		ValueLabel: dto.ValueLabel, Unit: dto.Unit, Source: resolvedSource, Device: resolvedDevice,
 		Metadata: canonicalObject(row.Metadata), Extra: canonicalObject(row.Extra),
 		Associations: dto.Associations,
 	}
@@ -352,21 +362,13 @@ func convertLegacySample(
 	if err != nil {
 		return nil, err
 	}
-	ops := []legacyio.Op{sampleOp}
-	for partKey, data := range parts {
-		op, err := legacyio.RawPut(LegacyDomain, colParts, partKey, []byte(partKey), data, 0)
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, op)
-	}
 	observation := observationDTO{Stream: StreamID(row.StreamID), Generation: row.Generation}
 	obsKey := observationKey(dto.UUID)
 	obsOp, err := legacyio.Put(LegacyDomain, colObservations, obsKey, []byte(obsKey), observation, 0)
 	if err != nil {
 		return nil, err
 	}
-	return append(ops, obsOp), nil
+	return []legacyio.Op{sampleOp, obsOp}, nil
 }
 
 func attachLegacyField(inline *json.RawMessage, part **fieldParts, raw json.RawMessage, parts map[string][]byte) error {
@@ -413,7 +415,7 @@ func convertLegacyStream(row LegacyStreamRow, progress []LegacyProgressRow) (leg
 		progressDTO{Kind: "stream", StreamID: StreamID(row.ID), Stream: status, LegacyTimes: times}, 0)
 }
 
-func convertLegacyProgress(row LegacyProgressRow) ([]legacyio.Op, error) {
+func convertLegacyProgress(row LegacyProgressRow, parts map[string][]byte) ([]legacyio.Op, error) {
 	if row.StreamID == "" || row.Type == "" || !row.Phase.Valid() {
 		return nil, fmt.Errorf("%w: archive progress %s/%s", legacyio.ErrInvalidSource, row.StreamID, row.Type)
 	}
@@ -441,7 +443,6 @@ func convertLegacyProgress(row LegacyProgressRow) ([]legacyio.Op, error) {
 	if times.CompleteAt != nil || times.LastBatchAt != nil {
 		dto.LegacyTimes = times
 	}
-	parts := make(map[string][]byte)
 	if len(mustJSON(dto)) >= extRecordValueBytes && progress.Anchor != "" {
 		descriptor, chunks := chunkStoredField([]byte(progress.Anchor))
 		dto.AnchorPart = descriptor
@@ -457,15 +458,7 @@ func convertLegacyProgress(row LegacyProgressRow) ([]legacyio.Op, error) {
 	if err != nil {
 		return nil, err
 	}
-	ops := []legacyio.Op{op}
-	for partKey, data := range parts {
-		partOp, err := legacyio.RawPut(LegacyDomain, colParts, partKey, []byte(partKey), data, 0)
-		if err != nil {
-			return nil, err
-		}
-		ops = append(ops, partOp)
-	}
-	return ops, nil
+	return []legacyio.Op{op}, nil
 }
 
 // extRecordValueBytes mirrors the public limit without importing ext solely

@@ -17,7 +17,7 @@ import {
   TRAY_HEIGHTS, useTrayHeight, type TrayHeight,
   setAccentChoice, setGlassTranslucency, setSurfaceStyle, setTrayHeight,
   CHAT_WIDTHS, CHAT_COMPOSER_WIDTHS, type ChatWidth, type ChatComposerWidth,
-  setReplyHighlight, useReplyHighlight, type ReplyHighlight,
+  setReplyHighlight, useReplyHighlight,
 } from "../../ui/look";
 import { saveDisplayEdits, useDisplayLayout, useRecentChatsSetting, useTopicsBarSetting, visibilityEdit } from "../display-placement-edits";
 import { NAV_SIDEBAR_USAGE, projectSidebarFooter, SIDEBAR_FOOTER_REGION } from "../sidebar-placements";
@@ -63,7 +63,7 @@ import { usePersona } from "../assistant/Persona";
 import { Segmented } from "../assistant/parts";
 import { SegmentedTrack } from "../../ui/Segmented";
 import { Slider } from "../../ui/Slider";
-import { AgentIconPreview, ChatWidthPreview, PhoneNavPreviews, ReplyHighlightPreview, SidebarConversationTreePreview, SidebarIconPreviews, TrayHeightPreview, WindowMaterialPreview } from "./AppearanceVisualPreviews";
+import { AgentIconPreview, ChatWidthPreview, PhoneNavPreviews, ReplyHighlightPreviews, SidebarConversationTreePreview, SidebarIconPreviews, TrayHeightPreview, WindowMaterialPreview } from "./AppearanceVisualPreviews";
 import { CompactRowHints, Row, settingsFieldClass, Switch } from "./SettingsParts";
 import { FONT_FALLBACKS, FONT_PRESETS, FONT_SERIF, fontFamily, quoteFont, setBrowserFonts, useFontSettings, validFontFamily, type FontChoice, type FontKind, type FontPreference } from "../../ui/font-preference";
 import { useFontAvailability } from "../../ui/font-availability";
@@ -143,26 +143,14 @@ export function ThemeColorPicker() {
 /** Markdown colors are a reading preference, not part of the interface accent. */
 export function ReplyHighlightRow() {
   const value = useReplyHighlight();
-  const label = t("ui-look.reply_highlight");
   const palette = useContext(PaletteContext);
   const contentTheme = palette.content.find((theme) => contentThemeKey(theme) === palette.selected);
   const extension = useActiveExtensionTheme() ?? contentTheme;
   return (
-    <div data-settings-row="reply-highlight">
-      <Row label={label} hint={t("ui-look.reply_highlight_hint")} wrapHint wrapLabel stackOnNarrow>
-        <Segmented<ReplyHighlight>
-          label={label}
-          value={value}
-          options={[
-            { v: "off", label: t("ui-look.reply_highlight_off") },
-            { v: "auto", label: t("ui-look.reply_highlight_auto") },
-          ]}
-          onChange={setReplyHighlight}
-        />
-      </Row>
-      <ReplyHighlightPreview selected={value === "auto" && !extension} />
+    <>
+      <ReplyHighlightPreviews value={value} onChange={setReplyHighlight} />
       {extension && <p className="px-4 pb-2 text-submeta leading-relaxed text-ink-3">{t("ui-look.reply_highlight_extension_over", { name: extension.name })}</p>}
-    </div>
+    </>
   );
 }
 

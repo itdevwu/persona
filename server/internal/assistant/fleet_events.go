@@ -126,7 +126,7 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 				}
 				s.resetIdleObservation(machine, sid)
 				s.noteStop(machine, sid, p)
-				s.meetingTurnPrompt(machine, sid, p) // the user's own prompt to an Agent ends its meeting turn (meeting_turns.go)
+				s.meetingHooks().Prompt(machine, sid, p) // the user's own prompt to an Agent ends its meeting turn (meeting_turns.go)
 			}
 		}
 		// the hub shows it to the apps (hook_event)

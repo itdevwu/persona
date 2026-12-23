@@ -595,9 +595,9 @@ func TestAutomaticReversibleSettingLeavesOutcomeUnknownWhenMarkingFails(t *testi
 func TestAutomaticReversibleSettingRequiresPrivateApprovalForJustMe(t *testing.T) {
 	needsRecordingModule(t) // a path of the recording module's
 	s, st := newTrustedReversibleService(t)
-	s.justMeSent("server", "conv1")
-	s.justMeStarted("server", "conv1", true, false)
-	if !s.justMeNow("server", "conv1") {
+	s.meetingHooks().JustMeSent("server", "conv1")
+	s.meetingHooks().JustMeStarted("server", "conv1", true, false)
+	if !s.meetingHooks().JustMeNow("server", "conv1") {
 		t.Fatal("test turn is not marked Just me")
 	}
 	ix := requireReversibleApproval(t, s, "assistant.recent_task_chats", `true`, false)

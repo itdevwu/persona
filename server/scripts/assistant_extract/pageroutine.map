@@ -10,7 +10,7 @@
 # Then the hand edits, which the move's commit lists:
 # - s.zzpageroutine.X becomes s.pageRoutine().X (views_wire.go, schedule_wire.go, pages_routine_test.go). The
 #   component holds no state, so the root makes it at each use and the Service gains no field; service.go is untouched.
-# - The generated zzpageroutine_wire.go becomes pageroutine_wire.go: the accessor pageRoutine, the adapter
+# - The generated wire file becomes the original root shell: the accessor pageRoutine, the adapter
 #   pageRoutineHost over platform.Base, and one-line forwarders under the set's old lower-case names
 #   (isPageRoutineConversation, isPageRoutineSession, pageRoutineTask, originTaskRef) for the files that keep calling
 #   them unchanged: orchestration_policy.go (#19908's), tools.go and tool_loading.go (open PRs), fleet_tools.go,
@@ -23,7 +23,9 @@
 # What stays in the root, and why: pages_routine_test.go, the routines' integration tests, which drive them through a
 # whole Service, the pages' tool and card helpers and the fake hub; and TestGoldenPageRoutineRun in it, the prompt
 # package's header goldens, which live with the root's other prompt goldens (testdata/prompts, the update command
-# docs/assistant/prompts.md gives).
+# docs/assistant/prompts.md gives). The later shell removal puts construction and the origin/task entries in
+# origins.go, the start entry in start.go, the run-recorded entry in schedule_wire.go, the guard identity and grant
+# entries in dispatch_guard.go and revision invalidation in mcp_tools_changes.go; kernel/assembly supplies the Host.
 
 # The Service members the component reaches through its Host, under the names it gives them.
 host viewsComp Views

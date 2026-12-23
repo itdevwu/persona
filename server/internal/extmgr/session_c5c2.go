@@ -125,10 +125,10 @@ func (b *sessionBridge) ownerActionContext(ctx context.Context, g *bridgeGrant, 
 	if store == nil || binding == nil || g == nil {
 		return ctx, meetingbook.ErrOwnerActionInvalid
 	}
-	extKey, generation := binding(g.extID)
-	if generation == "" {
-		return ctx, meetingbook.ErrOwnerActionInvalid
-	}
+	extKey, _ := binding(g.extID)
+	// The authenticated grant's own sequence is the generation. Re-reading the latest sequence here would let a
+	// request admitted for an old process consume an owner action issued to a newer one.
+	generation := strconv.FormatUint(g.seq, 10)
 	claim, err := store.ConsumeOwnerActionGrant(ctx, ref, recordingID, db.RecordingOwnerActionPurposeHandoff,
 		machineID, sessionID, extKey, generation, time.Now().UTC())
 	if err != nil {
