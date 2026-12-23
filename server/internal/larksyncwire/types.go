@@ -476,6 +476,10 @@ type ManualRedirectError struct {
 
 func (e *ManualRedirectError) Error() string { return "manual redirect configuration required" }
 
+func (e *ManualRedirectError) ManualRedirect() (redirectURI, consoleURL, authorizeURL string) {
+	return e.RedirectURI, e.ConsoleURL, e.AuthorizeURL
+}
+
 // UserAuth is the user OAuth of the open platform. Every call is stateless; the manager keeps the tokens.
 type UserAuth interface {
 	// AuthorizeURL is the authorization page for r.
@@ -519,6 +523,8 @@ type Error struct {
 	// RetryAfter is how long the platform asked to wait (rate limits), 0 when it did not say.
 	RetryAfter time.Duration
 }
+
+func (e *Error) Transient() bool { return e != nil && e.Kind == ErrKindTransient }
 
 func (e *Error) Error() string {
 	if e == nil {
