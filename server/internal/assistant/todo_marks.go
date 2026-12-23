@@ -17,8 +17,8 @@ import (
 // The owner's restore and Someday (#10226, docs/assistant/todos.md "Restores and Someday"), kept on the to-do so every
 // device agrees, as seen is (todo_seen.go). Restore brings a to-do back from Inactive: restored_at is activity for its
 // status only. Someday puts an open to-do off until someday_until (db.SomedayNoDate: no date); reopening or retrying it,
-// or starting a plan that takes it over, takes it out again (db.TodoEdit.Apply, db.RetryTodo, db.TakeTodoRun). Neither
-// mark is an edit: updated_at stays, as it does for seen.
+// starting a plan that takes it over or handing it to an Agent takes it out again (db.TodoEdit.Apply, db.RetryTodo,
+// db.TakeTodoRun, db.LinkTodoAgentHandedOver). Neither mark is an edit: updated_at stays, as it does for seen.
 // The refusals carry stable codes, so a client tells them from a route an older hub lacks (404 not_found there too).
 
 // markTodo writes one of the owner's marks on todo id: with the store through write, else on the memory row through

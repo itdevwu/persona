@@ -94,8 +94,8 @@ type TodoRow struct {
 	// edit (updated_at stays). Nil when never. Only RestoreTodo writes it.
 	RestoredAt *time.Time `json:"restored_at"`
 	// SomedayUntil is when a to-do the owner put off to Someday comes back (#10226), SomedayNoDate for Someday with no
-	// date; nil while it is not put off. SetTodoSomeday writes it; reopening (TodoEdit.Apply), RetryTodo and a started
-	// plan that takes the to-do over (TakeTodoRun) clear it.
+	// date; nil while it is not put off. SetTodoSomeday writes it; reopening (TodoEdit.Apply), RetryTodo, a started
+	// plan that takes the to-do over (TakeTodoRun) and a hand-over to an Agent (LinkTodoAgentHandedOver) clear it.
 	SomedayUntil *time.Time `json:"someday_until"`
 	// Responsible is an external responsible party that is not a Persona-started agent (#12712): a long-running
 	// external session or a person, with optional machine_id / session_id hints; nil while none is set.
@@ -1672,7 +1672,7 @@ func (d *DB) autoLinkTodoAgent(ctx context.Context, todoID, machineID, sessionID
 		if err := checkDispatchLink(ctx, tx, todoID, machineID, sessionID); err != nil {
 			return err
 		}
-		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, run, source == "assistant_start")
+		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, run, source == "assistant_start", false)
 	})
 	if errors.Is(err, alreadyLinked) {
 		return false, nil, nil
@@ -1690,23 +1690,30 @@ func (d *DB) LinkTodoAgent(ctx context.Context, todoID, machineID, sessionID, ti
 
 // LinkTodoAgentWithSource links an agent with a specific source ("manual", "space", "spawned") and via.
 func (d *DB) LinkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, linkedAt, nil, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, false, linkedAt, nil, runs...)
+}
+
+// LinkTodoAgentHandedOver is LinkTodoAgentWithSource for a to-do that somebody hands to the Agent without a plan: an
+// Agent that starts one on it, the app, or a link by hand. The same write takes it out of Someday, as a started plan
+// that takes it over does (TakeTodoRun). A link nobody asked for goes through the others, which leave the mark.
+func (d *DB) LinkTodoAgentHandedOver(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, false, true, linkedAt, nil, runs...)
 }
 
 // LinkTodoAgentOfDoneTask links an agent to a todo that is already done (see linkTodoAgentWithSource's allowDone):
 // the agent of a task the user finished while it was still starting. Linking by hand stays refused (#2954).
 func (d *DB) LinkTodoAgentOfDoneTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, linkedAt time.Time, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, linkedAt, nil, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, true, false, linkedAt, nil, runs...)
 }
 
 // LinkTodoAgentForPlanTask verifies the persisted plan task attempt key and links the agent in one transaction.
 func (d *DB) LinkTodoAgentForPlanTask(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, planID string, index int, attemptKey string, runs ...*TodoRun) ([]string, error) {
-	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, linkedAt, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
+	return d.linkTodoAgentWithSource(ctx, todoID, machineID, sessionID, title, cwd, agent, startError, source, via, allowDone, false, linkedAt, &planTaskSettlement{planID: planID, index: index, attemptKey: attemptKey}, runs...)
 }
 
 // linkTodoAgentWithSource links an agent to a todo, refusing a todo that is done (ErrTodoCompleted) unless allowDone:
 // a done todo keeps the agents started for it (tasks_close.go retires them), it just gets no new ones by hand.
-func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone bool, linkedAt time.Time, settlement *planTaskSettlement, runs ...*TodoRun) ([]string, error) {
+func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, sessionID, title, cwd, agent, startError, source, via string, allowDone, handedOver bool, linkedAt time.Time, settlement *planTaskSettlement, runs ...*TodoRun) ([]string, error) {
 	conn, err := d.pool.Acquire(ctx)
 	if err != nil {
 		return nil, err
@@ -1785,7 +1792,7 @@ func (d *DB) linkTodoAgentWithSource(ctx context.Context, todoID, machineID, ses
 		if err := checkDispatchLink(ctx, tx, todoID, machineID, sessionID); err != nil {
 			return err
 		}
-		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, expected, false)
+		return d.linkTodoRunTx(ctx, tx, todoID, startError, linkedAt, expected, false, handedOver)
 	})
 	if err != nil {
 		return nil, err

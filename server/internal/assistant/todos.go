@@ -2054,7 +2054,9 @@ func (s *Service) todoRoutes() {
 				return
 			}
 		}
-		if err := s.linkTodoAgent(r.Context(), todoID, mid, sid, title, cwd, agent); err != nil {
+		if err := s.linkTodoAgentMembership(r.Context(), todoID, mid, sid, title, cwd, agent, "", "manual", "", todoAgentLinkMode{handedOver: func(t Todo) bool {
+			return !slices.ContainsFunc(t.Agents, func(a TodoAgent) bool { return a.active() && a.MachineID == mid && a.SessionID == sid })
+		}}); err != nil { // linked again, it is only refreshed
 			todoErr(w, err)
 			return
 		}
@@ -2523,7 +2525,8 @@ func (s *Service) voidTodoSpaceInMemory(machineID, oldSpace string) {
 	}
 }
 
-// linkTodoAgent links or reactivates an agent by hand on todoID (the user's link, a task's started agent, a hand-off).
+// linkTodoAgent links or reactivates an agent that goes on with todoID's work (a successor, a checkpoint fork). Handing a
+// to-do over takes it out of Someday as well: todoAgentLinkMode.handedOver.
 func (s *Service) linkTodoAgent(ctx context.Context, todoID, mid, sid, title, cwd, agent string, runs ...*db.TodoRun) error {
 	return s.linkTodoAgentWithSourceAllowingDone(ctx, todoID, mid, sid, title, cwd, agent, "", "manual", "", false, runs...)
 }
@@ -2564,7 +2567,8 @@ type todoAgentLinkMode struct {
 	planID      string
 	beforeWrite func() error
 	storeLink   func(time.Time) ([]string, error)
-	linkedAt    *time.Time // Returns the committed link time for cleanup after an asynchronous start.
+	linkedAt    *time.Time      // Returns the committed link time for cleanup after an asynchronous start.
+	handedOver  func(Todo) bool // Somebody hands it to this Agent, asked under the write lock while it is put off: it leaves Someday (#39661).
 }
 
 var errTodoLinksChanged = errors.New("the to-do's Agents changed since this was decided")
@@ -2661,6 +2665,8 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 	}
 	now := time.Now().UTC()
 	linkedAt := managerhost.EffectiveLinkTime(ctx, now)
+	before, _ := s.todoNow(todoID)
+	leavesSomeday := mode.handedOver != nil && before.SomedayUntil != nil && mode.handedOver(before)
 	if mode.recovered != nil {
 		linked, ok := s.knownTodoSessionIDs(ctx, mid)
 		if !ok || startfailure.SessionBelongsToOtherTodo(*mode.recovered, todoID, linked) {
@@ -2702,6 +2708,8 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			link := st.LinkTodoAgentWithSource
 			if mode.allowDone {
 				link = st.LinkTodoAgentOfDoneTask
+			} else if leavesSomeday {
+				link = taskapp.HandedOverLink(st)
 			}
 			if _, err := link(ctx, todoID, mid, sid, title, cwd, agent, startError, source, via, linkedAt, runs...); err != nil {
 				return err
@@ -2773,6 +2781,9 @@ func (s *Service) writeTodoAgentMembership(ctx context.Context, todoID, mid, sid
 			s.recordAgentIntroduced(mid, sid)
 		}
 		target.UpdatedAt = now
+		if leavesSomeday {
+			target.SomedayUntil = nil
+		}
 		if target.Supervision != nil && target.Supervision.Progress != nil && target.Supervision.Progress.Kind == upReportDone &&
 			(target.Supervision.Progress.machine != mid || target.Supervision.Progress.session != sid) {
 			v := target.Supervision.clone()
@@ -3122,7 +3133,7 @@ func (s *Service) TodoLink(ctx context.Context, p TodoLinkParams) (TodoLinkResul
 	if title == "" {
 		title = cleanPromptTitle(p.Prompt)
 	}
-	if err := s.linkTodoAgentMembership(ctx, p.TodoID, p.MachineID, p.SessionID, title, p.Cwd, p.Agent, "", "manual", "", todoAgentLinkMode{started: p.Started}); err != nil {
+	if err := s.linkTodoAgentMembership(ctx, p.TodoID, p.MachineID, p.SessionID, title, p.Cwd, p.Agent, "", "manual", "", todoAgentLinkMode{started: p.Started, handedOver: func(Todo) bool { return true }}); err != nil {
 		return TodoLinkResult{}, err
 	}
 	s.superviseLinkedTodo(ctx, p.TodoID) // the user's own todo gets a supervisor (agent_tasks.go)

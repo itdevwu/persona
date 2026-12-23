@@ -2183,7 +2183,16 @@ they already do on seen (`docs/assistant/todo-status-sop.md` "Seen"):
   of Someday, since the owner is on it again. So does starting a plan that takes it over (`todo_id` or `continues`,
   #39648), with the write that queues its start (`db.TakeTodoRun`), whether its Agent starts at once or has to wait. The
   mark does not come back when that plan is cancelled before the start. One put on after the plan was started stays, also
-  when the start then goes ahead.
+  when the start then goes ahead. Handing the to-do to an Agent without a plan takes it out too (#39661), with the write
+  that links the Agent (`db.LinkTodoAgentHandedOver`): `agent_start` on it, the apps' hand-over to a new or a running
+  Agent, and a link by hand (`PUT /api/v1/todos/{id}/agents/{mid}/{sid}`) of an Agent that is not on it already. A start
+  that fails links nothing and leaves the mark, and `agent_start` leaves one put on since it was called. Links
+  nobody asked for leave it as well: by a shared workspace, by a sub-Agent, after an engine switch, or by the creation id
+  of a start that never answered.
+  A start the hub keeps for a computer that is off takes the mark off when the Agent starts, also one put on meanwhile.
+  Other ways of putting an Agent on it leave the mark: those that go on with its work (a successor after its Agents
+  stopped, a checkpoint fork), resuming its stopped Agent (`agent_send`, #39777), and the owner's hand-off to another
+  engine or role (`POST /api/v1/todos/{id}/handoff`, #39784).
 - Neither is an edit: `updated_at` stays, as with seen. Both send the settled `{"type":"todos"}`.
 - The manager's `view` on every row of `GET /api/v1/todos` reads both (the redesign's status projection, the
   proposal's section 6.3, rows 12 and 13; `docs/assistant/todo-status-sop.md` "The hub's view"), but no client reads

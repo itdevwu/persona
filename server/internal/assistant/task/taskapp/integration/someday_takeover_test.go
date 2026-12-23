@@ -16,8 +16,9 @@ import (
 // A to-do the owner put off to Someday leaves it when a plan that takes it over is started (#39648), whether its Agent
 // starts at once or has to wait. What the owner puts off after that stays put off.
 
-// putOffEnv is a manager over its own database, with a paint to-do and a fence to-do of the main conversation.
-func putOffEnv(t *testing.T) (*db.DB, func() *assistant.Service) {
+// putOffHub is a manager over its own database, with a paint to-do and a fence to-do of the main conversation, and the
+// hub it talks to.
+func putOffHub(t *testing.T) (*db.DB, func() *assistant.Service, *startHub) {
 	t.Helper()
 	database := openIsolatedManagerDB(t)
 	ctx, at := t.Context(), time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
@@ -32,7 +33,7 @@ func putOffEnv(t *testing.T) (*db.DB, func() *assistant.Service) {
 			t.Fatal(err)
 		}
 	}
-	hub := &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, "")}
+	hub := &startHub{reopenDeadlockHub: &reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, "")}}
 	hub.setSessions("server", proto.Session{SessionID: "main0001", MachineID: "server", Assistant: true,
 		Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant"})
 	return database, func() *assistant.Service {
@@ -40,7 +41,13 @@ func putOffEnv(t *testing.T) (*db.DB, func() *assistant.Service) {
 			Devices: &settleIntegrationDevices{Devices: devices.New(devices.Options{}), hub: hub.settleIntegrationHub}})
 		t.Cleanup(s.Close)
 		return s
-	}
+	}, hub
+}
+
+func putOffEnv(t *testing.T) (*db.DB, func() *assistant.Service) {
+	t.Helper()
+	database, open, _ := putOffHub(t)
+	return database, open
 }
 
 func putOff(t *testing.T, s *assistant.Service, id string, until *time.Time) {

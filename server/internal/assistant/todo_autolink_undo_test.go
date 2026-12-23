@@ -81,7 +81,7 @@ func TestTodoHandLinkDuringAutoLinkToTheSameTodo(t *testing.T) {
 		manualCode = e.do("PUT", "/api/v1/todos/td_space/agents/mac/s1", "").Code
 		close(manualDone)
 	}()
-	waitWorkspaceRequest(t, manualDone, "linkTodoAgentWithSourceAllowingDone")
+	waitWorkspaceRequest(t, manualDone, "linkTodoAgentMembership")
 	releaseOnce.Do(func() { close(st.release) })
 	select {
 	case <-st.finished:
