@@ -218,7 +218,7 @@ nonisolated extension ContextRef {
 
     /// What Send says when a picked skill would go straight to `task`; the words, the skill and the route stay. It names
     /// the task's chip, whose × hands the message to Persona, apart from the picked skill's own ×; a long title is cut
-    /// (`noticeTitle`) so the notice stays two lines at most.
+    /// (`noticeTitle`) so a long title adds no lines (the notice is three lines on a 390-point-wide phone).
     static func skillRouteNotice(task: String) -> String {
         let title = noticeTitle(task)
         return String(localized: "Skills only work with Persona. Tap × next to “\(title)” to send this to Persona, or remove the skills.",
