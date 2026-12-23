@@ -306,6 +306,8 @@ func (s *Service) ownerTurnQuestion(ctx context.Context, ix proto.Interaction) b
 // asksInOwnerTurn: an ask_user from session is asked in a turn the owner started in a chat of their own. Nobody
 // dispatched it, no open task supervises it and no guest speaks in it. A turn that cannot be read is not one.
 func (s *Service) asksInOwnerTurn(ctx context.Context, machine, session string) bool {
+	ctx, cancel := context.WithTimeout(ctx, askOwnerLookup)
+	defer cancel()
 	ix := proto.Interaction{MachineID: machine, SessionID: session}
 	return session != "" && !s.callerRestrictions(ctx, s.canonical(machine), session).guest && s.cardDispatch(ctx, ix) == "" && s.inOwnerTurn(ctx, ix)
 }
