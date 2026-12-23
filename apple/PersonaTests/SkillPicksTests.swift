@@ -69,7 +69,8 @@ struct SkillPicksTests {
         // Chinese counts two columns a character: a long Chinese title is cut to as wide as a long English one.
         let long = String(repeating: "照片同步重试间隔", count: 6)
         #expect(ContextRef.noticeTitle(long) == "照片同步重试间…")
-        #expect(ContextRef.columns(ContextRef.noticeTitle(long)) <= ContextRef.noticeTitleLimit + 1)
+        #expect(ContextRef.columns(ContextRef.noticeTitle(long)) <= ContextRef.noticeTitleLimit)
+        #expect(ContextRef.columns("✅") == 2 && ContextRef.columns("⚠️") == 2 && ContextRef.columns("a") == 1)
         #expect(ContextRef.noticeTitle("修小组件横屏崩溃") == "修小组件横屏崩溃") // 16 columns: whole
         #expect(ContextRef.noticeTitle("  短任务  ") == "短任务")
         // A cut that ends on a space leaves none before the "…".

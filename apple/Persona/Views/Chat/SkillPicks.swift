@@ -243,8 +243,15 @@ nonisolated extension ContextRef {
 
     static let noticeTitleLimit = 16
 
-    /// How many columns `text` takes: two for a wide character (CJK, kana, Hangul, full-width forms, emoji), one else.
+    /// How many columns `text` takes: two for a wide character (CJK, kana, Hangul, full-width forms, emoji, including
+    /// the older ones such as ✅ and ⭐ and a symbol drawn as an emoji, `U+FE0F`), one else.
     static func columns(_ text: String) -> Int {
-        text.reduce(0) { $0 + (($1.unicodeScalars.first?.value ?? 0) >= 0x2E80 ? 2 : 1) }
+        text.reduce(0) { sum, ch in
+            let scalars = ch.unicodeScalars
+            let first = scalars.first
+            let wide = (first?.value ?? 0) >= 0x2E80 || first?.properties.isEmojiPresentation == true
+                || scalars.contains("\u{FE0F}")
+            return sum + (wide ? 2 : 1)
+        }
     }
 }
