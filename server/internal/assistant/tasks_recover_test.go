@@ -288,13 +288,13 @@ func (st *pausingRecoveryCompletionStore) EditTodo(ctx context.Context, id strin
 	return row, err
 }
 
-func (st *pausingRecoveryCompletionStore) TaskPlan(ctx context.Context, id string) (*db.TaskPlanRow, error) {
-	row, err := st.DB.TaskPlan(ctx, id)
+func (st *pausingRecoveryCompletionStore) TaskPlansByID(ctx context.Context, ids []string) ([]db.TaskPlanRow, error) {
+	rows, err := st.DB.TaskPlansByID(ctx, ids)
 	select {
 	case st.planRead <- struct{}{}:
 	default:
 	}
-	return row, err
+	return rows, err
 }
 
 func TestRecoverTaskStartsKeepsConcurrentCompletion(t *testing.T) {

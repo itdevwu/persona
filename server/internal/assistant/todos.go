@@ -1189,6 +1189,14 @@ func (s *Service) todosWhere(ctx context.Context, conversation string, keep func
 	return list
 }
 
+func trackedTodoHeaders(b *todoBook, keep func(*Todo) bool) []Todo {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return records.SelectLocked(b.todos, nil, func(t *Todo) bool {
+		return !isAskTodo(t.ID) && taskapp.WildcardTracked(t.Origin, t.Supervision != nil) && (keep == nil || keep(t))
+	}, func(t *Todo) (Todo, bool) { return copyTodoLocked(t), true })
+}
+
 // todoView is todo id as the apps get it.
 func (s *Service) todoView(ctx context.Context, id string) (json.RawMessage, error) {
 	t, ok, err := s.todo(ctx, id)

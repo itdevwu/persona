@@ -362,6 +362,7 @@ func (s *Service) stuckWatch(ctx context.Context, now time.Time, reads *stuckWat
 	tasks := s.todosWhere(ctx, "*", func(t *Todo) bool {
 		return t.Supervision != nil && (t.DoneAt == nil || t.failedStart())
 	})
+	_, _ = loadTodoPlans(ctx, s, tasks)
 	// Only a stopped stretch needs a history fallback. Bound the extra node
 	// reads across the entire pass, independently of the normal list cache.
 	historyCtx, cancel := context.WithTimeout(ctx, agentReachMax)

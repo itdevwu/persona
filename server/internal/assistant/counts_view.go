@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/traytell"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/domainkit/opt"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -155,7 +156,7 @@ func (s *Service) tellCounts(v assistantwire.CountsView) {
 // tellTrays tells the apps each conversation's tray that changed this round (traytell, #25810): sorted from the to-dos
 // as the list last read them, this round's agents (quiet tasks' too) and cards, and the plans the to-dos name.
 func (s *Service) tellTrays(agents, quiet []fleetlive.Input, ixs []proto.Interaction) {
-	ctx, t := context.Background(), &s.fleet.live.counts.todos
+	ctx, t := db.Background(context.Background()), &s.fleet.live.counts.todos
 	t.mu.Lock()
 	gen, rows := t.gen, t.rows
 	t.mu.Unlock()
@@ -278,7 +279,7 @@ func (s *Service) todosRecount() {
 
 // todosRead is a recount's read of the whole list; its failure is logged once, until a count is kept.
 func (s *Service) todosRead() {
-	ctx, cancel := context.WithTimeout(s.runCtx(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(db.Background(s.runCtx()), 30*time.Second)
 	defer cancel()
 	_, _, err := s.todosViewed(ctx, false)
 	if err == nil {

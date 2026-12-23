@@ -16,16 +16,23 @@ const (
 	briefHistoryBytes = 8 << 20
 )
 
+type historyFlight[T any] struct {
+	done   chan struct{}
+	values map[string]*T
+	err    error
+}
+
 // historyCache keeps the closed records' details that were read, decoded and never written to: a record that is written
 // moves into the live book, which wins over what is kept here. When they do not all fit, those read last stay; a read
 // of more than fits keeps as much of it as there is room for and leaves what it used itself alone, so the same large
 // read finds the same part here the next time.
 type historyCache[T any] struct {
-	mu    sync.Mutex
-	limit int
-	kept  map[string]*keptRecord[T]
-	bytes int
-	reads uint64
+	mu       sync.Mutex
+	limit    int
+	kept     map[string]*keptRecord[T]
+	inflight map[string]*historyFlight[T]
+	bytes    int
+	reads    uint64
 }
 
 type keptRecord[T any] struct {
@@ -38,40 +45,127 @@ type keptRecord[T any] struct {
 type keepRecord[T any] func(id string, value *T, bytes int)
 
 // fetch answers the records of ids, those not kept through load. keep is false for a read whose answer may never be
-// committed: it uses what is here and adds nothing.
+// committed: it uses what is here and adds nothing. Concurrent keep=true misses coalesce onto one load per id.
 func (h *historyCache[T]) fetch(ctx context.Context, ids []string, keep bool, load func(context.Context, []string, keepRecord[T]) error) (map[string]*T, error) {
 	out := make(map[string]*T, len(ids))
+	var toLoad []string
+	var ownFlight *historyFlight[T]
+	var waitFlights []*historyFlight[T]
+	waitByID := map[string]*historyFlight[T]{}
+
 	h.mu.Lock()
 	h.reads++
 	read := h.reads
-	var missing []string
+	seenMissing := make(map[string]bool)
+	seenFlight := map[*historyFlight[T]]bool{}
 	for _, id := range ids {
 		if k := h.kept[id]; k != nil {
 			k.read = read
 			out[id] = k.value
-		} else {
-			missing = append(missing, id)
+			continue
+		}
+		if seenMissing[id] {
+			continue
+		}
+		seenMissing[id] = true
+		if keep {
+			if fl := h.inflight[id]; fl != nil {
+				waitByID[id] = fl
+				if !seenFlight[fl] {
+					seenFlight[fl] = true
+					waitFlights = append(waitFlights, fl)
+				}
+				continue
+			}
+		}
+		toLoad = append(toLoad, id)
+	}
+	if keep && len(toLoad) > 0 {
+		if err := ctx.Err(); err != nil {
+			h.mu.Unlock()
+			return nil, err
+		}
+		if h.inflight == nil {
+			h.inflight = make(map[string]*historyFlight[T])
+		}
+		ownFlight = &historyFlight[T]{done: make(chan struct{})}
+		for _, id := range toLoad {
+			h.inflight[id] = ownFlight
 		}
 	}
 	h.mu.Unlock()
-	if len(missing) == 0 {
+
+	if len(toLoad) == 0 && len(waitFlights) == 0 {
 		return out, nil
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	sizes := make(map[string]int, len(missing))
-	// A missing or malformed record is not handed over, and must not hide the rest of the list.
-	if err := load(ctx, missing, func(id string, value *T, bytes int) { out[id], sizes[id] = value, bytes }); err != nil {
-		return nil, err
+
+	if len(toLoad) > 0 {
+		loaded, loadErr := h.runLoad(ctx, toLoad, keep, read, ownFlight, load)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		for id, val := range loaded {
+			out[id] = val
+		}
 	}
-	if keep {
-		h.admit(out, sizes, read)
+
+	for _, fl := range waitFlights {
+		select {
+		case <-fl.done:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		if fl.err != nil {
+			return nil, fl.err
+		}
+	}
+	for id, fl := range waitByID {
+		if val, ok := fl.values[id]; ok {
+			out[id] = val
+		}
 	}
 	return out, nil
 }
 
+func (h *historyCache[T]) runLoad(ctx context.Context, toLoad []string, keep bool, read uint64, ownFlight *historyFlight[T],
+	load func(context.Context, []string, keepRecord[T]) error,
+) (loaded map[string]*T, loadErr error) {
+	base := ctx
+	if keep {
+		base = context.WithoutCancel(ctx)
+	}
+	loadCtx, cancel := context.WithTimeout(base, 10*time.Second)
+	defer cancel()
+	loaded = make(map[string]*T, len(toLoad))
+	sizes := make(map[string]int, len(toLoad))
+	if keep {
+		defer func() {
+			h.mu.Lock()
+			for _, id := range toLoad {
+				if h.inflight[id] == ownFlight {
+					delete(h.inflight, id)
+				}
+			}
+			ownFlight.values, ownFlight.err = loaded, loadErr
+			close(ownFlight.done)
+			h.mu.Unlock()
+		}()
+	}
+	// A missing or malformed record is not handed over, and must not hide the rest of the list.
+	if err := load(loadCtx, toLoad, func(id string, value *T, bytes int) { loaded[id], sizes[id] = value, bytes }); err != nil {
+		return nil, err
+	}
+	if keep {
+		h.admit(loaded, sizes, read)
+	}
+	return loaded, nil
+}
+
 // admit keeps the loaded records of out that fit, in place of ones no read has used since read began.
 func (h *historyCache[T]) admit(out map[string]*T, sizes map[string]int, read uint64) {
+	if len(sizes) == 0 {
+		return
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.kept == nil {

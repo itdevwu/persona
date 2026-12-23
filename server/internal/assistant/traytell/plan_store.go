@@ -33,3 +33,36 @@ func Rows(ctx context.Context, store any, since time.Time, limit int) ([]db.Task
 	}
 	return history.TaskPlansMadeSince(ctx, since)
 }
+
+// StartedForTodos reads every started plan binding any of todoIDs, using the batch store query when available,
+// falling back to per-todo queries for narrow test stores and full history otherwise.
+func StartedForTodos(ctx context.Context, store any, todoIDs []string) ([]db.TaskPlanRow, error) {
+	if len(todoIDs) == 0 {
+		return nil, nil
+	}
+	if batch, ok := store.(interface {
+		StartedTaskPlansForTodos(context.Context, []string) ([]db.TaskPlanRow, error)
+	}); ok {
+		return batch.StartedTaskPlansForTodos(ctx, todoIDs)
+	}
+	if single, ok := store.(interface {
+		StartedTaskPlansForTodo(context.Context, string) ([]db.TaskPlanRow, error)
+	}); ok {
+		seen := make(map[string]bool)
+		var out []db.TaskPlanRow
+		for _, id := range todoIDs {
+			rows, err := single.StartedTaskPlansForTodo(ctx, id)
+			if err != nil {
+				return nil, err
+			}
+			for _, row := range rows {
+				if !seen[row.ID] {
+					seen[row.ID] = true
+					out = append(out, row)
+				}
+			}
+		}
+		return out, nil
+	}
+	return Rows(ctx, store, time.Time{}, 0)
+}

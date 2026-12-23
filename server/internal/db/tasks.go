@@ -149,6 +149,25 @@ func (d *DB) StartedTaskPlansForTodo(ctx context.Context, todoID string) ([]Task
 	return scanTaskPlans(rows)
 }
 
+// StartedTaskPlansForTodos reads every started plan with an exact execution binding for any of todoIDs, including
+// ambiguous matches. A plan is returned once even when several of its tasks match. No ids: none, without asking.
+func (d *DB) StartedTaskPlansForTodos(ctx context.Context, todoIDs []string) ([]TaskPlanRow, error) {
+	if len(todoIDs) == 0 {
+		return nil, nil
+	}
+	rows, err := d.pool.Query(ctx, `SELECT id, conversation, tasks, state, created_at, updated_at FROM task_plans p
+		WHERE p.state = 'started' AND EXISTS (
+			SELECT 1 FROM jsonb_array_elements(
+				CASE WHEN jsonb_typeof(p.tasks) = 'array' THEN p.tasks ELSE '[]'::jsonb END
+			) task
+			WHERE task->>'todo_id' = ANY($1)
+		)`, todoIDs)
+	if err != nil {
+		return nil, err
+	}
+	return scanTaskPlans(rows)
+}
+
 // TaskPlansQueued lists recently updated started or dismissed plans, plus every plan with a serialized queue, oldest
 // update first. Queueing or retrying refreshes updated_at, but the durable record must also survive a longer hub outage.
 // Rule suggestions keep TaskPlansMadeSince's creation-time semantics instead.

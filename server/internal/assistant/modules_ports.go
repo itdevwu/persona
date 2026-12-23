@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -673,11 +672,11 @@ func (h webPublishHost) AgentTodoLinks(ctx context.Context, machine, session, cw
 			sup = t.Supervision.Supervisor
 		}
 		if t.PlanID != "" {
-			plan, err := h.s.loadPlan(ctx, t.PlanID)
-			if err != nil && !errors.Is(err, errPlanNotFound) {
+			plans, err := h.s.taskPlanMap(ctx, []string{t.PlanID})
+			if err != nil {
 				return nil, err
 			}
-			if plan != nil {
+			if plan := plans[t.PlanID]; plan != nil {
 				planConv = plan.Conversation
 			}
 		}

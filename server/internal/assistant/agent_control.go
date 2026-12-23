@@ -83,58 +83,18 @@ func (s *Service) dedicatedTaskWorkspaceTodoScan(ctx context.Context, machineID,
 	if err := s.ensureTodosLoaded(ctx); err != nil {
 		return Todo{}, false, err
 	}
-	todos := s.todosOf(ctx, "*")
+	todos := trackedTodoHeaders(&s.todos, nil)
 	if len(todos) == 0 {
 		return Todo{}, false, nil
 	}
-	effMachine := s.effectiveBoardMachine(machineID)
-	history := s.planHistoryOnce()
-	wantCwd := ""
-	var best Todo
-	bestFound := false
-	bestActive := false
-	var queryErr error
-	for _, t := range todos {
-		p, idx, err := s.currentPlanAssignmentIn(ctx, t, history)
-		if err != nil {
-			// errTaskNotInPlan is ordinary "no dedicated plan"; a real load failure makes ownership Unknown rather than Standalone.
-			if !errors.Is(err, errTaskNotInPlan) && queryErr == nil {
-				queryErr = err
-			}
-			continue
-		}
-		pt := p.Tasks[idx]
-		wsDir, dedicated := pt.dedicatedWorkspaceDir()
-		if !dedicated {
-			continue
-		}
-		if s.effectiveBoardMachine(pt.Machine) != effMachine {
-			continue
-		}
-		if dirKey == nil {
-			dirKey = s.taskDirKey(ctx, machineID)
-		}
-		if wantCwd == "" {
-			wantCwd = dirKey(cwd)
-			if wantCwd == "" {
-				return Todo{}, false, nil
-			}
-		}
-		if dirKey(wsDir) != wantCwd {
-			continue
-		}
-		active := t.DoneAt == nil || t.failedStart()
-		if !bestFound || (active && !bestActive) || (active == bestActive && t.UpdatedAt.After(best.UpdatedAt)) {
-			best = t
-			bestFound = true
-			bestActive = active
-		}
-	}
 	// A best match beats an unrelated candidate query error; the scan error matters only with no match.
-	if bestFound {
-		return best, true, nil
+	best, ok, queryErr := pickDedicatedWorkspaceTodo(ctx, s, todos, machineID, cwd, dirKey)
+	if ok {
+		if full, found, err := s.todo(ctx, best.ID); err == nil && found {
+			best = full
+		}
 	}
-	return best, bestFound, queryErr
+	return best, ok, queryErr
 }
 
 // sessionInOwnedTaskWorkspace reports whether an unlinked runtime session c is running inside a dedicated task

@@ -24,25 +24,22 @@ func (s *Service) recoverTaskStarts(ctx context.Context, before time.Time) error
 	}
 	// Read plans before changing any: writing one task's error updates the whole plan's UpdatedAt, including
 	// its other interrupted starts. Old plans are left alone rather than reviving historical work on deployment.
-	plans := map[string]*TaskPlan{}
+	waiting := s.todosWhere(ctx, "*", func(t *Todo) bool { return todoWaitsForStart(*t, before) })
+	plans, err := loadTodoPlans(ctx, s, waiting)
+	if err != nil {
+		return err
+	}
 	conversations := map[string]bool{}
-	for _, t := range s.todosWhere(ctx, "*", func(t *Todo) bool { return todoWaitsForStart(*t, before) }) {
+	for _, t := range waiting {
 		if t.PlanID == "" {
 			// A reused topic to-do intentionally has no PlanID; its plan holds ReuseTodo instead.
 			conversations[t.Origin] = true
-			continue
 		}
-		if _, ok := plans[t.PlanID]; ok {
-			continue
+	}
+	for id, p := range plans {
+		if p == nil {
+			delete(plans, id)
 		}
-		p, err := s.loadPlan(ctx, t.PlanID)
-		if errors.Is(err, errPlanNotFound) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		plans[t.PlanID] = p
 	}
 	for conversation := range conversations {
 		group, err := s.conversationPlans(ctx, conversation)

@@ -6,7 +6,10 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 )
 
 // The history cache's readers: each record is one byte in the database, but "big", which is more than fits.
@@ -120,4 +123,60 @@ func TestHistoryCacheKeepsNothingOfATransactionOrAFailure(t *testing.T) {
 	}); !errors.Is(err, failed) || c.h.cached("c") != nil {
 		t.Fatal("kept a record of a failed read", err)
 	}
+}
+
+func TestHistoryCacheCoalescesConcurrentKeepReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &historyCache[string]{limit: 100}
+		const callers = 24
+		gate := make(chan struct{})
+		var loads atomic.Int64
+		load := func(_ context.Context, missing []string, keep keepRecord[string]) error {
+			loads.Add(1)
+			<-gate
+			for _, id := range missing {
+				v := "val_" + id
+				keep(id, &v, 1)
+			}
+			return nil
+		}
+		var wg sync.WaitGroup
+		errs := make(chan error, callers)
+		for range callers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				got, err := h.fetch(t.Context(), []string{"a", "b"}, true, load)
+				if err != nil {
+					errs <- err
+					return
+				}
+				if got["a"] == nil || *got["a"] != "val_a" || got["b"] == nil || *got["b"] != "val_b" {
+					errs <- fmt.Errorf("unexpected values: %+v", got)
+				}
+			}()
+		}
+		synctest.Wait()
+		// A transaction read (keep=false) must not join the shared in-flight load.
+		var txLoads atomic.Int64
+		got, err := h.fetch(t.Context(), []string{"a"}, false, func(_ context.Context, missing []string, keep keepRecord[string]) error {
+			txLoads.Add(1)
+			v := "tx_a"
+			keep("a", &v, 1)
+			return nil
+		})
+		if err != nil || txLoads.Load() != 1 || got["a"] == nil || *got["a"] != "tx_a" {
+			close(gate)
+			t.Fatalf("tx read did not stay isolated: loads=%d got=%+v err=%v", txLoads.Load(), got, err)
+		}
+		close(gate)
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			t.Fatal(err)
+		}
+		if loads.Load() != 1 {
+			t.Fatalf("concurrent keep=true cold loads = %d, want 1", loads.Load())
+		}
+	})
 }

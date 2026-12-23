@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -910,4 +911,39 @@ func TestPendingTaskPlansDeferredPermissions(t *testing.T) {
 		t.Fatalf("resume: %v, %v", ok, err)
 	}
 	check(false)
+}
+
+func TestStartedTaskPlansForTodosBatch(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	prefix := fmt.Sprintf("started_batch_%d", at.UnixNano())
+	todoA, todoB, todoAmb, todoMiss := prefix+"_a", prefix+"_b", prefix+"_amb", prefix+"_miss"
+
+	if rows, err := d.StartedTaskPlansForTodos(ctx, nil); err != nil || len(rows) != 0 {
+		t.Fatalf("empty ids = %v, %v; want nil, nil", rows, err)
+	}
+	for _, p := range []TaskPlanRow{
+		{ID: prefix + "_p1", Conversation: "c1", State: "started", Tasks: json.RawMessage(`[{"todo_id":"` + todoA + `"},{"todo_id":"` + todoB + `"},{"todo_id":"` + todoAmb + `"}]`), CreatedAt: at, UpdatedAt: at},
+		{ID: prefix + "_p2", Conversation: "c2", State: "started", Tasks: json.RawMessage(`[{"todo_id":"` + todoAmb + `"}]`), CreatedAt: at, UpdatedAt: at},
+		{ID: prefix + "_open", Conversation: "c3", State: "open", Tasks: json.RawMessage(`[{"todo_id":"` + todoA + `"},{"todo_id":"` + todoMiss + `"}]`), CreatedAt: at, UpdatedAt: at},
+		{ID: prefix + "_dismissed", Conversation: "c4", State: "dismissed", Tasks: json.RawMessage(`[{"todo_id":"` + todoMiss + `"}]`), CreatedAt: at, UpdatedAt: at},
+	} {
+		if err := d.CreateTaskPlan(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rows, err := d.StartedTaskPlansForTodos(ctx, []string{todoA, todoB, todoAmb, todoMiss})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]string, 0, len(rows))
+	for _, r := range rows {
+		ids = append(ids, r.ID)
+	}
+	slices.Sort(ids)
+	want := []string{prefix + "_p1", prefix + "_p2"}
+	if !reflect.DeepEqual(ids, want) {
+		t.Fatalf("StartedTaskPlansForTodos = %v, want %v", ids, want)
+	}
 }
