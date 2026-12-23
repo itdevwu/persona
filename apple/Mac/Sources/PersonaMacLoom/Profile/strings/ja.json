@@ -433,6 +433,7 @@
   "Tray.PR": "PR #{0}",
   "Tray.Progress": "進捗",
   "Tray.ToVerify": "確認待ち",
+  "State.Error": "エラー",
   "State.Idle": "待機中",
   "State.NeedsYou": "要対応",
   "State.Offline": "オフライン",
