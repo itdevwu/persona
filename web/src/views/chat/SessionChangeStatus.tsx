@@ -3,7 +3,7 @@ import { assistantModelHost, assistantPillView, assistantSetup, canonicalLaunche
 import { executionMachineId } from "../../lib/mesh";
 import { assistantLaunchers, modelLabel, modelList, pillView, useModelLists } from "../../lib/session-models";
 import { sessionLauncher } from "../../lib/model-switch";
-import { BYPASS_MODE, effortTitle, listedModesOf, modeTitle, nativeCodexModes, sessionModeOption } from "../../lib/session-actions";
+import { BYPASS_MODE, effortTitle, listedModesOf, modeTitle, codexThread, nativeCodexModes, sessionModeOption } from "../../lib/session-actions";
 import type { Session } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { permissionStatus } from "./PermissionPicker";
@@ -36,7 +36,7 @@ export function SessionChangeStatus({ session: s }: { session: Session }) {
   const current = name(s.requested_model ?? s.model);
   const notice = model?.error ? t("chat-modelpanel.queued_failed", { model: name(model.model), current })
     : effort && s.effort_change_failed ? t("chat-modelpanel.effort_failed", { effort: effortTitle(effort) })
-    : model || effort ? t(nativeCodexModes(s) ? "chat-modelpill.current_and_next" : "chat-modelpill.current_and_queued", {
+    : model || effort ? t(codexThread(s) ? "chat-modelpill.current_and_next" : "chat-modelpill.current_and_queued", {
       current: [current, effortTitle(s.effort)].filter(Boolean).join(" · "),
       next: [model && name(model.model), effortTitle(model?.effort || effort)].filter(Boolean).join(" · "),
     }) : conversationChange(s);

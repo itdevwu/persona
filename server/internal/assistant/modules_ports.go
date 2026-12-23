@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/filetransfer"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/isolatedreview"
+	"github.com/nwverse/persona/server/internal/assistant/kernel"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/overviewdigest"
@@ -40,9 +41,9 @@ func (s *Service) modulePorts() modapi.Ports {
 		Todos:           briefTodoPort{s: s},
 		Prompts:         briefPromptPort{},
 		OwnerUtterances: ownerwords.NewPort(ownerWordsHost{s, s}, ownerWordsHost{s, s}), // with its triage, which the Task Workspace runs
+		Records:         kernel.NewRecordBackend(s.managerIdentity(), s.currentStore),
 	}
 }
-
 func (s *Service) newBriefing(resolve briefingadapt.Resolve) *briefingadapt.Runner {
 	tasks := briefTaskPort{s: s, CardPort: overviewdigest.NewCardPort(s, func() overviewdigest.CardSettings { return s.store() }),
 		BriefingPort: topicprogress.NewBriefingPort(s.schedule().TaskSpace, s.store, s.logf, conversationTopicJourneyReader(s), s.id, func(m string) string { return s.logicalHistory().LinkMachine(m) })}
@@ -74,7 +75,6 @@ func (p briefTaskPort) BotLang(ctx context.Context) string          { return str
 func (p briefTaskPort) WebBase(ctx context.Context) string          { return p.s.webBase(ctx) }
 func (p briefTaskPort) Location(ctx context.Context) *time.Location { return p.s.location(ctx) }
 func (p briefTaskPort) FleetReady() bool                            { return p.s.fleetReady() }
-
 func (p briefTaskPort) FeishuPushesOn(ctx context.Context) bool {
 	st, err := p.s.chat().Status(ctx)
 	ready := err == nil && st.Ready

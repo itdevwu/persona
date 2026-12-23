@@ -245,6 +245,12 @@ describe("ChatView Phase 2A top overlay Flex stack, fold_background routing, and
     const allOutside = transcript.lastOptions?.timeline as { foldClasses?: string; cacheKey?: string };
     expect(allOutside.foldClasses).toBe("");
     expect(allOutside.cacheKey).toBeTruthy();
+
+    // Adopted timeline policy applies to ordinary non-main, non-leader assistant conversations too.
+    placements.value = snapshot(true) as never;
+    await open("side-assistant-chat");
+    expect(transcript.lastOptions?.foldBackground).toBe(true);
+    expect((transcript.lastOptions?.timeline as { foldClasses?: string }).foldClasses).toBe("mode_change");
   });
 
   it("computes the adopted policy synchronously on remount once the lazy module is cached", async () => {

@@ -180,6 +180,52 @@ describe("main conversation first-screen cache", () => {
     expect(shown.items[0].id).toBe(protectedKind === "open fold" ? "expanded-detail" : "protected");
   });
 
+  // A long conversation of turns; the subagent called in turn 10 ends as given, and turn 20 is the one it is kept from.
+  const withSubagent = (end: Item[]) => {
+    const rows = Array.from({ length: 200 }, (_, turn) => [item(`ask-${turn}`, turn * 10 + 1, `Question ${turn}`, "user"), item(`say-${turn}`, turn * 10 + 2)]).flat();
+    const use: Item = { ...item("call", 105), kind: "tool_use", tool_name: "Agent", tool_use_id: "call-1", text: undefined };
+    return [...rows, use, ...end].sort((a, b) => a.seq - b.seq);
+  };
+  const result = (patch: Partial<Item>): Item => ({ ...item("result", 106, "The branch is ready.", "user"), kind: "tool_result", tool_use_id: "call-1", ...patch });
+  const receipt = result({ text: "Async agent launched successfully.\nagentId: a1" });
+  const note = (status: string): Item => ({ ...item(`note-${status}`, 1500, "Subagent", "system"), kind: "notice", task: { kind: "agent", status, tool_use_id: "call-1", task_id: "a1" } as Item["task"] });
+
+  it.each<[string, Item[]]>([
+    ["with a result", [result({})]],
+    ["with an error", [result({ is_error: true, text: "Failed" })]],
+    ["in the background, with its report", [receipt, note("completed")]],
+    ["in the background, stopped", [receipt, note("stopped")]],
+  ])("cuts a chat whose subagent has finished %s, and pages it back (#39468)", async (_how, end) => {
+    render({ isFollowing: () => true });
+    const rows = withSubagent(end);
+    await answer({ history: "v1", items: rows, to_seq: 1999, has_more: false });
+    push({ history: "v1", items: [item("next", 2001, "Next", "user")], from_seq: 1999, to_seq: 2001 });
+    expect(shown.items.length).toBeLessThanOrEqual(128);
+    expect(shown.items[0].id).toMatch(/^ask-/);
+    expect(shown.hasMore).toBe(true);
+    const first = shown.items[0].seq;
+    act(() => { void shown.loadEarlier(); });
+    expect(calls[0].path).toContain(`before_seq=${first}`);
+    await answer({ history: "v1", items: rows.filter((row) => row.seq < first), has_more: false });
+    expect(ids()).toEqual([...rows.map((row) => row.id), "next"]);
+  });
+
+  it.each<[string, Item[], string]>([
+    ["a subagent without a result", [], "ask-10"],
+    ["a background subagent that has not reported", [receipt], "ask-10"],
+    ["a background subagent at work again", [receipt, note("completed"), { ...note("running"), seq: 1510 }], "ask-10"],
+    ["a subagent whose report is among the newest", [receipt, { ...note("completed"), seq: 1950 }], "ask-10"],
+    ["a queued message", [result({}), { ...item("queued", 305, "Later", "user"), queued: true }], "ask-30"],
+  ])("cuts what is older than the turn of %s, and nothing after it (#39468)", async (_what, end, from) => {
+    render({ isFollowing: () => true });
+    const rows = withSubagent(end);
+    await answer({ history: "v1", items: rows, to_seq: 1999, has_more: false });
+    push({ history: "v1", items: [item("next", 2001, "Next", "user")], from_seq: 1999, to_seq: 2001 });
+    expect(shown.items[0].id).toBe(from);
+    expect(shown.hasMore).toBe(true);
+    expect(ids()).toEqual([...rows.slice(rows.findIndex((row) => row.id === from)).map((row) => row.id), "next"]);
+  });
+
   it("still trims when an expanded fold lies wholly inside the retained tail", async () => {
     render({ isFollowing: () => true });
     const rows = Array.from({ length: 140 }, (_, index) => item(`row-${index + 1}`, index + 1));

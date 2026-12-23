@@ -24,8 +24,6 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// fakeManager is a manager on the bus that answers every http.request with who it is and a list of one item of its
-// own under each list key, and every devices.call with who it is.
 type fakeManager struct {
 	id      string
 	bus     *rawBus
@@ -74,7 +72,6 @@ func connectFakeManager(t *testing.T, h *Hub, srv *httptest.Server, id string, c
 	return f
 }
 
-// report says the manager carries machine mid (devices.state), connected.
 func (f *fakeManager) report(t *testing.T, mids ...string) {
 	t.Helper()
 	st := devicewire.States{}
@@ -160,8 +157,6 @@ func TestModelOverrideWritesRelayToTheExplicitCapableManager(t *testing.T) {
 	}
 }
 
-// With two managers on the bus, a request goes to the manager its thing belongs to, or the one it names, else the
-// default; lists merge both, each item stamped; an offline owner is 503, an unknown one 404.
 func TestOwnershipRoutesByManager(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	h.cfg.Machines = []MachineConfig{{ID: "ma", Name: "ma", Kind: "local"}, {ID: "mb", Name: "mb", Kind: "local"}}
@@ -177,7 +172,6 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 			h.localMachine("mb") != nil && h.localMachine("ma") != nil
 	})
 
-	// What names no thing: the default, or the manager it names (header or query).
 	for _, tc := range []struct {
 		path   string
 		header map[string]string
@@ -189,7 +183,6 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 		{assistantwire.CapabilityInspectPath + "?kind=tool&name=ask_user", map[string]string{ManagerHeader: "m-0a0b0c"}, "m-0a0b0c"},
 		{"/api/v1/model-config", map[string]string{ManagerHeader: "m-0a0b0c"}, "m-0a0b0c"},
 		{"/api/v1/inbox/x?manager=m-0a0b0c", nil, "m-0a0b0c"},
-		// A machine's route goes to its manager, whatever the request names.
 		{"/api/v1/machines/mb/herdr", nil, "m-0a0b0c"},
 		{"/api/v1/machines/ma/herdr", map[string]string{ManagerHeader: "m-0a0b0c"}, assistantwire.AssistantID},
 	} {
@@ -206,7 +199,6 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 		t.Fatalf("unknown manager: %d %v", code, out)
 	}
 
-	// A list merges every manager's, the default's first, each item with its manager.
 	code, out = ownershipGet(t, h, srv, http.MethodGet, "/api/v1/inbox", nil)
 	items, _ := out["items"].([]any)
 	if code != http.StatusOK || len(items) != 2 || out["as_of"] != "t" {
@@ -218,13 +210,11 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 			t.Fatalf("item %d: %v, want %s's", i, it, want)
 		}
 	}
-	// Naming a manager lists only its own.
 	if _, out := ownershipGet(t, h, srv, http.MethodGet, "/api/v1/todos?manager=m-0a0b0c", nil); len(out["todos"].([]any)) != 1 ||
 		out["todos"].([]any)[0].(map[string]any)["manager"] != "m-0a0b0c" {
 		t.Fatalf("one manager's todos: %v", out)
 	}
 
-	// The machines and their sessions carry their manager.
 	machines := map[string]string{}
 	for _, m := range h.machineList() {
 		machines[m.ID] = m.Manager
@@ -236,13 +226,11 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	if list := h.decorated(h.localMachine("mb")); len(list) != 1 || list[0].Manager != "m-0a0b0c" {
 		t.Fatalf("sessions' manager: %+v", list)
 	}
-	// A node call goes through the machine's manager.
 	var who map[string]any
 	if err := h.localMachine("mb").call(context.Background(), "panes.list", map[string]any{}, &who); err != nil || who["who"] != "m-0a0b0c" {
 		t.Fatalf("node call through mb's manager: %v %v", who, err)
 	}
 
-	// An interaction is the manager's that reported it: its resolve goes there.
 	if err := b.bus.peer.Notify(assistantwire.EventFleetInteraction, assistantwire.FleetInteraction{Interaction: proto.Interaction{
 		ID: "ix-b", MachineID: "mb", SessionID: "s1", Kind: "question", CreatedAt: time.Now(),
 		Questions: []proto.Question{{Question: "Which option?", Options: []proto.QuestionOption{{Label: "First"}}}}}}); err != nil {
@@ -255,7 +243,6 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	if code, out := ownershipGet(t, h, srv, http.MethodPost, "/api/v1/interactions/ix-b/clarify", nil); code != http.StatusOK || out["who"] != "m-0a0b0c" {
 		t.Fatalf("clarify: %d %v", code, out)
 	}
-	// Choosing also follows the card's manager, even if the request names another.
 	rev := askRev(proto.Question{Question: "Which option?", Options: []proto.QuestionOption{{Label: "First"}}})
 	req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/interactions/ix-b/choose", strings.NewReader(`{"option":0,"rev":"`+rev+`"}`))
 	req.Header = http.Header{"Authorization": {"Bearer " + h.cfg.Token}, "X-Persona-Client-Protocol": {"2"}, "X-Persona-Min-Hub-Protocol": {"1"}}
@@ -270,13 +257,11 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	if decodeErr != nil || resp.StatusCode != http.StatusOK || chosen["who"] != "m-0a0b0c" {
 		t.Fatalf("choose: %d %v %v", resp.StatusCode, chosen, decodeErr)
 	}
-	// The assistant's own list replacing its interactions leaves the other manager's.
 	h.takeFleetInteractions(nil)
 	if h.interactionOwner("ix-b") != "m-0a0b0c" {
 		t.Fatal("the assistant's report dropped another manager's interaction")
 	}
 
-	// Offline: its machine stays listed (offline, still its), its routes are 503, the lists go on without it.
 	_ = b.bus.ws.Close(websocket.StatusNormalClosure, "test")
 	eventually(t, 5*time.Second, "m-0a0b0c offline", func() bool { return h.busConnOf("m-0a0b0c") == nil })
 	if code, out := ownershipGet(t, h, srv, http.MethodGet, "/api/v1/machines/mb/herdr", nil); code != http.StatusServiceUnavailable || out["code"] != assistantwire.CodeAssistantOffline {
@@ -301,7 +286,6 @@ func TestOwnershipRoutesByManager(t *testing.T) {
 	}
 }
 
-// One manager: a list's answer is the manager's own with each item stamped, nothing else changed.
 func TestMergeListOneManager(t *testing.T) {
 	rec := httptest.NewRecorder()
 	writeMerged(rec, "items", []listAnswer{{id: "assistant", status: 200, header: http.Header{"X-Kept": {"1"}},
@@ -315,7 +299,6 @@ func TestMergeListOneManager(t *testing.T) {
 		items[0].(map[string]any)["manager"] != "assistant" || items[0].(map[string]any)["n"] != 1.0 || items[1].(map[string]any)["manager"] != "assistant" {
 		t.Fatalf("merged: %s", rec.Body.String())
 	}
-	// Nobody answered: the default's answer as it is.
 	rec = httptest.NewRecorder()
 	writeMerged(rec, "items", []listAnswer{{id: "assistant", status: 503, body: []byte(`{"code":"assistant_offline"}`)}})
 	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "assistant_offline") {
@@ -323,9 +306,6 @@ func TestMergeListOneManager(t *testing.T) {
 	}
 }
 
-// The done items' history is one manager's page, never merged (a cursor is one manager's): the one the request names,
-// else the default. Its items are stamped with it as a merged list's are, and the rest of the answer (the cursor) is as
-// the manager gave it; a manager named but away is 503, an unknown one 404.
 func TestInboxHistoryIsOneManagersPage(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	connectFakeManager(t, h, srv, assistantwire.AssistantID)
@@ -356,8 +336,6 @@ func TestInboxHistoryIsOneManagersPage(t *testing.T) {
 	}
 }
 
-// Acting on an inbox item's suggestion or handing it off goes to the item's manager, as its reply does: the one the
-// request names, else the default; the assistant being offline says nothing of another manager's item.
 func TestInboxSuggestionGoesToTheItemsManager(t *testing.T) {
 	h := newTestHub(t)
 	h.bus.idents = &memIdents{}
@@ -393,7 +371,6 @@ func TestInboxSuggestionGoesToTheItemsManager(t *testing.T) {
 	}
 }
 
-// ownersStore keeps settings for the moves' tests: the first readFails reads fail, and each write takes a while.
 type ownersStore struct {
 	managerStore // only Setting, PutSetting and BusIdentityByID are used
 	mu           sync.Mutex
@@ -401,7 +378,6 @@ type ownersStore struct {
 	readFails    int
 }
 
-// BusIdentityByID: every "m-…" id is a manager of the roster (a move checks its target is: ownership.go).
 func (s *ownersStore) BusIdentityByID(_ context.Context, id string) (*db.BusIdentity, error) {
 	if !strings.HasPrefix(id, "m-") {
 		return nil, nil
@@ -446,8 +422,6 @@ func (s *ownersStore) owners(t *testing.T) map[string]string {
 	return m
 }
 
-// Moves keep every machine's owner: two moves at once each keep the other's, and a move after the hub could not read
-// the owners when it started does not write over the ones it did not read.
 func TestMovesKeepTheOtherMachinesOwners(t *testing.T) {
 	newHub := func(st *ownersStore) *Hub {
 		h := newTestHub(t)
@@ -479,7 +453,6 @@ func TestMovesKeepTheOtherMachinesOwners(t *testing.T) {
 		t.Fatalf("two moves at once: owners now %s %s", h.entryOwner("ma"), h.entryOwner("mc"))
 	}
 
-	// mb was moved before the hub restarted; the database could not be read as it started.
 	st = &ownersStore{kept: map[string]json.RawMessage{machineOwnersKey: json.RawMessage(`{"mb":"m-0b0b0b"}`)}, readFails: 1}
 	h = newHub(st)
 	_ = h.loadMachineOwners(ctx)
@@ -493,7 +466,6 @@ func TestMovesKeepTheOtherMachinesOwners(t *testing.T) {
 		t.Fatalf("mb is %s's now", h.entryOwner("mb"))
 	}
 
-	// Still unreadable: the move is refused, nothing is written.
 	st = &ownersStore{kept: map[string]json.RawMessage{machineOwnersKey: json.RawMessage(`{"mb":"m-0b0b0b"}`)}, readFails: 2}
 	h = newHub(st)
 	_ = h.loadMachineOwners(ctx)
@@ -505,8 +477,6 @@ func TestMovesKeepTheOtherMachinesOwners(t *testing.T) {
 	}
 }
 
-// Releasing a removed manager's machines while another machine moves to it: the release takes back every machine it
-// carried, and the other move is kept or undone whole, never half.
 func TestReleaseKeepsMovesWhole(t *testing.T) {
 	h := newTestHub(t)
 	h.cfg.Machines = []MachineConfig{{ID: "ma", Name: "ma", Kind: "local"}, {ID: "mb", Name: "mb", Kind: "local"}}
@@ -534,8 +504,6 @@ func TestReleaseKeepsMovesWhole(t *testing.T) {
 	}
 }
 
-// Retained extension lists include installed managers while their bus is offline; ordinary lists still ask only
-// live managers. Warm the cache over the real relay before dropping the synthetic managers' bus connections.
 func TestMergedExtensionsKeepOfflineManagers(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	t.Cleanup(func() {
@@ -607,7 +575,6 @@ func TestMergedExtensionsKeepOfflineManagers(t *testing.T) {
 	check("/api/v1/extensions", nil, a, c)
 }
 
-// In external mode even the identity named assistant can be removed. Its retained answer cannot put it back.
 func TestMergedExtensionsExcludeRemovedExternalAssistant(t *testing.T) {
 	h, srv, store := newBusHub(t)
 	t.Cleanup(func() {

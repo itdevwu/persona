@@ -315,16 +315,6 @@ func enableChannelPushFeishu(f *fakeHub) {
 	})
 }
 
-func assertChannelUpdateStatus(t *testing.T, rec *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	var out struct {
-		Code string `json:"code"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &out); rec.Code != status || err != nil || out.Code != code {
-		t.Fatalf("PUT = %d %s (decode: %v), want %d %s", rec.Code, rec.Body, err, status, code)
-	}
-}
-
 func channelUpdateDetail(t *testing.T, rec *httptest.ResponseRecorder) channel.Detail {
 	t.Helper()
 	var out channel.Detail

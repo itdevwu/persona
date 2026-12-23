@@ -107,7 +107,7 @@ func (c *Component) keepMainChat(ctx context.Context, ref, replaced assistantwir
 	if current, err := c.readMainChat(ctx); err != nil || (current.SessionID != "" && current != replaced) {
 		return
 	}
-	if err := c.host.Store().PutSetting(ctx, mainChatKey, ref); err != nil {
+	if err := putHealthChatSetting(ctx, c.host.Store(), mainChatKey, ref); err != nil {
 		c.host.Logf("health: keep ongoing conversation: %v", err)
 	}
 }

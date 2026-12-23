@@ -466,6 +466,21 @@ describe("the working chat's outgoing queue", () => {
     expect(bodies[0].steer).toBe(true);
   });
 
+  it.each([
+    { state: "working", interject: false, override: undefined, steer: false },
+    { state: "working", interject: false, override: "immediate", steer: true },
+    { state: "working", interject: undefined, override: undefined, steer: undefined },
+    { state: "idle", interject: false, override: undefined, steer: undefined },
+  ] as const)("sends the Codex Assistant delivery choice: %o", async ({ state, interject, override, steer }) => {
+    captured.assistant = { machine_id: "hub", conversations: [], interject_background: interject };
+    await open({ ...working, assistant: true, agent: "codex", state, status: state }, true);
+    const sent = sendFromBox({ text: "List two examples", images: [], followUpOverride: override });
+    await flush();
+    await finish(0, sent, json({ ok: true, queued: steer === false }));
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0].steer).toBe(steer);
+  });
+
   it("sends steer: true on busy Agent sessions when interject_background is enabled and never calls /interrupt", async () => {
     captured.assistant = { machine_id: "hub", conversations: [], interject_background: true };
     await open({ ...working, agent: "claude", capabilities: { send: true, queue_edit: true, queue_send_now: true } });

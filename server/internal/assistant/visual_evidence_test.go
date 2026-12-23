@@ -589,8 +589,8 @@ func TestVisualEvidencePrivacyGateFailClosed(t *testing.T) {
 
 	t.Run("justMeNow private turn on task agent", func(t *testing.T) {
 		runBlockedCase(t, nil, func(_ *testing.T, s *Service, _ *fakeHub, _ *Todo, _ *acceptAsk) {
-			s.justMeSent("box", "s1")
-			s.justMeStarted("box", "s1", true, false)
+			s.meetingHooks().JustMeSent("box", "s1")
+			s.meetingHooks().JustMeStarted("box", "s1", true, false)
 		})
 	})
 }
@@ -1633,8 +1633,8 @@ func TestDecisionTodoImagesPrivacyGateReadsAndUploadsNothing(t *testing.T) {
 		uploads.Add(1)
 		return map[string]any{"image_key": "img_v3_must_not_upload"}, nil
 	})
-	s.justMeSent("box", "s1")
-	s.justMeStarted("box", "s1", true, false)
+	s.meetingHooks().JustMeSent("box", "s1")
+	s.meetingHooks().JustMeStarted("box", "s1", true, false)
 
 	a := todoImageDecisionAsk()
 	s.accept.mu.Lock()

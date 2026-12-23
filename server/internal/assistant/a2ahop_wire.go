@@ -404,7 +404,7 @@ func (d *a2aHopDeps) MachinePending(ctx context.Context, machine string) bool {
 }
 
 func (d *a2aHopDeps) JustMeNow(machine, session string) bool {
-	return d.s.justMeNow(machine, session)
+	return d.s.meetingHooks().JustMeNow(machine, session)
 }
 
 func (d *a2aHopDeps) IsAssistantRow(c proto.Session) bool { return d.s.isAssistantRow(c) }

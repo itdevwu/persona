@@ -54,8 +54,9 @@ type TrackConversation struct {
 // TrackLaunchers is GET /api/v1/assistant/tracks/launchers's answer: the launchers an extension with the spaces scope
 // may offer when starting a space conversation, plus the assistant's current global default.
 type TrackLaunchers struct {
-	Default   TrackLauncherDefault `json:"default"`
-	Launchers []TrackLauncher      `json:"launchers"`
+	Default     TrackLauncherDefault       `json:"default"`
+	Launchers   []TrackLauncher            `json:"launchers"`
+	Unavailable []TrackUnavailableLauncher `json:"unavailable,omitempty"`
 }
 
 // TrackLauncherDefault is the launcher, model and effort used when a space start leaves them empty.
@@ -72,4 +73,14 @@ type TrackLauncher struct {
 	Agent        string   `json:"agent,omitempty"`
 	DefaultModel string   `json:"default_model,omitempty"`
 	Models       []string `json:"models,omitempty"`
+}
+
+// TrackUnavailableLauncher is one launcher on the assistant's machine that cannot start a space conversation now,
+// such as a native launcher whose local sign-in is missing. Older callers ignore this field.
+type TrackUnavailableLauncher struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	AuthStatus  string `json:"auth_status,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }

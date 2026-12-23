@@ -172,8 +172,8 @@ const (
 
 // reserveSupervision checkpoints deduplication before dispatch. A failed dispatch
 // and queue admission releases the reservation. dedupMu is held by sendDigest.
-func (s *Service) reserveSupervision(ctx context.Context, entries []prompts.SuperviseEntry, signals []superviseSignal, now time.Time, to ...string) ([]prompts.SuperviseEntry, []superviseSignal, func(), error) {
-	return s.reserveSupervisionDelivery(ctx, entries, signals, now, digestDelivery, to...)
+func (s *Service) reserveSupervision(ctx context.Context, entries []prompts.SuperviseEntry, signals []superviseSignal, now time.Time, dir ...*supervisequeue.DirectionReserveTarget[superviseSignal]) ([]prompts.SuperviseEntry, []superviseSignal, func(), error) {
+	return s.reserveSupervisionDelivery(ctx, entries, signals, now, digestDelivery, dir...)
 }
 
 // A newer incident or reminder replaces the queued job in the same slot.
@@ -188,7 +188,7 @@ func queuedSignalKey(g superviseSignal) [3]string {
 
 // Offline resumes take minutes. Keep their reservations in memory until the send
 // is confirmed so recovery never mistakes an in-flight resume for delivery.
-func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prompts.SuperviseEntry, signals []superviseSignal, now time.Time, delivery supervisionDelivery, to ...string) ([]prompts.SuperviseEntry, []superviseSignal, func(), error) {
+func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prompts.SuperviseEntry, signals []superviseSignal, now time.Time, delivery supervisionDelivery, dir ...*supervisequeue.DirectionReserveTarget[superviseSignal]) ([]prompts.SuperviseEntry, []superviseSignal, func(), error) {
 	b := &s.supervise
 	history := b.dedup
 	var rev int64
@@ -321,18 +321,16 @@ func (s *Service) reserveSupervisionDelivery(ctx context.Context, entries []prom
 		next[key] = fingerprint
 		out, kept, outKeys = append(out, entry), append(kept, signals[i]), append(outKeys, key)
 	}
-	if len(to) > 0 && delivery == digestDelivery && len(out) > 0 && cfg.SupervisionDirectionDenoise != nil && *cfg.SupervisionDirectionDenoise &&
-		supervisequeue.ResolveDirectionScope(to[0], cfg.Main, cfg.BackgroundSupervisor, to[0], true, s.supervisionRoleOf(ctx, to[0]).IsLeader()) != "" {
-		out, kept, _ = supervisequeue.ApplyDirectionDenoise(out, kept, outKeys, now, dirWindow, previous, next,
+	if len(dir) > 0 && dir[0] != nil && delivery == digestDelivery && len(out) > 0 && cfg.SupervisionDirectionDenoise != nil && *cfg.SupervisionDirectionDenoise &&
+		supervisequeue.ResolveDirectionScope(dir[0].To(), cfg.Main, cfg.BackgroundSupervisor, dir[0].To(), true, s.supervisionRoleOf(ctx, dir[0].To()).IsLeader()) != "" {
+		out, kept, _ = supervisequeue.ApplyDirectionDenoiseFor(dir[0], out, kept, outKeys, now, dirWindow, previous, next,
 			func(f superviseFingerprint) string { return f.Hash }, func(f superviseFingerprint) string { return f.Key }, func(f superviseFingerprint) time.Time { return f.At },
 			func(hash, token string, at time.Time) superviseFingerprint {
 				return superviseFingerprint{Hash: hash, At: at, Key: token}
 			},
 			func(e prompts.SuperviseEntry, g superviseSignal) supervisequeue.DirectionNotice {
 				t, ok := s.todoNow(g.Todo)
-				dir := supervisequeue.ResolveDirectionScope(to[0], cfg.Main, cfg.BackgroundSupervisor, t.DirectionID, ok, true)
-				imm := supervisequeue.DirectionSignalImmediate(g.Key, g.immediate(), g.digestAtOnce(), g.P0, g.Handoff, g.ParkWake, hasTodoDelivery(g), g.TaskResultID != "", g.BgJob != nil, g.supervisorFollowUp(), g.reportedBlock(), g.DeliveryAssociationPR != "", g.stalledShell != "", ok && supervisequeue.IsDirectionHighPriority(t.Priority))
-				return supervisequeue.DescribeDirectionNotice(dir, g.Todo, g.Kind, g.Report, supervisequeue.DirectionEntryContent(e, g.Detail), imm, g.At, g.Key)
+				return supervisequeue.DescribeDirectionNotice(supervisequeue.ResolveDirectionScope(dir[0].To(), cfg.Main, cfg.BackgroundSupervisor, t.DirectionID, ok, true), g.Todo, g.Kind, g.Report, supervisequeue.DirectionEntryContent(e, g.Detail), supervisequeue.DirectionSignalImmediate(g.Key, g.immediate(), g.digestAtOnce(), g.P0, g.Handoff, g.ParkWake, hasTodoDelivery(g), g.TaskResultID != "", g.BgJob != nil, g.supervisorFollowUp(), g.reportedBlock(), g.DeliveryAssociationPR != "", g.stalledShell != "", ok && supervisequeue.IsDirectionHighPriority(t.Priority)), g.At, g.Key)
 			}, supervisequeue.AnnotateDirectionEntry)
 	}
 	if resuming {

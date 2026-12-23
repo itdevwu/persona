@@ -69,6 +69,7 @@ func (m Meta) clone() Meta {
 	}
 	m.tree.raw = bytes.Clone(m.tree.raw)
 	m.notified = maps.Clone(m.notified)
+	m.sdkPending = maps.Clone(m.sdkPending)
 	m.taskCalls = maps.Clone(m.taskCalls)
 	m.agentCalls = maps.Clone(m.agentCalls)
 	m.handbacks = maps.Clone(m.handbacks)

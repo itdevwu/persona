@@ -105,27 +105,32 @@ func isOpenAlgoStatus(status string) bool {
 	}
 }
 
-// canAutoProtectionCancel performs the same whitelist and fresh revalidation for
-// both the card and the execution. A close-all algo has no fixed quantity, so a
-// stale close-all can still be safely canceled after its type and symbol are
-// verified. Quantity-bearing algos must fit the auto-confirm notional cap.
-func (a *app) canAutoProtectionCancel(ctx context.Context, c protectionCancelArgs, fresh bool) error {
-	env := a.env()
+// verifyProtectionCancel reads the authoritative algo order before any DELETE.
+// The symbol is deliberately not sent to Binance's query endpoint. It is an
+// input-side guard that must be checked against the response instead.
+func (a *app) verifyProtectionCancel(ctx context.Context, c protectionCancelArgs) (algoOrderStatus, error) {
+	st, err := a.queryAlgoOrder(ctx, c.Symbol, c.AlgoID, c.ClientID)
+	if err != nil {
+		return algoOrderStatus{}, fmt.Errorf("无法核实保护单：%w", err)
+	}
+	if st.Symbol != c.Symbol || st.AlgoID <= 0 || !isProtectionType(st.OrderType) || !isOpenAlgoStatus(st.AlgoStatus) {
+		return algoOrderStatus{}, errors.New("要撤销的单不是可撤销的 STOP_MARKET / TAKE_PROFIT_MARKET 保护单")
+	}
+	if c.AlgoID > 0 && st.AlgoID != c.AlgoID || c.ClientID != "" && st.ClientAlgoID != c.ClientID {
+		return algoOrderStatus{}, errors.New("返回的保护单身份与请求不符")
+	}
+	return st, nil
+}
+
+// autoProtectionCancelEligible applies the amount and current-price checks to
+// an already verified protection order. A close-all algo has no fixed
+// quantity, so it remains eligible after its type and symbol are verified.
+func (a *app) autoProtectionCancelEligible(ctx context.Context, env *guardEnv, c protectionCancelArgs, st algoOrderStatus, fresh bool) error {
 	if env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || !env.cfg.allows(marketUSDM, c.Symbol) {
 		return errors.New("当前保护单不允许免确认撤单")
 	}
 	if err := checkWritable(env, marketUSDM); err != nil {
 		return err
-	}
-	st, err := a.queryAlgoOrder(ctx, c.Symbol, c.AlgoID, c.ClientID)
-	if err != nil {
-		return fmt.Errorf("无法核实保护单：%w", err)
-	}
-	if st.Symbol != c.Symbol || st.AlgoID <= 0 || !isProtectionType(st.OrderType) || !isOpenAlgoStatus(st.AlgoStatus) {
-		return errors.New("要撤销的单不是可撤销的 STOP_MARKET / TAKE_PROFIT_MARKET 保护单")
-	}
-	if c.AlgoID > 0 && st.AlgoID != c.AlgoID || c.ClientID != "" && st.ClientAlgoID != c.ClientID {
-		return errors.New("返回的保护单身份与请求不符")
 	}
 	quantityText := strings.TrimSpace(st.Quantity)
 	if st.ClosePosition || quantityText == "" {
@@ -150,6 +155,21 @@ func (a *app) canAutoProtectionCancel(ctx context.Context, c protectionCancelArg
 		return errors.New("保护单名义金额超过免确认上限")
 	}
 	return nil
+}
+
+// canAutoProtectionCancel performs the whitelist and fresh revalidation for
+// both the card and the execution. The query is also done by doProtectionAction
+// for manual cards, before the DELETE can be sent.
+func (a *app) canAutoProtectionCancel(ctx context.Context, c protectionCancelArgs, fresh bool) error {
+	env := a.env()
+	if env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || !env.cfg.allows(marketUSDM, c.Symbol) {
+		return errors.New("当前保护单不允许免确认撤单")
+	}
+	st, err := a.verifyProtectionCancel(ctx, c)
+	if err != nil {
+		return err
+	}
+	return a.autoProtectionCancelEligible(ctx, env, c, st, fresh)
 }
 
 func (a *app) planProtection(ctx context.Context, env *guardEnv, raw []byte, fresh bool) (*protectionPlan, error) {
@@ -386,8 +406,12 @@ func (a *app) doProtectionAction(ctx context.Context, requestID, reqKey, name st
 		if err != nil {
 			return nil, err
 		}
+		st, err := a.verifyProtectionCancel(ctx, c)
+		if err != nil {
+			return nil, fmt.Errorf("撤销保护单前核验失败：%w", err)
+		}
 		if auto {
-			if err := a.canAutoProtectionCancel(ctx, c, true); err != nil {
+			if err := a.autoProtectionCancelEligible(ctx, a.env(), c, st, true); err != nil {
 				return nil, fmt.Errorf("当前免确认保护单撤单复核失败：%w", err)
 			}
 		}
@@ -397,19 +421,17 @@ func (a *app) doProtectionAction(ctx context.Context, requestID, reqKey, name st
 		} else {
 			q.Set("clientAlgoId", c.ClientID)
 		}
-		var st algoOrderStatus
-		if err := a.client().signed(ctx, hostUSDM, "DELETE", usdmAlgoPath, q, &st); err != nil {
+		var cancelled algoOrderStatus
+		if err := a.client().signed(ctx, hostUSDM, "DELETE", usdmAlgoPath, q, &cancelled); err != nil {
 			return nil, fmt.Errorf("撤销保护单失败：%v", err)
 		}
-		status := st.AlgoStatus
-		if st.Code == "200" || status == "" {
-			status = "CANCELED"
-		}
-		id := st.AlgoID
+		status := "CANCELED"
+		id := cancelled.AlgoID
 		if id == 0 {
-			id = c.AlgoID
+			id = st.AlgoID
 		}
-		r := writeResult{Text: fmt.Sprintf("已撤销 %s 保护单 #%d（状态 %s，client id %s）", c.Symbol, id, status, st.ClientAlgoID),
+		clientID := firstOf(cancelled.ClientAlgoID, firstOf(st.ClientAlgoID, c.ClientID))
+		r := writeResult{Text: fmt.Sprintf("已撤销 %s 保护单 #%d（状态 %s，client id %s）", c.Symbol, id, status, clientID),
 			MessageRef: strconv.FormatInt(id, 10), ArgsKey: reqKey, At: a.now()}
 		_ = a.ledger.update(func(s *ledgerState) error {
 			s.Results[requestID] = r
@@ -558,6 +580,9 @@ func (a *app) toolProtectionOrders(ctx context.Context, raw []byte) (string, err
 		if st.Symbol != in.Symbol {
 			return "", fmt.Errorf("algo order response symbol %q does not match requested symbol %q", st.Symbol, in.Symbol)
 		}
+		if !isProtectionType(st.OrderType) {
+			return "(no open USD-M algo protection orders)", nil
+		}
 		return formatAlgoOrder(st), nil
 	}
 	q := url.Values{"symbol": {in.Symbol}, "algoType": {"CONDITIONAL"}}
@@ -565,12 +590,18 @@ func (a *app) toolProtectionOrders(ctx context.Context, raw []byte) (string, err
 	if err := a.client().signed(ctx, hostUSDM, "GET", usdmAlgoOpenPath, q, &rows); err != nil {
 		return "", err
 	}
-	if len(rows) == 0 {
+	filtered := rows[:0]
+	for _, st := range rows {
+		if isProtectionType(st.OrderType) {
+			filtered = append(filtered, st)
+		}
+	}
+	if len(filtered) == 0 {
 		return "(no open USD-M algo protection orders)", nil
 	}
 	var b strings.Builder
 	b.WriteString("symbol | algo id | client id | side | position side | type | trigger | qty | close all | reduce only | status\n")
-	for _, st := range rows {
+	for _, st := range filtered {
 		fmt.Fprintf(&b, "%s | %d | %s | %s | %s | %s | %s | %s | %v | %v | %s\n", st.Symbol, st.AlgoID, st.ClientAlgoID,
 			st.Side, st.PositionSide, st.OrderType, st.TriggerPrice, firstOf(st.Quantity, "-"), st.ClosePosition, st.ReduceOnly, st.AlgoStatus)
 	}

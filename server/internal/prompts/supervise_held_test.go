@@ -17,7 +17,7 @@ func TestRenderSuperviseHeldWording(t *testing.T) {
 	only := render(true, false)
 	if !strings.Contains(only, "its decision can wait (can_wait)") || !strings.Contains(only, "no phone push and no card") ||
 		!strings.Contains(only, "blocking the direction's only active work") || strings.Contains(only, "2h no-briefing fallback") ||
-		strings.Contains(only, "结论卡已经发给用户") {
+		strings.Contains(only, "no decision card was posted") {
 		t.Fatalf("only-work held wording:\n%s", only)
 	}
 	fallback := render(true, true)
@@ -25,7 +25,7 @@ func TestRenderSuperviseHeldWording(t *testing.T) {
 		t.Fatalf("fallback held wording:\n%s", fallback)
 	}
 	plain := render(false, false)
-	if strings.Contains(plain, "can_wait") || !strings.Contains(plain, "结论卡已经发给用户") {
-		t.Fatalf("plain escalation wording changed:\n%s", plain)
+	if strings.Contains(plain, "can_wait") || !strings.Contains(plain, "no decision card was posted") {
+		t.Fatalf("cardless escalation wording:\n%s", plain)
 	}
 }

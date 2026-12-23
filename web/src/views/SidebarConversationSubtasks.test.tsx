@@ -150,6 +150,50 @@ async function renderSidebar(sid = "hide-list") {
 }
 
 describe("sidebar conversation subtask status indicators", () => {
+  it("keeps progress without a second approval badge at the old home of a folded worker (#34324)", async () => {
+    const worker = { machine_id: "mac", session_id: "worker" };
+    todos = [{
+      id: "release", title: "Review the release", origin: "ux-dir", quiet: true, phase: "pending_review",
+      created_at: AT, updated_at: AT, agents: [{ ...worker, linked_at: AT }],
+      supervision: { supervisor: "iter-dir", state: "user_check" }, delivery: { state: "pr", unblock: "user" },
+    }];
+    const approval: Interaction = { ...worker, id: "approval", kind: "permission", created_at: AT,
+      folded_under: "ux-dir", folded_under_machine_id: "hub" };
+    interactions = [approval];
+    agentSessions = [{ ...worker, title: "Worker", cwd: "/work", state: "working", status: "working" }];
+    tree.directions[1].tasks = [{ id: "release", title: "Review the release", state: "working", agents: [] }];
+    await renderSidebar("ux-dir");
+    expect(subtaskBadge("ux-dir")?.getAttribute("data-subtask-badge")).toBe("running");
+    expect(subtaskBadge("iter-dir")?.getAttribute("data-subtask-badge")).toBe("needs_you");
+    const pending = () => rowLink("ux-dir").querySelector(".rounded-full.text-status-needs-ink [aria-hidden=true]");
+    expect(pending()).toBeNull();
+
+    interactions = [approval, { ...approval, id: "question", kind: "question" }];
+    await act(async () => refresh());
+    expect(pending()?.textContent).toBe("1");
+  });
+
+  it.each(["needs_you", "future_phase"])("omits only routine folded cards during a briefing hold (%s, #39124)", async (phase) => {
+    const worker = { machine_id: "hub", session_id: "worker" };
+    todos = [{
+      id: "decision", title: "Pick a date", origin: "ux-dir", quiet: true, phase: phase as Todo["phase"],
+      created_at: AT, updated_at: AT, agents: [{ ...worker, linked_at: AT }],
+      supervision: { supervisor: "ux-dir", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Pick a date", asked_at: AT, for_briefing: true },
+    }];
+    const permission: Interaction = { ...worker, id: "approval", kind: "permission", created_at: AT, folded_under: "ux-dir" };
+    interactions = [permission];
+    await renderSidebar("ux-dir");
+    const pending = () => rowLink("ux-dir").querySelector(".rounded-full.text-status-needs-ink [aria-hidden=true]");
+    expect(pending()).toBeNull();
+    expect(rowLink("ux-dir").querySelector('[data-subtask-badge="needs_you"]')).toBeNull();
+    interactions = [permission, { ...permission, id: "direct", kind: "question" },
+      { ...permission, id: "escalation", delegate: { reason: "Review the release" } },
+      { ...permission, id: "standalone", session_id: "other-worker" }];
+    await act(async () => refresh());
+    expect(pending()?.textContent).toBe("3");
+  });
+
   it("shows orange hollow ring + light-orange count pill immediately when a subtask is starting (no longer a gray dot)", async () => {
     todos = [{
       id: "todo-start-1",

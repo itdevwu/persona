@@ -2,8 +2,8 @@ import { isObject } from "./extension-ui-read";
 import { sameManager } from "./manager-choice";
 import { decisionDismissed, reviewState } from "./supervision";
 import { byTime } from "./times";
-import { activeDecisionLater, heldDelivery, isCancelled, openAsk, type Todo } from "./todos";
-import { hubNeedsYouSection } from "./todo-triage";
+import { activeDecisionLater, isCancelled, openAsk, type Todo } from "./todos";
+import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "./todo-triage";
 import type { Interaction } from "./types";
 
 /** Resolve evidence through the hub's projected ask ID, within the to-do's manager. */
@@ -31,15 +31,18 @@ export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: read
       return ok || v.reason === "owner_decides";
     })
     .sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id));
-  const visible = decisions.filter((t) =>
-    !activeDecisionLater(t) && (t.view || t.phase === undefined || hubNeedsYouSection(t) === true));
-  // Explicit delivery acceptance is its own owner gate, not the dismissed review round that preceded it.
+  const visible = decisions.filter((t) => !activeDecisionLater(t) &&
+    (hubNeedsYouSection(t) === true || (!t.view && hubNeedsYouSection(t) === undefined)));
   const seen = new Set(visible.map((t) => t.id));
-  const deliveries = todos.filter((t) =>
-    !seen.has(t.id) && !t.done_at && !isCancelled(t) &&
-    heldDelivery(t)?.unblock === "user" &&
-    (hubNeedsYouSection(t) === true || (!t.view && t.phase === undefined)));
-  return [...visible, ...deliveries].sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id));
+  const fallback = todos.filter((t) => {
+    if (seen.has(t.id) || t.done_at || isCancelled(t)) return false;
+    if (ownerDeliveryApproval(t)) return true;
+    if (hubNeedsYouSection(t) !== undefined || decisionDismissed(t) || activeDecisionLater(t)) return false;
+    const ask = openAsk(t);
+    return reviewState(t) === "needs_user" || ask?.outcome === "decide" || ask?.outcome === "cannot";
+  });
+  return [...visible, ...fallback].sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id))
+    .map((t) => t.ask && ownerDeliveryApproval(t) && !answerableDecisionAsk(t) ? { ...t, ask: undefined } : t);
 }
 
 /**

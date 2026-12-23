@@ -433,13 +433,13 @@ func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int
 				Placeholder: clipRunes(fmt.Sprintf("向「%s」发消息，直接开始新对话…", label), wire.StringMost),
 			},
 		}
+		seenLaunchers := map[string]struct{}{"": {}}
 		if len(launchers.Launchers) > 0 {
 			defaultLabel := "跟随默认"
 			if launchers.Default.Launcher != "" {
 				defaultLabel = "默认（" + clipRunes(launchers.Default.Launcher, 24) + "）"
 			}
 			choices := []wire.Choice{{Value: "", Title: defaultLabel}}
-			seenLaunchers := map[string]struct{}{"": {}}
 			for _, l := range launchers.Launchers {
 				if len(choices) >= filterMost {
 					break
@@ -472,6 +472,35 @@ func selectedSections(e env, info *spaceInfo, launchers TrackLaunchers, used int
 					{Value: "high", Title: "高"},
 				}},
 			)
+		}
+		// Render explicitly unavailable launchers (such as signed-out native launchers) as non-interactive muted
+		// rows so users see why they are disabled instead of seeing them silently disappear.
+		const unavailableMost = 6
+		unavailableShown := 0
+		for _, u := range launchers.Unavailable {
+			if unavailableShown >= unavailableMost {
+				break
+			}
+			name := strings.TrimSpace(u.Name)
+			if name == "" {
+				continue
+			}
+			if _, dup := seenLaunchers[name]; dup {
+				continue
+			}
+			seenLaunchers[name] = struct{}{}
+			badgeText := "不可用"
+			if strings.TrimSpace(u.AuthStatus) == "not_logged_in" {
+				badgeText = "未登录"
+			}
+			startItems = append(startItems, wire.Component{
+				Type:     wire.ComponentRow,
+				Title:    clipRunes(cmp.Or(strings.TrimSpace(u.DisplayName), name), wire.StringMost),
+				Subtitle: clipRunes(strings.TrimSpace(u.Reason), wire.StringMost),
+				Badge:    &wire.Badge{Text: badgeText, Tone: wire.ToneNeutral},
+				Tone:     wire.ToneNeutral,
+			})
+			unavailableShown++
 		}
 		startAct := startAction(e, slug)
 		ids.claim(startAct.ID)

@@ -47,18 +47,10 @@ export function useSidebarGroups(profile: AssistantInfo | null, groups: readonly
     const action = captureGroupWrite(profile, groups, menu.scope);
     return action ? { action, chat } : { hold: groupHold(profile) ?? "changed", groups, chat };
   };
+  /** Binds the press to its login and assistant; the release takes the groups as they are then (dropChat). */
   const prepareDrop = (id: string) => {
     const scope = groupScope();
-    const held = { chat: chats.find(c => c.session_id === id), action: captureGroupWrite(profile, groups) };
-    return (tag: string) => {
-      // Nothing could be changed at the press: it may be possible by the release (the save it waited for is done).
-      const now = source.current;
-      const chat = held.action ? held.chat : now.chats.find(c => c.session_id === id);
-      const action = held.action ?? (scopeCurrent(scope) ? captureGroupWrite(now.profile, now.groups, scope) : undefined);
-      if (!chat || !action) return say(groupHold(now.profile) ?? "changed");
-      if (tag && !action.expected.some(g => g.tag === tag)) return say("changed");
-      void groupWrites().then(m => m.moveToGroup(action, chat, tag));
-    };
+    return (tag: string) => void groupWrites().then(m => { void m.dropChat(() => source.current, scope, id, tag); });
   };
   const shown = convMenu && rowGroups(convMenu);
   return {

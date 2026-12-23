@@ -8,6 +8,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/kbsent"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/deeplink"
@@ -110,10 +111,21 @@ func (h knowledgeHost) RecordingAudioDaysNow() int { return h.s.recordingAudioDa
 func (h knowledgeHost) RecordingHook(e *kb.Engine) {
 	if h.s.rec != nil {
 		e.HookRecording(h.s.rec.Hook)
+		return
+	}
+	if h.s.recordingModuleOn() && e != nil {
+		// Candidate mode owns minutes, titles, recaps and meeting events in its own process. The provider still keeps
+		// Core summary/audio capabilities and gives KB a non-nil module-present state for retention semantics.
+		runtime := h.s.RecordingRuntime()
+		e.HookRecording(func(recordingwire.Core, recordingwire.WritersInCore, recordingwire.OtherDayRecaps) recordingwire.Hooks {
+			return recordingwire.Hooks{Provider: meetingbook.NewCandidateEnhancement(e, runtime)}
+		})
 	}
 }
-func (h knowledgeHost) RecordingOn() bool { return h.s.recordingOn() }
-
+func (h knowledgeHost) RecordingOn() bool { return h.s.recordingModuleOn() }
+func (h knowledgeHost) RecordingNowConnectionIDs(ctx context.Context) (map[string]bool, error) {
+	return h.s.RecordingRuntime().RecordingConnectionIDs(ctx)
+}
 func (h knowledgeHost) RecordingRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
 	if h.s.rec != nil {
 		h.s.rec.Routes(func(w http.ResponseWriter, r *http.Request) recordingwire.SyncStore {
@@ -125,11 +137,9 @@ func (h knowledgeHost) RecordingRoutes(engine func(http.ResponseWriter, *http.Re
 		})
 	}
 }
-
 func (h knowledgeHost) RecordingTextDaysNow() int      { return h.s.recordingTextDaysNow() }
 func (h knowledgeHost) RecordingWait(d time.Duration)  { h.s.recordingWait(d) }
 func (h knowledgeHost) TranscriptionReadyCached() bool { return h.s.transcriptionReadyCached() }
-
 func (h knowledgeHost) TaskLessonRoutes(engine func(http.ResponseWriter, *http.Request) *kb.Engine) {
 	h.s.taskLessonRoutes(engine)
 }
@@ -151,7 +161,6 @@ func (h knowledgeHost) HistoryNotice(ctx context.Context, title, body string) {
 		source: cardKBHistory, title: title, body: body, pushLevel: "P1", needsOwner: true,
 		held: res.Held, heldReason: res.Reason, deliveryFailed: err != nil, deliveryReason: reason})
 }
-
 func (h knowledgeHost) OutageNotice(ctx context.Context, id, title, body string) error {
 	cfg := h.s.settings(ctx)
 	res, err := h.s.pushResult(withCard(ctx, cardKBOutage), Notification{

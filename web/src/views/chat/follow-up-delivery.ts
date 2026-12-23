@@ -15,7 +15,8 @@ interface TurnOptions {
 
 export interface FollowUpDeliveryOptions {
   assistant: boolean;
-  interject: boolean;
+  /** Undefined until the active manager reports a preference. */
+  interject: boolean | undefined;
   backgroundEnded: boolean;
   heldBackground: boolean;
   cardWaits: boolean;
@@ -133,7 +134,8 @@ export function followUpSendPlan(row: Session | undefined, opts: FollowUpDeliver
   if (opts.override === "immediate") {
     return { queueing: false, steer: true };
   }
-  if (opts.override === "queue") {
+  // Omitting steer merges a Codex Assistant follow-up into the active turn.
+  if (opts.override === "queue" || (opts.assistant && row?.agent === "codex" && opts.interject === false && !opts.sendNow)) {
     return { queueing: true, steer: false };
   }
   if (opts.interject && mode === "immediate") {

@@ -141,7 +141,7 @@ func DecodeLookup(lookup wire.RecordLookup) (*Record, error) {
 }
 
 // DecodeRecord decodes one scan result.
-func DecodeRecord(record wire.Record) (Record, error) {
+func DecodeRecord(record wire.StorageRecord) (Record, error) {
 	seq, err := ParseSeq(record.Seq)
 	if err != nil || seq <= 0 {
 		return Record{}, ext.ErrRecordInvalid

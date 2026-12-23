@@ -12,7 +12,7 @@ import { t } from "../i18n";
 import { activityOf, isStoppedAgent, sessionCan } from "./format";
 import { agentId, agentName, providerAgent } from "./agent-kind";
 import { ALL_EFFORTS, defaultModel, effortVariantBase, launcherAgent, modelName, typedModelOffered, type AgentModel, type LauncherModels } from "./launcher-models";
-import { launcherBlock } from "./launcher-health";
+import { isLauncherNotLoggedIn, launcherBlock } from "./launcher-health";
 import { validModelId } from "./model-id";
 import { modelRowDescription } from "./model-copy";
 import { cleanSetup, followDefaultRow, type PanelConfig, type PanelModel, type PanelProvider, type PanelState } from "./model-panel";
@@ -129,7 +129,16 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
     // what a start with no model runs on it: the launcher's summary says it, and so does Claude Code's own default entry
     // (followDefaultRow), as New Agent's Default row does
     const runs = defaultRunsName(e.list, launcher?.model);
-    const p: PanelProvider = { id: name, name: launcherTitle(name, all), engine: kind, models: null, defaultModel: runs || undefined, status: launcherBlock(launcher)?.reason };
+    const notLoggedIn = isLauncherNotLoggedIn(launcher);
+    const p: PanelProvider = {
+      id: name,
+      name: launcherTitle(name, all),
+      engine: kind,
+      models: null,
+      defaultModel: runs || undefined,
+      status: launcherBlock(launcher)?.reason ?? (mine && notLoggedIn ? t("lib-launcher-health.not_logged_in") : undefined),
+      ...(notLoggedIn ? { notLoggedIn: true } : {}),
+    };
     // the session's own provider is called what its row calls it (a Paseo provider's label, #8142)
     if (mine && s.agent_label) p.engineLabel = s.agent_label;
     if (e.error) p.error = e.error;
@@ -150,7 +159,9 @@ export function sessionPanel(s: Session, launchers: Launcher[] | undefined, list
       if (mine && !row && shownModel) models.push(panelModel({ id: shownModel, name: modelLabel(shownModel) }, kind, true, s, false));
       p.models = models;
     }
-    if (other) {
+    if (!mine && notLoggedIn) {
+      p.unavailable = t("lib-launcher-health.not_logged_in");
+    } else if (other) {
       if (typedModelOffered(kind, e.list)) p.typable = true;
     } else if (!mine) {
       p.unavailable = kind === engine ? t("chat-modelpanel.other_provider") : t("chat-modelpanel.other_engine", { from: agentName(engine, s.agent_label), to: agentName(kind) });

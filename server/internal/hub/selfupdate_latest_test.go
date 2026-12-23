@@ -22,8 +22,7 @@ func TestDevelopmentPreviewAndLatestTarget(t *testing.T) {
 		u.loaded, u.settings.Source, u.settings.DevelopmentAuto = true, "web-dev", true
 		h.build.Commit = strings.Repeat("a", 40)
 		h.cfg.Update.Development = &update.DevelopmentConfig{}
-		mux := http.NewServeMux()
-		u.routes(mux)
+		mux := updateTestMux(u)
 		post := func(path, body string, want int) {
 			t.Helper()
 			w := httptest.NewRecorder()

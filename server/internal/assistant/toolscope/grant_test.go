@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -18,6 +20,7 @@ type fixture struct {
 	rows                   map[string]*db.CustodyRow
 	peer                   db.A2ARow
 	failed, closed, hidden bool
+	resolved               int // how often a caller's boundary was resolved
 }
 
 func (f *fixture) ReadOffers(context.Context) map[string]assistantwire.ReadOffer { return f.offers }
@@ -42,7 +45,10 @@ func setup() (Access, *fixture) {
 	}
 	return New(f, f, func(context.Context, string, string, bool, bool) ([]proto.Tool, error) {
 		return []proto.Tool{{Name: "chat_messages"}, {Name: "docs_find"}, {Name: "chat_search"}, {Name: "chat_send"}}, nil
-	}, func(context.Context, string, string, string) bool { return !f.hidden }, func(context.Context, string, string, string) bool { return !f.closed }), f
+	}, func(context.Context, string, string) func(string) bool {
+		f.resolved++
+		return func(string) bool { return !f.hidden }
+	}, func(context.Context, string, string, string) bool { return !f.closed }), f
 }
 
 func TestDelegatedIntersection(t *testing.T) {
@@ -143,5 +149,81 @@ func TestPlanSelectors(t *testing.T) {
 	a, _ := setup()
 	if _, err := a.Grant(t.Context(), "node", "main", true, Select(raw, raw)); err == nil {
 		t.Fatal("ambiguous selector")
+	}
+}
+
+// Every offer of one listing is checked against one resolved boundary, and the next listing resolves its own.
+func TestHintsResolveTheCallerOnce(t *testing.T) {
+	ctx := t.Context()
+	open := assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
+	a, f := setup()
+	for i := range 200 {
+		name := "extra_read_" + strconv.Itoa(i)
+		f.offers[name] = assistantwire.ReadOffer{Source: "ext:docs", Tool: proto.Tool{Name: name}}
+	}
+	if got := a.Hints(ctx, "node", "worker", []proto.Tool{{Name: "docs_find"}}, open); len(got) != len(f.offers)-1 || slices.Contains(got, assistantwire.ReadHint("docs_find")) {
+		t.Fatalf("%d hints for %d offers", len(got), len(f.offers))
+	}
+	if f.resolved != 1 {
+		t.Errorf("%d offers resolved the caller %d times", len(f.offers), f.resolved)
+	}
+	f.hidden = true // the caller's space turned private between two listings
+	if got := a.Hints(ctx, "node", "worker", nil, open); len(got) != 0 {
+		t.Errorf("hints kept an earlier boundary: %v", got)
+	}
+	f.resolved, f.hidden = 0, false
+	listed := make([]proto.Tool, 0, len(f.offers))
+	for name := range f.offers {
+		listed = append(listed, proto.Tool{Name: name})
+	}
+	if got := a.Hints(ctx, "node", "worker", listed, open); len(got) != 0 || f.resolved != 0 {
+		t.Errorf("nothing to hint gave %v and resolved the caller %d times", got, f.resolved)
+	}
+}
+
+// Callers listed at the same time never read each other's boundary. Run with -race.
+func TestHintsKeepCallersApart(t *testing.T) {
+	_, f := setup()
+	a := New(f, f, nil, func(_ context.Context, machine, session string) func(string) bool {
+		return func(source string) bool { return source == machine+":"+session }
+	}, nil)
+	clear(f.offers)
+	callers := [][2]string{{"ext", "one"}, {"ext", "two"}, {"connector", "one"}}
+	for _, c := range callers {
+		name := c[0] + "_" + c[1]
+		f.offers[name] = assistantwire.ReadOffer{Source: c[0] + ":" + c[1], Tool: proto.Tool{Name: name}}
+	}
+	var listings sync.WaitGroup
+	for _, c := range callers {
+		listings.Go(func() {
+			for range 200 {
+				got := a.Hints(t.Context(), c[0], c[1], nil, assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen})
+				if !slices.Equal(got, []string{assistantwire.ReadHint(c[0] + "_" + c[1])}) {
+					t.Errorf("%v was hinted %v", c, got)
+					return
+				}
+			}
+		})
+	}
+	listings.Wait()
+}
+
+// A grant and its live check resolve one caller once each, and a proof bound to a call resolves it again.
+func TestGrantResolvesTheCallerOnce(t *testing.T) {
+	ctx := t.Context()
+	a, f := setup()
+	g, err := a.Grant(ctx, "node", "main", true, []byte(`{"sources":["connector:chat","ext:docs"]}`))
+	if err != nil || len(g.Sources) != 2 || f.resolved != 1 {
+		t.Fatalf("grant=%+v err=%v resolved=%d", g, err, f.resolved)
+	}
+	f.save("worker", "task", "", g)
+	f.resolved = 0
+	call, ok := a.ForCall(ctx, "node", "worker", "docs_find", false)
+	if !ok || f.resolved != 1 {
+		t.Fatalf("call allowed %v after %d resolutions", ok, f.resolved)
+	}
+	f.hidden = true
+	if connector.VerifyDelegation(call, "node", "worker", "docs_find") || f.resolved != 2 {
+		t.Fatalf("a proof kept the boundary of its call (%d resolutions)", f.resolved)
 	}
 }

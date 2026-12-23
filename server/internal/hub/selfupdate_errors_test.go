@@ -83,8 +83,7 @@ func TestUpdateRoutesRefuseUnreadableSettings(t *testing.T) {
 		t.Run(route.method+route.path, func(t *testing.T) {
 			u, st, _ := updaterWithStoredSettings(t)
 			st.readErr = errors.New("database unavailable")
-			mux := http.NewServeMux()
-			u.routes(mux)
+			mux := updateTestMux(u)
 			handler := logRequests(u.h, mux)
 			for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 				req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
@@ -109,8 +108,7 @@ func TestUpdateRoutesRefuseUnreadableSettings(t *testing.T) {
 func TestUpdateSettingsWriteAfterRecoveryPreservesHistory(t *testing.T) {
 	u, st, want := updaterWithStoredSettings(t)
 	st.readErr = errors.New("database unavailable")
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	put := func() *httptest.ResponseRecorder {
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"auto":true}`)))
@@ -138,8 +136,7 @@ func TestUpdateSettingsFailedWriteKeepsStoredSettings(t *testing.T) {
 	u, st, want := updaterWithStoredSettings(t)
 	u.h.build = update.Make("v1-202611021500", "release", "202611021500", "https://example.com/dl")
 	st.writeErr = errors.New("database unavailable")
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	w := httptest.NewRecorder()
 	logRequests(u.h, mux).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"auto":true}`)))
 	if w.Code != http.StatusServiceUnavailable || st.puts != 1 {
@@ -248,8 +245,7 @@ func TestUpdateHTTPCheckRecoversRollbackBeforeAutomaticUpdate(t *testing.T) {
 
 	// An app can request a check before the periodic update loop retries the failed startup read.
 	st.readErr = nil
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	w := httptest.NewRecorder()
 	logRequests(h, mux).ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/hub/update/check", nil))
 	var view updateView

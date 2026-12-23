@@ -321,6 +321,7 @@ function scope(body, offers) {
   const values = new Map(), writes = new Map(), returns = [];
   let projected = false;
   function visit(node, guarded) {
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) values.set(node.name.text, node);
     if (functionNode(node) || jsx(node)) return;
     if (ts.isVariableDeclaration(node) && node.initializer) values.set(node.name.text, node.initializer);
     if (ts.isReturnStatement(node)) { returns.push([node.expression, guarded]); return; }
@@ -1664,11 +1665,32 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
   const transparent = name => /^(React\.)?(Suspense|Fragment)$/.test(name);
 
   function collect(body, slots, array) {
-    const { values, writes, returns, projected } = scope(body, builders.offers);
+    const outer = scope(body, builders.offers);
+    const { returns, projected } = outer;
+    const nested = new Map();
+    // Follow lexical parents so a helper captures its own bindings, even when called from a map callback.
+    function bindingsAt(node, name) {
+      for (let parent = node.parent; parent && parent !== body; parent = parent.parent) {
+        const local = nested.get(parent);
+        if (local && (local.values.has(name) || local.writes.has(name) ||
+            parent.parameters.some(param => bindsName(param.name, name)))) return local;
+      }
+      return outer;
+    }
+    function renderer(call) {
+      const callee = unwrap(call.expression);
+      if (functionNode(callee)) return callee;
+      if (!ts.isIdentifier(callee)) return;
+      const local = bindingsAt(call, callee.text);
+      if (local === outer) return;
+      const value = unwrap(local.values.get(callee.text));
+      if (value && functionNode(value)) return value;
+    }
     // `const View = VIEWS[kind]; return <View {...props} />` mounts whichever component the key picks, so a tag bound
     // to a lookup in a module-level component table mounts each of the table's components. Imports and local
     // components named like the tag keep their usual meaning.
-    function tableChoice(local) {
+    function tableChoice(node, local) {
+      const { values } = bindingsAt(node, local);
       if (!/^[A-Z]/.test(local) || imports[local] || functions.has(local) || !values.has(local)) return [];
       const members = new Set();
       (function pick(node) {
@@ -1692,7 +1714,10 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
       node = unwrap(node);
       if (!node) return;
       const next = (child, conditional = guarded) => walk(child, conditional, surface);
-      if (ts.isConditionalExpression(node)) {
+      const invoked = ts.isCallExpression(node) && renderer(node);
+      if (invoked) {
+        follow(invoked);
+      } else if (ts.isConditionalExpression(node)) {
         next(node.whenTrue, true);
         next(node.whenFalse, true);
       } else if (branch(node)) {
@@ -1700,7 +1725,7 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
       } else if (ts.isIdentifier(node)) {
         if (slots && surface && node.text === builders.offers) {
           entries.push({ surface, name: "action", id: "unfiltered offers", guarded, line: line(node) });
-        } else if (!slots || !surface || !roots.has(node.text)) variable(node.text, guarded, surface);
+        } else if (!slots || !surface || !roots.has(node.text)) variable(node.text, guarded, surface, bindingsAt(node, node.text));
       } else if (ts.isArrayLiteralExpression(node)) {
         node.elements.forEach(item => next(item));
       } else if (ts.isSpreadElement(node)) {
@@ -1710,9 +1735,7 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         node.arguments.forEach(item => next(item));
       } else if (ts.isCallExpression(node) && ["map", "flatMap"].includes(node.expression.name?.text)) {
         const callback = node.arguments[0];
-        if (callback && functionNode(callback)) {
-          for (const [result, condition] of scope(callback.body).returns) next(result, guarded || condition);
-        }
+        if (callback && functionNode(callback)) follow(callback);
       } else if (surface === "overflow" && ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
                  (ts.isArrayLiteralExpression(node.parent) || ts.isCallExpression(node.parent))) {
         entries.push({ surface, name: "action", id: `factory=${ref(node.expression)}`, guarded, line: line(node) });
@@ -1761,7 +1784,7 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         if (!transparent(name) && (interactive || /^[A-Z]/.test(name))) {
           const id = key(fields, ["data-ui-placement", "placementId", "id", "key"]);
           const primitive = controls.has(name) || [display.menu, display.toolbar, display.shell].includes(name);
-          const chosen = tableChoice(local);
+          const chosen = tableChoice(node, local);
           for (const member of chosen.length ? chosen : [local]) {
             const imported = imports[member]?.[1];
             const mount = { name: !chosen.length ? name : imported && imported !== "default" ? imported : member,
@@ -1784,13 +1807,25 @@ function analyze(path, text, config, optional, files = { [path]: text }, cache =
         else if (!controls.has(name)) children.forEach(child => next(child));
         for (const mount of mounts) mount.wrapper = entries.length > start;
       }
+
+      // Only returned expressions contribute mounts. Leave handlers and unused declarations alone.
+      function follow(fn) {
+        if (resolving.has(fn) || fn.asteriskToken) return;
+        resolving.add(fn);
+        const local = scope(fn.body);
+        nested.set(fn, local);
+        for (const [result, condition] of local.returns) next(result, guarded || condition);
+        nested.delete(fn);
+        resolving.delete(fn);
+      }
     }
-    function variable(name, guarded, surface) {
-      if (resolving.has(name)) return;
-      resolving.add(name);
+    function variable(name, guarded, surface, { values, writes } = outer) {
+      const binding = values.get(name) ?? writes.get(name);
+      if (!binding || resolving.has(binding)) return;
+      resolving.add(binding);
       walk(values.get(name), guarded, surface);
       for (const [arg, conditional] of writes.get(name) ?? []) walk(arg, guarded || conditional, surface);
-      resolving.delete(name);
+      resolving.delete(binding);
     }
     if (array) {
       variable(array, false, "actions");

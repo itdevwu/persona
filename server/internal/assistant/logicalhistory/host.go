@@ -28,8 +28,8 @@ import (
 )
 
 // Host is what logical history takes from the rest of the assistant: the platform's base and routes, and what it asks
-// of the other parts in its own words (docs/server/architecture.md "The assistant root package"). The root's
-// logicalhistory_wire.go implements it.
+// of the other parts in its own words (docs/server/architecture.md "The assistant root package"). The kernel/assembly
+// logical-history adapter implements it.
 type Host interface {
 	platform.Base
 	platform.Routes

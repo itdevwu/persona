@@ -202,6 +202,9 @@ func TestProtectionPlaceListCancelStopAndTakeProfit(t *testing.T) {
 		{AlgoID: 101, ClientAlgoID: "stop", Symbol: "BTCUSDT", OrderType: "STOP_MARKET", AlgoStatus: "NEW", TriggerPrice: "90", WorkingType: "MARK_PRICE"},
 		{AlgoID: 102, ClientAlgoID: "take", Symbol: "BTCUSDT", OrderType: "TAKE_PROFIT_MARKET", AlgoStatus: "NEW", TriggerPrice: "110", WorkingType: "MARK_PRICE"},
 	}))
+	f.on("GET fapi.binance.com /fapi/v1/algoOrder", fixed(algoOrderStatus{
+		AlgoID: 101, ClientAlgoID: "stop", Symbol: "BTCUSDT", OrderType: "STOP_MARKET", AlgoStatus: "NEW", TriggerPrice: "90", WorkingType: "MARK_PRICE",
+	}))
 	f.on("DELETE fapi.binance.com /fapi/v1/algoOrder", fixed(map[string]any{"algoId": 101, "clientAlgoId": "stop", "code": "200", "msg": "success"}))
 	a := testApp(t, f, `{"trading_enabled":true,"markets":["usdm"],"symbol_whitelist":["BTCUSDT"],"allow_protection_orders":true}`, t.TempDir())
 	for _, tc := range []struct {
@@ -234,6 +237,51 @@ func TestProtectionPlaceListCancelStopAndTakeProfit(t *testing.T) {
 	}
 	if f.seen("POST fapi.binance.com /fapi/v1/algoOrder") != 2 || f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder") != 1 {
 		t.Fatalf("protection writes = post %d delete %d", f.seen("POST fapi.binance.com /fapi/v1/algoOrder"), f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder"))
+	}
+}
+
+func TestProtectionManualCancelVerifiesSymbolAndTypeBeforeDelete(t *testing.T) {
+	tests := []struct {
+		name string
+		st   algoOrderStatus
+	}{
+		{
+			name: "symbol mismatch",
+			st:   algoOrderStatus{AlgoID: 77, ClientAlgoID: "cid-77", Symbol: "ETHUSDT", OrderType: "STOP_MARKET", AlgoStatus: "NEW"},
+		},
+		{
+			name: "type mismatch",
+			st:   algoOrderStatus{AlgoID: 77, ClientAlgoID: "cid-77", Symbol: "BTCUSDT", OrderType: "LIMIT", AlgoStatus: "NEW"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeBinance(t)
+			f.on("GET fapi.binance.com /fapi/v1/algoOrder", fixed(tc.st))
+			f.on("DELETE fapi.binance.com /fapi/v1/algoOrder", fixed(map[string]any{"algoId": 77, "clientAlgoId": "cid-77", "code": "200", "msg": "success"}))
+			a := testApp(t, f, `{"trading_enabled":true,"markets":["usdm"],"symbol_whitelist":["BTCUSDT"],"allow_protection_orders":true}`, t.TempDir())
+			if _, err := a.do(context.Background(), "manual-cancel-"+tc.name, cancelProtectionUSDM, json.RawMessage(`{"symbol":"BTCUSDT","algo_id":77}`)); err == nil {
+				t.Fatal("manual cancel accepted an unverified algo order")
+			}
+			if got := f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder"); got != 0 {
+				t.Fatalf("manual cancel sent DELETE after failed verification: %d", got)
+			}
+		})
+	}
+}
+
+func TestProtectionManualCancelRefusesUnqueryableOrderBeforeDelete(t *testing.T) {
+	f := newFakeBinance(t)
+	f.on("GET fapi.binance.com /fapi/v1/algoOrder", func(url.Values) (int, any) {
+		return 400, map[string]any{"code": -2013, "msg": "Order does not exist."}
+	})
+	f.on("DELETE fapi.binance.com /fapi/v1/algoOrder", fixed(map[string]any{"algoId": 78, "clientAlgoId": "cid-78", "code": "200", "msg": "success"}))
+	a := testApp(t, f, `{"trading_enabled":true,"markets":["usdm"],"symbol_whitelist":["BTCUSDT"],"allow_protection_orders":true}`, t.TempDir())
+	if _, err := a.do(context.Background(), "manual-cancel-not-found", cancelProtectionUSDM, json.RawMessage(`{"symbol":"BTCUSDT","algo_id":78}`)); err == nil {
+		t.Fatal("manual cancel accepted an algo order that could not be queried")
+	}
+	if got := f.seen("DELETE fapi.binance.com /fapi/v1/algoOrder"); got != 0 {
+		t.Fatalf("manual cancel sent DELETE after query failure: %d", got)
 	}
 }
 
@@ -387,6 +435,62 @@ func TestFollowAlgoOrderAppliesPendingAndUnknownGuards(t *testing.T) {
 	things := a.inbox.collect("")
 	if len(things) != 1 || !strings.Contains(things[0].Title, "确认没挂成") {
 		t.Fatalf("missing not-found reminder: %+v", things)
+	}
+}
+
+func TestFollowAlgoOrderRecoversLateNotFoundOnceWithinObservation(t *testing.T) {
+	f := newFakeBinance(t)
+	var queries int
+	f.on("GET fapi.binance.com /fapi/v1/algoOrder", func(q url.Values) (int, any) {
+		queries++
+		return 200, algoOrderStatus{AlgoID: 31, ClientAlgoID: "late-cid", Symbol: "BTCUSDT", OrderType: "STOP_MARKET", AlgoStatus: "NEW", TriggerPrice: "90", WorkingType: "MARK_PRICE"}
+	})
+	a := testApp(t, f, `{"trading_enabled":true,"markets":["usdm"],"symbol_whitelist":["BTCUSDT"],"allow_protection_orders":true}`, t.TempDir())
+	created := time.Now()
+	_ = a.ledger.update(func(s *ledgerState) error {
+		savePlacedOrder(s, placedOrder{Market: marketUSDM, Symbol: "BTCUSDT", Algo: true, ClientID: "late-cid", Type: "STOP_MARKET", Status: "NOT_FOUND", At: created, RequestID: "late-request"})
+		return nil
+	})
+	firstOrder := a.ledger.snapshot().Placed[0]
+	a.followAlgoOrder(context.Background(), firstOrder, created.Add(5*time.Minute))
+	first := a.inbox.collect("")
+	if queries != 1 || len(first) != 1 || !strings.Contains(first[0].Title, "已找到") {
+		t.Fatalf("late protection order was not recovered and announced once: queries=%d inbox=%+v", queries, first)
+	}
+	recovered := a.ledger.snapshot().Placed[0]
+	if recovered.Status != "NEW" || recovered.AlgoID != 31 {
+		t.Fatalf("late protection ledger = %+v", recovered)
+	}
+	a.followAlgoOrder(context.Background(), recovered, created.Add(6*time.Minute))
+	second := a.inbox.collect("")
+	if queries != 2 || len(second) != 1 || second[0].Last != first[0].Last {
+		t.Fatalf("late protection order was announced more than once: first=%+v second=%+v queries=%d", first, second, queries)
+	}
+	old := recovered
+	old.Status, old.AlgoID, old.At = "NOT_FOUND", 0, created.Add(-11*time.Minute)
+	before := queries
+	a.followAlgoOrder(context.Background(), old, created)
+	if queries != before {
+		t.Fatalf("protection order outside the observation window was queried: %d -> %d", before, queries)
+	}
+}
+
+func TestProtectionOrdersFilterNonProtectionTypes(t *testing.T) {
+	f := newFakeBinance(t)
+	f.on("GET fapi.binance.com /fapi/v1/openAlgoOrders", fixed([]algoOrderStatus{
+		{AlgoID: 1, Symbol: "BTCUSDT", OrderType: "LIMIT", AlgoStatus: "NEW"},
+		{AlgoID: 2, Symbol: "BTCUSDT", OrderType: "STOP_MARKET", AlgoStatus: "NEW", TriggerPrice: "90"},
+		{AlgoID: 3, Symbol: "BTCUSDT", OrderType: "TAKE_PROFIT_MARKET", AlgoStatus: "NEW", TriggerPrice: "110"},
+	}))
+	a := testApp(t, f, `{"trading_enabled":true,"markets":["usdm"],"symbol_whitelist":["BTCUSDT"],"allow_protection_orders":true}`, t.TempDir())
+	out, err := a.callTool(context.Background(), listProtectionUSDM, json.RawMessage(`{"symbol":"BTCUSDT"}`))
+	if err != nil || strings.Contains(out, "LIMIT") || !strings.Contains(out, "STOP_MARKET") || !strings.Contains(out, "TAKE_PROFIT_MARKET") {
+		t.Fatalf("protection list did not filter order types: err=%v output=%s", err, out)
+	}
+	f.on("GET fapi.binance.com /fapi/v1/openAlgoOrders", fixed([]algoOrderStatus{{AlgoID: 4, Symbol: "BTCUSDT", OrderType: "LIMIT", AlgoStatus: "NEW"}}))
+	out, err = a.callTool(context.Background(), listProtectionUSDM, json.RawMessage(`{"symbol":"BTCUSDT"}`))
+	if err != nil || out != "(no open USD-M algo protection orders)" {
+		t.Fatalf("empty filtered protection list = %q, err=%v", out, err)
 	}
 }
 

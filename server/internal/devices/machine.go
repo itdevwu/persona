@@ -1329,7 +1329,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		if full == nil {
 			if ask {
 				m.d.logf("[%s] a sessions.patch did not apply to the last list: asking the node for its whole list", m.cfg.ID)
-				m.queueNote(nodeproto.EventSessionsResync, json.RawMessage(`{}`))
+				m.requestWholeList(true)
 			}
 			return
 		}
@@ -1368,7 +1368,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.listBase.forget()
 		} else {
 			if incomplete {
-				m.listBase.forget()
+				m.listBase.lost() // the node writes whole lists until a complete one: no request is outstanding
 			} else {
 				m.listBase.take(list, raws, patched)
 			}

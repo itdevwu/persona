@@ -1536,6 +1536,8 @@ export interface Launcher {
   /** How its last check or start went on the computer the list is for (GET /machines/{mid}/launchers,
    *  docs/server/launcher-health.md); absent: never checked, a failure too old to count, or an older hub. */
   health?: LauncherHealth;
+  /** Structured native sign-in status ("not_logged_in" when known signed out); absent when authenticated or unknown. */
+  auth_status?: string;
   /** A Persona-managed provider pi on this computer can use too (docs/integrations/pi.md "Persona's model providers");
    *  absent for every other launcher and from an older hub. */
   pi?: boolean;
@@ -1782,6 +1784,8 @@ export interface GitHubAuthStatus {
 }
 
 export interface AssistantInfo extends TodoReadMetadata {
+  /** Which supervision messages are sent: `all`, `outcomes` or `off` (#16417). Absent from an older hub. */
+  auto_supervision_mode?: string;
   /** Omitted by older hubs; zero is an authoritative empty list. */
   sidebar?: { unarchived_chat_count: number } | null;
   /** The assistant can save and track an owner-confirmed move in its main chat. */

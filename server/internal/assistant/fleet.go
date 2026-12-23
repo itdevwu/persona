@@ -453,20 +453,17 @@ func (s *Service) supersededCutoffs(opts ...inventoryOption) map[[2]string]time.
 			return opt.round.m
 		}
 	}
-	s.todos.mu.RLock()
-	tasks := make([]fleetstate.OwnedTask, 0, len(s.todos.todos))
-	for _, t := range s.todos.todos {
-		if t == nil {
-			continue
+	return s.todos.cutoffs.Read(s.todos.gen.Load(), time.Now(), func(read func(uint64, map[string]*Todo)) {
+		s.todos.mu.RLock()
+		defer s.todos.mu.RUnlock()
+		read(s.todos.gen.Load(), s.todos.todos)
+	}, func(t *Todo) fleetstate.OwnedTask {
+		agents := make([]fleetstate.OwnedAgent, len(t.Agents))
+		for i, a := range t.Agents {
+			agents[i] = fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt)
 		}
-		agents := make([]fleetstate.OwnedAgent, 0, len(t.Agents))
-		for _, a := range t.Agents {
-			agents = append(agents, fleetstate.NewOwnedAgentAt(a.MachineID, a.SessionID, a.ReleasedAt, a.DismissedAt))
-		}
-		tasks = append(tasks, fleetstate.NewOwnedTaskAt(t.closedForGood(), t.DoneAt, agents))
-	}
-	s.todos.mu.RUnlock()
-	return fleetstate.SupersededCutoffs(tasks)
+		return fleetstate.NewOwnedTaskAt(t.closedForGood(), t.DoneAt, agents)
+	})
 }
 
 func (s *Service) supervisedWorkerLauncherFailure(ctx context.Context, sess proto.Session) bool {

@@ -1032,7 +1032,7 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	}
 	if msg.Private {
 		// Just me covers the original turn, not a later terminal-result turn.
-		s.justMeSent(machine, to)
+		s.meetingHooks().JustMeSent(machine, to)
 	}
 	if len(cardWakes) > 0 {
 		if err := s.keepCardWakes(ctx, cardWakes); err != nil {

@@ -1,7 +1,7 @@
 // Package lookupload turns validated uploaded look frames into the persona package file set the hub writes for an
 // upload: scaled avatar PNGs, the .edit/ APNG masters, and the per-state dot frames with their marks, plus the
-// persona.json projection. It is a pure image/metadata projection with no hub, store or I/O dependency, kept out of
-// the hub root package so the root stays focused on routes, validation and storage orchestration.
+// persona.json projection. The pure validation and planning have no hub, store or filesystem dependency; routes.go
+// owns the HTTP request/response shell and refusal mapping, and the root supplies disk storage through Deps.
 //
 //persona:layer library
 package lookupload

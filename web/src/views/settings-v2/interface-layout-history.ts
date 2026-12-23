@@ -652,6 +652,7 @@ export function buildRollbackOps(
   scope: UIPlacementScope,
   targetOverrides: readonly LayoutHistoryRegionState[],
   allowedRegionIds?: ReadonlySet<string>,
+  opts?: { adoptOrderParticipants?: boolean },
 ): UIPlacementEdit[] {
   const currentList = extractScopeOverrides(current.layout.overrides, scope);
   const currentByRegion = new Map(currentList.map((r) => [r.region_id, r]));
@@ -704,7 +705,18 @@ export function buildRollbackOps(
       ops.push(...edits);
     }
 
-    // 2. Order overrides
+    // 2. Order overrides. Imports can name recommended entries that are not adopted yet; confirm
+    // those bindings in the same batch so the subsequent move operations have real anchors.
+    if (opts?.adoptOrderParticipants && tgt?.order?.length) {
+      for (const entryId of tgt.order) {
+        if (liveIds.has(entryId) || adoptedInBatch.has(entryId)) continue;
+        const hosts = activeEntries.get(entryId);
+        if (!hosts || !matchesHost(scope, hosts)) continue;
+        const target = { region_id: regionId, id: uIPlacementID(entryId) };
+        adoptConfirmations.push({ target, leaf: "binding" });
+        adoptedInBatch.add(entryId);
+      }
+    }
     const currentLiveOrder = [...liveIds, ...adoptedInBatch].map(uIPlacementID);
     const liveOrderSet = new Set<string>(currentLiveOrder);
 
@@ -877,6 +889,10 @@ function preferenceEdits<Value>(current: Value | undefined, target: Value | unde
   return target === undefined ? [{ op: "reset" }] : [{ op: "restore", value: target }];
 }
 
+/**
+ * Build exact-scope override and preference writes that return the current configuration to the entry.
+ * Baseline bindings adopted after the snapshot are left in place: rollback restores overrides, not adoptions.
+ */
 export function buildLayoutRollbackPlan(
   entry: Pick<LayoutHistoryEntry, "scope" | "payload" | "owner">,
   current: LayoutCapture & { sources?: readonly LayoutRollbackSource[]; allowedRegionIds?: ReadonlySet<string> },

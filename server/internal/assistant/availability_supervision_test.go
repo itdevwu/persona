@@ -225,8 +225,8 @@ func superviseRun(t *testing.T, patch string) (run map[string]any, modelList []m
 	}
 	setSettings(t, s, func(v *Settings) { v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server" })
 	f.known["bg1"] = true
-	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Status: proto.StatusIdle},
-		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Status: proto.StatusIdle})
+	f.setSessions("server", proto.Session{SessionID: "conv1", MachineID: "server", Assistant: true, Launcher: "claude", Status: proto.StatusIdle},
+		proto.Session{SessionID: "bg1", MachineID: "server", Assistant: true, Launcher: "claude", Status: proto.StatusIdle})
 	agentTurn(s, f, proto.StatusWorking, "", 0)
 	agentTurn(s, f, proto.StatusDone, "做完了，PR https://github.com/o/r/pull/7 已合并", 0)
 	bg := "bg1"

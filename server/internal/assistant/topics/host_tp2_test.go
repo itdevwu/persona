@@ -200,7 +200,7 @@ func (h *tp2Host) TodoViews(_ context.Context, rows []db.AssistantConversationTo
 	return map[string]assistantwire.ConversationTopicTodoProjection{}
 }
 
-// LogicalFullItem is the root's logicalFullItem (logicalhistory_wire.go): the logical history component's full item,
+// LogicalFullItem is the root's logicalFullItem (logical_calls.go): the logical history component's full item,
 // over the host's node.
 func (h *tp2Host) LogicalFullItem(ctx context.Context, c *db.LogicalConversation, method string, p durablehistory.Params) (json.RawMessage, error) {
 	return h.history.FullItem(ctx, c, method, p)

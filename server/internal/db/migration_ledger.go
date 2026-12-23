@@ -423,7 +423,12 @@ func RequireExistingManagerCompatibility(ctx context.Context, url string, shared
 				return err
 			}
 		}
-		return ledger.RequireWritableAt(CurrentCompatibility(track), ledger.Generation(track))
+		policy := CurrentCompatibility(track)
+		if healthAuthorityClaimed(ledger) {
+			policy.Read.Max = HealthAuthorityDataGeneration
+			policy.Write.Max = HealthAuthorityDataGeneration
+		}
+		return ledger.RequireWritableAt(policy, ledger.Generation(track))
 	})
 }
 

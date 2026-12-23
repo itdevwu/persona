@@ -105,7 +105,7 @@ func (m discoveredModel) Model() proto.ChannelModel {
 
 // fetchDiscoveredModels is bounded across the whole request, including every page. Redirects are refused so an
 // upstream cannot send the channel's credential to a different host. Only configured endpoint addresses are used.
-func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, key, auth, headers string, requireComplete bool) ([]proto.ChannelModel, error) {
+func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, key, auth, headers string, protocol proto.WireProtocol, requireComplete bool) ([]proto.ChannelModel, error) {
 	ctx, cancel := context.WithTimeout(ctx, discoveryTimeout)
 	defer cancel()
 	clientCopy := *client
@@ -136,7 +136,7 @@ func fetchDiscoveredModels(ctx context.Context, client *http.Client, address, ke
 		}
 		modelhttp.SetDefaultUserAgent(req.Header)
 		modelhttp.Source{Role: "background", Purpose: "models.discover"}.ApplyForURL(req.Header, u.String())
-		if req.Header.Get("anthropic-version") == "" {
+		if (protocol == "" || protocol == proto.ProtocolAnthropicMessages) && req.Header.Get("anthropic-version") == "" {
 			req.Header.Set("anthropic-version", "2023-06-01")
 		}
 		req.Header.Set("Accept", "application/json")
@@ -305,6 +305,17 @@ func mergeDiscoveredModels(current, previous, next []proto.ChannelModel) []proto
 	return out
 }
 
+func discoveryProtocol(c StoredChannel) proto.WireProtocol {
+	var protocol proto.WireProtocol
+	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil {
+		protocol = c.ModelPolicy.Discover.Protocol
+	}
+	if protocol == "" && len(c.Endpoints) > 0 {
+		protocol = c.Endpoints[0].Protocol
+	}
+	return protocol
+}
+
 func discoveryEndpoint(c StoredChannel) (string, error) {
 	d := proto.ModelDiscover{Path: "/v1/models"}
 	if c.ModelPolicy != nil && c.ModelPolicy.Discover != nil {
@@ -318,9 +329,7 @@ func discoveryEndpoint(c StoredChannel) (string, error) {
 		return "", errModelDiscovery
 	}
 	base := c.BaseURL
-	if d.Protocol == "" && len(c.Endpoints) > 0 {
-		d.Protocol = c.Endpoints[0].Protocol
-	}
+	d.Protocol = discoveryProtocol(c)
 	if d.Protocol != "" {
 		i := c.endpoint(d.Protocol)
 		if i < 0 {
@@ -370,7 +379,7 @@ func (s *Component) discoverChannel(ctx context.Context, c *StoredChannel) error
 		return errModelDiscovery
 	}
 	defer transport.CloseIdleConnections()
-	models, err := fetchDiscoveredModels(ctx, &http.Client{Transport: transport, Timeout: discoveryTimeout}, address, key, c.Auth, headers, c.hourlyDiscovery())
+	models, err := fetchDiscoveredModels(ctx, &http.Client{Transport: transport, Timeout: discoveryTimeout}, address, key, c.Auth, headers, discoveryProtocol(*c), c.hourlyDiscovery())
 	if err != nil {
 		return err
 	}

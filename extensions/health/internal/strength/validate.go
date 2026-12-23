@@ -284,6 +284,15 @@ func cloneDraft(in Draft) Draft {
 		at := *in.SettledAt
 		out.SettledAt = &at
 	}
+	if in.Legacy != nil {
+		legacy := *in.Legacy
+		legacy.Body = append([]byte(nil), in.Legacy.Body...)
+		if in.Legacy.Settled != nil {
+			settled := *in.Legacy.Settled
+			legacy.Settled = &settled
+		}
+		out.Legacy = &legacy
+	}
 	return out
 }
 

@@ -574,4 +574,49 @@ describe("domain backbone needs-you regression (#38519)", () => {
       expect(home).not.toContain(id);
     }
   });
+
+  it("takes the waiting rows' cards from the list and reads no detail, push after push (#39368)", async () => {
+    const card = (detail: typeof decisionDetail | typeof verifyDetail, version: string, extra = {}) => {
+      const { notes: _long, ...task } = detail;
+      return { id: detail.id, manager: "team", version, task: { ...task, notes_preview: "Pick one plan", ...extra } };
+    };
+    const stamped = [decisionSummary, verifySummary, workingSummary].map((row) => ({ ...row, manager: "team" }));
+    let cards = [card(decisionDetail, "v1"), card(verifyDetail, "v1")];
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn((url: string) => {
+      const u = new URL(url, "http://hub");
+      asked.push(u.pathname + u.search);
+      if (u.pathname === "/api/v1/tasks" && u.searchParams.get("filter") === "active") {
+        return json({ tasks: stamped, ...(u.searchParams.get("cards") === "waiting" ? { cards } : {}) });
+      }
+      return json({ tasks: [], todos: [] });
+    }));
+    const row = (id: string) => getState().todos.find((t) => t.id === id);
+
+    await refreshTodos();
+    expect(row(decisionSummary.id)).toMatchObject({ manager: "team", origin: DIR_A, card_version: "v1", notes_preview: "Pick one plan", ask: { outcome: "decide" } });
+    expect(row(verifySummary.id)).toMatchObject({ origin: MAIN, supervision: { state: "user_check" } });
+    expect(row(workingSummary.id)?.card_version).toBeUndefined();
+    expect(homeNeedsYouDecisions(getState().todos).map((t) => t.id)).toContain(decisionSummary.id);
+
+    // another device puts the decision off: neither updated_at nor the summary moves, only the card
+    cards = [card(decisionDetail, "v2", { decision_later: { round_at: T2, later_until: "2026-12-23T08:00:00Z", receipt: "later_remote" } }), cards[1]];
+    await refreshTodos({ invalidateDetails: true });
+    expect(row(decisionSummary.id)).toMatchObject({ card_version: "v2", decision_later: { receipt: "later_remote" } });
+    expect(row(verifySummary.id)?.card_version).toBe("v1");
+    expect(asked.filter((path) => path.startsWith("/api/v1/tasks/"))).toEqual([]);
+  });
+
+  it("reads the detail of a waiting row whose manager sends no card", async () => {
+    const { fetchMock, detailCalls } = stubHubFetch();
+    const answer = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation((url: string) => {
+      const u = new URL(url, "http://hub");
+      if (u.pathname !== "/api/v1/tasks" || u.searchParams.get("filter") !== "active") return answer(url);
+      return json({ tasks: [decisionSummary, verifySummary], cards: [{ id: decisionSummary.id, manager: "assistant", version: "v1", task: decisionDetail }] });
+    });
+    await refreshTodos();
+    expect(detailCalls).toEqual([verifySummary.id]);
+    expect(getState().todos.map((t) => t.supervision?.state)).toEqual(["needs_user", "user_check"]);
+  });
 });

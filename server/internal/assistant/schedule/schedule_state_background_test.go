@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
+	"github.com/nwverse/persona/server/internal/assistant/schedule/scheduletest"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -70,6 +71,11 @@ type stateWatcherFixture struct {
 
 func newStateWatcherFixture(t *testing.T, runCtx context.Context, task Task) *stateWatcherFixture {
 	t.Helper()
+	return newWatcherWithPhase(t, runCtx, task, "")
+}
+
+func newWatcherWithPhase(t *testing.T, runCtx context.Context, task Task, phase assistantwire.ScheduleRunPhase) *stateWatcherFixture {
+	t.Helper()
 	const sid = "chat-background"
 	task.MachineID, task.SessionID, task.LastSessionID = "mac", sid, sid
 	c, baseHost, base := newTransientHarness(t, task.ID, runCtx)
@@ -81,7 +87,7 @@ func newStateWatcherFixture(t *testing.T, runCtx context.Context, task Task) *st
 	task.StateRunKey = key
 	c.sched.Tasks = []Task{task}
 	now := time.Now().UTC()
-	run := ScheduleRun{ID: "run-" + task.ID, Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now,
+	run := ScheduleRun{Phase: phase, ID: "run-" + task.ID, Kind: "routine", RefID: task.ID, Title: task.Title, Due: now, At: now,
 		Status: RunOK, MachineID: "mac", SessionID: sid}
 	c.sched.Runs = []ScheduleRun{run}
 	c.NoteRound("mac", sid, task.ID, "", now)
@@ -236,4 +242,105 @@ func TestTaskStateStagedBeforeTheStopIsSavedAtTheStop(t *testing.T) {
 			t.Fatalf("a run that staged before its stop was not saved at the stop: %+v", note)
 		}
 	})
+}
+
+func TestScheduledClaudeHeadless(t *testing.T) {
+	const reply = `{"type":"assistant","uuid":"answer","sessionId":"chat-background","entrypoint":"sdk-cli","timestamp":"2026-10-28T08:43:00Z","message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Ready."}]}}`
+	const summary = `{"type":"system","subtype":"stop_hook_summary","uuid":"stop","parentUuid":"answer","sessionId":"chat-background","entrypoint":"sdk-cli","timestamp":"2026-10-28T08:43:01Z","hookInfos":[{"command":"personad hook"}],"hookErrors":[],"preventedContinuation":false}`
+	task := Task{ID: "digest", Title: "Digest", Prompt: "Check updates.", Repeat: RepeatDaily, Time: "08:00", Enabled: true}
+	done := proto.Session{MachineID: "mac", SessionID: "chat-background", Assistant: true, Agent: "claude", Status: proto.StatusDone, State: proto.StateIdle}
+	t.Run("commit", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer func() { cancel(); synctest.Wait() }()
+			f := newWatcherWithPhase(t, ctx, task, assistantwire.ScheduleRunning)
+			chat := scheduletest.NewTranscriptChat(t, false)
+			chat.User(f.prompt.Text)
+			chat.ToolCall("ok")
+			f.host.setItems(chat.Page(TaskStateTurns)...)
+			working := done
+			working.Status = proto.StatusWorking
+			f.base.SetSessions("mac", working)
+			if _, err := f.stage(ctx, f.key, "cursor-2"); err != nil {
+				t.Fatal(err)
+			}
+			chat.Write(reply)
+			chat.Write(summary)
+			f.host.setItems(chat.Page(TaskStateTurns)...)
+			f.base.SetSessions("mac", done)
+			select {
+			case <-f.watched:
+			case <-time.After(8 * f.component.TurnPoll()):
+				t.Fatal("watch still open")
+			}
+			synctest.Wait()
+			phase := f.component.sched.Runs[0].Phase
+			if note := f.note(); phase != assistantwire.ScheduleSucceeded || note == nil || note.Revision != 1 || note.Text != "cursor-2" {
+				t.Fatalf("phase=%s state=%+v, want succeeded and cursor-2 at revision 1", phase, note)
+			}
+		})
+	})
+	for _, name := range []string{"pending tool", "replacement", "interrupt", "background", "waiting", "refusal", "hook error", "blocked", "wrong parent", "wrong session", "interactive", "placeholder", "refusal notice", "missing summary", "intervening line"} {
+		t.Run(name, func(t *testing.T) {
+			row := done
+			h := &decisionLogHost{roundTrackingTestHost: &roundTrackingTestHost{runCtx: t.Context(), session: row}}
+			c := New(h)
+			reason := "missing_turn_end"
+			key := c.OpenTaskStateDraft()
+			chat := scheduletest.NewTranscriptChat(t, false)
+			chat.User(settlementPrompt(task, key, time.Now()).Text)
+			answer, stop := reply, summary
+			switch name {
+			case "pending tool":
+				reason = "unfinished_turn"
+				chat.Write(`{"type":"assistant","entrypoint":"sdk-cli","uuid":"call","message":{"role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"pending","name":"Read","input":{}}]}}`)
+			case "replacement":
+				reason = "prompt_mismatch"
+				chat.User("Another request")
+			case "interrupt":
+				reason = "interrupted"
+				row.Status = proto.StatusInterrupted
+			case "background":
+				reason = "background_work"
+				row.BackgroundWorking = true
+			case "waiting":
+				reason = "waiting_for_user"
+				row.State = proto.StateNeedsYou
+			case "refusal":
+				answer = strings.Replace(answer, "end_turn", "refusal", 1)
+			case "hook error":
+				stop = strings.Replace(stop, "[]", `["failed"]`, 1)
+			case "blocked":
+				stop = strings.Replace(stop, "false", "true", 1)
+			case "wrong session":
+				stop = strings.Replace(stop, "chat-background", "other", 1)
+			case "interactive":
+				answer = strings.Replace(answer, "sdk-cli", "cli", 1)
+			case "placeholder":
+				answer = strings.Replace(answer, "Ready.", "No response requested.", 1)
+			case "refusal notice":
+				reason = "model_refusal"
+			case "wrong parent":
+				stop = strings.Replace(stop, "answer", "old", 1)
+			}
+			chat.Write(answer)
+			if name == "intervening line" {
+				chat.Write(`{"type":"system","subtype":"other"}`)
+			}
+			if name != "missing summary" {
+				chat.Write(stop)
+			}
+			if name == "refusal notice" {
+				chat.Write(`{"type":"system","subtype":"model_refusal_no_fallback"}`)
+			}
+			h.items = chat.Page(TaskStateTurns)
+			run := ScheduleRun{ID: "run-digest", MachineID: "mac", SessionID: row.SessionID}
+			if _, ok := c.runSucceeded(t.Context(), run, row, key); ok {
+				t.Fatal("unexpected confirmation")
+			}
+			if len(h.lines) != 1 || !strings.Contains(h.lines[0], "reason="+reason) || strings.Contains(h.lines[0], key) {
+				t.Fatalf("expected redacted reason %s, got %v", reason, h.lines)
+			}
+		})
+	}
 }

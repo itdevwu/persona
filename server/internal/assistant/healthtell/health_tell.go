@@ -141,7 +141,7 @@ func (c *Component) KeepTrainingChat(ctx context.Context, day string, ref assist
 			return
 		}
 	}
-	if err := st.PutSetting(ctx, trainingChatKey, healthTrainingChat{Day: day, MachineID: ref.MachineID, SessionID: ref.SessionID}); err != nil {
+	if err := putHealthChatSetting(ctx, st, trainingChatKey, healthTrainingChat{Day: day, MachineID: ref.MachineID, SessionID: ref.SessionID}); err != nil {
 		c.host.Logf("health tell: keep training chat: %v", err)
 	}
 }
@@ -219,6 +219,21 @@ func (c *Component) deliverHealthTell(ctx context.Context, st healthTellStore, r
 	}
 	if r.Attempts > 0 && time.Since(r.UpdatedAt) < healthTellRetryInterval {
 		return false, false
+	}
+	// Freeze drains the external send as well as the database transaction. Admission ends only after the result
+	// write below, whose admitted context lets the final status update commit before freeze advances authority.
+	if operations, ok := st.(interface {
+		BeginHealthOperation(context.Context) (context.Context, func(), error)
+	}); ok {
+		admitted, done, err := operations.BeginHealthOperation(ctx)
+		if err != nil {
+			if !errors.Is(err, db.ErrHealthAuthorityClosed) {
+				c.host.Logf("health tell %s: begin operation: %v", r.ID, err)
+			}
+			return false, false
+		}
+		defer done()
+		ctx = admitted
 	}
 	release, ongoing := c.lockMainChat(ctx)
 	defer release()

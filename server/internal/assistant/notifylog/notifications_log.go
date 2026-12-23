@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -117,10 +118,14 @@ func (c *Component) ClaimOnce(ctx context.Context, id string) bool {
 }
 
 // Routes serves the log to the apps: the list, a record's handled state, and monotonic detached-surface seen watermarks.
-func (c *Component) Routes() {
-	c.host.Handle("GET /api/v1/assistant/notifications", c.listNotifications)
-	c.host.Handle("POST /api/v1/assistant/notifications/{id}/ack", c.ackNotification)
-	c.host.Handle(assistantwire.RouteAssistantNotificationsSeen, c.markBackgroundSeen)
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the notification routes through r. Production supplies the kernel-backed route port; component
+// tests keep using their Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("GET /api/v1/assistant/notifications", c.listNotifications)
+	r.Handle("POST /api/v1/assistant/notifications/{id}/ack", c.ackNotification)
+	r.Handle(assistantwire.RouteAssistantNotificationsSeen, c.markBackgroundSeen)
 }
 
 func normalizeNotificationAck(ack assistantwire.NotificationAck) assistantwire.NotificationAck {
@@ -351,7 +356,7 @@ func startingAck(rec assistantwire.NotificationRecord, needsOwner bool) assistan
 }
 
 // Record appends a notify_user or scheduled-task push record to the durable log and broadcasts an update:
-// in is the record as its writer knows it (the root's recordNotification, notifylog_wire.go), and needsOwner says the record
+// in is the record as its writer knows it (the root's recordNotification, push_delivery_followup.go), and needsOwner says the record
 // starts unhandled whatever its kind (startingAck). The ack, the delivery outcome, the follow-up flag and the fallback
 // are the log's own, so in's Ack, DeliveryOutcome, DeliveryFollowupSent and Fallback* are ignored; its DeliveryReason
 // counts only with DeliveryFailed.

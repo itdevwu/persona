@@ -32,7 +32,7 @@ const (
 // WritePort is the write core's dependency surface beyond the frozen read Host. It is deliberately not named Host:
 // the Host-width ratchet counts only the interface literally named Host, which stays at its frozen width. Every
 // signature names only types this package or a lower shared package defines, so the root adapter can implement it
-// without either package importing the other. The root's logicalHistoryHost implements both Host and WritePort.
+// without either package importing the other. The kernel/assembly adapter implements both Host and WritePort.
 type WritePort interface {
 	// DeviceLayer is the assistant's device layer, possibly the LogicalDevices wrapper. It is not named Devices: the
 	// hub storeguard reads an interface method of that name as (*db.DB).Devices, which reads the hub's devices table.

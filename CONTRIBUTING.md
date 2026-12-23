@@ -33,7 +33,7 @@ Before any design decision, ask who it serves. See [the architecture](docs/serve
 
 Every change, code, docs or config, goes **issue → claim → branch → PR → verification → `ma-merge`**. Details
 and copyable `gh` commands: [`docs/operations/collaboration.md`](docs/operations/collaboration.md).
-New vertical features belong in external extensions (`nwverse/persona-extensions` via the extension SDK) by default rather than Persona Core.
+New vertical features belong in standalone extensions under top-level `extensions/<id>/` (via the extension SDK) by default rather than Persona Core.
 
 1. **Look for duplicates**: open and closed issues and PRs, so nobody redoes finished work.
 2. **Find or open an issue** that says what and why (`bug` or `enhancement`).
@@ -72,7 +72,7 @@ change: add tests freely. `python3 scripts/test/core_paths.py --tiers` counts th
 
 **What to do when your PR touches it:**
 
-1. Triage extension-first ([Extension admission](docs/extensions/extensions.md#extension-admission)): a new vertical feature defaults to a standalone extension under top-level `extensions/<id>/` (published to the official marketplace `github:nwverse/persona-extensions`); if a seam is missing, add only the thinnest generic or explicitly experimental Core seam and keep the business in the extension. Bundling `server/extensions/<id>` is an exception for a hard offline-first / startup-before-install / migration constraint with `builtin_standard` approval. State in the issue why none of those works.
+1. Triage extension-first ([Extension admission](docs/extensions/extensions.md#extension-admission)): a new vertical feature defaults to a standalone extension under top-level `extensions/<id>/`; if a seam is missing, add only the thinnest generic or explicitly experimental Core seam and keep the business in the extension. Bundling `server/extensions/<id>` is an exception for a hard offline-first / startup-before-install / migration constraint with `builtin_standard` approval. State in the issue why none of those works.
 2. Add the label `core-change` to the PR.
 3. Fill in the section `## Why this must change the core` in the PR template with real answers (not "n/a") to the three falsifiable questions: why it cannot be an external extension; why it cannot be a thin Core seam plus extension business; and confirmation that no single channel, vendor or vertical workflow is hardcoded in Core.
 4. Expect the owners' review. `.github/CODEOWNERS` requests it for core paths; whether it is *required* before a merge is

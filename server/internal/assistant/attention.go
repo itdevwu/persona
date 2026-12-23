@@ -22,7 +22,7 @@ func (s *Service) attentionMode() *attentionmode.Component {
 	return attentionmode.New(attentionmodeHost{s}, &s.attention)
 }
 
-// attentionNow is the mode in force now: normal once the stored one's time is over (notifygate_wire.go).
+// attentionNow is the mode in force now: normal once the stored one's time is over (push_quiet.go).
 func (s *Service) attentionNow(ctx context.Context) assistantwire.Attention {
 	return s.attentionMode().Now(ctx)
 }

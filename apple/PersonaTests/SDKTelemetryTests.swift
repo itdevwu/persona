@@ -591,8 +591,9 @@ struct SDKTelemetryTests {
         for off in ["sendDefaultPii", "attachScreenshot", "attachViewHierarchy", "propagateTraceparent", "memoryIntrospection", "logs"] {
             #expect(o[off] == "false", "\(off)")
         }
-        #expect(o["replaySession"] == "1.0" && o["replayOnError"] == "1.0" && o["tracePropagationTargets"] == "0")
-        // the replay masks every text and image, the self-drawn views too, and keeps no body and only the listed headers
+        // the replay is off (its frames held the main thread); its masking stays set: every text and image, the
+        // self-drawn views too, no body and only the listed headers
+        #expect(o["replaySession"] == "0.0" && o["replayOnError"] == "0.0" && o["tracePropagationTargets"] == "0")
         #expect(o["replayMaskText"] == "true" && o["replayMaskImages"] == "true" && o["replayBodies"] == "false")
         #expect(o["replayMaskedViews"] == "TerminalCanvas,CodeGutterView" && o["beforeBreadcrumb"] == "true")
         // the SDK adds its own defaults (Content-Type, Content-Length, Accept); SDKEnvelope drops any other on the way out

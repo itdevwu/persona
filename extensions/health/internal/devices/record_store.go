@@ -55,6 +55,8 @@ type tellDTO struct {
 	DeliveryID     string       `json:"delivery_id,omitempty"`
 	ExecutionID    string       `json:"execution_id,omitempty"`
 	Order          int64        `json:"order"`
+	// ReconcileRequired blocks automatic delivery of an uncertain legacy send.
+	ReconcileRequired bool `json:"reconcile_required,omitempty"`
 }
 
 type tellClientDTO struct {
@@ -79,7 +81,7 @@ func tellToDTO(tell Tell, order int64) tellDTO {
 		DeviceID: tell.DeviceID, Text: tell.Text, Source: tell.Source, State: tell.State,
 		ReceivedAt: tell.ReceivedAt, DeliveredAt: tell.DeliveredAt, ExecutedAt: tell.ExecutedAt,
 		Attempts: tell.Attempts, LastFailure: tell.LastFailure, DeliveryID: tell.DeliveryID,
-		ExecutionID: tell.ExecutionID, Order: order,
+		ExecutionID: tell.ExecutionID, Order: order, ReconcileRequired: tell.ReconcileRequired,
 	}
 }
 
@@ -89,6 +91,7 @@ func (d tellDTO) tell() Tell {
 		Text: d.Text, Source: d.Source, State: d.State, ReceivedAt: d.ReceivedAt,
 		DeliveredAt: d.DeliveredAt, ExecutedAt: d.ExecutedAt, Attempts: d.Attempts,
 		LastFailure: d.LastFailure, DeliveryID: d.DeliveryID, ExecutionID: d.ExecutionID,
+		ReconcileRequired: d.ReconcileRequired,
 	}
 }
 
@@ -125,6 +128,19 @@ func (s *RecordStore) CreateTell(ctx context.Context, tell Tell) (Tell, bool, er
 			return Tell{}, false, err
 		}
 		if tellExists {
+			// A concurrent identical creator can commit the tell and its
+			// client index between our two point reads. Re-read the index
+			// before treating the pre-existing tell as a conflict; without
+			// this reconciliation a loser fails instead of replaying the
+			// winner.
+			if existing, found, readErr := s.tellByClientKey(ctx, clientKey); readErr != nil {
+				return Tell{}, false, readErr
+			} else if found {
+				if existing.Text != tell.Text || existing.Source != tell.Source {
+					return Tell{}, false, ErrConflict
+				}
+				return existing, false, nil
+			}
 			return Tell{}, false, ErrConflict
 		}
 		orderRecord, orderExists, err := recordio.Get(ctx, s.hub, recordCollectionTells, tellOrderKey)
@@ -174,6 +190,17 @@ func (s *RecordStore) CreateTell(ctx context.Context, tell Tell) (Tell, bool, er
 			return Tell{}, false, err
 		}
 		return tell, true, nil
+	}
+	// Under sustained contention the CAS loop can exhaust its attempts even
+	// though the winner committed the client index. Reconcile once before
+	// surfacing a conflict; a genuinely different payload still conflicts.
+	if existing, found, readErr := s.tellByClientKey(ctx, clientKey); readErr != nil {
+		return Tell{}, false, readErr
+	} else if found {
+		if existing.Text != tell.Text || existing.Source != tell.Source {
+			return Tell{}, false, ErrConflict
+		}
+		return existing, false, nil
 	}
 	return Tell{}, false, ErrConflict
 }
@@ -274,9 +301,20 @@ func (s *RecordStore) TellCounts(ctx context.Context) (TellCounts, error) {
 			counts.Delivered++
 		case TellExecuted:
 			counts.Executed++
+		case TellFailed:
+			counts.Failed++
 		}
 	}
 	return counts, nil
+}
+
+// LegacyFailed returns the preserved terminal failure reason for a migrated
+// tell. Ordinary lifecycle transitions never move a failed row.
+func (t Tell) LegacyFailed() (reason string, ok bool) {
+	if t.State != TellFailed {
+		return "", false
+	}
+	return t.LastFailure, true
 }
 
 // updateTell performs one compare-and-set transition. mutate returns false

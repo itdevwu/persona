@@ -65,8 +65,7 @@ func TestExplicitClientFloorRequiresConfirmationAndLeavesControlsReachable(t *te
 			downloads.Add(1)
 		}
 	}
-	api := http.NewServeMux()
-	u.routes(api)
+	api := updateTestMux(u)
 	ctx := context.WithValue(t.Context(), principalKey{}, principal{ID: "from-request", Role: roleFull, registeredDevice: true})
 	ctx = context.WithValue(ctx, requestClientKey{}, requestClient{Platform: "ios-app", Version: "1.2+12"})
 	check := httptest.NewRequest(http.MethodPost, "/api/v1/hub/update/check", strings.NewReader(`{}`)).WithContext(ctx)

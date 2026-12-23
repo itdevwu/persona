@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/exttools/exttoolstest"
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extension/host"
@@ -457,9 +458,7 @@ func TestMCPToolsServedByManager(t *testing.T) {
 func TestMCPToolsShadowedByAssistantTool(t *testing.T) {
 	h, _ := extensionTestHub(t)
 	installMCPToolsExtension(t, h)
-	h.opts.AssistantTools = func() []proto.Tool {
-		return []proto.Tool{{Name: "mcptest_find", Description: "the assistant's own"}}
-	}
+	listing := exttoolstest.Count(&h.opts.AssistantTools, proto.Tool{Name: "mcptest_find", Description: "the assistant's own"})
 	waitLong(t, "the shadowed list settles", func() bool {
 		_, ao := h.AgentTools(t.Context(), true)
 		return mcpTestHasTool(ao, "mcptest_err")
@@ -478,6 +477,7 @@ func TestMCPToolsShadowedByAssistantTool(t *testing.T) {
 	if !h.ExtensionAssistantTool("mcptest_err") {
 		t.Fatal("ExtensionAssistantTool must be true for an offered tool")
 	}
+	listing.RequireOneResolution(t, h)
 	if _, ok := h.extensions.dataLogged.Load("mcp_tools/mcptest_find"); !ok {
 		t.Fatal("the shadowing drop must be logged once under mcp_tools/mcptest_find")
 	}

@@ -495,6 +495,17 @@ when the manager first saw the orphan, reset by a restart.
 | Older manager, new client | No `idle` arrives: the phase alone, as before. |
 | Manager restart | `idle.since` and `orphaned.since` are read from stored facts, so a restart does not move them; what nothing stored says stays absent. |
 
+### Waiting tasks' cards beside the task list (#39368)
+
+`GET /api/v1/tasks?cards=waiting` adds `cards` to the answer ([todos.md](../assistant/todos.md), "Core Task read API").
+No capability names it: a reader looks at what came.
+
+| Pair | Behavior |
+| --- | --- |
+| New hub and manager, new web | The waiting rows are drawn from the cards; no detail is read to fill in the list. |
+| Older hub or manager, new web | The unknown parameter is ignored and no card comes: the web reads the details of up to 30 waiting tasks, as before. In a merged list only the older manager's tasks are read so. |
+| New hub and manager, older web, iPhone or Android | They do not ask, and the answer is the one they had. |
+
 ### Why a working task works and what a needs-you task asks (#38669)
 
 Core Task summaries add two optional objects beside `idle`: `working: {reason, since?}` on a working task (`starting`,

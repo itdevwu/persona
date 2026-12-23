@@ -12,6 +12,7 @@ import {
   addErrorText,
   addStage,
   canAddComputer,
+  COMPUTER_NAME_MAX,
   COMPUTER_OSES,
   confirmStage,
   defaultComputerName,
@@ -50,7 +51,8 @@ import {
 import { SSHSetup } from "./SSHSetup";
 
 const POLL_MS = 3000;
-const NAME_MAX = 40; // the hub's limit (docs/protocol/protocol.md "Computer pairing codes")
+// the hub's limit (docs/protocol/protocol.md "Computer pairing codes"), for the name field and the default's numbering
+const NAME_MAX = COMPUTER_NAME_MAX;
 
 /** A computer to give a new code to (one added before that has not connected), instead of adding one. */
 export interface PendingComputer {
@@ -161,9 +163,18 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
       setOS(knownOS(listed.find((m) => m.id === confirm.id)?.os, confirm.id) ?? "mac");
     } else {
       setOS("mac");
-      setName(defaultComputerName("mac"));
+      setName(defaultComputerName("mac", listed));
     }
   }, [open, again?.id, confirm?.id]);
+
+  // The default name keeps clear of the computers the list already has: the hub answers a pending computer of the same
+  // name with its earlier code again, which takes that code away, instead of adding a second one (machines_add.go).
+  // It follows the latest list (a push, a read) until the user names the computer themselves; their name is never
+  // overwritten after that, and a new code for a computer added before (`again`, `confirm`) has no default to sync.
+  useEffect(() => {
+    if (!open || code || again || confirm || nameCustomized) return;
+    setName(defaultComputerName(os, listed));
+  }, [open, code, os, listed, again, confirm, nameCustomized]);
 
   useEffect(() => {
     if (!nameOpen) return;
@@ -267,10 +278,6 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
   } else if (!code && !confirm) {
     const trimmed = name.trim();
-    const selectOS = (next: ComputerOS) => {
-      setOS(next);
-      if (!nameCustomized) setName(defaultComputerName(next));
-    };
     const toggleExpanded = () => setNameOpen((o) => !o);
     const submit = () => trimmed && !busy && rosterKnown && void make(addBody(trimmed, os, target), os);
     body = (
@@ -283,7 +290,8 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
       >
         <div>
           <span className="mb-1 block text-label font-medium text-ink-2">{t("machines-addcomputer.os")}</span>
-          <Segmented<ComputerOS> label={t("machines-addcomputer.os")} value={os} onChange={selectOS} options={COMPUTER_OSES.map((v) => ({ v, label: t(`machines-addcomputer.os_${v}`) }))} />
+          {/* switching systems moves the default name with it (the effect above), never a name the user typed */}
+          <Segmented<ComputerOS> label={t("machines-addcomputer.os")} value={os} onChange={setOS} options={COMPUTER_OSES.map((v) => ({ v, label: t(`machines-addcomputer.os_${v}`) }))} />
         </div>
         <div data-custom-name>
           <DisclosureHeader

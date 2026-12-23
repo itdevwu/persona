@@ -111,6 +111,11 @@ public struct LegacyIntegrationRow: Equatable, Sendable {
     public let id: IntegrationResourceID
     public let fields: [String: JSONValue]
 
+    public init(id: IntegrationResourceID, fields: [String: JSONValue]) {
+        self.id = id
+        self.fields = fields
+    }
+
     /// Present on connector rows when the hub knows the hosting extension.
     public var extensionID: String? { fields["extension_id"]?.string }
 }

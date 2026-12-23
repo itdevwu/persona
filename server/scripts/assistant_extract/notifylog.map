@@ -1,8 +1,10 @@
 # The notifications log's component mappings (internal/assistant/notifylog, #7891): the durable log of what
 # notify_user and the scheduled tasks' pushes told the owner (persona_settings assistant.notifications), the scheduled
 # runs merged into it, the owner's handled state, the hub's late word that a push reached no device, and the two routes.
-# Size it from server/ on the commit before the move, after the preparation commit (put the root's side of the log in
-# notifylog_wire.go):
+# # The later C5 shell removal moved the book, entry and construction to push_delivery_followup.go and the Host
+# adapter and route registration to kernel/assembly and kernel/seam.
+Size it from server/ on the commit before the move, after the preparation commit (put the root's side of the log in
+# the original root shell):
 #   go run ./scripts/assistant_extract -tests -export-members -set notifications_log.go \
 #     -to internal/assistant/notifylog \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/notifylog.map report
@@ -23,12 +25,12 @@
 # - notifylog/host.go (the package doc, the layer, the Host, Component and New), notifylog/shared.go (the copies
 #   below), and notifylog/hooks.go for what only the root's integration tests take: the setting's key and a restart's
 #   forgetting (UnloadLocked).
-# - The root: notifylog_wire.go folds the preparation's narrow methods into its adapter and makes the component on
+# - The root: the original root shell folds the preparation's narrow methods into its adapter and makes the component on
 #   first use; recordNotification and notificationEntry stay there, so their writers, stale_todo_owner.go (#19908's
 #   lane) among them, compile unchanged. The callers of the exports below name them on the component.
 # - The tests that need no Service move into notifylog/notifications_log_test.go on the platform's fake base.
 #
-# What stays in the root, and why: notifylog_wire.go (the book, the entry, the Host); the delivery follow-ups, the
+# What stays in the root, and why: the original root shell (the book, the entry, the Host); the delivery follow-ups, the
 # owner quotes and the snapshot's read, which share the book's lock; and the integration tests that run the log through
 # the whole Service (notifications_log_test.go's notify_user and fleet tests, notified_snapshot_test.go,
 # push_delivery_failed_test.go, push_delivery_followup_test.go, notify_delivery_test.go).

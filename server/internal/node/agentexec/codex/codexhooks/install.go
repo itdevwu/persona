@@ -3,7 +3,9 @@ package codexhooks
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 )
 
@@ -19,6 +21,12 @@ type handler struct {
 	Type    string `json:"type"`
 }
 
+func handlerBinary(path string) bool {
+	name := strings.TrimSuffix(strings.ToLower(codexdiscovery.CrossBaseName(path)), ".exe")
+	name = strings.TrimSuffix(name, ".cmd")
+	return Binary(name) || name == "persona-codex-hook"
+}
+
 // IsPersonaHook reports whether raw is a Persona-owned Codex hook handler: the
 // current "codex-hook" subcommand or the legacy "hook --codex" spelling.
 func IsPersonaHook(raw json.RawMessage) bool {
@@ -30,7 +38,7 @@ func IsPersonaHook(raw json.RawMessage) bool {
 	if len(words) > 0 && (words[0] == "exec" || words[0] == "&") {
 		words = words[1:]
 	}
-	if len(words) < 2 || !Binary(words[0]) {
+	if len(words) < 2 || !handlerBinary(words[0]) {
 		return false
 	}
 	if words[1] == Command {

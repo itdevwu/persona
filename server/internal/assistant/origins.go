@@ -14,7 +14,9 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/pageroutine"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	"github.com/nwverse/persona/server/internal/assistant/webpublishadapt"
@@ -117,6 +119,58 @@ func (s *Service) saveOriginsLocked(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	return st.PutSetting(ctx, originsKey, s.origins.m)
+}
+
+// pageRoutine is the Service's page routines: a dashboard page's bound routine following the page, and the data grant
+// a routine's run gets for it. It holds no state, so each use makes it on the Service, a Service a test builds as a
+// literal too. The origin book it reads lives here, beside the other origin queries.
+func (s *Service) pageRoutine() *pageroutine.Component {
+	return assembly.NewPageRoutine(s, s, assembly.PageRoutinePorts{
+		CanonicalMachine: s.canonical,
+		GuestOf:          s.guestOf,
+		BackgroundSupervisor: func(ctx context.Context, session string) bool {
+			return s.isBackground(ctx, s.supervisionHoldKey(ctx, session))
+		},
+		OutwardReader: s.outwardReader,
+		Starts: func() *sessionauth.PageRoutineStartBook {
+			return s.startingAssistants.PageRoutineStarts()
+		},
+		StartingCount:    func(machine string) int { return s.startingAssistants.Count(machine) },
+		AccessChanged:    s.pageRoutineAccessChanged,
+		DiscoveryChanged: s.pageRoutineDiscoveryChanged,
+		SameMachine:      s.sameMachine,
+		Schedule:         s.schedule,
+		Views:            s.viewsComp,
+		SessionOrigin: func(ctx context.Context, machine, session string) (origin, originMachine, ref string, found bool, err error) {
+			origin, ref, _, originMachine, found, err = s.conversationOriginOf(ctx, machine, session)
+			return origin, originMachine, ref, found, err
+		},
+	})
+}
+
+func (s *Service) isPageRoutineConversation(ctx context.Context, machine, session string) bool {
+	return s.pageRoutine().IsConversation(ctx, machine, session)
+}
+
+func (s *Service) isPageRoutineSession(ctx context.Context, session string) bool {
+	return s.pageRoutine().IsSession(ctx, session)
+}
+
+func (s *Service) pageRoutineTask(ctx context.Context, id string) (schedule.Task, bool) {
+	return s.schedule().PeekTask(ctx, id)
+}
+
+func (s *Service) originTaskRef(ctx context.Context, machine, session string) (ref string, isTask bool) {
+	return s.pageRoutine().OriginTaskRef(ctx, machine, session)
+}
+
+func (s *Service) originTaskRefChecked(ctx context.Context, machine, session string) (ref string, isTask bool, err error) {
+	return s.pageRoutine().OriginTaskRefChecked(ctx, machine, session)
+}
+
+func (s *Service) pendingPageRoutineStartBound(machine, session string) (*sessionauth.PageRoutineStart, bool) {
+	machine = s.canonical(machine)
+	return s.startingAssistants.PageRoutineStarts().Bound(machine, session, time.Now().UTC())
 }
 
 // originSet records a new conversation's origin and opener (ext, "" for none), replacing any backfill guess.

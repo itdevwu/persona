@@ -66,8 +66,7 @@ func TestHubUpgradeRecoveryBlocksAllUpdateTriggers(t *testing.T) {
 		t.Fatalf("event: %+v", live)
 	}
 
-	api := http.NewServeMux()
-	u.routes(api)
+	api := updateTestMux(u)
 	for _, route := range []struct{ path, body string }{
 		{"/api/v1/hub/update/check", `{}`},
 		{"/api/v1/hub/update/check", `{"preview":true}`},

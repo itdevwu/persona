@@ -23,6 +23,10 @@ const (
 	LauncherHealthBlocked LauncherHealthState = "blocked"
 )
 
+// LauncherAuthNotLoggedIn is the structured auth_status value reported when a native launcher has no local sign-in.
+// Omitted (empty) when authenticated, not applicable, or unknown (including older nodes that do not report it).
+const LauncherAuthNotLoggedIn = string(LauncherHealthNotLoggedIn)
+
 // Valid reports whether s is one of the five states.
 func (s LauncherHealthState) Valid() bool {
 	switch s {

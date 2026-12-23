@@ -21,7 +21,7 @@ import (
 
 // Host is what the notifications log takes from the rest of the assistant: the platform's base and routes, and what
 // it asks of the other parts, each in its own words (docs/server/architecture.md "The assistant root package"). The
-// root's notifylog_wire.go implements it.
+// kernel/assembly notifications-log adapter implements it.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -42,8 +42,8 @@ type Host interface {
 }
 
 // Component is the notifications log on a Host, with the state the Service held before the move. The log's lock and
-// its records stay the root's (notifylog_wire.go): the root's delivery follow-ups, owner quotes and snapshot read
-// take the same lock, the follow-ups mark the records in place, and a test of the to-do lane reads the records there.
+// its records stay the root's (push_delivery_followup.go): the root's delivery follow-ups, owner quotes and
+// snapshot read take the same lock, the follow-ups mark the records in place, and a test of the to-do lane reads the records there.
 // New is handed both.
 type Component struct {
 	host  Host

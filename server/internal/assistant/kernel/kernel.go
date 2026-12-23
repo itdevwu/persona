@@ -47,6 +47,9 @@ func served(info modapi.Info) error {
 	if info.Feature != "" && info.Feature != "module."+info.ID {
 		return fmt.Errorf("feature %q must name its own module as %q", info.Feature, "module."+info.ID)
 	}
+	if err := validateRecordCollections(info.RecordCollections); err != nil {
+		return err
+	}
 	unserved := map[string][]string{"prompt_sections": info.PromptSections,
 		"shell_places": info.ShellPlaces, "chat_card_kinds": info.ChatCardKinds, "composer_actions": info.ComposerActions,
 		"chat_accessories": info.ChatAccessories, "db_migrations": info.DBMigrations,
@@ -177,6 +180,7 @@ func (l *Loader) Load(off func(string) bool, check Check) *Kernel {
 			skip(info.ID, why)
 			continue
 		}
+		info.RecordCollections = slices.Clone(info.RecordCollections)
 		pending = append(pending, candidate{m, info})
 	}
 	waiting := func(id string) bool {

@@ -417,12 +417,15 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
   const shownChats = withPendingTags(ownChats, preview.tags);
   const groupableChats = displayedPinnedChats.length > 0 ? withPendingTags([...displayedPinnedChats, ...ownChats], preview.tags) : shownChats;
   const groups = useSidebarGroups(assistant, groupList, groupableChats, () => setChatSubTab("mine"));
-  const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats, canGroup ? groups.prepareDrop : undefined);
   const { groups: pinnedTagGroups, ungrouped: ungroupedChats } = useMemo(
     () => (convPlacement.showTagGroups ? groupConversations(shownChats, groupList) : { groups: [], ungrouped: [...shownChats] }),
     [convPlacement.showTagGroups, shownChats, groupList],
   );
   const hasPinnedTags = pinnedTagGroups.length > 0;
+  // as in Sidebar.tsx: Recent sorted by time keeps its order but still gives chats to the groups and takes them back
+  const dropsInGroups = canGroup && convPlacement.showTagGroups && hasPinnedTags;
+  const canDrag = canArrangeRecent || dropsInGroups;
+  const arrangeDown = (e: React.PointerEvent<HTMLElement>) => holdArrangeDown(e, () => ownChats, dropsInGroups ? groups.prepareDrop : undefined);
   const botmuxHidden = useBotmuxHidden();
   const plans = useFeed((s) => s.plans);
   const scopedTodos = useScopedTodos();
@@ -634,7 +637,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
     // With click-to-popover off, the trailing slot becomes the explicit opener and may show a bare total count.
     const rowHint = rowOpensPopover ? hint : entryHint;
     return <SessionRow key={c.session_id} s={c} k={`j:${c.session_id}`} reg={reg} hover={hover} active={activeKey === `j:${c.session_id}`} to={chatRoute(c)} go={go}
-      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={!canArrangeRecent || isDir || isPin ? undefined : c.session_id} hint={rowHint} hintFull keepTrailing={isDir || Boolean(rowHint)}
+      label={isDir && !opts?.label ? directionLabel(directionNames, c.session_id, title) : title} isDirection={orthogonal && isDir} arrangeId={!canArrangeRecent || isDir || isPin ? undefined : c.session_id} groupRowId={canArrangeRecent || !dropsInGroups || isDir || isPin ? undefined : c.session_id} hint={rowHint} hintFull keepTrailing={isDir || Boolean(rowHint)}
       showState={showState} directionId={isDir || conversationTrees.has(c.session_id) ? c.session_id : undefined} workingMark={Boolean(count?.running || (derived && derived.working > 0))} subtask={subtaskStatuses.get(c.session_id)} leading={opts?.leading} onMenu={onConvMenu} menuLabel={t("conversation-menu.actions")} noNativeDrag={opts?.noNativeDrag}
       background={background} taskChats={taskChats}
       onRowClick={rowOpensPopover ? onChatRowClick : undefined} hasPopover={rowOpensPopover} popoverOpen={rowOpensPopover && popoverOpen}
@@ -884,7 +887,7 @@ export function SidebarDerived({ route, onSearch, onNewAgent, onNavigate, worksp
                   <>
                     {hasMineRows ? (
                       <InGroupFill.Provider value>
-                        <div className={GROUP_FILL} onPointerDown={canArrangeRecent ? arrangeDown : undefined} onPointerEnter={canArrangeRecent ? preloadHoldArrange : undefined}>
+                        <div className={GROUP_FILL} onPointerDown={canDrag ? arrangeDown : undefined} onPointerEnter={canDrag ? preloadHoldArrange : undefined}>
                           <div
                             className="flex flex-col gap-px"
                             data-conv-indent={useConvIndent ? convIndent.anchor : undefined}

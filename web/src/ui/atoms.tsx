@@ -1160,7 +1160,9 @@ function MenuRow({ item: it, embedded, asking, working, refCb, onHover, onChoose
       onMouseEnter={onHover}
       onClick={onChoose}
       className={cx(
-        "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px] disabled:opacity-40",
+        "relative z-10 flex w-full items-center gap-2 rounded-[10px] px-2 pointer-coarse:min-h-11 text-left text-[12.5px]",
+        // a greyed row's explanation is often why it is greyed: only what surrounds it fades
+        detail ? "menu-why" : "disabled:opacity-40",
         embedded ? "min-h-11 py-1.5 text-meta" : it.wrap || detail ? "min-h-8 py-1.5" : "h-8",
         embedded && it.submenu && "sticky bottom-0 bg-surface",
         dangerNow ? "text-red" : accentNow ? "text-mode-acts" : it.dim ? "text-ink-2" : "text-ink",

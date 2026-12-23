@@ -129,7 +129,7 @@ func (s *Service) resolveQuote(ctx context.Context, self, quote string) (*relayR
 		return nil, nil
 	}
 	machine := s.settings(ctx).MachineID
-	if s.justMeNow(machine, self) {
+	if s.meetingHooks().JustMeNow(machine, self) {
 		return nil, relayfold.ErrPrivateQuote
 	}
 	var res struct {
@@ -150,7 +150,7 @@ func (s *Service) resolveQuote(ctx context.Context, self, quote string) (*relayR
 		return nil, fmt.Errorf("not sent: this conversation could not be read to find the user's message to quote (%v). Send it again without quote", err)
 	}
 	// The node read may have been in flight when the current turn became private.
-	if s.justMeNow(machine, self) {
+	if s.meetingHooks().JustMeNow(machine, self) {
 		return nil, relayfold.ErrPrivateQuote
 	}
 	var req *relayRequest

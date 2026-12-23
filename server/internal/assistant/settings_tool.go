@@ -1171,7 +1171,7 @@ func (s *Service) buildOwnSettingCardOp(ctx context.Context, call ToolCall, o ow
 	}
 	footer := settingcard.Text(ctx, l, title, o.Key, class, sensitive)
 	shown := settings.CardToolInput(toolName, o.Key, title, action, value, change.approvalPreview(l, title, footer, sensitive), sensitive)
-	card := proto.Interaction{ID: cardID, MachineID: call.MachineID, SessionID: call.SessionID, Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer, ToolInput: shown, SessionTitle: "Persona", Private: s.justMeNow(call.MachineID, call.SessionID), DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
+	card := proto.Interaction{ID: cardID, MachineID: call.MachineID, SessionID: call.SessionID, Kind: proto.IxPermission, ToolName: toolName, Summary: cardSummary + footer, ToolInput: shown, SessionTitle: "Persona", Private: s.meetingHooks().JustMeNow(call.MachineID, call.SessionID), DecisionClass: class, CreatedAt: now, ExpiresAt: now.Add(settingCardWait)}
 	replacement := call.MachineID + "\x00" + call.SessionID + "\x00setting\x00" + o.Key
 	deniedText := "The user declined the change: nothing changed."
 	unansweredText := prompts.RenderSettingUnanswered()
@@ -1211,7 +1211,7 @@ func (s *Service) eligibleInternalCaller(ctx context.Context, machine, session s
 		true, machine, session,
 		s.machineTrust(ctx, machine), s.schedule().IsUnattended(ctx, machine, session),
 		s.isGuest(ctx, machine, session), s.isInboxAgent(session) || s.isInboxModelCall(ctx, machine, session, ""),
-		s.isAsideModelCall(ctx, machine, session, ""), s.meetingTurnNow(machine, session), space,
+		s.isAsideModelCall(ctx, machine, session, ""), s.meetingHooks().TurnNow(machine, session), space,
 	))
 }
 
@@ -1227,7 +1227,7 @@ func (s *Service) auditFleetAutonomy(ctx context.Context, machine, session, tool
 		return fmt.Errorf("%w: this store cannot record a reversible decision and outcome", approvalops.ErrNotApplied)
 	}
 	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: machine, SessionID: session,
-		Private: s.justMeNow(machine, session), Summary: summary}
+		Private: s.meetingHooks().JustMeNow(machine, session), Summary: summary}
 	return settings.ApplyReversibleWith(ctx, writer, card, settings.NewReversibleAudit(
 		settings.InternalFleetAutonomyKey, toolName, op, setting, before, after, restoreTool, restoreArgs, class,
 	), s.logf, save)
@@ -1236,7 +1236,7 @@ func (s *Service) auditFleetAutonomy(ctx context.Context, machine, session, tool
 // applyAutomaticReversibleSetting records through the guarded history writer and saves under the settings owner's lock.
 func (s *Service) applyAutomaticReversibleSetting(ctx context.Context, call ToolCall, key, action, switchKey string, class proto.DecisionClass, proposal string, r *reversibleSetting) (string, error) {
 	card := proto.Interaction{ID: "ix_" + randomHex(6), MachineID: call.MachineID, SessionID: call.SessionID,
-		Private: s.justMeNow(call.MachineID, call.SessionID), Summary: proposal}
+		Private: s.meetingHooks().JustMeNow(call.MachineID, call.SessionID), Summary: proposal}
 	return settings.AutoReversible(ctx, s.fleetStore(), s.logf,
 		settings.NewAutoReversibleSave(s.updateApprovedSetting, s.settingsChanged, s.autoApproveReversibleSettings),
 		card, key, action, switchKey, class,

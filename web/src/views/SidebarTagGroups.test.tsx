@@ -24,6 +24,7 @@ import { resetDirectionTree, type DirectionTree } from "../lib/direction-tree";
 import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { getFeedState, type TaskPlan } from "../lib/feed";
 import { setRecentCount } from "../lib/sidebar-recent";
+import { setSidebarTimeSort } from "../lib/sidebar-time-sort";
 import { connect, disconnect, getState, patchAssistant, refresh, refreshAssistant, reset, upsertSession } from "../lib/store";
 import type { AssistantInfo, Session } from "../lib/types";
 import { Toasts } from "../ui/atoms";
@@ -826,8 +827,9 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       else Reflect.deleteProperty(document, "elementFromPoint");
     }
     await flush();
-    expect(writes).toEqual(replaced ? [] : [{ move: "c-plain", group: "trip", expected_conversation_groups: [{ tag: "trip", color: "green" }] }]);
-    expect(groupLinks("trip")).toEqual(replaced ? ["c-both", "c-trip"] : ["c-both", "c-trip", "c-plain"]);
+    // A profile read again with the same groups does not end the drag (#39557); what must end it is tested below.
+    expect(writes).toEqual([{ move: "c-plain", group: "trip", expected_conversation_groups: [{ tag: "trip", color: "green" }] }]);
+    expect(groupLinks("trip")).toEqual(["c-both", "c-trip", "c-plain"]);
   });
 
   it("creates the first group with an explicit [] even if the chat list has saved filters", async () => {
@@ -1133,7 +1135,7 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       expect(editor("new")?.querySelector("input")?.value).toBe("draft");
     });
 
-    it("2. through a re-read of the same profile: the open menu writes against the new one, a save stays drawn, a drag says so", async () => {
+    it("2. through a re-read of the same profile: the open menu writes against the new one, a save stays drawn, a drag goes on", async () => {
       await renderSidebar(undefined, true);
       await openMenu("c-plain");
       await act(async () => { await refreshAssistant(); });
@@ -1153,9 +1155,21 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       await release();
       expect(groupLinks("planning")).toContain("c-plain");
 
-      const before = writes.length;
       await drop("c-plan", "trip", async () => { await refreshAssistant(); });
-      expect(writes).toHaveLength(before);
+      expect(moved("c-plan")).toEqual([{ move: "c-plan", group: "trip", expected_conversation_groups: twoGroups() }]);
+    });
+
+    // what binding a drag to its press was for: it never writes for another login or assistant, or over a list that changed
+    it.each(["the group is gone", "the chat is gone", "another assistant and back", "signed in again"])("a drag writes nothing and says so when, on the way: %s", async (change) => {
+      await renderSidebar(undefined, true);
+      await drop("c-plain", "trip", async () => {
+        if (change === "the group is gone") assistantBody = { ...assistantBody, conversation_groups: [twoGroups()[0]!] };
+        if (change === "the chat is gone") assistantBody = { ...assistantBody, conversations: assistantBody.conversations.filter((c) => c.session_id !== "c-plain") };
+        if (change === "another assistant and back") { chooseManager("other"); chooseManager(null); }
+        if (change === "signed in again") setPairedToken(getToken());
+        await refreshAssistant();
+      });
+      expect(writes).toEqual([]);
       expect(document.body.textContent).toContain(say("conversation-groups.hold_changed"));
     });
 
@@ -1202,6 +1216,113 @@ describe.each([false, true])("Sidebar conversation groups (#25940, derived=%s)",
       await openMenu("c-task");
       expectGreyed(say("conversation-groups.hold_task"));
       expect(row("c-task")!.hasAttribute("data-arrange-row")).toBe(false);
+    });
+  });
+
+  describe("a chat dragged into, between and out of groups (#39557)", () => {
+    const under = { hit: null as Element | null };
+    let point: PropertyDescriptor | undefined;
+    const pointer = (target: EventTarget, type: string, x = 10, y = 10) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, cancelable: true, pointerType: "mouse", pointerId: 1, clientX: x, clientY: y }));
+    /** Presses `id`, holds it still for HOLD_MS (`held`) or not, moves it over `hit` and lets go. */
+    const drag = async (id: string, hit: () => Element | null, held: boolean) => {
+      preloadHoldArrange();
+      await flush();
+      vi.useFakeTimers();
+      let marked: string | undefined;
+      let click = true;
+      try {
+        act(() => { pointer(row(id)!, "pointerdown"); if (held) vi.advanceTimersByTime(HOLD_MS); under.hit = hit(); pointer(window, "pointermove", 10, 60); });
+        marked = document.querySelector<HTMLElement>("[data-arrange-over]")?.dataset.arrangeOver;
+        await act(async () => { pointer(window, "pointerup", 10, 60); click = row(id)?.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 1 })) ?? false; await vi.advanceTimersByTimeAsync(0); });
+      } finally { vi.useRealTimers(); }
+      await flush();
+      return { marked, opened: click };
+    };
+    const recentHead = () => host.querySelector('[data-arrange-group-head=""]');
+    const orderWrites = () => writes.filter((w) => "conversation_order" in (w as object));
+    const moves = () => writes.map((w) => { const { move, group } = w as { move?: string; group?: string }; return `${move}→${group}`; });
+
+    beforeEach(() => {
+      assistantBody.leaders = [];
+      assistantBody.conversation_groups = [...twoGroups(), { tag: "empty", color: "pink" }];
+      // one stays in Recent throughout: the three-column layout draws no Recent, and so no way out, without a chat in it
+      assistantBody.conversations.push(conv("c-more", "Weekend", { updated_at: "2026-12-01T10:03:00Z" }), conv("c-stay", "Garden", { updated_at: "2026-12-01T10:02:00Z" }));
+      point = Object.getOwnPropertyDescriptor(document, "elementFromPoint");
+      Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => under.hit });
+    });
+    afterEach(() => {
+      if (point) Object.defineProperty(document, "elementFromPoint", point);
+      else Reflect.deleteProperty(document, "elementFromPoint");
+      act(() => { setSidebarTimeSort("off"); });
+    });
+
+    it.each([
+      { sort: "off", held: true }, { sort: "off", held: false }, { sort: "hour", held: true }, { sort: "hour", held: false },
+    ] as const)("moves in, across, into a folded and an empty group, and out (time sort: $sort, held first: $held)", async ({ sort, held }) => {
+      setSidebarTimeSort(sort);
+      await renderSidebar();
+      expect(await drag("c-plain", () => groupToggle("trip"), held)).toEqual({ marked: "into", opened: false });
+      expect(groupLinks("trip")).toContain("c-plain");
+      await drag("c-plain", () => row("c-plan"), held); // among another group's rows
+      expect(groupLinks("planning")).toContain("c-plain");
+      act(() => { if (groupToggle("trip")!.getAttribute("aria-expanded") === "true") groupToggle("trip")!.click(); });
+      await flush();
+      await drag("c-plain", () => groupToggle("trip"), held);
+      expect(moves().at(-1)).toBe("c-plain→trip");
+      act(() => { if (groupToggle("empty")!.getAttribute("aria-expanded") === "false") groupToggle("empty")!.click(); });
+      await flush();
+      await drag("c-more", () => groupEl("empty")!.querySelector("p"), held); // on "Drag chats here" itself
+      expect(groupLinks("empty")).toEqual(["c-more"]);
+      await drag("c-more", recentHead, held);
+      expect(moves()).toEqual(["c-plain→trip", "c-plain→planning", "c-plain→trip", "c-more→empty", "c-more→"]);
+      expect(orderWrites()).toEqual([]);
+    });
+
+    it.each([
+      { sort: "off", held: false }, { sort: "hour", held: true }, { sort: "hour", held: false },
+    ] as const)("never changes the order, marks nothing and opens nothing over its own group (time sort: $sort, held first: $held)", async ({ sort, held }) => {
+      setSidebarTimeSort(sort);
+      await renderSidebar();
+      expect(await drag("c-plain", () => row("c-more"), held)).toEqual({ marked: undefined, opened: false });
+      expect(await drag("c-plain", () => document.body, held)).toEqual({ marked: undefined, opened: false });
+      expect(writes).toEqual([]);
+    });
+
+    it("still changes the order after a hold in the manual order", async () => {
+      await renderSidebar();
+      expect((await drag("c-plain", () => row("c-more"), true)).marked).toBe("after");
+      expect(orderWrites()).toHaveLength(1);
+      expect(moves()).toHaveLength(1);
+    });
+
+    it("lets a chat waiting for you go into a group, and none be taken out by dropping it there", async () => {
+      assistantBody.conversations.push(conv("c-ask", "Which hotel?", { state: "needs_you", status: "needs_input", pending_interactions: 1 }));
+      await renderSidebar();
+      expect(row("c-ask")!.closest("[data-waiting-chats]")).not.toBeNull();
+      if (!derived) {
+        await drag("c-trip", () => row("c-ask"), false);
+        expect(writes).toEqual([]);
+      }
+      await drag("c-ask", () => groupToggle("trip"), false);
+      expect(moves()).toEqual(["c-ask→trip"]);
+      expect(orderWrites()).toEqual([]);
+    });
+
+    it("lets the open chat past Recent's count go into a group, but not a scheduled task's", async () => {
+      setRecentCount(1);
+      assistantBody.conversations.push(conv("c-old", "Last year", { updated_at: "2026-01-01T10:00:00Z" }), conv("c-task", "Morning reminder", { origin: "task" }));
+      await renderSidebar({ name: "persona", sid: "c-old" });
+      await drag("c-old", () => groupToggle("trip"), false);
+      expect(moves()).toEqual(["c-old→trip"]);
+      if (derived) return;
+      await showSidebar({ name: "persona", sid: "c-task" });
+      expect(row("c-task")!.matches("[data-arrange-row], [data-group-row]")).toBe(false);
+    });
+
+    it("leaves pinned chats where they are", async () => {
+      assistantBody.pinned_conversations = [{ conversation_id: "c-more", machine_id: "hub" }];
+      await renderSidebar();
+      expect(row("c-more")!.matches("[data-arrange-row], [data-group-row]")).toBe(false);
     });
   });
 

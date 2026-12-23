@@ -63,8 +63,7 @@ func TestHubUpgradeStatusInHTTPAndBroadcast(t *testing.T) {
 	if !bytes.Equal(httpDetails, liveDetails) {
 		t.Fatalf("HTTP status %s differs from event %s", httpDetails, liveDetails)
 	}
-	api := http.NewServeMux()
-	h.upd.routes(api)
+	api := updateTestMux(h.upd)
 	w := httptest.NewRecorder()
 	api.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"source":"beta"}`)))
 	if w.Code != http.StatusOK {
@@ -313,8 +312,7 @@ func TestHubUpdateHideNoticePersistsAndBroadcasts(t *testing.T) {
 	h.version = h.build.Version
 	app := wsApp(t, h)
 
-	api := http.NewServeMux()
-	h.upd.routes(api)
+	api := updateTestMux(h.upd)
 	call := func(method, body string) (int, map[string]any) {
 		w := httptest.NewRecorder()
 		path := "/api/v1/hub/update"
@@ -410,8 +408,7 @@ func TestHubUpdateHideNoticeFailedWriteRollsBack(t *testing.T) {
 	u, st, _ := updaterWithStoredSettings(t)
 	u.h.build = update.Make("v1-202611021500", update.Release, "202611021500", "https://example.com/dl")
 	st.writeErr = errors.New("database unavailable")
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	w := httptest.NewRecorder()
 	logRequests(u.h, mux).ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/hub/update/settings", strings.NewReader(`{"hide_update_notice":true}`)))
 	if w.Code != http.StatusServiceUnavailable {

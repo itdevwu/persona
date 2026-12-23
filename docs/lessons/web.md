@@ -1,5 +1,15 @@
 # Lessons: web UI and interactions
 
+## Saving a chat copies what is new (#39469)
+
+- A chat at work is saved for switching back about once a second. The save sent all of it (up to 2,000 items) through
+  JSON and walked the result to measure it, in the page's main thread, and over 4 MiB it did so for about eleven tails to
+  find one that fits. In three chats side by side it became the most expensive thing the page did.
+- `cleanCacheItems` and the size counts now keep an item's copy and its size with the item (`WeakMap`), in memory and for
+  IndexedDB. That is safe because items and their copies are never written to: whoever changes one makes a new object.
+- An idle callback is no excuse for work that grows with the page: with a timeout it runs in the middle of typing, and
+  once it has begun nothing can interrupt it.
+
 ## An overlay over the macOS titlebar drags the window, whatever its z-index (#32694)
 
 Under the unified titlebar the window's top 44 px is a drag region (`-webkit-app-region: drag` on the sidebar's
@@ -797,8 +807,10 @@ changes: merge it, keep its note, and append yours with a new pair.
 - It runs in a state updater, so React does it while it draws, and again for each waiting update when a draw is
   interrupted. With three such chats in the split stage the merges took longer than the items took to come. The waiting
   ones piled up, each draw had more to do than the last, and one frame reached 26 s.
-- A chat the page follows is cut to about its newest 128 items, but kept whole once an older item started a subagent or
-  is queued. The chats that do the most are the ones that only grow.
+- A chat the page follows is cut to about its newest 128 items, but was kept whole once an older item had started a
+  subagent or was queued. The chats that do the most were the ones that only grew. `followingWindowStart` now lets a
+  finished subagent go (#39468): what still needs its place keeps its own turn and all after it, never a hole, because
+  an older page is read from the window's first item.
 - `appendLive` (`web/src/lib/turns.ts`) now puts a batch at the end, or renews its items in place, and gives up for the
   whole merge when the batch may do anything else. `turns.live-merge.test.ts` holds both to the same result over
   thousands of made-up conversations, has one case for each condition, and counts how much of the chat is read.

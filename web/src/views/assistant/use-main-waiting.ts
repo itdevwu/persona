@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
-import { assistantEntries, type AssistantEntries } from "../../lib/assistant-entries";
+import { assistantEntries, hasOwnWait, taskAwaitsDecision, type AssistantEntries } from "../../lib/assistant-entries";
 import { isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
+import { suppressedStepRollups, treeDeliveryChecks, treeTaskAgentRequest } from "../../lib/conversation-subtask-status";
 import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting, waitingAsks } from "../../lib/direct-waiting";
 import { directionCounts } from "../../lib/direction-names";
-import { agentRef, leaderDirections, taskAgents, type Direction, type DirectionTree } from "../../lib/direction-tree";
+import { agentRef, leaderDirections, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "../../lib/direction-tree";
 import { loadFeed, retainFeedConversation, useFeed, type FeedItem } from "../../lib/feed";
-import { useShownManager } from "../../lib/manager-choice";
+import { sameManager, useShownManager } from "../../lib/manager-choice";
 import { taskSessionLookup, useStore } from "../../lib/store";
 import type { TaskCardMetadata } from "../../lib/task-cards";
 import { useRestoredTodos } from "../../lib/todo-restore";
+import { hubNeedsYouSection, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor } from "../../lib/todo-triage";
+import { heldForBriefing, isClosedForHistory, type Todo } from "../../lib/todos";
 import type { Interaction, Session } from "../../lib/types";
+import { useSettledTreeAgents } from "../use-conversation-subtask-status";
 import { answeredLookup, answeredSessions } from "./answered-lookup";
 
 const EMPTY_FEED: FeedItem[] = [];
@@ -68,7 +72,12 @@ export function useMainWaiting(main?: Session) {
   // Older hubs and the first snapshot may expose only a scalar. Once cards are
   // available, never let that scalar override the direct-user projection.
   const count = projectedCount === 0 && ownInteractions.length === 0 ? (main?.pending_interactions ?? 0) : projectedCount;
-  return { waiting, ownAsks, count };
+  const requestTodos = useMemo(() => new Map(todos
+    .filter((todo) => !manager || sameManager(todo.manager, manager))
+    .map((todo) => [todo.id, todo])), [todos, manager]);
+  const stepRollupSuppressed = useMemo(() => suppressedStepRollups(requestTodos.values(), lookup), [requestTodos, lookup]);
+  const settledTreeAgents = useSettledTreeAgents();
+  return { waiting, ownAsks, count, requestTodos, stepRollupSuppressed, settledTreeAgents };
 }
 
 /** Only rows the sidebar lists can take a request out of Main. A leader without a chat or
@@ -77,16 +86,79 @@ export function sidebarHomes(tree: DirectionTree | null | undefined, conversatio
   return [...leaderDirections(tree), ...conversations].filter((home) => home.id !== background && visible.has(home.id));
 }
 
+function nearestTreeParent(todo: Todo, named: ReadonlyMap<string, DirectionTask>, todos: ReadonlyMap<string, Todo>): string | undefined {
+  const seen = new Set<string>();
+  let child = todo;
+  while (child.part_of && !child.id.startsWith("todo_od_") && !seen.has(child.id)) {
+    seen.add(child.id);
+    const parent = todos.get(child.part_of);
+    if (!parent || seen.has(parent.id) || parent.id.startsWith("todo_od_") || isClosedForHistory(parent)) return undefined;
+    if (named.has(parent.id)) return parent.id;
+    child = parent;
+  }
+}
+
+function addRowRequests(row: Extract<AssistantEntries["needsYou"][number], { kind: "task" }>, ids: Set<string>) {
+  if (row.approvalElsewhere || row.todo.id.startsWith("todo_od_")) return;
+  if (!row.steps?.length || hasOwnWait(row)) ids.add(row.todo.id);
+  row.steps?.forEach((step) => addRowRequests(step, ids));
+}
+
 /** The sidebar shows the union of the chat's direct requests and the tasks behind its disclosure. */
-export function mainDirectionCounts(node: Direction | undefined, { waiting, ownAsks, count }: ReturnType<typeof useMainWaiting>, conversations: readonly Direction[] = []) {
+export function mainDirectionCounts(node: Direction | undefined, { waiting, ownAsks, count, requestTodos, stepRollupSuppressed, settledTreeAgents }: {
+  waiting: ReturnType<typeof useMainWaiting>["waiting"];
+  ownAsks: readonly Interaction[];
+  count: number;
+  requestTodos?: ReadonlyMap<string, Todo>;
+  stepRollupSuppressed?: ReturnType<typeof suppressedStepRollups>;
+  settledTreeAgents?: ReadonlySet<DirectionAgent>;
+}, conversations: readonly Direction[] = []) {
   const counts = directionCounts(node);
-  const tasks = node?.tasks?.filter((task) => task.state === "needs_you") ?? [];
-  const todoIds = new Set(tasks.map((task) => task.id));
-  const agentIds = new Set(tasks.flatMap(taskAgents).map(agentRef));
+  const homeIds = new Set(conversations.map((home) => home.id));
   const directAsks = projectDirectWaiting(waiting, ownAsks).ownAsks;
+  const directAgents = new Set(directAsks.map(agentRef));
+  const ownAgentTasks = new Set<string>();
+  const waitingTaskIds = new Set<string>();
+  for (const row of waiting) {
+    if (row.kind === "task") waitingTaskIds.add(row.todo.id);
+    if (row.kind !== "task" && row.kind !== "agent") continue;
+    const asks = row.asks.filter(directUserInteraction);
+    for (const ask of asks) directAgents.add(agentRef(ask));
+    const taskId = row.kind === "task" ? row.todo.id : row.session.todo?.id;
+    if (asks.length && taskId) ownAgentTasks.add(taskId);
+  }
+  const agentRequestFor = (task: DirectionTask) => ownAgentTasks.has(task.id) ? "live" : treeTaskAgentRequest(task, directAgents, settledTreeAgents);
+  const requestHidden = (todo: Todo) => {
+    const supervisor = quietOwnerRequestSupervisor(todo);
+    return (heldForBriefing(todo) && !ownerDeliveryApproval(todo)) || !!(node && ownerRequestElsewhere(todo, node.id, true)) ||
+      !!(supervisor && supervisor !== node?.id && homeIds.has(supervisor));
+  };
+  const namedTasks = node?.tasks?.filter((task) => task.state === "needs_you") ?? [];
+  // Filtering named rows cannot consume the unlisted portion of the tree count.
+  const anonymous = Math.max(0, counts.needs_you - namedTasks.length);
+  const tasks = namedTasks.filter((task) => {
+    const todo = requestTodos?.get(task.id);
+    const agentRequest = agentRequestFor(task);
+    const ownTaskRequest = waitingTaskIds.has(task.id) ||
+      (todo && (hubNeedsYouSection(todo) === true || todo.needs || todo.ask_pending ||
+        taskAwaitsDecision(todo) || ownerDeliveryApproval(todo)));
+    const onlySettledAgent = agentRequest === "superseded" && !ownTaskRequest;
+    return !onlySettledAgent && !(todo && ((agentRequest !== "live" && requestHidden(todo)) ||
+      (!agentRequest && stepRollupSuppressed?.(todo, requestHidden, task))));
+  });
+  const named = Math.max(0, counts.needs_you - anonymous - (namedTasks.length - tasks.length));
+  const treeCount = anonymous + named;
+  if (counts.user_check && requestTodos) {
+    const checks = counts.user_check - treeDeliveryChecks(node?.tasks ?? [], requestTodos);
+    if (checks > 0) counts.user_check = checks;
+    else delete counts.user_check;
+  }
+  const mainTasks = new Map(tasks.map((task) => [task.id, task]));
+  const todoIds = new Set(mainTasks.keys());
+  const agentIds = new Set(tasks.flatMap(taskAgents).map(agentRef));
   // An older snapshot may have only a scalar; its anonymous requests can be the same ones as the tree's.
   if (!(waiting.length || directAsks.length)) {
-    return { ...counts, needs_you: Math.max(counts.needs_you, count) };
+    return { ...counts, needs_you: Math.max(treeCount, count) };
   }
 
   // The main tray gathers requests from across Assistant. Sidebar requests with their own conversation home appear there.
@@ -97,12 +169,35 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   const outsideTree = waiting.filter((item) => {
     if (item.kind === "task") {
       const asks = waitingAsks(item);
+      if (!asks.length && stepRollupSuppressed?.(item.todo, requestHidden)) return false;
+      const supervisor = !item.approvalElsewhere && (!heldForBriefing(item.todo) || ownerDeliveryApproval(item.todo)) &&
+        quietOwnerRequestSupervisor(item.todo);
+      if (supervisor) return !mainTasks.has(item.todo.id) && !homeIds.has(supervisor);
       return !todoIds.has(item.todo.id) && !(asks.length && asks.every((ask) => agentIds.has(agentRef(ask))));
     }
     if (item.kind === "agent") return !agentIds.has(agentRef(item.session)) && !todoIds.has(item.session.todo?.id ?? "");
     if (item.kind === "plan") return !conversations.some((home) => home.id === item.plan.conversation);
     return true;
   });
+  const requestsByParent = new Map<string, Set<string>>();
+  if (requestTodos && named >= tasks.length) {
+    for (const item of outsideTree) {
+      if (item.kind !== "task" || item.approvalElsewhere) continue;
+      const parentId = nearestTreeParent(item.todo, mainTasks, requestTodos);
+      if (!parentId) continue;
+      const steps = requestsByParent.get(parentId) ?? new Set<string>();
+      addRowRequests(item, steps);
+      requestsByParent.set(parentId, steps);
+    }
+  }
+  let sharedRollups = 0;
+  for (const [parentId, steps] of requestsByParent) {
+    const parentRow = mainTasks.get(parentId);
+    const parent = requestTodos?.get(parentId);
+    if (!steps.size || !parentRow || !parent || waitingTaskIds.has(parentId) || agentRequestFor(parentRow)) continue;
+    // One tree rollup can overlap several visible steps, but contributes just one to the count.
+    if (stepRollupSuppressed?.(parent, (step) => steps.has(step.id) || requestHidden(step), parentRow)) sharedRollups++;
+  }
   const remaining = outsideTree.length + directAsks.filter((ask) => !agentIds.has(agentRef(ask))).length;
-  return { ...counts, needs_you: tasks.length ? counts.needs_you + remaining : Math.max(counts.needs_you, remaining) };
+  return { ...counts, needs_you: namedTasks.length ? anonymous + (named - sharedRollups) + remaining : Math.max(anonymous, remaining) };
 }

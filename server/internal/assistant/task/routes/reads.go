@@ -5,6 +5,8 @@ package routes
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 
@@ -48,6 +50,7 @@ type listRow struct {
 	summary assistantwire.TaskSummary
 	title   string
 	notes   string
+	card    *assistantwire.WaitingCard
 }
 
 // ListSnapshot holds an immutable projected Core task list shared across filter, search, and cursor reads.
@@ -68,6 +71,19 @@ func (s *ListSnapshot) Add(summary assistantwire.TaskSummary, title, notes strin
 	s.rows = append(s.rows, listRow{summary: summary, title: title, notes: notes})
 }
 
+// AddCard gives the last task added its card: detail is its whole detail row, whose digest is the card's version, and
+// card the shorter one the card carries. A row that cannot be written gets none: its reader asks for its detail.
+func (s *ListSnapshot) AddCard(detail, card any) {
+	whole, err := json.Marshal(detail)
+	short, errShort := json.Marshal(card)
+	if err != nil || errShort != nil {
+		return
+	}
+	row, sum := &s.rows[len(s.rows)-1], sha256.Sum256(whole)
+	row.card = &assistantwire.WaitingCard{ID: row.summary.ID, Manager: row.summary.Manager,
+		Version: assistantwire.WaitingCardVersion(hex.EncodeToString(sum[:8])), Task: short}
+}
+
 // ServeListPage filters, paginates, and writes one HTTP page from a projected snapshot.
 func ServeListPage(w http.ResponseWriter, r *http.Request, page assistantwire.TaskPage, snapshot ListSnapshot) {
 	if page.OwnerRows() {
@@ -75,17 +91,22 @@ func ServeListPage(w http.ResponseWriter, r *http.Request, page assistantwire.Ta
 		w.Header().Set(assistantwire.TaskOwnerRowsHeader, "1")
 	}
 	tasks := make([]assistantwire.TaskSummary, 0, len(snapshot.rows))
+	var cards []assistantwire.WaitingCard
 	for _, row := range snapshot.rows {
 		if page.Shows(row.summary.Phase, row.title, row.notes) {
 			tasks = append(tasks, row.summary)
+			if row.card != nil && page.Cards() {
+				cards = append(cards, *row.card)
+			}
 		}
 	}
 	tasks, next := page.Slice(tasks, false)
-	List(w, r, assistantwire.TaskList{Tasks: tasks, Counts: snapshot.counts, NextCursor: next}, snapshot.revision)
+	List(w, r, assistantwire.WaitingCardList{TaskList: assistantwire.TaskList{Tasks: tasks, Counts: snapshot.counts, NextCursor: next},
+		Cards: assistantwire.CardsOf(tasks, cards)}, snapshot.revision)
 }
 
 // List writes the generated flat envelope and its page-specific validator.
-func List(w http.ResponseWriter, r *http.Request, result assistantwire.TaskList, revision string) {
+func List(w http.ResponseWriter, r *http.Request, result assistantwire.WaitingCardList, revision string) {
 	raw, err := json.Marshal(result)
 	if err != nil {
 		apierr.Write(w, http.StatusInternalServerError, err)

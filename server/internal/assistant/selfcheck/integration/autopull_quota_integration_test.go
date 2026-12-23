@@ -447,6 +447,11 @@ func TestAutopullQuotaOverrideBlockedTodoAndResetExpiry(t *testing.T) {
 				sid, _ := params["session_id"].(string)
 				for _, s := range sessions {
 					if s.SessionID == sid {
+						if sid == dirOverride {
+							// Quota planning sees the stale relay snapshot. The live session has
+							// already switched to relay-alt by the time the relay checks it.
+							s.Launcher, s.Model = "relay-alt", healthyModel
+						}
 						return json.Marshal(map[string]any{"ok": true, "session": s})
 					}
 				}

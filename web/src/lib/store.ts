@@ -46,16 +46,19 @@ import { nextLaunchExpiry, registerLaunchRowObserver, settledLaunches } from "./
 import type { AgentLaunch } from "./new-agent";
 import { isClosedForHistory, isSpacesSupported, makeSessionLookup, TODO_LIST_CLOSED_LIMIT, type SessionLookup, type Todo } from "./todos";
 import {
+  waitingCardRows,
   enrichDomainTaskRows,
   mergeDomainTodoRows,
   moduleFeatureEnabled,
   personalItemToTodo,
   strictClosedManagerIds,
+  TASK_CARDS_WAITING,
   taskDetailEnrichmentNeeded,
   taskDetailToTodoRow,
   taskDomainBackboneEnabled,
   taskSummaryToTodo,
   withLinkedAgents,
+  type WaitingCard,
   TASK_INCLUDE_OWNER_ROWS,
   TASK_OWNER_ROWS_HEADER,
   PERSONAL_TODOS_MODULE_FEATURE,
@@ -966,7 +969,7 @@ const hubListeners = new Map<string, Set<HubListener>>();
 // Private UI trees retain their original JSON for strict numeric/schema validation.
 const privateStreamListeners = new Set<(raw: string) => void>();
 const uiPlacementListeners = new Set<HubListener>();
-const socketListeners = new Set<(connected: boolean, code?: number) => void>();
+const socketListeners = new Set<(connected: boolean, code: number | undefined, heardAt: number) => void>();
 export function onPrivateUIStream(listener: (raw: string) => void) {
   privateStreamListeners.add(listener);
   return () => { privateStreamListeners.delete(listener); };
@@ -976,15 +979,16 @@ export function onUIPlacementMessage(listener: HubListener) {
   uiPlacementListeners.add(listener);
   return () => { uiPlacementListeners.delete(listener); };
 }
-/** Called at each hello (true) and when the socket goes down (false, with its close event's code when it closed). */
-export function onAppSocket(listener: (connected: boolean, code?: number) => void) {
+/** Called at each hello (true) and when the socket goes down (false, with its close event's code when it closed), and when the
+ *  hub was last heard on it (Date.now(); 0: never). */
+export function onAppSocket(listener: (connected: boolean, code: number | undefined, heardAt: number) => void) {
   socketListeners.add(listener);
   return () => { socketListeners.delete(listener); };
 }
 let receiptOwner: string | undefined;
 function socketChanged(connected: boolean, code?: number) {
   if (!connected) { authenticatedSocket = null; receiptOwner = undefined; }
-  socketListeners.forEach((listener) => listener(connected, code));
+  socketListeners.forEach((listener) => listener(connected, code, lastMessage));
 }
 /** A WebSocket open event or cached features cannot substitute for this connection's authenticated hello. */
 export function appSocketReady() { return authenticatedSocket !== null && authenticatedSocket === ws && socketToken === getToken() && isOpen(); }
@@ -2394,6 +2398,7 @@ async function readTodosLegacy(dedupe: boolean, kept: { etag: string } | null, o
 
 interface DomainTasksPage {
   tasks?: Parameters<typeof taskSummaryToTodo>[0][];
+  cards?: WaitingCard[];
   next_cursor?: string;
 }
 interface DomainPersonalPage {
@@ -2414,7 +2419,8 @@ const DOMAIN_DETAIL_REMEMBER_MS = 60_000;
 const DOMAIN_DETAIL_BUDGET_MS = 8_000;
 
 /**
- * Fetch the rich `GET /tasks/{id}` detail for the few waiting rows a narrow summary cannot classify or render. Each
+ * The rich rows of the waiting tasks a narrow summary cannot classify or render: from the cards the list brought, and
+ * where a hub sent none (#39368), from a `GET /tasks/{id}` detail for each of the first few. Each
  * read uses the strict canonical-first twin with the same pre-handler N-1 fallback as the cold lookup and the owning
  * manager header. Auth/login fences are captured per read so an answer from a previous credential is discarded.
  * Failures are swallowed per id and never thrown: the caller applies the conservative classification floor, and the
@@ -2422,10 +2428,11 @@ const DOMAIN_DETAIL_BUDGET_MS = 8_000;
  */
 async function enrichDomainWaitingRows(
   summaries: NonNullable<DomainTasksPage["tasks"]>,
+  cards: readonly WaitingCard[],
   owner: string,
 ): Promise<Map<string, Todo>> {
-  const candidates = summaries.filter(taskDetailEnrichmentNeeded).slice(0, DOMAIN_DETAIL_ENRICH_MAX);
-  const details = new Map<string, Todo>();
+  const details = waitingCardRows(summaries, cards);
+  const candidates = summaries.filter((s) => taskDetailEnrichmentNeeded(s) && !details.has(s.id)).slice(0, DOMAIN_DETAIL_ENRICH_MAX);
   if (!candidates.length) return details;
   const cache = domainDetailOwnerCache(owner);
   const now = Date.now();
@@ -2502,6 +2509,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
   const tasksHeaders: Record<string, string> = {};
 
   const activeTasks: NonNullable<DomainTasksPage["tasks"]> = [];
+  const cards: WaitingCard[] = [];
   let cursor: string | undefined;
   // Page the active domain to the whole open list the legacy `/todos` backbone carried (the Core route caps one
   // page at 200). A safety bound keeps a pathological cursor from looping; the closed window stays bounded below.
@@ -2511,7 +2519,7 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
     let pageHonored = false;
     try {
       pageBody = await api<DomainTasksPage>("/tasks", {
-        query: { filter: "active", limit: "200", include: TASK_INCLUDE_OWNER_ROWS, ...(cursor ? { cursor } : {}) },
+        query: { filter: "active", limit: "200", include: TASK_INCLUDE_OWNER_ROWS, cards: TASK_CARDS_WAITING, ...(cursor ? { cursor } : {}) },
         dedupe: page === 0 ? dedupe : false,
         headers: tasksHeaders,
         onResponse: (headers) => {
@@ -2532,16 +2540,18 @@ async function readTodosByDomains(dedupe: boolean, _kept: { etag: string } | nul
     // concerns and expired asks, so the complete legacy /todos ledger is the authoritative whole list.
     if (!pageHonored) return readTodosLegacy(dedupe, null, owner);
     if (Array.isArray(pageBody.tasks)) activeTasks.push(...pageBody.tasks);
+    if (Array.isArray(pageBody.cards)) cards.push(...pageBody.cards);
     cursor = pageBody.next_cursor;
     if (!cursor) break;
   }
 
   // The narrow active summaries lack the rich projections the Needs-you / To-verify trays and their decision cards
-  // consume (`ask`/`supervision`/`view`/`agents`/`origin`/`delivery`). Fetch details only for the small waiting slice
-  // (bounded concurrency/cap) and fold them over the summaries; failed reads keep a conservative classification floor.
+  // consume (`ask`/`supervision`/`view`/`agents`/`origin`/`delivery`). The list's cards bring them; an older hub sends
+  // none, and then details are fetched for the small waiting slice (bounded concurrency/cap) and folded over the
+  // summaries; failed reads keep a conservative classification floor.
   // This runs alongside the per-manager closed window and the module reads so the enrichment never serializes the
   // first paint behind up to 30 detail requests.
-  const detailsPromise = enrichDomainWaitingRows(activeTasks, owner);
+  const detailsPromise = enrichDomainWaitingRows(activeTasks, cards, owner);
 
   // The bounded closed window mirrors legacy `closed_limit=20`. The merged `/tasks` cursor is a cross-manager keyset
   // that a manager-stamped `loadOlderClosed(manager)` replay cannot use, so each owner's closed window is read directly

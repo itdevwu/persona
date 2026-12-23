@@ -49,7 +49,7 @@
       "maxLength": 131072,
       "description": "Standard base64 for at most 96 KiB decoded bytes."
     },
-    "Record": {
+    "StorageRecord": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -67,7 +67,7 @@
       "properties": {
         "key": {"$ref": "#/$defs/RecordKeyName"},
         "found": {"type": "boolean"},
-        "record": {"$ref": "#/$defs/Record"}
+        "record": {"$ref": "#/$defs/StorageRecord"}
       },
       "required": ["key", "found"]
     },
@@ -109,7 +109,7 @@
       "additionalProperties": false,
       "properties": {
         "high_seq": {"$ref": "#/$defs/RecordSequence"},
-        "records": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/Record"}},
+        "records": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/StorageRecord"}},
         "next_cursor": {"type": "string", "maxLength": 2048},
         "has_more": {"type": "boolean"}
       },

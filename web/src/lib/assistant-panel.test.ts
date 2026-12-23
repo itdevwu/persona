@@ -908,4 +908,37 @@ describe("unavailable providers in assistantPillView", () => {
       model: "Grok 4",
     });
   });
+
+  it("marks not_logged_in launchers from unavailable or auth_status while keeping gateway channels selectable and existing session display intact", () => {
+    const catalog: AssistantLaunchers = {
+      launchers: [
+        { name: "gw_claude", display_name: "Gateway Claude", agent: "claude", source: "persona" },
+        { name: "codex", display_name: "Codex", agent: "codex", auth_status: "not_logged_in" },
+      ],
+      unavailable: [
+        { name: "claude", display_name: "Claude Code", kind: "launcher", agent: "claude", code: "launcher_unhealthy", auth_status: "not_logged_in", reason: "Not signed in on box" },
+      ],
+    };
+    const projection = assistantPanel({ provider: "claude", model: "claude-sonnet-4-6", source: "own" }, catalog, listOf);
+    const nativeClaude = projection.providers.find((p) => p.id === "claude")!;
+    const nativeCodex = projection.providers.find((p) => p.id === "codex")!;
+    const gateway = projection.providers.find((p) => p.id === "gw_claude")!;
+
+    expect(nativeClaude.notLoggedIn).toBe(true);
+    expect(nativeClaude.unavailable).toBe("Not signed in on box");
+    // Current session's signed-out launcher preserves its model & effort list for display/inspection.
+    expect(nativeClaude.models?.length).toBeGreaterThan(0);
+    expect(nativeClaude.models?.some((m) => m.efforts.length > 0)).toBe(true);
+    expect(nativeCodex.notLoggedIn).toBe(true);
+    expect(nativeCodex.unavailable).toBe(t("lib-launcher-health.not_logged_in"));
+    expect(gateway.notLoggedIn).toBeUndefined();
+    expect(gateway.unavailable).toBeUndefined();
+    // Existing session display/readback stays intact while recommended excludes unavailable providers.
+    expect(projection.state.current).toMatchObject({ provider: "claude", model: "claude-sonnet-4-6" });
+    expect(projection.state.recommended).toEqual([]);
+
+    // For a conversation on another launcher, signed-out claude keeps models=null.
+    const otherProj = assistantPanel({ provider: "gw_claude", model: "claude-sonnet-4-6", source: "own" }, catalog, listOf);
+    expect(otherProj.providers.find((p) => p.id === "claude")?.models).toBeNull();
+  });
 });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockReason, initialLauncher, launcherBlock, NOT_IN_TERMINAL, usableFirst } from "./launcher-health";
+import { blockReason, initialLauncher, isLauncherNotLoggedIn, isUnavailableNotLoggedIn, launcherBlock, NOT_IN_TERMINAL, NOT_LOGGED_IN, usableFirst } from "./launcher-health";
 import { launcherBlockedReason, launcherErrorText } from "./machine-alerts";
 import type { Launcher } from "./types";
 
@@ -87,5 +87,20 @@ describe("usableFirst", () => {
     const list = [l("work_gw", { state: "blocked", kind: NOT_IN_TERMINAL }), l("claude", { state: "ok" }), l("team_gw", { state: "blocked", kind: "auth" }), l("slow", { state: "failing" })];
     expect(usableFirst(list).map((x) => x.name)).toEqual(["claude", "slow", "work_gw", "team_gw"]);
     expect(usableFirst([])).toEqual([]);
+  });
+
+  it("treats explicit not_logged_in launchers as non-usable while failing open when fields are absent", () => {
+    const signedOutByAuth: Launcher = { name: "claude", auth_status: NOT_LOGGED_IN };
+    const signedOutByHealth = l("codex", { state: NOT_LOGGED_IN });
+    const legacyUnknown = l("gw_claude");
+    expect(isLauncherNotLoggedIn(signedOutByAuth)).toBe(true);
+    expect(isLauncherNotLoggedIn(signedOutByHealth)).toBe(true);
+    expect(isLauncherNotLoggedIn(legacyUnknown)).toBe(false);
+    expect(isLauncherNotLoggedIn(undefined)).toBe(false);
+    expect(isUnavailableNotLoggedIn({ auth_status: NOT_LOGGED_IN })).toBe(true);
+    expect(isUnavailableNotLoggedIn({ code: NOT_LOGGED_IN })).toBe(true);
+    expect(isUnavailableNotLoggedIn({ code: "launcher_unhealthy" })).toBe(false);
+    expect(initialLauncher("claude", [signedOutByAuth, legacyUnknown])).toBe("gw_claude");
+    expect(usableFirst([signedOutByAuth, legacyUnknown, signedOutByHealth]).map((x) => x.name)).toEqual(["gw_claude", "claude", "codex"]);
   });
 });

@@ -262,14 +262,17 @@ nonisolated extension SDKTelemetry {
         o.experimental.enableUnhandledCPPExceptionsV2 = true
         // Frames are counted from the display's updates, not a CADisplayLink that wakes the main thread every frame.
         o.experimental.enableUIUpdateLinkFramesTracking = true
-        // Session replay (#36584), as the web app's: the whole session, every text and every image masked. The SDK masks
+        // Session replay (#36584) is off: each frame it took held the main thread for about 42 ms on the phone (TestFlight
+        // profiles, 2026-12-23), about a sixth of the main thread's time in late frames where profiled. Its masking stays
+        // set for when it returns.
+        // When on, as the web app's: the whole session, every text and every image masked. The SDK masks
         // UIKit's and SwiftUI's text and images and always web, PDF and video views; the views that draw their own text
         // are named here. Of a request to the app's own API it keeps the method, status, sizes and the headers
         // SDKEnvelope lists, never a body, and of any other request its timing. Each segment goes as one MessagePack
         // item (its event, its recording, its video) that SDKEnvelope rewrites; the recording's breadcrumbs come from
         // the scope, so they are scrubbed before the SDK keeps them (`beforeBreadcrumb`).
-        o.sessionReplay.sessionSampleRate = 1
-        o.sessionReplay.onErrorSampleRate = 1
+        o.sessionReplay.sessionSampleRate = 0
+        o.sessionReplay.onErrorSampleRate = 0
         o.sessionReplay.maskAllText = true
         o.sessionReplay.maskAllImages = true
         o.sessionReplay.maskedViewClasses = maskedViews

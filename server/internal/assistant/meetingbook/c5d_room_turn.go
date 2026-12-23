@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/turnerr"
 )
 
@@ -186,11 +187,35 @@ func (s *roomTurnEvidenceStore) addSources(run, recording, machine, session, msg
 	if ev == nil || ev.run != run || ev.machine != machine || ev.session != session || ev.delivery != roomTurnSent {
 		return
 	}
+	s.appendSourcesLocked(ev, sources)
+}
+
+// addCurrent sources binds a production tool result that is already scoped to one recording and one serialized room.
+// The newest sent turn is the current one; room scheduling permits only one in-flight ask, so this never merges an
+// older turn's tool output into a newer answer.
+func (s *roomTurnEvidenceStore) addCurrent(recording string, sources []RoomTurnSource) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var current *roomTurnEvidence
+	for _, ev := range s.turns {
+		if ev == nil || ev.recording != recording || ev.delivery != roomTurnSent {
+			continue
+		}
+		if current == nil || ev.sentAt.After(current.sentAt) {
+			current = ev
+		}
+	}
+	if current != nil {
+		s.appendSourcesLocked(current, sources)
+	}
+}
+
+func (s *roomTurnEvidenceStore) appendSourcesLocked(ev *roomTurnEvidence, sources []RoomTurnSource) {
 	for _, src := range sources {
 		if len(ev.sources) >= roomTurnSourcesMost {
 			return
 		}
-		if (src.Kind != "recording" && src.Kind != "project") || strings.TrimSpace(src.ID) == "" ||
+		if (src.Kind != recordingwire.KindRecording && src.Kind != recordingwire.KindProject) || strings.TrimSpace(src.ID) == "" ||
 			len(src.Kind) > 32 || len(src.ID) > 256 || len(src.Name) > 512 || len(src.When) > 128 {
 			continue
 		}
@@ -216,6 +241,24 @@ func (p *Ports) NoteVisibleRoomTurnSources(ctx context.Context, req RoomTurnRequ
 	}
 	p.roomTurns.addSources(RoomTurnRunFrom(ctx), req.DomainRef.RecordingID, req.Target.MachineID,
 		req.Target.SessionID, req.ClientMessageID, sources)
+}
+
+// NoteCurrentVisibleRoomTurnSources connects the existing production meeting_earlier result. The caller has already
+// applied material visibility filtering; no text inference or cross-turn source lookup happens here.
+func (p *Ports) NoteCurrentVisibleRoomTurnSources(recording string, sources []RoomTurnSource) {
+	if p == nil || recording == "" {
+		return
+	}
+	p.roomTurns.addCurrent(recording, sources)
+}
+
+// NoteCurrentMeetingSources adapts the existing production AskSource wire kind and records it on the current turn.
+func (p *Ports) NoteCurrentMeetingSources(recording string, sources []recordingwire.AskSource) {
+	out := make([]RoomTurnSource, 0, len(sources))
+	for _, src := range sources {
+		out = append(out, RoomTurnSource{Kind: src.Kind, ID: src.ID, Name: src.Name, When: src.When})
+	}
+	p.NoteCurrentVisibleRoomTurnSources(recording, out)
 }
 
 func (b *c5c2Backend) beginRoomSend(ctx context.Context, a C5c2Assistant, recording string, target SessionRef,
@@ -274,16 +317,7 @@ func (b *c5c2Backend) ReadRoomTurn(ctx context.Context, req RoomTurnRequest) (ou
 	}
 	roomOf, guestOf := adapter.deps.RoomOf, adapter.deps.GuestOf
 	if roomOf == nil || guestOf == nil {
-		// recordingHost already embeds the resident meeting-session Port, so production needs no additional root
-		// closure (and no second meeting book). Test adapters may inject either read directly.
-		binder, ok := a.(interface {
-			RoomOf(context.Context, string, string) (string, bool, error)
-			GuestOf(context.Context, string, string) ([]string, bool, error)
-		})
-		if !ok {
-			return RoomTurnResult{}, ErrHostPortUnavailable
-		}
-		roomOf, guestOf = binder.RoomOf, binder.GuestOf
+		return RoomTurnResult{}, ErrHostPortUnavailable
 	}
 	run := RoomTurnRunFrom(ctx)
 	if !b.boundTargetAllowed(ctx, a, req.DomainRef.RecordingID, BoundModeRoom, req.Target) {

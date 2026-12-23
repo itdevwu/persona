@@ -170,6 +170,7 @@ import UIKit
     @ObservationIgnored private var ready: Ready?
     @ObservationIgnored private var held: Set<String> = []
     @ObservationIgnored private var stream: ScreenVideoStream?
+    @ObservationIgnored private var streamGeneration: UInt64 = 0
     @ObservationIgnored private var opened: (Want, Ready)?
     @ObservationIgnored private var backoff: ScreenVideoBackoff
     /// How long video must stay up before a drop starts the waits from the first again.
@@ -177,8 +178,7 @@ import UIKit
     @ObservationIgnored private var shownSince: ContinuousClock.Instant?
     @ObservationIgnored private var retry: Task<Void, Never>?
     @ObservationIgnored private let layers = NSHashTable<AVSampleBufferDisplayLayer>.weakObjects()
-    @ObservationIgnored private let mailbox = ScreenVideoMailbox()
-    @ObservationIgnored private var latest: CVPixelBuffer?
+    @ObservationIgnored private(set) var latest: CVPixelBuffer?
     @ObservationIgnored private var tally = ScreenVideoTally()
     @ObservationIgnored private let path = NWPathMonitor()
     @ObservationIgnored private var budget: ScreenVideoBudget
@@ -272,6 +272,18 @@ import UIKit
         reconsider()
     }
 
+    /// The RFB pair ended. The next pair supplies its own route and flow budget.
+    func resetRoutes() {
+        rfb(nil)
+        route = nil
+        startedOn = nil
+        measured(nil, unavailable: nil)
+        udp = nil
+        udpOverhead = 0
+        udpScale = 1
+        rebudget()
+    }
+
     /// Video stops while any reason holds it (the small window shows the screen, the app is in the background) and
     /// comes back when none does, with no fallback said.
     func hold(_ reason: String, _ on: Bool) {
@@ -301,6 +313,7 @@ import UIKit
     }
 
     private func open(_ target: (Want, Ready)) {
+        streamGeneration &+= 1
         guard let t = transport(target.1) else {
             ended(.closed)
             return
@@ -312,7 +325,6 @@ import UIKit
         startedOn = route.map { UpdateMessage.Path($0.to) }
         let start = StartMessage(display: target.0.display, maxSize: Self.maxSize, fps: budget.fps, maxKbps: budget.maxKbps,
                                  codecs: ["hevc", "h264"], path: startedOn)
-        let mailbox = mailbox
         // The tiers (#6396), when this app has them: they start once the helper's hello says it has them too.
         let tiers = ScreenTiers.appSupported
             ? ScreenVideoTiers(.init(bias: bias, budget: tieredBudget, maxSize: Self.maxSize, link: route?.to,
@@ -320,40 +332,53 @@ import UIKit
             : nil
         tier = nil
         tierAt = nil
-        let s = ScreenVideoStream(transport: t, start: start, tiers: tiers) { [weak self] event in
+        let s = ScreenVideoStream(transport: t, start: start, tiers: tiers, onEvent: streamEvents(tiers: tiers))
+        stream = s
+        s.run()
+    }
+
+    /// Binds events and pending pictures to the stream that opened them.
+    func streamEvents(tiers: ScreenVideoTiers?) -> @Sendable (ScreenVideoStream.Event) -> Void {
+        let mailbox = ScreenVideoMailbox()
+        let generation = streamGeneration
+        let deliver: @Sendable (@escaping @MainActor @Sendable (ScreenVideoLink) -> Void) -> Void = { [weak self] update in
+            Task { @MainActor in
+                guard let self, self.streamGeneration == generation else { return }
+                update(self)
+            }
+        }
+        return { event in
             switch event {
             case let .picture(pb, ms):
                 // Newest picture wins: one hop to the main actor at a time, carrying whatever is newest then. A picture
                 // still waiting for the hop is replaced, never shown: the tiers count those (the screen can't keep up).
                 let hop = mailbox.put(pb, ms)
                 tiers?.shown(replaced: !hop, at: ScreenVideoStream.nowMicros)
-                if hop { Task { @MainActor in self?.takePicture() } }
+                if hop { deliver { $0.takePicture(from: mailbox) } }
             case let .hello(h):
-                Task { @MainActor in self?.hello(h) }
+                deliver { $0.hello(h) }
             case let .paused(why):
-                Task { @MainActor in self?.paused(why) }
+                deliver { $0.paused(why) }
             case .resumed:
                 break // the next picture shows video again
             case let .timing(t):
-                Task { @MainActor in self?.helperTiming(t) }
+                deliver { $0.helperTiming(t) }
             case let .tier(c):
-                Task { @MainActor in self?.tierChanged(c) }
+                deliver { $0.tierChanged(c) }
             case let .encoding(e):
-                Task { @MainActor in self?.encodingChanged(e) }
+                deliver { $0.encodingChanged(e) }
             case let .ended(why):
-                Task { @MainActor in self?.ended(why) }
+                deliver { $0.ended(why) }
             }
         }
-        stream = s
-        s.run()
     }
 
     /// Closes the stream from this side, with no fallback said.
     private func stop() {
+        streamGeneration &+= 1
         stream?.close()
         stream = nil
         opened = nil
-        _ = mailbox.take()
         show(false)
     }
 
@@ -374,7 +399,7 @@ import UIKit
         if let r = h.rect, r.count == 4 { rect = CGRect(x: r[0], y: r[1], width: r[2], height: r[3]) }
     }
 
-    private func takePicture() {
+    private func takePicture(from mailbox: ScreenVideoMailbox) {
         guard stream != nil, let (pb, ms) = mailbox.take() else { return }
         latest = pb
         tally.picture(decodeMs: ms, at: .now)
@@ -422,6 +447,7 @@ import UIKit
     }
 
     private func ended(_ why: ScreenVideoStream.Ending) {
+        streamGeneration &+= 1
         stream = nil
         opened = nil
         show(false)

@@ -135,6 +135,13 @@ type CheckedCall struct {
 	schema            map[string]any
 	Timeout           time.Duration `json:"-"`
 	continueOnRefusal bool
+	disableThinking   bool
+}
+
+// WithoutThinking asks the model to skip reasoning for this call only.
+func (c CheckedCall) WithoutThinking() CheckedCall {
+	c.disableThinking = true
+	return c
 }
 
 // WithContinueOnRefusal returns a copy of c that allows candidate failover after a content-policy refusal.
@@ -335,6 +342,7 @@ func (s *Component) attemptModel(ctx context.Context, client *ai.Client, c Check
 	p := c.P
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	req.DisableThinking = req.DisableThinking || c.disableThinking
 	req.CacheSystem = p.CacheSystem
 	req.System, req.Messages, req.MessageParts, req.MaxTokens = c.system, c.Turns, c.messageParts, p.MaxTokens
 	// Forward the optional sampling temperature as-is. The ai layer owns the

@@ -451,7 +451,7 @@ func (s *Service) canFastSettleDoneReport(ctx context.Context, machine, sid stri
 		return false
 	}
 	canon := s.canonical(machine)
-	if s.meetingTurnNow(canon, sid) {
+	if s.meetingHooks().TurnNow(canon, sid) {
 		return false
 	}
 	t, ok := s.taskOf(ctx, canon, sid)
@@ -659,7 +659,7 @@ func (s *Service) settleTurnReporting(ctx context.Context, machine, sid, unheard
 		return settleLater
 	}
 	defer left()
-	if s.meetingTurnNow(machine, sid) {
+	if s.meetingHooks().TurnNow(machine, sid) {
 		return settleRefused // a meeting's batch: never the task's progress, report or completion (meeting_turns.go)
 	}
 	if s.endHeld(ctx, machine, sid) {

@@ -90,6 +90,7 @@ func catalogKey(tools []proto.Tool) [sha256.Size]byte {
 			}
 		}
 		h.Write([]byte{flags})
+		text(string(tool.Access))
 	}
 	var key [sha256.Size]byte
 	h.Sum(key[:0])

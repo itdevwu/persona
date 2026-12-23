@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -1193,9 +1194,13 @@ func (c *Component) branchFeedItems(ctx context.Context, conversation string, id
 }
 
 // Routes registers the read-only session inspection routes.
-func (c *Component) Routes() {
-	c.host.Handle(assistantwire.RouteConversationBranch, c.handleGetConversationBranch)
-	c.host.Handle(assistantwire.RouteSessionContextDetail, c.contextDetail)
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the branch and context-detail routes through r. Production supplies the kernel-backed route port;
+// component tests keep using their Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle(assistantwire.RouteConversationBranch, c.handleGetConversationBranch)
+	r.Handle(assistantwire.RouteSessionContextDetail, c.contextDetail)
 }
 
 func (c *Component) handleGetConversationBranch(w http.ResponseWriter, r *http.Request) {

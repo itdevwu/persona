@@ -229,7 +229,7 @@ func (s *Service) writeDelayedDoneCreation(ctx context.Context, todoID, machine 
 		return false, err
 	}
 	s.todos.mu.Lock()
-	defer s.todos.unlockMutated()
+	defer s.todos.unlockMutated(append(released, todoID)...)
 	for _, oid := range released {
 		other := s.todos.todos[oid]
 		if other == nil {
@@ -315,7 +315,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 		s.todos.activeBySession[[2]string{machine, c.SessionID}] = target.ID
 		target.UpdatedAt = now
 		s.tasks.turns.rounds.Linked(target.ID, c, now, time.Time{}, source == "assistant_start") // a start's session has no turn before it
-		s.todos.gen.Add(1)
+		s.todos.touched(append(released, target.ID)...)
 		pending = append(pending, pendingAutoLink{todoID: target.ID, machineID: machine, sessionID: c.SessionID, title: c.Title,
 			cwd: c.Cwd, agent: c.Agent, startError: startError, source: source, via: via, linkedAt: now, run: run, released: released})
 	}
@@ -403,7 +403,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 							if s.todos.undoAutoLink(item, time.Now().UTC()) {
 								undone = true
 							}
-							s.todos.unlockMutated()
+							s.todos.unlockMutated(append(item.released, item.todoID)...)
 							s.todos.writing.Unlock()
 							continue // the move/unlink removed this pending link before it reached the store
 						}
@@ -425,7 +425,7 @@ func (s *Service) autoLinkTodos(machine string, sessions []proto.Session) bool {
 					if s.todos.undoAutoLink(item, time.Now().UTC()) {
 						undone = true
 					}
-					s.todos.unlockMutated()
+					s.todos.unlockMutated(append(item.released, item.todoID)...)
 					s.todos.writing.Unlock()
 				}
 				if undone {

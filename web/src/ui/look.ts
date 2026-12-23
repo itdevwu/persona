@@ -26,7 +26,9 @@ export type AccentPreset = (typeof ACCENT_PRESETS)[number];
 /** "Default" is the page's own blue (the web has one style, so the app's "Follow interface style" is this); "Match avatar" the persona's accent. */
 export type AccentChoice = "default" | "persona" | AccentPreset;
 /** Markdown highlighting is independent of the interface accent. Auto follows the active light/dark palette. */
-export type ReplyHighlight = "off" | "auto";
+/** Auto is Codex's Markdown colors; "accent" is one hue, the theme color's. Their values are styles.css's `--reply-highlight-*`. */
+export const REPLY_HIGHLIGHTS = ["off", "auto", "soft", "warm", "cool", "accent"] as const;
+export type ReplyHighlight = (typeof REPLY_HIGHLIGHTS)[number];
 
 /**
  * The app's values. Only the light-text bubbles keep their own ("System blue"'s is the page's default bubble, "Lark blue"'s Lark's):
@@ -193,8 +195,8 @@ export function accentChoice(): AccentChoice {
 /** Read the independent Markdown preference; migrate only the old accent-only opt-in once. */
 export function replyHighlight(): ReplyHighlight {
   const saved = read(REPLY_HIGHLIGHT_KEY);
-  if (saved === "off" || saved === "auto") return saved;
-  if (saved !== null) return "off";
+  // A palette this version doesn't know (a newer page saved it) shows as Off and stays saved.
+  if (saved !== null) return REPLY_HIGHLIGHTS.find((v) => v === saved) ?? "off";
   if (read(ACCENT_KEY) !== "reply-highlight") return "off";
   // The old value was a valid accent in the previous draft. Replace it with a real accent state and persist the migration.
   write(REPLY_HIGHLIGHT_KEY, "auto");
@@ -281,9 +283,9 @@ export function applyLook(doc: Document = document) {
   } else el?.remove();
   if (css) root.dataset.accent = choice;
   else delete root.dataset.accent;
-  const highlight = replyHighlight() === "auto" && !isSafeUiMode(doc.defaultView?.location.search ?? "");
-  if (highlight) root.dataset.replyHighlight = "auto";
-  else delete root.dataset.replyHighlight;
+  const highlight = replyHighlight();
+  if (highlight === "off" || isSafeUiMode(doc.defaultView?.location.search ?? "")) delete root.dataset.replyHighlight;
+  else root.dataset.replyHighlight = highlight;
   const size = textSize();
   if (size === DEFAULT_TEXT_SIZE) delete root.dataset.textSize;
   else root.dataset.textSize = size;
@@ -327,7 +329,7 @@ if (typeof window !== "undefined")
   });
 
 export function setReplyHighlight(value: ReplyHighlight) {
-  saveLook(REPLY_HIGHLIGHT_KEY, value === "off" ? "off" : "auto");
+  saveLook(REPLY_HIGHLIGHT_KEY, value);
 }
 
 /** The chosen persona's accent (Persona.tsx, each time the hub's list or the choice changes); null: it brings none. */

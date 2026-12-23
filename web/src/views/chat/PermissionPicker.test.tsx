@@ -593,3 +593,67 @@ it("closes an open thread menu when the device withdraws all permission choices"
   expect(rows()).toHaveLength(0);
   expect(requestPermissionPicker(`${s.machine_id}/${s.session_id}`)).toBe(false);
 });
+
+describe("a Persona conversation on Codex whose computer reports no permission choices (a node older than them)", () => {
+  // `permission_modes` left out, as such a node sends the row; [] is a newer node withdrawing its choices
+  const older = (over: Partial<Session> = {}) => ({ ...session, agent: "codex", permission_mode: "default", status: "idle", state: "idle", capabilities: { read: true, send: true }, ...over }) as Session;
+  let plan: PlanMode | undefined;
+  function Page({ s }: { s: Session }) {
+    plan = usePlanMode(s, true);
+    return <><PermissionPicker session={s} assistant /><SessionChangeStatus session={s} /></>;
+  }
+  const show = (s: Session) => act(() => root.render(<Page s={s} />));
+
+  it("still changes them, Plan mode included, and says nothing against it", async () => {
+    show(older());
+    expect(chip().disabled).toBe(false);
+    expect(chip().textContent).toBe(label("default"));
+    expect(host.querySelector("[data-session-change]")).toBeNull();
+    expect(plan?.on).toBe(false);
+    open();
+    expect(rows().map((r) => r.getAttribute("aria-checked"))).toEqual(["true", "false", "false", "false"]);
+    await act(async () => rows()[1].click());
+    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "acceptEdits" } }));
+  });
+
+  it("asks before Full access, as every other conversation does", async () => {
+    show(older());
+    open();
+    await act(async () => rows().at(-1)!.click());
+    expect(api).not.toHaveBeenCalled();
+    expect(panel().textContent).toContain(t("chat-sessiondialogs.bypass_confirm"));
+  });
+
+  it.each(["working", "needs_you"] as const)("changes them during a turn too (%s), and says it counts from the next one", async (state) => {
+    show(older({ status: "working", state }));
+    expect(chip().disabled).toBe(false);
+    expect(plan?.on).toBe(false);
+    open();
+    expect(rows()).toHaveLength(4);
+    expect(panel().textContent).toContain(t("chat-sessiondialogs.permission_next_turn"));
+    await act(async () => rows()[1].click());
+    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), expect.objectContaining({ json: { permission_mode: "acceptEdits" } }));
+  });
+
+  it("says nothing about the next turn between turns", () => {
+    show(older());
+    open();
+    expect(panel().textContent).not.toContain(t("chat-sessiondialogs.permission_next_turn"));
+  });
+
+  it("names a waiting level for the next message, as the model pill does", () => {
+    show(older({ model: "gpt-5.5", effort: "high", pending_effort: "low" }));
+    const line = host.querySelector("[data-session-change]")!.textContent!;
+    expect(line.split("\n")).toHaveLength(2);
+    expect(line.split("\n")[1].startsWith(t("chat-modelpill.current_and_next", { current: "", next: "" }).split("\n")[1].trimEnd())).toBe(true);
+  });
+
+  it("leaves a Codex Agent, and choices a newer node withdrew, without a change", () => {
+    for (const s of [older({ assistant: false }), older({ capabilities: { read: true, send: true, permission_modes: [] } as Session["capabilities"] })]) {
+      act(() => root.render(<><PermissionPicker session={s} assistant={s.assistant} /><SessionChangeStatus session={s} /></>));
+      expect(chip().disabled).toBe(true);
+      expect(chip().title).toBe(t("chat-sessiondialogs.permission_unavailable"));
+      expect(host.textContent).toContain(t("chat-sessiondialogs.permission_unavailable"));
+    }
+  });
+});

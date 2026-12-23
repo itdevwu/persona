@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // watchState is what the watchers remember between rounds (memory only: a restart starts quietly again).
@@ -267,7 +269,8 @@ func (a *app) followOrders(ctx context.Context, now time.Time) {
 }
 
 func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time) {
-	if !o.open() || now.Sub(o.At) > 30*24*time.Hour {
+	lateObservation := o.Status == "NOT_FOUND" && now.Sub(o.At) < 10*time.Minute
+	if (!o.open() && !lateObservation) || now.Sub(o.At) > 30*24*time.Hour {
 		return
 	}
 	st, err := a.queryAlgoOrder(ctx, o.Symbol, o.AlgoID, o.ClientID)
@@ -289,6 +292,7 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 	if st.AlgoStatus == o.Status && st.AlgoID == o.AlgoID {
 		return
 	}
+	lateFound := o.Status == "NOT_FOUND"
 	_ = a.ledger.update(func(s *ledgerState) error {
 		for i := range s.Placed {
 			p := &s.Placed[i]
@@ -298,6 +302,16 @@ func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time)
 		}
 		return nil
 	})
+	if lateFound {
+		title := fmt.Sprintf("%s %s 保护单已找到（状态 %s）", marketName(o.Market), o.Symbol, st.AlgoStatus)
+		body := fmt.Sprintf("算法单 #%d，类型 %s，触发价 %s，实际订单 %s。", st.AlgoID, st.OrderType, st.TriggerPrice, firstOf(st.ActualOrderID, "-"))
+		kind, tier, push := "order_filled", pluginkit.Tier("fyi"), "active"
+		if st.AlgoStatus == "CANCELED" || st.AlgoStatus == "EXPIRED" || st.AlgoStatus == "REJECTED" {
+			kind, tier = "order_rejected", pluginkit.Tier("action")
+		}
+		a.raise(event{Thread: "order:unknown:" + o.ClientID, Kind: kind, Tier: tier, Push: push, At: now, Title: title, Body: body})
+		return
+	}
 	if st.AlgoStatus == o.Status {
 		return
 	}
@@ -316,7 +330,7 @@ func (a *app) settleAlgoAbsent(o placedOrder, now time.Time) {
 		for i := range s.Placed {
 			p := &s.Placed[i]
 			if p.Algo && p.Symbol == o.Symbol && p.ClientID == o.ClientID && (p.Status == "UNKNOWN" || p.Status == "PENDING_SUBMIT") {
-				p.Status = "NOT_FOUND"
+				p.Status, p.At = "NOT_FOUND", now
 			}
 		}
 		return nil

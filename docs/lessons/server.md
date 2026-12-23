@@ -1,5 +1,19 @@
 # Lessons: hub / node and networking
 
+## A write to a long-closed to-do must name it (#39374)
+
+The superseded cutoffs (`server/internal/assistant/fleetstate/cutoff_index.go`) are kept between changes of the to-do
+book. After a change they read again only the to-dos that are open, closed within seven days, or named by a write since.
+What an older closed to-do adds is kept until a write names it.
+
+- Moving the book's generation is enough for a change the cutoffs do not read, such as a title or a stage.
+- A write that changes a to-do's Agent links, or closes, reopens, adds or removes it, goes through `indexTodoLocked`,
+  `touched(id)` or `unlockMutated(id)` with the book locked. Without ids, the next read walks the whole book once: that
+  is safe, and it is the old cost.
+- Leaving old to-dos out of the walk without keeping what they add is wrong. An old session's stale wait would then ask
+  for the owner again.
+- `TestCutoffsFollowWritersOfALongClosedTodo` runs the writers against a whole walk. Add a new writer there.
+
 ## Metered totals and confirmed attribution need separate checkpoints (#38369)
 
 A provenance lookup failure is missing evidence, not proof of an unknown or manual owner. Advancing persisted
@@ -1292,7 +1306,7 @@ A working inference base need not expose model discovery beneath it: DeepSeek do
 
 ## Gateway model metadata: read shapes, keep "none" apart from "unknown" (#8778)
 
-- **One gateway, several list shapes.** A gateway may answer `GET /v1/models` in Anthropic's paginated envelope whenever the request carries any `anthropic-*` header (discovery always sends `anthropic-version`), a Codex manifest when asked with `?client_version=`, and its own flat list otherwise. The envelope carries no thinking levels, so levels for such a gateway come only from its separate capability report. Read every field by shape and test each shape with synthetic fixtures; never branch on which gateway answered.
+- **One gateway, several list shapes.** A gateway may answer `GET /v1/models` in Anthropic's paginated envelope whenever the request carries any `anthropic-*` header (only Anthropic Messages discovery sends `anthropic-version`; Responses, Chat Completions and Codex discovery omit it so multi-protocol gateways such as NewAPI do not filter out OpenAI-only models), a Codex manifest when asked with `?client_version=`, and its own flat list otherwise. The envelope carries no thinking levels, so levels for such a gateway come only from its separate capability report. Read every field by shape and test each shape with synthetic fixtures; never branch on which gateway answered.
 - **An empty list is an answer.** `reasoning_levels: []`, `reasoning: false` or a capability status `unsupported` say the model takes no level, while a missing field says nothing. `efforts` alone cannot carry that difference (empty there has always meant "unknown, offer every level", and older clients still read it so), hence `no_effort`. Catalog enrichment must check it before filling levels, and a catalog default must be one of the levels the gateway reported, or saving refuses the model.
 - **`max_tokens` is not an output limit everywhere.** Some lists use it for the whole context; one that pairs it with `max_input_tokens` may fill both with stand-ins for a model it doesn't know, which the list can't tell apart from real values. Read only names that mean one thing (`max_output_tokens`, `max_completion_tokens`, `limit.output`).
 - **An extra request breaks request-counting tests.** Adding the capability report changed the calls and headers several existing tests counted or asserted per path; route the new path explicitly in fixtures instead of loosening the counts.

@@ -139,7 +139,7 @@ func (s *Service) limitFallbackStillStopped(ctx context.Context, machine, sid st
 
 // Initial admission and gateway retries require a stopped conversation.
 func (s *Service) limitFallbackEligible(ctx context.Context, machine, sid string, sess proto.Session) bool {
-	return !sess.Starting && sess.Status != proto.StatusWorking && !s.meetingTurnNow(machine, sid) &&
+	return !sess.Starting && sess.Status != proto.StatusWorking && !s.meetingHooks().TurnNow(machine, sid) &&
 		s.limitFallbackInScope(ctx, machine, sid, sess)
 }
 

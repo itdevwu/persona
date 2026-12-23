@@ -2,7 +2,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { recordPlanDecision, type TaskPlan } from "../../lib/feed";
 import { defaultManager } from "../../lib/manager-choice";
 import { getState, refreshTodos, reset } from "../../lib/store";
@@ -56,16 +56,31 @@ describe("conversation tasks", () => {
       await act(async () => root.render(createElement(ConversationTasksPanel, { sid, manager: defaultManager(), onClose: () => undefined })));
     }
 
-    it("keeps a quiet main-origin task in the main panel while another conversation supervises it", async () => {
+    it("keeps quiet task progress in Main and the decision in the current supervisor's panel (#34324)", async () => {
       const at = "2026-12-01T01:00:00Z";
       const handedOff = task("handed-off", {
         title: "Choose the launch date", origin: "main", quiet: true, created_at: at, updated_at: at,
-        supervision: { supervisor: "other", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
-        ask: { outcome: "decide", verdict: "Needs your decision", asked_at: at },
+        supervision: { supervisor: "other", state: "needs_user", reviews: [{ at, verdict: "needs_user" }],
+          progress: { kind: "progress", text: "Checked the release calendar", at } },
+        ask: { outcome: "decide", verdict: "Needs your decision", recommend: "Friday", asked_at: at },
         view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
       });
       await renderFor("main", [handedOff]);
-      expect(host.querySelector('[data-needs-row="task:handed-off"]')).not.toBeNull();
+      const progress = () => host.querySelectorAll('[data-conversation-task="handed-off"]');
+      const decision = () => host.querySelectorAll('[data-needs-row="task:handed-off"]');
+      expect(progress()).toHaveLength(1);
+      expect(progress()[0].textContent).toContain(handedOff.title);
+      expect(progress()[0].textContent).toContain("Checked the release calendar");
+      expect(decision()).toHaveLength(0);
+      expect(host.querySelector("[data-brief-row=accept], [data-decision-option]")).toBeNull();
+
+      await act(async () => renderFor("other", [handedOff]));
+      await act(() => vi.dynamicImportSettled());
+      expect(progress()).toHaveLength(0);
+      expect(decision()).toHaveLength(1);
+      expect(decision()[0].querySelector("[data-brief-recommend]")?.textContent).toContain("Friday");
+      const take = [...decision()[0].querySelectorAll("button")].find((button) => button.textContent?.trim() === t("assistant-brief.take"));
+      expect(take?.disabled).toBe(false);
     });
 
     it("does not show a task originated by another conversation while that conversation's supervisor holds it", async () => {

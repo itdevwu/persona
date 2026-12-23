@@ -33,6 +33,33 @@ export const TASK_INCLUDE_OWNER_ROWS = "owner_rows";
  */
 export const TASK_OWNER_ROWS_HEADER = "X-Persona-Tasks-Owner-Rows";
 
+/** The one value of `/tasks`'s `cards` parameter: the cards of the page's tasks that wait on the owner come with the
+ *  list (#39368). Matches `assistantwire.TaskCardsWaiting`; an older hub ignores it and sends none. */
+export const TASK_CARDS_WAITING = "waiting";
+
+/** One waiting task's card beside the list's summaries (`assistantwire.WaitingCard`). */
+export interface WaitingCard {
+  id: string;
+  manager?: string;
+  /** Changes whenever something of the task's detail does. */
+  version: string;
+  /** The detail's `task`, its long parts cut as `/todos?fields=list` cuts them. */
+  task: TaskDetailRow;
+}
+
+/** The rich rows the cards give, by task: what a detail read gives, less the long parts. `card_version` tells a card on
+ *  screen when its own detail is worth another read. */
+export function waitingCardRows(summaries: readonly TaskSummary[], cards: readonly WaitingCard[]): Map<string, Todo> {
+  const byTask = new Map(cards.map((card) => [`${card.manager ?? ""}/${card.id}`, card]));
+  const rows = new Map<string, Todo>();
+  for (const summary of summaries) {
+    const card = byTask.get(`${summary.manager ?? ""}/${summary.id}`);
+    const row = card && taskDetailToTodoRow({ ...card.task, manager: summary.manager });
+    if (card && row) rows.set(summary.id, { ...row, card_version: card.version });
+  }
+  return rows;
+}
+
 /** Structural roster shape the closed-window fan-out needs (kept structural to avoid a type cycle). */
 export interface StrictClosedRoster {
   default?: string;

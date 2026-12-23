@@ -227,7 +227,7 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 			return d.closeArchiveMember(ctx, key, change)
 		}
 	}
-	if d.sets != HubSet && d.probationOverlay.isWritable(key) {
+	if d.sets != HubSet && d.probationOverlay.isWritable(key) && !HealthSettingProtected(key) {
 		raw, err := marshalSettingJSONB(key, v)
 		if err != nil {
 			return err
@@ -249,16 +249,22 @@ func (d *DB) PutSetting(ctx context.Context, key string, v any) error {
 		return err
 	}
 	if !isHubKey(key) {
-		if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
+		if l := d.writerLease.Load(); (l != nil || d.healthAuthority.required.Load()) && d.sets != HubSet {
 			if key == ManagerWriterLeaseKey {
 				return ErrWriterLeaseLost
 			}
 			return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+				if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+					return err
+				}
 				if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 					return err
 				}
 				return put(tx)
 			})
+		}
+		if HealthSettingProtected(key) && d.healthAuthority.required.Load() {
+			return ErrWriterLeaseLost
 		}
 		return put(d.pool)
 	}
@@ -310,8 +316,10 @@ func (d *DB) UpdateSetting(ctx context.Context, key string, edit func(json.RawMe
 	if isHubKey(key) {
 		return nil, fmt.Errorf("update setting: %s is a hub key", key)
 	}
-	if saved, handled, err := d.overlayUpdateSetting(ctx, key, edit); handled {
-		return saved, err
+	if !HealthSettingProtected(key) {
+		if saved, handled, err := d.overlayUpdateSetting(ctx, key, edit); handled {
+			return saved, err
+		}
 	}
 	var saved json.RawMessage
 	err := pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
@@ -328,6 +336,9 @@ func (d *DB) UpdateSetting(ctx context.Context, key string, edit func(json.RawMe
 func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit func(json.RawMessage) (json.RawMessage, error)) (json.RawMessage, error) {
 	if isHubKey(key) {
 		return nil, fmt.Errorf("update setting: %s is a hub key", key)
+	}
+	if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+		return nil, err
 	}
 	if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
 		if key == ManagerWriterLeaseKey {
@@ -384,7 +395,7 @@ func (d *DB) updateSettingTx(ctx context.Context, tx pgx.Tx, key string, edit fu
 // categories it sets, the launchers and what it replaced together, docs/assistant/model-profiles.md). Only keys of this
 // database's own: a hub key, kept for an older hub too, goes through PutSetting.
 func (d *DB) PutSettings(ctx context.Context, values map[string]any) error {
-	if d.sets != HubSet && d.probationOverlay.active.Load() {
+	if d.sets != HubSet && d.probationOverlay.active.Load() && !slices.ContainsFunc(slices.Collect(maps.Keys(values)), HealthSettingProtected) {
 		keys, raws, err := encodeSettings(values)
 		if err != nil {
 			return err
@@ -400,6 +411,9 @@ func (d *DB) PutSettings(ctx context.Context, values map[string]any) error {
 func (d *DB) PutSettingsTx(ctx context.Context, tx pgx.Tx, values map[string]any) error {
 	keys, raws, err := encodeSettings(values)
 	if err != nil {
+		return err
+	}
+	if err := d.guardSharedHealthSettings(ctx, tx, keys...); err != nil {
 		return err
 	}
 	if l := d.writerLease.Load(); l != nil && d.sets != HubSet {
@@ -457,7 +471,7 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 		if key == ManagerWriterLeaseKey {
 			return false, ErrWriterLeaseLost
 		}
-		if found, handled, err := d.overlayTakeSetting(ctx, key, out); handled {
+		if found, handled, err := d.overlayTakeSetting(ctx, key, out); handled && !HealthSettingProtected(key) {
 			return found, err
 		}
 	}
@@ -472,6 +486,9 @@ func (d *DB) TakeSetting(ctx context.Context, key string, out any) (bool, error)
 	take := func(shared bool) error {
 		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
 			if !isHubKey(key) && d.sets != HubSet {
+				if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+					return err
+				}
 				if l := d.writerLease.Load(); l != nil {
 					if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 						return err
@@ -522,8 +539,10 @@ func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, val
 	if err != nil {
 		return false, err
 	}
-	if ok, handled, err := d.overlayCompareSetting(ctx, key, revision, raw); handled {
-		return ok, err
+	if !HealthSettingProtected(key) {
+		if ok, handled, err := d.overlayCompareSetting(ctx, key, revision, raw); handled {
+			return ok, err
+		}
 	}
 	l := d.writerLease.Load()
 	checkLease := l != nil && d.sets != HubSet && !isHubKey(key)
@@ -532,6 +551,9 @@ func (d *DB) CompareSetting(ctx context.Context, key string, revision int64, val
 	}
 	var ok bool
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+			return err
+		}
 		if checkLease {
 			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 				return err
@@ -656,13 +678,18 @@ func (d *DB) CompareSettingRevision(ctx context.Context, key string, expectedRev
 	if err != nil {
 		return 0, false, err
 	}
-	if rev, ok, handled, err := d.overlayCompareSettingRevision(ctx, key, expectedRev, raw); handled {
-		return rev, ok, err
+	if !HealthSettingProtected(key) {
+		if rev, ok, handled, err := d.overlayCompareSettingRevision(ctx, key, expectedRev, raw); handled {
+			return rev, ok, err
+		}
 	}
-	if l := d.writerLease.Load(); l != nil || settingmap.Split(d.settingsTable(), key) {
+	if l := d.writerLease.Load(); l != nil || settingmap.Split(d.settingsTable(), key) || d.healthAuthority.required.Load() {
 		var rev int64
 		var ok bool
 		err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+				return err
+			}
 			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 				return err
 			}
@@ -729,7 +756,10 @@ func (d *DB) settingsRevisionTransaction(ctx context.Context, expected map[strin
 			raws[i] = raw
 		}
 	}
-	if before == nil && after == nil {
+	if before == nil && after == nil && !slices.ContainsFunc(keys, func(key string) bool {
+		_, writes := values[key]
+		return writes && HealthSettingProtected(key)
+	}) {
 		if overlayRevs, ok, handled, oerr := d.overlayCompareSettingsRevisions(ctx, expected, keys, raws); handled {
 			return overlayRevs, ok, oerr
 		}
@@ -750,6 +780,12 @@ func (d *DB) settingsRevisionTransaction(ctx context.Context, expected map[strin
 			if _, err := tx.Exec(ctx, `LOCK TABLE `+table+` IN EXCLUSIVE MODE`); err != nil {
 				return err
 			}
+		}
+		if err := d.guardSharedHealthSettings(ctx, tx, slices.DeleteFunc(slices.Clone(keys), func(key string) bool {
+			_, writes := values[key]
+			return !writes
+		})...); err != nil {
+			return err
 		}
 		if err := d.checkWriterLeaseTx(ctx, tx, lease); err != nil {
 			return err
@@ -859,7 +895,7 @@ func compareSetting(ctx context.Context, q pgx.Tx, table, key string, revision i
 // PutSettingIfUnset migrates a legacy client preference without overwriting a
 // concurrent explicit choice. The unique key arbitrates across manager processes.
 func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error {
-	if d.sets != HubSet && !isHubKey(key) && d.probationOverlay.isWritable(key) {
+	if d.sets != HubSet && !isHubKey(key) && d.probationOverlay.isWritable(key) && !HealthSettingProtected(key) {
 		raw, err := marshalSettingJSONB(key, value)
 		if err != nil {
 			return err
@@ -876,11 +912,14 @@ func (d *DB) PutSettingIfUnset(ctx context.Context, key string, value any) error
 	if err != nil {
 		return err
 	}
-	if l := d.writerLease.Load(); l != nil && d.sets != HubSet && !isHubKey(key) {
+	if l := d.writerLease.Load(); (l != nil || d.healthAuthority.required.Load()) && d.sets != HubSet && !isHubKey(key) {
 		if key == ManagerWriterLeaseKey {
 			return ErrWriterLeaseLost
 		}
 		return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+			if err := d.guardSharedHealthSettings(ctx, tx, key); err != nil {
+				return err
+			}
 			if err := d.checkWriterLeaseTx(ctx, tx, l); err != nil {
 				return err
 			}

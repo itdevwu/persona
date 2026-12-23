@@ -93,7 +93,7 @@ func (s *Service) feishuMirror(ctx context.Context, machine, session string) {
 	s.feishuMirrorChecked(ctx, machine, session, false)
 }
 func (s *Service) feishuMirrorChecked(ctx context.Context, machine, session string, quietCleared bool) {
-	if s.justMeNow(machine, session) {
+	if s.meetingHooks().JustMeNow(machine, session) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)

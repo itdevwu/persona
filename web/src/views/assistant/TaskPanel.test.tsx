@@ -607,6 +607,12 @@ describe("task panel dispatch feedback (#7552)", () => {
     expect(glanceState()).toBe("starting");
   });
 
+  it("does not claim a task put off to Someday is starting, though it keeps its plan", async () => {
+    const todo = emptyTask("someday-task", { plan_id: "example-plan", phase: "idle" });
+    await open({ kind: "task", todo: todo.id }, todo, []);
+    expectNeutral();
+  });
+
   it("drops the pending explanation when a takeover plan is dismissed", async () => {
     const todo = emptyTask("dismissed-takeover");
     const plan = planFor(todo, "started");

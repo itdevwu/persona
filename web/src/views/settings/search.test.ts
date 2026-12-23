@@ -153,6 +153,13 @@ describe("the settings search's index", () => {
     }
   });
 
+  it.each(languages)("finds Reply highlighting by its name and by each palette's in $lang", ({ t, searchSettings }) => {
+    for (const key of ["", "_off", "_auto", "_soft", "_warm", "_cool", "_accent"]) {
+      const query = t(`ui-look.reply_highlight${key}`);
+      expect(searchSettings(query).groups, query).toContainEqual(expect.objectContaining({ tab: "appearance", anchor: "reply-highlight" }));
+    }
+  });
+
   it("reads the pages' row labels (the scan finds what it should)", () => {
     expect(labels).toEqual(expect.arrayContaining([
       "settings-assistantsettings.timezone", "settings-triagesettings.auto_continue", "settings-notifications.quiet",

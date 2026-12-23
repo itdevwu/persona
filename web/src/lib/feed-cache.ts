@@ -319,9 +319,20 @@ function feedCacheStarts(items: Item[], maxItems: number): number[] {
 
 export type FeedItemCleaner = (items: Item[]) => Item[] | null;
 
-function cleanCacheItems(items: Item[]): Item[] | null {
+// The cached copy of an item, kept with the item while it lives, and a copy's size, with the copy. A chat at work is
+// saved every second, and copying and measuring all of it each time held the page longer the longer the chat was
+// (docs/lessons/web.md, "Saving a chat copies what is new"). Items and their copies are never written to.
+const copies = new WeakMap<Item, Item>();
+const copyBytes = new WeakMap<Item, number>();
+
+/** The items as they are cached: without private refusal fields and image bodies. Null when one cannot be written. */
+export function cleanCacheItems(items: Item[]): Item[] | null {
   try {
-    return JSON.parse(JSON.stringify(items.map(publicRefusalItem), withoutImageBodies)) as Item[];
+    return items.map((item) => {
+      let copy = copies.get(item);
+      if (!copy) copies.set(item, copy = JSON.parse(JSON.stringify(publicRefusalItem(item), withoutImageBodies)) as Item);
+      return copy;
+    });
   } catch {
     return null;
   }
@@ -457,21 +468,33 @@ export function discardMemoryPage(scope: string | null, mid: string, sid: string
   }
 }
 
-/** Estimated UTF-16 bytes of a page, or -1 once it passes the per-session budget. */
-function memoryBytesOf(page: FeedCache): number {
-  let remaining = FEED_CACHE_MAX_SESSION_BYTES;
+/** Estimated UTF-16 bytes of `value`: Infinity past the per-session budget or when it is nested too deep. */
+function bytesOf(value: unknown, depth: number): number {
+  let bytes = 0;
   function walk(value: unknown, depth: number): boolean {
-    remaining -= 16 + (typeof value === "string" ? value.length * 2 : 0);
-    if (remaining < 0 || depth > 32) return false;
+    bytes += 16 + (typeof value === "string" ? value.length * 2 : 0);
+    if (bytes > FEED_CACHE_MAX_SESSION_BYTES || depth > 32) return false;
     if (value && typeof value === "object") {
       for (const name in value) {
-        remaining -= 2 * name.length;
+        bytes += 2 * name.length;
         if (!walk((value as Record<string, unknown>)[name], depth + 1)) return false;
       }
     }
     return true;
   }
-  return walk(page, 0) ? FEED_CACHE_MAX_SESSION_BYTES - remaining : -1;
+  return walk(value, depth) ? bytes : Infinity;
+}
+
+/** Estimated UTF-16 bytes of a page of copies, or -1 once it passes the per-session budget. */
+function memoryBytesOf(page: FeedCache): number {
+  let bytes = bytesOf({ ...page, items: [] }, 0);
+  for (let i = page.items.length - 1; i >= 0 && bytes <= FEED_CACHE_MAX_SESSION_BYTES; i--) {
+    const item = page.items[i];
+    let size = copyBytes.get(item);
+    if (size === undefined) copyBytes.set(item, size = bytesOf(item, 2));
+    bytes += size + 2 * String(i).length;
+  }
+  return bytes <= FEED_CACHE_MAX_SESSION_BYTES ? bytes : -1;
 }
 
 /** LRU by page count and by aggregate bytes; the newest page always stays. */

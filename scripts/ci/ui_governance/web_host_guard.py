@@ -196,7 +196,7 @@ def host_config(config, catalog):
 
 
 @contextmanager
-def parser(compiler=TYPESCRIPT, version="", config=None):
+def parser(compiler=TYPESCRIPT, version="", config=None, *, timeout_seconds=120):
     """One trusted TypeScript process for both trees; never execute code from either tree."""
     if config is None:
         catalog = slots.local()
@@ -220,7 +220,7 @@ def parser(compiler=TYPESCRIPT, version="", config=None):
                 raise ValueError(result["error"])
             return result["files"][path]
 
-        timeout = Timer(120, process.kill)
+        timeout = Timer(timeout_seconds, process.kill)
         timeout.start()
         try:
             yield parse

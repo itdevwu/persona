@@ -310,7 +310,7 @@ func (s *Service) resolveInteractionSessionTitleCached(ix proto.Interaction) pro
 		ix.SessionTitle = cleaned
 		return ix
 	}
-	if ix.Private || s.justMeNow(ix.MachineID, ix.SessionID) {
+	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix
 	}
 	sess, hasSess := s.lookupNodeSession(ix.MachineID, ix.SessionID)
@@ -399,7 +399,7 @@ func (s *Service) resolveInteractionSessionTitleCore(ctx context.Context, ix pro
 		ix.SessionTitle = cleaned
 		return ix, false
 	}
-	if ix.Private || s.justMeNow(ix.MachineID, ix.SessionID) {
+	if ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) {
 		return ix, true
 	}
 	sess, hasSess := s.lookupNodeSession(ix.MachineID, ix.SessionID)

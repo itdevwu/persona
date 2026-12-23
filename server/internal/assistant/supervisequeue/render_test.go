@@ -205,3 +205,57 @@ func TestGoldenBackgroundSupervisorFresh(t *testing.T) {
 		t.Fatalf("the round's message:\n%s\n--- want ---\n%s", got, w)
 	}
 }
+
+// What a leader reads of the cards handed to it, and what the main conversation reads of the leader's escalation.
+func TestGoldenSuperviseAsk(t *testing.T) {
+	got := prompts.RenderSupervise(prompts.Supervise{Leader: true, Asked: true, AskMinutes: 5,
+		Entries: []prompts.SuperviseEntry{{ID: "todo_1", Title: "修登录崩溃", Kind: "ask", DoneWhen: []string{"PR 合并到 main"},
+			Machine: "box", Session: "a1b2c3d4", Last: "改好了，要推到远端",
+			Asks: []prompts.SuperviseAsk{
+				{ID: "ix_1", Kind: proto.IxQuestion, Machine: "box", Session: "a1b2c3d4", Text: "- 用哪个分支？（选项：main / feat/x）"},
+				{ID: "ix_2", Kind: proto.IxPermission, Machine: "box", Session: "e5f6a7b8", Text: "允许运行 Bash：git push", Raised: true}},
+			Decisions: "- 用哪个分支？→ feat/x（用户在卡片上选的）"}}})
+	golden(t, "supervise.ask", got)
+	for _, fact := range []string{"Question routing: timeout_minutes=5", "signal=ask", "interaction_id=ix_1", "用哪个分支？", "machine=box", "session_id=a1b2c3d4"} {
+		if !strings.Contains(got, fact) {
+			t.Errorf("supervision payload lacks fact %q:\n%s", fact, got)
+		}
+	}
+	escalated := prompts.RenderSupervise(prompts.Supervise{Escalated: true,
+		Entries: []prompts.SuperviseEntry{{ID: "todo_1", Title: "修登录崩溃", Kind: "escalated", Detail: "要推到远端分支，需要你同意",
+			Recommend: "允许", Asks: []prompts.SuperviseAsk{{ID: "ix_2", Kind: proto.IxPermission, Machine: "box", Session: "e5f6a7b8",
+				Text: "允许运行 Bash：git push"}}}}})
+	golden(t, "supervise.ask_escalated", escalated)
+	if !strings.Contains(escalated, "signal=escalated") || !strings.Contains(escalated, "要推到远端分支") {
+		t.Errorf("escalated payload lacks task facts:\n%s", escalated)
+	}
+}
+
+func TestGoldenSuperviseDecisionAgentReply(t *testing.T) {
+	for _, language := range []struct{ locale, name string }{
+		{"en", "English"}, {"zh-Hans", ""}, {"ja", "Japanese"},
+	} {
+		t.Run(language.locale, func(t *testing.T) {
+			golden(t, "supervise.agent_reply."+language.locale, prompts.RenderSupervise(prompts.Supervise{
+				Entries: []prompts.SuperviseEntry{{ID: "todo_example", Title: "Example task", Kind: "decision_reply",
+					AgentReply: &prompts.DecisionAgentReply{Language: language.name,
+						Machine: "box", Session: "agent-session"}}},
+			}))
+		})
+	}
+}
+
+func TestGoldenP1SuperviseLeaderStuck(t *testing.T) {
+	golden(t, "supervise.leader_stuck", prompts.RenderSupervise(prompts.Supervise{LeaderStuck: true, Entries: []prompts.SuperviseEntry{{
+		ID: "todo_1", Title: "平板布局", Kind: "leader_stuck", Detail: "基建 · 卡住了，停着没做完：平板布局"}}}))
+}
+
+func TestGoldenBackgroundSupervisorDigest(t *testing.T) {
+	golden(t, "supervise.background", prompts.RenderSupervise(prompts.Supervise{Leader: true, Background: true, Asked: true, AskMinutes: 5,
+		Entries: SortEntries([]prompts.SuperviseEntry{
+			{ID: "t1", Title: "修登录崩溃", Kind: "review", Machine: "Mac", Session: "a1b2c3d4", DoneWhen: []string{"PR 合并到 main"}, Last: "做完了，PR 已合并"},
+			{ID: "t2", Title: "补测试", Kind: "ask", Asks: []prompts.SuperviseAsk{{ID: "ix1", Kind: proto.IxQuestion, Machine: "Mac", Session: "b2c3d4e5", Text: "用哪个分支？"}}},
+		})}))
+	golden(t, "supervise.background_escalated", prompts.RenderSupervise(prompts.Supervise{Escalated: true, BackgroundEscalated: true, Entries: []prompts.SuperviseEntry{
+		{ID: "t1", Title: "修登录崩溃", Kind: "escalated", Background: true, Detail: "要不要顺手改 iPhone 横屏", Recommend: "先只修 iPad"}}}))
+}

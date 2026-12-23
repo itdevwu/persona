@@ -3,6 +3,7 @@
   "permission_workspace_detail": "访问范围受工作区限制，部分操作需要审批。",
   "permission_unknown": "权限未确认",
   "permission_unavailable": "此会话暂不支持修改权限。",
+  "permission_next_turn": "更改将于下一轮生效，不会中断当前回复。",
   "permission_retry": "重新选择以重试",
   "permission_checking": "正在等待确认：{target}",
   "permission_wait": "仍是{current}，本轮结束后切换至{target}。",

@@ -6,6 +6,7 @@ import { t } from "../../i18n";
 import { ApiError, errorText } from "../../lib/api";
 import { runsAssistant, type AssistantLauncher } from "../../lib/assistant-chat";
 import { canonicalLauncher } from "../../lib/assistant-models";
+import { isLauncherNotLoggedIn, isUnavailableNotLoggedIn } from "../../lib/launcher-health";
 import {
   LAUNCHER_DEFAULT_MODEL_ID,
   launcherModels,
@@ -13,6 +14,7 @@ import {
   modelName,
   type LauncherDefault,
   type LauncherModels,
+  type UnavailableLauncher,
 } from "../../lib/launcher-models";
 import { defaultKnown, defaultManager } from "../../lib/manager-choice";
 import { providerTitle } from "../../lib/provider-names";
@@ -115,6 +117,7 @@ export function HealthDispatchDialog({
   const [savedDispatch, setSavedDispatch] = useState<TrackDispatchDefaults | null>(() => track.config?.dispatch ?? null);
   const [draft, setDraft] = useState<DraftDispatch>(() => toDraft(track.config?.dispatch));
   const [launchers, setLaunchers] = useState<AssistantLauncher[]>([]);
+  const [signedOutLaunchers, setSignedOutLaunchers] = useState<UnavailableLauncher[]>([]);
   const [globalDef, setGlobalDef] = useState<LauncherDefault | null>(null);
   const [loadingLaunchers, setLoadingLaunchers] = useState(false);
   const [catalogError, setCatalogError] = useState("");
@@ -165,6 +168,7 @@ export function HealthDispatchDialog({
   useEffect(() => {
     if (!open || !mid) {
       setLaunchers([]);
+      setSignedOutLaunchers([]);
       setGlobalDef(null);
       setLoadingLaunchers(false);
       return;
@@ -179,16 +183,21 @@ export function HealthDispatchDialog({
         const allowed = (res.launchers ?? []).filter(
           (l) => runsAssistant(l) && !isExternalLauncher(l.name, l.source),
         );
+        const signedOut = (res.unavailable ?? []).filter(
+          (u) => isUnavailableNotLoggedIn(u) && !isExternalLauncher(u.name) && !allowed.some((l) => l.name === u.name),
+        );
         setLaunchers(allowed);
+        setSignedOutLaunchers(signedOut);
         setGlobalDef(res.default ?? null);
-        // When following global default, preselect a valid launcher in the form for convenience without saving it yet.
+        // When following global default, preselect a valid signed-in launcher in the form for convenience without saving it yet.
         setDraft((prev) => {
           if (prev.launcher || prev.runtime || prev.channel) return prev;
+          const usable = allowed.filter((l) => !isLauncherNotLoggedIn(l));
           const defProvider = res.default?.provider?.trim() || "";
-          const defMatch = allowed.find(
+          const defMatch = usable.find(
             (l) => l.name === defProvider || canonicalLauncher(l.name) === canonicalLauncher(defProvider),
           );
-          const pick = defMatch?.name ?? allowed[0]?.name ?? "";
+          const pick = defMatch?.name ?? usable[0]?.name ?? "";
           return pick ? { ...prev, launcher: pick } : prev;
         });
       })
@@ -323,11 +332,15 @@ export function HealthDispatchDialog({
     }
   };
 
-  const launcherListed = Boolean(activeLauncher) && launchers.some((l) => l.name === activeLauncher);
+  const launcherListed = Boolean(activeLauncher) && (launchers.some((l) => l.name === activeLauncher) || signedOutLaunchers.some((u) => u.name === activeLauncher));
+  const activeSignedOut = Boolean(activeLauncher) && (
+    launchers.some((l) => l.name === activeLauncher && isLauncherNotLoggedIn(l)) ||
+    signedOutLaunchers.some((u) => u.name === activeLauncher)
+  );
   const modelListed = !draft.model || selectableModels.some((m) => m.id === draft.model);
   const effortListed = !draft.effort || supportedEfforts.includes(draft.effort);
   const showEffortField = supportedEfforts.length > 0 || Boolean(draft.effort);
-  const canSave = !busy && Boolean(buildHealthDispatchPayload(draft));
+  const canSave = !busy && !activeSignedOut && Boolean(buildHealthDispatchPayload(draft));
 
   return (
     <Dialog
@@ -410,9 +423,17 @@ export function HealthDispatchDialog({
                   {providerTitle({ name: canonicalLauncher(activeLauncher) })}
                 </option>
               )}
-              {launchers.map((l) => (
-                <option key={l.name} value={l.name}>
-                  {providerTitle(l)}
+              {launchers.map((l) => {
+                const signedOut = isLauncherNotLoggedIn(l);
+                return (
+                  <option key={l.name} value={l.name} disabled={signedOut}>
+                    {signedOut ? `${providerTitle(l)} · ${t("lib-launcher-health.not_logged_in")}` : providerTitle(l)}
+                  </option>
+                );
+              })}
+              {signedOutLaunchers.map((u) => (
+                <option key={u.name} value={u.name} disabled>
+                  {`${providerTitle(u)} · ${t("lib-launcher-health.not_logged_in")}`}
                 </option>
               ))}
             </select>

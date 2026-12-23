@@ -23,9 +23,19 @@ nonisolated enum WaterReminderActions {
         var reminder: String
         var action: String
         var amount: String?
-        var occurrenceRef: String? = nil
+        var occurrenceRef: String?
+        var hasOccurrenceRefKey: Bool
 
         enum CodingKeys: String, CodingKey { case reminder, action, amount }
+
+        init(reminder: String, action: String, amount: String? = nil, occurrenceRef: String? = nil,
+             hasOccurrenceRefKey: Bool? = nil) {
+            self.reminder = reminder
+            self.action = action
+            self.amount = amount
+            self.occurrenceRef = occurrenceRef
+            self.hasOccurrenceRefKey = hasOccurrenceRefKey ?? (occurrenceRef != nil)
+        }
     }
 
     static func request(category: String, action: String, info: [AnyHashable: Any], text: String?) -> Request? {
@@ -33,10 +43,15 @@ nonisolated enum WaterReminderActions {
         guard info["extension_notification"] == nil, category == self.category,
               let reminder = reminderID(info) else { return nil }
         let occurrence = occurrenceRef(info)
+        let health = info["health"] as? [String: Any]
+        let hasOccurrenceRefKey = health?.keys.contains("occurrence_ref") == true
         switch action {
-        case drink: return Request(reminder: reminder, action: "drink", occurrenceRef: occurrence)
-        case snooze: return Request(reminder: reminder, action: "snooze", occurrenceRef: occurrence)
-        case log: return Request(reminder: reminder, action: "log", amount: text ?? "", occurrenceRef: occurrence)
+        case drink: return Request(reminder: reminder, action: "drink", occurrenceRef: occurrence,
+                                   hasOccurrenceRefKey: hasOccurrenceRefKey)
+        case snooze: return Request(reminder: reminder, action: "snooze", occurrenceRef: occurrence,
+                                    hasOccurrenceRefKey: hasOccurrenceRefKey)
+        case log: return Request(reminder: reminder, action: "log", amount: text ?? "", occurrenceRef: occurrence,
+                                 hasOccurrenceRefKey: hasOccurrenceRefKey)
         default: return nil
         }
     }
@@ -84,30 +99,7 @@ nonisolated enum WaterReminderActions {
             }.value
             let features = try await ExtensionSurfaceClient(credential: state.credential,
                                                             managerID: api.managerID ?? api.shownManager).features()
-            guard features.loadsHealth else { throw LogWaterFailure(message: String(localized: "Health is switched off.")) }
-            let manager = api.managerID ?? api.shownManager ?? ""
-            let toast: String?
-            if features.contains("quick_actions") {
-                guard let occurrence = request.occurrenceRef else { throw ExtensionQuickError(kind: .denied) }
-                let shortcut: String
-                var input: ExtensionQuickInput?
-                switch request.action {
-                case "drink": shortcut = "reminder_drink"
-                case "snooze": shortcut = "reminder_snooze"
-                case "log":
-                    shortcut = "reminder_log"
-                    guard let amount = quickAmount(request.amount), (1...3000).contains(amount) else {
-                        throw ExtensionQuickError(kind: .invalid)
-                    }
-                    input = .init(integer: Int64(amount))
-                default: throw ExtensionQuickError(kind: .invalid)
-                }
-                toast = try await runQuick(extension: "health", shortcut: shortcut, occurrence: occurrence,
-                                           input: input, group: group, state: state, manager: manager)
-            } else {
-                // The only legacy write path: /health explicitly reported that this Manager predates W.
-                toast = try await WaterReminderDelivery.shared.send(request, api: api)
-            }
+            let toast = try await execute(request, group: group, api: api, state: state, features: features)
             if let toast {
                 await LogWaterRefresh.run(group: group)
                 await show(toast, id: request.reminder)
@@ -126,6 +118,39 @@ nonisolated enum WaterReminderActions {
         }
     }
 
+    static func execute(_ request: Request, group: String, api: APIClient, state: ExtensionSurfaceGroup,
+                        features: Set<String>, surfaces: ExtensionSurfaceStore = .shared,
+                        store: ExtensionQuickActionStore = .shared,
+                        delivery: WaterReminderDelivery = .shared,
+                        transport: ExtensionSurfaceClient.Transport? = nil) async throws -> String? {
+        guard features.loadsHealth else { throw LogWaterFailure(message: String(localized: "Health is switched off.")) }
+        guard request.hasOccurrenceRefKey else {
+            // Only the original built-in payload without occurrence_ref uses the legacy write API, even when this
+            // Manager also advertises quick actions.
+            return try await delivery.send(request, api: api)
+        }
+        guard let occurrence = request.occurrenceRef else { throw ExtensionQuickError(kind: .invalid) }
+        guard features.contains("quick_actions") else { throw ExtensionQuickError(kind: .denied) }
+        let shortcut: String
+        var input: ExtensionQuickInput?
+        switch request.action {
+        case "drink": shortcut = "reminder_drink"
+        case "snooze": shortcut = "reminder_snooze"
+        case "log":
+            shortcut = "reminder_log"
+            guard let amount = quickAmount(request.amount), (1...3000).contains(amount) else {
+                throw ExtensionQuickError(kind: .invalid)
+            }
+            input = .init(integer: Int64(amount))
+        default: throw ExtensionQuickError(kind: .invalid)
+        }
+        let manager = api.managerID ?? api.shownManager ?? ""
+        // There is deliberately no legacy fallback after a quick prepare, execute or receipt failure.
+        return try await runQuick(extension: "health", shortcut: shortcut, occurrence: occurrence,
+                                  input: input, group: group, state: state, manager: manager,
+                                  surfaces: surfaces, store: store, transport: transport)
+    }
+
     /// Generic restricted notification buttons. There is deliberately no page or legacy API fallback after an error.
     static func runQuick(extension extensionID: String, shortcut: String, occurrence: String,
                          input: ExtensionQuickInput? = nil, group: String, state: ExtensionSurfaceGroup,
@@ -133,7 +158,7 @@ nonisolated enum WaterReminderActions {
                          store: ExtensionQuickActionStore = .shared,
                          transport: ExtensionSurfaceClient.Transport? = nil) async throws -> String {
         let client = ExtensionQuickActionClient(group: group, state: state, manager: manager,
-                                                transport: transport)
+                                                surfaces: surfaces, store: store, transport: transport)
         let receipt = try await client.perform(extension: extensionID, shortcut: shortcut, input: input,
                                                occurrenceRef: occurrence)
         if extensionID == "health" { await LogWaterRefresh.run(group: group) }

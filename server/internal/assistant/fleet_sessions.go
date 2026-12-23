@@ -113,11 +113,11 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// A first list or an offline-to-working transition can be a reconnect to the same turn. Only a known stopped turn proves a new one and resets its persisted loop state.
 			newTurn := prev == proto.StatusDone || prev == proto.StatusIdle || prev == proto.StatusInterrupted
 			s.deliveryFollowupTurnStarted(sess.SessionID, newTurn)
-			s.justMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
+			s.meetingHooks().JustMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
 			if prev != proto.StatusBlocked && !wasWorking {
 				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(machine), sess.SessionID, newTurn) // a meeting's batch's too (autonomy/taint)
 			}
-			if s.meetingTurnStarted(machine, sess.SessionID, newTurn) {
+			if s.meetingHooks().TurnStarted(machine, sess.SessionID, newTurn) {
 				break // a meeting's batch: a side exchange, neither the turn tracker's nor a task's or the Agents' (meeting_turns.go)
 			}
 			s.takeTaskAnswerRetry(machine, sess.SessionID)
@@ -140,7 +140,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
 		case wasWorking && fleetstate.TurnEnded(&sess):
 			// After its finished push is decided against the mark; held while its background work runs.
-			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+			defer s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.turnEndSeen(machine, sess, now)
 			s.noteAgentSendReplyObserved(machine, sess, now)
@@ -180,7 +180,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
 			s.clearDeliveryFollowupTurn(sess.SessionID)
-			s.meetingTurnStopped(machine, sess.SessionID, sess, prev == "")
+			s.meetingHooks().TurnStopped(machine, sess.SessionID, sess, prev == "")
 			if sess.Status == proto.StatusInterrupted || sess.Status == proto.StatusOffline {
 				s.clearAutopullQuietTurn(machine, sess.SessionID)
 				s.clearAutopullReplenishTurn(machine, sess.SessionID)
@@ -189,7 +189,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				s.inOrder(func() { s.availability().AvailStopped(machine, id, now) }) // its round is over (availability/availability.go)
 			}
 		}
-		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingTurnNow(machine, sess.SessionID) {
+		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingHooks().TurnNow(machine, sess.SessionID) {
 			s.turnsBook().SawBackground(key, now)
 		}
 	}
@@ -257,7 +257,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	b.mu.Unlock()
 	ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 	s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(ref.MachineID), ref.SessionID)
-	if s.meetingTurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
+	if s.meetingHooks().TurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
 		s.inOrder(func() { go s.turnEnded(context.Background(), ref, true) })
 		return
 	}
@@ -298,7 +298,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	}
 	s.turnEndSeen(machine, sess, time.Now())
 	s.noteAgentSendReplyObserved(machine, sess, observedAt)
-	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+	s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
 // reconnectedTaskEnd aggregates all unsure reconnect stops for one open task, todo, on one machine connection batch so
@@ -322,7 +322,7 @@ func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group
 	s.turnEndSeen(machine, rep, time.Now())
 	for _, sess := range group {
 		s.noteAgentSendReplyObserved(machine, sess, observedAt)
-		s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+		s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 	}
 }
 
@@ -929,6 +929,34 @@ func (s *Service) listedRowLedger(ctx context.Context, machine string, row proto
 	row = list[0]
 	row.SetHiddenByDirectory(s.hiddenByDirectory(machine, row))
 	return row, true, err
+}
+
+// verifySecretSession reads the deletion ledger itself, since decorateInventory keeps a non-assistant row while that
+// ledger is unreadable, and refuses a deleted or archived row: an unreadable index or ledger is an error, never a pass.
+// A live hit with no row is not a pass either: sessions.exists also answers for an alias, which would hide the
+// conversation's tombstone, archive record and guest record, so the live probe decides only absence.
+func (s *Service) verifySecretSession(ctx context.Context, machine, sid string, assumePresent bool) (proto.Session, bool, bool, error) {
+	mark := s.archiveMark()
+	row, ok, err := s.readNodeSession(machine, sid)
+	if err != nil {
+		return proto.Session{}, false, false, err
+	}
+	if !ok && !assumePresent {
+		return proto.Session{}, false, s.probeUnlistedSession(ctx, machine, sid, false).absent, nil
+	}
+	if !ok {
+		row = proto.Session{MachineID: machine, SessionID: sid}
+	}
+	for _, id := range slices.Compact([]string{sid, row.SessionID}) {
+		if _, deleted, err := s.deletedConversation(ctx, machine, id); err != nil || deleted {
+			return proto.Session{}, false, deleted, err
+		}
+	}
+	row, ok, err = s.listedRowLedger(ctx, machine, row, mark)
+	if err != nil || !ok || row.Archived || row.IsDeleted() {
+		return proto.Session{}, false, err == nil, err
+	}
+	return row, true, false, nil
 }
 
 // listedSessions are the sessions machine's node lists, each as the apps get it (listedSession, for the whole list, folded as the last complete list was): sessions without the rows only the archive keeps, for a reader of what runs on a machine. Those rows are offline, and every record of the machine is one (they only grow). Without the fleet in this process it is sessions, archive rows and all.

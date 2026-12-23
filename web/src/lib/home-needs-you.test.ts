@@ -249,8 +249,8 @@ describe("homeNeedsYouDecisions delivery acceptance and Core phase boundaries", 
   it("keeps explicit delivery acceptance after a dismissed or Later review", () => {
     const base: Partial<Todo> = {
       quiet: true,
-      phase: "needs_you",
-      ask: { verdict: "Approve the release", asked_at: t2 },
+      phase: "pending_review",
+      ask: { outcome: "decide", verdict: "Approve the release", asked_at: t2, recommend: "Merge" },
       delivery: { state: "pr", unblock: "user", gate: "Merge the release" },
       supervision: { supervisor: "dir-a", state: "user_check", reviews: [{ at: t2, verdict: "accepted" }] },
     };
@@ -267,11 +267,41 @@ describe("homeNeedsYouDecisions delivery acceptance and Core phase boundaries", 
       view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
       decision_review: { review_at: t2, dismissal_id: "d2" },
     });
-    expect(homeNeedsYouDecisions([dismissed, later, legacyDismissed]).map((t) => t.id)).toEqual([
-      "delivery-dismissed",
-      "delivery-later",
-      "delivery-legacy-dismissed",
+    const current = makeTodo("delivery-current", base);
+    expect(homeNeedsYouDecisions([dismissed, later, legacyDismissed, current]).map((t) => [t.id, t.ask?.recommend])).toEqual([
+      ["delivery-current", "Merge"],
+      ["delivery-dismissed", undefined],
+      ["delivery-later", undefined],
+      ["delivery-legacy-dismissed", undefined],
     ]);
+  });
+
+  it.each<Partial<Todo>>([
+    { phase: "future_phase" as Todo["phase"] },
+    { view: { phase: "needs_you", section: "future_section" as NonNullable<Todo["view"]>["section"], reason: "owner_decides", rank: 0 } },
+    { view: { phase: "needs_you", section: "needs_you", reason: "future_reason" as NonNullable<Todo["view"]>["reason"], rank: 0 } },
+  ])("falls back to explicit requests when the manager projection is unreadable (%j)", (projection) => {
+    const ask = makeTodo("ask", { ...projection, ask: { outcome: "decide", verdict: "Choose", asked_at: t1 } });
+    const review = makeTodo("review", { ...projection, supervision: { supervisor: "lead", state: "needs_user" } });
+    const approval = makeTodo("approval", { ...projection, delivery: { state: "pr", unblock: "user" } });
+    const ordinary = makeTodo("ordinary", projection);
+    expect(homeNeedsYouDecisions([ordinary, review, approval, ask])).toEqual([approval, ask, review]);
+  });
+
+  it("leaves approvals handled by someone else and settled deliveries out", () => {
+    const base = makeTodo("delivery", {
+      phase: "pending_review",
+      supervision: { supervisor: "lead", state: "user_check" },
+      delivery: { state: "pr", unblock: "user" },
+    });
+    expect(homeNeedsYouDecisions([
+      { ...base, id: "closed", done_at: t2 },
+      { ...base, id: "cancelled", cancelled_at: t2 },
+      { ...base, id: "live", delivery: { state: "live", unblock: "user" } },
+      { ...base, id: "supervised", delivery: { state: "pr", unblock: "supervisor" } },
+      { ...base, id: "working", phase: "working" },
+      { ...base, id: "supervisor-review", supervision: { supervisor: "lead", state: "pending_review" } },
+    ])).toEqual([]);
   });
 
   it("excludes Core rows whose phase is not needs_you even with residual needs_user review", () => {
@@ -281,7 +311,8 @@ describe("homeNeedsYouDecisions delivery acceptance and Core phase boundaries", 
     };
     const working = makeTodo("core-working", { ...residual, phase: "working" });
     const waiting = makeTodo("core-waiting", { ...residual, phase: "waiting" });
+    const pendingReview = makeTodo("core-pending-review", { ...residual, phase: "pending_review" });
     const needsYou = makeTodo("core-needs-you", { ...residual, phase: "needs_you" });
-    expect(homeNeedsYouDecisions([working, waiting, needsYou]).map((t) => t.id)).toEqual(["core-needs-you"]);
+    expect(homeNeedsYouDecisions([working, waiting, pendingReview, needsYou]).map((t) => t.id)).toEqual(["core-needs-you"]);
   });
 });

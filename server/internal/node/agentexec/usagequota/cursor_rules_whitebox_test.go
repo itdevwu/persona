@@ -27,6 +27,115 @@ func TestParseCursorAboutJSONAndText(t *testing.T) {
 	}
 }
 
+func TestHasCursorAboutUnauthenticated(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		out  string
+		want bool
+	}{
+		{"null account", `{"cliVersion":"2026.10.22-27dcf5f","subscriptionTier":null,"userEmail":null}`, true},
+		{"empty account without version", `{"subscriptionTier":"","userEmail":null}`, true},
+		{"text fallback", "CLI Version: 2026.10.22\nSubscription Tier: null\nUser Email:\n", true},
+		{"explicit denial", "Authentication required. Run cursor-agent login.", true},
+		{"HTTP denial", "HTTP 401", true},
+		{"structured denial", `{"error":{"statusCode":401}}`, true},
+		{"JSON version only", `{"cliVersion":"2026.10.22"}`, false},
+		{"text version only", "CLI Version: 2026.10.22", false},
+		{"one null identity field", `{"cliVersion":"2026.10.22","userEmail":null}`, false},
+		{"partial error", `{"error":{"statusCode":40`, false},
+		{"signed in", `{"subscriptionTier":"Enterprise","userEmail":"me@example.com"}`, false},
+		{"signed-in email contains auth keyword", `{"subscriptionTier":"Pro","userEmail":"unauthorized@example.com"}`, false},
+		{"tier only", `{"subscriptionTier":"Enterprise","userEmail":null}`, false},
+		{"email only", `{"userEmail":"me@example.com"}`, false},
+		{"empty output", "", false},
+		{"unrecognized text", "error: unknown command 'about'", false},
+		{"unrecognized JSON", `{"message":"unknown command"}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := HasCursorAboutUnauthenticated([]byte(tc.out)); got != tc.want {
+				t.Fatalf("HasCursorAboutUnauthenticated(%q) = %v, want %v", tc.out, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCursorAuthAndInteractiveReadiness(t *testing.T) {
+	for _, tc := range []struct {
+		out   string
+		auth  bool
+		ready bool
+	}{
+		{out: "Cursor Agent"},
+		{out: "Cursor Agent\nPress any key to ", auth: true},
+		{out: "Press any key to log in...", auth: true},
+		{out: "Signing in with the browser...", auth: true},
+		{out: "\x1b[1mCursor Agent\x1b[0m\r\nPress any key to \x1b[1mlog in\x1b[0m...", auth: true},
+		{out: "Please log in", auth: true},
+		{out: "Not logged in", auth: true},
+		{out: "Not signed in", auth: true},
+		{out: "Signed out", auth: true},
+		{out: "Run cursor-agent login", auth: true},
+		{out: "Authentication failed", auth: true},
+		{out: "Authentication required", auth: true},
+		{out: "Unauthorized", auth: true},
+		{out: "Sign in to Cursor", auth: true},
+		{out: "Welcome to Cursor Agent. Plan, search and code with Cursor."},
+		{out: "Welcome to Cursor Agent. Plan, search"},
+		{out: "Plan, search..."},
+		{out: "→ \x1b[7mP\x1b[0mlan, search, build anything", ready: true},
+		{out: "→ \x1b[7mP\x1b[0mlan, search, build anything\nCtrl+P", ready: true},
+		{out: "→ \x1b[7mP\x1b[0mlan, search, build anything\nPress any ke"},
+		{out: "Cursor Agent\n → \x1b[2mPlan, search, build anything\x1b[0m", ready: true},
+		{out: "→ Plan, search, build anything\nPress any key to log in...", auth: true},
+	} {
+		raw := []byte(tc.out)
+		if got := HasCursorAuthPromptOutput(raw); got != tc.auth {
+			t.Errorf("HasCursorAuthPromptOutput(%q) = %v, want %v", raw, got, tc.auth)
+		}
+		if got := HasCursorInteractiveReadyOutput(raw); got != tc.ready {
+			t.Errorf("HasCursorInteractiveReadyOutput(%q) = %v, want %v", raw, got, tc.ready)
+		}
+	}
+}
+
+func TestClassifyCursorUsagePanelSpendOnly(t *testing.T) {
+	now := time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
+	spend := "Personal spend\nCurrent billing period $12.34\nPrevious billing period $5.67\n"
+	loading := "Usage • Enterprise\nPersonal spend\nCurrent billing period Loading usage...\nPrevious billing period $5.67\n"
+	ink := "\x1b[2;4HUsage\x1b[3;4HPersonal spend\x1b[4;4HCurrent billing period\x1b[4;35H$12.34" +
+		"\x1b[5;4HPrevious billing period\x1b[5;35H$5.67\x1b[7;4HEsc to close"
+	for _, tc := range []struct {
+		out    string
+		status CursorUsagePanelStatus
+	}{
+		{"Usage • Enterprise\n" + spend + "Esc to close", CursorUsagePanelNoSupportedWindows},
+		{"Usage\n" + spend, CursorUsagePanelIncomplete},
+		{spend + "View in dashboard", CursorUsagePanelNoSupportedWindows},
+		{ink, CursorUsagePanelNoSupportedWindows},
+		{loading, CursorUsagePanelIncomplete},
+		{loading + "Esc to close", CursorUsagePanelIncomplete},
+		{loading + "Usage\n" + spend + "Esc to close", CursorUsagePanelNoSupportedWindows},
+		{"Usage\nPersonal spend\nCurrent billing period $4\nPrevious billing period $5.67\nEsc to close", CursorUsagePanelIncomplete},
+		{"Usage\nPersonal spend\nCurrent billing period\nUnrelated total $12.34\nEsc to close", CursorUsagePanelIncomplete},
+		{"Usage • Enterprise\n" + spend + "Press any key to log in...", CursorUsagePanelAuthRequired},
+		{"Cursor Agent\nPress any key to log in...", CursorUsagePanelAuthRequired},
+		{"Usage • Enterprise\nLoading usage...", CursorUsagePanelIncomplete},
+		{spend, CursorUsagePanelIncomplete},
+	} {
+		raw := []byte(tc.out)
+		acct, status := ClassifyCursorUsagePanel(raw, CursorAbout{tier: "Enterprise"}, now)
+		if status != tc.status || acct.Provider != "" || len(acct.Windows) != 0 {
+			t.Errorf("ClassifyCursorUsagePanel(%q) = %+v, %v, want empty account and %v", raw, acct, status, tc.status)
+		}
+		if acct, ok := ParseCursorUsagePanel(raw, CursorAbout{}, now); ok || len(acct.Windows) != 0 {
+			t.Errorf("ParseCursorUsagePanel(%q) = %+v, %v, want no windows", raw, acct, ok)
+		}
+		if got, want := HasCursorUsagePanelOutput(raw), tc.status == CursorUsagePanelNoSupportedWindows; got != want {
+			t.Errorf("HasCursorUsagePanelOutput(%q) = %v, want %v", raw, got, want)
+		}
+	}
+}
+
 func TestCursorAccountNameAndKey(t *testing.T) {
 	cases := map[string]string{
 		"":             "Cursor",

@@ -52,8 +52,9 @@ type SpaceMD struct {
 
 // TrackLaunchers is GET /api/v1/assistant/tracks/launchers's answer.
 type TrackLaunchers struct {
-	Default   TrackLauncherDefault `json:"default"`
-	Launchers []TrackLauncher      `json:"launchers"`
+	Default     TrackLauncherDefault       `json:"default"`
+	Launchers   []TrackLauncher            `json:"launchers"`
+	Unavailable []TrackUnavailableLauncher `json:"unavailable,omitempty"`
 }
 
 type TrackLauncherDefault struct {
@@ -68,6 +69,14 @@ type TrackLauncher struct {
 	Agent        string   `json:"agent,omitempty"`
 	DefaultModel string   `json:"default_model,omitempty"`
 	Models       []string `json:"models,omitempty"`
+}
+
+type TrackUnavailableLauncher struct {
+	Name        string `json:"name"`
+	DisplayName string `json:"display_name,omitempty"`
+	Agent       string `json:"agent,omitempty"`
+	AuthStatus  string `json:"auth_status,omitempty"`
+	Reason      string `json:"reason,omitempty"`
 }
 
 // StartOptions holds optional launcher, model and effort overrides for a new space conversation.

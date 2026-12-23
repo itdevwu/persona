@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/operations/backup"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/update"
 	"github.com/nwverse/persona/server/internal/updatelayers"
@@ -56,7 +57,7 @@ const (
 
 var (
 	errNoUpdate    = i18n.Err("hub-selfupdate.err_no_update")
-	errNotRelease  = i18n.Err("hub-selfupdate.err_not_release")
+	errNotRelease  = updateprogram.ErrNotRelease
 	errUpdateBusy  = i18n.Err("hub-selfupdate.err_busy")
 	errUpdateAgain = i18n.Err("hub-selfupdate.err_auto_off")
 )
@@ -372,6 +373,186 @@ func (u *updater) saveLocked(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// applyUpdateSettings runs PUT /api/v1/hub/update/settings's transaction. The HTTP layer in updateprogram decodes
+// the body and writes the returned refusal; status 0 means the settings were saved and the caller answers the view.
+func (u *updater) applyUpdateSettings(ctx context.Context, body updateprogram.SettingsBody) (int, error) {
+	if body.Source != nil && *body.Source != "release" && *body.Source != "web-dev" && *body.Source != update.ChannelBeta {
+		return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+	}
+	if body.DevelopmentBackupDirectory != nil || body.DevelopmentBackupRetain != nil {
+		u.mu.Lock()
+		busy := u.updateActiveLocked() || u.checking
+		u.mu.Unlock()
+		if busy {
+			return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+		}
+	}
+	// The folder is checked with the backup command's own rules before any
+	// setting changes (IO, so outside the lock). An explicitly empty folder
+	// is the Web choice of the recommended one: it is stored as that path so
+	// it wins over hub.json's directory, while an omitted field keeps it.
+	var backupDir *string
+	if body.DevelopmentBackupDirectory != nil {
+		dir := *body.DevelopmentBackupDirectory
+		if dir == "" {
+			dir = backup.RecommendedDevelopmentBackupDir(u.h.cfg.dir)
+		}
+		validated, err := backup.ValidateOutputDirectory(u.h.cfg.dir, dir)
+		if err != nil {
+			return http.StatusConflict, i18n.Err("hub-selfupdate.err_development_backup_path", i18n.Args{"error": err.Error()})
+		}
+		backupDir = &validated
+	}
+	if body.DevelopmentBackupRetain != nil && (*body.DevelopmentBackupRetain < 1 || *body.DevelopmentBackupRetain > updateprogram.MaxDevelopmentBackupRetain) {
+		return http.StatusConflict, i18n.Err("hub-selfupdate.err_development_backup_retain", i18n.Args{"max": updateprogram.MaxDevelopmentBackupRetain})
+	}
+	var checkedCurrent string
+	var checkedOpGen uint64
+	var checkedRecovery bool
+	if backupDir != nil {
+		// Snapshots in the folder being left must not be stranded: the
+		// helper's coordination marker and its incomplete snapshots both
+		// stop any retry until someone looked at them.
+		u.mu.Lock()
+		if u.updateActiveLocked() || u.checking {
+			u.mu.Unlock()
+			return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+		}
+		checkedCurrent = u.developmentBackupConfigLocked().Directory
+		checkedOpGen = u.opGen
+		u.mu.Unlock()
+		if !backup.SamePath(*backupDir, checkedCurrent) {
+			if err := backup.UnrecoveredSnapshot(checkedCurrent); err != nil {
+				return http.StatusConflict, i18n.Err("hub-selfupdate.err_development_backup_recovery", i18n.Args{"error": err.Error()})
+			}
+			checkedRecovery = true
+		}
+		if hook := u.testAfterBackupRecoveryCheck; hook != nil {
+			hook()
+		}
+	}
+	u.mu.Lock()
+	if err := u.loadLocked(ctx); err != nil {
+		u.mu.Unlock()
+		return http.StatusServiceUnavailable, i18n.Err("http-status.unavailable")
+	}
+	prev := u.settings
+	if body.Source != nil && u.adoptionUnresolved() {
+		u.mu.Unlock()
+		return http.StatusConflict, i18n.Err("hub-selfupdate.err_development_recovery")
+	}
+	if body.Auto != nil && *body.Auto && (u.developmentLocked() || (body.Source != nil && *body.Source == "web-dev")) && !u.developmentAvailable() {
+		u.mu.Unlock()
+		return http.StatusConflict, u.developmentUnavailableErr()
+	}
+	if body.Source != nil && *body.Source != u.settings.Source {
+		if u.updateActiveLocked() || u.checking {
+			u.mu.Unlock()
+			return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+		}
+		if *body.Source == "web-dev" && !u.developmentAvailable() {
+			u.mu.Unlock()
+			return http.StatusConflict, u.developmentUnavailableErr()
+		}
+		if *body.Source == update.ChannelBeta {
+			if _, err := update.BetaFeed(u.h.updateURL()); err != nil {
+				u.mu.Unlock()
+				return http.StatusConflict, errInvalidBetaVersion
+			}
+		}
+	}
+	if backupDir != nil || body.DevelopmentBackupRetain != nil {
+		if u.updateActiveLocked() || u.checking {
+			u.mu.Unlock()
+			return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+		}
+		if backupDir != nil {
+			current := u.developmentBackupConfigLocked().Directory
+			sameAsChecked := current == checkedCurrent || backup.SamePath(current, checkedCurrent)
+			if !sameAsChecked || (!backup.SamePath(*backupDir, current) && !checkedRecovery) {
+				u.mu.Unlock()
+				return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+			}
+			if !backup.SamePath(*backupDir, current) {
+				// Re-check under u.mu so a failed update or helper marker
+				// created after the unlocked check cannot be stranded.
+				if err := backup.UnrecoveredSnapshot(current); err != nil {
+					u.mu.Unlock()
+					return http.StatusConflict, i18n.Err("hub-selfupdate.err_development_backup_recovery", i18n.Args{"error": err.Error()})
+				}
+			}
+			if u.opGen != checkedOpGen {
+				u.mu.Unlock()
+				return http.StatusConflict, i18n.Err("hub-selfupdate.err_busy")
+			}
+		}
+	}
+	if body.Source != nil && *body.Source != u.settings.Source {
+		u.settings.Source = *body.Source
+		u.settings.DevelopmentAuto = false // entering a channel never opts into automatic adoption
+		u.settings.DevelopmentBackup = nil
+	}
+	if body.AutoUpdateNodes != nil {
+		enabled := *body.AutoUpdateNodes
+		u.settings.AutoUpdateNodes = &enabled
+	}
+	if backupDir != nil {
+		u.settings.DevelopmentBackupDirectory = backupDir
+	}
+	if body.DevelopmentBackupRetain != nil {
+		u.settings.DevelopmentBackupRetain = *body.DevelopmentBackupRetain
+	}
+	if body.Auto != nil {
+		a := *body.Auto
+		if u.developmentLocked() {
+			u.settings.DevelopmentAuto = a
+		} else {
+			u.settings.Auto = &a
+		}
+		u.settings.AutoNoticeSeen = true // they chose: no need to tell them again
+	}
+	if body.AutoNoticeSeen != nil {
+		u.settings.AutoNoticeSeen = *body.AutoNoticeSeen
+	}
+	if body.HideUpdateNotice != nil {
+		u.settings.HideUpdateNotice = *body.HideUpdateNotice
+	}
+	err := u.saveLocked(ctx)
+	publishStatusChange := false
+	if err != nil {
+		// Not saved: an update waiting for idle and the view sent to the apps keep acting on the stored choice.
+		u.settings = prev
+	} else {
+		if u.settings.HideUpdateNotice != prev.HideUpdateNotice {
+			publishStatusChange = true
+		}
+		if u.settings.Source != prev.Source {
+			u.opGen++
+			u.discardDevelopmentStageLocked(nil)
+			u.release, u.blocked, u.lastCheck = nil, nil, time.Time{}
+			u.upgradeFor, u.upgradeProblem = nil, ""
+			u.releaseRead, u.refreshTried = time.Time{}, time.Time{}
+			u.setLocked("idle", "", "")
+			u.androidNote, u.behindNote = "", ""
+			if u.upgradeStatus != nil {
+				publishStatusChange = true
+				u.setUpgradeStatusLocked("", nil, u.upgradeStatus.Attempt)
+			}
+		}
+	}
+	u.mu.Unlock()
+	if err != nil {
+		return http.StatusServiceUnavailable, i18n.Err("http-status.unavailable")
+	}
+	if body.AutoUpdateNodes != nil {
+		u.h.queueDevicesConfig(*body.AutoUpdateNodes)
+	}
+	if publishStatusChange {
+		u.broadcastStatus()
+	}
+	return 0, nil
 }
 
 func (u *updater) record(ctx context.Context, r updateRecord) error {

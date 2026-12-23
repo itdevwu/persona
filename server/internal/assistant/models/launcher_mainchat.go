@@ -602,6 +602,7 @@ type UnavailableLauncher struct {
 	Agent       string     `json:"agent,omitempty"`
 	API         string     `json:"api,omitempty"` // a direct API provider's protocol: messages | responses | chat
 	Code        string     `json:"code"`
+	AuthStatus  string     `json:"auth_status,omitempty"` // "not_logged_in" when a native sign-in channel has no local login
 	Reason      string     `json:"reason"`
 	ResetsAt    *time.Time `json:"resets_at,omitempty"` // known subscription reset; unavailable entries remain unselectable
 	Instead     string     `json:"instead,omitempty"`   // the launcher set up to run the assistant for this one here (assistantFor), by name

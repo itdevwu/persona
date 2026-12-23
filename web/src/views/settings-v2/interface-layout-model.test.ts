@@ -156,7 +156,7 @@ describe("released action bindings in Interface layout", () => {
   it("exposes core/agents.launch-bar in WORKBENCH_REGIONS aligned with agentsLaunchBarPlacementBinding", () => {
     const region = WORKBENCH_REGIONS.find((r) => r.id === agentsLaunchBarPlacementBinding.region);
     expect(region).toBeDefined();
-    expect(region?.scene).toBe("agents");
+    expect(region?.scene).toBe("new_agent");
     expect(region?.clients).toEqual(["web"]);
     const catalogDefaults = Object.fromEntries(region!.items.map((item) => [item.id, item.defaultVisibility]));
     expect(catalogDefaults).toEqual(agentsLaunchBarPlacementBinding.entries);

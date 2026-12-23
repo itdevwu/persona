@@ -943,6 +943,43 @@ export function planRegionGroupedAdopt(
 export const MAX_UI_PLACEMENT_OPERATIONS = 64;
 export const MAX_UI_PLACEMENT_CONFIRMED_LEAVES = 256;
 
+/**
+ * Split operations into sequential batches of at most `maxPerBatch` (default 64),
+ * keeping `[clear_override(indent), set_indent]` pairs together in the same batch when possible.
+ */
+export function chunkPlacementOperations(
+  ops: readonly UIPlacementEdit[],
+  maxPerBatch: number = MAX_UI_PLACEMENT_OPERATIONS,
+): UIPlacementEdit[][] {
+  if (!ops.length) return [];
+  const limit = Math.max(1, maxPerBatch);
+  if (ops.length <= limit) return [[...ops]];
+
+  const batches: UIPlacementEdit[][] = [];
+  let current: UIPlacementEdit[] = [];
+  for (let i = 0; i < ops.length; i++) {
+    const op = ops[i]!;
+    const next = ops[i + 1];
+    const isIndentPairStart =
+      op.op === "clear_override" &&
+      op.leaf === "indent" &&
+      next?.op === "set_indent" &&
+      next.target.region_id === op.target.region_id;
+
+    if (isIndentPairStart && current.length === limit - 1 && limit >= 2) {
+      batches.push(current);
+      current = [];
+    }
+    current.push(op);
+    if (current.length >= limit) {
+      batches.push(current);
+      current = [];
+    }
+  }
+  if (current.length) batches.push(current);
+  return batches;
+}
+
 export interface OverallAdoptionRegionGroup {
   regionId: UIPlacementRegionID;
   plan: RegionAdoptionPlan;

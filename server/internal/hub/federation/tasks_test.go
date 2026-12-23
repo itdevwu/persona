@@ -177,3 +177,46 @@ func TestEmptyAndUnversionedLists(t *testing.T) {
 	}
 	checkUnavailableRevision(t, []Reader{empty, legacy})
 }
+
+// The merged page carries each manager's cards under its own id, for the tasks on the page alone; a manager that sends
+// none leaves its tasks without.
+func TestCardsFollowTheirTasks(t *testing.T) {
+	at := time.Date(2026, 9, 1, 0, 0, 0, 0, time.UTC)
+	page := func(age time.Duration) assistantwire.TaskList {
+		return assistantwire.TaskList{Tasks: []assistantwire.TaskSummary{
+			{ID: "same", Phase: assistantwire.CoreTaskPhaseNeedsYou, UpdatedAt: at.Add(-age)},
+			{ID: "late", Phase: assistantwire.CoreTaskPhaseNeedsYou, UpdatedAt: at.Add(-age - time.Hour)},
+		}}
+	}
+	carded := func(id assistantwire.TaskManagerID, list assistantwire.TaskList) Reader {
+		answer := assistantwire.WaitingCardList{TaskList: list}
+		for _, task := range list.Tasks {
+			answer.Cards = append(answer.Cards, assistantwire.WaitingCard{ID: task.ID, Manager: "assistant",
+				Version: assistantwire.WaitingCardVersion(id.String() + "-" + task.ID.String()), Task: json.RawMessage(`{}`)})
+		}
+		body, err := json.Marshal(answer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return manager(id, assistantwire.HTTPResponse{Status: http.StatusOK, Body: body})
+	}
+	query := url.Values{"limit": {"3"}, "cards": {assistantwire.TaskCardsWaiting}}
+	parsed, err := assistantwire.ReadTaskPage(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reply := httptest.NewRecorder()
+	List(reply, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/?"+query.Encode(), nil), parsed,
+		[]Reader{carded("personal", page(0)), carded("team", page(time.Minute)), healthy(t, "older", page(2*time.Minute))})
+	var got assistantwire.WaitingCardList
+	if err := json.Unmarshal(reply.Body.Bytes(), &got); err != nil || len(got.Tasks) != 3 {
+		t.Fatalf("%d %s (%v)", reply.Code, reply.Body, err)
+	}
+	var cards []string
+	for _, card := range got.Cards {
+		cards = append(cards, card.Manager.String()+"/"+string(card.Version))
+	}
+	if want := []string{"personal/personal-same", "team/team-same"}; !slices.Equal(cards, want) {
+		t.Errorf("cards %v, want %v", cards, want)
+	}
+}

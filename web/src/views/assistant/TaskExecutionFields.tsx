@@ -2,8 +2,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { errorText } from "../../lib/api";
 import { modelPurpose, type ModelPurpose } from "../../lib/model-config";
+import { isLauncherNotLoggedIn, isUnavailableNotLoggedIn } from "../../lib/launcher-health";
 import { launcherBindingState, useCanonicalLauncherBinding } from "../../lib/launcher-model-binding";
 import { machineLaunchers, providerModels, takesEffort, type MachineLaunchers } from "../../lib/launcher-models";
+import { providerTitle } from "../../lib/provider-names";
 import { launcherTitle } from "../../lib/provider-titles";
 import { useChosenManager, useKnownDefault } from "../../lib/manager-choice";
 import { taskExecutionNeedsOwnChat, taskSettingsSummary, taskSourceSummary, type Task, type TaskLauncherName } from "../../lib/routines";
@@ -86,7 +88,28 @@ export function TaskExecutionFields({ draft, sourceLaunchers, saved, manager: pr
     return () => controller.abort();
   }, [readOnly, expanded, manager, machine, launcher, reload, modelKey]);
   const known = launchers?.launchers ?? [];
-  const axisSources = useMemo(() => known.map((l) => ({ id: l.name, name: launcherTitle(l.name, known), engine: l.agent_type || l.agent })), [known]);
+  const axisSources = useMemo(() => {
+    const out = known.map((l) => {
+      const signedOut = isLauncherNotLoggedIn(l);
+      return {
+        id: l.name,
+        name: launcherTitle(l.name, known),
+        engine: l.agent_type || l.agent,
+        ...(signedOut ? { unavailable: t("lib-launcher-health.not_logged_in"), notLoggedIn: true } : {}),
+      };
+    });
+    for (const u of launchers?.unavailable ?? []) {
+      if (!isUnavailableNotLoggedIn(u) || out.some((s) => s.id === u.name)) continue;
+      out.push({
+        id: u.name,
+        name: providerTitle(u),
+        engine: u.agent || "claude",
+        unavailable: u.reason || t("lib-launcher-health.not_logged_in"),
+        notLoggedIn: true,
+      });
+    }
+    return out;
+  }, [known, launchers?.unavailable]);
   const knownLauncher = known.find((l) => l.name === launcher);
   const agent = knownLauncher?.agent_type || knownLauncher?.agent || models.list?.agent || (execution?.launcher === launcher ? execution.agent : "");
   const binding = launcherBindingState(models.list, draft, inherited, {

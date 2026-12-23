@@ -134,6 +134,8 @@ func (s *MemoryStore) TellCounts(ctx context.Context) (TellCounts, error) {
 			counts.Delivered++
 		case TellExecuted:
 			counts.Executed++
+		case TellFailed:
+			counts.Failed++
 		}
 	}
 	return counts, nil

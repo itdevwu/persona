@@ -146,12 +146,3 @@ func registerAssistantSession(f *fakeHub, sessionID string) {
 		Assistant: true,
 	})
 }
-
-func featureValue(features []channel.Feature, id string) (bool, bool) {
-	for _, f := range features {
-		if f.ID == id {
-			return f.On, true
-		}
-	}
-	return false, false
-}

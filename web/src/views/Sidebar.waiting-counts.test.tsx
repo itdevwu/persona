@@ -3,7 +3,7 @@
 // and the sidebar "Persona chats" section header using synthetic direction fixtures.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 vi.hoisted(() => {
   globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver;
   window.matchMedia ??= ((query: string) => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false })) as typeof window.matchMedia;
@@ -13,11 +13,16 @@ import { assistantEntries } from "../lib/assistant-entries";
 import { asBackgroundSupervisorCard } from "../lib/background-supervisor";
 import { directUserWaiting, directWaitingCount } from "../lib/direct-waiting";
 import { resetDirectionNames } from "../lib/direction-names";
+import { refreshDirectionTree } from "../lib/direction-tree";
 import { getFeedState, type TaskPlan } from "../lib/feed";
-import { resetManagerChoice } from "../lib/manager-choice";
+import { conversationID } from "../lib/ids-wire";
+import { loadPages } from "../lib/lazy-page";
+import { defaultManager, resetManagerChoice } from "../lib/manager-choice";
 import { writeSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
 import { setRecentCount } from "../lib/sidebar-recent";
-import { refresh, refreshTodos, reset, useStore } from "../lib/store";
+import { cardWithdrawn, endInteraction, refresh, refreshTodos, reset, upsertSession, useStore } from "../lib/store";
+import { taskID, taskManagerID } from "../lib/task-core-wire";
+import { taskDetailToTodoRow, taskSummaryToTodo } from "../lib/todo-domain-wire";
 import type { Todo } from "../lib/todos";
 import type { OwnerAsk } from "../lib/todo-view-wire";
 import type { Interaction, Session } from "../lib/types";
@@ -26,6 +31,7 @@ import { SidebarRail } from "./shell/navigation/SidebarRail";
 import { AssistantActionBar } from "./assistant/Tasks";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+beforeAll(() => loadPages(), 60_000);
 
 const AT = "2026-11-25T10:00:00Z";
 const conv = (session_id: string, title: string, updated_at = AT): Session => ({
@@ -72,6 +78,221 @@ afterEach(async () => {
 });
 
 describe("sidebar waiting counts and cross-surface agreement", () => {
+  it.each([
+    { scenario: "one delivery", badge: 1 },
+    { scenario: "a briefing sibling", briefing: true, badge: 1 },
+    { scenario: "a transferred sibling", moved: true, badge: 1 },
+    { scenario: "one anonymous tree request", anonymous: true, badge: 2 },
+    { scenario: "two deliveries", second: true, badge: 2 },
+    { scenario: "two deliveries and an anonymous request", second: true, anonymous: true, badge: 3 },
+    { scenario: "a delivery and the tree parent's live Agent question", direct: true, badge: 2 },
+    { scenario: "a delivery and a quiet recommendation", choice: "both", badge: 2 },
+    { scenario: "only a quiet recommendation", choice: "only", badge: 1 },
+    { scenario: "a delivery through an idle intermediate step", nested: true, badge: 1 },
+    { scenario: "an Agent and a briefing step", treeAsk: true, briefing: true, badge: 1 },
+    { scenario: "an Agent, a briefing step and an anonymous request", treeAsk: true, briefing: true, anonymous: true, badge: 2 },
+    { scenario: "an Agent and a transferred step", treeAsk: true, moved: true, badge: 1 },
+    { scenario: "an Agent, a transferred step and an anonymous request", treeAsk: true, moved: true, anonymous: true, badge: 2 },
+    { scenario: "an independent decision", independent: true, badge: 2 },
+    { scenario: "a parent's own question before cards load", own: "question" as const, briefing: true, badge: 1 },
+    { scenario: "a parent's own tool approval before cards load", own: "tool" as const, moved: true, badge: 1 },
+  ])("counts a named Core parent in Main with $scenario", async ({
+    briefing, moved, anonymous, second, direct, independent, own, badge, choice, nested, treeAsk,
+  }) => {
+    const base = { id: taskID("release"), manager: taskManagerID(defaultManager()), title: "Prepare the release",
+      created_at: AT, updated_at: AT, effective_direction_id: conversationID("main") };
+    const detail = { ...base, origin: "main", notes: "", agents: [], quiet: true, done_at: null };
+    const parent = own ? taskDetailToTodoRow({ ...detail, phase: "needs_you", quiet: false, needs: { kind: own },
+      agents: [{ machine_id: "studio", session_id: "worker", linked_at: AT }] })!
+      : taskSummaryToTodo({ ...base, phase: "idle", idle: { reason: "not_started" } });
+    const todos = [parent];
+    const intermediate = taskID("prepare");
+    if (nested) todos.push(taskSummaryToTodo({ ...base, id: intermediate, part_of: base.id, title: "Prepare notes",
+      phase: "idle", idle: { reason: "not_started" } }));
+    const step = { ...detail, part_of: nested ? intermediate : base.id };
+    const delivery = (supervisor: string, key = supervisor) => taskDetailToTodoRow({ ...step, id: taskID("delivery-" + key),
+      title: "Check the release", phase: "pending_review", supervision: { supervisor, state: "user_check" },
+      delivery: { state: "pr", unblock: "user", gate: "Approve release" } })!;
+    const hasDelivery = !own && !treeAsk && choice !== "only";
+    if (hasDelivery) todos.push(delivery("main"));
+    if (second) todos.push(delivery("main", "second"));
+    if (moved) todos.push(delivery("current"));
+    if (briefing || independent || choice) todos.push(taskDetailToTodoRow({ ...step, id: taskID(independent ? "todo_od_date" : "date"),
+      title: "Choose a date", quiet: !independent, phase: "needs_you", ask_pending: true, supervision: { supervisor: "main", state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: briefing } })!);
+
+    // The direction tree has the binding before the idle Core summary has the worker.
+    const worker: Session = { machine_id: "studio", session_id: "worker", title: "Release notes", cwd: "/project",
+      status: "blocked", state: "needs_you", pending_interactions: 1, updated_at: AT };
+    const question: Interaction = { id: "release-question", machine_id: worker.machine_id, session_id: worker.session_id,
+      kind: "question", created_at: AT, questions: [{ question: "Which edition?", options: [{ label: "Preview" }, { label: "Stable" }] }] };
+    const chats = [conv("main", "Persona"), conv("current", "Current")];
+    const counts = { needs_you: anonymous ? 2 : 1 };
+    const ordinary = { id: "notes", counts, tasks: [{ id: "draft", title: "Notes", state: "needs_you",
+      agents: [{ ...worker, session_id: "writer" }] }] };
+    if (treeAsk) {
+      // An ordinary chat has its own tree-bound Agent and only a hidden child, too.
+      chats.push(conv("notes", "Notes"));
+      const draft = { ...base, id: taskID("draft"), title: "Notes", effective_direction_id: conversationID("notes") };
+      todos.push(taskSummaryToTodo({ ...draft, phase: "idle", idle: { reason: "not_started" } }));
+      todos.push(taskDetailToTodoRow({ ...detail, effective_direction_id: draft.effective_direction_id,
+        id: taskID("draft-step"), part_of: draft.id, phase: "needs_you", ask_pending: true,
+        supervision: { supervisor: moved ? "current" : "notes", state: "needs_user" },
+        ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: briefing } })!);
+    }
+    let live = !!direct;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", sidebar_derived_nav: false, conversations: chats,
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({
+        directions: [{ id: "main", name: "", secretary: true, counts,
+          tasks: [{ id: parent.id, title: parent.title, state: "needs_you", agents: direct || treeAsk ? [worker] : [] }] }],
+        conversations: treeAsk ? [ordinary] : [],
+      });
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: live ? [worker] : [] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: live ? [question] : [] });
+      if ((direct || treeAsk) && path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true }] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    act(() => root.render(<><Sidebar {...props} /><AssistantActionBar conversation="main" /></>));
+    await flush();
+    const mainBadge = () => host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting");
+    if (treeAsk) {
+      expect.soft(mainBadge()).toBe(String(badge));
+      expect.soft(host.querySelector('a[href="/persona/notes"]')?.textContent).toContain(t("sidebar.leader_needs_you", { count: badge }));
+      expect(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')).toBeNull();
+      live = true;
+      await act(async () => { await refresh(); upsertSession(worker); });
+      await flush();
+    }
+    expect.soft(mainBadge()).toBe(String(badge));
+    const tray = host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]');
+    // The tree already knows about the parent's own request before its worker session or card has loaded.
+    const rows = hasDelivery ? ["task:delivery-main"] : [];
+    if (choice) rows.unshift("task:date");
+    if (second) rows.push("task:delivery-second");
+    if (live) rows.unshift("agent:studio/worker");
+    if (independent) rows.push("task:todo_od_date");
+    expect(Number(tray?.querySelector("[data-tray-entry-count]")?.textContent ?? 0)).toBe(rows.length);
+    await act(async () => tray!.click());
+    await flush();
+    expect([...host.querySelectorAll("[data-needs-row]")].map((row) => row.getAttribute("data-needs-row")).sort()).toEqual(rows);
+    if (live) expect(host.querySelector('[data-needs-row="agent:studio/worker"]')?.textContent).toContain("Which edition?");
+    if (choice) {
+      await act(async () => host.querySelector<HTMLButtonElement>('button[data-needs-row="task:date"][aria-expanded="false"]')?.click());
+      await flush();
+      expect(host.querySelector('[data-needs-row="task:date"] [data-brief-row="accept"]')?.textContent).toContain(t("assistant-brief.take"));
+    }
+  });
+
+  const staleTrees = ["main", "notes"].flatMap((home) => [
+    ...["none", "briefing", "moved"].flatMap((child) => [0, 1].map((anonymous) => ({ home, child, anonymous, first: "together" }))),
+    { home, child: "none", anonymous: 0, first: "tree" },
+    { home, child: "briefing", anonymous: 1, first: "session" },
+  ]);
+  staleTrees.push(
+    { home: "notes", child: "none", anonymous: 0, first: "card" },
+    { home: "notes", child: "moved", anonymous: 0, first: "folded" },
+    { home: "main", child: "delivery", anonymous: 1, first: "together" },
+  );
+  it.each(staleTrees)("reconciles the stale $home tree ($first, child=$child, anonymous=$anonymous)", async ({ home, child, anonymous, first }) => {
+    const core = { id: taskID("draft"), title: "Draft", manager: taskManagerID(defaultManager()),
+      effective_direction_id: conversationID(home), updated_at: AT };
+    const todos = [taskSummaryToTodo({ ...core, phase: "idle", idle: { reason: "not_started" } })];
+    const delivery = child === "delivery";
+    if (delivery) todos.push(taskDetailToTodoRow({ ...core, id: taskID("approval"), part_of: core.id, title: "Approve release",
+      origin: "main", created_at: AT, notes: "", agents: [], quiet: true, done_at: null, phase: "pending_review",
+      supervision: { supervisor: home, state: "user_check" }, delivery: { state: "pr", gate: "Approve release", unblock: "user" } })!);
+    else if (child !== "none") todos.push(taskDetailToTodoRow({ ...core, id: taskID("date"), part_of: core.id, title: "Set a date",
+      origin: "main", created_at: AT, notes: "", agents: [], quiet: true, done_at: null, phase: "needs_you", ask_pending: true,
+      supervision: { supervisor: child === "moved" ? "current" : home, state: "needs_user" },
+      ask: { outcome: "decide", verdict: "Choose a date", recommend: "Friday", asked_at: AT, for_briefing: child === "briefing" } })!);
+    let worker: Session = { machine_id: "studio", session_id: "writer", title: "Write notes", cwd: "/project",
+      status: "blocked", state: "needs_you", pending_interactions: 1, updated_at: AT };
+    let card: Interaction = { machine_id: worker.machine_id, session_id: worker.session_id, id: "edition",
+      kind: "question", created_at: AT, questions: [{ question: "Which edition?" }] };
+    // Keep the tree independent from session pushes. Only the tree-first case clears and reopens the request.
+    const nodeFor = ({ machine_id, session_id, title, state }: Session) => ({
+      id: home, counts: { needs_you: Number(state === "needs_you") + anonymous },
+      tasks: [{ id: core.id, title: core.title, state, agents: [{ machine_id, session_id, title, state }] }],
+    });
+    let node = nodeFor(worker);
+    const main = home === "main";
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({ machine_id: "hub", main: "main", sidebar_derived_nav: false,
+        conversations: [conv("main", "Persona"), conv("notes", "Notes"), conv("current", "Current")] });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({
+        directions: main ? [{ ...node, secretary: true }] : [], conversations: main ? [] : [node],
+      });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }, { id: "studio", online: true }] });
+      if (path === "/api/v1/todos") return Response.json({ todos });
+      if (path === "/api/v1/sessions") return Response.json({ sessions: [worker] });
+      if (path === "/api/v1/interactions") return Response.json({ interactions: [card] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    act(() => root.render(<><Sidebar {...props} /><AssistantActionBar conversation="main" /></>));
+    const check = async (stage: string, live: number, cardCount = live) => {
+      await flush();
+      const count = live + anonymous + Number(delivery);
+      const badge = host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting");
+      expect.soft(badge, stage).toBe(main && count ? String(count) : undefined);
+      if (!main) {
+        const ordinary = host.querySelector('a[href="/persona/notes"] [data-subtask-badge]');
+        expect.soft([ordinary?.getAttribute("data-subtask-badge"), ordinary?.textContent], stage)
+          .toEqual(count ? ["needs_you", t("sidebar.leader_needs_you", { count })] : ["running", "1"]);
+      }
+      expect(Number(host.querySelector('[data-tray-entry="needs"] [data-tray-entry-count]')?.textContent ?? 0), stage)
+        .toBe(cardCount + Number(delivery));
+    };
+    await check("first question", 1);
+    act(() => endInteraction(card.id, { ix: card, resolution: { answers: { "Which edition?": "Preview" } }, at: Date.parse(AT) }));
+    await check("answered locally", 0);
+    worker = { ...worker, state: "working", status: "working", pending_interactions: 0 };
+    act(() => upsertSession(worker));
+    await check("working", 0);
+    const next = "2026-11-25T10:01:00Z";
+    const waiting: Session = { ...worker, state: "needs_you", status: "blocked", pending_interactions: 1, updated_at: next, state_since: next };
+    if (first === "tree") {
+      node = nodeFor(worker);
+      await act(async () => { await refreshDirectionTree({ force: true }); });
+      await check("tree cleared", 0);
+      node = nodeFor(waiting);
+      await act(async () => { await refreshDirectionTree({ force: true }); });
+      await check("new tree before session and card", 1, 0);
+    } else if (first === "session") {
+      act(() => { cardWithdrawn(card.id, card.created_at); upsertSession(waiting); });
+      await check("new session before card", 1, 0);
+    }
+    card = { ...card, id: "format", created_at: next, questions: [{ question: "Which format?" }] };
+    if (first === "folded") {
+      card = { ...card, folded_under: "current", folded_under_machine_id: "hub" };
+      await act(() => refresh());
+      await check("new question routed to current", 0);
+      expect(host.querySelector('a[href="/persona/current"] .rounded-full.text-status-needs-ink [aria-hidden=true]')?.textContent).toBe("1");
+      return;
+    }
+    if (first === "card") {
+      await act(() => refresh());
+      await check("new card before session", 1, 0);
+    }
+    worker = waiting;
+    await act(async () => { await refresh(); upsertSession(worker); });
+    await check("next question", 1);
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-tray-entry="needs"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-needs-row="agent:studio/writer"]')?.textContent).toContain("Which format?");
+    if (delivery) expect(host.querySelector('[data-needs-row="task:approval"]')).not.toBeNull();
+  });
+
   it("shows a direction beyond Recent in three-column Waiting and returns its badge to Main on other tabs", async () => {
     const chats = Array.from({ length: 5 }, (_, i) => conv(`chat-${i}`, `Chat ${i}`));
     const todo: Todo = {

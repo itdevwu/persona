@@ -73,6 +73,7 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, role := assistantwire.WithOwnerRows(r.Context(), page.OwnerRows()), r.Header.Get(RoleHeader)
 	ext := role == roleExtension
+	cards := page.Cards() && fullRole(r)
 	var partial bool
 	build := func(ctx context.Context) (routes.ListSnapshot, error) {
 		cfg := s.todoListSettings(ctx)
@@ -107,6 +108,9 @@ func (s *Service) readTaskList(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			snapshot.Add(shown(*row.taskSummary), row.Title, row.Notes, taskview.Count)
+			if cards && row.taskSummary.WaitsOnOwner() {
+				snapshot.AddCard(s.waitingCard(ctx, row))
+			}
 		}
 		return snapshot, nil
 	}

@@ -262,6 +262,38 @@ func (b *sessionBridge) revokeExtension(extID string) {
 	}
 }
 
+func (b *sessionBridge) bindRunGeneration(extID string, generation uint64) {
+	if b == nil || generation == 0 {
+		return
+	}
+	b.mu.Lock()
+	for _, g := range b.grants {
+		if g.extID == extID {
+			g.runGeneration = generation
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *sessionBridge) revokeExtensionRun(extID string, generation uint64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	var dead []*bridgeGrant
+	for hash, g := range b.grants {
+		if g.extID == extID && g.runGeneration == generation {
+			delete(b.grants, hash)
+			dead = append(dead, g)
+		}
+	}
+	b.dropMarksForGrantsLocked(dead)
+	b.mu.Unlock()
+	for _, g := range dead {
+		g.revoke()
+	}
+}
+
 // dropMarksForGrantsLocked removes the given grants' rollback handles. The
 // caller holds b.mu; the rollback funcs themselves belong to the Service and
 // are deliberately not called.

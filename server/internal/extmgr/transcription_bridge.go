@@ -111,6 +111,9 @@ type bridgeGrant struct {
 	extID string
 	seq   uint64
 	hash  string
+	// runGeneration is the process generation whose Start event bound this grant. Reads and writes are under the
+	// owning bridge's mutex.
+	runGeneration uint64
 
 	mu       sync.Mutex
 	revoked  bool
@@ -260,6 +263,39 @@ func (b *transcriptionBridge) issue(extID string) (socketPath, token string) {
 	return b.path, raw
 }
 
+// bindRunGeneration tags the grants issued for the run that just started. A later old exit can then revoke only its
+// own generation instead of the replacement's rotated grant.
+func (b *transcriptionBridge) bindRunGeneration(extID string, generation uint64) {
+	if b == nil || generation == 0 {
+		return
+	}
+	b.mu.Lock()
+	for _, g := range b.grants {
+		if g.extID == extID {
+			g.runGeneration = generation
+		}
+	}
+	b.mu.Unlock()
+}
+
+func (b *transcriptionBridge) revokeExtensionRun(extID string, generation uint64) {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	var dead []*bridgeGrant
+	for hash, g := range b.grants {
+		if g.extID == extID && g.runGeneration == generation {
+			delete(b.grants, hash)
+			dead = append(dead, g)
+		}
+	}
+	b.mu.Unlock()
+	for _, g := range dead {
+		g.revoke()
+	}
+}
+
 // revokeExtension revokes every live grant for one extension id (process exit,
 // stop, disable, upgrade or uninstall).
 func (b *transcriptionBridge) revokeExtension(extID string) {
@@ -348,11 +384,42 @@ type bridgeRunObserver struct {
 }
 
 func (o *bridgeRunObserver) Run(event, detail string) {
+	o.run(event, detail, 0)
+}
+
+func (o *bridgeRunObserver) RunGeneration(event, detail string, generation uint64) {
+	o.run(event, detail, generation)
+}
+
+func (o *bridgeRunObserver) run(event, detail string, generation uint64) {
+	if event == host.RunStart && generation != 0 {
+		if binder, ok := o.bridge.(interface {
+			bindRunGeneration(id string, generation uint64)
+		}); ok {
+			binder.bindRunGeneration(o.id, generation)
+		}
+	}
 	if event == host.RunExit || event == host.RunStop {
-		o.bridge.revokeExtension(o.id)
+		if generation != 0 {
+			if revoker, ok := o.bridge.(interface {
+				revokeExtensionRun(id string, generation uint64)
+			}); ok {
+				revoker.revokeExtensionRun(o.id, generation)
+			} else {
+				o.bridge.revokeExtension(o.id)
+			}
+		} else {
+			o.bridge.revokeExtension(o.id)
+		}
 	}
 	if o.next != nil {
-		o.next.Run(event, detail)
+		if next, ok := o.next.(interface {
+			RunGeneration(event, detail string, generation uint64)
+		}); ok {
+			next.RunGeneration(event, detail, generation)
+		} else {
+			o.next.Run(event, detail)
+		}
 	}
 }
 

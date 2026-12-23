@@ -13,12 +13,12 @@ import { closePanel, getPanel } from "../../lib/panel";
 import { loadPages } from "../../lib/lazy-page";
 import { getSession, getState, putTodo, refresh, refreshTodos, reset, upsertSession } from "../../lib/store";
 import { interactionID } from "../../lib/ids-wire";
-import type { Todo } from "../../lib/todos";
+import type { Todo, TodoDecisionLaterReceipt } from "../../lib/todos";
 import { stateName } from "../../lib/state-labels";
 import { ago } from "../../lib/format";
 import { usageLimitLabel } from "../../lib/usage-limit";
 import type { Interaction, Session } from "../../lib/types";
-import { Toasts } from "../../ui/atoms";
+import { dropToastsSaying, Toasts } from "../../ui/atoms";
 import { resetClearedFinishedCache } from "../../lib/finished-cleared";
 import { SOURCE_INLINE, SOURCE_NARROW } from "../../lib/task-source";
 import { AssistantActionBar, DOCK_CAPSULE, FeedLineView } from "./Tasks";
@@ -234,6 +234,278 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(pass).toBeDefined();
     await act(async () => pass!.click());
     expect(writes).toContain("/api/v1/tasks/verify-task/accept");
+  });
+
+  describe.each([true, false])("Core delivery approval during user_check (main=%s)", (main) => {
+    const approval: Todo = {
+      id: "release-gate", title: "Check the release", quiet: true, origin: "dispatch-chat", created_at: at, updated_at: at,
+      phase: "pending_review", supervision: { supervisor: conversation, state: "user_check", reviews: [{ at, verdict: "accepted" }] },
+      delivery: { state: "pr", gate: "Approve the release", unblock: "user", at },
+    };
+    const question = { outcome: "decide" as const, verdict: "Choose a release", asked_at: at };
+    const decision = { ...question, options: [{ label: "Preview", leads_to: "" }, { label: "Stable", leads_to: "" }] };
+    const recommendation = { ...question, recommend: "Preview" };
+    const later = { round_at: at, later_until: "2026-11-11T08:00:00Z", receipt: "later" as TodoDecisionLaterReceipt };
+
+    async function openApproval(round: Partial<Todo>) {
+      mainChat = main ? conversation : "main-chat";
+      moreTodos = [{ ...approval, ask_pending: Boolean(round.ask), ...round }];
+      await act(async () => refresh());
+      expect(entry("needs")?.textContent).toBe(`${label.needs}1`);
+      await act(async () => { entry("needs").click(); await import("./TaskDecision"); });
+      if (round.decision_later || round.decision_review) {
+        expect(host.querySelector('[data-needs-row="task:release-gate"] [data-time-tone]')).toBeNull();
+      }
+      await openRows("task:release-gate");
+    }
+
+    it.each([
+      { name: "no Pass", round: {} },
+      { name: "Pass", round: { ask: { verdict: "Verify the preview", asked_at: at } } },
+      { name: "no answerable choices", round: { ask: question } },
+      { name: "Later", round: { ask: { ...decision, deadline: at }, decision_later: later } },
+      { name: "deferred recommendation", round: { ask: recommendation, decision_later: later } },
+      { name: "dismissal", round: { ask: decision, decision_review: { review_at: at, dismissal_id: "dismissed" } } },
+    ])("keeps the delivery gate actionable with $name", async ({ round }) => {
+      await openApproval(round);
+      const gate = () => host.querySelector('[data-waiting-task="release-gate"]');
+      await expect.poll(() => gate()?.textContent).toContain(approval.delivery!.gate);
+      expect(gate()?.querySelector("[data-close-task]")).not.toBeNull();
+      expect(host.querySelector("[data-decision-option], [data-brief-row=accept]")).toBeNull();
+      await act(async () => gate()!.querySelector<HTMLButtonElement>("[data-open-task]")!.click());
+      expect(getPanel()).toEqual({ kind: "task", todo: approval.id });
+      expect(writes.filter((path) => path.endsWith("/accept"))).toEqual([]);
+    });
+
+    it.each([
+      { name: "option", ask: decision, option: "Stable" },
+      { name: "recommendation alone", ask: recommendation, option: undefined },
+    ])("submits the current $name despite the delivery gate", async ({ ask, option }) => {
+      await openApproval({ ask });
+      const answer = () => option
+        ? [...host.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === option)?.closest("button")
+        : [...host.querySelectorAll<HTMLButtonElement>("[data-brief-row=accept] button")].find((b) => b.textContent?.trim() === t("assistant-brief.take"));
+      await expect.poll(() => Boolean(answer())).toBe(true);
+      await act(async () => answer()!.click());
+      const posts = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+      expect(posts.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+        [`/api/v1/tasks/${approval.id}/accept`, { asked_at: at, ...(option && { option }) }],
+      ]);
+    });
+
+    it("keeps a live Agent question and separate decision without defaulting the row to a decision answer", async () => {
+      const worker = { machine_id: "demo", session_id: "release-worker" };
+      moreInteractions = [{
+        ...worker, id: "release-question", kind: "question", created_at: at,
+        questions: [{ header: "Release", question: "Where should the release go?", options: [] }],
+      }];
+      await openApproval({ ask: { ...decision, recommend: "Preview" }, agents: [{ ...worker, linked_at: at }] });
+      const row = host.querySelector('[data-needs-open][data-needs-row="task:release-gate"]')!;
+      expect(row.textContent).toContain("Where should the release go?");
+      expect(row.querySelector("[data-decision-option]")).not.toBeNull();
+      expect(row.hasAttribute("data-choice-start")).toBe(false);
+    });
+  });
+
+  describe("a quiet recommendation after a handoff", () => {
+    const worker = { machine_id: "demo", session_id: "release-worker" };
+    const ask = { outcome: "decide" as const, asked_at: at, verdict: "Pick a release day", recommend: "Friday" };
+    const view = { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 } as const;
+    const review: Todo = {
+      id: "release-date", title: "Schedule the release", origin: "dispatch-chat", quiet: true, created_at: at, updated_at: at,
+      agents: [{ ...worker, linked_at: at }], supervision: { supervisor: conversation, state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+      ask, ask_pending: true,
+    };
+
+    async function openReview(patch: Partial<Todo>, foldedUnder?: string) {
+      mainChat = "main-chat";
+      const task = { ...review, ...patch };
+      moreTodos = [task];
+      moreSessions = [{ ...worker, title: "Release worker", cwd: "/demo", state: "working", status: "working" }];
+      moreInteractions = [{ ...worker, id: "old-permission", kind: "permission", tool_name: "Read", created_at: at, folded_under: foldedUnder ?? task.origin }];
+      await act(async () => refresh());
+      await act(async () => { entry("needs")?.click(); await import("./TaskDecision"); });
+      await openRows(`task:${task.part_of ?? task.id}`);
+    }
+
+    const taskOpens = (row: Element) => [...row.querySelectorAll<HTMLButtonElement>(
+      "button[data-needs-open-entry], button[data-open-task], [data-brief-row=accept] button, [data-decision-row] button[data-card-source]",
+    )].filter((button) => button.dataset.openTask === review.id || button.title === t("assistant-brief.open_row", { title: review.title }));
+    const permission = (row: Element) => [...row.querySelectorAll<HTMLButtonElement>('[data-card="old-permission"] button')]
+      .find((button) => button.textContent?.trim() === t("chat-interactions.allow"));
+
+    it.each(["recommendation", "choice"])("offers one Open for a nested legacy %s alongside the worker permission", async (kind) => {
+      const projected = { id: `todo:decision@${at}`, home: "todo" as const, kind: "decision" as const, round: at };
+      todo = {
+        ...todo, title: "Select a release channel", agents: [], supervision: { supervisor: conversation, state: "needs_user" },
+        ask: { ...ask, verdict: "Which channel?", recommend: "Stable", options: [{ label: "Stable", leads_to: "" }, { label: "Preview", leads_to: "" }] },
+        view: { ...view, steps: { total: 1, done: 0 }, asks: [projected, { ...projected, id: `step:${review.id}/${projected.id}` }] },
+      };
+      const option = kind === "choice" ? "Saturday" : undefined;
+      const childAsk = option ? { ...ask, options: [{ label: "Friday", leads_to: "" }, { label: option, leads_to: "" }] } : ask;
+      await openReview({ part_of: todo.id, ask: childAsk, view: { ...view, asks: [projected] } });
+      const row = host.querySelector('[data-needs-row="task:tray-task"][data-needs-open]')!;
+      const answer = () => option
+        ? [...row.querySelectorAll("[data-decision-option]")].find((label) => label.textContent === option)?.closest("button")
+        : [...row.querySelectorAll<HTMLButtonElement>("[data-brief-row=accept] button")].find((button) => button.textContent?.trim() === t("assistant-brief.take"));
+      await expect.poll(() => answer()?.disabled).toBe(false);
+      if (!option) expect(row.querySelector("[data-brief-recommend]")?.textContent).toContain(ask.recommend);
+      expect(row.querySelector("[data-decision-option]")?.textContent).toBe("Stable");
+      expect(permission(row)?.disabled).toBe(false);
+      const title = row.querySelector<HTMLButtonElement>("[data-needs-title]")!;
+      expect(title.textContent).toContain(todo.title);
+      await act(async () => title.click());
+      expect(getPanel()).toEqual({ kind: "task", todo: todo.id });
+      const opens = taskOpens(row);
+      expect(opens).toHaveLength(1);
+      expect(opens[0].title).toBe(t("assistant-brief.open_row", { title: review.title }));
+      await act(async () => opens[0].click());
+      expect(getPanel()).toEqual({ kind: "task", todo: review.id });
+      await act(async () => answer()!.click());
+      const posts = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+      expect(posts.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+        ["/api/v1/tasks/release-date/accept", { asked_at: at, ...(option && { option }) }],
+      ]);
+    });
+
+    it("offers one Open for the handback delivery gate alongside the worker permission", async () => {
+      await openReview({
+        origin: conversation, phase: "pending_review", ask: undefined, ask_pending: false,
+        supervision: { supervisor: conversation, state: "user_check" },
+        delivery: { state: "pr", unblock: "user", gate: "Approve the release" },
+      }, "former-supervisor");
+      const row = host.querySelector('[data-needs-row="task:release-date"][data-needs-open]')!;
+      await expect.poll(() => row.querySelector("[data-waiting-task]")?.textContent).toContain("Approve the release");
+      expect(permission(row)?.disabled).toBe(false);
+      const close = row.querySelector<HTMLButtonElement>("[data-close-task]")!;
+      const title = row.querySelector<HTMLButtonElement>("[data-needs-title]")!;
+      expect(title.textContent).toContain(review.title);
+      await act(async () => title.click());
+      expect(getPanel()).toEqual({ kind: "task", todo: review.id });
+      const opens = taskOpens(row);
+      expect(opens).toHaveLength(1);
+      expect(opens[0].dataset.openTask).toBe(review.id);
+      await act(async () => closePanel());
+      await act(async () => opens[0].click());
+      expect(getPanel()).toEqual({ kind: "task", todo: review.id });
+      const read = vi.mocked(fetch).getMockImplementation()!;
+      vi.mocked(fetch).mockImplementation(async (url, init) => {
+        if (init?.method !== "PATCH") return read(url, init);
+        moreTodos[0] = { ...moreTodos[0], done_at: at };
+        return Response.json({ todo: moreTodos[0] });
+      });
+      const patches = () => vi.mocked(fetch).mock.calls.filter(([, init]) => init?.method === "PATCH");
+      await act(async () => close.click());
+      expect(close.hasAttribute("data-close-armed")).toBe(true);
+      expect(patches()).toHaveLength(0);
+      await act(async () => {
+        close.click();
+        await vi.waitFor(() => expect(getState().todos.find((task) => task.id === review.id)?.done_at).toBe(at));
+        dropToastsSaying(t("assistant-tasks.closed_task", { title: review.title }));
+      });
+      expect(patches().map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+        ["/api/v1/tasks/release-date", { done: true }],
+      ]);
+      expect(writes.filter((path) => path.endsWith("/accept"))).toEqual([]);
+    });
+
+    it.each<Partial<Todo>>([
+      { phase: "future_phase" as Todo["phase"] },
+      { view: { ...view, section: "future_section" as NonNullable<Todo["view"]>["section"] } },
+      { view: { ...view, reason: "future_reason" as NonNullable<Todo["view"]>["reason"] } },
+      { view },
+      { phase: "needs_you" },
+    ])("lets the current supervisor accept the recommendation alongside an old worker fold (%j)", async (projection) => {
+      await openReview(projection);
+      const row = host.querySelector('[data-needs-row="task:release-date"][data-needs-open]');
+      expect(row).not.toBeNull();
+      await expect.poll(() => row?.querySelectorAll('[data-card="old-permission"]').length).toBe(1);
+      const take = () => [...row!.querySelectorAll<HTMLButtonElement>("[data-brief-row=accept] button")]
+        .find((button) => button.textContent?.trim() === t("assistant-brief.take"));
+      await expect.poll(() => Boolean(take())).toBe(true);
+      const openTitle = t("assistant-brief.open_row", { title: review.title });
+      expect([...row!.querySelectorAll("button")].filter((button) => button.title === openTitle)).toHaveLength(1);
+      await act(async () => take()!.click());
+      const posts = vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+      expect(posts.map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+        ["/api/v1/tasks/release-date/accept", { asked_at: at }],
+      ]);
+    });
+
+    it.each([false, true])("keeps a handed-off recommendation out of its former supervisor's legacy parent (main=%s)", async (wasMain) => {
+      const supervisor = "release-supervisor";
+      const projectedAsk = { id: `todo:decision@${at}`, home: "todo" as const, kind: "decision" as const, round: at };
+      const child: Todo = {
+        ...review, origin: wasMain ? review.origin : conversation, part_of: todo.id,
+        supervision: { ...review.supervision, supervisor, progress: { kind: "progress", text: "Checking the release", at } },
+        view: { ...view, asks: [projectedAsk] },
+      };
+      todo = {
+        ...todo, agents: [], supervision: undefined,
+        view: { ...view, steps: { total: 1, done: 0 }, asks: [{ ...projectedAsk, id: `step:${child.id}/${projectedAsk.id}` }] },
+      };
+      mainChat = wasMain ? conversation : "main-chat";
+      moreTodos = [child];
+      moreSessions = [{ ...worker, title: "Release worker", cwd: "/demo", state: "working", status: "working" }];
+      moreInteractions = [{ ...worker, id: "old-permission", kind: "permission", tool_name: "Read", created_at: at, folded_under: conversation }];
+      await act(async () => refresh());
+      const acceptPosts = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url).endsWith("/accept") && init?.method === "POST");
+      const take = () => [...host.querySelectorAll<HTMLButtonElement>("[data-brief-row=accept] button")]
+        .find((button) => button.textContent?.trim() === t("assistant-brief.take"));
+
+      await act(async () => { entry("needs")?.click(); await import("./TaskDecision"); });
+      await openRows();
+      expect(take()).toBeUndefined();
+      expect(host.querySelector('[data-card="old-permission"]')).toBeNull();
+      expect(acceptPosts()).toEqual([]);
+      await act(async () => entry("running").click());
+      expect(host.querySelector("[data-tray-list]")?.textContent).toContain(child.title);
+
+      await act(async () => root.render(<StrictMode><AssistantActionBar key={supervisor} conversation={supervisor} /></StrictMode>));
+      expect(entry("needs")?.textContent).toBe(`${label.needs}1`);
+      await act(async () => entry("needs").click());
+      await openRows(`task:${child.id}`);
+      await expect.poll(() => Boolean(take())).toBe(true);
+      expect(host.querySelectorAll('[data-card="old-permission"]')).toHaveLength(1);
+      await act(async () => take()!.click());
+      expect(acceptPosts().map(([url, init]) => [url, JSON.parse(String(init?.body))])).toEqual([
+        ["/api/v1/tasks/release-date/accept", { asked_at: at }],
+      ]);
+    });
+
+    it.each<Partial<Todo>>([
+      { decision_later: { round_at: at, later_until: "2026-11-11T08:00:00Z", receipt: "later" as TodoDecisionLaterReceipt } },
+      { decision_review: { review_at: at, dismissal_id: "dismissed" } },
+      { ask: { ...ask, for_briefing: true } },
+      { origin: conversation, supervision: { supervisor: "another-chat", state: "needs_user" } },
+      { phase: "working" },
+    ])("keeps the recommendation unavailable when held, supervised elsewhere, or settled (%j)", async (patch) => {
+      await openReview({ phase: "needs_you", ...patch });
+      expect(host.querySelector("[data-brief-row=accept], [data-decision-option]")).toBeNull();
+      expect(writes.filter((path) => path.endsWith("/accept"))).toEqual([]);
+    });
+  });
+
+  it("renders each child and grandchild delivery gate once under a not-started request", async () => {
+    mainChat = conversation;
+    const view = { phase: "needs_you" as const, section: "needs_you" as const, rank: 0, steps: { done: 0, total: 1 } };
+    todo = { ...todo, agents: [], supervision: undefined, view: { ...view, reason: "verify" } };
+    const child: Todo = {
+      id: "child", title: "Publish the update", part_of: todo.id, origin: conversation, created_at: at, updated_at: at,
+      supervision: { supervisor: "worker-supervisor", state: "user_check" },
+      view: { ...view, reason: "owner_decides" }, delivery: { state: "pr", unblock: "user", gate: "Merge the change" },
+    };
+    moreTodos = [child, {
+      ...child, id: "grandchild", title: "Release the update", part_of: child.id, view: undefined, phase: "pending_review",
+      delivery: { state: "merged", unblock: "user", gate: "Deploy the change" },
+    }];
+    await act(async () => refresh());
+    expect(entry("needs").textContent).toBe(`${label.needs}1`);
+    await act(async () => { entry("needs").click(); await import("./TaskDecision"); });
+    expect(host.querySelectorAll("[data-needs-row]")).toHaveLength(1);
+    await openRows(`task:${todo.id}`);
+    await expect.poll(() => [...host.querySelectorAll("[data-open-task]")].map((button) => button.getAttribute("data-open-task")).sort())
+      .toEqual(["child", "grandchild"]);
   });
 
   it("shows and answers the step behind a direction's rolled-up Needs you row", async () => {
@@ -604,6 +876,24 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(host.querySelector("[data-task-slot] .status-mark")!.getAttribute("data-state")).toBe("working");
   });
 
+  it("takes a start in an In progress row from what the hub says of the task, not from the plan that once made it", async () => {
+    const row = async (more: Partial<Todo>) => {
+      Object.assign(todo, { agents: [], view: undefined, ...more });
+      await act(async () => { await refreshTodos(); });
+      const at = host.querySelector("[data-task-status]");
+      return at && [at.textContent, !!host.querySelector("[data-task-slot] [data-shape='arc']")];
+    };
+    act(() => entry("running").click());
+    expect(await row({})).toEqual([t("assistant-tasks.status_starting"), true]);
+    expect(await row({ view: { phase: "working", section: "working", reason: "starting", rank: 0 } })).toEqual([t("assistant-tasks.status_starting"), true]);
+    await row({ view: { phase: "todo", section: "todo", reason: "rest", rank: 0 } });
+    // the hub says nobody works on it: it is under Not started, and its row says the same
+    act(() => host.querySelector<HTMLButtonElement>("[data-running-not-started] button")!.click());
+    const drawn = host.querySelector("[data-running-not-started] [data-task-status]")!;
+    expect(drawn.textContent).toBe(stateName("not_started"));
+    expect(host.querySelector("[data-running-not-started] [data-shape='arc']")).toBeNull();
+  });
+
   /** The In progress row titled title, and the dock's pill titles. */
   const trayRow = (title: string) => [...host.querySelectorAll<HTMLElement>("[data-task-slot]")].find((row) => row.querySelector(".font-semibold")?.textContent === title);
   const dockTitles = () => {
@@ -619,7 +909,9 @@ describe("Assistant Needs you / In progress trays", () => {
 
   it("says Not started, with a still mark and no dock pill, on a to-do nobody dispatched (#7552)", async () => {
     // a to-do of this conversation (a leader's piece, a todo_create) with no Agent, no plan and no start: nothing is starting
-    moreTodos = [{ id: "own-todo", title: "Decide the release", origin: conversation, created_at: at, updated_at: at, agents: [] }];
+    moreTodos = [{ id: "own-todo", title: "Decide the release", origin: conversation, created_at: at, updated_at: at, agents: [] },
+      // made by a plan, and the hub says nobody works on it now (#39633): no pill either
+      { id: "over-todo", title: "Collect the quotes", origin: conversation, plan_id: "gone-plan", created_at: at, updated_at: at, agents: [], view: { phase: "todo", section: "todo", reason: "rest", rank: 0 } }];
     await act(async () => {
       await refreshTodos();
     });
@@ -630,6 +922,7 @@ describe("Assistant Needs you / In progress trays", () => {
     // still a row of In progress, counted open as the To-dos page counts it (#3331)
     expect(row.getAttribute("data-counts-open")).toBe("true");
     expect(dockTitles()).not.toContain("Decide the release");
+    expect(dockTitles()).not.toContain("Collect the quotes");
   });
 
   it("says Starting while a plan that took over a to-do starts its Agent, and moves it to Needs you once that start failed (#7552)", async () => {

@@ -20,7 +20,9 @@ import { href, mainChatHref, parse, routePath, type Route } from "../../../lib/r
 import { recordSmartSessionFocus } from "../../../lib/smart-agent-sort";
 import { endSplitDrag, startSplitDrag } from "../../../lib/split-drag";
 import { endPlacementDrag, isLarkOriginatedConversation, isMovedToAgents, startPlacementDrag } from "../../../lib/conversation-placement";
-import { getState, rememberSessionRow, useStore } from "../../../lib/store";
+import { getState, rememberSessionRow, taskSessionLookup, useStore } from "../../../lib/store";
+import { withheldRowCards } from "../../../lib/decision-pager";
+import { getFeedState } from "../../../lib/feed";
 import { isBackgroundSupervisor } from "../../../lib/background-supervisor";
 import { conversationTitle } from "../../../lib/conversations";
 import { hasFinePointer } from "../../../lib/viewport";
@@ -504,7 +506,7 @@ function SideUnreadLine({ sides, count, open }: { sides?: readonly Session[]; co
 }
 
 // `prefix`: a word before the title (a tab's name, a pane's agent), in `prefixClass`
-type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at the start of a row that does not show its state (a Persona conversation's chat icon), drawn while it neither works nor holds a reply nobody has opened (#5862, #13425). */ icon?: IconName; s: Session; k: string; reg: RegFn; hover: (k: string | null) => void; active: boolean; /** null: a targetless external direction, drawn as the same non-link row. */ to: Route | null; go: GoFn; tab?: boolean; /** Plain space and tab label for older nodes without a tab association. */ tabFallback?: string; label?: string; prefix?: string; prefixClass?: string; /** A conversation a press and hold can move (hold-arrange-trigger.ts): its id on the row. */ arrangeId?: string; hint?: string; /** A lead's hint stays whole when there is room; the title keeps its minimum and the hint truncates first. */ hintFull?: boolean; host?: string; showState?: boolean; showTodoTag?: boolean; onMenu?: RowMenuFn; endRoom?: boolean; /** A lead row whose own conversation is idle while something under it runs (the direction tree's `running`, #6626): draw the working arc anyway (#6230). An own needs-you / unread state still takes precedence. */ workingMark?: boolean;
+type SessionRowProps = { spawned?: boolean; menuLabel?: string; /** The mark at the start of a row that does not show its state (a Persona conversation's chat icon), drawn while it neither works nor holds a reply nobody has opened (#5862, #13425). */ icon?: IconName; s: Session; k: string; reg: RegFn; hover: (k: string | null) => void; active: boolean; /** null: a targetless external direction, drawn as the same non-link row. */ to: Route | null; go: GoFn; tab?: boolean; /** Plain space and tab label for older nodes without a tab association. */ tabFallback?: string; label?: string; prefix?: string; prefixClass?: string; /** A conversation a press and hold can move (hold-arrange-trigger.ts): its id on the row. */ arrangeId?: string; /** One that has no place of its own to change, and only goes into groups. */ groupRowId?: string; hint?: string; /** A lead's hint stays whole when there is room; the title keeps its minimum and the hint truncates first. */ hintFull?: boolean; host?: string; showState?: boolean; showTodoTag?: boolean; onMenu?: RowMenuFn; endRoom?: boolean; /** A lead row whose own conversation is idle while something under it runs (the direction tree's `running`, #6626): draw the working arc anyway (#6230). An own needs-you / unread state still takes precedence. */ workingMark?: boolean;
   /** Unified subtask rollup for a Persona conversation row (needs_you > running > starting > idle). */
   subtask?: ConversationSubtaskStatus;
   /** Pinned directions (#6214): keep the attention count visible on hover, with a separate slot for the menu. */
@@ -585,7 +587,7 @@ function RowTitleEditor({ session, title, onDone }: { session: Session; title: s
   );
 }
 
-export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, subtask, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false, waiting }: SessionRowProps) {
+export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, hover, active, to: rawTo, go, tab, tabFallback, label, prefix, prefixClass, arrangeId, groupRowId, hint, hintFull, host, showState = true, showTodoTag, onMenu, menuLabel = t("sidebar.agent_actions"), endRoom, icon = "chat", workingMark = false, subtask, keepTrailing = false, hideTitleDetail, leading, directionId, subline, onRowClick, hasPopover = false, popoverOpen = false, hintAction, pinned = false, isDirection = false, noNativeDrag = false, background, taskChats, alignDirectionEnd = false, moveToAgents = false, waiting }: SessionRowProps) {
   // a parent of child sessions in its folded state (#5120): one of them waiting makes it need you, one working makes it
   // work; the rows of the paged list come as the hub sends them, the other lists' folded already (lib/folded-rows.ts)
   // its side sessions' part from their rows when an open chat holds them (#7944): a side seen here shows at once
@@ -594,7 +596,19 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
   // what it asks you, or what it did, under its title (#3195): no hover or click needed to see why it is red or green;
   // its own card first, else what one of its child sessions asks (the card's home is this row's page). Cards a task's
   // supervisor holds (lib/supervisor-held.ts) are not the user's yet: left out of the line, the count and the dot.
-  const { ix, kidCount, ownHeld, heldOnly } = useStore((st) => rowCards(st.interactions, given.machine_id, given.session_id));
+  const { ix, kidCount, ownHeld, heldOnly } = useStore((st) => {
+    const { machine_id: mid, session_id: sid } = given;
+    const cards = rowCards(st.interactions, mid, sid);
+    if (!cards.kidCount || !given.assistant || !st.todos.length) return cards;
+    const { feeds, plans, taskCards } = getFeedState();
+    const withheld = withheldRowCards({
+      conversation: sid, conversationMachine: mid, main: st.assistant?.main, manager: given.manager ?? st.assistant?.manager,
+      todos: st.todos, interactions: st.interactions, lookup: taskSessionLookup(st), feed: feeds[sid] ?? [], plans, cards: taskCards[sid],
+    });
+    if (!withheld.size) return cards;
+    const visible = rowCards(st.interactions.filter((ix) => !withheld.has(ix) || (ix.machine_id === mid && ix.session_id === sid)), mid, sid);
+    return { ...visible, heldOnly: !visible.ix };
+  });
   const pendingCount = waiting ?? Math.max(0, (given.pending_interactions ?? 0) - ownHeld) + kidCount;
   // a card answered here takes its red dot and "Has a question" line away at once, not at the hub's next push (#4286)
   const justAnswered = useStore((st) => lastAnsweredAt(st.answered, given.machine_id, given.session_id));
@@ -960,6 +974,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         ...destination,
         ...splitDragProps,
         "data-arrange-row": arrangeId,
+        "data-group-row": groupRowId,
         // right click (at the pointer), the menu key and Shift+F10 (beside the row): the row's menu, the same as its ⋯
         ...(onMenu ? contextMenuProps((at, el) => onMenu(s, el, at, readSource)) : {}),
         onPointerEnter: rowHover.onPointerEnter,
@@ -985,7 +1000,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         "relative z-10 flex w-full gap-2 rounded-row sidebar-row duration-150 active:scale-[0.98] [@media(pointer:coarse)]:min-h-11",
         // inside a group's fill the hover fill fades in (150 ms) with the press, instead of snapping
         inFill ? "transition-[background-color,transform]" : "transition-transform",
-        unified ? (leading ? "pl-1" : "pl-0") : alignDirectionEnd ? "pl-2" : "px-2",
+        unified ? (leading ? "pl-1" : "pl-0") : alignDirectionEnd ? "pl-2" : "px-2 sidebar-row-start",
         style === "list" ? "items-center" : "items-start py-1.5",
         style === "cards" && "rounded-[9px] pl-3.5 shadow-hairline",
         style === "cards" && !active && "bg-surface",
@@ -1250,7 +1265,7 @@ export const SessionRow = memo(function SessionRow({ s: row, spawned, k, reg, ho
         onFocus={() => hover(k)}
         onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) hover(null); }}
         className={cx(
-          "group/row relative z-10 flex items-center rounded-row pl-2 pr-2",
+          "group/row relative z-10 flex items-center rounded-row sidebar-row-start pr-2",
           !leading && "w-full",
           onMenu && "[@media(hover:none)]:pr-11",
           active && CURRENT_ROW,

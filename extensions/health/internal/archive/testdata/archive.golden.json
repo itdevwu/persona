@@ -1,0 +1,245 @@
+{
+  "version": 1,
+  "domain": "archive",
+  "counts": {
+    "archive_batches": 1,
+    "archive_observations": 3,
+    "archive_progress": 2,
+    "archive_refs": 2,
+    "archive_samples": 3
+  },
+  "max_seq": 103,
+  "digest": "1f194a01d65def03ad99d630f38446ddbdf8def3c6e77c0ee0c2b3f5a81289c2",
+  "records": [
+    {
+      "collection": "archive_batches",
+      "key": "batch_batch-1",
+      "sort_key_hex": "YmF0Y2hfYmF0Y2gtMQ==",
+      "value": {
+        "batch_id": "",
+        "duplicate": false,
+        "inserted": 1,
+        "unchanged": 0,
+        "revised": 0,
+        "revived": 0,
+        "deleted": 0,
+        "reconcile": "none",
+        "swept": 0,
+        "seq_max": 101,
+        "stream": "phone-1",
+        "type": "HKQuantityTypeIdentifierHeartRate",
+        "trigger": "background_delivery",
+        "received_at": "2026-12-20T04:00:00.000Z",
+        "legacy_result": {
+          "batch": "batch-1",
+          "inserted": 1,
+          "seq_max": 101,
+          "reconcile": "none"
+        },
+        "legacy_received_at": "2026-12-20T04:00:00Z"
+      }
+    },
+    {
+      "collection": "archive_observations",
+      "key": "obs_aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+      "sort_key_hex": "b2JzX2FhYWFhYWFhLWFhYWEtNWFhYS04YWFhLWFhYWFhYWFhYWFhYQ==",
+      "value": {
+        "stream": "phone-1",
+        "generation": 3
+      }
+    },
+    {
+      "collection": "archive_observations",
+      "key": "obs_bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+      "sort_key_hex": "b2JzX2JiYmJiYmJiLWJiYmItNWJiYi04YmJiLWJiYmJiYmJiYmJiYg==",
+      "value": {
+        "stream": "phone-1",
+        "generation": 3
+      }
+    },
+    {
+      "collection": "archive_observations",
+      "key": "obs_cccccccc-cccc-5ccc-8ccc-cccccccccccc",
+      "sort_key_hex": "b2JzX2NjY2NjY2NjLWNjY2MtNWNjYy04Y2NjLWNjY2NjY2NjY2NjYw==",
+      "value": {
+        "stream": "phone-1",
+        "generation": 3
+      }
+    },
+    {
+      "collection": "archive_progress",
+      "key": "progress_f4fb11860cd50cbef6a70a9c583faad9f42c5a90ba908c276736b0ce273f90be",
+      "sort_key_hex": "cHJvZ3Jlc3NfZjRmYjExODYwY2Q1MGNiZWY2YTcwYTljNTgzZmFhZDlmNDJjNWE5MGJhOTA4YzI3NjczNmIwY2UyNzNmOTBiZQ==",
+      "value": {
+        "kind": "progress",
+        "stream_id": "phone-1",
+        "stream": {
+          "stream": "",
+          "device_model": "",
+          "os_version": "",
+          "app_version": "",
+          "time_zone": "",
+          "created_at": null,
+          "types": null
+        },
+        "progress": {
+          "type": "HKQuantityTypeIdentifierHeartRate",
+          "kind": "quantity",
+          "phase": "incremental",
+          "generation": 3,
+          "anchor": "anchor-token",
+          "samples": 44,
+          "reconcile": "held",
+          "last_batch_at": "2026-12-20T04:00:00.000Z"
+        },
+        "legacy_times": {
+          "last_batch_at": "2026-12-20T04:00:00Z"
+        }
+      }
+    },
+    {
+      "collection": "archive_progress",
+      "key": "stream_aba4c53b97d1fdaf1cc07d3fd6c94bd2346670e31b724be886d8c1e8109257c5",
+      "sort_key_hex": "c3RyZWFtX2FiYTRjNTNiOTdkMWZkYWYxY2MwN2QzZmQ2Yzk0YmQyMzQ2NjcwZTMxYjcyNGJlODg2ZDhjMWU4MTA5MjU3YzU=",
+      "value": {
+        "kind": "stream",
+        "stream_id": "phone-1",
+        "stream": {
+          "stream": "phone-1",
+          "device_model": "iPhone",
+          "os_version": "26.2",
+          "app_version": "2.0",
+          "time_zone": "Asia/Shanghai",
+          "created_at": "2026-12-20T04:00:00.000Z",
+          "last_batch_at": "2026-12-20T04:00:00.000Z",
+          "types": []
+        },
+        "progress": {
+          "type": "",
+          "kind": "",
+          "phase": "",
+          "generation": 0,
+          "samples": 0,
+          "reconcile": ""
+        },
+        "legacy_times": {
+          "created_at": "2026-12-20T04:00:00Z",
+          "last_batch_at": "2026-12-20T04:00:00Z"
+        }
+      }
+    },
+    {
+      "collection": "archive_refs",
+      "key": "dev_59176621abcd099cfd57ba029979e7d97ec438833d5428ec2970bb3eb0a6eb7d",
+      "sort_key_hex": "ZGV2XzU5MTc2NjIxYWJjZDA5OWNmZDU3YmEwMjk5NzllN2Q5N2VjNDM4ODMzZDU0MjhlYzI5NzBiYjNlYjBhNmViN2Q=",
+      "value": {
+        "name": "Watch",
+        "model": "Watch7,1",
+        "hardware": "h",
+        "product_type": "Watch"
+      }
+    },
+    {
+      "collection": "archive_refs",
+      "key": "src_181d1b36ce9da765f6f5e5772e41065440b986f716539ea86c08c9db3bd0126e",
+      "sort_key_hex": "c3JjXzE4MWQxYjM2Y2U5ZGE3NjVmNmY1ZTU3NzJlNDEwNjU0NDBiOTg2ZjcxNjUzOWVhODZjMDhjOWRiM2JkMDEyNmU=",
+      "value": {
+        "bundle_id": "com.example.health",
+        "name": "Watch",
+        "version": "11"
+      }
+    },
+    {
+      "collection": "archive_samples",
+      "key": "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+      "sort_key_hex": "SEtRdWFudGl0eVR5cGVJZGVudGlmaWVySGVhcnRSYXRlAIAAAABrJ0SwAAAAAABhYWFhYWFhYS1hYWFhLTVhYWEtOGFhYS1hYWFhYWFhYWFhYWE=",
+      "source_seq": 101,
+      "value": {
+        "uuid": "aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+        "op": "upsert",
+        "revision": 9,
+        "type": "HKQuantityTypeIdentifierHeartRate",
+        "class": "quantity",
+        "start": "2026-12-20T03:00:00.000Z",
+        "end": "2026-12-20T03:00:00.000Z",
+        "tz": "Asia/Shanghai",
+        "tz_source": "sample",
+        "value": 72,
+        "unit": "count/min",
+        "source_ref": "src_181d1b36ce9da765f6f5e5772e41065440b986f716539ea86c08c9db3bd0126e",
+        "device_ref": "dev_59176621abcd099cfd57ba029979e7d97ec438833d5428ec2970bb3eb0a6eb7d",
+        "metadata": {
+          "HKDeviceManufacturer": "Apple"
+        },
+        "extra": {
+          "note": "preserved"
+        },
+        "associations": [
+          {
+            "uuid": "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+            "type": "HKQuantityTypeIdentifierHeartRateVariability"
+          }
+        ],
+        "generation": 3,
+        "received_at": "2026-12-20T04:00:00.000Z",
+        "deleted_at": null,
+        "digest": "feabca4c3e6ffb3707d2cfa0456806ce24d8a107939754df4b6adfb01ba7ecdf",
+        "legacy_source_id": 7,
+        "legacy_device_id": 9,
+        "legacy_times": {
+          "start": "2026-12-20T03:00:00Z",
+          "end": "2026-12-20T03:00:00Z",
+          "received_at": "2026-12-20T04:00:00Z"
+        }
+      }
+    },
+    {
+      "collection": "archive_samples",
+      "key": "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+      "sort_key_hex": "SEtRdWFudGl0eVR5cGVJZGVudGlmaWVySGVhcnRSYXRlVmFyaWFiaWxpdHkA////////////////AGJiYmJiYmJiLWJiYmItNWJiYi04YmJiLWJiYmJiYmJiYmJiYg==",
+      "source_seq": 102,
+      "value": {
+        "uuid": "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+        "op": "delete",
+        "revision": 2,
+        "type": "HKQuantityTypeIdentifierHeartRateVariability",
+        "class": "quantity",
+        "start": null,
+        "end": null,
+        "generation": 3,
+        "received_at": "2026-12-20T04:00:00.000Z",
+        "deleted_at": "2026-12-21T04:00:00.000Z",
+        "reason": "healthkit",
+        "digest": "6fd7ed0569f45d6d79c23c087981a597dee2588190068c968f45922068784a5b",
+        "legacy_times": {
+          "received_at": "2026-12-20T04:00:00Z",
+          "deleted_at": "2026-12-21T04:00:00Z"
+        }
+      }
+    },
+    {
+      "collection": "archive_samples",
+      "key": "cccccccc-cccc-5ccc-8ccc-cccccccccccc",
+      "sort_key_hex": "SEtRdWFudGl0eVR5cGVJZGVudGlmaWVyUmVzdGluZ0hlYXJ0UmF0ZQD///////////////8AY2NjY2NjY2MtY2NjYy01Y2NjLThjY2MtY2NjY2NjY2NjY2Nj",
+      "source_seq": 103,
+      "value": {
+        "uuid": "cccccccc-cccc-5ccc-8ccc-cccccccccccc",
+        "op": "delete",
+        "revision": 1,
+        "type": "HKQuantityTypeIdentifierRestingHeartRate",
+        "class": "quantity",
+        "start": null,
+        "end": null,
+        "generation": 3,
+        "received_at": "2026-12-20T04:00:00.000Z",
+        "deleted_at": "2026-12-21T04:00:00.000Z",
+        "reason": "reconcile",
+        "digest": "8e92a23567f754420f188062936e69312f559ce238dd4590cce33c105ad88b90",
+        "legacy_times": {
+          "received_at": "2026-12-20T04:00:00Z",
+          "deleted_at": "2026-12-21T04:00:00Z"
+        }
+      }
+    }
+  ]
+}

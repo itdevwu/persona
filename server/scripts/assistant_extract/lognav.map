@@ -5,7 +5,7 @@
 #   go run ./scripts/assistant_extract -tests -export-members -set logical_navigation.go \
 #     -to internal/assistant/logicalhistory \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/lognav.map rewrite
-# The component exists, so its host.go and the root's logicalhistory_wire.go are left as they are, and the set has no
+# The component exists, so its host.go and the root's the original logical-history shell are left as they are, and the set has no
 # Service field of its own: the component stays in the Service's branches field. Then the hand edits, which the move's
 # commit lists:
 #   - logical_navigation.go is renamed logicalhistory/navigation.go (git mv, so the rename stays one).
@@ -18,7 +18,7 @@
 #     component's own inputPreviews and itemsWindow, not through its Host.
 #   - logicalhistory/host.go: the Host drops InputPreviews and ItemsWindow, and the component's test fixture
 #     (host_test.go) drops them too.
-#   - logicalhistory_wire.go: the two adapters that answered them go (the codemod rewrote their calls to the moved
+#   - the original logical-history shell: the two adapters that answered them go (the codemod rewrote their calls to the moved
 #     reads, which the component does not export).
 # What stayed in the root at this move, and why: logical_navigation_test.go drove both reads through the Service's
 # logicalCall over the root's fixtures (historyFixture, logicalPair, fakeHub). A later test-ownership wave moved that

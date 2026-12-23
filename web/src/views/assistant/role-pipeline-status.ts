@@ -12,6 +12,7 @@ import type { RolePipelineSeatState, RolePipelineSummary, RolePipelineSummarySta
 import { TODO_STATUS_INFO, type Todo } from "../../lib/todos";
 import { answeredLookup } from "./answered-lookup";
 import { statusOf } from "./Tasks";
+import { isOpenPipelineState, rolePipelineEffectiveState, type EffectiveSource } from "./role-pipeline-open";
 
 /** A stage whose session stopped without a receipt, or stopped abnormally: its word and whether its tone is red
  *  (Interrupted, Didn't start) rather than orange (Usage limit, Stopped without a receipt). */
@@ -21,19 +22,7 @@ export interface StoppedStage {
   red: boolean;
 }
 
-type EffectiveSource = RolePipelineState | Pick<RolePipelineSummary, "state" | "effective_state"> | undefined;
-
-/** The server's effective state for a summary, or the raw state for an older manager that omits it. */
-export function rolePipelineEffectiveState(source: EffectiveSource): RolePipelineEffectiveState | undefined {
-  if (!source) return undefined;
-  return typeof source === "string" ? source : source.effective_state ?? source.state;
-}
-
-/** True while the pipeline is an open collaboration run for conversation/dock/tray filters: everything except the
- *  settled states (completed, cancelled, task_waiting, closed). */
-export function isOpenPipelineState(state: RolePipelineEffectiveState | RolePipelineState | undefined): boolean {
-  return state !== undefined && state !== "completed" && state !== "cancelled" && state !== "task_waiting" && state !== "closed";
-}
+export { isOpenPipelineState, rolePipelineEffectiveState };
 
 /** The subtitle/status word for an effective pipeline state, using the stopped descriptor's word when present. */
 export function rolePipelineStateWord(state: RolePipelineEffectiveState | RolePipelineState | undefined, stopped?: StoppedStage): string {

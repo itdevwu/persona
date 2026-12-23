@@ -163,12 +163,26 @@ export function CampSegmentsVisual<T extends string>({ segments, value, label, c
   );
 }
 
-/** Shared styles & capsule visual for conversation tag groups (`SidebarTagGroups.tsx` & preview). */
+/** Shared styles & label visual for conversation tag groups (`SidebarTagGroups.tsx` & preview). */
 export { tagGroupCapsuleStyle };
 
-export const tagGroupBarStyle = (color: string, offset: number): CSSProperties => ({
+/** A group's label: a rounded rectangle, one step tighter than the rows' own corner since it is shorter than a row. */
+export const TAG_GROUP_LABEL = "touch-hit relative inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-chip pr-1.5 pl-2 text-label font-semibold whitespace-nowrap text-ink [@media(pointer:coarse)]:min-h-11";
+
+// Where a group's rows would start by the section's indent. `hung`: with the disclosures hung in the indent, a step back.
+const groupRowStart = (hung: boolean) => (hung ? "var(--conv-row-indent, 0px) - var(--sidebar-indent)" : "var(--conv-row-indent, 0px)");
+
+/** The box around a group's rows. A row's fill (the open one, hover, focus, a drag) starts right of the group's bar with
+ *  a gap, so the bar is never covered: the box takes the room and each row gives it back from its own padding
+ *  (`sidebar-row-start`), which leaves marks and titles where they are outside a group. */
+export const tagGroupRowsStyle = (hung = false): CSSProperties => ({
+  "--group-row-inset": `max(0px, 6px - (${groupRowStart(hung)}))`,
+  paddingInlineStart: "calc(var(--conv-row-indent, 0px) + var(--group-row-inset))",
+} as CSSProperties);
+
+export const tagGroupBarStyle = (color: string, hung = false): CSSProperties => ({
   position: "absolute",
-  left: `max(1px, calc(var(--conv-row-indent, 12px) - ${offset}px))`,
+  left: `max(1px, ${groupRowStart(hung)} - 7px)`,
   top: 3,
   bottom: 3,
   width: 2,
@@ -185,7 +199,7 @@ export function TagGroupCapsuleVisual({ label, open, color = "blue", className }
   return (
     <span
       style={tagGroupCapsuleStyle(color)}
-      className={cx("touch-hit relative inline-flex h-5 max-w-full min-w-0 items-center gap-1 rounded-full pr-1.5 pl-2 text-label font-semibold whitespace-nowrap text-ink [@media(pointer:coarse)]:min-h-11", className)}
+      className={cx(TAG_GROUP_LABEL, className)}
     >
       <span className="min-w-0 truncate">{label}</span>
       <SidebarFoldChevron open={open} className="shrink-0 text-ink-2 transition-transform" />

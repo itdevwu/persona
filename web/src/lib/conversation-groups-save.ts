@@ -6,7 +6,7 @@ import { ApiError, enc, errorText } from "./api";
 import { conversationGroups, groupPreview, groupsSupported, nextGroupColor, previewGroupWrite, sameGroups, sameTags, type GroupTagChange } from "./conversation-groups";
 import { movedTags } from "./conversation-group-actions";
 import { groupHoldText } from "./conversation-group-hold";
-import { captureGroupWrite, groupHold, groupWriteCurrent, scopeCurrent, type GroupHold, type GroupWriteContext } from "./conversation-groups-scope";
+import { captureGroupWrite, groupHold, groupWriteCurrent, scopeCurrent, type GroupHold, type GroupWriteContext, type GroupWriteScope } from "./conversation-groups-scope";
 import { MANAGER_HEADER } from "./manager-choice";
 import { isNetworkFailure } from "./network-failure";
 import { apiOp } from "./ops";
@@ -100,6 +100,21 @@ export function moveToGroup(action: GroupWriteContext, chat: Pick<Session, "sess
     savesList: created, groups: created ? [...groups, { tag: group, color: chosen }] : groups,
     rows: [{ id: chat.session_id, tags: movedTags(chat.tags, groups, group) }],
   });
+}
+
+/** A chat dropped on a group ("": out of every group). As a menu's choice does, it writes against the groups the page
+ *  holds at that moment: a profile read again during the drag is no reason to refuse. `scope` is the press's, so a change of
+ *  login or assistant on the way ends it, and `write` compares once more before sending. */
+export function dropChat(
+  read: () => { profile: AssistantInfo | null; groups: readonly ConversationGroup[]; chats: readonly Session[] },
+  scope: GroupWriteScope, id: string, tag: string,
+) {
+  const { profile, groups, chats } = read();
+  const chat = chats.find(c => c.session_id === id);
+  const action = chat && scopeCurrent(scope) ? captureGroupWrite(profile, groups, scope) : undefined;
+  if (!chat || !action) return sayGroupHold(scopeCurrent(scope) && groupHold(profile) || "changed");
+  if (tag && !action.expected.some(g => g.tag === tag)) return sayGroupHold("changed");
+  return moveToGroup(action, chat, tag);
 }
 
 export function saveGroups(action: GroupWriteContext, next: readonly ConversationGroup[]) {

@@ -19,6 +19,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/breakerreg"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -162,6 +163,9 @@ func (h *Manager) shutdown() {
 	h.closeSessionBridge()
 	h.closeAudioBridge()
 	h.closeTranscriptionBridge()
+	if h.opts.RecordingRuntime != nil {
+		h.opts.RecordingRuntime.CloseCandidateCapture()
+	}
 	h.stopCollab() // the group turns in flight (collab_host.go)
 	if h.schedules != nil {
 		h.schedules.waitRuns() // join the schedule loop and all dispatched runs through their fenced finishes
@@ -1164,12 +1168,17 @@ func (h *Manager) InboxVisibilitySource(name string) (string, bool) {
 // connector; its Actions are writes. Subscription dry runs only read, while save/run can change or notify. Computer,
 // browser and iPhone control are actions for this policy even when an individual invocation only observes.
 func (h *Manager) ToolAccess(name string) (known, readOnly bool) {
+	return h.ToolAccessIn(h.ToolOffers, name)
+}
+
+// ToolAccessIn is ToolAccess on the caller's offers, so classifying a list resolves them once (exttools.OfferSource).
+func (h *Manager) ToolAccessIn(offers func() exttools.Offers, name string) (known, readOnly bool) {
 	defer h.containPanic()
 	if h.startedNow() && h.connectors != nil && h.connectors.Offers(name) {
 		return true, h.connectors.ReadOnly(name)
 	}
-	if t, ok := h.offered(context.Background(), name, true); ok {
-		return true, t.item.Access == wire.MCPToolAccessRead
+	if known, readOnly = offers().Access(name); known {
+		return known, readOnly
 	}
 	switch {
 	case name == larkImageTool && h.startedNow():

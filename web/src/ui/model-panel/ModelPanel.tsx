@@ -196,7 +196,7 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
   // The model-first layout has no launcher column. Its level column also fits alone on phones.
   const focused = Boolean(effortFocus);
   const columns = useMedia(COLUMNS_QUERY) || focused;
-  const [side, setSide] = useState<string>(() => initialProvider ?? shownProviders[0]?.id ?? SAVED_SIDE);
+  const [side, setSide] = useState<string>(() => initialProvider ?? shownProviders.find((p) => !p.notLoggedIn)?.id ?? shownProviders[0]?.id ?? SAVED_SIDE);
   // the model whose levels and extras the right column and the footer show: the one picked here, else the one that runs
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const input = useMemo(
@@ -268,7 +268,7 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
   }, [products, sections]);
   useEffect(() => {
     if (side !== SAVED_SIDE && !shownProviders.some((p) => p.id === side)) {
-      setSide(state.current?.provider ?? visibleProviders[0]?.id ?? shownProviders[0]?.id ?? SAVED_SIDE);
+      setSide(state.current?.provider ?? visibleProviders.find((p) => !p.notLoggedIn)?.id ?? visibleProviders[0]?.id ?? shownProviders.find((p) => !p.notLoggedIn)?.id ?? shownProviders[0]?.id ?? SAVED_SIDE);
     }
   }, [side, shownProviders, visibleProviders, state.current?.provider]);
   const canHideLauncher = useCallback(
@@ -299,11 +299,11 @@ export function ModelPanel({ effortFocus, anchor, onClose, providers, state, sco
   // In advanced 4D Engine × Channel routing, filter column 2 strictly to compatible channels and keep column 1 free of
   // cross-channel mismatch clutter (genuine unavailability reasons on muted engines stay visible).
   const axisRuntimes = useMemo(
-    () => choices.runtimes.map((r) => (r.muted ? r : { id: r.id, label: r.label })),
+    () => choices.runtimes.map((r) => (r.muted || r.disabled ? r : { id: r.id, label: r.label })),
     [choices.runtimes],
   );
   const axisChannels = useMemo(
-    () => choices.channels.filter((c) => !c.disabled),
+    () => choices.channels.filter((c) => !c.incompatible),
     [choices.channels],
   );
   const channelName = (id: string | undefined) => {

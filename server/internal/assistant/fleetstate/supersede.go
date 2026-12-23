@@ -98,6 +98,11 @@ func SupersededKeys(tasks []OwnedTask) map[[2]string]struct{} {
 // close/release time across the qualifying tasks, so a wait after any of them is
 // treated as fresh.
 func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
+	return cutoffsOf(tasks, currentSessions(tasks))
+}
+
+// currentSessions are the sessions that actively work for an open to-do of tasks.
+func currentSessions(tasks []OwnedTask) map[[2]string]struct{} {
 	current := map[[2]string]struct{}{}
 	for _, t := range tasks {
 		if t.closed {
@@ -109,6 +114,11 @@ func SupersededCutoffs(tasks []OwnedTask) map[[2]string]time.Time {
 			}
 		}
 	}
+	return current
+}
+
+// cutoffsOf is SupersededCutoffs with the protected sessions given.
+func cutoffsOf(tasks []OwnedTask, current map[[2]string]struct{}) map[[2]string]time.Time {
 	out := map[[2]string]time.Time{}
 	for _, t := range tasks {
 		// Describe this task's active keys without allocating a slice per task. A released link has a successor

@@ -100,6 +100,8 @@ def main():
     parser.add_argument("out")
     parser.add_argument("packages", nargs="+", metavar="label=package")
     args = parser.parse_args()
+    if RUNS < 0 or COLD < 0 or RUNS + COLD == 0:
+        parser.error("RUNS and COLD must be nonnegative with at least one round requested")
     packages = []
     labels = set()
     for spec in args.packages:
@@ -148,6 +150,7 @@ def main():
         write_report(args.out, result)
 
     for i in range(COLD):
+        measured = False
         for label, package in ordered(packages, i):
             adb("shell", "am", "force-stop", package)
             time.sleep(1.5)
@@ -155,9 +158,13 @@ def main():
             took = cold_start_ms(text)
             if took is not None:
                 cold[label].append(took)
+                measured = True
             print("cold", label, i, took, flush=True)
             time.sleep(4)
-        save()
+        if measured:
+            save()
+    if not RUNS and not any(cold.values()):
+        raise SystemExit("no usable cold starts recorded")
     for i in range(RUNS):
         for name, link in links.items():
             for label, package in ordered(packages, i):

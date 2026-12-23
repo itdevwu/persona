@@ -131,6 +131,11 @@ func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, a
 			}
 		}
 		s.room.noteSources(recording, srcs)
+		if noter, ok := s.h.(interface {
+			NoteCurrentMeetingSources(string, []recordingwire.AskSource)
+		}); ok {
+			noter.NoteCurrentMeetingSources(recording, srcs)
+		}
 		in := s.answerInput(ctx, recordingwire.MeetingMaterial{EarlierAvailable: true, Earlier: earlier}, recordingwire.LiveAsk{QuestionSource: askTyped}, nil)
 		out, err := json.Marshal(map[string]any{"earlier_meetings": in.Earlier})
 		if err != nil {
@@ -151,19 +156,14 @@ func (s *Recordings) roomToolCall(ctx context.Context, recording, name string, a
 	return proto.TextResult("unknown tool "+name, true)
 }
 
-// meetingLinesText is recording r's live lines said between from and to (seconds; nil: open) as "[m:ss · HH:MM]
-// text", the offset from the start and then the clock time a batch gives the line in loc (writers.LiveClock, what a
-// highlight's said_at copies), at most meetingLinesRunes, the newest kept. The selection and rendering rule is
-// livealgo.MeetingLinesText; the wall-clock callback stays here so the host's writers.LiveClock is reused.
+// meetingLinesText renders the selected live lines with the recording's wall-clock mapping.
 func meetingLinesText(r recordingwire.Recording, segs []recordingwire.LiveSegment, from, to *float64, loc *time.Location) string {
 	return livealgo.MeetingLinesText(toLiveSegments(segs), from, to, func(sec float64) string {
 		return writers.LiveClock(r, sec, loc)
 	})
 }
 
-// roomState is what the manager holds in memory for the rooms: the asks waiting for a room to come up (woken when it
-// is ready, unavailable or ended), one ask at a time per room (a photo's send takes the slot too), the earlier meetings
-// meeting_earlier gave during the ask being answered (its sources), and the failed sends of photo messages.
+// roomState holds waiting asks, one active room turn, its earlier-meeting sources and failed photo sends.
 type roomState struct {
 	mu         sync.Mutex
 	waiters    map[string][]chan struct{}           // by recording: asks waiting for its room

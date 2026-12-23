@@ -36,7 +36,7 @@ const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCollapse, dock = false, aside = false }: { todo: Todo; rowKey?: string; hideTitle?: boolean; onOpenChat?: () => void; onCollapse?: () => void; /** Over the composer (#23243). */ dock?: boolean; /** Offer the Needs you actions, including Later and Don't handle (#24222, as on iOS). */ aside?: boolean }) {
   const ask = openAsk(todo);
-  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager);
+  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager, todo.card_version);
   const review = latestReview(todoWithDetail(todo, detail).supervision);
   const round = decisionRound(todo);
   const [refused, setRefused] = useState<{ round: string; choice: string }>();
@@ -210,7 +210,7 @@ export type NeedsYouPartProps =
   /** A task's open acceptance ask in the tray. */
   | { accept: Todo; ask: TodoAsk; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string } }
   /** A task's decision, acceptance ask, personal verification, or other waiting state in the tray. */
-  | { task: Todo; status: TodoStatus; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string }; onOpenChat?: () => void; aside?: boolean }
+  | { task: Todo; status: TodoStatus; delivery?: Todo; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string }; onOpenChat?: () => void; aside?: boolean }
   /** A task whose Agent did not start, in the tray (#10365). */
   | { failed: Todo; rowKey: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string } }
   /** The suggested rule of a plan card or a passed-up question, under it. */
@@ -252,7 +252,7 @@ export default function NeedsYouParts(props: NeedsYouPartProps) {
       </div>
     );
     if (props.status === "failed") return <FailedTaskRow todo={task} rowKey={rowKey ?? `task:${task.id}`} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
-    return <WaitingTaskRow todo={task} status={props.status} rowKey={rowKey} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
+    return <WaitingTaskRow todo={props.delivery ?? task} status={props.delivery ? "needs_you" : props.status} rowKey={rowKey} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
   }
   if ("failed" in props) return <FailedTaskRow todo={props.failed} rowKey={props.rowKey} countsOpenAttr={props.countsOpenAttr} hideTitle={props.hideTitle} />;
   return <RuleSuggestionLine of={props.rule} />;

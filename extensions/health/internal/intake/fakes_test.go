@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
@@ -40,6 +41,19 @@ type fakeStore struct {
 	hasReceipt bool
 
 	itemWrites int
+	// legacyDefaults, when non-nil, stands in for the private migration
+	// marker read by the record store.
+	legacyDefaults *legacyDefaultsDTO
+}
+
+func (s *fakeStore) GetMigrationState(_ context.Context, key string) ([]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if key != legacyDefaultsKey || s.legacyDefaults == nil {
+		return nil, false, nil
+	}
+	raw, err := json.Marshal(*s.legacyDefaults)
+	return raw, true, err
 }
 
 func newFakeStore(clock *testClock) *fakeStore {

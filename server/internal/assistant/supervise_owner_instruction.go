@@ -133,7 +133,7 @@ func (s *Service) updateOwnerWork(ctx context.Context, id string, change func(*S
 		}
 		cur.Supervision = next
 	}
-	s.todos.unlockMutated()
+	s.todos.unlockMutated(id)
 	s.todosChanged(ctx)
 	return nil
 }

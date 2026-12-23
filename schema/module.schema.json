@@ -8,6 +8,8 @@
     "ID": {"description": "A module id: lower case, words joined by -.", "type": "string", "pattern": "^[a-z][a-z0-9]*(-[a-z0-9]+)*$", "maxLength": 40},
     "Name": {"description": "A name a slot knows (a key, a route pattern, a tool, a template, a kind).", "type": "string", "minLength": 1, "maxLength": 200},
     "Names": {"type": "array", "items": {"$ref": "#/$defs/Name"}, "uniqueItems": true},
+    "RecordCollection": {"description": "An exact structured-record collection name: lower case, starting with a letter, then lower-case letters, digits, '.', '_' or '-'.", "type": "string", "pattern": "^[a-z][a-z0-9._-]*$", "maxLength": 64},
+    "RecordCollections": {"type": "array", "items": {"$ref": "#/$defs/RecordCollection"}, "uniqueItems": true, "maxItems": 32},
     "HostTarget": {
       "description": "The existing catalog resource this built-in module belongs to, as declared by the host.",
       "type": "object",
@@ -49,6 +51,7 @@
         "composer_actions": {"description": "Composer buttons and sources.", "$ref": "#/$defs/Names"},
         "chat_accessories": {"description": "Views around the chat.", "$ref": "#/$defs/Names"},
         "background_jobs": {"description": "Loops the module runs.", "$ref": "#/$defs/Names"},
+        "record_collections": {"description": "Exact private structured-record collections the module may read and commit through Host.Records. The host isolates them by manager and module and shares the extension record engine's bounds, optimistic revisions and atomic commits.", "$ref": "#/$defs/RecordCollections"},
         "schedules": {"description": "Scheduler contributions (#13402); facts: the facts a scheduled routine with facts on opens with.", "$ref": "#/$defs/Names"},
         "db_migrations": {"description": "Database migration file names the module owns.", "$ref": "#/$defs/Names"},
         "i18n_namespaces": {"description": "Localization namespaces.", "$ref": "#/$defs/Names"},

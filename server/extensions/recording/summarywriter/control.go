@@ -39,6 +39,10 @@ func (s *Service) ArmMinutes(ctx context.Context, id string) error {
 // ArmDayRecap validates a manual day-recap request and persists its due
 // marker without calling the model; the background recap round writes it.
 func (s *Service) ArmDayRecap(ctx context.Context, id string) error {
+	return s.armDayRecap(ctx, id, false)
+}
+
+func (s *Service) armDayRecap(ctx context.Context, id string, silent bool) error {
 	did, err := domainID(id)
 	if err != nil {
 		return err
@@ -61,11 +65,12 @@ func (s *Service) ArmDayRecap(ctx context.Context, id string) error {
 		if cur.Chars == 0 {
 			return kbdoc.Commit{}, ErrRecordingIncomplete
 		}
+		targetSilent := silent && (cur.RecapDue == nil || cur.RecapDue.Silent)
 		cur.RecapAsks++
 		cur.RecapTargets++
 		cur.RecapDue = &RecapTarget{
 			N: cur.RecapTargets, Reason: "asked", Base: cur.Base, Revision: cur.Revision,
-			To: coverageTo(cur), At: now, Silent: false,
+			To: coverageTo(cur), At: now, Silent: targetSilent,
 		}
 		planRecap(cur)
 		rawMeta, err := encodeMeta(cur)
@@ -79,6 +84,36 @@ func (s *Service) ArmDayRecap(ctx context.Context, id string) error {
 		}, nil
 	})
 	return err
+}
+
+// ArmRegeneration persists a manual regeneration request and returns without waiting for the model. The durable
+// pending marker is the contract; the caller wakes the single background lane after a successful commit. A silent
+// request never downgrades an existing non-silent request.
+func (s *Service) ArmRegeneration(ctx context.Context, id string, silent bool) error {
+	did, err := domainID(id)
+	if err != nil {
+		return err
+	}
+	m, _, exists, err := s.loadMeta(ctx, did)
+	if err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	if m.Trimmed() {
+		return ErrTranscriptExpired
+	}
+	if m.Kind == KindDay {
+		return s.armDayRecap(ctx, id, silent)
+	}
+	if !m.Complete || m.Chars == 0 {
+		return ErrRecordingIncomplete
+	}
+	if silent {
+		return s.armMinutesQuiet(ctx, did)
+	}
+	return s.armMinutesAsk(ctx, did)
 }
 
 // ReadMinutes loads recording id's persisted minutes.json.

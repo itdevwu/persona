@@ -51,7 +51,7 @@ func (h *autoCompactHost) HasNonPreemptibleQueuedRelay(id string) bool {
 }
 func (h *autoCompactHost) QueuedFor(id string) int { return h.s.queuedFor(id) }
 func (h *autoCompactHost) MeetingTurnNow(machine, session string) bool {
-	return h.s.meetingTurnNow(machine, session)
+	return h.s.meetingHooks().TurnNow(machine, session)
 }
 func (h *autoCompactHost) PendingQuestions() []proto.Interaction    { return h.s.pendingQuestions() }
 func (h *autoCompactHost) FleetOn() bool                            { return h.s.fleetOn() }

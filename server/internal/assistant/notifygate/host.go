@@ -21,8 +21,8 @@ import (
 )
 
 // Host is what the gate takes from the rest of the assistant: the platform's base, and what it asks of the other
-// parts in its own words (docs/server/architecture.md "The assistant root package"). The root's notifygate_wire.go
-// implements it.
+// parts in its own words (docs/server/architecture.md "The assistant root package"). The kernel/assembly
+// notify-gate adapter implements it.
 type Host interface {
 	platform.Base
 
