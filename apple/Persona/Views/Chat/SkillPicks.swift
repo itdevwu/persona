@@ -217,9 +217,20 @@ nonisolated extension ContextRef {
     }
 
     /// What Send says when a picked skill would go straight to `task`; the words, the skill and the route stay. It names
-    /// the task's chip ("Message “…”"), whose × hands the message to Persona, apart from the picked skill's own ×.
+    /// the task's chip, whose × hands the message to Persona, apart from the picked skill's own ×; a long title is cut
+    /// (`noticeTitle`) so the notice stays a line or two.
     static func skillRouteNotice(task: String) -> String {
-        String(localized: "Skills can only go to Persona, not straight to a task. Tap × next to Message “\(task)” to hand the message to Persona, or remove the skills.",
-               comment: "Persona conversation: Send refused because a picked skill would go straight to a task; the argument is the task's title as its chip over the box shows it")
+        let title = noticeTitle(task)
+        return String(localized: "Skills only work with Persona. Tap × next to “\(title)” to send this to Persona, or remove the skills.",
+                      comment: "Persona conversation: Send refused because a picked skill would go straight to a task; the argument is the task's title as its chip over the box shows it")
     }
+
+    /// A task's title as the notice names it: up to `noticeTitleLimit` characters, then "…", as its one-line chip cuts it.
+    static func noticeTitle(_ title: String) -> String {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count > noticeTitleLimit else { return trimmed }
+        return String(trimmed.prefix(noticeTitleLimit - 1)) + "…"
+    }
+
+    static let noticeTitleLimit = 16
 }

@@ -221186,26 +221186,26 @@
         }
       }
     },
-    "Skills can only go to Persona, not straight to a task. Tap × next to Message “%@” to hand the message to Persona, or remove the skills.": {
+    "Skills only work with Persona. Tap × next to “%@” to send this to Persona, or remove the skills.": {
       "comment": "Persona conversation: Send refused because a picked skill would go straight to a task; the argument is the task's title as its chip over the box shows it",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Skills can only go to Persona, not straight to a task. Tap × next to Message “%1$@” to hand the message to Persona, or remove the skills."
+            "value": "Skills only work with Persona. Tap × next to “%1$@” to send this to Persona, or remove the skills."
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "スキルはPersonaにだけ渡せます。「「%1$@」に伝える」の横の × をタップしてPersonaに任せるか、選んだスキルを外してください。"
+            "value": "スキルはPersonaにだけ渡せます。「%1$@」の横の×をタップしてPersonaに送るか、スキルを外してください。"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "技能只能交给 Persona，不能直接对任务说。点「对「%1$@」说」旁的 × 改为交给 Persona，或去掉选的技能。"
+            "value": "技能只能交给 Persona 用。点任务「%1$@」旁的 × 改为发给 Persona，或者去掉技能。"
           }
         }
       }

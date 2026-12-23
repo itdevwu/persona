@@ -64,8 +64,12 @@ struct SkillPicksTests {
         #expect(ContextRef.carriesSkill(ContextRef.message([.skill(Self.notes)], body: "Draft them")))
         #expect(ContextRef.carriesSkill(ContextRef.message([ContextRef(kind: "context", title: "Note", url: "", text: "Words"), .skill(Self.trip)], body: "Go")))
         #expect(!ContextRef.carriesSkill("Draft them"))
-        // The notice names the task's chip, whose × hands the message to Persona.
-        #expect(ContextRef.skillRouteNotice(task: "Fix the photo sync").contains("Fix the photo sync"))
+        // The notice names the task's chip, whose × hands the message to Persona; a long title is cut to one short line.
+        #expect(ContextRef.skillRouteNotice(task: "Fix photo sync").contains("Fix photo sync"))
+        let long = String(repeating: "照片同步重试间隔", count: 6)
+        #expect(ContextRef.noticeTitle(long).count == ContextRef.noticeTitleLimit)
+        #expect(ContextRef.noticeTitle(long).hasSuffix("…"))
+        #expect(ContextRef.noticeTitle("  短任务  ") == "短任务")
         #expect(!ContextRef.carriesSkill(ContextRef.message([ContextRef(kind: "context", title: "Note", url: "", text: "Words")], body: "Go")))
     }
 
