@@ -569,6 +569,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, onPreviews,
     const timer = window.setTimeout(() => { void requestPreviews.current?.(bucketKey.split(",").map(Number)); }, M.bucketRestMs);
     return () => clearTimeout(timer);
   }, [bucketKey, previewsHold]);
+  /** Asks again for the stretch's rows after a failed read. */
+  const retry = () => void requestPreviews.current?.(bucketRows.map((row) => row.at));
 
   useLayoutEffect(() => {
     if (!card.current || !previewSlot) return;
@@ -1408,7 +1410,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, onPreviews,
                       type="button"
                       data-nav-bucket-retry
                       className="nav-hl-bucket-expand shrink-0"
-                      onClick={() => void requestPreviews.current?.(bucketRows.map((row) => row.at))}
+                      onClick={retry}
                     >
                       {t("chat-navrail.bucket_retry")}
                     </button>
