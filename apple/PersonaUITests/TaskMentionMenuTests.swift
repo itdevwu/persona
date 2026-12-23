@@ -268,7 +268,9 @@ final class TaskMentionMenuTests: XCTestCase {
             clear(field)
             unroute(app)
         }
-        // `TEST_RUNNER_PERSONA_ROUTE_TASK=todo_task_mention_10`: a task with a long title, for the notice's screenshot.
+        // `TEST_RUNNER_PERSONA_ROUTE_TASK=todo_task_mention_10` (with `TEST_RUNNER_PERSONA_ROUTE_TASK_WORD=10`, typed
+        // after the @ to find it): a task with a long title, for the notice's screenshot.
+        if let word = env["PERSONA_ROUTE_TASK_WORD"] { field.typeText(word) }
         let task = app.buttons[env["PERSONA_ROUTE_TASK"].map { "mention-menu.task:" + $0 } ?? Self.working]
         XCTAssertTrue(task.waitForExistence(timeout: 15), "no task to message:\n\(app.debugDescription)")
         task.tap()
