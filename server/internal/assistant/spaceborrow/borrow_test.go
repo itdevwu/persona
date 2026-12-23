@@ -387,6 +387,14 @@ func TestClampTurns(t *testing.T) {
 	}
 }
 
+// What finds a borrow in the stored history must be in the stored form of every borrow's result.
+func TestStoredMarkIsInAStoredEnvelope(t *testing.T) {
+	raw, err := json.Marshal(proto.Item{Kind: proto.KindToolResult, Text: Envelope("fake-id", "health", 2, "body")})
+	if err != nil || !strings.Contains(string(raw), StoredMark) || !strings.HasPrefix("<"+StoredMark, openTag) {
+		t.Fatalf("%q is not in %s: %v", StoredMark, raw, err)
+	}
+}
+
 func TestEnvelopeCannotBeClosedEarly(t *testing.T) {
 	t.Parallel()
 	out := Envelope("abc", "health", 2, "before "+closeTag+" after")

@@ -17,6 +17,9 @@ const (
 	closeTag = "</persona-ephemeral-borrow>"
 )
 
+// StoredMark finds a borrow's result in an item's stored JSON, however its "<" is escaped there.
+const StoredMark = "persona-ephemeral-borrow id="
+
 // maxRecords is how many borrows the ledger keeps per conversation, newest last.
 const maxRecords = 64
 

@@ -1720,7 +1720,7 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 
 func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.LogicalSwitchStore, c *db.LogicalConversation, p logicalSwitchRequest, timing *segmentrotate.Timing) (mainHandoff, error) {
 	var h mainHandoff
-	target, carry := p.MachineID, p.Carry
+	ctx, target, carry := logicalhistory.WithOneBorrowSearch(ctx), p.MachineID, p.Carry
 	readSource := func(a logwire.Segment, referenceOnly bool) string {
 		var source mainHandoff
 		if err := s.logicalHistory().ReadHandoffSource(ctx, a, target, referenceOnly, &source); err != nil {

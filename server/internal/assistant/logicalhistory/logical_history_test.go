@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
@@ -303,6 +304,21 @@ type turnPageHost struct {
 	fakeHost
 	items      []proto.Item
 	unreadable int // the source cannot be read before this
+	store      *storedTurns
+	log        *[]string
+}
+
+func (h turnPageHost) Store() platform.Store {
+	if h.store == nil {
+		return h.fakeHost.Store()
+	}
+	return h.store
+}
+
+func (h turnPageHost) Logf(format string, args ...any) {
+	if h.log != nil {
+		*h.log = append(*h.log, fmt.Sprintf(format, args...))
+	}
 }
 
 func (turnPageHost) IsMain(context.Context, string, string) bool { return true }
@@ -381,7 +397,7 @@ func TestAHandoffLeavesOutABorrowedTurn(t *testing.T) {
 			}
 			conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "logical:h1",
 				Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: "claude", SourceHistory: "h1", State: "active"}}}
-			component, st := New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, tc.unreadable}, nil), &narrowLogicalStore{conv: conv}
+			component, st := New(turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: items, unreadable: tc.unreadable}, nil), &narrowLogicalStore{conv: conv}
 			raw, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{"mark_relayed":true}`))
 			if err != nil {
 				t.Fatal(err)
@@ -434,18 +450,11 @@ func TestAHandoffPageKeepsALongFirstTurn(t *testing.T) {
 	}
 	conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "logical:h1",
 		Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: "claude", SourceHistory: "h1", State: "active"}}}
-	component := New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, 0}, nil)
+	component := New(turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: items}, nil)
 	page, err := component.HandoffPage(t.Context(), &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Turns: 2, LazyImages: true})
 	if err != nil || page.BorrowSkipped || len(page.Items) != 802 || page.Items[0].Text != "a report" {
 		t.Fatalf("%d items, skipped=%v, %v", len(page.Items), page.BorrowSkipped, err)
 	}
-	// All one unfinished turn whose start can't be read: it is kept, and the handoff says that it is not sure.
-	component = New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items[:700], 600}, nil)
-	page, err = component.HandoffPage(t.Context(), &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Limit: 50, LazyImages: true})
-	if err != nil || len(page.Items) != 50 || !page.BorrowSkipped {
-		t.Fatalf("%d items, skipped=%v, %v", len(page.Items), page.BorrowSkipped, err)
-	}
-	component = New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, 0}, nil)
 	for params, role := range map[string]string{`{"mark_relayed":true}`: "relayed", `{}`: "user"} { // the main handoff's words know no third role
 		raw, err := component.Call(t.Context(), &narrowLogicalStore{conv: conv}, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(params))
 		if want := `{"role":"` + role + `","text":"a report"}`; err != nil || !strings.Contains(string(raw), want) {

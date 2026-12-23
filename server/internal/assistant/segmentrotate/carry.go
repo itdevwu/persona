@@ -167,8 +167,12 @@ func (s History) Carry(ctx context.Context, h *prompts.SegmentHandoff, window in
 	run func(ctx context.Context, input string) (assistantwire.ModelCompleteResult, error)) (proto.HandoffSummarySource, string, error) {
 	turns, partial := SummaryTurns(s.items, summaryInputMaxBytes)
 	h.Partial = h.Partial || partial || s.skipped || !s.whole
-	if len(turns) == 0 && s.previous == "" {
-		return proto.HandoffSummaryNone, "", nil
+	if len(turns) == 0 { // nothing new to summarize
+		h.Summary = s.previous
+		if s.previous == "" {
+			return proto.HandoffSummaryNone, "", nil
+		}
+		return proto.HandoffSummaryPrevious, "", nil
 	}
 	if text, ok := carriedTranscript(turns, window); ok && s.whole && s.previous == "" {
 		h.Summary, h.Transcript, h.Recent = text, true, nil // the transcript ends with the recent turns

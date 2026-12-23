@@ -277,7 +277,7 @@ type Page struct {
 	// Fallback marks durable history served when the machine is offline or the live source read failed.
 	// The page may lag behind live items.
 	Fallback bool `json:"fallback,omitempty"`
-	// BorrowSkipped marks a handoff page that left out a turn with a private space's borrow, or could not rule one out
+	// BorrowSkipped marks a handoff page that left out a turn that holds, or may hold, a private space's borrow
 	// (logicalhistory.HandoffPage).
 	BorrowSkipped bool `json:"-"`
 	// TimelineEntries is present only for a negotiated timeline read and is computed before any display folding.

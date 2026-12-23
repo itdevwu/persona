@@ -134,6 +134,9 @@ func TestAnIncompleteHistoryIsSummarized(t *testing.T) {
 	if got := carry(t, image, "", 0); got.source != proto.HandoffSummaryTranscript || !got.draft.Partial {
 		t.Fatalf("an image that is not carried is not marked: %+v", got)
 	}
+	if got := carry(t, nil, "what came before", 0); got.source != proto.HandoffSummaryPrevious || got.draft.Summary != "what came before" || len(got.inputs) != 0 {
+		t.Fatalf("with nothing new to summarize, the earlier summary is not carried as it is: %+v", got)
+	}
 	if got := carry(t, nil, "", 0); got.source != proto.HandoffSummaryNone || got.fallback != "" || len(got.inputs) != 0 {
 		t.Fatalf("an empty conversation asked the model: %+v", got)
 	}

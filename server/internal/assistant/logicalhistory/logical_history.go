@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
-	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
@@ -361,8 +360,8 @@ func (s *Component) HandoffPage(ctx context.Context, st ports.LogicalConversatio
 	if err != nil {
 		return page, err
 	}
-	kept, sure := s.withoutBorrow(ctx, st, c, page)
-	page.Items, page.BorrowSkipped = kept, !sure || len(kept) != len(page.Items)
+	kept := s.withoutBorrow(ctx, st, c, page)
+	page.Items, page.BorrowSkipped = kept, len(kept) != len(page.Items)
 	return page, nil
 }
 
@@ -370,32 +369,6 @@ const (
 	handoffBackPages = 4
 	handoffBackItems = 500
 )
-
-// withoutBorrow is page's items without a borrowed turn. Only the main conversation borrows. Its page can start inside
-// an owner's turn, and then does not show whether that turn holds a borrow: older pages are read back to the message
-// that started it. When that can't be reached, the unfinished turn is left out if the page has another after it; a page
-// that is all one unfinished turn is kept, and sure is false.
-func (s *Component) withoutBorrow(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, page durablehistory.Page) (items []proto.Item, sure bool) {
-	head := slices.IndexFunc(page.Items, spaceborrow.OwnerInput)
-	if head == 0 || len(page.Items) == 0 || page.HasMore == nil || !*page.HasMore || !s.host.IsMain(ctx, c.MachineID, c.SessionID) {
-		return spaceborrow.Without(c.SessionID, page.Items), true
-	}
-	first := page.Items[0].Seq
-	items = page.Items
-	for range handoffBackPages {
-		before := items[0].Seq
-		older, err := s.page(ctx, st, c, durablehistory.Params{Before: &before, Limit: handoffBackItems, LazyImages: true}, true)
-		if err != nil || len(older.Items) == 0 {
-			break
-		}
-		items = append(slices.Clone(older.Items), items...)
-		if slices.ContainsFunc(older.Items, spaceborrow.OwnerInput) || older.HasMore == nil || !*older.HasMore {
-			kept := spaceborrow.Without(c.SessionID, items)
-			return slices.DeleteFunc(slices.Clone(kept), func(it proto.Item) bool { return it.Seq < first }), true
-		}
-	}
-	return spaceborrow.Without(c.SessionID, page.Items[max(0, head):]), head > 0
-}
 
 // backgroundPendingIDs resolves the O(1) active-card set for a background fold from the root-injected fleet
 // enumeration. A nil injection leaves the fold with transcript-intrinsic boundaries only.
