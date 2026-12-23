@@ -41,6 +41,8 @@ type placedOrder struct {
 	Market    string    `json:"market"`
 	Symbol    string    `json:"symbol"`
 	OrderID   int64     `json:"order_id"`
+	AlgoID    int64     `json:"algo_id,omitempty"`
+	Algo      bool      `json:"algo,omitempty"` // USD-M conditional order on /fapi/v1/algoOrder
 	ClientID  string    `json:"client_id"`
 	Side      string    `json:"side"`
 	Type      string    `json:"type"`
@@ -64,12 +66,17 @@ func (o placedOrder) dayIn(a *app) string {
 	return a.cfg.dayKey(o.At)
 }
 
-func (o placedOrder) key() string { return o.Market + ":" + o.Symbol + ":" + itoa(o.OrderID) }
+func (o placedOrder) key() string {
+	if o.Algo {
+		return o.Market + ":" + o.Symbol + ":algo:" + itoa(o.AlgoID)
+	}
+	return o.Market + ":" + o.Symbol + ":" + itoa(o.OrderID)
+}
 
 // open says whether the order may still change.
 func (o placedOrder) open() bool {
 	switch o.Status {
-	case "NEW", "PARTIALLY_FILLED", "PENDING_NEW", "PENDING_SUBMIT", "UNKNOWN", "":
+	case "NEW", "PARTIALLY_FILLED", "PENDING_NEW", "PENDING_SUBMIT", "TRIGGERING", "TRIGGERED", "UNKNOWN", "":
 		return true
 	}
 	return false
@@ -125,7 +132,7 @@ func (l *ledger) roll(day string) {
 	if l.st.Day != day {
 		carry := 0.0
 		for _, o := range l.st.Placed {
-			if o.Counts && o.open() {
+			if o.Counts && !o.Algo && o.open() {
 				carry += o.Notional
 			}
 		}

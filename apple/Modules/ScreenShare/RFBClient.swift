@@ -108,10 +108,12 @@ nonisolated final class RFBReader: @unchecked Sendable {
     private var at = 0
     /// Every byte that came so far.
     private(set) var received = 0
+    private(set) var largestRead = 0
 
     init(_ transport: RFBTransport) { self.transport = transport }
 
     func bytes(_ n: Int) async throws -> [UInt8] {
+        if n > largestRead { largestRead = n }
         while buffer.count - at < n {
             let more = try await transport.receive()
             received += more.count
@@ -281,6 +283,8 @@ nonisolated final class RFBClient: @unchecked Sendable {
     let outbox = RFBOutbox()
     /// Bytes that came from the Mac so far (the page's numbers in DEBUG builds).
     var received: Int { reader.received }
+    /// Largest single read requested from the reader (tests).
+    var largestRead: Int { reader.largestRead }
     /// holdUpdates: whether updates are held, and whether one came while they were (its next request owed).
     private let updateLock = NSLock()
     private var held = false
@@ -528,7 +532,12 @@ nonisolated final class RFBClient: @unchecked Sendable {
             switch encoding {
             case 0:
                 guard RFBFramebuffer.allowsSize(width: w, height: h) else { throw Self.invalidPayload }
-                let data = try await reader.bytes(w * h * 4)
+                let byteCount = w * h * 4
+                guard framebuffer.inside(x, y, w, h) else {
+                    try await skip(byteCount)
+                    continue
+                }
+                let data = try await reader.bytes(byteCount)
                 framebufferLock.withLock { data.withUnsafeBytes { framebuffer.raw(x: x, y: y, w: w, h: h, $0) } }
             case 1:
                 let sx = try await reader.u16(), sy = try await reader.u16()

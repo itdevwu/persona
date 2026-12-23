@@ -48,12 +48,14 @@ import { DevicesScene } from "./DevicesScene";
 import { FilesScene } from "./FilesScene";
 import { InboxScene } from "./InboxScene";
 import { MessagesScene } from "./MessagesScene";
+import { NewAgentScene } from "./NewAgentScene";
 import { OverviewScene } from "./OverviewScene";
 import { SchedulesScene } from "./SchedulesScene";
 import { SpacesScene } from "./SpacesScene";
 import { TasksScene } from "./TasksScene";
 import { TerminalScene } from "./TerminalScene";
 import { WebDocumentPreviewScene } from "./WebDocumentPreviewScene";
+import { WorkspaceBoardScene } from "./WorkspaceBoardScene";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -133,6 +135,12 @@ function withVisibility(
 describe("Phase 12-7 secondary scene catalog & lazy coverage", () => {
   it("maps each of the 5 regions to its dedicated WorkbenchScene and keeps zero unmapped regions", () => {
     const expected: Record<string, WorkbenchScene> = {
+      "core/agents.directory-actions": "agents",
+      "core/agents.row-menu": "agents",
+      "core/agents.history-actions": "agents",
+      "core/agents.launch-bar": "new_agent",
+      "core/agents.workspace-board-toolbar": "workspace_board",
+      "core/agents.worktree-actions": "workspace_board",
       "core/messages.workspace-toolbar": "messages",
       "core/schedules.automation-toolbar": "schedules",
       "core/devices.actions": "devices",
@@ -154,6 +162,8 @@ describe("Phase 12-7 secondary scene catalog & lazy coverage", () => {
       "overview",
       "tasks",
       "agents",
+      "new_agent",
+      "workspace_board",
       "messages",
       "schedules",
       "devices",
@@ -513,6 +523,8 @@ describe("WorkbenchToolbar & WorkbenchSearch secondary scene integration", () =>
     expect(trigger).not.toBeNull();
 
     const secondaryChecks: Array<{ scene: WorkbenchScene; testId: string }> = [
+      { scene: "new_agent", testId: "uil-preview-new-agent" },
+      { scene: "workspace_board", testId: "uil-preview-workspace-board" },
       { scene: "messages", testId: "uil-preview-messages" },
       { scene: "schedules", testId: "uil-preview-schedules" },
       { scene: "devices", testId: "uil-preview-devices" },
@@ -843,5 +855,243 @@ describe("Toolbar limit overflow parity across secondary scenes", () => {
     );
     expect(host.querySelector('[data-ui-placement="core/inbox.link-task"]')).toBeNull();
     expect(host.querySelector('[data-ui-placement="core/inbox.create-todo"]')).toBeNull();
+  });
+
+  it("AgentsScene renders pure Agents directory, attached row menu, and compact history without New Agent or Board clutter", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const onSelectZone = vi.fn();
+    const onSelectItem = vi.fn();
+
+    const regionsById = buildRegions("core/agents.directory-actions", []);
+
+    act(() => {
+      root.render(
+        <AgentsScene
+          formFactor="regular"
+          regionsById={regionsById}
+          activeRegionId="core/agents.directory-actions"
+          focusedItemId="core/agents.directory-new-agent"
+          showHidden={false}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+
+    // Pure Agents scene hosts only the 3 directory/row/history regions.
+    for (const regionId of [
+      "core/agents.directory-actions",
+      "core/agents.row-menu",
+      "core/agents.history-actions",
+    ]) {
+      expect(host.querySelector(`[data-uil-slot="${regionId}"]`), regionId).not.toBeNull();
+    }
+    for (const excluded of [
+      "core/agents.launch-bar",
+      "core/agents.workspace-board-toolbar",
+      "core/agents.worktree-actions",
+    ]) {
+      expect(host.querySelector(`[data-uil-slot="${excluded}"]`), excluded).toBeNull();
+    }
+
+    // 1. Directory header exposes pinned controls and tucks `more` controls inside the overflow menu.
+    expect(host.querySelector('[data-ui-placement="core/agents.directory-filters"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.directory-new-agent"][data-ui-focused="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.directory-style"]')).toBeNull();
+    const dirMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-agents-dir-more"]')!;
+    expect(dirMoreBtn).not.toBeNull();
+    await act(async () => dirMoreBtn.click());
+    const dirMenu = host.querySelector('[data-testid="uil-agents-dir-menu"]')!;
+    expect(dirMenu).not.toBeNull();
+    const dirStyleItem = dirMenu.querySelector<HTMLButtonElement>('[data-ui-placement="core/agents.directory-style"]')!;
+    expect(dirStyleItem).not.toBeNull();
+    await act(async () => dirStyleItem.click());
+    expect(onSelectItem).toHaveBeenCalledWith("core/agents.directory-actions", "core/agents.directory-style", dirStyleItem);
+
+    // 2. Attached row context menu renders restrained danger rows (never solid bg-danger-fill) and folds excess `more` items.
+    const rowMenu = host.querySelector('[data-testid="uil-agents-row-context-menu"]')!;
+    const stopBtn = rowMenu.querySelector<HTMLButtonElement>('[data-ui-placement="protected/agents.row-stop"][data-ui-protected="true"]')!;
+    expect(stopBtn).not.toBeNull();
+    expect(stopBtn.className).toContain("text-red");
+    expect(stopBtn.className).not.toContain("bg-danger-fill");
+    expect(rowMenu.querySelector('[data-ui-placement="core/agents.row-promote-unread"]')).toBeNull();
+    const rowMoreToggle = rowMenu.querySelector<HTMLButtonElement>('[data-testid="uil-agents-row-more-toggle"]')!;
+    expect(rowMoreToggle).not.toBeNull();
+    await act(async () => rowMoreToggle.click());
+    expect(rowMenu.querySelector('[data-ui-placement="core/agents.row-copy-resume"]')).not.toBeNull();
+
+    // 3. History bar exposes pinned items and opens its More menu cleanly.
+    expect(host.querySelector('[data-ui-placement="core/agents.history-filter"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.history-compare-runs"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-agents-history-more"]')!.click());
+    expect(host.querySelector('[data-testid="uil-agents-history-menu"] [data-ui-placement="core/agents.history-compare-runs"]')).not.toBeNull();
+
+    // 4. Compact form factor + X-Ray reveal hidden items as ghost elements.
+    act(() => {
+      root.render(
+        <AgentsScene
+          formFactor="compact"
+          regionsById={regionsById}
+          activeRegionId="core/agents.row-menu"
+          focusedItemId={null}
+          showHidden={true}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="uil-preview-agents"][data-compact="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.row-promote-unread"][data-ui-ghost="true"]')).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("NewAgentScene renders a dedicated centered /agents/new preview with frameless launch bar, Options menu, and Recent Setups", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const onSelectZone = vi.fn();
+    const onSelectItem = vi.fn();
+
+    const regionsById = buildRegions("core/agents.launch-bar", []);
+
+    act(() => {
+      root.render(
+        <NewAgentScene
+          formFactor="regular"
+          regionsById={regionsById}
+          activeRegionId="core/agents.launch-bar"
+          focusedItemId="core/agents.launch-machine"
+          showHidden={false}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="uil-preview-new-agent"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.launch-bar"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.directory-actions"]')).toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.row-menu"]')).toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.worktree-actions"]')).toBeNull();
+
+    // Pinned launch bar controls + recent setups strip are exposed; `more` options live behind Options trigger.
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-machine"][data-ui-focused="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-workspace"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-empty-start"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-recent-setups"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-worktree"]')).toBeNull();
+
+    const launchMoreBtn = host.querySelector<HTMLButtonElement>('[data-testid="uil-new-agent-launch-more"]')!;
+    expect(launchMoreBtn).not.toBeNull();
+    await act(async () => launchMoreBtn.click());
+    const launchWorktreeItem = host.querySelector<HTMLButtonElement>(
+      '[data-testid="uil-new-agent-launch-menu"] [data-ui-placement="core/agents.launch-worktree"]',
+    )!;
+    expect(launchWorktreeItem).not.toBeNull();
+    await act(async () => launchWorktreeItem.click());
+    expect(onSelectItem).toHaveBeenCalledWith("core/agents.launch-bar", "core/agents.launch-worktree", launchWorktreeItem);
+
+    // Compact + X-Ray reveal hidden recent-setups as a ghost control.
+    const launchHidden = new Map(regionsById);
+    const baseLaunch = launchHidden.get("core/agents.launch-bar")!;
+    launchHidden.set("core/agents.launch-bar", {
+      ...baseLaunch,
+      items: baseLaunch.items.map((e) =>
+        e.item.id === "core/agents.launch-recent-setups" ? { ...e, visibility: "hidden" } : e,
+      ),
+    });
+    act(() => {
+      root.render(
+        <NewAgentScene
+          formFactor="compact"
+          regionsById={launchHidden}
+          activeRegionId="core/agents.launch-bar"
+          focusedItemId={null}
+          showHidden={true}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="uil-preview-new-agent"][data-compact="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.launch-recent-setups"][data-ui-ghost="true"]')).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("WorkspaceBoardScene renders dedicated board toolbar, Kanban columns, and attached Worktree context menu", async () => {
+    const fetchSpy = vi.fn();
+    vi.stubGlobal("fetch", fetchSpy);
+    const onSelectZone = vi.fn();
+    const onSelectItem = vi.fn();
+
+    const regionsById = buildRegions("core/agents.workspace-board-toolbar", []);
+
+    act(() => {
+      root.render(
+        <WorkspaceBoardScene
+          formFactor="regular"
+          regionsById={regionsById}
+          activeRegionId="core/agents.worktree-actions"
+          focusedItemId="core/agents.worktree-open"
+          showHidden={false}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+
+    expect(host.querySelector('[data-testid="uil-preview-workspace-board"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.workspace-board-toolbar"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.worktree-actions"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.directory-actions"]')).toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.launch-bar"]')).toBeNull();
+
+    // Board toolbar exposes pinned controls and tucks `more` items into its More menu.
+    expect(host.querySelector('[data-ui-placement="core/agents.board-select"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.board-move"]')).toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="uil-board-toolbar-more"]')!.click());
+    const boardMoveItem = host.querySelector<HTMLButtonElement>(
+      '[data-testid="uil-board-toolbar-menu"] [data-ui-placement="core/agents.board-move"]',
+    )!;
+    expect(boardMoveItem).not.toBeNull();
+    await act(async () => boardMoveItem.click());
+    expect(onSelectItem).toHaveBeenCalledWith("core/agents.workspace-board-toolbar", "core/agents.board-move", boardMoveItem);
+
+    // Attached Worktree context menu exposes regular and restrained destructive actions cleanly.
+    const wtMenu = host.querySelector('[data-testid="uil-worktree-context-menu"]')!;
+    expect(wtMenu).not.toBeNull();
+    expect(wtMenu.querySelector('[data-ui-placement="core/agents.worktree-open"][data-ui-focused="true"]')).not.toBeNull();
+    const wtDeleteItem = wtMenu.querySelector<HTMLButtonElement>('[data-ui-placement="core/agents.worktree-delete"]')!;
+    expect(wtDeleteItem).not.toBeNull();
+    expect(wtDeleteItem.className).toContain("text-red");
+    expect(wtDeleteItem.className).not.toContain("bg-danger-fill");
+    await act(async () => wtDeleteItem.click());
+    expect(onSelectItem).toHaveBeenCalledWith("core/agents.worktree-actions", "core/agents.worktree-delete", wtDeleteItem);
+
+    // Compact + X-Ray reveal hidden worktree actions as ghost controls.
+    const wtHidden = new Map(regionsById);
+    const baseWt = wtHidden.get("core/agents.worktree-actions")!;
+    wtHidden.set("core/agents.worktree-actions", {
+      ...baseWt,
+      items: baseWt.items.map((e) =>
+        e.item.id === "core/agents.worktree-parent" ? { ...e, visibility: "hidden" } : e,
+      ),
+    });
+    act(() => {
+      root.render(
+        <WorkspaceBoardScene
+          formFactor="compact"
+          regionsById={wtHidden}
+          activeRegionId="core/agents.worktree-actions"
+          focusedItemId={null}
+          showHidden={true}
+          onSelectZone={onSelectZone}
+          onSelectItem={onSelectItem}
+        />,
+      );
+    });
+    expect(host.querySelector('[data-testid="uil-preview-workspace-board"][data-compact="true"]')).not.toBeNull();
+    expect(host.querySelector('[data-ui-placement="core/agents.worktree-parent"][data-ui-ghost="true"]')).not.toBeNull();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

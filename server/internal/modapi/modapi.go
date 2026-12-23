@@ -2,7 +2,7 @@
 // feature module declares about itself (Info, the manifest of schema/module.schema.json), what it is (Module), and the
 // one way it reaches the core (Host). It holds types, constants, the list of client-only module ids and the list of
 // modules installed extensions may supply, imports nothing but the standard library and other contract packages
-// (internal/wireids and internal/assistantwire), and is a contract package
+// (internal/wireids and internal/assistantwire among them), and is a contract package
 // (internal/archguard/testdata/contracts.txt): the core (internal/assistant/kernel serves Host) and the modules
 // (internal/modules/<id>) both import it, never each other.
 package modapi
@@ -116,6 +116,10 @@ type Info struct {
 	ChannelKinds    []string `json:"channel_kinds,omitempty"`    // channel kinds it adds
 	FrameHandlers   []string `json:"frame_handlers,omitempty"`   // hub frame / hello hooks
 	PushCategories  []string `json:"push_categories,omitempty"`  // notification categories
+
+	// RecordCollections are the exact structured-record collections this module may use through Host.Records.
+	// An omitted list gives no access; the host validates and snapshots it when the module loads.
+	RecordCollections []string `json:"record_collections,omitempty"`
 }
 
 // DefaultOff reports whether the manifest declares the module opt-in ("default": "off").
@@ -153,6 +157,9 @@ type Host interface {
 	Prompts() PromptPort
 	// OwnerUtterances is the queue of the owner's own words and its triage (owner_utterances.go): built-in modules only.
 	OwnerUtterances() OwnerUtterancePort
+	// Records is the module's isolated structured-record store. It is always safe to call; every collection must
+	// be declared in Info.RecordCollections, and calls fail with ErrRecordCollectionDenied when none are declared.
+	Records() RecordsPort
 }
 
 // FullDeviceRequest reports whether the hub relayed a request with full device credentials.

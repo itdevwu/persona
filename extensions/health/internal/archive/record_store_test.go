@@ -22,7 +22,7 @@ import (
 type fakeArchiveHost struct {
 	mu      sync.Mutex
 	seq     map[string]int64
-	records map[string]map[string]wire.Record
+	records map[string]map[string]wire.StorageRecord
 	staged  map[string][]wire.RecordOperation
 	done    map[string]wire.RecordsCommitResult
 
@@ -35,7 +35,7 @@ type fakeArchiveHost struct {
 func newArchiveTestStore(t *testing.T) (*RecordStore, *MemoryStore, *fakeArchiveHost) {
 	t.Helper()
 	host := &fakeArchiveHost{
-		seq: map[string]int64{}, records: map[string]map[string]wire.Record{},
+		seq: map[string]int64{}, records: map[string]map[string]wire.StorageRecord{},
 		staged: map[string][]wire.RecordOperation{}, done: map[string]wire.RecordsCommitResult{},
 	}
 	var sdkHub *ext.Hub
@@ -94,7 +94,7 @@ func (h *fakeArchiveHost) scan(raw json.RawMessage) (any, error) {
 		key    string
 		sort   string
 		seq    int64
-		record wire.Record
+		record wire.StorageRecord
 	}
 	items := make([]item, 0)
 	lower, _ := base64.StdEncoding.DecodeString(p.LowerB64)
@@ -192,7 +192,7 @@ func (h *fakeArchiveHost) commit(raw json.RawMessage) (any, error) {
 			continue
 		}
 		if h.records[op.Collection] == nil {
-			h.records[op.Collection] = map[string]wire.Record{}
+			h.records[op.Collection] = map[string]wire.StorageRecord{}
 		}
 		h.seq[op.Collection]++
 		seq := h.seq[op.Collection]
@@ -206,7 +206,7 @@ func (h *fakeArchiveHost) commit(raw json.RawMessage) (any, error) {
 			if op.DataB64 != nil {
 				data = *op.DataB64
 			}
-			h.records[op.Collection][op.Key] = wire.Record{
+			h.records[op.Collection][op.Key] = wire.StorageRecord{
 				Key: op.Key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq), SortKeyB64: sortKey, DataB64: data,
 			}
 		case "remove":

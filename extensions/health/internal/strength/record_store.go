@@ -66,13 +66,17 @@ type setDTO struct {
 	ID         SetID      `json:"id"`
 	ExerciseID ExerciseID `json:"exercise_id"`
 	WeightKg   float64    `json:"weight_kg"`
-	Reps       int        `json:"reps"`
-	Warmup     bool       `json:"warmup"`
-	At         time.Time  `json:"at"`
-	WorkoutID  WorkoutID  `json:"workout_id,omitempty"`
-	DraftID    DraftID    `json:"draft_id,omitempty"`
-	CreatedAt  time.Time  `json:"created_at"`
-	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+	// WeightHundredths is the exact numeric(6,2) source value for migrated
+	// rows. It is omitted from ordinary writes, whose float is validated to
+	// the same precision.
+	WeightHundredths *int64     `json:"weight_hundredths,omitempty"`
+	Reps             int        `json:"reps"`
+	Warmup           bool       `json:"warmup"`
+	At               time.Time  `json:"at"`
+	WorkoutID        WorkoutID  `json:"workout_id,omitempty"`
+	DraftID          DraftID    `json:"draft_id,omitempty"`
+	CreatedAt        time.Time  `json:"created_at"`
+	DeletedAt        *time.Time `json:"deleted_at,omitempty"`
 }
 
 type workoutDTO struct {
@@ -81,6 +85,10 @@ type workoutDTO struct {
 	End       time.Time `json:"end"`
 	Note      string    `json:"note"`
 	CreatedAt time.Time `json:"created_at"`
+	// LegacyReport preserves the complete old health_strength_workouts.report
+	// object. Large reports are content-addressed parts in the same collection.
+	LegacyReport     json.RawMessage    `json:"legacy_report,omitempty"`
+	LegacyReportPart *legacyReportParts `json:"legacy_report_part,omitempty"`
 }
 
 type planEntryDTO struct {
@@ -98,11 +106,12 @@ type planDTO struct {
 }
 
 type draftSetDTO struct {
-	ExerciseID ExerciseID `json:"exercise_id"`
-	WeightKg   float64    `json:"weight_kg"`
-	Reps       int        `json:"reps"`
-	Warmup     bool       `json:"warmup"`
-	At         *time.Time `json:"at,omitempty"`
+	ExerciseID       ExerciseID `json:"exercise_id"`
+	WeightKg         float64    `json:"weight_kg"`
+	WeightHundredths *int64     `json:"weight_hundredths,omitempty"`
+	Reps             int        `json:"reps"`
+	Warmup           bool       `json:"warmup"`
+	At               *time.Time `json:"at,omitempty"`
 }
 
 type draftBodyDTO struct {
@@ -132,6 +141,26 @@ type draftDTO struct {
 	UpdatedAt         time.Time    `json:"updated_at"`
 	SettledAt         *time.Time   `json:"settled_at,omitempty"`
 	SettlementCommand CommandID    `json:"settlement_command,omitempty"`
+	// Legacy is present only for rows converted from the old module. It keeps
+	// the original kind, civil plan day and body for narrow compatibility.
+	Legacy *LegacyDraft `json:"legacy,omitempty"`
+}
+
+// LegacyDraft is the restricted compatibility payload for an old card.
+type LegacyDraft struct {
+	Kind    string            `json:"kind"`
+	PlanDay string            `json:"plan_day,omitempty"`
+	Open    bool              `json:"open,omitempty"`
+	Body    json.RawMessage   `json:"body,omitempty"`
+	Settled *LegacySettlement `json:"settled,omitempty"`
+}
+
+// LegacySettlement is the old body.settled receipt facts.
+type LegacySettlement struct {
+	Action      string    `json:"action"`
+	ClientMsgID string    `json:"client_msg_id"`
+	Version     int64     `json:"version"`
+	At          time.Time `json:"at"`
 }
 
 type receiptDTO struct {
@@ -145,6 +174,10 @@ type receiptDTO struct {
 	PlanID        PlanID           `json:"plan_id,omitempty"`
 	SetIDs        []SetID          `json:"set_ids,omitempty"`
 	At            time.Time        `json:"at"`
+	// Original card-action facts retained separately from the deterministic
+	// migration command id.
+	LegacyClientMsgID string `json:"legacy_client_msg_id,omitempty"`
+	LegacyCardVersion int64  `json:"legacy_card_version,omitempty"`
 }
 
 func (s *RecordStore) ready() error {
@@ -197,7 +230,8 @@ func exerciseFromDTO(dto exerciseDTO) Exercise {
 
 func setToDTO(set Set) setDTO {
 	return setDTO{
-		ID: set.ID, ExerciseID: set.ExerciseID, WeightKg: set.WeightKg, Reps: set.Reps,
+		ID: set.ID, ExerciseID: set.ExerciseID, WeightKg: set.WeightKg,
+		WeightHundredths: set.WeightHundredths, Reps: set.Reps,
 		Warmup: set.Warmup, At: set.At, WorkoutID: set.WorkoutID, DraftID: set.DraftID,
 		CreatedAt: set.CreatedAt, DeletedAt: set.DeletedAt,
 	}
@@ -205,7 +239,8 @@ func setToDTO(set Set) setDTO {
 
 func setFromDTO(dto setDTO, seq int64) Set {
 	return Set{
-		ID: dto.ID, ExerciseID: dto.ExerciseID, WeightKg: dto.WeightKg, Reps: dto.Reps,
+		ID: dto.ID, ExerciseID: dto.ExerciseID, WeightKg: dto.WeightKg,
+		WeightHundredths: dto.WeightHundredths, Reps: dto.Reps,
 		Warmup: dto.Warmup, At: dto.At, WorkoutID: dto.WorkoutID, DraftID: dto.DraftID,
 		Seq: seq, CreatedAt: dto.CreatedAt, DeletedAt: dto.DeletedAt,
 	}
@@ -232,7 +267,8 @@ func draftToDTO(draft Draft) draftDTO {
 	body.Sets = make([]draftSetDTO, len(draft.Body.Sets))
 	for i, row := range draft.Body.Sets {
 		body.Sets[i] = draftSetDTO{
-			ExerciseID: row.ExerciseID, WeightKg: row.WeightKg, Reps: row.Reps,
+			ExerciseID: row.ExerciseID, WeightKg: row.WeightKg,
+			WeightHundredths: row.WeightHundredths, Reps: row.Reps,
 			Warmup: row.Warmup, At: row.At,
 		}
 	}
@@ -245,6 +281,7 @@ func draftToDTO(draft Draft) draftDTO {
 		},
 		WorkoutID: draft.WorkoutID, CreatedAt: draft.CreatedAt, UpdatedAt: draft.UpdatedAt,
 		SettledAt: draft.SettledAt, SettlementCommand: draft.SettlementCommand,
+		Legacy: draft.Legacy,
 	}
 }
 
@@ -258,13 +295,15 @@ func draftFromDTO(dto draftDTO) Draft {
 		},
 		WorkoutID: dto.WorkoutID, CreatedAt: dto.CreatedAt, UpdatedAt: dto.UpdatedAt,
 		SettledAt: dto.SettledAt, SettlementCommand: dto.SettlementCommand,
+		Legacy: dto.Legacy,
 	}
 	draft.Body.Note = dto.Body.Note
 	draft.Body.PlanEntries = planEntriesFromDTO(dto.Body.PlanEntries)
 	draft.Body.Sets = make([]DraftSet, len(dto.Body.Sets))
 	for i, row := range dto.Body.Sets {
 		draft.Body.Sets[i] = DraftSet{
-			ExerciseID: row.ExerciseID, WeightKg: row.WeightKg, Reps: row.Reps,
+			ExerciseID: row.ExerciseID, WeightKg: row.WeightKg,
+			WeightHundredths: row.WeightHundredths, Reps: row.Reps,
 			Warmup: row.Warmup, At: row.At,
 		}
 	}
@@ -276,6 +315,7 @@ func receiptToDTO(receipt Receipt) receiptDTO {
 		CommandID: receipt.CommandID, DraftID: receipt.DraftID, Action: receipt.Action,
 		CardID: receipt.CardID, CardVersion: receipt.CardVersion, DraftRevision: receipt.DraftRevision,
 		WorkoutID: receipt.WorkoutID, PlanID: receipt.PlanID, SetIDs: receipt.SetIDs, At: receipt.At,
+		LegacyClientMsgID: receipt.LegacyClientMsgID, LegacyCardVersion: receipt.LegacyCardVersion,
 	}
 }
 
@@ -284,6 +324,7 @@ func receiptFromDTO(dto receiptDTO) Receipt {
 		CommandID: dto.CommandID, DraftID: dto.DraftID, Action: dto.Action,
 		CardID: dto.CardID, CardVersion: dto.CardVersion, DraftRevision: dto.DraftRevision,
 		WorkoutID: dto.WorkoutID, PlanID: dto.PlanID, SetIDs: dto.SetIDs, At: dto.At,
+		LegacyClientMsgID: dto.LegacyClientMsgID, LegacyCardVersion: dto.LegacyCardVersion,
 	}
 }
 
@@ -573,6 +614,9 @@ func (s *RecordStore) WorkoutsBetween(ctx context.Context, from, until time.Time
 	}
 	out := []Workout{}
 	for _, record := range records {
+		if !strings.HasPrefix(record.Key, workoutKeyPrefix) {
+			continue // legacy report part
+		}
 		dto, err := decodeJSON[workoutDTO](record)
 		if err != nil {
 			return nil, err
@@ -897,6 +941,12 @@ func (s *RecordStore) SettleDraft(ctx context.Context, command SettlementCommand
 	if err := s.ready(); err != nil {
 		return SettlementResult{}, err
 	}
+	if command.LegacyClientMsgID != "" {
+		if len(command.LegacyClientMsgID) > 256 {
+			return SettlementResult{}, ErrInvalidCommand
+		}
+		command.CommandID = LegacyCommandID(command.LegacyClientMsgID)
+	}
 
 	// The durable command receipt wins over every card/draft version check.
 	if prior, found, err := s.receipt(ctx, command.CommandID); err != nil {
@@ -928,6 +978,9 @@ func (s *RecordStore) SettleDraft(ctx context.Context, command SettlementCommand
 	now := command.At
 	if now.IsZero() {
 		now = time.Now().UTC()
+	}
+	if draft.IsLegacyOpenDraft() {
+		return s.settleLegacyDraft(ctx, command, draft, draftRecord, now)
 	}
 	receipt := Receipt{
 		CommandID: command.CommandID, DraftID: draft.ID, Action: command.Action,
@@ -965,7 +1018,8 @@ func (s *RecordStore) SettleDraft(ctx context.Context, command SettlementCommand
 				}
 				set := Set{
 					ID: SetID(fmt.Sprintf("set-%s-%d", draft.ID, i)), ExerciseID: row.ExerciseID,
-					WeightKg: row.WeightKg, Reps: row.Reps, Warmup: row.Warmup, At: at,
+					WeightKg: row.WeightKg, WeightHundredths: row.WeightHundredths,
+					Reps: row.Reps, Warmup: row.Warmup, At: at,
 					WorkoutID: workoutID, DraftID: draft.ID, CreatedAt: now,
 				}
 				created = append(created, set)

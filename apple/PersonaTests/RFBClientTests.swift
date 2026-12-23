@@ -1,5 +1,8 @@
 import CryptoKit
 import Foundation
+#if os(iOS) && canImport(PersonaScreenKit)
+import PersonaScreenKit
+#endif
 import Testing
 @testable import Persona
 
@@ -309,6 +312,95 @@ struct RFBClientTests {
         #expect(!t.sent.contains { $0.first == 5 }, "no PointerEvent sent for the resize")
     }
 
+    @MainActor @Test func aReplacedOrClosedClientCannotChangeTheSession() async throws {
+        let session = RFBSession(ref: MachineRef(id: "fixture"))
+        defer { session.close() }
+        let old = RFBClient(transport: ScriptedTransport([], holds: true)) { nil }
+        session.run(old)
+
+        let server: [UInt8] = [0, 4, 0, 3] + [UInt8](repeating: 0, count: 20)
+        let t = ScriptedTransport([Array("RFB 003.008\n".utf8), [1, 1], [0, 0, 0, 0], server], holds: true)
+        let current = RFBClient(transport: t) { nil }
+        session.run(current)
+        for _ in 0..<100 where session.phase != .live { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.phase == .live)
+
+        old.onState(.failed("old connection failed"))
+        old.onState(.live(width: 100, height: 50, name: "Old"))
+        old.onCutText("old clipboard")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.phase == .live)
+        #expect(session.size == CGSize(width: 4, height: 3))
+        #expect(session.macClipboard == nil)
+        session.move(to: CGPoint(x: 1, y: 1))
+        for _ in 0..<100 where !t.sent.contains(where: { $0.first == 5 }) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(t.sent.contains { $0.first == 5 }, "the replacement client still receives input")
+
+        current.onState(.live(width: 100, height: 50, name: "Closed"))
+        session.close()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(session.phase == .closed(nil))
+        #expect(session.size == CGSize(width: 4, height: 3))
+    }
+
+    #if os(iOS) && canImport(PersonaScreenKit)
+    @MainActor @Test func reconnectAndCloseRemoveThePreviousPairsRoutes() async throws {
+        var opens = 0
+        let session = RFBSession(ref: MachineRef(id: "fixture")) { session, pair in
+            opens += 1
+            let first = ScreenLinkMessage.paths(ScreenLinkPaths(token: "fixture")).framed()
+            let socket = ScriptedLinkSocket(opens == 1 ? [] : [Array(first)], subprotocol: ScreenLinkWire.subprotocol)
+            return session.screenLinkTransport(socket, pair: pair)
+        }
+        defer { session.close() }
+        session.start()
+        let opening = try #require(session.pair)
+        #expect(hasRouteCallbacks(opening))
+        session.reconnect()
+        let attached = try #require(session.pair)
+        #expect(attached != opening)
+        expectRoutesRemoved(opening)
+        #expect(hasRouteCallbacks(attached))
+        try await ScreenVideoTests.until { ScreenRoutes.probers[attached] != nil }
+        #expect(ScreenLinkRegistry.shared.session(for: attached) != nil)
+
+        session.close()
+        #expect(session.pair == nil)
+        expectRoutesRemoved(attached)
+        try await ScreenVideoTests.until { ScreenRoutes.probers[attached] == nil }
+        expectRoutesRemoved(attached)
+    }
+
+    @MainActor @Test func aRawRelayRemovesItsRoutesWhileRFBStaysOpen() async throws {
+        let server: [UInt8] = [0, 4, 0, 3] + [UInt8](repeating: 0, count: 20)
+        let socket = ScriptedLinkSocket([Array("RFB 003.008\n".utf8), [1, 1], [0, 0, 0, 0], server], subprotocol: nil)
+        let session = RFBSession(ref: MachineRef(id: "fixture")) { session, pair in
+            session.screenLinkTransport(socket, pair: pair)
+        }
+        defer { session.close() }
+        session.start()
+        let pair = try #require(session.pair)
+        #expect(hasRouteCallbacks(pair))
+        try await ScreenVideoTests.until { session.phase == .live && ScreenRoutes.listeners[pair] == nil }
+        #expect(session.pair == pair)
+        expectRoutesRemoved(pair)
+        #expect(ScreenRoutes.probers[pair] == nil)
+    }
+
+    @MainActor private func hasRouteCallbacks(_ pair: String) -> Bool {
+        ScreenRoutes.listeners[pair] != nil && ScreenRoutes.meters[pair] != nil && ScreenRoutes.flows[pair] != nil
+    }
+
+    @MainActor private func expectRoutesRemoved(_ pair: String) {
+        #expect(ScreenRoutes.listeners[pair] == nil)
+        #expect(ScreenRoutes.meters[pair] == nil)
+        #expect(ScreenRoutes.flows[pair] == nil)
+        #expect(ScreenRoutes.latest[pair] == nil)
+        #expect(ScreenRoutes.latestFlow[pair] == nil)
+        #expect(ScreenLinkRegistry.shared.session(for: pair) == nil)
+    }
+    #endif
+
     /// #7775: the wheel sends every notch it is given, each pressed and let go where it was asked (it once dropped any
     /// past 20 in a call; VNCWheel now sends a few each display frame).
     @MainActor @Test func sessionScrollsEveryNotch() async throws {
@@ -463,6 +555,7 @@ private final class ScriptedTransport: RFBTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var script: [[UInt8]]
     private var _sent: [[UInt8]] = []
+    private var closed = false
     var sent: [[UInt8]] { lock.withLock { _sent } }
 
     /// holds: once the script is said, it stays open (and quiet) instead of closing.
@@ -477,15 +570,31 @@ private final class ScriptedTransport: RFBTransport, @unchecked Sendable {
 
     func receive() async throws -> [UInt8] {
         try await Task.sleep(for: .milliseconds(2))
-        while holds, lock.withLock({ script.isEmpty }) { try await Task.sleep(for: .milliseconds(20)) }
+        while holds, lock.withLock({ !closed && script.isEmpty }) { try await Task.sleep(for: .milliseconds(20)) }
         return try lock.withLock {
-            guard !script.isEmpty else { throw URLError(.networkConnectionLost) }
+            guard !closed, !script.isEmpty else { throw URLError(.networkConnectionLost) }
             return script.removeFirst()
         }
     }
 
-    func close() {}
+    func close() { lock.withLock { closed = true } }
 }
+
+#if os(iOS) && canImport(PersonaScreenKit)
+private final class ScriptedLinkSocket: ScreenLinkSocket, Sendable {
+    private let transport: ScriptedTransport
+    let subprotocol: String?
+
+    init(_ script: [[UInt8]], subprotocol: String?) {
+        transport = ScriptedTransport(script, holds: true)
+        self.subprotocol = subprotocol
+    }
+
+    func send(_ data: Data) async throws { try await transport.send(Array(data)) }
+    func receive() async throws -> Data { Data(try await transport.receive()) }
+    func close() { transport.close() }
+}
+#endif
 
 private actor Seen {
     struct Snapshot {

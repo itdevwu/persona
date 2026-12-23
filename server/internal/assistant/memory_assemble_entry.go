@@ -3,6 +3,7 @@ package assistant
 import (
 	"context"
 
+	"github.com/nwverse/persona/server/internal/assistant/infotag"
 	"github.com/nwverse/persona/server/internal/assistant/memoryapp"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -65,8 +66,8 @@ func (s *Service) memoryEntryUses(ctx context.Context, entries []proto.Assistant
 	}
 	var rows map[string][]db.InfoCategory
 	readOK := true
-	if st, durable := s.store().(infoCategoryStore); durable && len(untagged) > 0 {
-		rctx, cancel := context.WithTimeout(ctx, infoCategoryStoreTimeout)
+	if st, durable := s.store().(infotag.CategoryStore); durable && len(untagged) > 0 {
+		rctx, cancel := context.WithTimeout(ctx, infotag.StoreTimeout)
 		var err error
 		rows, err = st.InfoCategories(rctx, db.InfoCategoryConversation, untagged)
 		cancel()

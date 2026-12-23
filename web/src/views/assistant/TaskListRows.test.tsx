@@ -2,11 +2,12 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { initI18n } from "../../i18n";
+import { initI18n, t } from "../../i18n";
 import { loadPages } from "../../lib/lazy-page";
 import { defaultManager } from "../../lib/manager-choice";
+import { waitName } from "../../lib/state-labels";
 import { refreshTodos, reset } from "../../lib/store";
-import type { Todo } from "../../lib/todos";
+import { TODO_STATUS_INFO, type Todo } from "../../lib/todos";
 import { pillClass } from "../../ui/atoms";
 import { ConversationTasksPanel } from "../chat/ConversationTasksPanel";
 
@@ -58,6 +59,23 @@ describe("conversation tasks draw the trays' row (#24888)", () => {
     expect(host.querySelector(".rounded-control.bg-field.p-3")).toBeNull();
     expect(host.querySelector("button.hover\\:underline")).toBeNull();
     expect(host.textContent).not.toContain("Agent");
+  });
+
+  it("turns a mark only while an Agent is being started, and says so in the same words as the trays", async () => {
+    const wait = { kind: "todo_handoff", waiting_on: "Book the venue" } as Todo["wait"];
+    await serveTodos([
+      makeTodo({ id: "t-rest", title: "Book the venue" }),
+      makeTodo({ id: "t-wait", title: "Send the invitations", plan_id: "p1", wait }),
+      makeTodo({ id: "t-start", title: "Compare three caterers", plan_id: "p1" }),
+    ]);
+    await act(async () => root.render(<ConversationTasksPanel sid={conversation} manager={defaultManager()} onClose={() => undefined} />));
+    const drawn = (id: string) => {
+      const row = host.querySelector<HTMLElement>(`[data-conversation-task="${id}"]`)!;
+      return [!!row.querySelector("[data-shape='arc']"), row.querySelector("[data-task-status]")!.textContent];
+    };
+    expect(drawn("t-rest")).toEqual([false, TODO_STATUS_INFO.not_started.label]);
+    expect(drawn("t-wait")).toEqual([false, waitName("todo_handoff")]);
+    expect(drawn("t-start")).toEqual([true, t("assistant-tasks.status_starting")]);
   });
 
   it("builds every status pill from the shared one, outlined labels included", () => {

@@ -192,6 +192,8 @@ export interface UnavailableLauncher {
   api?: string;
   /** not_main_chat, api_protocol, launcher_out_of_scope, launcher_own_service, launcher_unhealthy */
   code?: string;
+  /** Structured native sign-in status ("not_logged_in" when known signed out); omitted by older hubs or non-auth reasons. */
+  auth_status?: string;
   reason: string;
   /** Known subscription reset for an unavailable launcher; older hubs omit it. */
   resets_at?: string;

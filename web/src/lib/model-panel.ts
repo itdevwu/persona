@@ -118,6 +118,8 @@ export interface PanelProvider {
   locked?: string;
   /** None of its models can be picked here (another engine, out of the computer's scope…): the reason, on each row. */
   unavailable?: string;
+  /** Explicitly reported as signed out on the target computer: grayed out, disabled, and badged "Not signed in". */
+  notLoggedIn?: boolean;
   /** Hub-reported subscription reset; its unavailable launcher stays disabled and explains when it recovers. */
   unavailableUntil?: string;
   /** It takes a model ID typed by hand: a search that names no listed model offers "Use “…”" in this group. */

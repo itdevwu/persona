@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
-import { getState } from "../../lib/store";
+import { getState, patchAssistant } from "../../lib/store";
 import { blankTask, withRepeat, type Task } from "../../lib/routines";
 import { Toasts } from "../../ui/atoms";
 import { TaskEditor } from "./TaskEditor";
@@ -82,6 +82,16 @@ const change = async (element: HTMLInputElement | HTMLSelectElement, value: stri
 const click = async (element: HTMLElement) => { await act(async () => element.click()); };
 
 describe("structured Cron editor", () => {
+  it("refreshes the hub preview when the assistant time zone changes with the editor open", async () => {
+    await open();
+    const previews = () => vi.mocked(fetch).mock.calls.filter(([url]) => String(url).includes("/assistant/tasks/cron?"));
+    expect(previews()).toHaveLength(1);
+    await act(async () => patchAssistant({ timezone: "Asia/Shanghai", timezone_picked: true }));
+    await flush(40);
+    expect(previews()).toHaveLength(2);
+    expect(shownCron()).toBe(task.cron);
+  });
+
   it("fills weekdays from Cron, compiles a time edit and saves that exact expression", async () => {
     await open();
     expect(frequency().value).toBe("weekdays");

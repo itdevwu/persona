@@ -587,6 +587,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			}
 			phoneNotifyTitle, phoneNotifyBody, phoneNotifySpace = title, body, space
 			allow, heldReason, decision := s.evaluatePhoneNotifyGate(ctx, machine, session, space, pushLevel, ownerQuote, time.Now())
+			defer decision.Quote.Release() // the owner's request is given back unless the phone showed it
 			if !allow {
 				s.northStar().RecordNotify(ctx, machine, session, pushgrade.MissedHeld)
 				s.recordNotification(ctx, notificationEntry{
@@ -635,9 +636,7 @@ func (s *Service) mcpCallWithOrigin(ctx context.Context, machine, session, name 
 			s.autonomyEngine().RecordPhone(ctx, s.store(), autoPhone, res.IsError)
 		}
 		if name == "phone_notify" && !res.IsError {
-			if phoneNotifyDecision.ConsumeQuoteKey != "" {
-				s.consumeOwnerNotifyQuote(ctx, phoneNotifyDecision.ConsumeQuoteKey, time.Now())
-			}
+			phoneNotifyDecision.Quote.Use(ctx)
 			s.northStar().RecordNotify(ctx, machine, session, "")
 			s.recordNotification(ctx, notificationEntry{
 				kind:      assistantwire.NotificationKindNotifyUser,

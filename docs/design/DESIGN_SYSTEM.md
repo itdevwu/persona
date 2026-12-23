@@ -613,6 +613,8 @@ on-demand model panel, not the everyday Assistant home (#6887).
   chevron; Full access at rest stays neutral, a pending change or failure uses `red`, Auto-review `mode-acts`; under a 300 px composer (a 320 px phone) only
   the symbol. A mode not reported yet is named by no value: the raised hand and "Permission mode", no tooltip (#5756). Its menu is the shared `Menu` (300 px) with each mode's symbol, name and check; descriptions are tooltips
   (`MenuItem.tip`), except a disabled row's reason and a row asking again, which stay under the name.
+- A menu row that cannot be chosen fades its mark and its name to 40 % (#39579). The line under the name, often the reason,
+  keeps the ordinary `ink-3` in every web menu, so it can be read and is never stronger than another row's.
 - Permission mode names on every client (#10363) come from `spec/fixtures/permission-modes/names.json`: Default
   permissions, Auto accept edits, Plan mode, Auto-review and Full access in en, zh-Hans and ja. Pickers, settings,
   planned tasks, answered-plan labels and confirmations use those names; approval-action phrases, launcher-default
@@ -4839,8 +4841,10 @@ no handles on an untouched list (the owner, 2026-12-02; an **Arrange chats** mod
 before). With a mouse or a pen, press a row and hold it still for 300 ms: it lifts (half faded, the pointer a closed
 hand), a 2 px accent line on the row under the pointer shows where it lands (above that row when it moves up, below
 when it moves down), and the release saves the whole order; Escape or a release away from the rows puts it back, a
-press that moves sooner is an ordinary click or drag, and the click that ends a move never opens the row
-(`web/src/views/assistant/hold-arrange.ts`, loaded on the first pointer over the list). A finger's long press keeps
+press that moves sooner is an ordinary click or drag (in the sidebar with groups, a drag into one: "Conversation groups
+in the sidebar"), and the click that ends a move never opens the row
+(`web/src/views/assistant/hold-arrange.ts`, loaded on the first pointer over the list; a press that comes before it is in
+goes on once it is in, if the pointer is still down, and is an ordinary click otherwise). A finger's long press keeps
 opening the row's menu, where **Move up / Move down** (with "Or press and hold a row, then drag it" as their tooltip)
 do the same for touch and keyboard users, and **Use activity time** (Reset with Undo) appears once the order is the
 user's own: in the row menu in Recent, in the display options in All chats. The main conversation, the built-in
@@ -4866,23 +4870,34 @@ the tag "planning". A chat is in one group at a time, which the hub keeps on eve
 "Conversation tags"): moving it replaces its group tag and keeps its other tags. The list, its order and its colors are the hub's
 `conversation_groups`, separate from All chats' filter entries (#12018), which stand in until it is set.
 
-- **A group** is a capsule (`rounded-full`, the group's `--hue-*` at 18 % over the sidebar, `text-label` semibold in
-  `--ink`) that folds the group, followed by its count and, folded, the same state tally as the other groups. Its chats
-  sit a level in with a 2 px bar of its color on their left; the rows are Recent's rows. An empty group stays, saying
-  "Drag chats here". The colors are eight of the existing `--hue-*` (gray, blue, green, amber, orange, pink, purple,
+- **A group** is a label (`rounded-chip`, a step tighter than the rows' own corner; the group's `--hue-*` at 18 % over
+  the sidebar, `text-label` semibold in `--ink`) that folds the group, followed by its count and, folded, the same state
+  tally as the other groups. A 2 px bar of its color runs down the left of its chats, whole at all times: a row's fill
+  (open, hover), its focus ring and the drop line start 3 px or more right of the bar, while marks and titles stay in line
+  with the rows outside a group (`tagGroupRowsStyle`, `sidebar-row-start`). The open
+  chat's header carries the same label, without the arrow. An empty group stays, saying "Drag chats here". The colors are eight of the existing `--hue-*` (gray, blue, green, amber, orange, pink, purple,
   teal); red is left for errors, and white text on a solid color would be under 4.5:1 for seven of them.
 - **On a group**: ✎ at the end of its row on hover (always on a touch screen) edits its name and color in place; a right
   click (a long press) opens Edit group…, Move up, Move down and Ungroup. Ungroup removes only the group: its chats keep
-  the tag and go back to Recent, and the toast's Undo puts it back. A capsule is dragged to reorder the groups, with the
+  the tag and go back to Recent, and the toast's Undo puts it back. A label is dragged to reorder the groups, with the
   directions' 2 px accent drop line.
 - **On a chat** (Recent's or a group's; not the main chat, a direction lead or the built-in supervisor): its menu starts
   with **New group…**, **Move to group ›** (each group with its color dot, the current one checked, New group… last) and
-  **Remove from group** while it is in one. A held chat (300 ms, as in "Arranging conversations in place") lands in a
-  group when dropped on its capsule (a 2 px accent ring) or among its rows, and leaves its group when dropped on Recent.
+  **Remove from group** while it is in one. A chat dragged onto another group's
+  label, its rows or its empty line goes into it, and onto Recent leaves its group; the label takes a 2 px accent ring.
+  As with a browser's tab, no hold is needed (#39557): a press that moves more than 5 px lifts the row at once, for the
+  groups alone. Changing the order still takes the 300 ms hold of "Arranging conversations in place", so a hand that slips
+  never changes it. Released anywhere else, a direct drag changes nothing and does not open the chat. It also works while
+  Recent is sorted by time, which has no order to change, and for a chat waiting for you and the open chat past Recent's
+  count. It takes the place of the browser's own drag of the row's link, which a press with ⌘ or Ctrl keeps.
 - **New group / Edit group** is a small card beside what opened it, a bottom sheet on a phone: a name field (the search
   field's look), the eight colors as a radio group, and for a new group the in-use tags that are not groups yet as one-click
   names; a name ungrouped chats already carry says they join too (one already in a group stays there). Enter creates; a color applies at once; a rename reaches
   every chat carrying the old name. The row hover card closes while it is open.
+- **While a change cannot be made** (#39511), the items stay in a chat's menu, greyed, and the first one says why under
+  its name; a drop says the same in a toast. The reasons are the last change still being saved, the latest groups not
+  loaded yet, groups that changed since the gesture began, and a scheduled task's chat, which is in no group. In an open
+  menu the items come back by themselves once they can be used.
 - Every change shows at once and is put back with a toast when the hub refuses it. Without groups the sidebar is as before
   apart from the menu items; a hub without groups draws its filter entries as groups without editing them. No token,
   color or component is added; the tag icon and "Pinned tag groups" panel of #20349 are gone.

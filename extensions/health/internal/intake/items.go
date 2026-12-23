@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"slices"
@@ -21,7 +22,8 @@ func ParseStoredItems(stored []ItemID, revision int64) (ItemState, error) {
 	if stored == nil || revision < 1 {
 		return ItemState{}, ErrInvalidItems
 	}
-	state := ItemState{Items: []ItemID{}, Unknown: []ItemID{}, Revision: revision, Saved: true}
+	state := ItemState{Items: []ItemID{}, Unknown: []ItemID{}, Revision: revision, Saved: true,
+		LegacyOrder: append([]ItemID(nil), stored...)}
 	seen := make(map[ItemID]bool, len(stored))
 	for _, id := range stored {
 		if !KnownItem(id) {
@@ -86,6 +88,13 @@ func (in *Intake) Items(ctx context.Context) (ItemState, error) {
 	state, err := in.store.LoadItems(ctx)
 	if err != nil {
 		return ItemState{}, err
+	}
+	if !state.Saved && state.Revision == 0 && len(state.Items) == 0 && len(state.Unknown) == 0 {
+		if marker, ok, err := loadLegacyDefaultItems(ctx, in.store); err != nil {
+			return ItemState{}, err
+		} else if ok {
+			return normalizeLoadedItems(ItemState{Items: cloneIDs(marker.Items)}, marker.Items)
+		}
 	}
 	return normalizeLoadedItems(state, in.defaultItems)
 }
@@ -158,4 +167,41 @@ func moveItem(items []ItemID, id ItemID, delta int) []ItemID {
 	}
 	out[i], out[j] = out[j], out[i]
 	return out
+}
+
+// loadLegacyDefaultItems reads the private migration marker through the same
+// record store. Non-record stores (tests and pre-migration integrations) have
+// no marker and keep their configured defaults.
+func loadLegacyDefaultItems(ctx context.Context, store Store) (legacyDefaultsDTO, bool, error) {
+	records, ok := store.(interface {
+		GetMigrationState(context.Context, string) ([]byte, bool, error)
+	})
+	if !ok {
+		return legacyDefaultsDTO{}, false, nil
+	}
+	data, found, err := records.GetMigrationState(ctx, legacyDefaultsKey)
+	if err != nil || !found {
+		return legacyDefaultsDTO{}, false, err
+	}
+	var marker legacyDefaultsDTO
+	if err := json.Unmarshal(data, &marker); err != nil {
+		return legacyDefaultsDTO{}, false, err
+	}
+	if err := validateRequestedItems(marker.Items); err != nil {
+		return legacyDefaultsDTO{}, false, err
+	}
+	return marker, true, nil
+}
+
+// GetMigrationState reads one private state record for migration-only data.
+// It is not part of the Store interface, so fake stores stay small.
+func (s *RecordStore) GetMigrationState(ctx context.Context, key string) ([]byte, bool, error) {
+	if s == nil || s.hub == nil {
+		return nil, false, ErrUnavailable
+	}
+	record, err := s.state(ctx, key)
+	if err != nil || !record.found {
+		return nil, false, err
+	}
+	return record.data, true, nil
 }

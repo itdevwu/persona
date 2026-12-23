@@ -19,11 +19,13 @@ func obj(props map[string]any, required ...string) map[string]any {
 }
 
 var (
-	pSymbol  = map[string]any{"type": "string", "description": "Binance symbol, e.g. BTCUSDT (spot / USDⓈ-M) or BTCUSD_PERP (COIN-M)"}
-	pMarket  = map[string]any{"type": "string", "enum": []string{"spot", "usdm", "coinm"}, "description": "spot, usdm (USDⓈ-M futures) or coinm (COIN-M futures)"}
-	pNumber  = map[string]any{"type": []string{"string", "number"}}
-	pOrderID = map[string]any{"type": "integer", "minimum": 1, "description": "Binance order id"}
-	pClient  = map[string]any{"type": "string", "maxLength": 36, "description": "client order id (alternative to order_id)"}
+	pSymbol     = map[string]any{"type": "string", "description": "Binance symbol, e.g. BTCUSDT (spot / USDⓈ-M) or BTCUSD_PERP (COIN-M)"}
+	pMarket     = map[string]any{"type": "string", "enum": []string{"spot", "usdm", "coinm"}, "description": "spot, usdm (USDⓈ-M futures) or coinm (COIN-M futures)"}
+	pNumber     = map[string]any{"type": []string{"string", "number"}}
+	pOrderID    = map[string]any{"type": "integer", "minimum": 1, "description": "Binance order id"}
+	pClient     = map[string]any{"type": "string", "maxLength": 36, "description": "client order id (alternative to order_id)"}
+	pAlgoID     = map[string]any{"type": "integer", "minimum": 1, "description": "Binance algo order id"}
+	pAlgoClient = map[string]any{"type": "string", "maxLength": 36, "description": "clientAlgoId (alternative to algo_id)"}
 )
 
 var readTools = []tool{
@@ -35,9 +37,11 @@ var readTools = []tool{
 	{"binance_positions", "Open futures positions: side, size, entry, mark, unrealized PnL, leverage, liquidation price and distance. Read-only.", obj(map[string]any{
 		"market": map[string]any{"type": "string", "enum": []string{"usdm", "coinm"}},
 	})},
-	{"binance_open_orders", "Open orders of a market (all symbols, or one). Read-only.", obj(map[string]any{"market": pMarket, "symbol": pSymbol}, "market")},
-	{"binance_order", "One order's status and fills, by order_id or client_id. Read-only.", obj(map[string]any{
+	{"binance_open_orders", "Open ordinary orders of a market (all symbols, or one). USDⓈ-M conditional/algo protection orders are listed by binance_usdm_protection_orders. Read-only.", obj(map[string]any{"market": pMarket, "symbol": pSymbol}, "market")},
+	{"binance_order", "One ordinary order's status and fills, by order_id or client_id. For USD-M conditional/algo protection orders use binance_usdm_protection_orders. Read-only.", obj(map[string]any{
 		"market": pMarket, "symbol": pSymbol, "order_id": pOrderID, "client_id": pClient}, "market", "symbol")},
+	{listProtectionUSDM, "List open USD-M STOP_MARKET / TAKE_PROFIT_MARKET conditional protection orders, or query one by algo_id/client_id. Read-only; available without the protection-write setting.", obj(map[string]any{
+		"symbol": pSymbol, "algo_id": pAlgoID, "client_id": pAlgoClient}, "symbol")},
 	{"binance_trades", "Own trades of a symbol over the last days (at most 30). Read-only.", obj(map[string]any{
 		"market": pMarket, "symbol": pSymbol, "days": map[string]any{"type": "integer", "minimum": 1, "maximum": 30}}, "market", "symbol")},
 	{"binance_income", "USDⓈ-M futures income (realized PnL, funding fees, commissions) over the last days (at most 30). Read-only.", obj(map[string]any{
@@ -79,6 +83,25 @@ func withDesc(base map[string]any, d string) map[string]any {
 
 var cancelSchema = obj(map[string]any{"symbol": pSymbol, "order_id": pOrderID, "client_id": pClient}, "symbol")
 
+var protectionOrderTool = tool{
+	placeProtectionUSDM,
+	"Place an exchange-side USD-M STOP_MARKET or TAKE_PROFIT_MARKET closing protection order for an existing position (requires allow_protection_orders). The trigger uses MARK_PRICE and price protection is disabled so a mark/contract-price divergence cannot suppress an emergency close. In one-way mode quantity is required and reduceOnly is sent; in hedge mode only close_position=true is accepted. The existing guarded auto-confirm policy may approve an eligible order within auto_confirm_max_usdt after a fresh execution check. Never opens a position through this tool. Protection orders do not consume opening-order limits.",
+	obj(map[string]any{
+		"symbol":         pSymbol,
+		"position_side":  map[string]any{"type": "string", "enum": []string{"LONG", "SHORT", "BOTH"}, "description": "LONG/SHORT in hedge mode; omit or BOTH in one-way mode"},
+		"type":           map[string]any{"type": "string", "enum": []string{"STOP_MARKET", "TAKE_PROFIT_MARKET"}},
+		"trigger_price":  withDesc(pNumber, "MARK_PRICE trigger: below mark for SELL stop / BUY take-profit, above mark for BUY stop / SELL take-profit"),
+		"quantity":       withDesc(pNumber, "one-way mode only: closing quantity, no larger than the position"),
+		"close_position": map[string]any{"type": "boolean", "description": "hedge mode only and must be true: close the whole LONG/SHORT position when triggered"},
+	}, "symbol", "type", "trigger_price"),
+}
+
+var protectionCancelTool = tool{
+	cancelProtectionUSDM,
+	"Cancel one USD-M conditional/algo protection order by algo_id or client_id (requires allow_protection_orders). The order is re-queried and must be a STOP_MARKET or TAKE_PROFIT_MARKET protection order on a whitelisted symbol. No current position is required, so leftovers can be removed after a manual close. The existing guarded auto-confirm policy may approve an eligible cancellation after that fresh check.",
+	obj(map[string]any{"symbol": pSymbol, "algo_id": pAlgoID, "client_id": pAlgoClient}, "symbol"),
+}
+
 var (
 	leverageTool = tool{
 		setUSDMLeverage,
@@ -109,14 +132,17 @@ var writeTools = []tool{
 }
 
 // allLiveWriteTools lists every live write tool including opt-in account actions (for manifest/prefix checks).
-var allLiveWriteTools = append(append([]tool{}, writeTools...), leverageTool, transferTool)
+var allLiveWriteTools = append(append([]tool{}, writeTools...), leverageTool, transferTool, protectionOrderTool, protectionCancelTool)
 
 func activeWriteTools(cfg *config) []tool {
 	if cfg.PaperTrading {
 		return paperTools
 	}
-	out := make([]tool, 0, len(writeTools)+2)
+	out := make([]tool, 0, len(writeTools)+4)
 	out = append(out, writeTools[:4]...)
+	if cfg.AllowProtectionOrders {
+		out = append(out, protectionOrderTool, protectionCancelTool)
+	}
 	if cfg.AllowLeverageChange {
 		out = append(out, leverageTool)
 	}

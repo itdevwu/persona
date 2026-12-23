@@ -96,8 +96,9 @@ func AccessFor(name string, p accessRegistry) proto.ToolAccess {
 }
 
 // ProjectTools fills Access on a copied tool slice from the authoritative registry
-// plus the built-in read table.
+// plus the built-in read table. The whole list is classified on one snapshot of the offers.
 func ProjectTools(tools []proto.Tool, p accessRegistry) []proto.Tool {
+	p = listAccess(p)
 	out := make([]proto.Tool, len(tools))
 	copy(out, tools)
 	for i := range out {

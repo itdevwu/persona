@@ -63,17 +63,27 @@ nonisolated final class RFBFrameSink: @unchecked Sendable {
         client.onFrame = { [weak self] _, _ in self?.changed() }
     }
 
-    func detach() { lock.withLock { client = nil } }
+    func detach() {
+        lock.withLock {
+            client = nil
+            report = nil
+            latest = nil
+            latestCut = nil
+        }
+    }
 
     func add(_ layer: AVSampleBufferDisplayLayer, timed isTimed: Bool = false) {
-        let (frame, cutOwed) = lock.withLock { () -> (CVPixelBuffer?, Bool) in
+        let (owner, frame, cutOwed) = lock.withLock { () -> (RFBClient?, CVPixelBuffer?, Bool) in
             (isTimed ? timed : layers).add(layer)
-            guard isTimed, timedCut != nil else { return (latest, false) }
-            return (latestCut ?? latest, latestCut == nil)
+            guard isTimed, timedCut != nil else { return (client, latest, false) }
+            return (client, latestCut ?? latest, latestCut == nil)
         }
-        if let frame, let sample = Self.sample(frame, immediate: !isTimed) {
+        if let owner, let frame, let sample = Self.sample(frame, immediate: !isTimed) {
             let box = SampleBox(sample: sample), one = LayersBox(layers: [layer])
-            Task { @MainActor in for l in one.layers { Self.enqueue(box.sample, in: l) } }
+            Task { @MainActor [weak self] in
+                guard let self, self.lock.withLock({ self.client === owner }) else { return }
+                for l in one.layers { Self.enqueue(box.sample, in: l) }
+            }
         }
         // The first timed layer with a cut: its part from the framebuffer as it is, not at the Mac's next change.
         if cutOwed { changed() }
@@ -151,8 +161,10 @@ nonisolated final class RFBFrameSink: @unchecked Sendable {
         let (buffer, cutBuffer) = buffers
         guard let sample = Self.sample(buffer, immediate: true) else { return }
         let now = CACurrentMediaTime()
-        let (targets, timedTargets, report, fps) = lock.withLock {
-            () -> ([AVSampleBufferDisplayLayer], [AVSampleBufferDisplayLayer], (@Sendable (Double, Double?) -> Void)?, Double) in
+        guard let (targets, timedTargets, report, fps) = lock.withLock({
+            () -> ([AVSampleBufferDisplayLayer], [AVSampleBufferDisplayLayer], (@Sendable (Double, Double?) -> Void)?, Double)? in
+            // The framebuffer was copied outside the lock. Its client may have been replaced meanwhile.
+            guard self.client === client else { return nil }
             latest = buffer
             // Only a part cut for the cut as it is now (it may have changed while this one was copied).
             latestCut = cutBuffer != nil && timedCut?.rect == wanted?.rect && timedCut?.framebuffer == wanted?.framebuffer ? cutBuffer : nil
@@ -161,14 +173,20 @@ nonisolated final class RFBFrameSink: @unchecked Sendable {
             let due = now - reported >= Self.reportEvery
             if due { reported = now }
             return (layers.allObjects, timed.allObjects, due ? self.report : nil, Double(shown.count))
-        }
+        }) else { return }
         let latency = stamp.map { Date().timeIntervalSince1970 * 1000 - $0 }
         report?(fps, latency.flatMap { $0 >= 0 && $0 < 60_000 ? $0 : nil })
         let box = SampleBox(sample: sample), onScreen = LayersBox(layers: targets)
-        Task { @MainActor in for l in onScreen.layers { Self.enqueue(box.sample, in: l) } }
+        Task { @MainActor [weak self] in
+            guard let self, self.lock.withLock({ self.client === client }) else { return }
+            for l in onScreen.layers { Self.enqueue(box.sample, in: l) }
+        }
         if !timedTargets.isEmpty, let atTime = Self.sample(cutBuffer ?? buffer, immediate: false) {
             let box = SampleBox(sample: atTime), small = LayersBox(layers: timedTargets)
-            Task { @MainActor in for l in small.layers { Self.enqueue(box.sample, in: l) } }
+            Task { @MainActor [weak self] in
+                guard let self, self.lock.withLock({ self.client === client }) else { return }
+                for l in small.layers { Self.enqueue(box.sample, in: l) }
+            }
         }
         if lock.withLock({ dirty && !scheduled }) { changed() }
     }

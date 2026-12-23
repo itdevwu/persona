@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"errors"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -39,6 +41,9 @@ type service struct {
 	intake   *intake.Intake
 	devices  *devices.Devices
 
+	migration     *migrationService
+	migrationMode bool
+
 	mu        sync.RWMutex
 	hubLocale string
 	location  *time.Location
@@ -58,6 +63,7 @@ func newService(options Options) *service {
 
 		location:       time.UTC,
 		accessProvided: options.Access != nil,
+		migrationMode:  legacyMigrationProcess(os.Args[1:]),
 	}
 	if svc.access == nil {
 		svc.access = healthapi.NoAccess
@@ -75,7 +81,7 @@ func newService(options Options) *service {
 func Program() ext.Program { return newService(Options{}).program() }
 
 func (svc *service) program() ext.Program {
-	return ext.Program{
+	program := ext.Program{
 		ID:       about.ID,
 		Version:  about.Version,
 		Manifest: manifest,
@@ -85,9 +91,31 @@ func (svc *service) program() ext.Program {
 		},
 		Shortcuts: svc.quickShortcuts(),
 	}
+	if svc.migrationMode {
+		program.Namespaces = map[string]ext.Handler{
+			legacyMigrationNamespace: svc.handleMigration,
+		}
+		// A migration-only process exposes no ordinary contribution, shortcut,
+		// page or feature registration and therefore receives no storage grant
+		// or business hub calls from initialize.
+		program.UI = nil
+		program.Shortcuts = nil
+	}
+	return program
 }
 
 func (svc *service) initialize(_ context.Context, init *ext.Init, hub *ext.Hub) (map[string]any, error) {
+	migration, hasMigrationContext := legacyMigrationContextFromInit(init)
+	if svc.migrationMode {
+		if !hasMigrationContext {
+			return nil, errors.New("migration process requires a Manager migration context")
+		}
+		svc.migration = &migrationService{context: migration}
+		return map[string]any{}, nil
+	}
+	if hasMigrationContext {
+		return nil, errors.New("migration context requires the offline migration process mode")
+	}
 	locale := ""
 	timezone := ""
 	capabilities := []string(nil)

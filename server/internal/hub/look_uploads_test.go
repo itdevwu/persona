@@ -15,6 +15,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/hub/lookupload"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -298,7 +299,7 @@ func TestLookUploadRefusals(t *testing.T) {
 	}
 
 	// A body over the bound: 413 before anything is decoded.
-	huge := `{"name":"a","image":"` + strings.Repeat("A", lookUploadMaxBody) + `"}`
+	huge := `{"name":"a","image":"` + strings.Repeat("A", lookupload.MaxBody) + `"}`
 	if code, out := call(t, mux, "POST", "/api/v1/looks/uploads", master, huge); code != 413 || out["code"] != "too_large" {
 		t.Fatalf("huge: %d %v", code, out)
 	}

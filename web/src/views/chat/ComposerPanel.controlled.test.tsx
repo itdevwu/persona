@@ -451,8 +451,8 @@ describe("ComposerPanel default compatibility", () => {
     const opened = makeSession("s2", { title: "Opened Agent", updated_at: "2026-11-21T12:00:00Z" });
     const summaryDup = makeSession("s2", { title: "Duplicate Summary", updated_at: "2026-11-21T11:00:00Z" });
     const summaryOnly = makeSession("s3", { title: "Summary Agent", updated_at: "2026-11-21T10:00:00Z" });
-    mocks.useStore.mockImplementation((selector: (s: { sessions: Record<string, Session[]>; sessionSummaries: Session[] }) => unknown) =>
-      selector({ sessions: { "box-1": [opened] }, sessionSummaries: [summaryDup, summaryOnly] }),
+    mocks.useStore.mockImplementation((selector: (s: { sessions: Record<string, Session[]>; sessionSummaries: Session[]; features: string[] }) => unknown) =>
+      selector({ sessions: { "box-1": [opened] }, sessionSummaries: [summaryDup, summaryOnly], features: [] }),
     );
     mocks.api.mockResolvedValue(makeListing("/workspace/app", [
       { name: "src", dir: true },

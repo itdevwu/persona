@@ -31,7 +31,7 @@
 #   s.dictationSocket().StopWait(), after it makes its Service; TestDictationSocket and
 #   TestDictationUpstreamErrorAndDisconnect write and decode the socket's frames as JSON objects rather than as the
 #   component's unexported frame type.
-# - exttranscribe_wire.go's two comments that named dictation_socket.go name sockets.go.
+# - the original transcription shell's two comments that named dictation_socket.go name sockets.go.
 # - dictationsocket/dictation_socket_test.go (new) tests the socket on a fake Host whose jobs are fake contributions'
 #   job sockets: the codes passed to the app, the refused answer-only device, the two sessions at a time, a job's
 #   start, audio, text and stop, the error frame of a job that did not start, and the frame and audio limits.

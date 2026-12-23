@@ -141,7 +141,7 @@ func (c *Component) KeepTrainingChat(ctx context.Context, day string, ref assist
 			return
 		}
 	}
-	if err := st.PutSetting(ctx, trainingChatKey, healthTrainingChat{Day: day, MachineID: ref.MachineID, SessionID: ref.SessionID}); err != nil {
+	if err := putHealthChatSetting(ctx, st, trainingChatKey, healthTrainingChat{Day: day, MachineID: ref.MachineID, SessionID: ref.SessionID}); err != nil {
 		c.host.Logf("health tell: keep training chat: %v", err)
 	}
 }

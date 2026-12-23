@@ -2090,3 +2090,39 @@ func TestPieceFindingAutoBindTargetsRequestRoot(t *testing.T) {
 		t.Fatalf("piece closeout after sibling root bind failed: %v", err)
 	}
 }
+
+func TestReviewInvestigationFindingsCoalescesBoundCriteriaFeed(t *testing.T) {
+	ctx := t.Context()
+	s, todo := findingTask(t, nil)
+	report := reportFindings(t, s, todo, []investigationFinding{
+		{ID: "f1", Summary: "Log 1", Next: "Check log 1", Source: "report#f1"},
+		{ID: "f2", Summary: "Log 2", Next: "Check log 2", Source: "report#f2"},
+		{ID: "f3", Summary: "Log 3", Next: "Check log 3", Source: "report#f3"},
+	})
+	if _, err := confirmTestFindings(s, todo.ID, report.Version,
+		findingDisposition{ID: "f1", Done: "Checked 1"},
+		findingDisposition{ID: "f2", Done: "Checked 2"},
+		findingDisposition{ID: "f3", Done: "Checked 3"},
+	); err != nil {
+		t.Fatalf("confirm findings: %v", err)
+	}
+	items, _, err := s.feed(ctx, todo.Origin, time.Time{})
+	if err != nil {
+		t.Fatalf("feed: %v", err)
+	}
+	var closeoutRouted []FeedItem
+	for _, it := range items {
+		if it.Ref == todo.ID && it.Kind == feedRouted {
+			closeoutRouted = append(closeoutRouted, it)
+		}
+	}
+	if len(closeoutRouted) != 1 {
+		t.Fatalf("expected 1 coalesced feedRouted item for 3 bound criteria, got %d: %+v", len(closeoutRouted), closeoutRouted)
+	}
+	body := string(closeoutRouted[0].Body)
+	for _, want := range []string{"Check log 1", "Check log 2", "Check log 3"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("coalesced feedRouted body %q missing %q", body, want)
+		}
+	}
+}

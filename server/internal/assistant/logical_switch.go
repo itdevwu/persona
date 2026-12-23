@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	"github.com/nwverse/persona/server/internal/assistant/larkagentmodel"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/assistant/models"
@@ -70,6 +71,15 @@ func (s *Service) logicalTarget(ctx context.Context, machine, launcher string) (
 	return s.checkLogicalTarget(ctx, machine, launcher, "")
 }
 
+// logicalEngine is the execution identity the node resolves for launcher and whether it prepares a segment.
+func (s *Service) logicalEngine(ctx context.Context, machine, launcher string) (string, bool, error) {
+	target, err := s.logicalTarget(ctx, machine, launcher)
+	if err != nil {
+		return "", false, err
+	}
+	return target.Engine, target.Registered && target.Prepare, nil
+}
+
 func (s *Service) checkLogicalTarget(ctx context.Context, machine, launcher, resume string) (segmentTarget, error) {
 	var target segmentTarget
 	if err := s.models().LauncherScopeErr(ctx, machine, launcher); err != nil {
@@ -95,6 +105,24 @@ func sessionEngineAgent(row proto.Session) string { return proto.SessionEngineAg
 
 func (s *Service) segmentsEnabled(ctx context.Context) bool {
 	return s.convswitch().SegmentsEnabled(ctx)
+}
+
+// larkAgentModel is the existing Lark /agent conversation's model follower. It holds no state, so each use makes it,
+// also for a Service a test builds as a literal.
+func (s *Service) larkAgentModel() *larkagentmodel.Component {
+	return assembly.NewLarkAgentModel(s, assembly.LarkAgentModelPorts{
+		ConversationSwitchResolver: s.conversationSwitchResolver,
+		Convswitch:                 s.convswitch,
+		HistoryWake:                s.historyWake,
+		LarkAgentConversation:      s.larkAgentConversation,
+		LarkxChannelOrigin:         s.larkAgentChannelOrigin,
+		LogicalChanged:             func() { s.logicalHistory().LogicalChanged() },
+		LogicalEngine:              s.logicalEngine,
+		LogicalSendModel:           s.logicalSendModel,
+		Models:                     s.models,
+		SegmentsEnabled:            s.segmentsEnabled,
+		SessionEngineAgent:         sessionEngineAgent,
+	})
 }
 
 // convswitch gets the conversation switch book on first use, including for a Service a test builds as a literal.

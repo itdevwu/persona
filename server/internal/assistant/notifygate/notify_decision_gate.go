@@ -26,13 +26,14 @@ import (
 // Server-side decision-rights gate for notify_user and phone_notify when push grading is off (default):
 // only owner decisions (the root's card_layers.go 1-6, ask_user, needs_user, escalated cards) and owner-subscribed
 // alerts/reminders (category 7: owner-created scheduled/watch tasks, verified scheduled briefings, and one-time
-// owner_quote verified against the owner's actual words in the conversation) may ring the phone. A model-filled P0
-// without such a verified source does not bypass the gate; everything else is suppressed from ringing and recorded
-// in assistant.notifications with its held reason.
+// owner_quote verified against the owner's actual words or card answers in the conversation) may ring the phone. A
+// model-filled P0 without such a verified source does not bypass the gate; everything else is suppressed from ringing
+// and recorded in assistant.notifications with its held reason.
 
 // Decision is the gate's verdict on one notify_user or phone_notify call: its class, the card source the notice
-// carries, its level after the track's push_cap, why it is held (empty when it may ring), the owner quote to use up
-// once it went out, and whether the phone shows it hushed. Decay carries optional ignore-history advice or the audit
+// carries, its level after the track's push_cap, why it is held (empty when it may ring), the owner quote it rings on,
+// and whether the phone shows it hushed. Quote holds that owner quote until the notice went out or did not; it is nil
+// unless the decision was made by a Reserving gate. Decay carries optional ignore-history advice or the audit
 // of an applied downgrade; its JSON exclusion keeps the established decision representation byte-for-byte stable.
 type Decision struct {
 	GateClass         assistantwire.PushGateClass
@@ -44,6 +45,7 @@ type Decision struct {
 	UnverifiedP0      bool
 	Hush              bool
 	Decay             *assistantwire.AttentionDecayPolicyResult `json:"-"`
+	Quote             *Reservation                              `json:"-"`
 }
 
 // IsInternalScheduleCaller reports whether session is an internal non-owner conversation (Inbox AI twin or
@@ -148,8 +150,9 @@ func ownerQuoteToken(machine, session string, it proto.Item, norm string, zeroOc
 }
 
 // verifyOwnerNotifyQuote checks quote verbatim against the owner's own recent messages in (machine, session)
-// (excluding forwarded messages, scheduled prompts, and relays via ItemSource == nil && From == "") and ensures
-// each owner request authorizes at most one notification.
+// (excluding forwarded messages, scheduled prompts, and relays via ItemSource == nil && From == ""), then against
+// what the owner answered on that conversation's ask_user cards (card_answer_quote.go), and ensures each owner
+// request authorizes at most one notification.
 func (c *Component) verifyOwnerNotifyQuote(ctx context.Context, machine, session, quote string, now time.Time) (token, heldReason string) {
 	quote = strings.Join(strings.Fields(quote), " ")
 	if utf8.RuneCountInString(quote) < urgentcall.QuoteMin {
@@ -158,15 +161,32 @@ func (c *Component) verifyOwnerNotifyQuote(ctx context.Context, machine, session
 	if machine == "" || session == "" {
 		return "", assistantwire.PushHeldDecisionGateQuoteUnverified
 	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	token, typedUsed := c.verifyTypedQuote(ctx, machine, session, quote, now)
+	if token != "" {
+		return token, ""
+	}
+	token, answerUsed := c.verifyCardAnswerQuote(ctx, machine, session, quote, now)
+	switch {
+	case token != "":
+		return token, ""
+	case typedUsed || answerUsed:
+		return "", assistantwire.PushHeldDecisionGateQuoteUsed
+	}
+	return "", assistantwire.PushHeldDecisionGateQuoteUnverified
+}
+
+// verifyTypedQuote is verifyOwnerNotifyQuote for the messages the owner wrote in the conversation; used says a
+// matching one already authorized a notification.
+func (c *Component) verifyTypedQuote(ctx context.Context, machine, session, quote string, now time.Time) (token string, used bool) {
 	var res struct {
 		Items []proto.Item `json:"items"`
 	}
 	if err := c.host.Call(ctx, machine, assistantwire.DeviceSessionItems, map[string]any{"session_id": session, "turns": urgentcall.QuoteTurns}, &res); err != nil {
 		c.host.Logf("assistant: verify notify owner_quote (%s/%s): %v", machine, textfmt.Short(session), err)
-		return "", assistantwire.PushHeldDecisionGateQuoteUnverified
-	}
-	if now.IsZero() {
-		now = time.Now().UTC()
+		return "", false
 	}
 	// Precompute zero-seq/zero-ts occurrence index for test fixtures that omit both fields.
 	zeroOcc := make([]int, len(res.Items))
@@ -181,7 +201,6 @@ func (c *Component) verifyOwnerNotifyQuote(ctx context.Context, machine, session
 			zeroOcc[i] = seenNorm[norm]
 		}
 	}
-	matchedUsed := false
 	for i := len(res.Items) - 1; i >= 0; i-- {
 		it := res.Items[i]
 		if it.Role != "user" || it.Kind != proto.KindText || it.From != "" || prompts.ItemSource(it) != nil {
@@ -195,16 +214,13 @@ func (c *Component) verifyOwnerNotifyQuote(ctx context.Context, machine, session
 			continue
 		}
 		tok := ownerQuoteToken(machine, session, it, norm, zeroOcc[i])
-		if c.host.QuoteConsumed(ctx, tok, now) {
-			matchedUsed = true
+		if !c.takeQuote(ctx, tok, now) {
+			used = true
 			continue
 		}
-		return tok, ""
+		return tok, false
 	}
-	if matchedUsed {
-		return "", assistantwire.PushHeldDecisionGateQuoteUsed
-	}
-	return "", assistantwire.PushHeldDecisionGateQuoteUnverified
+	return "", used
 }
 
 // Classify computes the server-authoritative decision-rights gate class for notify_user.
@@ -264,6 +280,7 @@ func (c *Component) classify(ctx context.Context, machine, session, rawLevel, ow
 				CardSource:      c.ownerAskedCard,
 				CappedLevel:     capped,
 				ConsumeQuoteKey: token,
+				Quote:           c.reserving,
 			}
 		}
 		quoteRejectReason = reject

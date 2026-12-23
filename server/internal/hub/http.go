@@ -37,11 +37,14 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
 	"github.com/nwverse/persona/server/internal/hub/files/servemime"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
+	"github.com/nwverse/persona/server/internal/hub/lookupload"
+	"github.com/nwverse/persona/server/internal/hub/machineremove"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
 	"github.com/nwverse/persona/server/internal/hub/reviewshares"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/startplan"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
+	"github.com/nwverse/persona/server/internal/hub/updateprogram"
 	"github.com/nwverse/persona/server/internal/hubedge"
 	"github.com/nwverse/persona/server/internal/hubhealth"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -104,7 +107,7 @@ func (h *Hub) routes() http.Handler {
 
 func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	if h.upd != nil {
-		h.upd.routes(api)
+		updateprogram.RegisterRoutes(api, h.upd.routesDeps())
 	}
 	api.HandleFunc("GET /api/v1/hub/errors/summary", h.hubErrorSummary)
 	api.HandleFunc("GET /api/v1/hub/traces", h.hubTraces)
@@ -122,7 +125,8 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 		},
 		Logf: h.logf,
 	})
-	register(h.changelogRoutes, h.machineRoutes, h.machineSSHRoutes, h.machineTrustRoutes, h.machineRenameRoutes, h.machineRemoveRoutes)
+	register(h.changelogRoutes, h.machineRoutes, h.machineSSHRoutes, h.machineTrustRoutes, h.machineRenameRoutes)
+	machineremove.RegisterRoutes(api, h.machineRemoveDeps())
 	sharing := h.sharing()
 	register(h.deviceRoutesRelayed, sharing.SharingRoutes, sharing.RegisterSiteRoutes)
 	reviewshares.RegisterOwnerRoutes(api, h.reviewOwnerDeps())
@@ -151,7 +155,8 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	register(h.fleetRoutesRelayed, h.phoneWriteRoutes, h.phonePrimaryRoutes, h.deviceRoutes)
 	register(h.pushRoutes, h.webPushRoutes, h.live.routes, h.metricsRoutesRelayed, h.lockTestRoutes)
 	register(h.assistantRoutes, h.readSettingsRoutes, h.pinRoutes, h.notifyRoutes, h.pushGradingRoutes, h.accountLanguageRoutes, h.fleetAutonomyRoutes)
-	register(h.personaRoutes, h.lookRoutes, h.lookUploadRoutes)
+	register(h.personaRoutes, h.lookRoutes)
+	lookupload.RegisterRoutes(api, h.lookUploadDeps())
 	register(h.usageRoutesRelayed, h.transferRoutesRelayed, h.inboxRoutesRelayed, h.extensionRoutesRelayed, h.contentSearchRouteRelayed)
 	api.HandleFunc("GET /api/v1/ws", h.serveWS)
 	register(h.tokenRoutes, h.readOnlySessionRoutes, h.portRoutes, h.previewRoutes, h.pairRoutes)

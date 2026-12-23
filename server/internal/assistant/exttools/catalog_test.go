@@ -95,6 +95,7 @@ func TestCatalogDigestKeptFollowsEveryField(t *testing.T) {
 		{"defer", func(x *proto.Tool) { x.DeferLoading = !x.DeferLoading }},
 		{"pinned", func(x *proto.Tool) { x.PinnedLoading = !x.PinnedLoading }},
 		{"work guide", func(x *proto.Tool) { x.WorkGuideTool = !x.WorkGuideTool }},
+		{"access", func(x *proto.Tool) { x.Access = proto.ToolAccessRead }},
 	}
 	for _, c := range changes {
 		for i := range tools {
@@ -127,7 +128,7 @@ func TestCatalogKeyCoversEveryToolField(t *testing.T) {
 	for f := range reflect.TypeFor[proto.Tool]().Fields() {
 		fields = append(fields, f.Name)
 	}
-	want := []string{"Name", "Description", "InputSchema", "Shell", "DeferLoading", "PinnedLoading", "WorkGuideTool"}
+	want := []string{"Name", "Description", "InputSchema", "Shell", "DeferLoading", "PinnedLoading", "WorkGuideTool", "Access"}
 	if !slices.Equal(fields, want) {
 		t.Fatalf("proto.Tool has fields %v; catalogKey hashes %v: add the new field to catalogKey and here", fields, want)
 	}

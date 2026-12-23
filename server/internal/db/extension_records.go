@@ -9,10 +9,40 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nwverse/persona/server/internal/extension"
 )
+
+const moduleRecordRun = "builtin-module"
+
+var moduleRecordEpoch = time.Unix(0, 0).UTC()
+
+// normalizeModuleRecordScope pins a built-in module's identity fields. A module space has no plugin installation
+// epoch or guest runtime; the manager and module ids alone select it. Extension scopes pass through unchanged.
+func normalizeModuleRecordScope(scope extension.StorageScope) extension.StorageScope {
+	if scope.ModuleID == "" {
+		return scope
+	}
+	scope.Plugin = "module:" + scope.ModuleID
+	scope.PublicID = scope.ModuleID
+	scope.InstalledAt = moduleRecordEpoch
+	scope.UpdatedAt = moduleRecordEpoch
+	scope.Run = moduleRecordRun
+	return scope
+}
+
+// moduleRecordSpaceID is deterministic and within the storage-space id bound. The manager id keeps two managers
+// that share a database apart even though their module ids are the same.
+func moduleRecordSpaceID(scope extension.StorageScope) string {
+	digest := sha256.Sum256([]byte("persona.module.records/v1\x00" + scope.ManagerID + "\x00" + scope.ModuleID))
+	return "module-" + base64.RawURLEncoding.EncodeToString(digest[:])
+}
+
+func moduleRecordExtensionKey(scope extension.StorageScope) string {
+	return "module:" + scope.ManagerID + ":" + scope.ModuleID
+}
 
 // recordReadTx opens a repeatable-read snapshot and validates the exact
 // installation epoch, grant content and active runtime in the same snapshot as
@@ -27,6 +57,11 @@ func (d *DB) recordReadTx(ctx context.Context, scope extension.StorageScope) (pg
 	})
 	if err != nil {
 		return nil, "", err
+	}
+	if scope.ModuleID != "" {
+		// A module's first read may precede its first write and therefore its space row. Reads against the
+		// deterministic id simply see no heads or records; the first commit creates and locks the space.
+		return tx, moduleRecordSpaceID(scope), nil
 	}
 	var spaceID, run string
 	err = scanStorageOwner(tx.QueryRow(ctx, storageOwnerSQL+`, s.id, s.runtime FROM plugins p
@@ -47,6 +82,12 @@ func (d *DB) recordReadTx(ctx context.Context, scope extension.StorageScope) (pg
 }
 
 func validateRecordScope(scope extension.StorageScope) error {
+	if scope.ModuleID != "" {
+		if scope.ManagerID == "" || scope.Granted == nil || scope.Start || scope.Owner {
+			return extension.ErrStorageDenied
+		}
+		return nil
+	}
 	if scope.Plugin == "" || scope.PublicID == "" || scope.Run == "" || scope.InstalledAt.IsZero() ||
 		scope.Granted == nil || scope.Start || scope.Owner {
 		return extension.ErrStorageDenied
@@ -64,6 +105,9 @@ func recordGrantDigest(scope extension.StorageScope) [sha256.Size]byte {
 // installation from validation through commit, so sequence order is commit
 // order and expected revisions cannot race.
 func lockRecordSpace(ctx context.Context, tx pgx.Tx, scope extension.StorageScope) (string, error) {
+	if scope.ModuleID != "" {
+		return lockModuleRecordSpace(ctx, tx, scope)
+	}
 	if err := storageOwner(ctx, tx, scope, false); err != nil {
 		return "", err
 	}
@@ -83,10 +127,41 @@ func lockRecordSpace(ctx context.Context, tx pgx.Tx, scope extension.StorageScop
 	return spaceID, nil
 }
 
+// lockModuleRecordSpace creates the module's deterministic space on its first write and locks it like an
+// installation space. plugin stays NULL and installed_at NULL, which the existing space CHECK permits; retained
+// stays false, so extension listing, restore and purge paths never mistake it for an uninstalled extension.
+func lockModuleRecordSpace(ctx context.Context, tx pgx.Tx, scope extension.StorageScope) (string, error) {
+	spaceID, extensionKey := moduleRecordSpaceID(scope), moduleRecordExtensionKey(scope)
+	tag, err := tx.Exec(ctx, `INSERT INTO extension_storage_spaces(id,plugin,extension_key,state)
+		VALUES($1,NULL,$2,'{}'::jsonb) ON CONFLICT (id) DO NOTHING`, spaceID, extensionKey)
+	if err != nil {
+		return "", err
+	}
+	if tag.RowsAffected() == 1 {
+		if err := checkStorageBudget(ctx, tx); err != nil {
+			return "", err
+		}
+	}
+	var storedKey string
+	err = tx.QueryRow(ctx, `SELECT extension_key FROM extension_storage_spaces
+		WHERE id=$1 AND plugin IS NULL AND installed_at IS NULL AND NOT retained FOR UPDATE`, spaceID).Scan(&storedKey)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", extension.ErrStorageScope
+	}
+	if err != nil {
+		return "", err
+	}
+	if storedKey != extensionKey {
+		return "", extension.ErrStorageScope
+	}
+	return spaceID, nil
+}
+
 // ExtensionRecordsGet reads an ordered key prefix. Missing keys are explicit
 // lookups and a nonexistent collection reports high sequence zero without
 // creating a head.
 func (d *DB) ExtensionRecordsGet(ctx context.Context, scope extension.StorageScope, query extension.RecordGetQuery) (extension.RecordGetResult, error) {
+	scope = normalizeModuleRecordScope(scope)
 	if !query.Collection.Valid() || len(query.Keys) < 1 || len(query.Keys) > extension.RecordGetKeys {
 		return extension.RecordGetResult{}, extension.ErrRecordInvalid
 	}
@@ -241,6 +316,7 @@ func recordResponseCost(key string, sortKey, data []byte) int {
 // Sort cursors require an unchanged collection high water; sequence cursors
 // keep the first round's high water and never revisit updated records.
 func (d *DB) ExtensionRecordsScan(ctx context.Context, scope extension.StorageScope, query extension.RecordScanQuery) (extension.RecordScanResult, error) {
+	scope = normalizeModuleRecordScope(scope)
 	if !query.Collection.Valid() || !query.Order.Valid() || query.Limit < 1 || query.Limit > extension.RecordScanLimit ||
 		len(query.Lower) > extension.RecordSortKeyBytes || len(query.Upper) > extension.RecordSortKeyBytes || query.AfterSeq < 0 {
 		return extension.RecordScanResult{}, extension.ErrRecordInvalid

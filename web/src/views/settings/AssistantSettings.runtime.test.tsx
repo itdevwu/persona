@@ -122,4 +122,51 @@ describe("Settings › Assistant › Runs on (audit item 80)", () => {
     expect(host.textContent).toContain("Runs on Laptop");
     expect(host.textContent).toContain("Offline");
   });
+
+  it("does not let an older post-save read replace a newer machine choice", async () => {
+    machineScope.machines = [
+      { id: "server", name: "Home Server", online: true },
+      { id: "laptop", name: "Laptop", online: true },
+      { id: "desktop", name: "Desktop", online: true },
+    ];
+    await render();
+    const select = host.querySelector<HTMLSelectElement>('[data-settings-row="runs-on-machine"] select')!;
+    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!;
+    const defaultFetch = vi.mocked(fetch).getMockImplementation()!;
+    let postSaveReads = 0;
+    let releaseFirstRead!: () => void;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input).split("/api/v1")[1];
+      if (url === "/assistant" && init?.method !== "PUT") {
+        postSaveReads += 1;
+        if (postSaveReads === 1) {
+          const staleResponse = json(assistant);
+          return new Promise<Response>((resolve) => { releaseFirstRead = () => resolve(staleResponse); });
+        }
+      }
+      return defaultFetch(input, init);
+    });
+    const choose = async (machineId: string) => {
+      await act(async () => {
+        setter.call(select, machineId);
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        await Promise.resolve();
+      });
+      await flush();
+    };
+
+    await choose("laptop");
+    expect(postSaveReads).toBe(1);
+    await choose("desktop");
+    expect(postSaveReads).toBe(2);
+    expect(writes.map((write) => write.body.machine_id)).toEqual(["laptop", "desktop"]);
+    expect(select.value).toBe("desktop");
+    expect(host.textContent).toContain("Runs on Desktop");
+
+    await act(async () => { releaseFirstRead(); await Promise.resolve(); });
+    await flush();
+
+    expect(select.value).toBe("desktop");
+    expect(host.textContent).toContain("Runs on Desktop");
+  });
 });

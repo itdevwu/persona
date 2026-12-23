@@ -5,6 +5,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexdiscovery"
 )
@@ -71,6 +72,15 @@ func isRegularFile(path string) bool { return codexdiscovery.IsRegularFile(path)
 func scanCodexProcesses() []codexProcess {
 	out, _ := scanCodexProcessesChecked()
 	return out
+}
+
+// WithCodexScanForTest controls completeness of an empty process table on one test node.
+func WithCodexScanForTest(complete func() bool) NodeOption {
+	return func(n *Node) {
+		if testing.Testing() {
+			n.codices.checked = func() ([]codexProcess, bool) { return nil, complete() }
+		}
+	}
 }
 
 // scanCodexProcessesChecked is scanCodexProcesses, and whether the processes could be listed and read: a resume

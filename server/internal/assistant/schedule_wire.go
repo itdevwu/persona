@@ -346,6 +346,10 @@ func (h scheduleHost) PageRoutineRunRecorded(ctx context.Context, routine, runID
 	h.s.pageRoutineRunRecorded(ctx, routine, runID, machine, session)
 }
 
+func (s *Service) pageRoutineRunRecorded(ctx context.Context, routine, runID, machine, session string) {
+	s.pageRoutine().RunRecorded(ctx, routine, runID, machine, session)
+}
+
 func (h scheduleHost) StoreInstalled() bool { return h.s.storeInstalled() }
 
 func (h scheduleHost) TaskKnowledge(ctx context.Context) (string, bool) {

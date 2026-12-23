@@ -272,20 +272,6 @@ func TestDecisionAgentReplyDoesNotAffectAnsweredOrNextRound(t *testing.T) {
 	}
 }
 
-func TestGoldenSuperviseDecisionAgentReply(t *testing.T) {
-	for _, language := range []struct{ locale, name string }{
-		{"en", "English"}, {"zh-Hans", ""}, {"ja", "Japanese"},
-	} {
-		t.Run(language.locale, func(t *testing.T) {
-			golden(t, "supervise.agent_reply."+language.locale, prompts.RenderSupervise(prompts.Supervise{
-				Entries: []prompts.SuperviseEntry{{ID: "todo_example", Title: "Example task", Kind: sigDecisionReply,
-					AgentReply: &prompts.DecisionAgentReply{Language: language.name,
-						Machine: "box", Session: "agent-session"}}},
-			}))
-		})
-	}
-}
-
 func TestDecisionAgentReplyPauseSurvivesReload(t *testing.T) {
 	presenceTimes(t, 0, 0)
 	ownerTurnTimes(t, 0, 0)

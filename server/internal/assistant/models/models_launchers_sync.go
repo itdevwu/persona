@@ -358,7 +358,9 @@ func UnlistedGatewayModel(l StoredLauncher, model string) (string, bool) {
 		return model, false
 	}
 	listed := func(id string) bool {
-		return slices.ContainsFunc(l.GatewayCatalog.Models, func(m proto.ProviderModel) bool { return m.ID == id })
+		return slices.ContainsFunc(l.GatewayCatalog.Models, func(m proto.ProviderModel) bool {
+			return m.ID == id && proto.GatewayChatModelID(m.ID)
+		})
 	}
 	resolved := model
 	if !listed(resolved) {

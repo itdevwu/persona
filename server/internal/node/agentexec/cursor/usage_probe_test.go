@@ -12,6 +12,83 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+const cursorEnterpriseUsagePanel = `Usage • Enterprise
+Personal spend
+Current billing period $42.00
+Previous billing period $18.50
+Esc to close
+`
+
+func TestCollectCLIUsageWindowlessOutcomes(t *testing.T) {
+	t.Setenv("PERSONA_CURSOR_HOME", t.TempDir())
+	origBin, origAbout, origPTY, origNow := cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun, cursorUsageNow
+	t.Cleanup(func() {
+		cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun, cursorUsageNow = origBin, origAbout, origPTY, origNow
+	})
+	now := time.Date(2026, 12, 22, 15, 0, 0, 0, time.UTC)
+	cursorUsageNow = func() time.Time { return now }
+	cursorUsageFindBin = func() string { return "cursor-agent" }
+	env := UsageProbeEnv{runtimeActiveSince: func(time.Time) bool { return true }}
+	signedIn := `{"subscriptionTier":"Enterprise","userEmail":"me@example.com"}`
+	failedAbout := errors.New("about exited with an error")
+	for _, tc := range []struct {
+		name      string
+		about     string
+		aboutErr  error
+		panel     string
+		ptyErr    error
+		wantCalls int
+		status    usagequota.CursorUsagePanelStatus
+	}{
+		{
+			name:   "null identity skips PTY",
+			about:  `{"cliVersion":"2026.10.22-27dcf5f","subscriptionTier":null,"userEmail":null}`,
+			status: usagequota.CursorUsagePanelAuthRequired,
+		},
+		{
+			name:     "failed about with denial skips PTY",
+			about:    "Please log in",
+			aboutErr: failedAbout,
+			status:   usagequota.CursorUsagePanelAuthRequired,
+		},
+		{
+			name:      "unknown about falls through to PTY auth guard",
+			about:     "error: unknown command 'about'",
+			aboutErr:  failedAbout,
+			ptyErr:    errCursorUsageAuthPrompt,
+			wantCalls: 1,
+			status:    usagequota.CursorUsagePanelAuthRequired,
+		},
+		{
+			name:      "authenticated spend has no windows",
+			about:     signedIn,
+			panel:     cursorEnterpriseUsagePanel,
+			wantCalls: 1,
+			status:    usagequota.CursorUsagePanelNoSupportedWindows,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cursorUsageAboutRun = func(context.Context, string, []string) ([]byte, error) {
+				return []byte(tc.about), tc.aboutErr
+			}
+			calls := 0
+			cursorUsagePTYRun = func(context.Context, string, []string) ([]byte, error) {
+				calls++
+				return []byte(tc.panel), tc.ptyErr
+			}
+			found := map[string]proto.UsageNodeAccount{}
+			probe, ran := CollectCLIUsage(context.Background(), env, UsageProbe{}, found, false)
+			if !ran || !probe.seen || !probe.at.Equal(now) || probe.status != tc.status || probe.hasWindows || len(found) != 0 || calls != tc.wantCalls {
+				t.Fatalf("probe = %+v, ran = %v, accounts = %+v, PTY calls = %d", probe, ran, found, calls)
+			}
+			now = now.Add(usagequota.CursorIdleBackoff - time.Second)
+			if _, ran := CollectCLIUsage(context.Background(), env, probe, found, false); ran {
+				t.Fatal("windowless probe should back off for 30 minutes even when Cursor is active")
+			}
+		})
+	}
+}
+
 func TestCollectCLIUsageDebounceBackoffAndManual(t *testing.T) {
 	t.Setenv("PERSONA_CURSOR_HOME", "")
 	home := t.TempDir()

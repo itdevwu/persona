@@ -84,6 +84,25 @@ import PersonaWire
         #expect(ExtensionNotificationActions.payload(badOccurrence) == nil)
     }
 
+    @Test func quickShortcutIDsMatchTheManifestGrammar() {
+        func payload(_ shortcut: String) -> ExtensionNotification? {
+            ExtensionNotificationActions.payload(["extension_notification": [
+                "extension": "health",
+                "actions": [["id": "drink", "title": "Drink",
+                             "quick": ["shortcut": shortcut,
+                                       "occurrence_ref": "water-occurrence-123456"]]]
+            ]])
+        }
+
+        for valid in ["reminder_drink", "1drink", "9", "1-2_3", String(repeating: "a", count: 32)] {
+            #expect(payload(valid) != nil)
+        }
+        for invalid in ["", "-drink", "_drink", "Drink", "1 drink", "drink!", "é-drink",
+                        String(repeating: "a", count: 33)] {
+            #expect(payload(invalid) == nil)
+        }
+    }
+
     @Test func payloadDoesNotAllowPathSegmentsToEscapeTheirExtension() {
         #expect(ExtensionNotificationActions.payload(["extension_notification": ["extension": "sample", "ui": "home"]])?.ui == "home")
         #expect(ExtensionNotificationActions.payload(["extension_notification": ["extension": "../../admin", "ui": "home"]]) == nil)

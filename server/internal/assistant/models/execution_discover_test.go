@@ -51,7 +51,7 @@ func TestDiscoveryPagesAndContract(t *testing.T) {
 		}
 	}))
 	defer gateway.Close()
-	models, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL+"/v1/models", "test-key", "bearer", "", false)
+	models, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL+"/v1/models", "test-key", "bearer", "", proto.ProtocolAnthropicMessages, false)
 	if err != nil || calls != 2 || len(models) != 2 {
 		t.Fatalf("calls=%d models=%+v err=%v", calls, models, err)
 	}
@@ -79,7 +79,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(tc.status); fmt.Fprint(w, tc.body) }))
 			defer gateway.Close()
-			if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", false); err != errModelDiscovery {
+			if _, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", "", false); err != errModelDiscovery {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -99,7 +99,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		tr := client.Transport.(*http.Transport).Clone()
 		tr.DisableKeepAlives = true
 		client.Transport = tr
-		if _, err := fetchDiscoveredModels(t.Context(), client, gateway.URL, "", "", "", false); err != errModelDiscovery || calls.Load() != 2 {
+		if _, err := fetchDiscoveredModels(t.Context(), client, gateway.URL, "", "", "", "", false); err != errModelDiscovery || calls.Load() != 2 {
 			t.Fatalf("cumulative response budget: calls=%d err=%v", calls.Load(), err)
 		}
 	})
@@ -108,7 +108,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		defer gateway.Close()
 		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 		defer cancel()
-		if _, err := fetchDiscoveredModels(ctx, gateway.Client(), gateway.URL, "secret", "", "", false); err != errModelDiscovery {
+		if _, err := fetchDiscoveredModels(ctx, gateway.Client(), gateway.URL, "secret", "", "", "", false); err != errModelDiscovery {
 			t.Fatal(err)
 		}
 	})
@@ -118,7 +118,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 		defer target.Close()
 		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, target.URL, 302) }))
 		defer gateway.Close()
-		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", false)
+		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "secret", "", "", "", false)
 		if err == nil || reached {
 			t.Fatal("followed redirect")
 		}
@@ -130,7 +130,7 @@ func TestDiscoveryBoundaries(t *testing.T) {
 			fmt.Fprintf(w, `{"data":[{"id":"m%d"}],"has_more":true,"last_id":"m%d"}`, calls, calls)
 		}))
 		defer gateway.Close()
-		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", "", false)
+		_, err := fetchDiscoveredModels(t.Context(), gateway.Client(), gateway.URL, "", "", "", "", false)
 		if err == nil || calls != discoveryMaxPages {
 			t.Fatalf("calls=%d err=%v", calls, err)
 		}
@@ -340,5 +340,41 @@ func TestHourlyDiscoveryNeverEmptiesFixedChannel(t *testing.T) {
 	}
 	if got := storedChannelNamedB1(t, s, "gw"); len(got.Models) != 1 || got.Models[0].Canonical != "selected" {
 		t.Fatal("lost fixed selection")
+	}
+}
+
+func TestDiscoveryAnthropicVersionHeaderByProtocol(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		protocol    proto.WireProtocol
+		wantVersion string
+	}{
+		{"anthropic_messages", proto.ProtocolAnthropicMessages, "2023-06-01"},
+		{"openai_responses", proto.ProtocolOpenAIResponses, ""},
+		{"openai_chat", proto.ProtocolOpenAIChat, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotVersion string
+			gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotVersion = r.Header.Get("anthropic-version")
+				fmt.Fprint(w, `{"data":[{"id":"gpt-example"}]}`)
+			}))
+			defer gateway.Close()
+
+			s, _ := launcherTestService(t)
+			in := proto.ChannelConfig{
+				Name:        "gw-" + tc.name,
+				BaseURL:     gateway.URL,
+				APIKey:      "test-key",
+				Endpoints:   []proto.ChannelEndpoint{{Protocol: tc.protocol, API: true}},
+				ModelPolicy: &proto.ModelPolicy{Mode: proto.ModelPolicyFixed, Discover: &proto.ModelDiscover{Refresh: "save"}},
+			}
+			if err := s.SaveChannel(t.Context(), in, nil); err != nil {
+				t.Fatalf("SaveChannel: %v", err)
+			}
+			if gotVersion != tc.wantVersion {
+				t.Fatalf("protocol %s sent anthropic-version=%q, want %q", tc.protocol, gotVersion, tc.wantVersion)
+			}
+		})
 	}
 }

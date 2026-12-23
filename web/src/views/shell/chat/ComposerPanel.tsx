@@ -16,7 +16,9 @@ import type { FsListing } from "../../../lib/files";
 import { stateOf } from "../../../lib/format";
 import { rowKey } from "../../../lib/child-sessions";
 import { displayTitle } from "../../../lib/mentions";
-import { browseTarget, byPrefix, EMPTY_SESSION_LIMIT, foldSearch, nameMatches, otherSessions, pageSessions, rankMentionSessions, relPath, sessionDetail, sessionQuote } from "../../../lib/mentions-panel";
+import { browseTarget, byPrefix, EMPTY_SESSION_LIMIT, foldSearch, isMentionSessionFinished, nameMatches, otherSessions, pageSessions, rankMentionSessions, relPath, sessionDetail, sessionQuote } from "../../../lib/mentions-panel";
+import { useHubAgentSearch, type HubAgentFind, type HubAgentSearch } from "../../palette/hub-agent-search";
+import { HubSearchStatus, hubSearchLine } from "../../palette/HubSearchStatus";
 import { machineWithHub } from "../../../lib/mesh";
 import { stateName } from "../../../lib/state-labels";
 import type { ContextRef } from "../../../lib/links";
@@ -56,6 +58,9 @@ export type MentionDirectoryLoader = (
 export interface MentionRowsOptions {
   /** Explicit session candidates; skips reading `useStore` when supplied via `ComposerPanel`. */
   sessions?: readonly Session[];
+  /** The hub's search for what is typed after @ (hub-agent-search.ts, mentionHubText): its finds come after the
+   *  panel's own ranked sessions. Only the store-backed panels ask it, never one given `sessions`. */
+  hub?: HubAgentSearch;
   /** Explicit todos for bound-agent ranking and finished-task detection. */
   todos?: readonly Todo[];
   /** Explicit machine list for machine-name filtering and secondary labels. */
@@ -171,8 +176,8 @@ function useMentionRowsCore(
   candidateSessions: readonly Session[],
   skills?: MentionSkill[],
   assistant?: AssistantMentions,
-  options?: Pick<MentionRowsOptions, "directoryListings" | "loadDirectory" | "todos" | "machines"> & { from?: "at" | "plus" },
-): { rows: MentionRow[]; loading: boolean; hiddenCount: number } {
+  options?: Pick<MentionRowsOptions, "directoryListings" | "loadDirectory" | "todos" | "machines" | "hub"> & { from?: "at" | "plus" },
+): { rows: MentionRow[]; loading: boolean; hiddenCount: number; search?: HubAgentSearch } {
   // Composer remounts this panel when the execution environment changes.
   const cache = useRef(new Map<string, FsListing | null>());
   const [, setTick] = useState(0);
@@ -189,6 +194,8 @@ function useMentionRowsCore(
 
   const cwd = source?.cwd;
   const target = source ? browseTarget(query, cwd) : null;
+  const hub = options?.hub;
+  const hubFinds = hub?.finds ?? NO_FINDS;
   const taskFiles = Boolean(source?.referenceFiles);
   const fileManager = taskFiles ? source?.fileManager : undefined;
   const dir = !source || !machineId || source.allowsFileQuery?.(query) === false ? null : target ? target.dir : cwd ?? null;
@@ -292,6 +299,8 @@ function useMentionRowsCore(
     }
     const sessionCap = panelFrom === "at" ? EMPTY_SESSION_LIMIT : EMPTY_PER_GROUP;
     let rankedTotal = 0;
+    // the panel's own session rows: "N more" counts what it ranked and left out, not the hub's finds after them
+    const localSessionIds = new Set<string>();
     if (source.sessions !== false) {
       if (panelFrom === "at") {
         const rankedSessions = rankMentionSessions(candidateSessions, query, {
@@ -302,6 +311,7 @@ function useMentionRowsCore(
         rankedTotal = rankedSessions.total;
         const leadKeys = new Set(rankedSessions.lead.map((s) => rowKey(s.machine_id, s.session_id)));
         for (const s of rankedSessions.sessions) {
+          localSessionIds.add(`session:${s.machine_id}/${s.session_id}`);
           out.push({
             kind: "session",
             id: `session:${s.machine_id}/${s.session_id}`,
@@ -309,6 +319,23 @@ function useMentionRowsCore(
             detail: sessionDetail(s, resolveMachineName),
             session: s,
             lead: leadKeys.has(rowKey(s.machine_id, s.session_id)) || undefined,
+            toContext: () => ({ kind: "context", ...sessionQuote(s) }),
+          });
+        }
+        // the hub's finds the page does not hold, matched by the hub already (a row the page holds and the panel left
+        // out stays out); finished and archived ones last, as the panel ranks the rows it holds
+        const held = new Set(candidateSessions.map((s) => rowKey(s.machine_id, s.session_id)));
+        const done = (s: Session) => isMentionSessionFinished(s);
+        for (const { s } of [...hubFinds.filter((f) => !done(f.s)), ...hubFinds.filter((f) => done(f.s))]) {
+          const key = rowKey(s.machine_id, s.session_id);
+          if (s.assistant || s.deleted || held.has(key) || `${s.machine_id}/${s.session_id}` === source.self) continue;
+          held.add(key);
+          out.push({
+            kind: "session",
+            id: `session:${s.machine_id}/${s.session_id}`,
+            name: displayTitle(s),
+            detail: sessionDetail(s, resolveMachineName),
+            session: s,
             toContext: () => ({ kind: "context", ...sessionQuote(s) }),
           });
         }
@@ -332,20 +359,29 @@ function useMentionRowsCore(
     const resources = out.filter((row) => row.kind !== "role" && !(panelFrom === "at" && row.kind === "session" && row.lead));
     const limited = q.trim() ? resources : firstOfEach(resources, sessionCap);
     const capped = [...leadRows, ...limited].slice(0, MAX_ROWS);
-    const shownSessions = capped.filter((row) => row.kind === "session").length;
+    const shownSessions = capped.filter((row) => row.kind === "session" && localSessionIds.has(row.id)).length;
     return {
       rows: [...roleRows, ...matches, ...capped],
       hiddenCount: panelFrom === "at" ? Math.max(0, rankedTotal - shownSessions) : 0,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, source, listing, candidateSessions, cwd, files, assistant, skills, todos, resolveMachineName, panelFrom]);
+  }, [query, source, listing, candidateSessions, cwd, files, assistant, skills, todos, resolveMachineName, panelFrom, hubFinds]);
 
   const loading = Boolean(cacheKey && loadingReq?.key === cacheKey && !listing);
-  return { rows, loading: Boolean(loading || assistant?.loading), hiddenCount };
+  return { rows, loading: Boolean(loading || assistant?.loading), hiddenCount, search: hub };
 }
 
 /** The rows for what is typed; the folder listings come from the session's computer (`/fs`), read once per folder while
  *  the panel is open. */
+const NO_FINDS: readonly HubAgentFind[] = [];
+
+/** What is typed after @ that also asks the hub for Agents beyond the loaded page (#39500): the words, never a path; "" when
+ *  the panel lists no sessions. */
+export function mentionHubText(query: string, source: MentionSource | undefined, from: "at" | "plus" | undefined): string {
+  if (!source || source.sessions === false || (from ?? "at") !== "at" || query.includes("/")) return "";
+  return query.trim();
+}
+
 export function useMentionRows(
   query: string,
   source: MentionSource | undefined,
@@ -353,7 +389,7 @@ export function useMentionRows(
   skills?: MentionSkill[],
   assistant?: AssistantMentions,
   options?: MentionRowsOptions,
-): { rows: MentionRow[]; loading: boolean; hiddenCount: number } {
+): { rows: MentionRow[]; loading: boolean; hiddenCount: number; search?: HubAgentSearch } {
   const wantStore = options?.sessions === undefined && Boolean(source && source.sessions !== false);
   const sessions = useStore((s) => (wantStore ? s.sessions : NO_SESSIONS));
   // A paging hub keeps unopened Agents in the list's rows.
@@ -365,8 +401,11 @@ export function useMentionRows(
     () => (options?.sessions !== undefined ? options.sessions : wantStore ? pageSessions(sessions, listed, Object.values(taskRows)) : NO_ROWS),
     [options?.sessions, wantStore, sessions, listed, taskRows],
   );
+  const hubText = wantStore ? mentionHubText(query, source, "at") : "";
+  const hub = useHubAgentSearch({ query: hubText, on: Boolean(hubText), loaded: candidateSessions });
   return useMentionRowsCore(query, source, machineId, candidateSessions, skills, assistant, {
     ...options,
+    hub: hubText ? hub : undefined,
     todos: options?.todos ?? storeTodos,
     machines: options?.machines ?? storeMachines,
   });
@@ -516,9 +555,12 @@ function StoreMentionRowsBridge(props: MentionRowsBridgeProps) {
     () => pageSessions(sessions, listed, props.from === "at" ? Object.values(taskRows) : NO_ROWS),
     [sessions, listed, taskRows, props.from],
   );
+  const hubText = mentionHubText(props.q, props.source, props.from);
+  const hub = useHubAgentSearch({ query: hubText, on: Boolean(hubText), loaded: candidateSessions });
   return (
     <ControlledMentionRowsBridge
       {...props}
+      hub={hubText ? hub : undefined}
       candidateSessions={candidateSessions}
       candidateTodos={props.todos ?? storeTodos}
       candidateMachines={props.sessionMachines ?? storeMachines}
@@ -530,13 +572,16 @@ function ControlledMentionRowsBridge({
   candidateSessions,
   candidateTodos,
   candidateMachines,
+  hub,
   ...props
 }: MentionRowsBridgeProps & {
+  /** The hub's search, when the rows are the store's (StoreMentionRowsBridge). */
+  hub?: HubAgentSearch;
   candidateSessions: readonly Session[];
   candidateTodos: readonly Todo[];
   candidateMachines: readonly Machine[];
 }) {
-  const { rows, loading, hiddenCount } = useMentionRowsCore(
+  const { rows, loading, hiddenCount, search } = useMentionRowsCore(
     props.q,
     props.source,
     props.machineId,
@@ -549,6 +594,7 @@ function ControlledMentionRowsBridge({
       todos: candidateTodos,
       machines: candidateMachines,
       from: props.from,
+      hub,
     },
   );
   return (
@@ -557,6 +603,7 @@ function ControlledMentionRowsBridge({
       resolvedRows={rows}
       resolvedLoading={Boolean(loading || props.loading)}
       hiddenCount={hiddenCount}
+      hubSearch={search}
     />
   );
 }
@@ -565,6 +612,8 @@ interface ComposerPanelViewProps extends MentionRowsBridgeProps {
   resolvedRows: MentionRow[];
   resolvedLoading: boolean;
   hiddenCount: number;
+  /** The hub's search for what is typed after @ (useMentionRowsCore), while it is asked. */
+  hubSearch?: HubAgentSearch;
 }
 
 const nativeMenu = planComposerBuckets([], "standalone", false);
@@ -609,6 +658,7 @@ function ComposerPanelView({
   resolvedRows: rows,
   resolvedLoading: loading,
   hiddenCount,
+  hubSearch,
   skillStatus,
 }: ComposerPanelViewProps) {
   const plusPlacements = from === "plus" ? menuPlacements ?? nativeMenu : undefined;
@@ -665,13 +715,16 @@ function ComposerPanelView({
     return [...resources, ...matchedActions];
   }, [attach, plan, rows, empty, browsing, q, from, plusPlacements]);
 
+  // while the hub is asked (or asked again) an empty panel says so, not that nothing matches, as the other pickers do
+  const hubLine = hubSearch ? hubSearchLine(hubSearch) : "";
   const statusText = useMemo(() => {
     if (from !== "at") return "";
     if (hiddenCount > 0) return t("chat-composerpanel.announce_shown_more", { shown: entries.length, more: hiddenCount });
     if (entries.length > 0) return t("chat-composerpanel.announce_shown", { shown: entries.length });
     if (loading || skillStatus === "loading") return "";
+    if (hubLine) return hubLine;
     return t(browsing ? "chat-composerpanel.no_match_in_folder" : "chat-composerpanel.no_match");
-  }, [from, entries.length, hiddenCount, loading, skillStatus, browsing]);
+  }, [from, entries.length, hiddenCount, loading, skillStatus, browsing, hubLine]);
   const reportStatus = useRef(onStatusChange);
   reportStatus.current = onStatusChange;
   useEffect(() => {
@@ -883,7 +936,7 @@ function ComposerPanelView({
       empty={!entries.length && !(from === "plus" && empty && overflowControls?.length) && !(from === "at" && empty && hiddenCount > 0) && skillStatus !== "loading" && (
         <div className="flex h-9 items-center justify-center text-meta text-ink-3">
           {loading ? t("chat-composerpanel.reading_folder") :
-            browsing ? t("chat-composerpanel.no_match_in_folder") : t("chat-composerpanel.no_match")}
+            browsing ? t("chat-composerpanel.no_match_in_folder") : (hubSearch && hubSearchLine(hubSearch)) || t("chat-composerpanel.no_match")}
         </div>
       )}
       footer={<>
@@ -893,6 +946,7 @@ function ComposerPanelView({
           </div>
         )}
         <SkillCatalogStatus status={skillStatus} />
+        {from === "at" && hubSearch && entries.length > 0 && <HubSearchStatus search={hubSearch} className="mt-1 shrink-0 truncate border-t border-line pt-1.5 pb-1" />}
         {from === "at" && hiddenCount > 0 ? (
           <div data-picker-more-hint className="mt-1 shrink-0 truncate border-t border-line px-2.5 pt-1.5 pb-1 text-xs text-ink-3">
             {t(empty ? "chat-composerpanel.more_type_to_filter" : "chat-composerpanel.more_keep_typing", { count: hiddenCount })}

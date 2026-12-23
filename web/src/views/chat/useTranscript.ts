@@ -7,8 +7,9 @@ import { isProgramError } from "../../lib/network-failure";
 import { sessionLoadError } from "../../lib/session-link";
 import { getState, listenSession, markConversationDeleted, send, type ItemsEvent } from "../../lib/store";
 import { afterPull, afterPush, FRESH_TALLY, newestItemAt, notLive as tallyNotLive, RevWatch, shouldPull, type StaleTally } from "../../lib/stale-page";
-import { foldsNeedingBoundaryRecovery, insideFold, isAnswerText as isAssistantAnswer, isUserInput, mergeItems, replyTailItem as tailItem, savedReply, segments, viewFeedbackOnly, withoutFolded } from "../../lib/turns";
+import { foldsNeedingBoundaryRecovery, insideFold, isAnswerText as isAssistantAnswer, isUserInput, mergeItems, replyTailItem as tailItem, savedReply, segments, viewFeedbackOnly, withoutFolded, withoutOldest } from "../../lib/turns";
 import { sameValue } from "../../lib/stable-lines";
+import { buildTaskIndex, terminalCalls } from "../../lib/tasks";
 import { isEcho, type Sent } from "../../lib/echo";
 import { chosenManager } from "../../lib/manager-choice";
 import { discardFeedCache, discardMemoryPage, FEED_CACHE_MAX_SESSION_ITEMS, feedCacheAfterClear, feedCacheRunner, feedCacheScope, feedCacheStale, readFeedCache, readMemoryPage, writeFeedCache, writeMemoryPage, type FeedCache, type FeedCacheLive } from "../../lib/feed-cache";
@@ -110,8 +111,17 @@ function overlapBytes(value: unknown, limit: number, depth = 0): number {
   return size;
 }
 
+/** Where a followed chat's window starts: about its newest 128 items, from the beginning of a turn. Nothing after an
+ *  item that still needs its place is cut: a queued send, an open fold, a subagent that has not finished or whose
+ *  report is in the window. The window then starts at that item's turn, so it stays one piece and an older page goes
+ *  on from its start. */
 function followingWindowStart(rows: Item[], expanded: ReadonlyMap<string, { seq: number; through_seq: number } | undefined>): number {
   if (rows.length <= FOLLOWING_WINDOW_ITEMS) return 0;
+  const startsTurn = (row: Item) => row.kind === "text" && isUserInput(row) && !row.queued && !row.wake && !injectedOf(row);
+  const lineStart = (at: number) => {
+    while (at > 0 && rows[at - 1].seq === rows[at].seq) at--;
+    return at;
+  };
   const cutsExpanded = (start: number) => {
     const first = rows[start].seq;
     for (const fold of expanded.values()) {
@@ -119,30 +129,29 @@ function followingWindowStart(rows: Item[], expanded: ReadonlyMap<string, { seq:
     }
     return false;
   };
-  let turns = 0;
-  for (let start = rows.length - 1; start >= rows.length - FOLLOWING_WINDOW_ITEMS; start--) {
-    const row = rows[start];
-    if (row.kind !== "text" || !isUserInput(row) || row.queued || row.wake || injectedOf(row)) continue;
-    if (++turns < 2 || rows.length - start < FOLLOWING_WINDOW_ITEMS / 2) continue;
-    while (start > 0 && rows[start - 1].seq === row.seq) start--;
-    for (let index = 0; index < start; index++) {
-      const older = rows[index];
-      if (older.queued || (older.fold && older.fold.through_seq >= row.seq) ||
-          (older.kind === "tool_use" && (older.tool_name === "Task" || older.tool_name === "Agent"))) return 0;
-    }
-    return start;
+  let start = -1, turns = 0;
+  for (let at = rows.length - 1; start < 0 && at >= rows.length - FOLLOWING_WINDOW_ITEMS; at--) {
+    if (startsTurn(rows[at]) && ++turns >= 2 && rows.length - at >= FOLLOWING_WINDOW_ITEMS / 2) start = lineStart(at);
   }
-  // No safe turn boundary (for example one very long turn): keep a hard newest window unless doing so would drop
-  // a queued send, an open fold or a task whose live updates still need their visible owner.
-  const start = rows.length - FOLLOWING_WINDOW_ITEMS;
-  if (cutsExpanded(start)) return 0;
-  const first = rows[start].seq;
-  for (let index = 0; index < start; index++) {
-    const older = rows[index];
-    if (older.queued || (older.fold && older.fold.through_seq >= first) ||
-        (older.kind === "tool_use" && (older.tool_name === "Task" || older.tool_name === "Agent"))) return 0;
+  if (start < 0) { // no safe turn boundary (for example one very long turn): a hard newest window
+    start = rows.length - FOLLOWING_WINDOW_ITEMS;
+    if (cutsExpanded(start)) return 0;
   }
-  return start;
+  const startsSubagent = (row: Item) => row.kind === "tool_use" && (row.tool_name === "Task" || row.tool_name === "Agent");
+  const tasks = rows.some(startsSubagent) ? buildTaskIndex(rows) : undefined;
+  const finished = tasks && terminalCalls(rows, tasks);
+  const reported = new Set<string | undefined>(); // the calls whose result or report the window holds
+  for (let end = rows.length; start > 0;) {
+    if (tasks) for (const row of rows.slice(start, end)) reported.add(tasks.calls.get(row.id) ?? (row.kind === "tool_result" ? row.tool_use_id : undefined));
+    end = start;
+    const first = rows[start].seq;
+    const needed = rows.findIndex((row, at) => at < start && (row.queued || (row.fold && row.fold.through_seq >= first) ||
+      (startsSubagent(row) && (!row.tool_use_id || !finished!.has(row.tool_use_id) || reported.has(row.tool_use_id)))));
+    if (needed < 0) return start;
+    for (start = needed; start > 0 && !startsTurn(rows[start]);) start--;
+    start = lineStart(start);
+  }
+  return 0;
 }
 /** Batches at or above this estimated payload size commit in a React transition so ~512 KiB WS chunks with fewer than 100 items do not freeze the main thread. */
 export const LARGE_ITEMS_BYTES_THRESHOLD = 64 * 1024;
@@ -934,7 +943,7 @@ export function useTranscript(mid: string, sid: string, opts: {
       let start = latest.length - FEED_CACHE_MAX_SESSION_ITEMS;
       while (start < latest.length && start > 0 && latest[start].seq === latest[start - 1].seq) start++;
       if (start > 0 && start < latest.length) {
-        latest = latest.slice(start);
+        latest = withoutOldest(latest, start);
         latestMore = true;
       }
     };
@@ -1021,7 +1030,7 @@ export function useTranscript(mid: string, sid: string, opts: {
           !following.current?.() || pendingGapFill || gapTimer.current !== undefined || pageHub.reading.size) return;
       const start = followingWindowStart(rows, expanded.current);
       if (!start) return;
-      const tail = rows.slice(start);
+      const tail = withoutOldest(rows, start);
       const first = tail[0].seq;
       trimmedSequence.current = rows[start - 1].seq === first ? first : undefined;
       setItems(have => have === rows ? tail : have);

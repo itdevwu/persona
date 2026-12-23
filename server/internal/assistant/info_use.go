@@ -6,6 +6,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/infotag"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/privacy"
@@ -83,6 +84,22 @@ func (s *Service) infoTagging(ctx context.Context) bool {
 	return durable && s.infoTagConfigured(ctx)
 }
 
+// infoTagOf is the Service's information tagging. It holds no state (the answers and the waits stay the Service's
+// fields, which the Host hands over), so each use makes it on the Service, also one a test builds as a literal.
+func infoTagOf(s *Service) *infotag.Component {
+	return assembly.NewInfoTag(s, s, assembly.InfoTagPorts{
+		Answers: &s.infoTags,
+		Categories: func() ([]string, int) {
+			return infoCategories, infoCategoriesVersion
+		},
+		ConversationSpace: s.conversationSpace,
+		Models:            s.models,
+		TrackFloor:        s.trackFloor,
+		TrackFocus:        s.trackFocus,
+		Waiting:           &s.infoTagWaiting,
+	})
+}
+
 // infoTagTurnEnded: a turn of conversation sid ended; until it is tagged, the conversation's categories are not known.
 func (s *Service) infoTagTurnEnded(ctx context.Context, sid string) {
 	if sid != "" && s.infoTagging(ctx) {
@@ -99,6 +116,11 @@ func (s *Service) infoTagTurnEnded(ctx context.Context, sid string) {
 // that failed).
 func (s *Service) infoTagTurnStart(ctx context.Context, machine, sid string) {
 	infoTagOf(s).TurnStart(ctx, machine, sid)
+}
+
+// infoTagTurnSettled tags the turn of conversation machine/sid that just ended, as service.go's turnEnded calls it.
+func (s *Service) infoTagTurnSettled(ctx context.Context, machine, sid string) {
+	infoTagOf(s).TurnSettled(ctx, machine, sid)
 }
 
 // trackFloor is what everything from track space carries at least: its default categories (none for the main
@@ -118,6 +140,17 @@ func (s *Service) conversationUse(ctx context.Context, sid string) infoUse {
 	space, _ := s.conversationSpace(ctx, sid)
 	cats, _, ok := infoTagOf(s).CategoryState(ctx, sid)
 	return infoUse{Categories: cats, Known: ok && !s.infoTagWaiting.Has(sid), SourceTrack: space, Rules: s.trackRules(ctx, space)}
+}
+
+// categoryStateIn is the categories of conversation sid in space, as extensionHidesConversation and
+// putConversationCategories read them.
+func (s *Service) categoryStateIn(ctx context.Context, sid, space string, known bool) (cats []string, tagged, ok bool) {
+	return infoTagOf(s).CategoryStateIn(ctx, sid, space, known)
+}
+
+// infoTagFocus is the categories the tagging leans toward in space; the track-settings tests read it.
+func (s *Service) infoTagFocus(ctx context.Context, space string) []string {
+	return infoTagOf(s).Focus(ctx, space)
 }
 
 // exitUse is text's information on its way out of conversation sid of track space (scenes 3, 4, 5 and 7): the

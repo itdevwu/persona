@@ -4286,15 +4286,28 @@ func (c *Component) scheduledRunBaseline(ctx context.Context, machine, sid strin
 // right before a run is failed as silent: a turn that went on meanwhile (the model was slow to its first token) is
 // not failed, its task not run again over it.
 func (s *Component) stillEnded(ctx context.Context, machine, sid string, items []proto.Item) bool {
+	return s.endRecheckFailure(ctx, machine, sid, items) == ""
+}
+
+func (s *Component) endRecheckFailure(ctx context.Context, machine, sid string, items []proto.Item) string {
 	if len(items) == 0 {
-		return false
+		return "empty_turn"
 	}
 	c, ok := s.ownSession(ctx, machine, sid)
-	if !ok || schedulewatch.SessionInProgress(c) {
-		return false
+	if !ok {
+		return "session_unreadable"
+	}
+	if schedulewatch.SessionInProgress(c) {
+		return "session_resumed"
 	}
 	id, ok := s.lastItemID(ctx, machine, sid)
-	return ok && id == items[len(items)-1].ID
+	if !ok {
+		return "tail_unreadable"
+	}
+	if id != items[len(items)-1].ID {
+		return "tail_changed"
+	}
+	return ""
 }
 
 // LastTurnAPIError is the text of the turn's last answer when it is a model API error; "" otherwise.

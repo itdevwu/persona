@@ -1,0 +1,192 @@
+{
+  "version": 1,
+  "domain": "devices",
+  "counts": {
+    "devices_clients": 4,
+    "devices_tells": 5,
+    "devices_workouts": 2
+  },
+  "max_seq": 0,
+  "digest": "f655d1c8967ee73acdfa997d6fc22633f43fb9af15eb98f3fe982018d48275c8",
+  "records": [
+    {
+      "collection": "devices_clients",
+      "key": "tell_4b8d96a3f365d27b64a1fc0e270f9a93",
+      "sort_key_hex": "dGVsbF80YjhkOTZhM2YzNjVkMjdiNjRhMWZjMGUyNzBmOWE5Mw==",
+      "value": {
+        "tell_id": "tell-unknown"
+      }
+    },
+    {
+      "collection": "devices_clients",
+      "key": "tell_a58280824b4d900d2bcbf1eefe53c4a5",
+      "sort_key_hex": "dGVsbF9hNTgyODA4MjRiNGQ5MDBkMmJjYmYxZWVmZTUzYzRhNQ==",
+      "value": {
+        "tell_id": "tell-failed"
+      }
+    },
+    {
+      "collection": "devices_clients",
+      "key": "tell_ccf502f206b3c4aba3ff898e6978c731",
+      "sort_key_hex": "dGVsbF9jY2Y1MDJmMjA2YjNjNGFiYTNmZjg5OGU2OTc4YzczMQ==",
+      "value": {
+        "tell_id": "tell-delivered"
+      }
+    },
+    {
+      "collection": "devices_clients",
+      "key": "tell_e4c153afb754417b141f176456eced05",
+      "sort_key_hex": "dGVsbF9lNGMxNTNhZmI3NTQ0MTdiMTQxZjE3NjQ1NmVjZWQwNQ==",
+      "value": {
+        "tell_id": "tell-received"
+      }
+    },
+    {
+      "collection": "devices_tells",
+      "key": "__tell_order__",
+      "sort_key_hex": "X190ZWxsX29yZGVyX18=",
+      "value": {
+        "next": 4
+      }
+    },
+    {
+      "collection": "devices_tells",
+      "key": "tell-delivered",
+      "sort_key_hex": "AAAAAAAAAAJ0ZWxsLWRlbGl2ZXJlZA==",
+      "value": {
+        "id": "tell-delivered",
+        "installation_id": "install-target",
+        "client_id": "client-b",
+        "device_id": "",
+        "text": "",
+        "source": "shortcut",
+        "state": "delivered",
+        "received_at": "2026-12-22T08:01:00Z",
+        "delivered_at": "2026-12-22T08:02:00Z",
+        "executed_at": "0001-01-01T00:00:00Z",
+        "attempts": 1,
+        "order": 2,
+        "legacy": {
+          "legacy_status": "delivered",
+          "machine_id": "machine-old",
+          "session_id": "session-old",
+          "updated_at": "2026-12-22T08:02:00Z"
+        }
+      }
+    },
+    {
+      "collection": "devices_tells",
+      "key": "tell-failed",
+      "sort_key_hex": "AAAAAAAAAAN0ZWxsLWZhaWxlZA==",
+      "value": {
+        "id": "tell-failed",
+        "installation_id": "install-target",
+        "client_id": "client-c",
+        "device_id": "",
+        "text": "failed text",
+        "source": "shortcut",
+        "state": "failed",
+        "received_at": "2026-12-22T08:02:00Z",
+        "delivered_at": "0001-01-01T00:00:00Z",
+        "executed_at": "0001-01-01T00:00:00Z",
+        "attempts": 3,
+        "last_failure": "expired",
+        "order": 3,
+        "legacy": {
+          "legacy_status": "failed",
+          "error": "expired",
+          "updated_at": "2026-12-22T08:03:00Z"
+        }
+      }
+    },
+    {
+      "collection": "devices_tells",
+      "key": "tell-received",
+      "sort_key_hex": "AAAAAAAAAAF0ZWxsLXJlY2VpdmVk",
+      "value": {
+        "id": "tell-received",
+        "installation_id": "install-target",
+        "client_id": "client-a",
+        "device_id": "",
+        "text": "pending text",
+        "source": "watch",
+        "state": "received",
+        "received_at": "2026-12-22T08:00:00Z",
+        "delivered_at": "0001-01-01T00:00:00Z",
+        "executed_at": "0001-01-01T00:00:00Z",
+        "attempts": 2,
+        "order": 1,
+        "legacy": {
+          "legacy_status": "received",
+          "machine_id": "reserved-machine",
+          "session_id": "reserved-session",
+          "updated_at": "2026-12-22T08:00:00Z"
+        }
+      }
+    },
+    {
+      "collection": "devices_tells",
+      "key": "tell-unknown",
+      "sort_key_hex": "AAAAAAAAAAR0ZWxsLXVua25vd24=",
+      "value": {
+        "id": "tell-unknown",
+        "installation_id": "install-target",
+        "client_id": "client-d",
+        "device_id": "",
+        "text": "uncertain",
+        "source": "shortcut",
+        "state": "received",
+        "received_at": "2026-12-22T08:03:00Z",
+        "delivered_at": "0001-01-01T00:00:00Z",
+        "executed_at": "0001-01-01T00:00:00Z",
+        "attempts": 0,
+        "order": 4,
+        "reconcile_required": true,
+        "legacy": {
+          "legacy_status": "received",
+          "new_session_id": "new-session",
+          "updated_at": "2026-12-22T08:04:00Z",
+          "uncertain": true,
+          "recovery_required": true
+        }
+      }
+    },
+    {
+      "collection": "devices_workouts",
+      "key": "workout:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+      "sort_key_hex": "d29ya291dDphYWFhYWFhYS1hYWFhLTVhYWEtOGFhYS1hYWFhYWFhYWFhYWE=",
+      "value": {
+        "key": "workout:aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+        "workout_id": "AAAAAAAA-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+        "task_id": "workout-aaaaaaaa-aaaa-5aaa-8aaa-aaaaaaaaaaaa",
+        "training_day": {
+          "date": "",
+          "timezone": "",
+          "offset_seconds": 0,
+          "basis": ""
+        },
+        "accepted_at": "2026-12-22T08:00:00Z",
+        "legacy_accepted": true
+      }
+    },
+    {
+      "collection": "devices_workouts",
+      "key": "workout:bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+      "sort_key_hex": "d29ya291dDpiYmJiYmJiYi1iYmJiLTViYmItOGJiYi1iYmJiYmJiYmJiYmI=",
+      "value": {
+        "key": "workout:bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+        "workout_id": "bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+        "task_id": "workout-bbbbbbbb-bbbb-5bbb-8bbb-bbbbbbbbbbbb",
+        "training_day": {
+          "date": "",
+          "timezone": "",
+          "offset_seconds": 0,
+          "basis": ""
+        },
+        "accepted_at": "0001-01-01T00:00:00Z",
+        "legacy_accepted": false,
+        "task_evidence": true
+      }
+    }
+  ]
+}

@@ -12,7 +12,7 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], getState: () => ({ assistant: null }), refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 import { initI18n, t } from "../../i18n";
 import { chooseManager, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { useState } from "react";
@@ -54,6 +54,7 @@ beforeEach(async () => {
     if (path.endsWith("/assistant")) {
       if (init?.method === "PUT") {
         const body = JSON.parse(String(init.body)); writes.push({ manager, body });
+        if (body.timezone) return json({ manager, ...body });
         if (body.default_permission_mode) modes[manager] = body.default_permission_mode;
         if (body.task_workspace_preference) workspacePreferences[manager] = body.task_workspace_preference;
       }
@@ -66,6 +67,19 @@ beforeEach(async () => {
 });
 afterEach(async () => { act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); });
 async function render() { await act(async () => root.render(<AssistantSettings />)); await flush(); }
+it("pins a time zone on the selected assistant using the shared picker", async () => {
+  await current("work");
+  await render();
+  const picker = host.querySelector<HTMLButtonElement>('[data-settings-row="assistant-timezone"] button')!;
+  expect(picker.textContent).toContain(t("settings-assistantsettings.timezone_follow"));
+  await act(async () => picker.click());
+  const zone = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(item => item.textContent?.includes("Asia/Shanghai"));
+  await act(async () => zone!.click());
+  expect(writes).toEqual([{ manager: "work", body: { timezone: "Asia/Shanghai", timezone_picked: true } }]);
+  expect(picker.textContent).toContain("UTC+08:00");
+  expect(host.querySelector('[data-settings-group="runs-on"] [role="alert"]')).toBeNull();
+});
+
 it("saves workspace preferences on the current assistant and reloads them independently", async () => {
   const key = "settings-assistantsettings.workspace_preference";
   await render();

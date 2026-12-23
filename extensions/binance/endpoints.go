@@ -20,6 +20,8 @@ const (
 const (
 	usdmLeveragePath = "/fapi/v1/leverage"
 	usdtTransferPath = "/sapi/v1/asset/transfer"
+	usdmAlgoPath     = "/fapi/v1/algoOrder"
+	usdmAlgoOpenPath = "/fapi/v1/openAlgoOrders"
 )
 
 // access classifies public reads, signed account reads, and writes.
@@ -72,6 +74,8 @@ var endpoints = []endpoint{
 	{hostUSDM, "GET", "/fapi/v1/symbolConfig", accessRead},
 	{hostUSDM, "GET", "/fapi/v1/positionSide/dual", accessRead},
 	{hostUSDM, "GET", "/fapi/v1/openOrders", accessRead},
+	{hostUSDM, "GET", usdmAlgoOpenPath, accessRead},
+	{hostUSDM, "GET", usdmAlgoPath, accessRead},
 	{hostUSDM, "GET", "/fapi/v1/order", accessRead},
 	{hostUSDM, "GET", "/fapi/v1/userTrades", accessRead},
 	{hostUSDM, "GET", "/fapi/v1/income", accessRead},
@@ -87,6 +91,8 @@ var endpoints = []endpoint{
 	{hostSpot, "DELETE", "/api/v3/order", accessCancel},
 	{hostUSDM, "POST", "/fapi/v1/order", accessOrder},
 	{hostUSDM, "DELETE", "/fapi/v1/order", accessCancel},
+	{hostUSDM, "POST", usdmAlgoPath, accessOrder},
+	{hostUSDM, "DELETE", usdmAlgoPath, accessCancel},
 	{hostCoinM, "POST", "/dapi/v1/order", accessOrder},
 	{hostCoinM, "DELETE", "/dapi/v1/order", accessCancel},
 	{hostUSDM, "POST", usdmLeveragePath, accessLeverage},

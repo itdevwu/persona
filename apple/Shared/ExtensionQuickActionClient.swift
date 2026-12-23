@@ -145,7 +145,7 @@ nonisolated struct ExtensionQuickActionStore: Sendable {
                value.phase != .confirmed { return }
             values[value.operationID] = value
             let encoder = JSONEncoder()
-            let sorted = values.values.sorted { $0.updatedAt > $1.updatedAt }
+            let sorted = values.values.sorted { $0.updatedAt < $1.updatedAt }
             for old in sorted where old.phase == .confirmed || old.phase == .blocked {
                 if (try? encoder.encode(values).count) ?? .max <= 900_000 { break }
                 values.removeValue(forKey: old.operationID)

@@ -11,6 +11,9 @@ import (
 func (d *DB) HealthIntakeImport(ctx context.Context, rows []HealthIntakeRow) (int, error) {
 	count := 0
 	err := pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('health_intake', 0))`); err != nil {
 			return err
 		}
@@ -44,6 +47,9 @@ func (d *DB) HealthIntakeFinishWaterImport(ctx context.Context, settings, remind
 		raw[i] = b
 	}
 	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthSettingsTx(ctx, tx, keys...); err != nil {
+			return err
+		}
 		for i, key := range keys {
 			if _, err := tx.Exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, now())
 				ON CONFLICT (key) DO UPDATE SET value = $2, updated_at = now()`, key, raw[i]); err != nil {

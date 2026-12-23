@@ -37,7 +37,8 @@ func NewTodoHistory[T any](store any, decode func(db.TodoSupervisionRow) *T) *To
 	if !ok {
 		return nil
 	}
-	return &TodoHistory[T]{reader: reader, decode: decode, cutoff: time.Now().Add(-7 * 24 * time.Hour), cold: map[string]bool{}}
+	return &TodoHistory[T]{reader: reader, decode: decode, cutoff: time.Now().Add(-7 * 24 * time.Hour), cold: map[string]bool{},
+		historyCache: historyCache[todoDetail[T]]{limit: todoHistoryBytes}}
 }
 
 // Index is called for terminal rows only. A failed start can still be open.
@@ -50,11 +51,12 @@ func (h *TodoHistory[T]) Index(id string, done time.Time) bool {
 }
 
 // Promote is called before publishing a committed write or deletion. A
-// racing batch can populate the FIFO but cannot replace a live book row.
+// racing batch can still keep what it read but cannot replace a live book row.
 func (h *TodoHistory[T]) Promote(id string) {
 	if h != nil {
 		delete(h.cold, id)
 		delete(h.written, id)
+		h.drop(id)
 	}
 }
 
@@ -76,7 +78,7 @@ func (h *TodoHistory[T]) RowWritten(id string, hasLedger bool) {
 	h.written[id] = true
 }
 
-func (h *TodoHistory[T]) load(ctx context.Context, reader TodoReader, ids []string, out map[string]*todoDetail[T]) error {
+func (h *TodoHistory[T]) load(ctx context.Context, reader TodoReader, ids []string, keep keepRecord[todoDetail[T]]) error {
 	rows, err := reader.TodoDetailsByID(ctx, ids)
 	if err != nil {
 		return err
@@ -94,7 +96,7 @@ func (h *TodoHistory[T]) load(ctx context.Context, reader TodoReader, ids []stri
 				continue
 			}
 		}
-		out[row.ID] = d
+		keep(row.ID, d, len(row.Notes)+len(row.Ledger))
 	}
 	return nil
 }
@@ -123,8 +125,9 @@ func (h *TodoHistory[T]) BatchLocked(ctx context.Context, mu *sync.RWMutex, sele
 	if len(tx) != 0 {
 		reader = tx[0]
 	}
-	batch, err := h.fetch(ctx, ids, func(ctx context.Context, missing []string, out map[string]*todoDetail[T]) error {
-		return h.load(ctx, reader, missing, out)
+	// a transaction may read what it never commits
+	batch, err := h.fetch(ctx, ids, len(tx) == 0, func(ctx context.Context, missing []string, keep keepRecord[todoDetail[T]]) error {
+		return h.load(ctx, reader, missing, keep)
 	})
 	mu.RLock()
 	if err != nil {
@@ -161,8 +164,8 @@ func (h *TodoHistory[T]) WarmLocked(ctx context.Context, mu *sync.RWMutex, id st
 		return nil
 	}
 	mu.Unlock()
-	batch, err := h.fetch(ctx, []string{id}, func(ctx context.Context, missing []string, out map[string]*todoDetail[T]) error {
-		return h.load(ctx, h.reader, missing, out)
+	batch, err := h.fetch(ctx, []string{id}, true, func(ctx context.Context, missing []string, keep keepRecord[todoDetail[T]]) error {
+		return h.load(ctx, h.reader, missing, keep)
 	})
 	mu.Lock()
 	if !h.cold[id] {

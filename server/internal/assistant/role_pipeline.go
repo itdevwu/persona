@@ -671,9 +671,82 @@ func (h rolePipelineManagerHost) Confirmed(ctx context.Context, todoID string, s
 	}
 	mode, planCap := confirmed.replacementPermission()
 	if confirmed == nil {
+		if autoMode, autoCap := h.s.autonomousPlanStagePermission(ctx, t); autoMode != "" {
+			return nil, autoMode, autoCap, nil
+		}
 		return nil, mode, planCap, nil
 	}
 	return confirmed, mode, planCap, nil
+}
+
+// autonomousPlanStagePermission recovers bypassPermissions for writable role-stage dispatches
+// when an autonomous TaskPlan was already started in full/bypass mode without an interactive
+// confirmation card and a prior non-readonly stage or agent custody proves bypass execution.
+func (s *Service) autonomousPlanStagePermission(ctx context.Context, t Todo) (string, string) {
+	if t.PlanID == "" {
+		return "", ""
+	}
+	p, err := s.loadPlan(ctx, t.PlanID)
+	if err != nil || p == nil || p.State != planStarted {
+		return "", ""
+	}
+	sameOwner := p.Conversation == t.Origin &&
+		(t.Supervision == nil || t.Supervision.Supervisor == "" || t.Supervision.Supervisor == p.Conversation)
+	if !sameOwner {
+		return "", ""
+	}
+	task, ok := matchAutonomousPlanTask(p.Tasks, t.ID)
+	if !ok || task.Permission != proto.ModeBypass || task.Readonly || task.PermissionDeferred ||
+		dispatchcap.ReadonlyIntent(task.Readonly, task.Permission, task.Capability) {
+		return "", ""
+	}
+	if !s.hasBypassWriterCustody(ctx, t) {
+		return "", ""
+	}
+	return proto.ModeBypass, "full"
+}
+
+func matchAutonomousPlanTask(tasks []PlanTask, todoID string) (PlanTask, bool) {
+	for _, pt := range tasks {
+		if pt.TodoID == todoID {
+			return pt, true
+		}
+	}
+	for _, pt := range tasks {
+		if pt.TodoID == "" && pt.ReservedTodoID == todoID {
+			return pt, true
+		}
+	}
+	if len(tasks) == 1 && tasks[0].TodoID == "" && !tasks[0].Skipped {
+		return tasks[0], true
+	}
+	return PlanTask{}, false
+}
+
+func (s *Service) hasBypassWriterCustody(ctx context.Context, t Todo) bool {
+	isBypassCustody := func(machine, session string) bool {
+		if machine == "" || session == "" {
+			return false
+		}
+		r, ok := s.resolvedLaunchFor(ctx, machine, session)
+		if !ok {
+			return false
+		}
+		return r.Capability == "full" && r.LegacyMode == proto.ModeBypass && (r.Todo == "" || r.Todo == t.ID)
+	}
+	if rp, err := s.loadRolePipeline(ctx, t.ID); err == nil && rp != nil {
+		for _, ss := range rp.StageSessions {
+			if !ss.ReadOnly && isBypassCustody(string(ss.MachineID), string(ss.SessionID)) {
+				return true
+			}
+		}
+	}
+	for _, a := range t.Agents {
+		if isBypassCustody(a.MachineID, a.SessionID) {
+			return true
+		}
+	}
+	return false
 }
 func (h rolePipelineManagerHost) NonGit(ctx context.Context, todoID string, worker any) bool {
 	if confirmed, ok := worker.(*PlanTask); ok && confirmed != nil {

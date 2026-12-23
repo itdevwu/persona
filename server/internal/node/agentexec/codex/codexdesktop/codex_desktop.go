@@ -1411,7 +1411,10 @@ func (n *Driver) submitDesktopQuestion(ctx context.Context, session string, t *T
 	}
 	if len(t.held) != 0 || t.recentlyStarted(mark) || (working && turn == "") {
 		if canWait {
-			return codexAnswerWaiting("Waiting for the Codex App to receive this answer.", "native_unavailable")
+			if len(t.held) != 0 {
+				return codexAnswerWaiting("Another delivery is using this Agent.", "delivery_busy")
+			}
+			return codexAnswerWaiting("Waiting for the current Codex turn.", "working")
 		}
 		return refusal("codex_busy", "Codex is still working. Wait for this turn to finish, then answer again.", nil)
 	}
@@ -1438,8 +1441,11 @@ func (n *Driver) submitDesktopQuestion(ctx context.Context, session string, t *T
 		if turn != "" {
 			params.ExpectedTurnID = turn
 		} else if c != nil && allowNative {
-			if c != owner || (thread.status != proto.StatusIdle && thread.status != proto.StatusDone) {
-				return codexAnswerWaiting("Waiting for the current Codex turn.", "native_unavailable")
+			if c != owner {
+				return codexAnswerWaiting("The writer changed.", "protocol_unavailable")
+			}
+			if thread.status != proto.StatusIdle && thread.status != proto.StatusDone {
+				return codexAnswerWaiting("Waiting for the current Codex turn.", "working")
 			}
 			// Start on this same, verified idle owner. General chat sending may
 			// switch to a follower or enqueue if the owner changes.

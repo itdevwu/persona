@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -436,5 +438,87 @@ describe("Background & Timeline independent workbench scene (#37328 Slice 3)", (
       { manager: "assistant-main", body: { interject_background: true } },
     ]);
     expect(placementPatches).toHaveLength(patchCountBeforeBehavior);
+  });
+
+  it("renders the real chat shell preview (header, stream archetypes, composer, expandable protected rules) and supports fullscreen layout without shrinking cards", async () => {
+    const current = makeTimelineSnapshot({ revision: "rev-tl-chat-1", adopted: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        const url = new URL(input, window.location.origin);
+        if (url.pathname === "/api/v1/navigation/placements") return Response.json(current);
+        if (url.pathname === "/api/v1/assistant") {
+          return Response.json({
+            manager: "assistant-main",
+            main_background_to_notifications: false,
+            main_tasks_quiet: true,
+            interject_background: false,
+          });
+        }
+        return Response.json({});
+      }),
+    );
+
+    connect();
+    MockSocket.last.onopen!();
+    MockSocket.last.push({
+      type: "hello",
+      features: [UI_PLACEMENTS_FEATURE, "ui_placements_entry_presentation_v1", "ui_placements_timeline_v1"],
+      ui_placements_owner: OWNER,
+    });
+
+    await act(async () => {
+      root.render(<InterfaceLayoutPage />);
+    });
+    await flush(12);
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-scene-trigger"]')!.click();
+    });
+    await flush(4);
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-scene-btn="timeline"]')!.click();
+    });
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-testid="uil-timeline-chat-shell"]')).not.toBeNull();
+    });
+    await flush(12);
+
+    // 1. Real chat shell chrome: header, stream, and static composer shell.
+    expect(host.querySelector('[data-testid="uil-timeline-chat-header"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-timeline-preview-stream"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-timeline-chat-composer"]')?.getAttribute("data-composer-preview")).toBe("static");
+
+    // 2. Native chat message archetypes inside the stream: user bubble, approval card, alert card, cards, and hairline dividers.
+    expect(host.querySelector('[data-testid="uil-timeline-preview-protected-row"][data-lock-reason="owner_content"] .uil-tl-chat-user-bubble')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-timeline-preview-protected-row"][data-lock-reason="pending"] .uil-tl-chat-approval-actions')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-timeline-preview-protected-row"][data-lock-reason="failure_or_alert"].uil-tl-chat-alert')).not.toBeNull();
+    expect(host.querySelector('[data-testid="uil-timeline-preview-outside-row"][data-preview-class="today_briefing"]')?.getAttribute("data-outside-archetype")).toBe("card");
+    expect(host.querySelector('[data-testid="uil-timeline-preview-outside-row"][data-preview-class="compaction_recap"]')?.getAttribute("data-outside-archetype")).toBe("divider");
+
+    // 3. Expandable protected rules disclosure starts collapsed and opens on click.
+    const protectedToggle = host.querySelector<HTMLButtonElement>('[data-testid="uil-timeline-protected-toggle"]')!;
+    expect(protectedToggle.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => protectedToggle.click());
+    await flush(4);
+    expect(protectedToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelectorAll('[data-protected-rule]').length).toBe(4);
+
+    // 4. Enter fullscreen workbench mode and confirm all three right-hand cards + strategy rows render in portal.
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-fullscreen-toggle"]')!.click();
+    });
+    await flush(10);
+    const fsScene = document.body.querySelector('[data-testid="uil-timeline-workbench"]');
+    expect(fsScene?.classList.contains("uil-tl-scene-fullscreen")).toBe(true);
+    expect(document.body.querySelectorAll('[data-timeline-scene-leaf]').length).toBe(3);
+    expect(document.body.querySelectorAll('[data-timeline-class-row]').length).toBe(UIPLACEMENT_TIMELINE_CLASS_IDS.length);
+    expect(document.body.querySelector('[data-testid="uil-timeline-behavior-section"]')).not.toBeNull();
+
+    // 5. Guard CSS scroll/non-shrinking contract so fullscreen cards can never collapse to 0px again.
+    const css = readFileSync(resolve(__dirname, "styles/background-scene.css"), "utf8");
+    expect(css).toMatch(/\.uil-tl-card\s*\{[^}]*flex:\s*0\s+0\s+auto;/s);
+    expect(css).toMatch(/\.uil-tl-preview-col\s*>\s*\*,\s*\.uil-tl-controls-col\s*>\s*\*\s*\{[^}]*flex:\s*0\s+0\s+auto;/s);
+    expect(css).toMatch(/\.uil-tl-scene-fullscreen\s+\.uil-tl-controls-col\s*\{[^}]*overflow-y:\s*auto;/s);
   });
 });

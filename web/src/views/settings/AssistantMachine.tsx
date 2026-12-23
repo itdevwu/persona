@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { t } from "../../i18n";
 import { api, errorText, isAbort } from "../../lib/api";
-import { machineBelongsToManager } from "../../lib/manager-choice";
+import { machineBelongsToManager, shownManager } from "../../lib/manager-choice";
 import { machineWithHub } from "../../lib/mesh";
-import { useStore } from "../../lib/store";
+import { refreshAssistant, useStore } from "../../lib/store";
 import type { Machine } from "../../lib/types";
 import { cx } from "../../ui/atoms";
 import { settingsInputClass } from "./SettingsParts";
@@ -11,6 +11,11 @@ import { settingsInputClass } from "./SettingsParts";
 export interface AssistantMachineProfile {
   manager?: string;
   machine_id?: string;
+}
+
+/** Older hubs omit the owner; the response belongs to the manager this page requested. */
+export function normalizeAssistantProfile<T extends AssistantMachineProfile>(profile: T, manager: string): T {
+  return profile.manager || !manager ? profile : { ...profile, manager };
 }
 
 /** The selected assistant's computers; an unowned record belongs only to the default assistant. */
@@ -49,9 +54,10 @@ export function useAssistantMachine<T extends AssistantMachineProfile>({
 
   const save = async (nextId: string) => {
     const active = pendingRef.current;
-    if (!info || info.manager !== manager || !nextId || nextId === info.machine_id ||
+    const profile = info ? normalizeAssistantProfile(info, manager) : null;
+    if (!profile || profile.manager !== manager || !nextId || nextId === profile.machine_id ||
       (active?.manager === manager && active.generation === generation.current)) return;
-    const previous = info.machine_id ?? "";
+    const previous = profile.machine_id ?? "";
     const started = generation.current;
     const token = Symbol("assistant-machine-save");
     const ac = new AbortController();
@@ -60,7 +66,10 @@ export function useAssistantMachine<T extends AssistantMachineProfile>({
     pendingRef.current = { manager, generation: started, token };
     setPending(pendingRef.current);
     setError("");
-    setInfo((current) => current && current.manager === manager ? { ...current, machine_id: nextId } : current);
+    setInfo((current) => {
+      const value = current ? normalizeAssistantProfile(current, manager) : null;
+      return value && value.manager === manager ? { ...value, machine_id: nextId } : current;
+    });
     const current = () => managerRef.current === manager && generation.current === started && pendingRef.current?.token === token;
     try {
       const saved = await scopedApi<T>("/assistant", {
@@ -70,15 +79,24 @@ export function useAssistantMachine<T extends AssistantMachineProfile>({
         signal: ac.signal,
       });
       if (!current()) return;
-      if (saved.manager !== manager || saved.machine_id !== nextId) {
+      const confirmed = normalizeAssistantProfile(saved, manager);
+      if (confirmed.manager !== manager || confirmed.machine_id !== nextId) {
         throw new Error(t("settings-assistantsettings.machine_unconfirmed"));
       }
-      setInfo((value) => value && value.manager === manager ? { ...value, machine_id: saved.machine_id } : value);
+      setInfo((value) => {
+        const currentProfile = value ? normalizeAssistantProfile(value, manager) : null;
+        return currentProfile && currentProfile.manager === manager ? { ...currentProfile, machine_id: confirmed.machine_id } : value;
+      });
       setError("");
       onSaved?.();
+      // A settings page can edit another assistant; only reconcile the one the global composer reads.
+      if (manager === shownManager()) void Promise.resolve(refreshAssistant()).catch(() => {});
     } catch (e) {
       if (!current() || isAbort(e)) return;
-      setInfo((value) => value && value.manager === manager ? { ...value, machine_id: previous } : value);
+      setInfo((value) => {
+        const currentProfile = value ? normalizeAssistantProfile(value, manager) : null;
+        return currentProfile && currentProfile.manager === manager ? { ...currentProfile, machine_id: previous } : value;
+      });
       setError(t("settings-assistantsettings.save_failed", { error: errorText(e) }));
     } finally {
       if (pendingRef.current?.token === token) {
@@ -108,7 +126,8 @@ export function AssistantMachineControl({
   saving: boolean;
   onChange: (machineId: string) => void;
 }) {
-  const current = info?.machine_id ?? "";
+  const profile = info ? normalizeAssistantProfile(info, manager) : null;
+  const current = profile?.machine_id ?? "";
   const machine = machines.find((item) => item.id === current);
   const machineName = machine?.name || current;
   if (machines.length === 0) {
@@ -119,7 +138,7 @@ export function AssistantMachineControl({
       aria-label={t("settings-assistantsettings.machine")}
       aria-busy={saving || undefined}
       value={current}
-      disabled={!info || info.manager !== manager || saving}
+      disabled={!profile || profile.manager !== manager || saving}
       className={cx(settingsInputClass, "pointer-coarse:min-h-11 sm:max-w-56")}
       onChange={(event) => onChange(event.target.value)}
     >

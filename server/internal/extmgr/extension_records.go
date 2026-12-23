@@ -268,8 +268,8 @@ func decodeRecordWireBytes(text string, limit int) ([]byte, error) {
 	return data, nil
 }
 
-func recordWire(item extension.StorageRecord) wire.Record {
-	return wire.Record{
+func recordWire(item extension.StorageRecord) wire.StorageRecord {
+	return wire.StorageRecord{
 		Key: string(item.Key), Revision: strconv.FormatInt(int64(item.Revision), 10),
 		Seq:        strconv.FormatInt(int64(item.Seq), 10),
 		SortKeyB64: base64.StdEncoding.EncodeToString(item.SortKey),
@@ -294,7 +294,7 @@ func recordGetWire(value extension.RecordGetResult) wire.RecordsGetResult {
 func recordScanWire(value extension.RecordScanResult) wire.RecordsScanResult {
 	out := wire.RecordsScanResult{
 		HighSeq: strconv.FormatInt(int64(value.HighSeq), 10), NextCursor: value.NextCursor, HasMore: value.HasMore,
-		Records: make([]wire.Record, 0, len(value.Records)),
+		Records: make([]wire.StorageRecord, 0, len(value.Records)),
 	}
 	for _, item := range value.Records {
 		out.Records = append(out.Records, recordWire(item))

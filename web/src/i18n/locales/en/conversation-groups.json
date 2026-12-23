@@ -33,5 +33,9 @@
   "drop_here": "Drag chats here",
   "move_failed": "Couldn't move the chat: {error}",
   "save_failed": "Couldn't save the groups: {error}",
-  "unconfirmed": "Couldn't confirm the change. Check the groups before trying again."
+  "unconfirmed": "Couldn't confirm the change. Check the groups before trying again.",
+  "hold_saving": "Your last change to the groups is still being saved.",
+  "hold_loading": "The latest groups haven't loaded yet. Try again in a moment.",
+  "hold_changed": "The groups just changed. Please try again.",
+  "hold_task": "Chats from scheduled tasks can't be put in a group."
 }

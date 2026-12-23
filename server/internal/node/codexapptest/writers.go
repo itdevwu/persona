@@ -4,7 +4,23 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhome"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// CheckPartialStopVeto starts with a known alias, then learns it from a partial list alone.
+func CheckPartialStopVeto(live proto.Session, publish func([]proto.Session, bool), check func(bool)) {
+	withoutAlias := []proto.Session{{SessionID: live.SessionID}}
+	publish(withoutAlias, true)
+	publish(nil, true)
+	check(false)
+	publish(withoutAlias, false)
+	check(true)
+	publish([]proto.Session{live}, true)
+	publish(withoutAlias, true)
+	check(false)
+	publish(nil, false)
+	check(true)
+}
 
 // WriterStep gives the discovery state at setup (zero) or during a list pass.
 // Repeated lock probes on the same pass see the same generation.

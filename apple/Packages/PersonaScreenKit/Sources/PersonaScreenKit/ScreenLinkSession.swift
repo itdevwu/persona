@@ -108,6 +108,10 @@ public actor ScreenLinkSession {
         /// When it was added (a direct connection or reattaching relay whose attach goes unanswered by `attachWithin`
         /// is lost, #9218).
         var added = -Double.infinity
+        /// An ended video's relay has stopped accepting writes and will close after its writer drains.
+        var drainingSince: Double?
+        /// Video closes to repeat on the RFB route if this link fails.
+        var closeOnFailure: [ScreenLinkMessage] = []
     }
 
     /// Why a relay is being replaced: a silent one that speaks again is kept; one on the old interface is not.
@@ -131,7 +135,8 @@ public actor ScreenLinkSession {
     public static let relayGrace = 8.0
 
     private struct Chan {
-        let id: UInt8
+        /// A channel number can be reused. Its original link identifies the attachment even after route changes.
+        let openedOn: Int?
         var receiver = LinkReceiver()
         var sender: LinkSender
         var active: Int
@@ -141,6 +146,7 @@ public actor ScreenLinkSession {
         var roomWaiters: [CheckedContinuation<Void, Error>] = []
         var closeAt: UInt64?
         var ended = false
+        var closedLocally = false
         /// The relay the hub opened for it, while it is up.
         var home: Int?
         /// `use` went out on `active` and its `resumed` hasn't come: nothing more is sent until it says where the node is.
@@ -215,7 +221,7 @@ public actor ScreenLinkSession {
     public init(rfbRelay: ScreenLinkTransport, first: Data = Data(), now: @escaping @Sendable () -> Double = ScreenLinkSession.monotonic) {
         (events, emit) = AsyncStream.makeStream(of: Event.self)
         self.now = now
-        chans[ScreenLinkWire.rfb] = Chan(id: ScreenLinkWire.rfb, sender: LinkSender(window: 256 << 10), active: 0, home: 0)
+        chans[ScreenLinkWire.rfb] = Chan(openedOn: nil, sender: LinkSender(window: 256 << 10), active: 0, home: 0)
         Task { await self.start(rfbRelay, first: first) }
     }
 
@@ -224,6 +230,7 @@ public actor ScreenLinkSession {
     }
 
     private func start(_ t: ScreenLinkTransport, first: Data) {
+        guard !ended else { t.close(); return }
         _ = register(t, relayFor: ScreenLinkWire.rfb, kind: .relay, via: relayVia, first: first)
         ticker = Task { [weak self] in
             while !Task.isCancelled {
@@ -245,6 +252,7 @@ public actor ScreenLinkSession {
             for await frame in stream {
                 do { try await t.send(frame) } catch { await self?.lose(id); return }
             }
+            await self?.retire(id)
         }
         read(id, t, first: first)
         // Bytes the app sent before this transport was there (the RFB relay registers on the session's first turn)
@@ -262,23 +270,41 @@ public actor ScreenLinkSession {
     /// the video channel; the channel as a byte stream of whole video messages.
     public func attachVideo(_ relay: ScreenLinkTransport, first: Data = Data()) async throws -> ScreenLinkChannelEnd {
         guard !ended else { throw ScreenLinkError.closed }
+        if Task.isCancelled {
+            // The relay may already have named its channel, even if it closed before joining the session.
+            closeCancelledVideo(first: first)
+            throw CancellationError()
+        }
         let id = register(relay, relayFor: 0, kind: .relay, via: relayVia, first: first)
         let ch = try await withCheckedThrowingContinuation { pendingVideo[id] = $0 }
-        return ScreenLinkChannelEnd(session: self, channel: ch)
+        return ScreenLinkChannelEnd(session: self, channel: ch, openedOn: id)
     }
 
-    func receive(_ ch: UInt8) async throws -> Data {
-        guard var c = chans[ch] else { throw ScreenLinkError.closed }
+    private func closeCancelledVideo(first: Data) {
+        var parser = ScreenVideoParser()
+        guard let rfbLink, let raw = (try? parser.push(first))?.first,
+              case let .resumed(entries)? = try? ScreenLinkMessage.decode(type: raw.type, body: raw.body),
+              let ch = videoChannelToAttach(entries) else { return }
+        out(rfbLink, .close(channel: ch, offset: 0))
+    }
+
+    private func videoChannelToAttach(_ entries: [ScreenLinkOffset]) -> UInt8? {
+        // The node gives an ended channel's number out again; one still open is not replaced.
+        guard entries.count == 1, let ch = entries.first?.channel, ch >= ScreenLinkWire.firstVideo,
+              chans[ch]?.ended != false else { return nil }
+        return ch
+    }
+
+    func receive(_ ch: UInt8, openedOn: Int?) async throws -> Data {
+        guard var c = chans[ch], c.openedOn == openedOn, !c.ended else { throw ScreenLinkError.closed }
         if !c.inbox.isEmpty {
             let d = c.inbox.removeFirst()
             chans[ch] = c
+            finishIfClosed(ch)
             return d
         }
-        if c.ended || closeReached(c) {
-            if !c.ended {
-                chans[ch]?.ended = true
-                if ch == ScreenLinkWire.rfb { end() }
-            }
+        if closeReached(c) {
+            endChannel(ch)
             throw ScreenLinkError.closed
         }
         return try await withCheckedThrowingContinuation { k in
@@ -286,23 +312,46 @@ public actor ScreenLinkSession {
         }
     }
 
-    func send(_ ch: UInt8, _ data: Data) async throws {
-        while let c = chans[ch], !c.ended, !c.sender.hasRoom {
+    func send(_ ch: UInt8, _ data: Data, openedOn: Int?) async throws {
+        while let c = chans[ch], c.openedOn == openedOn, !c.ended, !c.sender.hasRoom {
             try await withCheckedThrowingContinuation { (k: CheckedContinuation<Void, Error>) in chans[ch]?.roomWaiters.append(k) }
         }
-        guard var c = chans[ch], !c.ended else { throw ScreenLinkError.closed }
+        guard var c = chans[ch], c.openedOn == openedOn, !c.ended else { throw ScreenLinkError.closed }
         c.sender.append(data, at: now())
         chans[ch] = c
         pump(ch)
     }
 
-    func close(_ ch: UInt8) {
-        guard var c = chans[ch], !c.ended else { return }
-        out(c.active, .close(channel: ch, offset: c.sender.end))
-        c.ended = true
-        chans[ch] = c
-        wake(ch, error: ScreenLinkError.closed)
-        if ch == ScreenLinkWire.rfb { end() }
+    func close(_ ch: UInt8, openedOn: Int? = nil) {
+        guard let c = chans[ch], c.openedOn == openedOn, !c.closedLocally else { return }
+        // Releasing the reader after the node closed still owes ACKs for the tail it received.
+        if !closeReached(c) { chans[ch]?.closedLocally = true }
+        if ch == ScreenLinkWire.rfb {
+            if !c.ended { out(c.active, .close(channel: ch, offset: c.sender.end)) }
+            endChannel(ch)
+            return
+        }
+        if !closeReached(c) {
+            // The node accepts close on any link. Prefer the video's own relay so its writer can drain the close
+            // before the socket goes away. The acknowledged offset is safe even during a move to another link.
+            let home = c.home.flatMap { id in links[id].flatMap { $0.stale == nil ? id : nil } }
+            let active = links[c.active].flatMap { $0.stale == nil ? c.active : nil }
+            if let link = home ?? active ?? rfbLink {
+                let offset = link == c.active && !c.waitingResume ? c.sender.end : c.sender.base
+                out(link, .close(channel: ch, offset: offset))
+                if link != rfbLink { links[link]?.closeOnFailure.append(.close(channel: ch, offset: c.sender.base)) }
+            }
+        }
+        endChannel(ch)
+        for (id, relay) in links where relay.relayFor == ch && relay.drainingSince == nil {
+            links[id]?.drainingSince = now()
+            relay.writer.finish()
+        }
+    }
+
+    private var rfbLink: Int? {
+        guard let c = chans[ScreenLinkWire.rfb] else { return nil }
+        return links[c.active] != nil ? c.active : c.home
     }
 
     // MARK: Routes
@@ -406,7 +455,7 @@ public actor ScreenLinkSession {
     }
 
     private func pump(_ ch: UInt8) {
-        guard var c = chans[ch], links[c.active] != nil, !c.waitingResume else { return }
+        guard var c = chans[ch], !c.ended, links[c.active] != nil, !c.waitingResume else { return }
         while let (off, bytes) = c.sender.next(max: 16 << 10) {
             out(c.active, .data(channel: ch, offset: off, bytes: bytes))
         }
@@ -414,14 +463,21 @@ public actor ScreenLinkSession {
     }
 
     private func handle(_ m: ScreenLinkMessage, from id: Int) {
-        guard !ended, links[id] != nil else { return } // a lost link's last read may hold more messages
-        if let l = links[id], l.route != nil, muted.contains(l.kind) { return } // a test's black-holed route
+        // A lost or draining link's last read may hold more messages.
+        guard !ended, let link = links[id], link.drainingSince == nil else { return }
+        if link.route != nil, muted.contains(link.kind) { return } // a test's black-holed route
         links[id]?.unanswered = nil
         links[id]?.unansweredPings = 0
         if links[id]?.stale == .silent { links[id]?.stale = nil } // it speaks again: no need to replace it
         switch m {
         case let .data(ch, off, bytes):
-            guard var c = chans[ch], c.flow == nil else { return } // the UDP flow carries it: these are stale copies
+            guard var c = chans[ch], !c.closedLocally else { return }
+            if closeReached(c) {
+                // The node may have moved the tail to this link after losing its original data ACK.
+                out(id, .ack(channel: ch, offset: c.receiver.offset))
+                return
+            }
+            guard !c.ended, c.flow == nil else { return } // a flow can carry fresher copies
             do {
                 let fresh = try c.receiver.accept(bytes, at: off)
                 if !fresh.isEmpty {
@@ -440,7 +496,7 @@ public actor ScreenLinkSession {
                 lose(id, wait: false) // a gap: this transport skipped bytes
             }
         case let .ack(ch, off):
-            guard var c = chans[ch] else { return }
+            guard var c = chans[ch], !c.ended else { return }
             c.sender.acknowledged(through: off)
             let waiters = c.sender.hasRoom ? c.roomWaiters : []
             if c.sender.hasRoom { c.roomWaiters = [] }
@@ -462,33 +518,44 @@ public actor ScreenLinkSession {
         case let .resumed(entries):
             // A new video relay's first message names its channel.
             if let k = pendingVideo.removeValue(forKey: id) {
-                // The node gives an ended channel's number out again; one still open is not replaced.
-                guard let e = entries.first, chans[e.channel]?.ended != false else {
+                guard let ch = videoChannelToAttach(entries) else {
                     lose(id)
                     k.resume(throwing: ScreenLinkError.closed)
                     return
                 }
-                chans[e.channel] = Chan(id: e.channel, sender: LinkSender(window: 64 << 10), active: id,
-                                        assembler: VideoMessageAssembler(), home: id)
-                links[id]?.relayFor = e.channel
-                k.resume(returning: e.channel)
+                for (old, link) in links where old != id && link.relayFor == ch { retire(old) }
+                if chans[ch] != nil {
+                    // A retry for the old attachment must never close a new one that reused its number.
+                    for link in links.keys {
+                        links[link]?.closeOnFailure.removeAll {
+                            if case .close(ch, _) = $0 { return true }
+                            return false
+                        }
+                    }
+                }
+                chans[ch] = Chan(openedOn: id, sender: LinkSender(window: 64 << 10), active: id,
+                                 assembler: VideoMessageAssembler(), home: id)
+                links[id]?.relayFor = ch
+                k.resume(returning: ch)
                 // A direct route carries the session: the new video stream goes there too.
-                if let direct = linkID(for: policy.current), direct != id { use([e.channel], on: direct) }
+                if let direct = linkID(for: policy.current), direct != id { use([ch], on: direct) }
                 return
             }
             for e in entries {
-                guard var c = chans[e.channel], c.active == id else { continue }
+                guard var c = chans[e.channel], !c.ended, c.active == id else { continue }
                 c.sender.resume(from: e.offset)
                 c.waitingResume = false
                 chans[e.channel] = c
                 pump(e.channel)
             }
         case let .close(ch, off):
-            guard chans[ch] != nil else { return }
-            chans[ch]?.closeAt = off
+            guard let c = chans[ch] else { return }
             out(id, .closeAck(channel: ch, offset: off))
+            guard !c.ended else { return }
+            chans[ch]?.closeAt = off
             finishIfClosed(ch)
         case let .reset(ch, off):
+            guard let c = chans[ch], !c.closedLocally, !c.ended || closeReached(c) else { return }
             resetChannel(ch, to: off)
             if let c = chans[ch] { out(id, .ack(channel: ch, offset: c.receiver.offset)) }
         case let .udpReady(r):
@@ -511,9 +578,7 @@ public actor ScreenLinkSession {
     /// The node closed the channel and everything before the close was read: the channel ends.
     private func finishIfClosed(_ ch: UInt8) {
         guard let c = chans[ch], closeReached(c), c.inbox.isEmpty, !c.ended else { return }
-        chans[ch]?.ended = true
-        wake(ch, error: ScreenLinkError.closed)
-        if ch == ScreenLinkWire.rfb { end() }
+        endChannel(ch)
     }
 
     private func wake(_ ch: UInt8, error: Error) {
@@ -560,11 +625,18 @@ public actor ScreenLinkSession {
                 endChannel(ch)
             }
         }
-        if !ended { for ch in Set(reopen) { askReopen(ch, at: t) } }
+        if !ended {
+            if let rfbLink { for close in l.closeOnFailure { out(rfbLink, close) } }
+            for ch in Set(reopen) { askReopen(ch, at: t) }
+        }
     }
 
     private func endChannel(_ ch: UInt8) {
+        guard let c = chans[ch], !c.ended else { return }
+        if let route = c.flow { stopCarrying(route) }
         chans[ch]?.ended = true
+        chans[ch]?.inbox.removeAll()
+        chans[ch]?.assembler = nil
         wake(ch, error: ScreenLinkError.closed)
         if ch == ScreenLinkWire.rfb { end() }
     }
@@ -671,10 +743,7 @@ public actor ScreenLinkSession {
         flowTicker?.cancel()
         for route in Array(flows.keys) { closeFlow(route) }
         for id in Array(links.keys) { lose(id) }
-        for ch in Array(chans.keys) {
-            chans[ch]?.ended = true
-            wake(ch, error: ScreenLinkError.closed)
-        }
+        for ch in Array(chans.keys) { endChannel(ch) }
         pendingVideo.values.forEach { $0.resume(throwing: ScreenLinkError.closed) }
         pendingVideo = [:]
         emit.yield(.ended)
@@ -699,7 +768,8 @@ public actor ScreenLinkSession {
         guard !ended else { return false }
         let t = now()
         for (id, l) in links {
-            if l.route != nil, let since = l.unanswered, t - since >= Self.silentAfter { lose(id) }
+            if let since = l.drainingSince, t - since >= Self.relayGrace { lose(id) }
+            else if l.route != nil, let since = l.unanswered, t - since >= Self.silentAfter { lose(id) }
             else if (!l.attached || pendingVideo[id] != nil), t - l.added >= Self.attachWithin {
                 lose(id) // its attach went unanswered (#9218, #39273)
             }
@@ -718,7 +788,7 @@ public actor ScreenLinkSession {
         askReopenForStaleRelays()
         // The route in use every second, the others every two, so they stay warm for a move.
         let inUse = chans[ScreenLinkWire.rfb]?.active
-        for (id, l) in links where l.attached && l.relayFor != 0 {
+        for (id, l) in links where l.attached && l.relayFor != 0 && l.drainingSince == nil {
             let every = id == inUse ? 1.0 : 2.0
             if t - l.lastPing >= every { ping(id) }
         }
@@ -890,9 +960,11 @@ extension ScreenLinkSession {
                 sendHello(route)
             }
         case let .data(h, fragment):
+            guard f.carrying == h.channel else { return }
             flows[route]?.pace.packet(offset: h.offset, bytes: p.count, at: t)
             flowData(route, h, fragment, at: t)
-        case .resumed:
+        case let .resumed(entries):
+            guard let channel = f.carrying, entries.contains(where: { $0.channel == channel }) else { return }
             flows[route]?.waitingResume = false
         case let .reset(ch, off):
             flowReset(route, ch, off, at: t)
@@ -924,7 +996,7 @@ extension ScreenLinkSession {
 
     /// A whole message from a flow into its channel, as the TLS connection would have brought it.
     private func deliverFlow(_ ch: UInt8, _ off: UInt64, _ bytes: Data) -> Bool {
-        guard var c = chans[ch] else { return true }
+        guard var c = chans[ch], !c.ended, !closeReached(c) else { return true }
         do {
             let fresh = try c.receiver.accept(bytes, at: off)
             if !fresh.isEmpty {
@@ -1155,16 +1227,18 @@ extension ScreenLinkSession {
 public final class ScreenLinkChannelEnd: ScreenLinkTransport, @unchecked Sendable {
     public let session: ScreenLinkSession
     public let channel: UInt8
+    private let openedOn: Int?
 
-    init(session: ScreenLinkSession, channel: UInt8) {
+    init(session: ScreenLinkSession, channel: UInt8, openedOn: Int? = nil) {
         self.session = session
         self.channel = channel
+        self.openedOn = openedOn
     }
 
-    public func send(_ data: Data) async throws { try await session.send(channel, data) }
-    public func receive() async throws -> Data { try await session.receive(channel) }
+    public func send(_ data: Data) async throws { try await session.send(channel, data, openedOn: openedOn) }
+    public func receive() async throws -> Data { try await session.receive(channel, openedOn: openedOn) }
     public func close() {
-        let s = session, ch = channel
-        Task { await s.close(ch) }
+        let s = session, ch = channel, link = openedOn
+        Task { await s.close(ch, openedOn: link) }
     }
 }

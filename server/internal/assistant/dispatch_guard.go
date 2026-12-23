@@ -155,6 +155,38 @@ type guardDecisionCapture struct {
 
 type guardDecisionKey struct{}
 
+// pageRoutineOf caches one identity capture so the visible list and its revision use the same evidence.
+func (s *Service) pageRoutineOf(ctx context.Context, machine, session string) (id, pageID string, ok bool, err error) {
+	if capture, captured := ctx.Value(guardDecisionKey{}).(*guardDecisionCapture); captured {
+		if !capture.pageIdentitySampled {
+			capture.pageRoutine, capture.pageRoutinePage, capture.pageRoutineOK, capture.pageIdentityErr = s.pageRoutine().Of(ctx, machine, session)
+			capture.pageIdentitySampled = true
+		}
+		return capture.pageRoutine, capture.pageRoutinePage, capture.pageRoutineOK, capture.pageIdentityErr
+	}
+	return s.pageRoutine().Of(ctx, machine, session)
+}
+
+// pageRoutineGrant carries the exact current-run identity into page acceptance evidence.
+func (s *Service) pageRoutineGrant(ctx context.Context, machine, session, id, routinePage, action, pageID string, listing bool) (*db.AssistantPageRow, string, string, string, error) {
+	if listing && action == "" && pageID == "" {
+		if capture, captured := ctx.Value(guardDecisionKey{}).(*guardDecisionCapture); captured {
+			if !capture.pageGrantSampled {
+				page, _, _, _, err := s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+				// Listing still checks ownership. Keep only that evidence in this
+				// discovery capture. Calls must obtain their own current grant.
+				if err == nil && page != nil {
+					capture.pageGrantOwner = &db.AssistantPageRow{OwnerKind: page.OwnerKind, OwnerMachine: page.OwnerMachine, OwnerRef: page.OwnerRef}
+				}
+				capture.pageGrantErr = err
+				capture.pageGrantSampled = true
+			}
+			return capture.pageGrantOwner, "", "", "", capture.pageGrantErr
+		}
+	}
+	return s.pageRoutine().Grant(ctx, machine, session, id, routinePage, action, pageID, listing)
+}
+
 func (s *Service) guardDeniedForDiscovery(ctx context.Context, machine, session string) map[string]bool {
 	if capture, ok := ctx.Value(guardDecisionKey{}).(*guardDecisionCapture); ok {
 		if !capture.sampled {

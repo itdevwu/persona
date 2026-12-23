@@ -78,10 +78,7 @@ func (h *Manager) verifiedSpaceExtension(binding exttools.SpaceBinding) (*extens
 		return nil, false
 	}
 	p := h.extensions.reg.SnapshotExact(binding.Extension())
-	if p == nil || p.Problem != "" || p.Manifest == nil || !spaceRecordAllows(p.Record, binding) {
-		return nil, false
-	}
-	if !slices.ContainsFunc(p.Manifest.TrackKinds(), func(item extension.TrackKindItem) bool { return item.ID == binding.Kind() }) {
+	if p == nil || p.Problem != "" || p.Manifest == nil || !spaceOfferAllows(offeredTool{ext: p}, binding) {
 		return nil, false
 	}
 	return p, true
@@ -93,11 +90,15 @@ func (h *Manager) VerifySpaceExtension(_ context.Context, binding exttools.Space
 	return ok
 }
 
-// ExtensionSpaceTool reports whether name is currently offered by the exact verified installation pinned by binding.
-// Tool offer resolution applies the contribution switch, shadowing and memory-source exclusions as every other call.
-func (h *Manager) ExtensionSpaceTool(name string, binding exttools.SpaceBinding) bool {
-	t, ok := h.offered(context.Background(), name, true)
-	return ok && spaceOfferAllows(t, binding)
+// ToolOffers resolves every tool offered to assistant conversations once, for a caller that decides a whole list.
+// Offer resolution applies the contribution switch, shadowing and memory-source exclusions as every other call.
+func (h *Manager) ToolOffers() exttools.Offers {
+	out := exttools.Offers{}
+	for _, t := range h.offeredTools(context.Background()) {
+		out[string(t.item.ID)] = exttools.NewOffer(t.item.Access, len(t.ext.Manifest.TrackKinds()) > 0,
+			func(binding exttools.SpaceBinding) bool { return spaceOfferAllows(t, binding) })
+	}
+	return out
 }
 
 func spaceOfferAllows(t offeredTool, binding exttools.SpaceBinding) bool {
@@ -105,11 +106,4 @@ func spaceOfferAllows(t offeredTool, binding exttools.SpaceBinding) bool {
 		slices.ContainsFunc(t.ext.Manifest.TrackKinds(), func(item extension.TrackKindItem) bool {
 			return item.ID == binding.Kind()
 		})
-}
-
-// ExtensionSpaceBoundTool reports whether name belongs to an extension that currently contributes a space kind. Such
-// a tool is a space product, not a main-chat or coding-Agent tool.
-func (h *Manager) ExtensionSpaceBoundTool(name string) bool {
-	t, ok := h.offered(context.Background(), name, true)
-	return ok && t.ext != nil && len(t.ext.Manifest.TrackKinds()) > 0
 }

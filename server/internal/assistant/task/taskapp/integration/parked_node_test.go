@@ -47,6 +47,54 @@ func (h *parkArchiveHub) DeviceCall(ctx context.Context, p assistant.DeviceCall)
 }
 
 func TestParkAdmissionCompressedArchive(t *testing.T) {
+	check, file := parkArchiveFixture(t)
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	check(false)
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check(true)
+}
+
+func TestParkAdmissionWriterScanRecovery(t *testing.T) {
+	var scans atomic.Int32
+	var complete atomic.Bool
+	var lockOnRecovery atomic.Pointer[os.File]
+	check, file := parkArchiveFixture(t, node.WithCodexScanForTest(func() bool {
+		scans.Add(1)
+		// A writer can acquire the lock between the initial check and the
+		// end of the first successful scan.
+		if f := lockOnRecovery.Swap(nil); f != nil {
+			if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+				t.Error(err)
+			}
+		}
+		return complete.Load()
+	}))
+	review := func(recovered, want bool) {
+		t.Helper()
+		before := scans.Load()
+		complete.Store(recovered)
+		check(want)
+		if scans.Load() != before+1 {
+			t.Fatal("expected a fresh process scan for each review")
+		}
+	}
+	review(false, false)
+	review(false, false)
+	lockOnRecovery.Store(file)
+	review(true, false)
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	review(false, false)
+	review(true, true)
+}
+
+func parkArchiveFixture(t *testing.T, options ...any) (func(bool), *os.File) {
+	t.Helper()
 	const id = "019a0000-2000-7000-8000-333333333309"
 	home := testhome.ShortTempDir(t)
 	codex := filepath.Join(home, ".codex")
@@ -58,7 +106,7 @@ func TestParkAdmissionCompressedArchive(t *testing.T) {
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	archive := filepath.Join(codex, "archived_sessions", "rollout-test-"+id+".jsonl.zst")
 	zsttest.WriteRollout(t, archive, zsttest.SyntheticCodexRollout(id, home, old, "test", 1, time.Second), true, old)
-	native, err := node.New("test")
+	native, err := node.New("test", options...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,12 +158,5 @@ func TestParkAdmissionCompressedArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { file.Close() })
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		t.Fatal(err)
-	}
-	check(false)
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	check(true)
+	return check, file
 }

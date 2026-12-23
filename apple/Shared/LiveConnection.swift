@@ -678,6 +678,8 @@ final class LiveConnection {
     @ObservationIgnored var onEvent: ((ServerEvent) -> Void)?
     /// Peer component broadcasts that have no built-in ServerEvent. Payloads stay on the socket.
     @ObservationIgnored var onUnhandledTopic: ((String) -> Void)?
+    /// Opaque relay frames are deliberately kept out of the shared `Envelope`; the relay session validates the whole JSON.
+    @ObservationIgnored var onDeviceRelayFrame: ((Data) -> Void)?
     /// The state or `stalled` changed.
     @ObservationIgnored var onChange: (() -> Void)?
     @ObservationIgnored var prepareEvent: (@Sendable (ServerEvent) -> Void)?
@@ -1136,10 +1138,11 @@ final class LiveConnection {
             case .success(.data(let d)): d
             default: nil
             }
-            let event = data.flatMap(ServerEvent.decode)
-            let admissionError = data.flatMap(ServerEvent.decodeAdmissionError)
             let meta = data.map(FrameMeta.read) ?? FrameMeta()
-            let topic = event == nil && readsUnhandledTopics && meta.type.isEmpty ? data.map(FrameMeta.decode)?.type : meta.type
+            let isDeviceRelay = Self.deviceRelayFrameTypes.contains(meta.type)
+            let event = isDeviceRelay ? nil : data.flatMap(ServerEvent.decode)
+            let admissionError = data.flatMap(ServerEvent.decodeAdmissionError)
+            let topic = event == nil && !isDeviceRelay && readsUnhandledTopics && meta.type.isEmpty ? data.map(FrameMeta.decode)?.type : meta.type
             if let data { DevProbe.frame(type: meta.type, bytes: data.count) }
             if let event { prepare?(event) }
             Task { @MainActor in
@@ -1196,8 +1199,11 @@ final class LiveConnection {
             onConnected?()
         }
         extensionStreamFrame(data, event: event)
+        if Self.deviceRelayFrameTypes.contains(meta.type), let data {
+            onDeviceRelayFrame?(data)
+        }
         if let event, passes(event) { onEvent?(event) }
-        if event == nil, let topic, !topic.isEmpty { onUnhandledTopic?(topic) }
+        if event == nil, !Self.deviceRelayFrameTypes.contains(meta.type), let topic, !topic.isEmpty { onUnhandledTopic?(topic) }
     }
 
     /// Handles a WebSocket close/failure, honoring WS close 1008 (`policyViolation`) admission rejections
@@ -1425,6 +1431,8 @@ final class LiveConnection {
     /// Main-conversation display copies are sent only to clients that deduplicate their aggregate views.
     nonisolated static let approvalMirrorsFeature = "approval_mirrors"
 
+    private static let deviceRelayFrameTypes: Set<String> = ["device_relay_call", "device_relay_cancel"]
+
     func send(_ object: [String: Any]) {
         if let local {
             local.receive(object)
@@ -1434,6 +1442,11 @@ final class LiveConnection {
               let data = try? JSONSerialization.data(withJSONObject: object),
               let s = String(data: data, encoding: .utf8) else { return }
         task.send(.string(s)) { _ in }
+    }
+
+    func sendDeviceRelayData(_ data: Data) {
+        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        send(object)
     }
 
     func send<T: Encodable>(encodable: T) {

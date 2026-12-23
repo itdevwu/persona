@@ -278,9 +278,6 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthTell) {
 		out = append(out, assistantwire.CapabilityHealthTell)
 	}
-	if h.defaultManagerNames(assistantwire.CapabilityQuickActions) {
-		out = append(out, assistantwire.CapabilityQuickActions)
-	}
 	if h.defaultManagerNames(assistantwire.CapabilityHealthStrength) {
 		out = append(out, assistantwire.CapabilityHealthStrength)
 	}
@@ -290,7 +287,7 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthIntake) {
 		out = append(out, assistantwire.CapabilityHealthIntake)
 	}
-	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels} {
+	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityQuickActions} {
 		if h.defaultManagerNames(capability) {
 			out = append(out, capability)
 		}

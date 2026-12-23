@@ -28,20 +28,54 @@ const (
 )
 
 var (
+	cursorAboutTextRE   = lazyre.New(`(?i)^(subscription tier|user email|cli version)(?:[ \t]*:[ \t]*|[ \t]+|$)(.*)$`)
 	cursorPanelHeaderRE = lazyre.New(`(?i)\bUsage\s*[•·|-]\s*([A-Za-z0-9][A-Za-z0-9 +._-]{0,31})`)
 	cursorPanelResetsRE = lazyre.New(`(?i)\bResets\s+([A-Za-z]{3,9}\s+\d{1,2}(?:,\s*\d{4})?|\d{4}-\d{2}-\d{2}(?:T[0-9:.+-]+Z?)?)`)
 	cursorPanelRowRE    = lazyre.New(`(?i)(?:^|[\s│┃|])(Included|Auto|API)\s*:?\s+([0-9]+(?:\.[0-9]+)?)%\s*(used|remaining)\b`)
-	cursorAuthDeniedRE  = lazyre.New(`(?i)\b(401|403)\b|not (logged|signed) in|signed out|cursor-agent login|authentication (failed|required)|unauthorized|please log in`)
-	cursorOSCESCRE      = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
-	cursorCSIPosRE      = lazyre.New(`\x1b\[(?:\d+(?:;\d+)*[Hf]|\d*E)`)
-	cursorCSIESCRE      = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+	cursorPanelSpendRE  = lazyre.New(`(?i)\b(current|previous)\s+billing\s+period[\s:│┃|]*(?:personal\s+spend[\s:│┃|]*)?\$\s*[0-9]+(?:,[0-9]{3})*\.[0-9]{2}\b`)
+	cursorAuthPromptRE  = lazyre.New(`(?i)\b(?:press any key|signing in with (?:the |your )?browser|` +
+		`please (?:log|sign) in|not (?:logged in|signed in|authenticated)|signed out|cursor-agent login|` +
+		`(?:authentication|login|sign-in) (?:failed|required)|unauthorized|(?:log|sign) in to cursor|` +
+		`(?:http(?: error)?|status(?: code)?)\s*:?\s*(?:401|403)|403 forbidden)\b|` +
+		`"(?:status(?:_?code)?|http_?status|code)"\s*:\s*(?:401|403|"401"|"403")\s*[,}]`)
+	cursorComposerRE = lazyre.New(`(?i)\bplan,\s+search,\s+build\s+anything\b`)
+	cursorOSCESCRE   = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	cursorSGRRE      = lazyre.New(`\x1b\[[0-9;:?]*m`)
+	cursorCSIPosRE   = lazyre.New(`\x1b\[(?:\d+(?:;\d+)*[Hf]|\d*E)`)
+	cursorCSIESCRE   = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 )
+
+// CursorUsagePanelStatus describes the outcome of interpreting Cursor's usage output.
+type CursorUsagePanelStatus struct {
+	code string
+}
+
+var (
+	CursorUsagePanelIncomplete         = CursorUsagePanelStatus{code: "incomplete"}
+	CursorUsagePanelParsed             = CursorUsagePanelStatus{code: "parsed"}
+	CursorUsagePanelAuthRequired       = CursorUsagePanelStatus{code: "auth_required"}
+	CursorUsagePanelNoSupportedWindows = CursorUsagePanelStatus{code: "no_supported_windows"}
+)
+
+// String returns the status code.
+func (s CursorUsagePanelStatus) String() string { return s.code }
+
+// Valid reports whether s is a known Cursor usage panel status.
+func (s CursorUsagePanelStatus) Valid() bool {
+	switch s {
+	case CursorUsagePanelIncomplete, CursorUsagePanelParsed, CursorUsagePanelAuthRequired, CursorUsagePanelNoSupportedWindows:
+		return true
+	default:
+		return false
+	}
+}
 
 // CursorAbout holds non-secret identity and plan metadata returned by `cursor-agent about`.
 type CursorAbout struct {
-	tier       string
-	email      string
-	cliVersion string
+	tier        string
+	email       string
+	cliVersion  string
+	hasIdentity bool
 }
 
 // Tier returns the parsed Cursor subscription tier.
@@ -58,7 +92,9 @@ func (a CursorAbout) CLIVersion() string { return a.cliVersion }
 func CleanCursorTerminalOutput(raw []byte) string {
 	s := string(raw)
 	s = cursorOSCESCRE.ReplaceAllString(s, " ")
-	// Preserve row boundaries when Ink TUI repositions the cursor instead of emitting newlines.
+	// SGR can style a single character inside a word, such as the cursor on the composer's first letter.
+	s = cursorSGRRE.ReplaceAllString(s, "")
+	// Keep text separated when Ink TUI positions the cursor instead of emitting newlines.
 	s = cursorCSIPosRE.ReplaceAllString(s, " ")
 	s = cursorCSIESCRE.ReplaceAllString(s, " ")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
@@ -73,6 +109,45 @@ func CleanCursorTerminalOutput(raw []byte) string {
 	return b.String()
 }
 
+func hasCursorAuthPrompt(cleaned string) bool {
+	return cursorAuthPromptRE.MatchString(strings.Join(strings.Fields(cleaned), " "))
+}
+
+// HasCursorAuthPromptOutput reports whether Cursor is asking for sign-in or has denied authentication.
+func HasCursorAuthPromptOutput(raw []byte) bool {
+	return hasCursorAuthPrompt(CleanCursorTerminalOutput(raw))
+}
+
+// HasCursorInteractiveReadyOutput reports whether Cursor has drawn its interactive composer.
+func HasCursorInteractiveReadyOutput(raw []byte) bool {
+	cleaned := CleanCursorTerminalOutput(raw)
+	return cursorComposerRE.MatchString(cleaned) && !hasCursorAuthPrompt(cleaned) && !hasCursorLoginPromptPrefix(cleaned)
+}
+
+func hasCursorLoginPromptPrefix(cleaned string) bool {
+	// "press any key" contains only one 'p', so its unfinished prefix can only start at the last one.
+	text := strings.ToLower(strings.Join(strings.Fields(cleaned), " "))
+	start := strings.LastIndexByte(text, 'p')
+	if start < 0 {
+		return false
+	}
+	suffix := text[start:]
+	if len(suffix) < len("press") || !strings.HasPrefix("press any key", suffix) {
+		return false
+	}
+	previous, _ := utf8.DecodeLastRuneInString(text[:start])
+	return !unicode.IsLetter(previous) && !unicode.IsNumber(previous) && previous != '_'
+}
+
+// HasCursorAboutUnauthenticated reports whether about explicitly lacks a signed-in account.
+func HasCursorAboutUnauthenticated(raw []byte) bool {
+	about, ok := ParseCursorAbout(raw)
+	if ok && (about.email != "" || about.tier != "") {
+		return false
+	}
+	return (ok && about.hasIdentity) || HasCursorAuthPromptOutput(raw)
+}
+
 // ParseCursorAbout parses either `cursor-agent about --format json` or plain-text `cursor-agent about`
 // output, extracting subscription tier and user email without reading any credential files.
 func ParseCursorAbout(data []byte) (CursorAbout, bool) {
@@ -83,47 +158,61 @@ func ParseCursorAbout(data []byte) (CursorAbout, bool) {
 	// JSON format (`cursor-agent about --format json`).
 	if start := strings.IndexByte(cleaned, '{'); start >= 0 {
 		if end := strings.LastIndexByte(cleaned, '}'); end > start {
-			var doc struct {
-				CLIVersion       string `json:"cliVersion"`
-				SubscriptionTier string `json:"subscriptionTier"`
-				UserEmail        string `json:"userEmail"`
-			}
-			if json.Unmarshal([]byte(cleaned[start:end+1]), &doc) == nil {
-				out := CursorAbout{
-					tier:       CleanText(doc.SubscriptionTier, 64),
-					email:      CleanText(doc.UserEmail, 128),
-					cliVersion: CleanText(doc.CLIVersion, 64),
-				}
-				if out.tier != "" || out.email != "" || out.cliVersion != "" {
-					return out, true
-				}
+			if about, ok := decodeCursorAboutJSON([]byte(cleaned[start : end+1])); ok {
+				return about, true
 			}
 		}
 	}
 	// Plain-text fallback (`cursor-agent about`).
 	var out CursorAbout
+	var hasTier, hasEmail bool
 	for _, line := range strings.Split(cleaned, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
+		field := cursorAboutTextRE.FindStringSubmatch(strings.TrimSpace(line))
+		if field == nil {
 			continue
 		}
-		lower := strings.ToLower(trimmed)
-		switch {
-		case strings.HasPrefix(lower, "subscription tier"):
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed[len("subscription tier"):], ":"))
-			out.tier = CleanText(val, 64)
-		case strings.HasPrefix(lower, "user email"):
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed[len("user email"):], ":"))
-			out.email = CleanText(val, 128)
-		case strings.HasPrefix(lower, "cli version"):
-			val := strings.TrimSpace(strings.TrimPrefix(trimmed[len("cli version"):], ":"))
-			out.cliVersion = CleanText(val, 64)
+		switch strings.ToLower(field[1]) {
+		case "subscription tier":
+			hasTier = true
+			out.tier = CleanText(field[2], 64)
+		case "user email":
+			hasEmail = true
+			out.email = CleanText(field[2], 128)
+		case "cli version":
+			out.cliVersion = CleanText(field[2], 64)
 		}
 	}
-	if out.tier == "" && out.email == "" && out.cliVersion == "" {
+	if strings.EqualFold(out.tier, "null") {
+		out.tier = ""
+	}
+	if strings.EqualFold(out.email, "null") {
+		out.email = ""
+	}
+	out.hasIdentity = hasTier && hasEmail
+	return out, out != (CursorAbout{})
+}
+
+func decodeCursorAboutJSON(body []byte) (CursorAbout, bool) {
+	var doc struct {
+		CLIVersion       string          `json:"cliVersion"`
+		SubscriptionTier json.RawMessage `json:"subscriptionTier"`
+		UserEmail        json.RawMessage `json:"userEmail"`
+	}
+	if json.Unmarshal(body, &doc) != nil {
 		return CursorAbout{}, false
 	}
-	return out, true
+	var tier, email string
+	if doc.SubscriptionTier != nil && json.Unmarshal(doc.SubscriptionTier, &tier) != nil ||
+		doc.UserEmail != nil && json.Unmarshal(doc.UserEmail, &email) != nil {
+		return CursorAbout{}, false
+	}
+	about := CursorAbout{
+		tier:        CleanText(tier, 64),
+		email:       CleanText(email, 128),
+		cliVersion:  CleanText(doc.CLIVersion, 64),
+		hasIdentity: doc.SubscriptionTier != nil && doc.UserEmail != nil,
+	}
+	return about, about != (CursorAbout{})
 }
 
 // CursorAccountName formats the display title for a Cursor subscription plan (for example "Cursor Ultra").
@@ -192,15 +281,12 @@ func ParseCursorResetDate(s string, now time.Time) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// HasCursorUsagePanelOutput reports whether raw PTY output already contains a complete Cursor
-// `/usage` panel (at least one Included/Auto/API percentage row and either the footer or reset line).
+// HasCursorUsagePanelOutput reports whether raw PTY output contains a rendered Cursor `/usage`
+// panel with percentage rows or billing-period spend.
 func HasCursorUsagePanelOutput(raw []byte) bool {
 	cleaned := CleanCursorTerminalOutput(raw)
-	if cleaned == "" {
-		return false
-	}
 	if !cursorPanelRowRE.MatchString(cleaned) {
-		return false
+		return !hasCursorAuthPrompt(cleaned) && hasCursorSpendPanel(cleaned)
 	}
 	lower := strings.ToLower(cleaned)
 	return strings.Contains(lower, "esc to close") ||
@@ -209,15 +295,43 @@ func HasCursorUsagePanelOutput(raw []byte) bool {
 		cursorPanelResetsRE.MatchString(cleaned)
 }
 
+func hasCursorSpendPanel(cleaned string) bool {
+	lower := strings.ToLower(strings.Join(strings.Fields(cleaned), " "))
+	if !strings.Contains(lower, "personal spend") ||
+		!(strings.Contains(lower, "esc to close") || strings.Contains(lower, "view in dashboard")) {
+		return false
+	}
+	var current, previous bool
+	for _, row := range cursorPanelSpendRE.FindAllStringSubmatch(cleaned, -1) {
+		current = current || strings.EqualFold(row[1], "current")
+		previous = previous || strings.EqualFold(row[1], "previous")
+	}
+	// If both periods are shown, wait for both amounts, even if the footer is already visible.
+	return (current || previous) &&
+		(current || !strings.Contains(lower, "current billing period")) &&
+		(previous || !strings.Contains(lower, "previous billing period"))
+}
+
 // ParseCursorUsagePanel parses the rendered output of Cursor CLI's interactive `/usage` panel
 // into a Persona UsageAccount. It returns false when auth failed or no live usage windows exist.
 func ParseCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.UsageAccount, bool) {
+	acct, status := ClassifyCursorUsagePanel(raw, about, now)
+	return acct, status == CursorUsagePanelParsed
+}
+
+// ClassifyCursorUsagePanel distinguishes quota windows, sign-in prompts, and spend-only panels.
+func ClassifyCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.UsageAccount, CursorUsagePanelStatus) {
 	cleaned := CleanCursorTerminalOutput(raw)
-	if cleaned == "" {
-		return proto.UsageAccount{}, false
-	}
-	if cursorAuthDeniedRE.MatchString(cleaned) && !cursorPanelRowRE.MatchString(cleaned) {
-		return proto.UsageAccount{}, false
+	rows := cursorPanelRowRE.FindAllStringSubmatch(cleaned, -1)
+	if len(rows) == 0 {
+		switch {
+		case hasCursorAuthPrompt(cleaned):
+			return proto.UsageAccount{}, CursorUsagePanelAuthRequired
+		case hasCursorSpendPanel(cleaned):
+			return proto.UsageAccount{}, CursorUsagePanelNoSupportedWindows
+		default:
+			return proto.UsageAccount{}, CursorUsagePanelIncomplete
+		}
 	}
 
 	plan := CleanText(about.tier, 64)
@@ -240,7 +354,7 @@ func ParseCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.
 	}
 	seen := map[string]bool{}
 	var buckets []bucket
-	for _, m := range cursorPanelRowRE.FindAllStringSubmatch(cleaned, -1) {
+	for _, m := range rows {
 		pct, err := strconv.ParseFloat(m[2], 64)
 		if err != nil {
 			continue
@@ -268,7 +382,7 @@ func ParseCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.
 		buckets = append(buckets, bucket{model: model, used: used})
 	}
 	if len(buckets) == 0 {
-		return proto.UsageAccount{}, false
+		return proto.UsageAccount{}, CursorUsagePanelIncomplete
 	}
 
 	wins := make([]proto.UsageWindow, 0, len(buckets))
@@ -287,7 +401,7 @@ func ParseCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.
 	}
 	wins = LiveWindows(wins, now)
 	if len(wins) == 0 {
-		return proto.UsageAccount{}, false
+		return proto.UsageAccount{}, CursorUsagePanelIncomplete
 	}
 	sort.SliceStable(wins, func(i, j int) bool {
 		if wins[i].WindowMinutes != wins[j].WindowMinutes {
@@ -303,7 +417,7 @@ func ParseCursorUsagePanel(raw []byte, about CursorAbout, now time.Time) (proto.
 		AccountLabel: CleanText(about.email, 128),
 		Windows:      wins,
 		SampledAt:    now.UTC(),
-	}, true
+	}, CursorUsagePanelParsed
 }
 
 // ShouldProbeCursor is the refresh debounce state machine for the local Cursor CLI probe:

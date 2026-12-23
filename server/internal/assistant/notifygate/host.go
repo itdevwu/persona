@@ -41,9 +41,9 @@ type Host interface {
 	// OwnerSubscribedExternalWatch says whether session on machine is running a live wake of an owner-created
 	// external watch at now.
 	OwnerSubscribedExternalWatch(ctx context.Context, machine, session string, now time.Time) bool
-	// QuoteConsumed says whether the owner quote with this token already authorized a notification within the
-	// quotes' age at now. The used-up quotes stay in the root, on the notifications book.
-	QuoteConsumed(ctx context.Context, token string, now time.Time) bool
+	// Quotes is the one book of the owner requests that rang or are about to. It outlives the gate, which is made on
+	// each use, so the root's notifications book holds it.
+	Quotes() *Quotes
 	// Schedule is the assistant's schedule: its tasks, live rounds and run history.
 	Schedule() *schedule.Component
 	// TaskOrigin is the scheduled task conversation session was opened for, when it was recorded on machine (or
@@ -53,7 +53,7 @@ type Host interface {
 	Tracks(ctx context.Context) []Track
 }
 
-// Component is the gate. It holds no state of its own, so the root makes one on each use.
+// Component is the gate. It holds no state of its own (Quotes is the Host's), so the root makes one on each use.
 type Component struct {
 	host Host
 	// quiet is the low-distraction switch's override for tests, which the root's Service holds.
@@ -63,6 +63,16 @@ type Component struct {
 	scheduledCard, ownerAskedCard string
 	// runLead is how far a scheduled run may start after now and still count as under way in its conversation.
 	runLead time.Duration
+	// reserving, set by Reserving, is where this gate's one decision holds the owner quote it rings on.
+	reserving *Reservation
+}
+
+// Reserving is the gate for one call about to notify: the owner quote its decision rings on is held in the same step
+// that checks it. The caller defers Decision.Quote.Release and calls Use once the notice went out.
+func (c *Component) Reserving() *Component {
+	r := *c
+	r.reserving = &Reservation{c: c}
+	return &r
 }
 
 // New is the gate on h. quiet is the low-distraction switch's override for tests, which must not be nil (the root

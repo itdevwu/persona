@@ -25,7 +25,8 @@ import (
 
 // Host is what the kept messages take from the rest of the assistant: the platform's base and routes, the hub and the
 // computers as their ports, and what they ask of the other parts, each one narrow question (docs/server/architecture.md
-// "The assistant root package"). The root's undelivered_wire.go implements it.
+// "The assistant root package"). The root's relay_later.go supplies the narrow ports; kernel/assembly implements the
+// Host and registers the routes and loop.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -75,8 +76,8 @@ type Host interface {
 	WithOwnerRelayLater(ctx context.Context, machine string, sid string, clientMsgID string, p map[string]any, allowNewCarry bool) (func(bool), error)
 }
 
-// Component is the kept owner messages: the book a Service gets at their first use (the root's
-// undelivered_wire.go).
+// Component is the kept owner messages: the book a Service gets at their first use through the root's
+// keptMessages entry (relay_later.go), constructed by kernel/assembly.
 type Component struct {
 	host        Host
 	undelivered undeliveredBook

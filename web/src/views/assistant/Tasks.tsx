@@ -168,8 +168,8 @@ export function useTodo(id: string | undefined, manager?: string): Todo | undefi
 export const statusOf = entryStatus;
 
 /** The task's state as an agent state, for its dot and tone. `starting`: a not-started task's Agent is being started
- *  (startInFlight); one nobody dispatched is still, as on the To-dos page (#7552). */
-function dotState(st: TodoStatus, starting = true): AgentState {
+ *  (startInFlight); one nobody dispatched is still, as on the To-dos page (#7552), and so is one nobody says it of. */
+function dotState(st: TodoStatus, starting = false): AgentState {
   return st === "needs_you" || st === "interrupted" ? "needs_you" : st === "usage_limit" ? "idle" : st === "working" || st === "waiting" || (st === "not_started" && starting) ? "working" : st === "unread" ? "unread" : st === "follow_up" ? "idle" : "offline"; // done, failed, not started
 }
 

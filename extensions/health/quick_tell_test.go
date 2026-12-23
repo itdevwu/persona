@@ -22,12 +22,12 @@ const (
 type quickTellRecordHost struct {
 	mu      sync.Mutex
 	seq     map[string]int64
-	records map[string]map[string]wire.Record
+	records map[string]map[string]wire.StorageRecord
 	nextReq int64
 }
 
 func newQuickTellRecordHost() *quickTellRecordHost {
-	return &quickTellRecordHost{seq: map[string]int64{}, records: map[string]map[string]wire.Record{}}
+	return &quickTellRecordHost{seq: map[string]int64{}, records: map[string]map[string]wire.StorageRecord{}}
 }
 
 func (h *quickTellRecordHost) get(raw json.RawMessage) (any, error) {
@@ -79,13 +79,13 @@ func (h *quickTellRecordHost) commit(raw json.RawMessage) (any, error) {
 			continue
 		}
 		if h.records[op.Collection] == nil {
-			h.records[op.Collection] = map[string]wire.Record{}
+			h.records[op.Collection] = map[string]wire.StorageRecord{}
 		}
 		h.seq[op.Collection]++
 		seq := h.seq[op.Collection]
 		switch op.Op {
 		case "put":
-			record := wire.Record{Key: op.Key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq)}
+			record := wire.StorageRecord{Key: op.Key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq)}
 			if op.SortKeyB64 != nil {
 				record.SortKeyB64 = *op.SortKeyB64
 			}

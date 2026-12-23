@@ -10,7 +10,7 @@ vi.hoisted(() => {
   const g = globalThis as unknown as { localStorage: Pick<Storage, "getItem" | "setItem" | "removeItem"> };
   g.localStorage = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v), removeItem: (k: string) => void kept.delete(k) };
 });
-import { getState } from "../../lib/store";
+import { getState, refresh } from "../../lib/store";
 import { AddComputer } from "./AddComputer";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -322,6 +322,66 @@ describe("AddComputer", () => {
     expect(document.querySelector<HTMLAnchorElement>('a[href$="persona-link-install.md"]')).toBeTruthy();
     expect(text()).toContain("需要自行从源码编译");
     expect(text()).not.toContain("curl");
+  });
+
+  it("names a second computer of the same system clear of the ones the list has (pending, online or offline)", async () => {
+    const pending = { id: "waiting", name: "我的 Mac", online: false, trust: "pending" as const };
+    const online = { id: "on", name: "我的 Mac 2", online: true };
+    const offline = { id: "off", name: " 我的 Mac 3 ", online: false };
+    Object.assign(getState(), { machines: [pending, online, offline] });
+    try {
+      await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+      await flush();
+      expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac 4");
+      await click("下一步");
+      expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "我的 Mac 4", os: "mac" } } });
+
+      // a computer already added as "我的 Mac": the next default is the free number, never the same name again
+      Object.assign(getState(), { machines: [{ id: "done", name: "我的 Mac", online: true }] });
+      await act(async () => root.render(<AddComputer open={false} onClose={() => {}} />));
+      await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+      await flush();
+      expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac 2");
+      await click("下一步");
+      expect(posts[1]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "我的 Mac 2", os: "mac" } } });
+    } finally {
+      Object.assign(getState(), { machines: [] });
+    }
+  });
+
+  it("numbers a switch to another system's default clear of that system's computers", async () => {
+    Object.assign(getState(), { machines: [{ id: "l", name: "我的 Linux 电脑", online: true }] });
+    try {
+      await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+      await flush();
+      await click("Linux");
+      expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Linux 电脑 2");
+      await click("Mac");
+      expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac");
+    } finally {
+      Object.assign(getState(), { machines: [] });
+    }
+  });
+
+  it("follows the latest machines list until the user renames, and never overwrites their own name", async () => {
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    await flush();
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac");
+    // the hub's list gains a computer of the same default name while the dialog is open: the default moves on
+    machine = { id: "mine", name: "我的 Mac", online: false, trust: "pending" };
+    await act(async () => { await refresh(); });
+    await flush();
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac 2");
+
+    await setCustomNameOpen(true);
+    await type("办公室主机");
+    machine = { id: "mine", name: "我的 Mac 2", online: true };
+    await act(async () => { await refresh(); });
+    await flush();
+    expect(document.querySelector("input")?.value).toBe("办公室主机");
+
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "办公室主机", os: "mac" } } });
   });
 
   it("says in words why the hub refused", async () => {

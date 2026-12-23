@@ -44,9 +44,20 @@ export function blockReason(kind: string): string {
   }
 }
 
-/** True when a native launcher's health record is the neutral not_logged_in state (not a fault or block). */
-export function isLauncherNotLoggedIn(l: Pick<Launcher, "health"> | undefined): boolean {
-  return l?.health?.state === NOT_LOGGED_IN;
+/** True when a native launcher is explicitly reported as not signed in (structured auth_status or health.state).
+ *  Older hubs and unknown states omit both fields and return false (fail-open). */
+export function isLauncherNotLoggedIn(l: Pick<Launcher, "health" | "auth_status"> | undefined): boolean {
+  return l?.auth_status === NOT_LOGGED_IN || l?.health?.state === NOT_LOGGED_IN;
+}
+
+/** True when an unavailable launcher entry is explicitly unavailable because its native sign-in is missing. */
+export function isUnavailableNotLoggedIn(u: { auth_status?: string; code?: string } | undefined): boolean {
+  return u?.auth_status === NOT_LOGGED_IN || u?.code === NOT_LOGGED_IN;
+}
+
+/** True when a launcher cannot be chosen now (blocked health record or explicit signed-out state). */
+function isLauncherUnusable(l: Pick<Launcher, "health" | "auth_status"> | undefined): boolean {
+  return Boolean(launcherBlock(l)) || isLauncherNotLoggedIn(l);
 }
 
 /** Why "New agent" grays the launcher out on the computer its list is for; null when it can be picked (never checked,
@@ -71,8 +82,8 @@ export function launcherBlock(l: Pick<Launcher, "health"> | undefined): Launcher
  *  shown, rather than nothing to start with. */
 export function initialLauncher(saved: string | null | undefined, launchers: Launcher[]): string {
   const last = saved ? launchers.find((l) => l.name === saved) : undefined;
-  if (last && !launcherBlock(last)) return last.name;
-  const usable = launchers.find((l) => !launcherBlock(l));
+  if (last && !isLauncherUnusable(last)) return last.name;
+  const usable = launchers.find((l) => !isLauncherUnusable(l));
   if (usable) return usable.name;
   return last?.name ?? launchers[0]?.name ?? "";
 }
@@ -80,5 +91,5 @@ export function initialLauncher(saved: string | null | undefined, launchers: Lau
 /** The launchers in order for a plain menu ("Run agent here"): the ones that can start first, then the grayed-out ones,
  *  each group as the hub listed it. */
 export function usableFirst(launchers: Launcher[]): Launcher[] {
-  return [...launchers.filter((l) => !launcherBlock(l)), ...launchers.filter((l) => launcherBlock(l))];
+  return [...launchers.filter((l) => !isLauncherUnusable(l)), ...launchers.filter((l) => isLauncherUnusable(l))];
 }

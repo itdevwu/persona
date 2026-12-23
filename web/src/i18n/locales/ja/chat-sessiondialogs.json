@@ -3,6 +3,7 @@
   "permission_workspace_detail": "アクセスはワークスペースに制限され、一部の操作には承認が必要です。",
   "permission_unknown": "権限は未確認です",
   "permission_unavailable": "このセッションでは権限を変更できません。",
+  "permission_next_turn": "次のターンから適用されます。現在の返信は中断されません。",
   "permission_retry": "もう一度選択して再試行",
   "permission_checking": "確認待ち：{target}",
   "permission_wait": "現在は{current}です。このターンの後に{target}に切り替わります。",

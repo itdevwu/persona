@@ -11,13 +11,21 @@ export function launchedTaskID(text: string): string | undefined {
   return undefined;
 }
 
+// What each result launched, kept with the item: a chat asks again for all of its results on every item that comes in.
+const launches = new WeakMap<Item, string | null>();
+export function launchedBy(it: Item): string | undefined {
+  let task = launches.get(it);
+  if (task === undefined) launches.set(it, task = launchedTaskID(it.text ?? "") ?? null);
+  return task ?? undefined;
+}
+
 /** Pure association for paging/cache code; importing it does not load task presentation or localization. */
 export function taskCalls(items: Item[]): Map<string, string> {
   const byTask = new Map<string, string>();
   for (const it of items) {
     const call = it.tool_use_id || it.task?.tool_use_id;
     if (!call) continue;
-    const task = it.task?.task_id || (it.kind === "tool_result" ? launchedTaskID(it.text ?? "") : undefined);
+    const task = it.task?.task_id || (it.kind === "tool_result" ? launchedBy(it) : undefined);
     if (task) byTask.set(task, call);
   }
   const calls = new Map<string, string>();

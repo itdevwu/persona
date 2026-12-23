@@ -7,7 +7,7 @@ import { formatDate, t } from "../i18n";
 import type { Item, LoopInfo, Subagent, TaskNote } from "./types";
 import type { Step } from "./turns";
 import type { AgentStatus } from "./work-groups";
-import { launchedTaskID } from "./task-association";
+import { launchedBy } from "./task-association";
 export { attachedAgentNotices } from "./task-association";
 
 /** The id a nested subagent's card stands under among an exchange's steps (`withNestedSubagents`). */
@@ -47,7 +47,7 @@ export function buildTaskIndex(items: Item[]): TaskIndex {
   for (const it of items) {
     if (it.kind === "tool_use" && it.tool_use_id) uses.set(it.tool_use_id, it);
     if (it.kind === "tool_result" && it.tool_use_id) {
-      const id = launchedTaskID(it.text ?? "");
+      const id = launchedBy(it);
       if (id) {
         byTask.set(id, it.tool_use_id);
         x.started.add(it.tool_use_id);

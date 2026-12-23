@@ -402,6 +402,21 @@ func TestAcceptanceReloadedAsks(t *testing.T) {
 	f := newFakeHub()
 	f.settings = &Settings{Timezone: "Asia/Shanghai"}
 	st := &memStore{}
+	// Stored before the service starts, as after a restart (since #39257 its first work count reads the book).
+	asked := time.Now().UTC().Add(-5 * time.Minute)
+	stored := map[string]*acceptAsk{
+		"todo_nil":   nil,
+		"todo_claim": {Earlier: []string{"om_old"}},
+		"todo_wait":  {MachineID: "box", SessionID: "s1", Changed: "登录页不崩了", How: "横屏打开登录页", AskedAt: asked},
+		"todo_card":  {MessageID: "om_c", Messages: []string{"om_c"}, Changed: "改了", AskedAt: asked.Add(-time.Hour)},
+	}
+	if err := st.PutSetting(ctx, acceptanceKey, stored); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := st.Raw(acceptanceKey)
+	if !strings.Contains(string(raw), `"todo_nil":null`) {
+		t.Fatalf("the null entry was not stored: %s", raw)
+	}
 	s := newServiceOn(t, f, st)
 	s.ownerVerifiesAll = true
 	f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
@@ -418,21 +433,6 @@ func TestAcceptanceReloadedAsks(t *testing.T) {
 		s.todos.todos[id] = &Todo{ID: id, Title: "修登录崩溃", Origin: "conv1"}
 	}
 	s.todos.mu.Unlock()
-	asked := time.Now().UTC().Add(-5 * time.Minute)
-	stored := map[string]*acceptAsk{
-		"todo_nil":   nil,
-		"todo_claim": {Earlier: []string{"om_old"}},
-		"todo_wait":  {MachineID: "box", SessionID: "s1", Changed: "登录页不崩了", How: "横屏打开登录页", AskedAt: asked},
-		"todo_card":  {MessageID: "om_c", Messages: []string{"om_c"}, Changed: "改了", AskedAt: asked.Add(-time.Hour)},
-	}
-	if err := st.PutSetting(ctx, acceptanceKey, stored); err != nil {
-		t.Fatal(err)
-	}
-	raw, _ := st.Raw(acceptanceKey)
-	if !strings.Contains(string(raw), `"todo_nil":null`) {
-		t.Fatalf("the null entry was not stored: %s", raw)
-	}
-	// The first look loads the book.
 	if rows := s.awaitingAcceptance(ctx); len(rows) != 2 || rows[0].todo != "todo_card" || rows[1].todo != "todo_wait" {
 		t.Fatalf("board after the load: %+v", rows)
 	}

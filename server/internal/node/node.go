@@ -318,8 +318,8 @@ type Node struct {
 	spare               *assistantProc                    // warm process waiting for the next new conversation
 
 	lastList         string                     // serialized last sessions.changed payload
-	sessionProbeList []proto.Session            // latest complete visible list, for sessions.exists
-	sessionProbeAt   time.Time                  // when sessionProbeList finished building
+	sessionProbeList []proto.Session            // immutable visible rows, for stop vetoes only while incomplete
+	sessionProbeAt   time.Time                  // zero until a complete inventory replaces all rows
 	searchMu         sync.Mutex                 // one sessions.search scan per node at a time (sessions_search.go)
 	searchActive     *searchSlot                // the scan a new call cancels and replaces
 	gateClosedSince  time.Time                  // when sessionListingPending was armed on this connection

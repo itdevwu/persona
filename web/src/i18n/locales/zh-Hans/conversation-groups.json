@@ -33,5 +33,9 @@
   "drop_here": "把对话拖到这里",
   "move_failed": "无法移动对话：{error}",
   "save_failed": "无法保存分组：{error}",
-  "unconfirmed": "未能确认这次更改。请先查看分组，再决定是否重试。"
+  "unconfirmed": "未能确认这次更改。请先查看分组，再决定是否重试。",
+  "hold_saving": "正在保存上一次的分组改动，稍等一下。",
+  "hold_loading": "还没读到最新的分组，请稍后再试。",
+  "hold_changed": "分组刚刚有变化，请再试一次。",
+  "hold_task": "定时任务的对话不能放进分组。"
 }

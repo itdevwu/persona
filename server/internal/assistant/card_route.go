@@ -311,7 +311,7 @@ func (s *Service) routeDispatchedCard(ix proto.Interaction) bool {
 	ctx, cancel := context.WithTimeout(context.Background(), askOwnerLookup)
 	defer cancel()
 	dispatch, ownerOnly := s.dispatchForCard(ctx, ix)
-	if ownerOnly || dispatch != "" && s.agentCardsToOwner(ctx) {
+	if ownerOnly || dispatch != "" && s.agentCardsToOwner(ctx) && !cardpolicy.InternalQuestion(ix) { // ask_owner.go: never an ask_user
 		if !s.ownersOwnCard(ctx, ix) {
 			s.stampOwnerAgentCard(ix)
 		}

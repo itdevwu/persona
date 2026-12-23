@@ -66,7 +66,6 @@ func (s *Service) Run(ctx context.Context) {
 	go s.attentionLoop(ctx)                // the attention mode's end (attention.go)
 	go s.channelLoop(ctx)                  // the channels' runs that lost their watcher (channels.go)
 	go s.mainAutoRotateLoop(ctx)           // archiving idle main chats with a summary handoff, off by default
-	go s.autoFreshSegmentLoop(ctx)         // opt-in idle fresh_segment rotation keeping logical IDs, off by default
 	go s.viewsComp().ViewActionLoop(ctx)   // durable card reply outbox
 	go s.viewsComp().PagesLoop(ctx)        // the taps on pages and the pages' upkeep (views/pages_actions.go)
 	go s.acceptLoop(ctx)                   // "Please verify" cards that did not go out, and reminders each morning (acceptance.go)
@@ -79,7 +78,6 @@ func (s *Service) Run(ctx context.Context) {
 	go s.historyLoop(ctx)         // durable assistant history, on by default
 	go s.machineHandoffsLoop(ctx)
 	go s.interactiveTurnsLoop(ctx) // accepted app starts and Inbox handoffs
-	go s.keptMessages().Loop(ctx)  // the owner's messages that could not go in (assistant/undelivered)
 	if s.healthOn() {
 		go s.healthTell().Loop(ctx)
 	}

@@ -3,6 +3,7 @@
 // and runtime location / working directory ("About me" lives on MemoryPage).
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
+import { AssistantTimezone, useAssistantTimezone } from "../settings/AssistantTimezone";
 import { api, credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { mainRuntimeDetails, type MainExecution } from "../../lib/main-runtime";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
@@ -23,6 +24,7 @@ interface AssistantOverviewState {
   main_machine_id?: string;
   cwd?: string;
   timezone?: string;
+  timezone_picked?: boolean;
 }
 
 export interface AssistantPageProps {
@@ -71,14 +73,17 @@ function AssistantPageInner({
     [manager],
   );
 
+  const timezone = useAssistantTimezone(manager, scopedApi, setInfo);
+  const { startProfileRead } = timezone;
   const load = useCallback(() => {
     readAbort.current?.abort();
     const ac = new AbortController();
     readAbort.current = ac;
     setError("");
+    const accept = startProfileRead();
     scopedApi<AssistantOverviewState>("/assistant", { signal: ac.signal }).then(
       (r) => {
-        if (!ac.signal.aborted) setInfo(r);
+        if (!ac.signal.aborted) accept(r);
       },
       (e) => {
         if (!ac.signal.aborted && !isAbort(e)) setError(errorText(e));
@@ -92,7 +97,7 @@ function AssistantPageInner({
         if (!ac.signal.aborted) setExecution(null);
       },
     );
-  }, [scopedApi]);
+  }, [startProfileRead, scopedApi]);
 
   useEffect(() => {
     load();
@@ -195,7 +200,7 @@ function AssistantPageInner({
             {info?.cwd || "~/.persona/assistant"}
           </span>
         </Row>
-        {info?.timezone && <Row label={t("settings-assistantsettings.timezone")}>{info.timezone}</Row>}
+        {info && <AssistantTimezone profile={info} timezone={timezone} />}
       </Group>
     </>
   );

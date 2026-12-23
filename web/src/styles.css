@@ -924,11 +924,18 @@ body {
    language and script. 32px is the desktop sidebar row (macOS medium 28 + the web's larger 13px text); fingers get 44
    (touch-hit / min-h-11). */
 :root { --sidebar-row: 32px; --sidebar-row-pad: 4px; --space-indent-unit: 4px; --sidebar-indent: calc(var(--space-indent-unit) * 3); --sidebar-branch-chevron: 9px; --sidebar-branch-gap: --spacing(1.5); }
+/* A greyed menu row that explains itself (ui/atoms.tsx MenuRow): the mark and the name fade, the words under it do not. */
+.menu-why:disabled > :not(.flex-1), .menu-why:disabled > .flex-1 > :first-child { opacity: .4; }
 @utility sidebar-guide { border-color: var(--tree-guide, var(--line)); }
 @utility sidebar-indent { padding-inline-start: var(--sidebar-indent); }
 /* Align branch-scoped footer links inside an expanded direction body with direction and task titles (24px + 20px + 8px = 52px). */
 @utility sidebar-branch-start { padding-inline-start: calc(--spacing(6) + --spacing(5) + --spacing(2)); }
 @utility sidebar-row { min-height: var(--sidebar-row); padding-block: var(--sidebar-row-pad); line-height: 18px; }
+/* A row's room before its mark. In a conversation group the row's box starts later, right of the group's bar, and gives
+   that room back here, so marks and titles stay in line; what folds open under a row keeps its own place. */
+@utility sidebar-row-start { padding-inline-start: calc(--spacing(2) - var(--group-row-inset, 0px)); }
+:is(.sidebar-conversation-children, .sidebar-direction-children) { margin-inline-start: calc(0px - var(--group-row-inset, 0px)); }
+:is(.sidebar-conversation-children, .sidebar-direction-children) > * { --group-row-inset: 0px; }
 [data-conv-variant="compact"] { --sidebar-row: 26px; --sidebar-row-pad: 2px; }
 @media (pointer: coarse) {
   [data-conv-variant="compact"] { --sidebar-row: 44px; --sidebar-row-pad: 2px; }
@@ -973,7 +980,7 @@ body {
 [data-conv-indent] [data-conv-rows] { padding-inline-start: var(--conv-row-indent); }
 [data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 0))); }
 [data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }
-[data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: var(--sidebar-disclosure); }
+[data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: calc(var(--sidebar-disclosure) - var(--group-row-inset, 0px)); }
 [data-conv-indent="dot"] .sidebar-conversation-children { padding-inline-start: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children::before { inset-inline-start: calc(8px - var(--sidebar-disclosure) / 2); }
 /* The sidebar's top-level headings (#10637): Pages, Persona chats, Personal Agents and Agents each take a box this tall,

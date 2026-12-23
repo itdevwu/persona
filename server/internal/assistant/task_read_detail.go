@@ -63,6 +63,22 @@ type taskDetailRow struct {
 	ExternalRun     *assistantwire.TaskExternalRun   `json:"external_run,omitempty"`
 }
 
+// waitingCardRow is a detail row with its long parts cut as fields=list cuts them (todoListRow).
+type waitingCardRow struct {
+	taskDetailRow
+	Notes        struct{}             `json:"notes,omitzero"`
+	NotesPreview string               `json:"notes_preview,omitempty"`
+	Brief        *todoListBrief       `json:"brief,omitempty"`
+	Supervision  *todoListSupervision `json:"supervision,omitempty"`
+}
+
+// waitingCard is row's whole detail row and the short one its card carries in the list (assistantwire.WaitingCard).
+func (s *Service) waitingCard(ctx context.Context, row listedTodo) (taskDetailRow, waitingCardRow) {
+	row.Todo, row.ResultReport = s.withBrief(row.Todo), s.taskResultReport(ctx, row.Todo)
+	detail, short := taskDetailOf(row, false), row.listRow()
+	return detail, waitingCardRow{taskDetailRow: detail, NotesPreview: short.NotesPreview, Brief: short.Brief, Supervision: short.Supervision}
+}
+
 // taskStartFailureOf is t's start failure for the task page (startfailure) and the launchers suggested instead, or nil.
 func (s *Service) taskStartFailureOf(ctx context.Context, t Todo) (*startfailure.Failure, []string) {
 	if t.StartError == "" {

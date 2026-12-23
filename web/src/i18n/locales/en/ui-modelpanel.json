@@ -109,5 +109,6 @@
   "restore_launcher": "Show",
   "restore_all_launchers": "Show all hidden",
   "direct_api": "Direct API",
-  "direct_api_badge": "API"
+  "direct_api_badge": "API",
+  "not_logged_in": "Not signed in"
 }

@@ -21,12 +21,12 @@ import (
 type recordTestHub struct {
 	mu      sync.Mutex
 	seq     map[string]int64
-	records map[string]map[string]wire.Record
+	records map[string]map[string]wire.StorageRecord
 }
 
 func newRecordTestHub(t *testing.T) *RecordStore {
 	t.Helper()
-	hub := &recordTestHub{seq: map[string]int64{}, records: map[string]map[string]wire.Record{}}
+	hub := &recordTestHub{seq: map[string]int64{}, records: map[string]map[string]wire.StorageRecord{}}
 	var sdkHub *ext.Hub
 	program := ext.Program{
 		ID: "intake-record-test", Version: "1.0.0",
@@ -85,7 +85,7 @@ func (h *recordTestHub) scan(raw json.RawMessage) (any, error) {
 	type item struct {
 		key    string
 		sort   string
-		record wire.Record
+		record wire.StorageRecord
 	}
 	items := make([]item, 0)
 	for key, record := range h.records[p.Collection] {
@@ -140,7 +140,7 @@ func (h *recordTestHub) commit(raw json.RawMessage) (any, error) {
 	}
 	for _, op := range p.Ops {
 		if h.records[op.Collection] == nil {
-			h.records[op.Collection] = map[string]wire.Record{}
+			h.records[op.Collection] = map[string]wire.StorageRecord{}
 		}
 		h.seq[op.Collection]++
 		seq := h.seq[op.Collection]
@@ -153,7 +153,7 @@ func (h *recordTestHub) commit(raw json.RawMessage) (any, error) {
 			if op.DataB64 != nil {
 				data = *op.DataB64
 			}
-			h.records[op.Collection][op.Key] = wire.Record{
+			h.records[op.Collection][op.Key] = wire.StorageRecord{
 				Key: op.Key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq), SortKeyB64: sortKey, DataB64: data,
 			}
 		case "remove":

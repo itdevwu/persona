@@ -9,8 +9,11 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/gitlabhost"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	"github.com/nwverse/persona/server/internal/assistant/repomirrors"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/repositorywire"
 )
 
 const repositoriesKey = "assistant.repositories"
@@ -247,6 +250,29 @@ func (s *Service) repositoryByID(ctx context.Context, id string) (RepositoryBind
 		}
 	}
 	return RepositoryBinding{}, repositoryProblem("not_found")
+}
+
+// repoMirrors is the mirror component, made on first use for a Service a test builds as a literal too.
+func (s *Service) repoMirrors() *repomirrors.Component {
+	if c := s.repomirrorsComponent.Load(); c != nil {
+		return c
+	}
+	s.repomirrorsComponent.CompareAndSwap(nil, assembly.NewRepoMirrors(s, assembly.RepoMirrorsPorts{
+		ManagerIdentity:      s.managerIdentity,
+		MirrorSource:         s.repositoryMirrorSource,
+		WriteRepositoryError: repositoryError,
+	}))
+	return s.repomirrorsComponent.Load()
+}
+
+// repositoryMirrorSource is the bound repository and the clone URL a mirror fetches.
+func (s *Service) repositoryMirrorSource(ctx context.Context, id string) (repositorywire.Identity, string, error) {
+	binding, err := s.repositoryByID(ctx, id)
+	cloneURL := binding.CloneURL
+	if cloneURL == "" {
+		cloneURL = binding.Identity.CanonicalURL
+	}
+	return binding.Identity, cloneURL, err
 }
 
 func (s *Service) unbindRepository(ctx context.Context, id string) (string, error) {

@@ -25,6 +25,10 @@ var allowedExceptions = map[string]access{
 	"GET https://dapi.binance.com /dapi/v1/positionSide/dual":       accessRead,
 	"POST https://api.binance.com /sapi/v1/asset/transfer":          accessTransfer,
 	"POST https://fapi.binance.com /fapi/v1/leverage":               accessLeverage,
+	"GET https://fapi.binance.com /fapi/v1/openAlgoOrders":          accessRead,
+	"GET https://fapi.binance.com /fapi/v1/algoOrder":               accessRead,
+	"POST https://fapi.binance.com /fapi/v1/algoOrder":              accessOrder,
+	"DELETE https://fapi.binance.com /fapi/v1/algoOrder":            accessCancel,
 }
 
 func TestEndpointTableAllowsOnlyScopedWrites(t *testing.T) {
@@ -41,13 +45,14 @@ func TestEndpointTableAllowsOnlyScopedWrites(t *testing.T) {
 			t.Errorf("wrong access category for %s", key)
 		}
 		isOrder := strings.HasSuffix(e.Path, "/order") && (e.Path == "/api/v3/order" || e.Path == "/fapi/v1/order" || e.Path == "/dapi/v1/order")
+		isAlgoOrder := e.Host == hostUSDM && e.Path == usdmAlgoPath
 		switch e.Access {
 		case accessOrder:
-			if e.Method != "POST" || !isOrder {
+			if e.Method != "POST" || (!isOrder && !isAlgoOrder) {
 				t.Errorf("%s is marked as placing an order", key)
 			}
 		case accessCancel:
-			if e.Method != "DELETE" || !isOrder {
+			if e.Method != "DELETE" || (!isOrder && !isAlgoOrder) {
 				t.Errorf("%s is marked as cancelling an order", key)
 			}
 		case accessTransfer, accessLeverage:

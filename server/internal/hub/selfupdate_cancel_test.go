@@ -150,8 +150,7 @@ func TestDevelopmentCancelUntilAdoption(t *testing.T) {
 				setSessions(machine, proto.Session{SessionID: "working", Status: proto.StatusWorking})
 				u.idleEvery = time.Hour
 			}
-			mux := http.NewServeMux()
-			u.routes(mux)
+			mux := updateTestMux(u)
 			mux.HandleFunc("POST /test-write", func(http.ResponseWriter, *http.Request) {})
 			gate := h.auth(h.quiesceGate(mux))
 			request := func(method, path, body string, code int) *httptest.ResponseRecorder {

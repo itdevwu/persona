@@ -410,11 +410,16 @@ export function waitsLabel(todo: Todo, status: TodoStatus, wait?: WaitReason): s
 
 /** A task's state for the lists that hold to-dos rather than live Agents — the task board and the side panel's tasks
  *  (#24888): its supervisor's word first, then a parked review, else what it waits on or its own status, in the tone
- *  the trays' rows use. The trays' own rows say what their Agent is doing instead, which they read from its session. */
-export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLookup): { label: string; tone: string } {
+ *  the trays' rows use. The trays' own rows say what their Agent is doing instead, which they read from its session.
+ *  With the `plans` the page has, a task whose Agent is being started says so as those rows do, and its mark turns
+ *  (`starting`, for TaskMark); one held by a wait is not at its start yet (#39596). */
+export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLookup, plans?: Record<string, TaskPlan>): { label: string; tone: string; starting?: boolean } {
   const supervisor = todoSupervisorLabel(todo, status, lookup);
   const parked = todo.wait == null && reviewState(todo) === "parked";
   const wait = waitOf(todo, status, lookup);
+  if (plans && status === "not_started" && !parked && todo.wait == null && !(todo.kind === "concern" && acceptanceStands(todo)) && startInFlight(todo, plans)) {
+    return { label: agentRowLabel("starting"), tone: agentRowTone("starting"), starting: true };
+  }
   return supervisor || parked
     ? { label: supervisor ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
     : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
@@ -725,7 +730,7 @@ export const TaskDock = memo(function TaskDock({ conversation }: { conversation:
               }}
               className={cx(pill, st === "needs_you" ? "bg-field text-status-needs-ink" : st === "interrupted" ? "bg-field text-attention" : "bg-field text-ink hover:bg-hover")}
             >
-              <TaskMark status={st} size={8} />
+              <TaskMark status={st} size={8} starting />
               <span className="truncate">{todo.title}</span>
               {st === "needs_you" && <span className="shrink-0">{stateName("needs_you")}</span>}
               {supervisorLabel && <span className="shrink-0">{supervisorLabel}</span>}

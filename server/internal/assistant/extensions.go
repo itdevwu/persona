@@ -13,6 +13,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/exttools"
+	"github.com/nwverse/persona/server/internal/assistant/exttranscribe"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
@@ -193,6 +195,24 @@ type domainTrackKinds interface {
 	DomainTrackKindsJSON(context.Context) (json.RawMessage, error)
 }
 
+// extTranscribe makes the transcription component on the Service's current jobs and contributions. It holds no state
+// of its own, so each use makes it, also for a Service a test builds as a literal.
+func (s *Service) extTranscribe() *exttranscribe.Component {
+	return assembly.NewExtTranscribe(s, transcriptionInfoTimeout, assembly.ExtTranscribePorts{
+		Jobs:         func() *exttranscribe.Jobs { return &s.extTr },
+		Transcribers: func() exttranscribe.Transcribers { return s.trans },
+		TranscriptionTarget: func(ctx context.Context) (string, error) {
+			ref, _, err := s.transcriptionTarget(ctx)
+			return ref, err
+		},
+	})
+}
+
+// transcriptionRequest answers the manager's transcription.extension (bus.go); false for any other method.
+func (s *Service) transcriptionRequest(ctx context.Context, method string, params json.RawMessage) (any, bool, error) {
+	return s.extTranscribe().Request(ctx, method, params)
+}
+
 // SetExtensions gives the service the extensions' tools (before Run).
 func (s *Service) SetExtensions(e ExtensionTools) {
 	s.ext = e
@@ -207,7 +227,7 @@ func (s *Service) SetExtensions(e ExtensionTools) {
 	if r, ok := e.(models.LauncherSecrets); ok {
 		s.refs = r // Hand-off and storage need the original provider. Only modelsHost adapts it.
 	}
-	s.trans, _ = e.(transcribers)
+	s.trans, _ = e.(exttranscribe.Transcribers)
 	s.repoExt, _ = e.(repository.Extensions)
 	s.repoStarted = nil
 	if started, ok := e.(interface{ Started() <-chan struct{} }); ok && s.repoExt != nil {

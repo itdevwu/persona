@@ -207,6 +207,12 @@ func (m *Meter) Scan(f Path, cutoff time.Time) {
 	}
 	uf := m.Files[f.Path]
 	if uf == nil {
+		// Defer attributing a brand-new 0-byte transcript until its opening step is
+		// written so parent/cwd headers (e.g. agy subagent sender, Codex session_meta)
+		// are not latched as unresolved.
+		if f.Stat.Size() == 0 {
+			return
+		}
 		uf = m.NewAttributedFile(f, StartOffset(f.Path, f.Stat.Size(), cutoff))
 		m.Files[f.Path] = uf
 	}

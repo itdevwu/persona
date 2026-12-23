@@ -39,8 +39,7 @@ func compatibilityHub(t *testing.T) (*Hub, string, func() []string) {
 
 func postCompatibility(t *testing.T, updater *updater, body string, want int) updateView {
 	t.Helper()
-	api := http.NewServeMux()
-	updater.routes(api)
+	api := updateTestMux(updater)
 	response := httptest.NewRecorder()
 	api.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/v1/hub/update", strings.NewReader(body)))
 	var view updateView

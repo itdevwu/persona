@@ -2184,6 +2184,12 @@ func (s *Service) findPlanAssignment(ctx context.Context, todo Todo, history fun
 		}
 		if loadErr == nil {
 			i := slices.IndexFunc(p.Tasks, func(t PlanTask) bool { return t.TodoID == todo.ID })
+			if i < 0 && len(p.Tasks) == 1 {
+				t0 := p.Tasks[0]
+				if t0.TodoID == "" && t0.ReservedTodoID == "" && !t0.Skipped && !t0.PermissionDeferred && t0.PermissionConfirmation == nil && t0.ExecutionDecisionID == "" {
+					i = 0
+				}
+			}
 			sameOwner := p.Conversation == todo.Origin && (todo.Supervision == nil || todo.Supervision.Supervisor == "" || todo.Supervision.Supervisor == p.Conversation)
 			if i >= 0 && sameOwner {
 				return p, i, nil

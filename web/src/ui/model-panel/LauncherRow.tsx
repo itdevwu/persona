@@ -76,12 +76,12 @@ export function LauncherRow({
           aria-description={why || undefined}
           title={why ? `${named}: ${why}` : named}
           aria-expanded={expanded}
-          disabled={frozen || Boolean(!product && p.unavailable && p.unavailableUntil)}
+          disabled={frozen || Boolean(!product && ((p.notLoggedIn && !current) || (p.unavailable && p.unavailableUntil)))}
           onClick={onToggle}
           className={cx(
-            "relative z-[1] flex min-h-11 min-w-0 flex-1 shrink-0 items-center gap-2 rounded-control px-3 py-2 text-left outline-none transition-colors duration-150 hover:bg-hover-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent",
+            "relative z-[1] flex min-h-11 min-w-0 flex-1 shrink-0 items-center gap-2 rounded-control px-3 py-2 text-left outline-none transition-colors duration-150 enabled:hover:bg-hover-2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent disabled:cursor-not-allowed",
             why && "text-ink-3",
-            frozen && "cursor-not-allowed opacity-50",
+            (frozen || (!product && p.notLoggedIn && !current)) && "opacity-60",
           )}
         >
           <ProviderMark engine={p.engine} label={p.engineLabel} direct={p.direct} size={16} />
@@ -90,13 +90,23 @@ export function LauncherRow({
               <span className="min-w-0 truncate">{shown}</span>
               <DirectApiTag engine={p.engine} direct={p.direct} />
               {p.id !== "agy" && <AgyProfileBadge id={p.id} />}
+              {!product && p.notLoggedIn && (
+                <span data-launcher-not-logged-in="" className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 text-submeta text-ink-3">
+                  {t("ui-modelpanel.not_logged_in")}
+                </span>
+              )}
               {/* folded, why it can't take a pick is a mark and a tooltip, not a line under every such launcher (#12315) */}
-              {why && !expanded && <Icon name="info" size={12} className="shrink-0 text-ink-3" />}
+              {why && !p.notLoggedIn && !expanded && <Icon name="info" size={12} className="shrink-0 text-ink-3" />}
               {(current || p.isDefault) && <span className="shrink-0 text-submeta text-ink-3">{current ? t("ui-modelpanel.current_launcher") : t("ui-modelpanel.default_launcher")}</span>}
             </span>
             {detail && (
               <span className="block truncate text-submeta text-ink-3" title={detail}>
                 {detail}
+              </span>
+            )}
+            {!product && p.notLoggedIn && p.unavailable && p.unavailable !== t("ui-modelpanel.not_logged_in") && (
+              <span className="block truncate text-submeta text-ink-3" title={p.unavailable}>
+                {p.unavailable}
               </span>
             )}
             {!product && p.unavailableUntil && <span className="block text-submeta text-ink-3">{t("ui-modelpanel.quota_exhausted")} · {t("ui-modelpanel.quota_reset_estimate", { reset: quotaReset(p.unavailableUntil) })}</span>}

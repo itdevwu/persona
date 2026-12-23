@@ -335,14 +335,14 @@ func TestStorageAllMethodsWireContract(t *testing.T) {
 			})
 		}, delRes)
 
-	record := wire.Record{Key: "entry-1", Revision: "1", Seq: "1", SortKeyB64: "AQ==", DataB64: "eA=="}
+	record := wire.StorageRecord{Key: "entry-1", Revision: "1", Seq: "1", SortKeyB64: "AQ==", DataB64: "eA=="}
 	getRes := wire.RecordsGetResult{HighSeq: "1", Results: []wire.RecordLookup{{Key: "entry-1", Found: true, Record: &record}}, Consumed: 1}
 	check(t, "storage.records.get", getRes,
 		func() (any, error) {
 			return h.RecordsGet(ctx, wire.RecordsGetParams{Collection: "entries", Keys: []string{"entry-1"}})
 		}, getRes)
 
-	scanRes := wire.RecordsScanResult{HighSeq: "1", Records: []wire.Record{record}, HasMore: false}
+	scanRes := wire.RecordsScanResult{HighSeq: "1", Records: []wire.StorageRecord{record}, HasMore: false}
 	check(t, "storage.records.scan", scanRes,
 		func() (any, error) {
 			return h.RecordsScan(ctx, wire.RecordsScanParams{Collection: "entries", Order: "sort_asc", Limit: 32})

@@ -1,6 +1,7 @@
 // Press and hold a conversation row to move it (the owner, 2026-12-02; Arrange chats' mode and its menu entry went with
-// it). This first-screen part only notices a press on a list's rows (`data-arrange-row` on each, the handler on the
-// list); the hold, the drag, the drop and their look load with ./hold-arrange, fetched when a pointer comes over the list.
+// it). This first-screen part only notices a press on a list's rows (`data-arrange-row` or `data-group-row` on each, the
+// handler on the list); the hold, the drag, the drop and their look load with ./hold-arrange, fetched when a pointer
+// comes over the list.
 // A mouse or a pen only: a finger's long press keeps opening the row's menu, whose Move up / Move down do the same.
 import type { Session } from "../../lib/types";
 
@@ -17,9 +18,20 @@ export function preloadHoldArrange() {
  *  binds a cross-group drop to this press, before the list or the login can change. */
 export function holdArrangeDown(e: React.PointerEvent<HTMLElement>, rows: () => readonly Session[], prepareGroup?: (id: string) => ((group: string) => void) | undefined) {
   if (e.button !== 0 || (e.pointerType !== "mouse" && e.pointerType !== "pen") || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
-  const row = (e.target as Element).closest<HTMLElement>("[data-arrange-row]");
+  const row = (e.target as Element).closest<HTMLElement>("[data-arrange-row], [data-group-row]");
   if (!row || !e.currentTarget.contains(row)) return;
-  // the drag comes with the pointer over the list (preloadHoldArrange): a press before it is in stays a press
-  if (loaded) loaded.armHold(e.currentTarget, row, e.nativeEvent, rows, prepareGroup?.(row.dataset.arrangeRow!));
-  else preloadHoldArrange();
+  const list = e.currentTarget, group = prepareGroup?.((row.dataset.arrangeRow ?? row.dataset.groupRow)!);
+  const arm = (m: HoldArrange, at?: PointerEvent) => m.armHold(list, row, e.nativeEvent, rows, group, at);
+  if (loaded) return arm(loaded);
+  // The drag comes with the pointer over the list (preloadHoldArrange). Pressed before it is in, the press waits for it
+  // and goes on from where the pointer is; let go first, or with the drag never in, it stays a click (#39595).
+  let at: PointerEvent | undefined;
+  const wait = new AbortController();
+  for (const type of ["pointermove", "pointerup", "pointercancel", "dragstart"]) window.addEventListener(type, (n) => {
+    if (type === "pointermove") at = n as PointerEvent;
+    else if (type !== "dragstart") wait.abort();
+    // the browser's own drag of the row's link would take the pointer away
+    else if (group) { n.preventDefault(); n.stopPropagation(); }
+  }, { capture: true, signal: wait.signal });
+  void load().then((m) => { if (!wait.signal.aborted) { wait.abort(); arm(m, at); } }, () => wait.abort());
 }

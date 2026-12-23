@@ -15,27 +15,28 @@ import (
 
 // config is the extension's settings (persona-extension.json "configuration"); the hub fills in the defaults.
 type config struct {
-	ProxyURL            string   `json:"proxy_url"`
-	AllowExtraKeyPerms  bool     `json:"allow_extra_key_perms"`
-	AllowLeverageChange bool     `json:"allow_leverage_change"`
-	AllowUSDTTransfer   bool     `json:"allow_usdt_transfer"`
-	TradingEnabled      bool     `json:"trading_enabled"`
-	PaperTrading        bool     `json:"paper_trading"`
-	Markets             []string `json:"markets"`
-	SymbolWhitelist     []string `json:"symbol_whitelist"`
-	AutoConfirmMaxUSDT  float64  `json:"auto_confirm_max_usdt"`
-	MaxOrderUSDT        float64  `json:"max_order_usdt"`
-	MaxDailyUSDT        float64  `json:"max_daily_usdt"`
-	MaxOrdersPerDay     int      `json:"max_orders_per_day"`
-	MaxLeverage         int      `json:"max_leverage"`
-	LimitDeviationPct   float64  `json:"limit_deviation_pct"`
-	MarketOrders        bool     `json:"market_orders"`
-	MarketSlippagePct   float64  `json:"market_slippage_pct"`
-	Timezone            string   `json:"timezone"`
-	PriceMovePct        float64  `json:"price_move_pct"`
-	AlertMinUSDT        float64  `json:"alert_min_usdt"`
-	LiqWarnPct          float64  `json:"liq_warn_pct"`
-	WatchSymbols        []string `json:"watch_symbols"`
+	ProxyURL              string   `json:"proxy_url"`
+	AllowExtraKeyPerms    bool     `json:"allow_extra_key_perms"`
+	AllowLeverageChange   bool     `json:"allow_leverage_change"`
+	AllowUSDTTransfer     bool     `json:"allow_usdt_transfer"`
+	AllowProtectionOrders bool     `json:"allow_protection_orders"`
+	TradingEnabled        bool     `json:"trading_enabled"`
+	PaperTrading          bool     `json:"paper_trading"`
+	Markets               []string `json:"markets"`
+	SymbolWhitelist       []string `json:"symbol_whitelist"`
+	AutoConfirmMaxUSDT    float64  `json:"auto_confirm_max_usdt"`
+	MaxOrderUSDT          float64  `json:"max_order_usdt"`
+	MaxDailyUSDT          float64  `json:"max_daily_usdt"`
+	MaxOrdersPerDay       int      `json:"max_orders_per_day"`
+	MaxLeverage           int      `json:"max_leverage"`
+	LimitDeviationPct     float64  `json:"limit_deviation_pct"`
+	MarketOrders          bool     `json:"market_orders"`
+	MarketSlippagePct     float64  `json:"market_slippage_pct"`
+	Timezone              string   `json:"timezone"`
+	PriceMovePct          float64  `json:"price_move_pct"`
+	AlertMinUSDT          float64  `json:"alert_min_usdt"`
+	LiqWarnPct            float64  `json:"liq_warn_pct"`
+	WatchSymbols          []string `json:"watch_symbols"`
 
 	proxy    *url.URL
 	loc      *time.Location

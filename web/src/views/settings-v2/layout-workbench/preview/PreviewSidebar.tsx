@@ -56,6 +56,7 @@ import {
   sidebarRowDisplayClass,
   sidebarSpacesTriggerClass,
   tagGroupBarStyle,
+  tagGroupRowsStyle,
   treeBranchRowClass,
 } from "../../../SidebarLazyAtoms";
 import { PAGE_FOLD_HEADER_CLASS, type PageArrangement } from "../../../SidebarPageList";
@@ -931,11 +932,11 @@ export function PreviewSidebar({
                         <div data-conv-heading="" className="flex items-center gap-1 px-1 py-0.5">
                           <TagGroupCapsuleVisual label={t("settings-ui-layout.sample_tag_group_name")} open color="blue" />
                         </div>
-                        <div data-conv-rows="" className="relative flex flex-col gap-px">
-                          <span aria-hidden="true" style={tagGroupBarStyle("blue", 7)} />
+                        <div data-conv-rows="" className="relative flex flex-col gap-px" style={tagGroupRowsStyle()}>
+                          <span aria-hidden="true" style={tagGroupBarStyle("blue")} />
                           <div
                             data-preview-conv-row="tag-group"
-                            className="sidebar-row flex items-center gap-2 rounded-row px-2 text-meta text-ink-2"
+                            className="sidebar-row sidebar-row-start flex items-center gap-2 rounded-row pr-2 text-meta text-ink-2"
                           >
                             {statusSlot("idle")}
                             <span className="min-w-0 flex-1 truncate">{t("settings-ui-layout.sample_tag_group_chat")}</span>

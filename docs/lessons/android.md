@@ -743,6 +743,9 @@ Stable task-card upserts are identity hints, not newer than live to-dos by defin
 
 ## Emulators and physical devices
 
+- A completed round of launch attempts can yield no usable cold starts. Save the comparison only when a round
+  adds a measurement, or a later failure can leave device metadata where a previous report used to be (#39609).
+
 - A headless x86 emulator without KVM can finish booting long before its first visible window is drawn. Wait with a deadline for both boot completion and a focused window, then inspect the image. With emulator 37.2 / API 35 / software SwiftShader, guest `adb exec-out screencap -p` returned an all-black PNG while the launcher was visibly rendered in the host framebuffer (#2878). `adb -s <owned emulator> emu screenrecord screenshot <host output path>` captured the actual emulator display. Label this source accurately, retain the failed guest captures, and never treat a black screenshot or a Native JVM component image as emulator acceptance. This does not measure physical-device performance.
 
 - Do not cold-start with `am force-stop` / `am start -S` when testing persistent notifications. Android records a user force-stop (`ApplicationExitInfo.REASON_USER_REQUESTED`), and the next launch treats the background connection as stopped by you. The persistent service will not start until Resume is tapped on the notification. To get a fresh process only, use `adb shell run-as <package> kill -9 <pid>` (Android quickly restarts the persistent service; `am start -W` usually reports WARM).

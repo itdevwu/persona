@@ -4,8 +4,9 @@ import { canStartFreshSession, COMPACT_FEATURE, NEW_MAIN_FEATURE } from "../lib/
 import { canConvertDirectionToPin, canPinConversation, endDirectionAndPin, setConversationPinned } from "../lib/assistant-conversation-pin-actions";
 import { conversationPinsOrthogonal, isConversationPinned } from "../lib/assistant-conversation-pins";
 import { groupOf } from "../lib/conversation-group-actions";
-import { groupWriteCurrent, type GroupWriteContext } from "../lib/conversation-groups-scope";
-import type { GroupEditorSource } from "./use-sidebar-groups";
+import { groupHoldText } from "../lib/conversation-group-hold";
+import { groupWriteCurrent } from "../lib/conversation-groups-scope";
+import type { GroupEditorSource, RowGroups } from "./use-sidebar-groups";
 import { useCanDeleteConversation } from "../lib/conversation-delete";
 import { canFileSessionToDirection, useDirectionSessionsOn } from "../lib/direction-sessions-gate";
 import { useDirectionTree } from "../lib/direction-tree";
@@ -167,10 +168,8 @@ export interface ConversationRowMenuProps {
    *  chat is in (""): New group… / Move to group › / Remove from group. `onGroup`'s "" takes it out of its group. */
   groups?: readonly ConversationGroup[];
   group?: string;
-  /** Captured at menu open. The row may have been decorated or replaced before this module loads. */
-  groupSource?: {
-    action: GroupWriteContext;
-    chat: Session;
+  /** The groups as the sidebar has them now, or why this chat's cannot be changed at the moment (use-sidebar-groups.ts). */
+  groupSource?: RowGroups & {
     onChoose?: () => void;
     edit: (source: GroupEditorSource) => void;
   };
@@ -491,7 +490,7 @@ interface ConversationRowMenuBodyProps {
   hasCustomItems: boolean;
   controlledItems?: readonly MenuItem[];
   orderItems: MenuItem[];
-  groupMenu?: { groups: readonly ConversationGroup[]; group: string; choose: NonNullable<ConversationRowMenuProps["onGroup"]> };
+  groupMenu?: { groups: readonly ConversationGroup[]; group: string; /** Why nothing here can be chosen now: the items stay, greyed. */ blocked?: string; choose: NonNullable<ConversationRowMenuProps["onGroup"]> };
   menuPlacements: ResolvedSidebarConversationMenuPlacements;
   effectiveEpoch: number;
   deletingGen: number;
@@ -792,12 +791,13 @@ function conversationGroupItems(
   isMenuCurrent: () => boolean,
 ): MenuItem[] {
   if (groupMenu && !builtIn) {
+    const blocked = Boolean(groupMenu.blocked);
     const pick = (action: { kind: "new" } | { kind: "move"; tag: string }) => () => {
       if (isMenuCurrent()) groupMenu.choose(action);
     };
     const groupItems: MenuItem[] = [
       // projected through core/navigation.conversation-group
-      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", onSelect: pick({ kind: "new" }) },
+      { key: "group-new", label: t("conversation-groups.new_group"), icon: "tag", disabled: blocked, detail: groupMenu.blocked, onSelect: pick({ kind: "new" }) },
     ];
     if (groupMenu.groups.length > 0) {
       groupItems.push(
@@ -806,8 +806,9 @@ function conversationGroupItems(
           key: "group-move",
           label: t("conversation-groups.move_to_group"),
           icon: "cornerDownRight",
+          disabled: blocked,
           onSelect: () => {},
-          children: [
+          children: blocked ? undefined : [
             ...groupMenu.groups.map((g): MenuItem => ({
               key: `group:${g.tag}`,
               label: g.tag,
@@ -825,7 +826,7 @@ function conversationGroupItems(
     if (groupMenu.group) {
       groupItems.push(
         // projected through core/navigation.conversation-group
-        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", onSelect: pick({ kind: "move", tag: "" }) },
+        { key: "group-out", label: t("conversation-groups.remove_from_group"), icon: "logout", disabled: blocked, onSelect: pick({ kind: "move", tag: "" }) },
       );
     }
     return groupItems;
@@ -835,17 +836,17 @@ function conversationGroupItems(
 
 export function conversationGroupMenuItems(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): MenuItem[] {
   const menu = sidebarGroupMenu(source, anchor);
-  return conversationGroupItems(menu, false, () => groupWriteCurrent(source.action));
+  return conversationGroupItems(menu, false, () => Boolean(source.action && groupWriteCurrent(source.action)));
 }
 
 function sidebarGroupMenu(source: NonNullable<ConversationRowMenuProps["groupSource"]>, anchor: HTMLElement): ConversationRowMenuBodyProps["groupMenu"] {
-  const { action, chat, onChoose, edit } = source;
-  if (!groupWriteCurrent(action)) return;
+  const { chat, onChoose, edit } = source;
+  if (!source.action) return { groups: source.groups, group: groupOf(chat.tags, source.groups), blocked: groupHoldText(source.hold), choose: () => {} };
+  const { action } = source;
   return {
     groups: action.expected,
     group: groupOf(chat.tags, action.expected),
     choose: choice => {
-      if (!groupWriteCurrent(action)) return;
       onChoose?.();
       if (choice.kind === "new") edit({ action, anchor, chat });
       else void import("../lib/conversation-groups-save").then(m => m.moveToGroup(action, chat, choice.tag));

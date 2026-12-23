@@ -192,4 +192,26 @@ describe("live data: launchers, hub routes and a direct API together", () => {
     expect(axes.channels.map((c) => c.label)).toContain(t("ui-modelpanel.axis_direct_api", { name: "opencode" }));
     expect(axes.channels.map((c) => c.label)).toContain(t("ui-modelpanel.axis_direct_api", { name: "api" }));
   });
+
+  it("disables a not_logged_in native channel without disabling an authenticated gateway channel on the same engine", () => {
+    const axes = routeAxes([
+      { id: "claude", name: "Claude Code", engine: "claude", unavailable: "Not signed in on box", notLoggedIn: true },
+      { id: "gw_claude", name: "RelayGate Claude", engine: "claude" },
+      { id: "codex", name: "Codex", engine: "codex", unavailable: "Not signed in on box", notLoggedIn: true },
+    ]);
+    const choices = axisChoices(axes, { runtime: "claude" });
+    const claudeRuntime = choices.runtimes.find((r) => r.id === "claude")!;
+    const codexRuntime = choices.runtimes.find((r) => r.id === "codex")!;
+    const nativeChannel = choices.channels.find((c) => c.id === NATIVE_CHANNEL)!;
+    const gwChannel = choices.channels.find((c) => c.label === "RelayGate")!;
+
+    expect(claudeRuntime.disabled).toBeUndefined();
+    expect(codexRuntime.disabled).toBe(true);
+    expect(codexRuntime.notLoggedIn).toBe(true);
+    expect(nativeChannel.disabled).toBe(true);
+    expect(nativeChannel.notLoggedIn).toBe(true);
+    expect(nativeChannel.incompatible).toBeUndefined();
+    expect(gwChannel.disabled).toBeUndefined();
+    expect(sourceFor(axes, "claude")).toBe("gw_claude");
+  });
 });

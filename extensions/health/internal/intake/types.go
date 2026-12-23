@@ -265,10 +265,14 @@ func KnownItem(id ItemID) bool {
 // untouched installation, and Saved distinguishes an explicitly saved empty
 // list from a missing record.
 type ItemState struct {
-	Items    []ItemID
-	Unknown  []ItemID
-	Revision int64
-	Saved    bool
+	Items    []ItemID `json:"items,omitempty"`
+	Unknown  []ItemID `json:"unknown,omitempty"`
+	Revision int64    `json:"revision"`
+	Saved    bool     `json:"saved"`
+	// LegacyOrder is the exact original health.items sequence, including
+	// interleaved unknown IDs, retained for lossless reconciliation. Runtime
+	// ordering still uses Items followed by Unknown, matching the old saver.
+	LegacyOrder []ItemID `json:"legacy_order,omitempty"`
 }
 
 // StoredItems returns the exact known-then-unknown sequence to persist.

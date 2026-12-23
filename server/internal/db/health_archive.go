@@ -86,6 +86,9 @@ func archiveJSON(b []byte) any {
 func (d *DB) HealthArchiveWrite(ctx context.Context, b assistantwire.HealthArchiveBatch, now time.Time) (res assistantwire.HealthArchiveBatchResult, err error) {
 	now = now.UTC()
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
 		res = assistantwire.HealthArchiveBatchResult{Batch: b.Batch, Reconcile: assistantwire.HealthArchiveReconcileNone}
 		if _, err := tx.Exec(ctx, healthArchiveLock); err != nil {
 			return err

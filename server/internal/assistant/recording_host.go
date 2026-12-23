@@ -285,7 +285,7 @@ func (h recordingHost) TranscriptionInfo(ctx context.Context, ref string) (extwi
 	return h.s.trans.TranscriptionInfo(ctx, ref)
 }
 func (h recordingHost) DialJob(ctx context.Context, ref string) (*transcribejob.Conn, error) {
-	return h.s.dialJob(ctx, ref)
+	return h.s.extTranscribe().DialJob(ctx, ref)
 }
 func (h recordingHost) TranscriptionReadyAwait() bool { return h.s.transcriptionReadyAwait() }
 

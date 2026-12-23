@@ -3419,7 +3419,8 @@ spans and sends them as `spans` in the same `POST /api/v1/telemetry/web`, at mos
   effective type or Save-Data changed, once it has settled for 2 s), `net.offline` (from the browser's `offline` to its
   `online`), `ws.drop` (from the app's socket going down to its next hello: `attempts`, `cause` `restart` / `offline` /
   `hidden` / `other`, the socket's `close_code`, `hidden_ms` / `offline_ms` of it, and `frozen_ms` / `slept_ms`: how long
-  of it the browser froze the page and the computer slept, from `lib/rum/page-life.ts`) and `http.retry` (a request
+  of it the browser froze the page and the computer slept, from `lib/rum/page-life.ts`; and `quiet_ms`, how long the hub
+  had said nothing when it went down, with `quiet_hidden_ms`, `quiet_frozen_ms` and `quiet_slept_ms` of that) and `http.retry` (a request
   sent again, from its first try to
   its last answer: `route`, `method`, `attempts`, the last `status_code`, `status` `ok` / `failed` / `cancelled`). A
   link span covers at most its last 8 minutes, so its start stays in the manager's window; `down_ms` is its whole

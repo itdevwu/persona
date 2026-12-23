@@ -830,3 +830,131 @@ func TestDirectionNoiseTrackerConcurrentCapRace(t *testing.T) {
 		}
 	}
 }
+
+func TestDirectionDenoisePreservesForegroundStalledEpisodes(t *testing.T) {
+	base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	const body = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
+
+	if IsDirectionDenoisable("foreground_stalled", "", false) {
+		t.Fatal("foreground_stalled must not be on the cross-batch direction denoise allowlist")
+	}
+
+	var tracker DirectionNoiseTracker
+	ep1 := DescribeDirectionNotice("lead-alpha", "todo_1", "foreground_stalled", "", body, false, base, "sess-1@2026-12-23T10:00:00Z")
+	kept1, _, confirm1, _, stats1 := tracker.Filter([]DirectionNotice{ep1}, base, DefaultDirectionDenoiseWindow, func(n DirectionNotice) string {
+		return DirectionReservationToken(n.todo, n.signalKey)
+	})
+	if len(kept1) != 1 || stats1.Changed() {
+		t.Fatalf("first foreground_stalled episode must pass through: kept=%d stats=%+v", len(kept1), stats1)
+	}
+	confirm1()
+
+	ep2 := DescribeDirectionNotice("lead-alpha", "todo_1", "foreground_stalled", "", body, false, base.Add(2*time.Minute), "sess-1@2026-12-23T10:02:00Z")
+	kept2, _, confirm2, _, stats2 := tracker.Filter([]DirectionNotice{ep2}, base.Add(2*time.Minute), DefaultDirectionDenoiseWindow, func(n DirectionNotice) string {
+		return DirectionReservationToken(n.todo, n.signalKey)
+	})
+	if len(kept2) != 1 || stats2.SuppressedCrossBatch() != 0 {
+		t.Fatalf("second foreground_stalled episode within 5m with distinct key must not be suppressed: kept=%d stats=%+v", len(kept2), stats2)
+	}
+	confirm2()
+}
+
+func TestApplyDirectionDenoisePreservesFoldedSiblingsInRetrySet(t *testing.T) {
+	base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	now := base.Add(time.Minute)
+
+	// Seed one confirmed cross-batch fingerprint so we verify cross-batch suppressed signals
+	// stay excluded from retry while in-batch folded siblings are retained in retry.
+	priorNotice := DescribeDirectionNotice("lead-alpha", "todo_prev", "stalled", "", "already confirmed", false, base, "k-prev")
+	priorKey, priorHash, ok := DirectionFingerprint(priorNotice)
+	if !ok {
+		t.Fatal("expected valid prior fingerprint")
+	}
+	priorCompKey := DirectionCompositeKey(priorKey, priorHash)
+	previous := map[string]DirectionSeen{
+		priorCompKey: DescribeDirectionSeen(priorHash, "todo_prev", "", base),
+	}
+	next := map[string]DirectionSeen{
+		priorCompKey: DescribeDirectionSeen(priorHash, "todo_prev", "", base),
+		"task-1":     DescribeDirectionSeen("h1", "todo_1", "k1", now),
+		"task-2":     DescribeDirectionSeen("h2", "todo_2", "k2", now),
+		"task-3":     DescribeDirectionSeen("h3", "todo_3", "k3", now),
+		"task-sup":   DescribeDirectionSeen("h4", "todo_sup", "ksup", now),
+	}
+	entries := []denoiseEntry{
+		{todo: "todo_1", kind: "stalled", text: "Waiting on shared CI"},
+		{todo: "todo_2", kind: "stalled", text: "Waiting on shared CI"},
+		{todo: "todo_sup", kind: "stalled", text: "already confirmed"},
+		{todo: "todo_3", kind: "stalled", text: "Waiting on shared CI"},
+	}
+	signals := []denoiseSignal{
+		{direction: "lead-alpha", todo: "todo_1", kind: "stalled", key: "k1", at: now},
+		{direction: "lead-alpha", todo: "todo_2", kind: "stalled", key: "k2", at: now},
+		{direction: "lead-alpha", todo: "todo_sup", kind: "stalled", key: "ksup", at: now},
+		{direction: "lead-alpha", todo: "todo_3", kind: "stalled", key: "k3", at: now},
+	}
+	outKeys := []string{"task-1", "task-2", "task-sup", "task-3"}
+
+	out, kept, retry, stats := ApplyDirectionDenoise(
+		entries, signals, outKeys, now, DefaultDirectionDenoiseWindow, previous, next,
+		func(s DirectionSeen) string { return s.Hash() },
+		func(s DirectionSeen) string { return s.ReservedKey() },
+		func(s DirectionSeen) time.Time { return s.At() },
+		func(hash, token string, at time.Time) DirectionSeen {
+			return DescribeDirectionSeen(hash, "", token, at)
+		},
+		testNoticeOf, testAnnotate,
+	)
+
+	if len(out) != 1 || len(kept) != 1 || kept[0].todo != "todo_1" {
+		t.Fatalf("delivered set must contain only representative todo_1: out=%d kept=%+v", len(out), kept)
+	}
+	if stats.FoldedInBatch() != 2 || stats.SuppressedCrossBatch() != 1 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+	gotRetry := make([]string, len(retry))
+	for i, g := range retry {
+		gotRetry[i] = g.todo
+	}
+	wantRetry := []string{"todo_1", "todo_2", "todo_3"}
+	if !slices.Equal(gotRetry, wantRetry) {
+		t.Fatalf("retry set = %v, want %v (folded siblings retained, cross-batch suppressed excluded)", gotRetry, wantRetry)
+	}
+
+	target := NewDirectionReserveTarget[denoiseSignal]("lead-alpha")
+	if target.To() != "lead-alpha" {
+		t.Fatalf("target.To() = %q, want lead-alpha", target.To())
+	}
+	target.SetRetry(retry)
+	if got := target.RetryOr(kept); len(got) != 3 {
+		t.Fatalf("RetryOr must return captured retry set, got %d", len(got))
+	}
+	var emptyTarget DirectionReserveTarget[denoiseSignal]
+	if got := emptyTarget.RetryOr(kept); len(got) != 1 || got[0].todo != "todo_1" {
+		t.Fatalf("empty RetryOr must fall back to kept, got %+v", got)
+	}
+	if got := FirstOrFallback([][]denoiseSignal{retry}, kept); len(got) != 3 {
+		t.Fatalf("FirstOrFallback with override must return retry, got %d", len(got))
+	}
+	if got := FirstOrFallback(nil, kept); len(got) != 1 || got[0].todo != "todo_1" {
+		t.Fatalf("FirstOrFallback without override must fall back to kept, got %+v", got)
+	}
+
+	// When every signal in the batch is suppressed cross-batch, retry must be empty.
+	supOut, supKept, supRetry, supStats := ApplyDirectionDenoise(
+		[]denoiseEntry{{todo: "todo_sup2", kind: "stalled", text: "already confirmed"}},
+		[]denoiseSignal{{direction: "lead-alpha", todo: "todo_sup2", kind: "stalled", key: "ksup2", at: now}},
+		[]string{"task-sup2"},
+		now, DefaultDirectionDenoiseWindow, previous, next,
+		func(s DirectionSeen) string { return s.Hash() },
+		func(s DirectionSeen) string { return s.ReservedKey() },
+		func(s DirectionSeen) time.Time { return s.At() },
+		func(hash, token string, at time.Time) DirectionSeen {
+			return DescribeDirectionSeen(hash, "", token, at)
+		},
+		testNoticeOf, testAnnotate,
+	)
+	if len(supOut) != 0 || len(supKept) != 0 || len(supRetry) != 0 || supStats.SuppressedCrossBatch() != 1 {
+		t.Fatalf("all-suppressed batch must yield empty out/kept/retry: out=%d kept=%d retry=%d stats=%+v", len(supOut), len(supKept), len(supRetry), supStats)
+	}
+}

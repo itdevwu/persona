@@ -13,7 +13,7 @@ import {
   type UnavailableLauncher,
 } from "./launcher-models";
 import { isOrchestratorModelId } from "./orchestrator-models";
-import { launcherBlock } from "./launcher-health";
+import { isLauncherNotLoggedIn, isUnavailableNotLoggedIn, launcherBlock } from "./launcher-health";
 import type { ModelBinding } from "./model-config";
 import { cleanSetup, contextSize, type PanelConfig, type PanelModel, type PanelPreset, type PanelProvider, type PanelState } from "./model-panel";
 import { providerIdNote, providerTitle } from "./provider-names";
@@ -102,9 +102,13 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
     if (idNote) p.idNote = idNote;
     if (l.pi) p.alsoNote = t("lib-new-agent-panel.pi_too"); // docs/integrations/pi.md "Persona's model providers"
     const block = launcherBlock(l);
-    if (block) p.unavailable = block.reason;
+    const notLoggedIn = isLauncherNotLoggedIn(l);
+    if (notLoggedIn) {
+      p.notLoggedIn = true;
+      p.unavailable = t("lib-launcher-health.not_logged_in");
+    } else if (block) p.unavailable = block.reason;
     // a launcher that can't start here isn't asked for its list (its rows are off anyway): its Default row stands for it
-    if (list === undefined && !e.error && !block) {
+    if (list === undefined && !e.error && !block && !notLoggedIn) {
       p.loading = true;
       return p;
     }
@@ -198,6 +202,7 @@ export function newAgentPanel({ launchers, listOf, choice, configured, runs, tie
       engine: direct ? "api" : agentId(providerAgent(u.agent || "claude", u.name)),
       models: null,
       unavailable: u.reason,
+      ...(isUnavailableNotLoggedIn(u) ? { notLoggedIn: true } : {}),
       ...(direct ? { direct: true } : {}),
     });
   }
@@ -289,5 +294,5 @@ export function choiceCarries(choice: ModelChoice, launchers: Launcher[]): boole
   if (usesAgyAccount(choice)) return false;
   if (!choice.launcher) return true;
   const l = launchers.find((x) => x.name === choice.launcher);
-  return Boolean(l) && !launcherBlock(l);
+  return Boolean(l) && !launcherBlock(l) && !isLauncherNotLoggedIn(l);
 }

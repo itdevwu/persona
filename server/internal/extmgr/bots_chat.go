@@ -640,9 +640,9 @@ func (h *Manager) handToAssistant(api botport.Client, ev botcard.MessageEvent, r
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	text := i18n.T(h.userLang(), "hub-bots_chat.not_sent", i18n.Args{"error": clip(oneLine(err.Error()), 200)})
-	if from != "" {
-		// Under the owner's "/ai" message, and only there: were it gone, the note is lost rather than written into a
-		// group that is not the bot's to write in (replyOrSendOpt, no_detour).
+	if from == assistantwire.FeishuFromElsewhere || from == assistantwire.FeishuFromRead {
+		// Under the owner's "/ai" or "/read" message, and only there: were it gone, the note is lost rather than
+		// written into a group that is not the bot's to write in (replyOrSendOpt, no_detour).
 		content := botcard.TextContent(text)
 		if _, _, err := h.replyOrSendOpt(ctx, api, msg.ChatID, msg.MessageID, botcard.TypeText, content, feishuReplyUUIDIn(msg.MessageID, "n", text, false), false, true); err != nil {
 			h.logf("bots: note: %v", err)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, confirmStage, defaultComputerName, linuxCommand, machineErrorText, neverConnected, pairCommand, pendingToConfirm, windowsCommand,
+  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, COMPUTER_NAME_MAX, confirmStage, defaultComputerName, linuxCommand, machineErrorText, neverConnected, pairCommand, pendingToConfirm, uniqueComputerName, windowsCommand,
 } from "./add-computer";
 import { ApiError } from "./api";
 import type { Machine } from "./types";
@@ -25,6 +25,69 @@ describe("defaultComputerName", () => {
       expect(defaultComputerName(os)).not.toContain("machines-addcomputer.");
       expect(defaultComputerName(os).length).toBeLessThanOrEqual(40);
     }
+  });
+
+  it("avoids the names the list already has and numbers the next free one", () => {
+    const listed = (...names: string[]): Machine[] => names.map((name, i) => ({ id: `m${i}`, name, online: false }));
+    expect(defaultComputerName("mac", [])).toBe("我的 Mac");
+    expect(defaultComputerName("mac", listed("别的电脑"))).toBe("我的 Mac");
+    expect(defaultComputerName("mac", listed("我的 Mac"))).toBe("我的 Mac 2");
+    expect(defaultComputerName("mac", listed("我的 Mac", "我的 Mac 2"))).toBe("我的 Mac 3");
+    // only the names of the same system's default are numbered: another system's default does not push this one along
+    expect(defaultComputerName("linux", listed("我的 Mac", "我的 Linux 电脑"))).toBe("我的 Linux 电脑 2");
+  });
+
+  it("counts a pending, an online and an offline computer alike", () => {
+    const pending: Machine = { id: "a", name: "我的 Mac", online: false, trust: "pending" };
+    const online: Machine = { id: "b", name: "我的 Mac", online: true };
+    const offline: Machine = { id: "c", name: "我的 Mac", online: false };
+    expect(defaultComputerName("mac", [pending])).toBe("我的 Mac 2");
+    expect(defaultComputerName("mac", [online])).toBe("我的 Mac 2");
+    expect(defaultComputerName("mac", [offline])).toBe("我的 Mac 2");
+    expect(defaultComputerName("mac", [pending, { ...online, name: "我的 Mac 2" }, { ...offline, name: "我的 Mac 3" }])).toBe("我的 Mac 4");
+  });
+
+  it("compares trimmed and case-insensitively, so a padded or differently cased name is the same name", () => {
+    for (const name of ["  我的 Mac  ", "我的 mac", " 我的 MAC "]) expect(defaultComputerName("mac", [m({ name })])).toBe("我的 Mac 2");
+  });
+
+  it("stays within the hub's 40-character limit by shortening the base name for the suffix", () => {
+    const name = defaultComputerName("mac", [m({ id: "a", name: "我的 Mac" }), m({ id: "b", name: "我的 Mac 2", online: true })]);
+    expect(name).toBe("我的 Mac 3");
+    expect(name.length).toBeLessThanOrEqual(40);
+    // a default that already fills the limit: the number replaces the tail, so the whole stays at 40
+    const long = uniqueComputerName("A".repeat(40), []);
+    expect(long).toBe("A".repeat(40));
+    const numbered = uniqueComputerName("A".repeat(40), [m({ name: "A".repeat(40), online: true })]);
+    expect(numbered.length).toBe(40);
+    expect(numbered).toBe(`${"A".repeat(38)} 2`);
+  });
+});
+
+describe("uniqueComputerName", () => {
+  const listed = (...names: string[]): Machine[] => names.map((name, i) => ({ id: `m${i}`, name, online: false }));
+
+  it("keeps a name nobody has, trimmed", () => {
+    expect(uniqueComputerName("  My Mac  ", [])).toBe("My Mac");
+    expect(uniqueComputerName("My Mac", listed("Other"))).toBe("My Mac");
+  });
+
+  it("numbers up to the first free one, following the same trimming and case rule", () => {
+    expect(uniqueComputerName("My Mac", listed("my mac"))).toBe("My Mac 2");
+    expect(uniqueComputerName("My Mac", listed("My Mac", "My Mac 2"))).toBe("My Mac 3");
+    expect(uniqueComputerName("  My Mac ", listed(" MY MAC ", " my mac 2 "))).toBe("My Mac 3");
+  });
+
+  it("holds the 40-character limit by cutting the base, never the number", () => {
+    const long = "A".repeat(40);
+    // the name a hub holds: the base cut so the number still fits
+    const second = `A`.repeat(38) + " 2";
+    expect(uniqueComputerName(long, listed(long))).toBe(second);
+    expect(uniqueComputerName(long, listed(long, second))).toBe("A".repeat(38) + " 3");
+    expect(uniqueComputerName("B".repeat(39), listed("B".repeat(39))).length).toBeLessThanOrEqual(COMPUTER_NAME_MAX);
+    expect(uniqueComputerName("B".repeat(39), listed("B".repeat(39))).endsWith(" 2")).toBe(true);
+    // inside the limit nothing is cut
+    expect(uniqueComputerName("C".repeat(20), listed("C".repeat(20)))).toBe("C".repeat(20) + " 2");
   });
 });
 

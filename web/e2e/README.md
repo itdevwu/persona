@@ -653,6 +653,21 @@ opens the long Inbox and records how many rows were there at the first draw (at 
 end, the elements under `main` and the long tasks. Screenshots and `results.json` go to the artifact directory; a
 four-minute watchdog ends the run, and it prints a final pass / fail / timeout line.
 
+## Long tasks with chats side by side (#39416)
+
+```sh
+node web/e2e/split-stream-long-tasks.mjs <web origin> <artifact-directory> [--secs <s>] [--items <n>] [--panes <1-3>] [--slow <cpu x>] [--away <s>] [--plain] [--chromium <executable>]
+```
+
+Opens the split stage with `--panes` Agent chats (3) of `--items` items (2,500) each, as the check below does: invented
+data, no hub. For `--secs` seconds (600) each chat gets five tool calls a second for seven seconds and then an answer
+written over three, a large output now and then, and somebody types in the first one. It prints for every minute how
+many tasks took 50 ms or more, the longest and their sum, how long a key waited to be drawn, and the memory in use. It
+fails when one task takes over a second. What to look at is whether the minutes grow: a page that falls behind does so
+slowly. `--slow 6` stands for a slower computer. `--away 60` stops the page halfway for that long,
+as a computer that sleeps does while the hub goes on, and tells what its return cost. `--plain` leaves the subagents out of the history, so that the page cuts
+each chat to about its newest 128 items, as it does with most chats.
+
 ## Long tasks in a long conversation (#9795)
 
 ```sh

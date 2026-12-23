@@ -29,6 +29,21 @@ import PersonaWire
         return Fixture(root: root, surfaces: surfaces, store: store, client: client)
     }
 
+    private func operation(_ id: String, updatedAt: Date, text: String? = nil) -> ExtensionQuickOperation {
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!,
+                                                    token: "fixture-token", deviceID: "watch-device", name: "Watch")
+        let receipt = ExtensionQuickReceipt(operationId: .init(id), receiptId: "receipt-\(id)",
+                                            status: ExtensionQuickReceiptStatus.executed,
+                                            confirmedAt: ISO8601DateFormatter().string(from: updatedAt))
+        return ExtensionQuickOperation(
+            operationID: id,
+            scope: ExtensionQuickScope(group: "", credential: credential, generation: UUID()),
+            extensionID: "health", shortcutID: "health_tell", source: "shortcut", occurrenceRef: nil,
+            input: text.map { .init(text: $0) }, declaration: "declaration",
+            createdAt: updatedAt, updatedAt: updatedAt, phase: .confirmed,
+            ticket: nil, ticketExpiresAt: nil, receipt: receipt, failure: nil, retriedNotFound: false)
+    }
+
     @Test func lostExecuteQueriesTheSameOperationAndOccurrenceWithoutANewPrepare() async throws {
         let hub = QuickHub(now: now)
         let fixture = try fixture(hub: hub)
@@ -152,6 +167,25 @@ import PersonaWire
         }
         let sent = await hub.snapshot()
         #expect(sent.prepareCalls == 1 && sent.executeCalls == 0 && sent.receiptCalls == 0)
+    }
+
+    @Test func receiptBudgetEvictsTheOldestConfirmedOperationFirst() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = ExtensionQuickActionStore(root: root)
+        let old = operation("old-receipt", updatedAt: now.addingTimeInterval(-2_000),
+                            text: String(repeating: "o", count: 470_000))
+        let newest = operation("new-receipt", updatedAt: now.addingTimeInterval(-1_000),
+                               text: String(repeating: "n", count: 470_000))
+        let seed = ["old-receipt": old, "new-receipt": newest]
+        try JSONEncoder().encode(seed).write(to: root.appendingPathComponent("operations.json"))
+
+        try store.save(operation("trigger", updatedAt: now))
+
+        #expect(store.record("old-receipt") == nil)
+        let retained = try #require(store.record("new-receipt"))
+        #expect(retained.phase == .confirmed && retained.receipt?.receiptId == "receipt-new-receipt")
     }
 
     @Test func deterministicNotificationIDsAreStableOnlyForTheSameOccurrenceAndDevice() throws {

@@ -937,8 +937,11 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 		}
 		return "", problem
 	}
-	for _, next := range boundNotes {
-		_, _ = s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{"text": i18n.T(i18n.From(ctx), "assistant-tasks.investigation_closeout_acceptance_prefix") + next, "from": routedFromAssistant})
+	if summary := formatCloseoutBoundCriteria(boundNotes); summary != "" {
+		_, _ = s.appendFeed(ctx, cmp.Or(t.Origin, supervisorOf(t)), feedRouted, t.ID, map[string]string{
+			"text": i18n.T(i18n.From(ctx), "assistant-tasks.investigation_closeout_acceptance_prefix") + summary,
+			"from": routedFromAssistant,
+		})
 	}
 	if in == nil {
 		if report.unreportedEmpty() {
@@ -949,6 +952,24 @@ func (s *Service) reviewInvestigationFindings(ctx context.Context, t Todo, in *f
 	}
 	s.dismissAgentSendReplyWaitsForTodo(reviewer, t.ID, time.Now(), t.Agents...)
 	return closeoutgate.FindingsReviewReply(in.Version, current.DoneAt != nil), nil
+}
+
+// formatCloseoutBoundCriteria coalesces newly bound closeout criteria into a single feed summary
+// so closing a finding batch emits at most one timeline entry instead of one per criterion.
+func formatCloseoutBoundCriteria(notes []string) string {
+	var cleaned []string
+	for _, note := range notes {
+		if s := oneLine(note); s != "" {
+			cleaned = append(cleaned, s)
+		}
+	}
+	if len(cleaned) == 0 {
+		return ""
+	}
+	if len(cleaned) == 1 {
+		return clip(cleaned[0], 600)
+	}
+	return clip(fmt.Sprintf("(%d) %s", len(cleaned), strings.Join(cleaned, "; ")), 600)
 }
 
 type receivedFinding struct {

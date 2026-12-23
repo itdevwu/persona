@@ -88,8 +88,7 @@ func TestAsyncUpdateCheckSlowCandidateAndLegacyJoin(t *testing.T) {
 		return transport.RoundTrip(r)
 	})
 
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	ctx, cancel := context.WithCancel(t.Context())
 	first := decodeCheckReply[checkProgressFixture](t, serveUpdateCheck(ctx, mux, "POST", "?async=1", "{}"), 202)
 	cancel() // Disconnecting the initiating client must leave the shared download running.
@@ -151,8 +150,7 @@ func TestAsyncUpdateCheckReturnsCandidateBlock(t *testing.T) {
 	h, _, _, _ := updatingHub(t, p, update.Release)
 	u := h.upd
 	u.settings.Auto = new(false)
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	w := serveUpdateCheck(t.Context(), mux, "POST", "?async=1", `{"preview":true}`)
 	if w.Code == http.StatusAccepted {
 		pending := decodeCheckReply[checkProgressFixture](t, w, 202)
@@ -184,8 +182,7 @@ func TestAsyncUpdateCheckReadsOriginalPublisherFailure(t *testing.T) {
 			return nil, r.Context().Err()
 		}
 	})
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	w := serveUpdateCheck(t.Context(), mux, "POST", "?async=1", "{}")
 	close(unblock)
 	job := decodeCheckReply[checkProgressFixture](t, w, 202)

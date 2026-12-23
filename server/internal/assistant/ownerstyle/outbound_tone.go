@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundtext"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -222,8 +223,12 @@ func formatOutboundToneUserPrompt(draftTag, draft, styleTag string, styleSamples
 	return b.String()
 }
 
-func (c *Component) Routes() {
-	c.host.Handle(assistantwire.RouteOutboundAdaptTone, func(w http.ResponseWriter, r *http.Request) {
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the outbound tone route through r. Production supplies the kernel-backed route port; component
+// tests keep using Routes.
+func (c *Component) RoutesOn(routes platform.Routes) {
+	routes.Handle(assistantwire.RouteOutboundAdaptTone, func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.OwnFullDevice(r) {
 			apierr.Write(w, http.StatusForbidden, requestrole.ErrAnswerOnly)
 			return

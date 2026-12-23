@@ -25,6 +25,9 @@ export interface AssistantLauncher {
   assistant?: boolean;
   supervision_policy?: boolean;
   source?: string;
+  health?: import("./types").LauncherHealth;
+  /** Structured native sign-in status ("not_logged_in" when known signed out); absent when authenticated or unknown. */
+  auth_status?: string;
 }
 
 /** Mirrors the hub's assistant catalog: native Claude Code/Codex launchers,

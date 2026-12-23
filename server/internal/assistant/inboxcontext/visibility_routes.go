@@ -519,10 +519,12 @@ func UnambiguousConnectorSender(tags []connector.Tag) string {
 }
 
 // ServeSetInboxParent handles PUT /api/v1/inbox/{id}/parent, enforcing a single live ai_visible
-// snapshot on both the target item and any inbox parent ID for extension callers.
+// snapshot on both the target item and any inbox parent ID for extension callers. An extension puts an item under a
+// to-do only when todoAllowed says it is shown it; todoAllowed answers the request when it is not.
 func ServeSetInboxParent[P any, I any](
 	g VisGate, w http.ResponseWriter, r *http.Request,
 	parentRef func(*P) (kind, id string),
+	todoAllowed func(ctx context.Context, w http.ResponseWriter, id string) bool,
 	setParent func(context.Context, string, *P) (I, int, error),
 ) {
 	if !g.inboxUp(w, r) {
@@ -559,6 +561,8 @@ func ServeSetInboxParent[P any, I any](
 		if kind == "" && parentID == "" {
 			in = nil
 		} else if extVis && kind == "inbox" && parentID != "" && !checkVis(parentID) {
+			return
+		} else if extVis && kind == "todo" && parentID != "" && !todoAllowed(ctx, w, parentID) {
 			return
 		}
 	}
@@ -1548,12 +1552,15 @@ func SelectDoneItems[T any](items []T, limit int, before time.Time, beforeID str
 	return out[:min(len(out), limit)]
 }
 
+// maxParentID bounds the id of an inbox parent.
+const maxParentID = 256
+
 // CheckParentRef validates an inbox parent kind and id.
-func CheckParentRef(kind, id string, maxID int, errKind, errID error) error {
+func CheckParentRef(kind, id string, errKind, errID error) error {
 	if kind != "inbox" && kind != "todo" && kind != "session" && kind != "agent" {
 		return errKind
 	}
-	if id == "" || len(id) > maxID || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
+	if id == "" || len(id) > maxParentID || strings.TrimSpace(id) != id || strings.IndexFunc(id, unicode.IsControl) >= 0 {
 		return errID
 	}
 	if kind == "agent" {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { startFakeNode, until } from '../../runtime-sdk/testing/fake-node.js'
 import { createOpencodeHost } from '../lib/opencode.js'
@@ -749,14 +749,18 @@ test('assistant mode registers loopback MCP, hides context snapshots, enforces m
       return handle.all(sql, ...params)
     } }
   }
+  const home = resolve('/home/u')
+  const asstDir = join(home, '.persona', 'assistant')
+  const memoryDir = join(asstDir, 'memory')
+  const memoryNote = join(memoryDir, 'notes.md')
   const host = createOpencodeHost(
-    { openDb: d.openDb, pid: 4252, home: '/home/u' },
+    { openDb: d.openDb, pid: 4252, home },
     { socketPath: n.path, retryMs: 20, pushDelayMs: 5, answerFirst: 'local' },
   )
   t.after(() => host.stop())
 
   const mcpAdded = []
-  const ctx = fakeCtx('/home/u/.persona/assistant')
+  const ctx = fakeCtx(asstDir)
   ctx.session.create = async (args) => {
     ctx.calls.push(['session.create', args])
     return { id: 'ses_asst_v2', title: '' }
@@ -771,7 +775,7 @@ test('assistant mode registers loopback MCP, hides context snapshots, enforces m
   await n.ready
 
   const started = await n.peer.call('session.start', {
-    cwd: '/home/u/.persona/assistant',
+    cwd: asstDir,
     assistant: true,
     mode: 'default',
   })
@@ -803,7 +807,7 @@ test('assistant mode registers loopback MCP, hides context snapshots, enforces m
   }).then((response) => response.json())
   // A native/TUI conversation unknown to Persona can use the same directory
   // server too. It must not inherit the sole registered Assistant's identity.
-  d.session('ses_native_other', { directory: '/home/u/.persona/assistant' })
+  d.session('ses_native_other', { directory: asstDir })
   assert.equal((await callAssistantTool()).result.isError, true)
   d.db.prepare('delete from session_v2 where id = ?').run('ses_native_other')
   inventoryUnavailable = true
@@ -821,20 +825,20 @@ test('assistant mode registers loopback MCP, hides context snapshots, enforces m
     text: '查下我的待办',
     context: '当前时间：2026-11-20',
     assistant: true,
-    memory_dir: '/home/u/.persona/assistant/memory',
+    memory_dir: memoryDir,
     client_msg_id: 'cm_a1',
   })
   const sentPrompt = ctx.calls.find((c) => c[0] === 'session.prompt')[1].text
   assert.match(sentPrompt, /^<persona-context>\n当前时间：2026-11-20\n<\/persona-context>\n\n查下我的待办$/)
 
   // When persisted in DB, the attribute-less snapshot is stripped from session.items and title.
-  d.session('ses_asst_v2', { directory: '/home/u/.persona/assistant', title: null })
+  d.session('ses_asst_v2', { directory: asstDir, title: null })
   d.user('ses_asst_v2', 1, sentPrompt)
   const itemsPage = await n.peer.call('session.items', { session_id: 'ses_asst_v2', limit: 10 })
   assert.equal(itemsPage.items[0].text, '查下我的待办')
 
   // Memory write inside memory_dir auto-allows without asking phone.
-  ctx.emit('permission.asked', { id: 'p_mem', sessionID: 'ses_asst_v2', action: 'write', resources: ['/home/u/.persona/assistant/memory/notes.md'] })
+  ctx.emit('permission.asked', { id: 'p_mem', sessionID: 'ses_asst_v2', action: 'write', resources: [memoryNote] })
   await until('memory auto-allowed', () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === 'p_mem'))
   assert.equal(ctx.calls.at(-1)[1].decision, 'once')
   assert.equal(n.asked.length, 0)
@@ -852,7 +856,7 @@ test('assistant mode registers loopback MCP, hides context snapshots, enforces m
 
   // Plan mode rejects writes/shell.
   await n.peer.call('session.modes', { session_id: 'ses_asst_v2', permission_mode: 'plan' })
-  ctx.emit('permission.asked', { id: 'p_plan', sessionID: 'ses_asst_v2', action: 'edit', resources: ['/home/u/.persona/assistant/memory/notes.md'] })
+  ctx.emit('permission.asked', { id: 'p_plan', sessionID: 'ses_asst_v2', action: 'edit', resources: [memoryNote] })
   await until('plan rejected', () => ctx.calls.some((c) => c[0] === 'permission.reply' && c[1].requestID === 'p_plan'))
   assert.equal(ctx.calls.at(-1)[1].decision, 'reject')
 

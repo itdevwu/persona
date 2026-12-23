@@ -82,7 +82,8 @@ func TestDefaultsMatchManifest(t *testing.T) {
 	}
 	want := map[string]any{"max_order_usdt": 200.0, "max_daily_usdt": 1000.0, "max_leverage": 5.0, "limit_deviation_pct": 5.0,
 		"market_orders": true, "market_slippage_pct": 1.0, "trading_enabled": false, "max_orders_per_day": 20.0,
-		"paper_trading": false}
+		"allow_protection_orders": false,
+		"paper_trading":           false}
 	for k, v := range want {
 		if got := m.Configuration.Properties[k].Default; got != v {
 			t.Errorf("manifest default %s = %v, want %v (the agreed guard default)", k, got, v)
@@ -93,7 +94,7 @@ func TestDefaultsMatchManifest(t *testing.T) {
 	}
 	c := defaultConfig()
 	if c.ProxyURL != "" || c.MaxOrderUSDT != 200 || c.MaxDailyUSDT != 1000 || c.MaxLeverage != 5 || c.LimitDeviationPct != 5 || c.MarketSlippagePct != 1 || !c.MarketOrders || c.TradingEnabled ||
-		c.PaperTrading {
+		c.PaperTrading || c.AllowProtectionOrders {
 		t.Errorf("defaultConfig drifted from the manifest: %+v", c)
 	}
 }

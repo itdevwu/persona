@@ -1734,3 +1734,147 @@ func TestRoleExecutionReplacementPostgres(t *testing.T) {
 	active, ok := rolePipelineAgent(todoNow(s, todo.ID))
 	require(t, ok && string(ss.SessionID) == active.SessionID && ss.Cwd == "/code/app" && len(starts) == 1 && starts[0]["permission_mode"] == proto.ModeBypass, "replacement %+v; starts %+v", ss, starts)
 }
+
+type rolePlanMemStore struct {
+	*pipelineTestStore
+	pmu     sync.Mutex
+	plans   map[string]db.TaskPlanRow
+	custody map[[2]string]db.CustodyRow
+}
+
+func (s *rolePlanMemStore) CreateTaskPlan(_ context.Context, p db.TaskPlanRow) error {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	s.plans[p.ID] = p
+	return nil
+}
+
+func (s *rolePlanMemStore) TaskPlan(_ context.Context, id string) (*db.TaskPlanRow, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	row, ok := s.plans[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := row
+	return &cp, nil
+}
+
+func (s *rolePlanMemStore) TaskPlans(_ context.Context, conv string) ([]db.TaskPlanRow, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	var out []db.TaskPlanRow
+	for _, row := range s.plans {
+		if conv == "" || row.Conversation == conv {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func (s *rolePlanMemStore) PutCustody(_ context.Context, row db.CustodyRow) error {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	if s.custody == nil {
+		s.custody = map[[2]string]db.CustodyRow{}
+	}
+	s.custody[[2]string{row.ChildMachine, row.ChildSession}] = row
+	return nil
+}
+
+func (s *rolePlanMemStore) Custody(_ context.Context, machine, session string) (*db.CustodyRow, error) {
+	s.pmu.Lock()
+	defer s.pmu.Unlock()
+	row, ok := s.custody[[2]string{machine, session}]
+	if !ok {
+		return nil, nil
+	}
+	cp := row
+	return &cp, nil
+}
+
+func TestRolePipelinePreservesAutonomousPlanBypassAcrossReadonlyRework(t *testing.T) {
+	ctx := t.Context()
+	for _, tc := range []struct {
+		name          string
+		setTaskTodoID bool
+		clearLive     bool
+	}{
+		{name: "matched_todo_id_and_exited_writer", setTaskTodoID: true, clearLive: true},
+		{name: "legacy_empty_task_todo_id", setTaskTodoID: false, clearLive: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeHub().withMachine()
+			f.launcherList = []proto.Launcher{{Name: "claude", Agent: "claude"}}
+			f.startReply = func(params map[string]any, sess *proto.Session) *proto.StartInstead {
+				if m, _ := params["permission_mode"].(string); m != "" {
+					sess.PermissionMode = m
+				}
+				return nil
+			}
+			st := &rolePlanMemStore{
+				pipelineTestStore: newPipelineTestStore(),
+				plans:             map[string]db.TaskPlanRow{},
+				custody:           map[[2]string]db.CustodyRow{},
+			}
+			s := newServiceOn(t, f, st)
+			setSettings(t, s, func(v *Settings) { v.Main = "conv1" })
+			enablePipeline(t, s, map[string]assistantwire.ModelTier{
+				"dev":    {Launcher: "claude", DisplayName: "Dev"},
+				"review": {Launcher: "claude", DisplayName: "Review"},
+			})
+
+			todo, err := s.createTodo(ctx, "Fix pipeline permission "+tc.name, "", "conv1", "plan_"+tc.name)
+			require(t, err == nil, "%v", err)
+			taskTodoID := ""
+			if tc.setTaskTodoID {
+				taskTodoID = todo.ID
+			}
+			require(t, s.savePlan(ctx, &TaskPlan{
+				ID: todo.PlanID, Conversation: "conv1", State: planStarted,
+				Tasks: []PlanTask{{TodoID: taskTodoID, Title: todo.Title, Permission: proto.ModeBypass}},
+			}) == nil, "save plan")
+			_, err = s.createRolePipelineDocument(ctx, todo, assistantwire.RolePipelineStartRequest{Stages: []assistantwire.RolePipelineStage{
+				{Role: "@dev", Prompt: "implement"},
+				{Role: "@review", Prompt: "review", ReadOnly: true},
+			}}, time.Now())
+			require(t, err == nil, "%v", err)
+
+			// Stage 0 started autonomously with launcher_default capability + full/bypassPermissions, omitting resolved_launch.todo.
+			s.bindTestRoleStage(ctx, todo.ID, 0, "box", "s0-"+tc.name, "claude", "", "/wt/"+tc.name, false, true, time.Now())
+			rl := assistantwire.ResolvedLaunchWire{
+				Machine: "box", Runtime: "claude", LegacyLauncher: "claude", Capability: "full", LegacyMode: proto.ModeBypass,
+				Workdir: "/wt/" + tc.name,
+			}
+			rl.Sources.Capability = "launcher_default"
+			s.recordCustodyResolvedLaunch(ctx, "box", "s0-"+tc.name, rl, launchCustodyMeta{ParentKind: db.CustodyParentConversation, ParentSession: "conv1", Origin: "task_plan", TodoID: todo.ID})
+			s.bindTestRoleStage(ctx, todo.ID, 1, "box", "s1-"+tc.name, "claude", "", "/wt/"+tc.name, true, true, time.Now())
+
+			if tc.clearLive {
+				f.mu.Lock()
+				f.sessions["box"] = slices.DeleteFunc(f.sessions["box"], func(sess proto.Session) bool {
+					return sess.SessionID == "s0-"+tc.name
+				})
+				f.mu.Unlock()
+			}
+			head := strings.Repeat("a", 40)
+			_, _, err = s.applyRolePipelineReceipt(ctx, todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 0, Kind: assistantwire.RoleReceiptDone, Head: head}, 0, time.Now())
+			require(t, err == nil, "stage 0 done: %v", err)
+			_, _, err = s.applyRolePipelineReceipt(ctx, todo.ID, assistantwire.RolePipelineReceipt{StageIndex: 1, Kind: assistantwire.RoleReceiptDone, Head: head,
+				Verdict: assistantwire.RoleVerdictChanges, Findings: []string{"rework needed"}}, 0, time.Now())
+			require(t, err == nil, "stage 1 rework: %v", err)
+
+			p := mustRolePipeline(t, s, todo.ID)
+			cur, _ := s.todoNow(todo.ID)
+			s.dispatchRoleStage(ctx, cur, p)
+			waitFor(t, "rework worker "+tc.name, func() bool {
+				return len(startsOf(f)) == 1
+			})
+			starts := startsOf(f)
+			got := starts[0]
+			if got["permission_mode"] != proto.ModeBypass {
+				t.Fatalf("rework downgraded permission_mode=%v want=%q (full=%+v)", got["permission_mode"], proto.ModeBypass, got)
+			}
+		})
+	}
+}

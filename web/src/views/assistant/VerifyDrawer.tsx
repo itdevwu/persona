@@ -24,7 +24,7 @@ function reviewSummary(todo: Todo, fallback?: string): string[] {
 }
 
 export function VerifyDrawer({ todo: row, conversation }: { todo: Todo; conversation: string }) {
-  const detail = useTodoDetail(row.id, row.manager);
+  const detail = useTodoDetail(row.id, row.manager, row.card_version);
   const todo = todoWithDetail(row, detail);
   const listed = openAsk(todo);
   const ask = personalVerificationAsk(todo) ?? (listed?.outcome === "done" ? listed : undefined);

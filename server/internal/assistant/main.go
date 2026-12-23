@@ -432,7 +432,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 	var onFirstHello func(context.Context)
 	if inProbation {
 		onProbationReady = func(cctx context.Context) error {
-			return dbpools.ConfirmMainProbation(cctx, database, leaseSession, handoverGen, restoredHandoverGen.Load(),
+			return dbpools.ConfirmMainProbationWithHealth(cctx, database, leaseSession, handoverGen, restoredHandoverGen.Load(),
 				func(sctx context.Context, g int64) error { return ConfirmHandoverSnapshot(sctx, svc, g) },
 				bh.SendManagerHandover, bh.CloseConn, devs.BroadcastHandover, logf)
 		}
@@ -530,7 +530,7 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 			return out.RolledBack(), out.RolledBack() || !errors.Is(herr, dbpools.ErrHandoverTakeBackFailed), herr
 		})
 	}
-	restoredGen, err := dbpools.SettleMainHandoverRestore(ctx, database, database, leaseSession, leaseStart,
+	restoredGen, err := dbpools.SettleMainHandoverRestoreWithHealth(ctx, database, database, leaseSession, leaseStart,
 		func(rctx context.Context) (int64, error) { return RestoreHandoverSnapshot(rctx, svc) },
 		func(cctx context.Context, g int64) error { return ConfirmHandoverSnapshot(cctx, svc, g) }, logf)
 	if err != nil {

@@ -9,6 +9,7 @@ final class PipeEnd: ScreenLinkTransport, @unchecked Sendable {
     private var waiters: [CheckedContinuation<Data, Error>] = []
     private var closed = false
     weak var peer: PipeEnd?
+    var isReceiving: Bool { lock.withLock { !waiters.isEmpty } }
 
     static func pair() -> (PipeEnd, PipeEnd) {
         let a = PipeEnd(), b = PipeEnd()
@@ -215,12 +216,37 @@ final class ScreenLinkSessionTests: XCTestCase {
         await expectVideoAttachToClose(s, phoneV)
     }
 
+    func testInvalidVideoResumeKeepsTheOtherPendingRelay() async throws {
+        let (s, node) = try await open()
+        let (pending, pendingNode) = PipeEnd.pair()
+        defer { node.end.close(); pendingNode.close(); s.rfb().close() }
+        let attached = expectation(description: "the other video relay still attaches")
+        Task {
+            defer { attached.fulfill() }
+            do {
+                let video = try await s.attachVideo(pending)
+                XCTAssertEqual(video.channel, 2)
+            } catch { XCTFail("the other relay was lost: \(error)") }
+        }
+        for _ in 0..<100 where !pending.isReceiving { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(pending.isReceiving)
+
+        for entries in [[ScreenLinkOffset(0, 0)], [ScreenLinkOffset(1, 0)], [ScreenLinkOffset(2, 0), ScreenLinkOffset(3, 0)]] {
+            let (phone, hub) = PipeEnd.pair()
+            defer { hub.close() }
+            try await FakeNode(hub).say(.resumed(entries))
+            await expectVideoAttachToClose(s, phone)
+        }
+        try await FakeNode(pendingNode).say(.resumed([ScreenLinkOffset(2, 0)]))
+        await fulfillment(of: [attached], timeout: 1)
+    }
+
     func testDuplicateVideoChannelThrowsAndKeepsItsRelay() async throws {
         let (s, node) = try await open()
         let (phoneV, nodeV) = PipeEnd.pair()
         let (duplicate, duplicateNode) = PipeEnd.pair()
         defer { node.end.close(); nodeV.close(); duplicateNode.close() }
-        let resumed = ScreenLinkMessage.resumed([ScreenLinkOffset(2, 0), ScreenLinkOffset(3, 0)])
+        let resumed = ScreenLinkMessage.resumed([ScreenLinkOffset(2, 0)])
         try await FakeNode(nodeV).say(resumed)
         let video = try await s.attachVideo(phoneV)
         let log = RawNodeLog(nodeV)
@@ -303,6 +329,51 @@ final class ScreenLinkSessionTests: XCTestCase {
         XCTAssertEqual(log.count(type: 14, body: body), 2)
     }
 
+    func testRemoteVideoCloseStillAcknowledgesTheTailOnTheRFBRelay() async throws {
+        let (s, node) = try await open()
+        let (phoneV, nodeV) = PipeEnd.pair()
+        defer { node.end.close(); nodeV.close(); s.rfb().close() }
+        let vnode = FakeNode(nodeV)
+        try await vnode.say(.resumed([ScreenLinkOffset(2, 0)]))
+        let video = try await s.attachVideo(phoneV)
+        let tail = ScreenVideoWire.frame(4, body: Data("bye".utf8))
+        let final = UInt64(tail.count)
+        try await vnode.say(.data(channel: 2, offset: 0, bytes: tail))
+        try await vnode.say(.close(channel: 2, offset: final))
+        let last = try await video.receive()
+        XCTAssertEqual(last, tail)
+        do { _ = try await video.receive(); XCTFail("past the close") } catch {}
+        video.close()
+
+        // The app normally releases this handle after EOF. Wait until its relay drains before replaying the tail.
+        let drained = expectation(description: "the video relay drained and closed")
+        Task {
+            while (try? await nodeV.receive()) != nil {}
+            drained.fulfill()
+        }
+        await fulfillment(of: [drained], timeout: 1)
+
+        let log = RawNodeLog(node.end)
+        let resetAt = final + 32
+        try await node.say(.data(channel: 2, offset: 0, bytes: tail))
+        try await node.say(.reset(channel: 2, offset: resetAt))
+        try await node.say(.data(channel: 2, offset: resetAt, bytes: tail))
+        try await node.say(.data(channel: 1, offset: 0, bytes: Data([1])))
+        let rfb = try await s.rfb().receive()
+        XCTAssertEqual(rfb, Data([1]))
+
+        let ackKind = ScreenLinkWire.Kind.ack.rawValue
+        let dataAck = Data(ScreenLinkMessage.ack(channel: 2, offset: final).framed().dropFirst(5))
+        let resetAck = Data(ScreenLinkMessage.ack(channel: 2, offset: resetAt).framed().dropFirst(5))
+        let lateDataAck = Data(ScreenLinkMessage.ack(channel: 2, offset: resetAt + final).framed().dropFirst(5))
+        let retried = await log.wait(type: ackKind, body: dataAck, count: 1)
+        let reset = await log.wait(type: ackKind, body: resetAck, count: 2)
+        XCTAssertTrue(retried, "the original data ACK was lost with the video relay")
+        XCTAssertTrue(reset, "acknowledge the reset and keep that offset for later retransmissions")
+        XCTAssertEqual(log.count(type: ackKind, body: lateDataAck), 0)
+        do { _ = try await video.receive(); XCTFail("replayed data reached the closed reader") } catch {}
+    }
+
     func testTheWindowHoldsSendsUntilTheNodeAcknowledges() async throws {
         let (s, node) = try await open()
         let rfb = s.rfb()
@@ -357,12 +428,19 @@ final class ScreenLinkSessionTests: XCTestCase {
 final class FakeSocket: ScreenLinkSocket, @unchecked Sendable {
     let end: PipeEnd
     let subprotocol: String?
-    init(_ end: PipeEnd, subprotocol: String?) {
+    private let afterReceive: @Sendable () async -> Void
+
+    init(_ end: PipeEnd, subprotocol: String?, afterReceive: @escaping @Sendable () async -> Void = {}) {
         self.end = end
         self.subprotocol = subprotocol
+        self.afterReceive = afterReceive
     }
     func send(_ data: Data) async throws { try await end.send(data) }
-    func receive() async throws -> Data { try await end.receive() }
+    func receive() async throws -> Data {
+        let data = try await end.receive()
+        await afterReceive()
+        return data
+    }
     func close() { end.close() }
 }
 
@@ -371,7 +449,10 @@ final class ScreenLinkStreamsTests: XCTestCase {
     func testWithoutTheSubprotocolTheStreamIsRaw() async throws {
         let (phone, hub) = PipeEnd.pair()
         let saw = SessionBox()
-        let stream = ScreenLinkRFBStream(socket: FakeSocket(phone, subprotocol: nil)) { saw.set($0) }
+        let raw = expectation(description: "raw relay")
+        raw.assertForOverFulfill = true
+        let stream = ScreenLinkRFBStream(socket: FakeSocket(phone, subprotocol: nil), onRaw: { raw.fulfill() }) { saw.set($0) }
+        defer { stream.close() }
         try await hub.send(Data("RFB 003.889\n".utf8))
         let first = try await stream.receive()
         XCTAssertEqual(first, Data("RFB 003.889\n".utf8))
@@ -382,6 +463,25 @@ final class ScreenLinkStreamsTests: XCTestCase {
         let next = try await stream.receive()
         XCTAssertEqual(next, Data([1, 2, 3]))
         XCTAssertNil(saw.get(), "no session")
+        await fulfillment(of: [raw], timeout: 1)
+    }
+
+    func testOpeningFailureReportsNoSession() async {
+        let (phone, hub) = PipeEnd.pair()
+        let raw = expectation(description: "opening failed before there was a session")
+        raw.assertForOverFulfill = true
+        let stream = ScreenLinkRFBStream(socket: FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol), onRaw: { raw.fulfill() }) { _ in
+            XCTFail("the closed relay opened a session")
+        }
+        defer { stream.close() }
+        hub.close()
+        do {
+            _ = try await stream.receive()
+            XCTFail("the closed relay returned bytes")
+        } catch {
+            XCTAssertEqual(error as? ScreenLinkError, .closed)
+        }
+        await fulfillment(of: [raw], timeout: 1)
     }
 
     /// The hub selected it: the stream is the session's RFB channel, and the video stream of the same pair joins it.
@@ -390,10 +490,13 @@ final class ScreenLinkStreamsTests: XCTestCase {
         let node = FakeNode(hub)
         let saw = SessionBox()
         let registry = ScreenLinkRegistry()
-        let stream = ScreenLinkRFBStream(socket: FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol)) {
+        let stream = ScreenLinkRFBStream(socket: FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol), onRaw: {
+            XCTFail("a channel opened")
+        }) {
             saw.set($0)
             registry.set($0, for: "K")
         }
+        defer { stream.close() }
         try await node.say(.paths(ScreenLinkPaths(token: "tok")))
         try await node.say(.data(channel: 1, offset: 0, bytes: Data("RFB 003.889\n".utf8)))
         let got = try await stream.receive()
@@ -404,11 +507,114 @@ final class ScreenLinkStreamsTests: XCTestCase {
         let (phoneV, hubV) = PipeEnd.pair()
         let vnode = FakeNode(hubV)
         let video = ScreenLinkVideoStream(socket: FakeSocket(phoneV, subprotocol: ScreenLinkWire.subprotocol), session: registry.session(for: "K"))
+        defer { video.close() }
         try await vnode.say(.resumed([ScreenLinkOffset(2, 0)]))
         let hello = ScreenVideoWire.frame(1, body: Data("{}".utf8))
         try await vnode.say(.data(channel: 2, offset: 0, bytes: hello))
         let v = try await video.receive()
         XCTAssertEqual(v, hello)
+    }
+
+    func testClosingVideoWakesSendAndReceiveDuringOpening() async throws {
+        for awaitingAttach in [false, true] {
+            let (rfb, rfbPeer) = PipeEnd.pair()
+            let session = ScreenLinkSession(rfbRelay: rfb)
+            let (phone, hub) = PipeEnd.pair()
+            defer { hub.close(); rfbPeer.close(); session.rfb().close() }
+            // An empty first read allows the relay to attach, but the node never names its channel.
+            if awaitingAttach { try await hub.send(Data()) }
+            let video = ScreenLinkVideoStream(socket: FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol), session: session)
+            let sent = expectation(description: "pending send throws"), received = expectation(description: "pending receive throws")
+            Task {
+                defer { sent.fulfill() }
+                do { try await video.send(Data([1])); XCTFail("the closed stream sent bytes") } catch {}
+            }
+            Task {
+                defer { received.fulfill() }
+                do { _ = try await video.receive(); XCTFail("the closed stream received bytes") } catch {}
+            }
+            for _ in 0..<100 where !phone.isReceiving { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(phone.isReceiving)
+            video.close()
+            await fulfillment(of: [sent, received], timeout: 1)
+        }
+    }
+
+    func testCancellingAfterTheFirstReadClosesTheNamedVideoChannelOverRFB() async throws {
+        let (rfb, rfbPeer) = PipeEnd.pair()
+        let session = ScreenLinkSession(rfbRelay: rfb)
+        let (phone, hub) = PipeEnd.pair()
+        let (gate, release) = PipeEnd.pair()
+        defer { hub.close(); release.close(); rfbPeer.close(); session.rfb().close() }
+        try await FakeNode(rfbPeer).say(.data(channel: 1, offset: 0, bytes: Data([1])))
+        _ = try await session.rfb().receive()
+        let log = RawNodeLog(rfbPeer)
+
+        let read = expectation(description: "the first read has the channel number")
+        let socket = FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol) {
+            read.fulfill()
+            _ = try? await gate.receive()
+        }
+        let video = ScreenLinkVideoStream(socket: socket, session: session)
+        try await FakeNode(hub).say(.resumed([ScreenLinkOffset(2, 0)]))
+        await fulfillment(of: [read], timeout: 1)
+        video.close()
+        release.close()
+        do { _ = try await video.receive(); XCTFail("the cancelled stream opened") } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        let body = Data(ScreenLinkMessage.close(channel: 2, offset: 0).framed().dropFirst(5))
+        let closed = await log.wait(type: ScreenLinkWire.Kind.close.rawValue, body: body, count: 1)
+        XCTAssertTrue(closed, "the surviving RFB relay carries the close for the cancelled video")
+    }
+
+    func testClosingVideoSendsCloseAndDropsLateDataWhileRFBStaysOpen() async throws {
+        let (rfb, rfbPeer) = PipeEnd.pair()
+        let session = ScreenLinkSession(rfbRelay: rfb, first: ScreenLinkMessage.paths(ScreenLinkPaths(token: "tok")).framed(), now: { 0 })
+        let (phone, hub) = PipeEnd.pair()
+        defer { hub.close(); rfbPeer.close(); session.rfb().close() }
+        try await FakeNode(rfbPeer).say(.data(channel: 1, offset: 0, bytes: Data([1])))
+        _ = try await session.rfb().receive() // the paths have arrived, so the session would reopen a relay it lost
+        let node = FakeNode(hub), rfbLog = RawNodeLog(rfbPeer)
+        let video = ScreenLinkVideoStream(socket: FakeSocket(phone, subprotocol: ScreenLinkWire.subprotocol), session: session)
+        defer { video.close() }
+        try await node.say(.resumed([ScreenLinkOffset(2, 0)]))
+        try await video.send(Data([1]))
+        let start = try await node.next()
+        XCTAssertEqual(start, .data(channel: 2, offset: 0, bytes: Data([1])))
+        let received = expectation(description: "attached receive throws")
+        let close = expectation(description: "relay closed after the node received the video close")
+        Task {
+            defer { received.fulfill() }
+            do { _ = try await video.receive(); XCTFail("the closed channel received bytes") } catch {}
+        }
+        Task {
+            defer { close.fulfill() }
+            do {
+                let message = try await node.next()
+                XCTAssertEqual(message, .close(channel: 2, offset: 1))
+                do { _ = try await node.next(); XCTFail("the video relay stayed open") } catch {
+                    XCTAssertEqual(error as? ScreenLinkError, .closed)
+                }
+            } catch { XCTFail("the relay closed before the node received the channel close: \(error)") }
+        }
+        video.close()
+        await fulfillment(of: [received, close], timeout: 1)
+
+        // The node may have video already in flight on another link. A following RFB message proves it was read.
+        let late = ScreenVideoWire.frame(3, body: Data([7]))
+        let tail = ScreenLinkMessage.data(channel: 1, offset: 1, bytes: Data([8]))
+        try await rfbPeer.send(ScreenLinkMessage.data(channel: 2, offset: 0, bytes: late).framed() + tail.framed())
+        let bytes = try await session.rfb().receive()
+        XCTAssertEqual(bytes, Data([8]))
+        do { _ = try await video.receive(); XCTFail("late data was buffered on the closed video channel") } catch {}
+        let rfbAck = Data(ScreenLinkMessage.ack(channel: 1, offset: 2).framed().dropFirst(5))
+        let videoAck = Data(ScreenLinkMessage.ack(channel: 2, offset: UInt64(late.count)).framed().dropFirst(5))
+        let ackKind = ScreenLinkWire.Kind.ack.rawValue
+        let acknowledged = await rfbLog.wait(type: ackKind, body: rfbAck, count: 1)
+        XCTAssertTrue(acknowledged)
+        XCTAssertEqual(rfbLog.count(type: ackKind, body: videoAck), 0)
     }
 
     func testTheProbePlan() {

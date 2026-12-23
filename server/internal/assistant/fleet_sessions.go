@@ -931,6 +931,34 @@ func (s *Service) listedRowLedger(ctx context.Context, machine string, row proto
 	return row, true, err
 }
 
+// verifySecretSession reads the deletion ledger itself, since decorateInventory keeps a non-assistant row while that
+// ledger is unreadable, and refuses a deleted or archived row: an unreadable index or ledger is an error, never a pass.
+// A live hit with no row is not a pass either: sessions.exists also answers for an alias, which would hide the
+// conversation's tombstone, archive record and guest record, so the live probe decides only absence.
+func (s *Service) verifySecretSession(ctx context.Context, machine, sid string, assumePresent bool) (proto.Session, bool, bool, error) {
+	mark := s.archiveMark()
+	row, ok, err := s.readNodeSession(machine, sid)
+	if err != nil {
+		return proto.Session{}, false, false, err
+	}
+	if !ok && !assumePresent {
+		return proto.Session{}, false, s.probeUnlistedSession(ctx, machine, sid, false).absent, nil
+	}
+	if !ok {
+		row = proto.Session{MachineID: machine, SessionID: sid}
+	}
+	for _, id := range slices.Compact([]string{sid, row.SessionID}) {
+		if _, deleted, err := s.deletedConversation(ctx, machine, id); err != nil || deleted {
+			return proto.Session{}, false, deleted, err
+		}
+	}
+	row, ok, err = s.listedRowLedger(ctx, machine, row, mark)
+	if err != nil || !ok || row.Archived || row.IsDeleted() {
+		return proto.Session{}, false, err == nil, err
+	}
+	return row, true, false, nil
+}
+
 // listedSessions are the sessions machine's node lists, each as the apps get it (listedSession, for the whole list, folded as the last complete list was): sessions without the rows only the archive keeps, for a reader of what runs on a machine. Those rows are offline, and every record of the machine is one (they only grow). Without the fleet in this process it is sessions, archive rows and all.
 func (s *Service) listedSessions(ctx context.Context, machine string) ([]proto.Session, error) {
 	if err := ctx.Err(); err != nil {

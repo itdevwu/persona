@@ -4,7 +4,7 @@
 // waits, as every other cross-engine conversation move does. It moved out of the root package as one component
 // (#7891): it reaches the rest of the assistant only through its Host, and the root reaches it only through its
 // exported names. It holds no state of its own: its batches are the conversation switch book's, and which
-// conversations are Lark /agent ones stays in the root, read from the origin book (larkagentmodel_wire.go).
+// conversations are Lark /agent ones stays in the root, read from the origin book (origins.go).
 //
 //persona:layer application
 package larkagentmodel
@@ -21,8 +21,8 @@ import (
 
 // Host is what the component takes from the rest of the assistant: the platform's base, the books it works with (the
 // models, the conversation switches), and what it asks of the conversations' origins and the logical switch, each in
-// its own words (docs/server/architecture.md "The assistant root package"). The root's larkagentmodel_wire.go
-// implements it.
+// its own words (docs/server/architecture.md "The assistant root package"). kernel/assembly implements it with the
+// root's narrow callbacks.
 type Host interface {
 	platform.Base
 

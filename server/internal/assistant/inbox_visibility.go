@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/inboxvisibility"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -24,6 +25,24 @@ import (
 // Visibility boundary bridge to internal/assistant/inboxvisibility and Inbox-side quarantine/reply checks.
 func (s *Service) inboxVisibility() *inboxvisibility.Component {
 	return inboxvisibility.New(inboxVisibilityHost{s, s})
+}
+
+// ownerstyle is the owner's style and tone component, made on first use for a Service a test builds as a literal too.
+// The inbox's target and visibility rules stay here, beside the book they read under the inbox's lock.
+func (s *Service) ownerstyle() *ownerstyle.Component {
+	if c := s.ownerstyleComponent.Load(); c != nil {
+		return c
+	}
+	s.ownerstyleComponent.CompareAndSwap(nil, assembly.NewOwnerStyle(s, s, assembly.OwnerStylePorts{
+		ConversationVisibilityExcluded: s.inboxConversationVisibilityExcluded,
+		InboxConfigFresh:               s.inboxConfigFresh,
+		Knowledge:                      func() *knowledge.Component { return s.knowledge },
+		Models:                         s.models,
+		RepositoryConfig:               func() string { return s.repositoryConfig },
+		VisibilityProviderAllowed:      s.inboxVisibilityProviderAllowed,
+		ToneResolver:                   s.tonecards().Resolve,
+	}))
+	return s.ownerstyleComponent.Load()
 }
 
 type inboxVisibilityHost struct {

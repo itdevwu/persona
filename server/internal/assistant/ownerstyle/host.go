@@ -22,7 +22,7 @@ import (
 
 // Host is what owner style takes from the rest of the assistant: the platform's base and routes, and what it asks of
 // the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root package").
-// The root's ownerstyle_wire.go implements it.
+// The root's inbox_visibility.go supplies the other ports; kernel/assembly implements the Host.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -46,7 +46,8 @@ type Host interface {
 
 // Component is owner style on a Host, with the state the Service held before the move: the tone adaptation's model
 // (nil: the inbox.triage purpose's direct API client) and its cap on adaptations in flight; and the tone cards'
-// resolver (tone.go; nil: no card applies). A Service gets it at its first use (the root's ownerstyle_wire.go).
+// resolver (tone.go; nil: no card applies). A Service gets it at its first use through the root's ownerstyle()
+// (inbox_visibility.go), constructed by kernel/assembly.
 type Component struct {
 	host             Host
 	toneAdaptLimiter outboundToneLimiter

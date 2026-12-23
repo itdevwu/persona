@@ -23,7 +23,7 @@ function cronMoment(iso: string, zone: string): string {
   }
 }
 
-export function CronScheduleFields({ cron, readOptions, onChange, onProblem }: { cron: string; readOptions?: NonNullable<Parameters<typeof api>[1]>; onChange: (cron: string) => void; onProblem: (problem: string) => void }) {
+export function CronScheduleFields({ cron, zone, readOptions, onChange, onProblem }: { cron: string; zone?: string; readOptions?: NonNullable<Parameters<typeof api>[1]>; onChange: (cron: string) => void; onProblem: (problem: string) => void }) {
   const rule = parseCronSchedule(cron);
   const custom = !rule;
   const [advanced, setAdvanced] = useState(custom);
@@ -73,7 +73,7 @@ export function CronScheduleFields({ cron, readOptions, onChange, onProblem }: {
       live = false;
       clearTimeout(timer);
     };
-  }, [cron, onProblem, readOptions]);
+  }, [cron, zone, onProblem, readOptions]);
 
   // Mark an edit pending in the same React update as the value itself; a fast Save must not use the previous validation.
   const change = (next: string) => {

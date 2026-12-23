@@ -27,17 +27,25 @@ func scanHealthTell(row pgx.Row) (HealthTell, error) {
 }
 
 // InsertHealthTell keeps the first sentence for a client id, even when retry text differs.
-func (d *DB) InsertHealthTell(ctx context.Context, r HealthTell) (HealthTell, bool, error) {
-	got, err := scanHealthTell(d.pool.QueryRow(ctx, `INSERT INTO health_tells (id, client_id, text)
-		VALUES ($1, $2, $3) ON CONFLICT (client_id) DO NOTHING RETURNING `+healthTellColumns, r.ID, r.ClientID, r.Text))
-	if err == nil {
-		return got, true, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return HealthTell{}, false, err
-	}
-	got, err = scanHealthTell(d.pool.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE client_id = $1`, r.ClientID))
-	return got, false, err
+func (d *DB) InsertHealthTell(ctx context.Context, r HealthTell) (got HealthTell, inserted bool, err error) {
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
+		var scanErr error
+		got, scanErr = scanHealthTell(tx.QueryRow(ctx, `INSERT INTO health_tells (id, client_id, text)
+			VALUES ($1, $2, $3) ON CONFLICT (client_id) DO NOTHING RETURNING `+healthTellColumns, r.ID, r.ClientID, r.Text))
+		if scanErr == nil {
+			inserted = true
+			return nil
+		}
+		if !errors.Is(scanErr, pgx.ErrNoRows) {
+			return scanErr
+		}
+		got, scanErr = scanHealthTell(tx.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE client_id = $1`, r.ClientID))
+		return scanErr
+	})
+	return got, inserted, err
 }
 
 // HealthTellsPending returns received sentences in delivery order.
@@ -59,39 +67,56 @@ func (d *DB) HealthTellsPending(ctx context.Context, limit int) ([]HealthTell, e
 }
 
 // ReserveHealthTellTarget pins a validated continuation before dispatch, including across manager restarts.
-func (d *DB) ReserveHealthTellTarget(ctx context.Context, id, machine, session string) (HealthTell, error) {
-	_, err := d.pool.Exec(ctx, `UPDATE health_tells SET machine_id = $2, session_id = $3
-		WHERE id = $1 AND machine_id = '' AND session_id = '' AND new_session_id = '' AND status = 'received'`, id, machine, session)
-	if err != nil {
-		return HealthTell{}, err
-	}
-	return scanHealthTell(d.pool.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE id = $1`, id))
+func (d *DB) ReserveHealthTellTarget(ctx context.Context, id, machine, session string) (got HealthTell, err error) {
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE health_tells SET machine_id = $2, session_id = $3
+			WHERE id = $1 AND machine_id = '' AND session_id = '' AND new_session_id = '' AND status = 'received'`, id, machine, session); err != nil {
+			return err
+		}
+		var scanErr error
+		got, scanErr = scanHealthTell(tx.QueryRow(ctx, `SELECT `+healthTellColumns+` FROM health_tells WHERE id = $1`, id))
+		return scanErr
+	})
+	return got, err
 }
 
 // ReserveHealthTellSession retains the first reserved id across restarts. A definite continuation refusal may
 // switch to a new start; reserving it atomically clears the old target so a restart cannot return to that path.
-func (d *DB) ReserveHealthTellSession(ctx context.Context, id, sid string) (string, error) {
-	_, err := d.pool.Exec(ctx, `UPDATE health_tells SET new_session_id = $2, machine_id = '', session_id = '', updated_at = now()
-		WHERE id = $1 AND new_session_id = '' AND status = 'received'`, id, sid)
-	if err != nil {
-		return "", err
-	}
-	var got string
-	err = d.pool.QueryRow(ctx, `SELECT new_session_id FROM health_tells WHERE id = $1`, id).Scan(&got)
+func (d *DB) ReserveHealthTellSession(ctx context.Context, id, sid string) (got string, err error) {
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE health_tells SET new_session_id = $2, machine_id = '', session_id = '', updated_at = now()
+			WHERE id = $1 AND new_session_id = '' AND status = 'received'`, id, sid); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `SELECT new_session_id FROM health_tells WHERE id = $1`, id).Scan(&got)
+	})
 	return got, err
 }
 
 // SetHealthTellResult changes only pending rows; failure retains the original text and pinned destination for
 // recovery. Only confirmed delivery replaces the target with the acknowledged conversation.
-func (d *DB) SetHealthTellResult(ctx context.Context, id, status, machine, session, errText string, tried bool) (bool, error) {
-	tag, err := d.pool.Exec(ctx, `UPDATE health_tells SET status = $2,
-		machine_id = CASE WHEN $2 = 'delivered' THEN $3 ELSE machine_id END,
-		session_id = CASE WHEN $2 = 'delivered' THEN $4 ELSE session_id END,
-		error = $5, attempts = attempts + CASE WHEN $6 THEN 1 ELSE 0 END,
-		text = CASE WHEN $2 = 'delivered' THEN '' ELSE text END, updated_at = now()
-		WHERE id = $1 AND status = 'received'`, id, status, machine, session, errText, tried)
-	if err != nil {
-		return false, err
-	}
-	return tag.RowsAffected() == 1, nil
+func (d *DB) SetHealthTellResult(ctx context.Context, id, status, machine, session, errText string, tried bool) (changed bool, err error) {
+	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE health_tells SET status = $2,
+			machine_id = CASE WHEN $2 = 'delivered' THEN $3 ELSE machine_id END,
+			session_id = CASE WHEN $2 = 'delivered' THEN $4 ELSE session_id END,
+			error = $5, attempts = attempts + CASE WHEN $6 THEN 1 ELSE 0 END,
+			text = CASE WHEN $2 = 'delivered' THEN '' ELSE text END, updated_at = now()
+			WHERE id = $1 AND status = 'received'`, id, status, machine, session, errText, tried)
+		if err != nil {
+			return err
+		}
+		changed = tag.RowsAffected() == 1
+		return nil
+	})
+	return changed, err
 }

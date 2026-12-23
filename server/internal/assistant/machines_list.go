@@ -4,13 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/loadadmit"
-	"github.com/nwverse/persona/server/internal/assistant/models"
 	placementrank "github.com/nwverse/persona/server/internal/assistant/placement"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -148,22 +145,10 @@ func (s *Service) collectMachineSnapshots(ctx context.Context, excludeSpaceSessi
 				sum.WorkingAgents = &count
 			}
 		}
-		recs := s.models().HealthRecords(ctx, "", d.ID)
-		loaded := s.models().HealthLoaded()
-		if loaded {
-			failed := make([]models.LauncherHealth, 0)
-			names := make([]string, 0)
-			for _, r := range recs {
-				if r.Failing() {
-					failed = append(failed, r)
-					if name := strings.TrimSpace(r.Launcher); name != "" && !slices.Contains(names, name) {
-						names = append(names, name)
-					}
-				}
-			}
-			slices.Sort(names)
+		if failed, names, notLoggedIn, loaded := s.models().MachineHealthSummary(ctx, d.ID); loaded {
 			row.SetFailingLaunchers(known(failed))
 			sum.FailingLaunchers = names
+			sum.NotLoggedInLaunchers = notLoggedIn
 		}
 		snaps = append(snaps, placementrank.NewResourceSnapshot(row, sum, d, m).
 			WithDedicatedCapabilities(admissionline.DedicatedCapabilitiesFor(admCfg, d.ID, s.canonical)).

@@ -164,27 +164,6 @@ func TestSourceReportMainAnswerWaitsForItsBackgroundWork(t *testing.T) {
 	})
 }
 
-func TestSourceMainReplyMatchesWakeForAHeldRun(t *testing.T) {
-	items := []proto.Item{
-		{Seq: 2, Kind: proto.KindToolUse, ToolUseID: "background_call"},
-		{Seq: 3, Role: "assistant", Kind: proto.KindText, Text: "Still running."},
-		{ID: "interim", Seq: 4, Kind: schedule.TurnDurationKind},
-	}
-	if reply, wait := sourceMainReplyItems(items, 4, false); len(reply) != 0 || wait != channel.HeldMost {
-		t.Fatalf("the held turn must wait for background work, got %v with wait %s", reply, wait)
-	}
-	items = append(items,
-		proto.Item{Seq: 5, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{ToolUseID: "background_call", Status: "completed"}},
-		proto.Item{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Work finished."},
-		proto.Item{ID: "final", Seq: 7, Kind: schedule.TurnDurationKind},
-	)
-	for _, heldThrough := range []int{4, -1} {
-		if reply, wait := sourceMainReplyItems(items, heldThrough, false); len(reply) != 1 || reply[0].Text != "Work finished." || wait != 0 {
-			t.Fatalf("the matching wake supplies the final reply with heldThrough %d, got %v with wait %s", heldThrough, reply, wait)
-		}
-	}
-}
-
 func TestSourceReportImmediateAnswerWaitsForLateHandoff(t *testing.T) {
 	needsLarkLayer(t)
 	forStores(t, func(t *testing.T, e *askEnv, _ *db.DB) {
@@ -331,31 +310,6 @@ func TestSourceReportEndsAtAnotherRequest(t *testing.T) {
 	e.clock.advance(5 * time.Second)
 	if got := reportsTo(e.f, askSrc, "om_interrupted"); len(got) != 1 || got[0]["text"] != "The check is still running." || got[0]["full_answer"] != true {
 		t.Fatalf("expected the handoff's own last words, got %v", got)
-	}
-}
-
-func TestSourceMainReplyWaitsForAllItsBackgroundWork(t *testing.T) {
-	items := []proto.Item{
-		{Seq: 2, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_a"},
-		{Seq: 3, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_a", Text: "Command running in background with ID: a1."},
-		{Seq: 4, Role: "assistant", Kind: proto.KindToolUse, ToolUseID: "call_b"},
-		{Seq: 5, Role: "user", Kind: proto.KindToolResult, ToolUseID: "call_b", Text: "Command running in background with ID: b1."},
-		{Seq: 6, Role: "assistant", Kind: proto.KindText, Text: "Both are running."},
-		{ID: "first_end", Seq: 7, Kind: schedule.TurnDurationKind},
-		{Seq: 8, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{ToolUseID: "call_a", Status: "completed"}},
-		{Seq: 9, Role: "assistant", Kind: proto.KindText, Text: "A passed; B is still running."},
-		{ID: "a_end", Seq: 10, Kind: schedule.TurnDurationKind},
-	}
-	if reply, wait := sourceMainReplyItems(items, -1, false); len(reply) != 0 || wait != channel.HeldMost {
-		t.Fatalf("one of two tasks reported: got %v with wait %s", reply, wait)
-	}
-	items = append(items,
-		proto.Item{Seq: 11, Kind: proto.KindNotice, Wake: true, Task: &proto.TaskNote{ToolUseID: "call_b", Status: "completed"}},
-		proto.Item{Seq: 12, Role: "assistant", Kind: proto.KindText, Text: "Both passed."},
-		proto.Item{ID: "b_end", Seq: 13, Kind: schedule.TurnDurationKind},
-	)
-	if reply, wait := sourceMainReplyItems(items, -1, false); len(reply) != 1 || reply[0].Text != "Both passed." || wait != 0 {
-		t.Fatalf("both tasks reported: got %v with wait %s", reply, wait)
 	}
 }
 

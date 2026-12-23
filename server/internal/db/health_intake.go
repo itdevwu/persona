@@ -26,6 +26,9 @@ func scanHealthIntake(row pgx.Row) (v HealthIntakeRow, err error) {
 // including across manager processes sharing this database. A sync cursor cannot skip a late commit.
 func (d *DB) HealthIntakeAdd(ctx context.Context, v HealthIntakeRow) (saved HealthIntakeRow, changed bool, err error) {
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('health_intake', 0))`); err != nil {
 			return err
 		}
@@ -45,6 +48,9 @@ func (d *DB) HealthIntakeAdd(ctx context.Context, v HealthIntakeRow) (saved Heal
 // a missing id returns nil. It shares HealthIntakeAdd's lock until the transaction commits.
 func (d *DB) HealthIntakeUndo(ctx context.Context, id string) (saved *HealthIntakeRow, changed bool, err error) {
 	err = pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if err := d.checkHealthWriteTx(ctx, tx); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('health_intake', 0))`); err != nil {
 			return err
 		}
