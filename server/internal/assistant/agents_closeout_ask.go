@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/assistant/turnread"
 	"github.com/nwverse/persona/server/internal/closeout"
 	"github.com/nwverse/persona/server/internal/db"
@@ -46,7 +47,7 @@ func (s *Service) planCloseoutAsk(ctx context.Context, machine string, c proto.S
 		return
 	}
 	items, read := s.lastTurnItems(ctx, machine, c.SessionID)
-	if !read || !turnDidWork(items) {
+	if !read || !taskapp.TurnDidWork(items) {
 		return // a question and its answer, or a turn that cannot be read
 	}
 	for _, it := range items {
