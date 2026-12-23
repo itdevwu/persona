@@ -125,10 +125,7 @@ func (pipelineWire) decode(raw []byte) []event {
 		if f.CallID == "" || f.Name == "" {
 			return nil
 		}
-		return []event{
-			{kind: evDelegation, id: f.CallID},
-			{kind: evToolCall, id: f.CallID, callID: f.CallID, name: f.Name, args: f.Arguments},
-		}
+		return callEvents(f.CallID, f.Name, f.Arguments)
 	case "pipeline.turn_end":
 		return []event{{kind: evTurnEnd, id: f.ID}}
 	case "pipeline.interrupted":

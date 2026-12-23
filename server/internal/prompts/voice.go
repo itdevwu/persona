@@ -428,6 +428,16 @@ type VoiceAgent struct{ ID, Title, State, Last string }
 
 func RenderVoiceToolResult(d VoiceToolResult) string { return render("voice/tool_result", d) }
 
+// VoiceMissed is what the voice model does next (voice/missed, #38335) when its search found nothing (Last: it had its
+// one more look already; Skipped: it searched past that, so this one was not made), or when it called a tool there is
+// not (Unsupported: its name). Hand is the tool that hands work over in its session.
+type VoiceMissed struct {
+	Unsupported, Hand string
+	Last, Skipped     bool
+}
+
+func RenderVoiceMissed(d VoiceMissed) string { return render("voice/missed", d) }
+
 // VoiceReadResult is what one of the voice model's quick read-only tools answers it (voice/read_result, #33179):
 // kb_get (Entry), todo_list (Todos) and schedule_list (Followups). Everything read from the user's data sits inside
 // <agent_output> after the measured framing (docs/lessons/voice.md row 5).

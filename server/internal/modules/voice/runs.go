@@ -477,6 +477,9 @@ func (t *tracker) finish(r *voiceRun, res *channel.Result, look channel.Look) {
 		}
 	}
 	state, empty, told := runDone, strings.TrimSpace(res.Answer) == "", true
+	if !r.Observed && (res.End == channel.EndError || res.End == channel.EndGaveUp) {
+		t.c.inDoubt() // what it did before that is not known
+	}
 	// The model service failed it: what sort of failure, never its text (docs/assistant/voice.md "Per-round tracking").
 	failed := res.End == channel.EndError && !res.Held && r.failure != ""
 	switch {

@@ -271,6 +271,11 @@ func (liveWire) decode(raw []byte) []event {
 	return nil
 }
 
+// callEvents are a function call on a service that has no delegation of its own for it: both go by the call's id.
+func callEvents(id, name, args string) []event {
+	return []event{{kind: evDelegation, id: id}, {kind: evToolCall, id: id, callID: id, name: name, args: args}}
+}
+
 // liveResponseEvent reads the Responses event a response.event carries: a function call (bare, or as the finished
 // item of response.output_item.done), the model's text, the start and end of its reply. A reply's events come on its
 // own (responses) delegation: delegation names the reply (docs/lessons/voice.md "Other behavior").
@@ -668,7 +673,7 @@ func (realtimeWire) decode(raw []byte) []event {
 		if f.CallID == "" || f.Name == "" {
 			return nil
 		}
-		return []event{{kind: evDelegation, id: f.CallID}, {kind: evToolCall, id: f.CallID, callID: f.CallID, name: f.Name, args: f.Arguments}}
+		return callEvents(f.CallID, f.Name, f.Arguments)
 	case "error":
 		return []event{{kind: evError, text: f.Error.Message, code: f.Error.Code, param: f.Error.Param}}
 	}

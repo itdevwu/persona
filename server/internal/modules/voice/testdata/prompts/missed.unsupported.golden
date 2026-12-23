@@ -1,0 +1,1 @@
+There is no tool phone_music_play here, so nothing was done. Do not call it again. If the user asked for it and you have not handed it over yet, hand it over once with ask_persona; if you have, wait for its result. Until a result comes back, do not say that it was found or done; then tell the user what came back, or what is in the way.

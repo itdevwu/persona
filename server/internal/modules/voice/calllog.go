@@ -313,4 +313,7 @@ func (c *conversation) runState(r *voiceRun, state string) {
 		}
 		l.runs[r.ID] = state
 	})
+	if state == runUnknown {
+		c.inDoubt()
+	}
 }

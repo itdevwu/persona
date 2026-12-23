@@ -211,13 +211,13 @@ func (w *volcWire) decode(raw []byte) []event {
 	case "response.function_call_arguments.done":
 		var out []event
 		if f.CallID != "" && f.Name != "" {
-			out = append(out, event{kind: evDelegation, id: f.CallID}, event{kind: evToolCall, id: f.CallID, callID: f.CallID, name: f.Name, args: f.Arguments})
+			out = append(out, callEvents(f.CallID, f.Name, f.Arguments)...)
 		}
 		for _, it := range f.Items {
 			if it.CallID == "" || it.Name == "" || it.Type != "" && it.Type != "function_call" {
 				continue
 			}
-			out = append(out, event{kind: evDelegation, id: it.CallID}, event{kind: evToolCall, id: it.CallID, callID: it.CallID, name: it.Name, args: it.Arguments})
+			out = append(out, callEvents(it.CallID, it.Name, it.Arguments)...)
 		}
 		return out
 	case "error":

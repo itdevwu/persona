@@ -420,10 +420,7 @@ func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
 	go func() {
 		defer wg.Done()
 		if topics, err := hub.kbTopics(ctx); err == nil {
-			for _, t := range topics {
-				if len(x.topics) == topicsMost {
-					break
-				}
+			for _, t := range topics[:min(len(topics), topicsMost)] {
 				x.topics = append(x.topics, clipRunes(oneLine(t), topicRunes))
 			}
 		}
@@ -431,7 +428,7 @@ func (c *conversation) readExtras(ctx context.Context) func() snapExtras {
 	return func() snapExtras {
 		wg.Wait()
 		if len(todos) > 0 {
-			x.todos = voiceTodos(todos, "", todosMost, loc)
+			x.todos = formatVoiceTodos(filterVoiceTodos(todos, "", todosMost), loc)
 		}
 		return x
 	}

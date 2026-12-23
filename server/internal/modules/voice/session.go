@@ -140,6 +140,9 @@ type conversation struct {
 	lastAudio        time.Time
 	delegations      map[string]int         // open delegation id -> the session (gen) it belongs to
 	pending          map[string]*time.Timer // delegations waiting for their tool call
+	called           []string               // the function calls run, by session, delegation and call: one told twice runs once
+	missAt, unsureAt time.Time              // the first look for what the user last asked; a handover was told in doubt (sure)
+	misses           int                    // the looks that found nothing since missAt
 	tasks            int
 	gate             speechGate
 	unacked          map[string]*sentWords // what deliver sent with an event id, until the service acks or refuses it

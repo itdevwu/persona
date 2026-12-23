@@ -133,13 +133,8 @@ func runTool(ctx context.Context, hub *hubClient, l i18n.Lang, name, args string
 				return ix.MachineID == in.MachineID && ix.SessionID == in.SessionID &&
 					slices.Contains(approvalCards, ix.Kind) && requiresScreenConfirm(ix)
 			}) {
-				return prompts.RenderVoiceRefused(prompts.VoiceRefused{
-					Lang:   string(l),
-					Code:   "failed",
-					Task:   task,
-					Reason: i18n.T(l, "voice-session.outbound_approval_on_screen"),
-					Agent:  true,
-				})
+				return prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(l), Code: "failed", Task: task,
+					Reason: i18n.T(l, "voice-session.outbound_approval_on_screen"), Agent: true})
 			}
 		}
 		// As long as a send to the main conversation may take (sendTimeout): an agent that is offline is resumed first.
@@ -208,12 +203,11 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 			var meta struct{ Name, Title, Content string }
 			_ = json.Unmarshal(d.Meta, &meta)
 			kind = firstNonEmpty(d.Kind, kind)
-			title := firstNonEmpty(meta.Name, meta.Title, d.ID, id)
 			// These entries store their body in meta.content. Chats and recordings use recent.
 			if slices.Contains([]string{"docs", "meetings", "events"}, kind) {
 				d.Recent = cmp.Or(strings.TrimSpace(meta.Content), d.Recent)
 			}
-			res.Entry = &prompts.VoiceEntry{Kind: kind, Title: clipRunes(oneLine(title), 120),
+			res.Entry = &prompts.VoiceEntry{Kind: kind, Title: clipRunes(oneLine(firstNonEmpty(meta.Name, meta.Title, d.ID, id)), 120),
 				Summary: clipRunes(oneLine(d.Summary), 600), Text: clipRunes(d.Recent, readRunes)}
 		}
 	case "todo_list":
@@ -234,16 +228,8 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 			res.Code, res.Reason = "failed", hubReason(err)
 			break
 		}
-		var matched []followup
-		for _, f := range list {
-			if len(matched) == listMost {
-				break
-			}
-			if t := strings.TrimSpace(f.Title); t != "" {
-				f.Title = t
-				matched = append(matched, f)
-			}
-		}
+		list = slices.DeleteFunc(list, func(f followup) bool { return strings.TrimSpace(f.Title) == "" })
+		matched := list[:min(len(list), listMost)]
 		var loc *time.Location
 		if slices.ContainsFunc(matched, func(f followup) bool { return !f.At.IsZero() }) {
 			loc = hub.userLocation(ctx)
@@ -255,12 +241,7 @@ func readTool(ctx context.Context, hub *hubClient, name, kind, id, query string)
 	return prompts.RenderVoiceReadResult(res)
 }
 
-// voiceTodos are at most most of todos (open, newest first) whose title has every word of query ("" all), as the
-// voice model is told them, with due times formatted in loc (the owner's time zone, or explicit UTC when nil).
-func voiceTodos(todos []todoRow, query string, most int, loc *time.Location) []prompts.VoiceTodo {
-	return formatVoiceTodos(filterVoiceTodos(todos, query, most), loc)
-}
-
+// filterVoiceTodos are at most most of todos (open, newest first) whose title has every word of query ("" all).
 func filterVoiceTodos(todos []todoRow, query string, most int) []todoRow {
 	words := strings.Fields(strings.ToLower(query))
 	var out []todoRow
@@ -277,6 +258,7 @@ func filterVoiceTodos(todos []todoRow, query string, most int) []todoRow {
 	return out
 }
 
+// formatVoiceTodos are todos as the voice model is told them, due times in loc (the owner's zone, or UTC when nil).
 func formatVoiceTodos(todos []todoRow, loc *time.Location) []prompts.VoiceTodo {
 	var out []prompts.VoiceTodo
 	for _, t := range todos {

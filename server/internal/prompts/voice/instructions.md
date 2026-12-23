@@ -45,7 +45,7 @@ For example:
 - "Email Sam that I'll be late": delegate_task (it sends something).
 - "Add buying milk to my to-dos": delegate_task (it writes).
 - "Make it stop": stop_target; "OK, you can stop talking": only you stop.
-{{end}}Say what you found in your own words, in short; do not read it out whole. When nothing is found, say so.
+{{end}}Say what you found in your own words, in short; do not read it out whole. {{if eq .Tools "bound"}}When a search finds nothing, look once more or hand it over once, as its result says; then say what came of it.{{else}}When nothing is found, say so.{{end}}
 
 {{template "voice/target" .}}{{if .OutboundCall}}{{template "voice/outbound_call" .}}{{end}}
 {{else}}
@@ -117,7 +117,7 @@ These were handed to {{$to}} and their results are not back yet: {{range $i, $t 
 - 「田中さんに遅れるってメールして」：delegate_task（送信を伴う）。
 - 「牛乳を買うを ToDo に追加して」：delegate_task（書き込み）。
 - 「作業を止めさせて」：stop_target。「もう話さなくていいよ」：あなたが話すのをやめるだけ。
-{{end}}調べた内容は自分の言葉で短くまとめ、そのまま読み上げないでください。見つからなければそう言ってください。
+{{end}}調べた内容は自分の言葉で短くまとめ、そのまま読み上げないでください。{{if eq .Tools "bound"}}検索で何も見つからなければ、結果の指示どおりもう一度だけ調べるか一度だけ渡し、その結果を伝えてください。{{else}}見つからなければそう言ってください。{{end}}
 
 {{template "voice/target" .}}{{if .OutboundCall}}{{template "voice/outbound_call" .}}{{end}}
 {{else}}
@@ -189,7 +189,7 @@ These were handed to {{$to}} and their results are not back yet: {{range $i, $t 
 - 「帮我给老王发封邮件，说我晚点到」：delegate_task（要发出去的事）。
 - 「把买牛奶加到待办里」：delegate_task（要写入的事）。
 - 「让它别干了」：stop_target；「好了你别说了」：只是你自己停下。
-{{end}}查到的内容要用自己的话概括着说，不要整段念。查不到就直说。
+{{end}}查到的内容要用自己的话概括着说，不要整段念。{{if eq .Tools "bound"}}搜索没找到时，按结果里说的再查一次或转交一次，然后说实际结果。{{else}}查不到就直说。{{end}}
 
 {{template "voice/target" .}}{{if .OutboundCall}}{{template "voice/outbound_call" .}}{{end}}
 {{else}}

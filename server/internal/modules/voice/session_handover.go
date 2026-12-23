@@ -27,9 +27,15 @@ func (c *conversation) runTool(gen int, e event) {
 		return
 	}
 	if !slices.Contains(c.toolSet(), e.name) {
-		c.logf("call %s: %s is a tool this session did not declare: ignored", firstNonEmpty(e.callID, "-"), e.name)
+		c.logf("call %s: %s is a tool this session did not declare: not run", firstNonEmpty(e.callID, "-"), e.name)
+		if next := c.missed(prompts.VoiceMissed{Unsupported: e.name}); next != "" { // told so, never left waiting for it (#38335)
+			delete(c.delegations, e.id)
+			go c.deliver(&sentWords{words: plainWords(next), delegation: e.id, gen: gen, onCall: true})
+		}
 		return
 	}
+	var in struct{ Task, Text, Question, Reason, Answer string }
+	_ = json.Unmarshal([]byte(e.args), &in)
 	at, reply := c.gate.agent, c.reply
 	label := e.name
 	if key := toolLabelKeys[e.name]; key != "" {
@@ -37,10 +43,6 @@ func (c *conversation) runTool(gen int, e event) {
 	}
 	switch e.name {
 	case "remain_silent":
-		var in struct {
-			Reason string `json:"reason"`
-		}
-		_ = json.Unmarshal([]byte(e.args), &in)
 		c.logf("call %s: remain_silent (%s)", firstNonEmpty(e.callID, "-"), clipRunes(strings.TrimSpace(in.Reason), 120))
 		delete(c.delegations, e.id)
 		now := time.Now()
@@ -67,8 +69,7 @@ func (c *conversation) runTool(gen int, e event) {
 			}
 		}
 		if e.id != "" {
-			frames := c.w.reply(e.id, `{"status":"silent"}`, false, "")
-			if len(frames) > 0 {
+			if frames := c.w.reply(e.id, `{"status":"silent"}`, false, ""); len(frames) > 0 {
 				go c.sendUp(gen, frames...)
 			}
 		}
@@ -76,25 +77,14 @@ func (c *conversation) runTool(gen int, e event) {
 	case "get_status", "stop_target", "answer_card":
 		// The bound conversation's controls (#33179): what a delegation starting with "Status:", "Stop:" or "Answer:"
 		// does, without the mark. Answered as a delegation is: on its call, its one commentary.
-		var in struct {
-			Question string `json:"question"`
-			Reason   string `json:"reason"`
-			Answer   string `json:"answer"`
-		}
-		_ = json.Unmarshal([]byte(e.args), &in)
 		if e.id != "" {
 			c.delegations[e.id] = gen
 		}
-		kind := controlKinds[e.name]
 		text := strings.TrimSpace(firstNonEmpty(in.Answer, in.Reason, in.Question))
-		c.handOverBoundAs(handoverName(e.id, e.callID)+" ("+e.name+")", kind, text, text, e.id, gen, at, reply)
+		c.handOverBoundAs(handoverName(e.id, e.callID)+" ("+e.name+")", controlKinds[e.name], text, text, e.id, gen, at, reply)
 		return
 	case "ask_persona", "delegate_task":
 		// A handover: protocol 2 reports it with run frames, protocol 1 with a tool line.
-		var in struct {
-			Task string `json:"task"`
-		}
-		_ = json.Unmarshal([]byte(e.args), &in)
 		if c.version < 2 {
 			c.sendApp(map[string]any{"type": "tool", "id": e.callID, "label": label, "done": false})
 			c.sendApp(map[string]any{"type": "tool", "id": e.callID, "done": true})
@@ -113,10 +103,6 @@ func (c *conversation) runTool(gen int, e event) {
 		c.sendApp(map[string]any{"type": "tool", "id": e.callID, "done": true})
 	}
 	if e.name == "send_to_agent" {
-		var in struct {
-			Text string `json:"text"`
-		}
-		_ = json.Unmarshal([]byte(e.args), &in)
 		c.whenSpoken("call "+firstNonEmpty(e.callID, "-")+" (send_to_agent)", at, func(spoken bool) {
 			if !spoken {
 				answer(prompts.RenderVoiceRefused(prompts.VoiceRefused{Lang: string(c.language()), Code: "unprompted",
@@ -130,8 +116,56 @@ func (c *conversation) runTool(gen int, e event) {
 	go func() { answer(c.toolOutput(e)) }()
 }
 
+// toolOutput runs e's hub tool. A search that finds nothing says what to do next; past the one more look a request gets,
+// the hub is not asked (#38335).
 func (c *conversation) toolOutput(e event) string {
-	return runTool(c.ctx, c.pl.hub, c.language(), e.name, e.args)
+	if e.name != "search_knowledge" {
+		return runTool(c.ctx, c.pl.hub, c.language(), e.name, e.args)
+	}
+	c.mu.Lock()
+	if _, line := c.lastUserLineAfter(c.missAt); line && !c.gate.echoes || c.misses == 0 || c.askedSince(c.missAt) { // a new request
+		c.misses, c.missAt = 0, time.Now()
+	}
+	spent := c.misses > 1
+	c.mu.Unlock()
+	if spent {
+		return c.missed(prompts.VoiceMissed{Skipped: true})
+	}
+	out := runTool(c.ctx, c.pl.hub, c.language(), e.name, e.args)
+	if out != prompts.RenderVoiceToolResult(prompts.VoiceToolResult{Lang: string(c.language()), Tool: e.name}) {
+		return out
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.misses++
+	return strings.TrimSpace(out + "\n" + c.missed(prompts.VoiceMissed{Last: c.misses > 1}))
+}
+
+// missed is d with the session's tool that hands work over; "" in a session with none.
+func (c *conversation) missed(d prompts.VoiceMissed) string {
+	hand := slices.IndexFunc(c.toolSet(), func(n string) bool { return n == "delegate_task" || n == "ask_persona" })
+	if hand < 0 {
+		return ""
+	}
+	d.Hand = c.toolSet()[hand]
+	return prompts.RenderVoiceMissed(d)
+}
+
+// inDoubt: a handover may have been done, or not (unknown, failed on the way).
+func (c *conversation) inDoubt() {
+	c.mu.Lock()
+	c.unsureAt = time.Now()
+	c.mu.Unlock()
+}
+
+// sure: no handover's outcome is in doubt (it may have been done), or the user asked again since that was told: only then
+// may the model hand over, never again by itself (mu held, #38335).
+func (c *conversation) sure() bool { return c.unsureAt.IsZero() || c.askedSince(c.unsureAt) }
+
+// askedSince: the user typed, or their own voice was heard, after t (mu held). Not by their captions: one can come long
+// after what it is of, even after the result of the call it asked for (#5672).
+func (c *conversation) askedSince(t time.Time) bool {
+	return c.gate.typed.After(t) || c.gate.voice.After(t)
 }
 
 // startTask hands a delegation the model made to the main conversation (mu held). Nothing is sent back on the
@@ -228,7 +262,7 @@ func (c *conversation) waitGate(name string, at time.Time, caption bool, reply s
 			heard := heard || c.gate.heardSince(at, now)
 			due := caption && c.captionDue()
 			held := due && reply != "" && slices.Contains(c.silent, reply)
-			open := heard || worded
+			open := (heard || worded) && c.sure()
 			pass := open || off // what goes: the gate is open, or off
 			if !worded {
 				by = "own voice; their caption had not come"
