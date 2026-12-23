@@ -1,3 +1,5 @@
+# C6 shell removal: serveInteractionHistory now forwards from interruptions.go, and the feed Host is assembled in
+# kernel/assembly/feed.go. References below to the original root shell describe the historical replay.
 # The card history's mappings (internal/assistant/feed, #7891): GET /api/v1/interactions/history (the cards that were
 # raised and how each ended, newest first, paged back by time with since, before and kind) and what an extension's
 # token is shown of the cards (extensionHiddenCards, failing closed, and ExtensionHidesInteraction, which the
@@ -25,8 +27,8 @@
 #   s.extensionHiddenCards; the root's history_timeout_test.go declares that name as a forwarder to the hook, since
 #   production code may not call a hook.
 # - The generated zzinteractionhistory_wire.go goes, and fleet_routes.go (other PRs hold it) comes back from the
-#   commit before the move. feed_wire.go's adapter drops ExtensionHidesInteraction and answers InteractionStore
-#   (fleetStore and fleetMachine), feed_wire.go keeps serveInteractionHistory as a forwarder for fleet_routes.go and
+#   commit before the move. the original feed root shell's adapter drops ExtensionHidesInteraction and answers InteractionStore
+#   (fleetStore and fleetMachine), the original feed root shell keeps serveInteractionHistory as a forwarder for fleet_routes.go and
 #   the root's tests, and its header names fleet_routes.go; fleet_delegate.go's reanswer calls
 #   feedOf(s).ExtensionHidesInteraction. The root's interaction_history_test.go names feed/interaction_history.go.
 #

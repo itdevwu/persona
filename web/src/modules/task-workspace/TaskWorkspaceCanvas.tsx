@@ -19,6 +19,7 @@ import type {
   WorkspaceWriteConflict,
 } from "./api";
 import { TaskStatusIndicator } from "./TaskStatusMark";
+import { DirectionOkrSlot } from "./direction-okr/DirectionOkrSlot";
 import {
   type DirectionKanbanNestingMode,
   readKanbanNestingModePref,
@@ -610,6 +611,19 @@ export function TaskWorkspaceCanvas({
                     })}
                   </div>
                 </section>
+              )}
+
+              {/* Direction OKR & attribution board: strictly below urgent conflicts & pending decisions, above active tasks */}
+              {isDirectionScoped && (
+                <DirectionOkrSlot
+                  directionId={directionFilter}
+                  directionLabel={directionLabel}
+                  manager={manager}
+                  owner={owner}
+                  canWrite={canWrite}
+                  refreshTick={refreshTick}
+                  compact={Boolean(onBack)}
+                />
               )}
 
               {/* Active tasks focus list */}

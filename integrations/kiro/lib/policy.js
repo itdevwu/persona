@@ -208,6 +208,17 @@ export function policyAgentCurrent({ env, rawId, hash }) {
   }
 }
 
+// Whether a policy agent (or its digest record) for this session is on disk. An unchecked id or an
+// unreadable directory counts as present, so a clear is never skipped on a guess.
+export function policyAgentExists({ env, rawId }) {
+  try {
+    const { file, meta } = policyPaths(agentsDirOf(env), rawId)
+    return Boolean(lstatSync(file, { throwIfNoEntry: false }) || lstatSync(meta, { throwIfNoEntry: false }))
+  } catch {
+    return true
+  }
+}
+
 export function touchPolicyAgent({ env, rawId, now = Date.now(), minAgeMs = 60 * 60_000 }) {
   try {
     const { meta } = policyPaths(agentsDirOf(env), rawId)

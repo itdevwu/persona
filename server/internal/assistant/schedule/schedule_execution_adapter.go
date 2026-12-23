@@ -218,6 +218,9 @@ func (c *Component) runTaskOnce(t Task, due, now time.Time, manual, retried bool
 		t.kbDir = knowledgeDir // the hint names where the knowledge base is, not the default
 	}
 	t.WakeText = c.TaskWakeText(ctx, t) // what answered in the chat it waited on (schedule_wake_on.go)
+	if taskSpaceDisabled(c.host, t) {
+		return taskAttemptResult{task: t, run: run, err: errTaskSpaceDisabled}
+	}
 	t, workout, err := c.host.PrepareWorkoutRun(ctx, t)
 	defer workout.Release()
 	// Allocate before delivery so even identical consecutive prompts can be distinguished.

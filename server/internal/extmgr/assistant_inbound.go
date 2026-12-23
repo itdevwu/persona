@@ -177,15 +177,22 @@ func assistantCallNotDelivered(err error) bool {
 	return errors.As(err, &re) && (re.Code == bus.CodeStaleConnection || re.Code == assistantwire.CodeTryAgain)
 }
 
+// assistantCallInDoubt reports transport/timeout errors where an in-flight call may already have
+// started executing before the connection dropped or the per-attempt deadline elapsed.
+func assistantCallInDoubt(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, rpc.ErrClosed)
+}
+
 // callAssistantWaiting calls the assistant until deadline: while it is not connected it waits, and a call that
 // was not delivered retries within the remaining budget (never exceeding deadline). Idempotent methods also retry
-// after an in-flight cut-off or timeout; non-idempotent feishu.card_action never blind-retries once dispatched.
+// after an in-flight cut-off or timeout; non-idempotent feishu.card_action and guest-starting larkx.guest never
+// blind-retry once dispatched, and deterministic application errors are returned immediately without retrying.
 func (h *Manager) callAssistantWaiting(method string, params, out any, deadline time.Time, per time.Duration) error {
 	return h.callAssistantWaitingCtx(context.Background(), method, params, out, deadline, per)
 }
 
 func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, params, out any, deadline time.Time, per time.Duration) error {
-	retryInDoubt := method != assistantwire.MethodFeishuAction
+	retryInDoubt := method != assistantwire.MethodFeishuAction && method != assistantwire.MethodLarkxDMGuest
 	waitSleep := func(d time.Duration) error {
 		timer := time.NewTimer(d)
 		defer timer.Stop()
@@ -234,8 +241,12 @@ func (h *Manager) callAssistantWaitingCtx(ctx context.Context, method string, pa
 				return errAssistantOffline
 			}
 			return err
-		case !retryInDoubt && !assistantCallNotDelivered(err):
-			return err // already dispatched (e.g. in-flight deadline exceeded): never blind-retry
+		case assistantCallNotDelivered(err):
+			// Not delivered yet (offline/not-sent/stale/try_again): safe to retry within deadline.
+		case retryInDoubt && assistantCallInDoubt(err):
+			// Idempotent method whose attempt timed out or lost its link in flight: retry within deadline.
+		default:
+			return err // deterministic application error or non-retryable in-doubt start
 		}
 		left = time.Until(deadline)
 		if left <= assistantRetryWait {

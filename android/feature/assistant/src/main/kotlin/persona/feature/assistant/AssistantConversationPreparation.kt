@@ -30,6 +30,8 @@ internal class AssistantConversationPreparation(
     val tagChoices: List<String>,
     val foundChats: List<FoundChat>?,
     val searchPartial: Boolean,
+    /** The tag/preview-projected snapshot the sidebar groups were built from; navigation callbacks read it live. */
+    val previewedSnapshot: AssistantSnapshot,
 )
 
 @Composable
@@ -109,5 +111,7 @@ internal fun rememberAssistantConversationPreparation(
         query, remember(groups) { (groups.directions + groups.pinned + groups.others).distinctBy { it.sessionId } },
         knownChats.withConversationTag(history.activeTag), searchOn, pageManagement, managerKey,
         activeTag = history.activeTag)
-    return AssistantConversationPreparation(groups, beginArrange, knownChats, tagChoices, foundChats, searchPartial)
+    return AssistantConversationPreparation(
+        groups, beginArrange, knownChats, tagChoices, foundChats, searchPartial, previewedSnapshot,
+    )
 }

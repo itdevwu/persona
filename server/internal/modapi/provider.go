@@ -32,9 +32,53 @@ type InstallationProvider struct {
 	Identity               InstallationIdentity
 }
 
+// Module ownership states are the generic migration states of a module whose durable records outlive its package.
+const (
+	ModuleOwnershipLegacy  = "LEGACY"
+	ModuleOwnershipFrozen  = "FROZEN"
+	ModuleOwnershipClaimed = "CLAIMED"
+)
+
+// ClaimedInstallationTarget identifies the exact installation generation and stable storage space approved at claim.
+type ClaimedInstallationTarget struct {
+	Extension              ModuleID
+	StorageKey             string
+	SpaceID                StorageSpaceID
+	InstallationGeneration int64
+}
+
+// PackageEvidence records the approved package version and digest when the claim pinned them.
+type PackageEvidence struct {
+	PackageVersion string
+	PackageDigest  string
+}
+
+// ModuleOwnership is the durable ownership snapshot supplied by the module's host adapter.
+type ModuleOwnership struct {
+	State    string
+	Epoch    int64
+	Target   ClaimedInstallationTarget
+	Evidence PackageEvidence
+}
+
+// ClaimedModuleContract is the owning module's exact installation inventory and pre-claim admission policy. The
+// extension manager applies the same generic verification and identity separation to every contract it receives.
+type ClaimedModuleContract struct {
+	ID                        ModuleID
+	RequiredRecords           []string
+	RequiredContributions     []string
+	AllowUnclaimedDevelopment bool
+}
+
+// ClaimedModulePolicy is implemented by a module host adapter and passed to the extension manager at composition.
+type ClaimedModulePolicy interface {
+	Contract() ClaimedModuleContract
+	ModuleOwnershipSnapshot(context.Context) (ModuleOwnership, error)
+}
+
 // InstallationProviderStatus combines persisted module ownership with current installation and runtime facts.
 // Matched means provenance, stable space, generation and required grants all agree; Enabled records the owner's
-// switches; Active means the current process generation is ready.
+// installation, contribution and persisted module-switch choices; Active means the current process generation is ready.
 type InstallationProviderStatus struct {
 	Authority string
 	Epoch     int64
@@ -46,7 +90,7 @@ type InstallationProviderStatus struct {
 
 // Writes reports whether this exact active target may admit ordinary business work.
 func (s InstallationProviderStatus) Writes() bool {
-	return s.Authority == "CLAIMED" && s.Matched && s.Enabled && s.Active
+	return s.Authority == ModuleOwnershipClaimed && s.Matched && s.Enabled && s.Active
 }
 
 // ModuleProjection is the Manager's visibility and old-module admission decision for one authority-owned module.

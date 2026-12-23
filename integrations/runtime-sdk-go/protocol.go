@@ -215,6 +215,7 @@ type HelloCaps struct {
 	SupervisionPolicyRotates bool `json:"supervision_policy_rotates,omitempty"`
 	InboxPolicy              bool `json:"inbox_policy,omitempty"`
 	GuestIsolation           bool `json:"guest_isolation,omitempty"`
+	RouterIsolation          bool `json:"router_isolation,omitempty"`
 	AssistantEnvironment     bool `json:"assistant_environment,omitempty"`
 	AssistantWriteBoundary   bool `json:"assistant_write_boundary,omitempty"`
 	AssistantWriteProfiles   bool `json:"assistant_write_profiles,omitempty"`
@@ -315,6 +316,7 @@ type SessionRow struct {
 	ParentSessionID  string               `json:"parent_session_id,omitempty"`
 	Archived         bool                 `json:"archived,omitempty"`
 	Deleted          bool                 `json:"deleted,omitempty"`
+	RouterIsolated   bool                 `json:"router_isolated,omitempty"`
 }
 
 // SessionsEvent is the payload of a runtime.sessions notification.
@@ -428,6 +430,10 @@ type SendRequest struct {
 	AssistantSandbox         []string `json:"assistant_sandbox,omitempty"`
 	AssistantWriteGeneration int64    `json:"assistant_write_generation,omitempty"`
 
+	// Router session isolation fields forwarded when session_profile == "router".
+	SessionProfile string   `json:"session_profile,omitempty"`
+	BuiltinTools   []string `json:"builtin_tools,omitempty"`
+
 	// RawParams is the complete original node payload. It is populated on
 	// decode as an escape hatch for fields not modeled above and is never
 	// serialized back by ordinary JSON marshaling.
@@ -486,9 +492,11 @@ type SendOrchestrator struct {
 
 // SendResult is the runtime → node reply for session.send and session.send_unseen.
 type SendResult struct {
-	OK           bool `json:"ok"`
-	Queued       bool `json:"queued,omitempty"`
-	ContextReset bool `json:"context_reset,omitempty"`
+	OK             bool                 `json:"ok"`
+	Queued         bool                 `json:"queued,omitempty"`
+	ContextReset   bool                 `json:"context_reset,omitempty"`
+	PermissionMode DriverPermissionMode `json:"permission_mode,omitempty"`
+	RouterIsolated bool                 `json:"router_isolated,omitempty"`
 }
 
 // SendErrorData is the optional structured RPCError.Data on a failed session.send.

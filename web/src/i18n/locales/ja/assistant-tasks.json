@@ -341,7 +341,6 @@
   "plan_machine_auto": "自動選択",
   "plan_machine_auto_recommended": "自動選択 · {name}",
   "plan_machine_checking": "コンピューターの余力を確認中…",
-  "plan_machine_hub_fallback": "利用可能なほかのコンピューターがオンラインでないため、{name} にフォールバックします。",
   "plan_machine_no_match": "現在、条件を満たすオンラインのコンピューターがありません。「編集」から手動で選べます。",
   "plan_machine_pinned_hub": "このタスクは Persona を動かしているコンピューターに固定されています。",
   "plan_machine_pinned_local": "このコンピューターに固定されています（{reason}）。",

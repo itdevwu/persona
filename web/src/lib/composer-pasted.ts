@@ -25,6 +25,15 @@ export function getComposerPasted(key: string): PastedBlock[] {
   return draft && draft.scope === owner && !conversationKeyDeleted(key) ? draft.blocks : EMPTY;
 }
 
+export function getComposerPastedKeys(): string[] {
+  const owner = scope();
+  const keys: string[] = [];
+  for (const [key, draft] of drafts) {
+    if (draft.scope === owner && draft.blocks.length && !conversationKeyDeleted(key)) keys.push(key);
+  }
+  return keys;
+}
+
 export function useComposerPasted(key: string | null): PastedBlock[] {
   return useSyncExternalStore(subscribe, () => key === null ? EMPTY : getComposerPasted(key), () => EMPTY);
 }

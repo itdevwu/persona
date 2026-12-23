@@ -90,9 +90,7 @@ AGENT_PREFIX_MOST = 32
 REPLY_TARGET_REQUEST = "request"
 REPLY_TARGET_QUOTED = "quoted"
 AGENT_SUFFIX = "🤖 AI 代答，仅供参考"
-# The setting agent_reply_suffix takes its place; the manifest's maxLength is the same. A shorter one than
-# AGENT_SUFFIX_LEAST keeps the default: the user's own message ending with the line is not a request, and a line
-# like "AI" would end too many of them.
+# Both reply settings share these limits. A short marker like "AI" would match too many ordinary requests.
 AGENT_SUFFIX_MOST = 100
 AGENT_SUFFIX_LEAST = 4
 AGENT_EMPTY = "（只发了 %s：看上面的上下文和引用的消息，判断要做什么。）"
@@ -289,8 +287,15 @@ def media_ref(msg_id, key):
     return "m:%s:%s" % (msg_id, key)
 
 
+def _reply_suffix(value, fallback):
+    # Trim again after truncation so the marker still matches an echo with trailing whitespace removed.
+    suffix = (value or "").strip()[:AGENT_SUFFIX_MOST].rstrip()
+    return suffix if len(suffix) >= AGENT_SUFFIX_LEAST else fallback
+
+
 class Connector:
-    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS, command_threads=()):
+    def __init__(self, backend, store, hub, rules="", suffix="", prefix="", retention_days=KEEP_DAYS, command_threads=(),
+                 *, guest_suffix=""):
         self.backend = backend
         # The user's own triage rules (setting triage_rules): handed over with every inbox item, the hub uses them
         # instead of its global ones. The hub reads at most 4000 characters.
@@ -308,11 +313,8 @@ class Connector:
         self.inbox_exclude_direct_chats = False
         self.auto_react_enabled = False
         self.auto_react_emoji = "OK"
-        # The line every /agent answer ends with (setting agent_reply_suffix). Blank or too short keeps AGENT_SUFFIX: an
-        # answer is always marked as written by AI. Stripped after the cut too, since a message is matched against it
-        # rstripped.
-        suffix = (suffix or "").strip()[:AGENT_SUFFIX_MOST].strip()
-        self.suffix = suffix if len(suffix) >= AGENT_SUFFIX_LEAST else AGENT_SUFFIX
+        self.suffix = _reply_suffix(suffix, AGENT_SUFFIX)
+        self.guest_suffix = _reply_suffix(guest_suffix, self.suffix)
         # A fresh message from the signed-in user with a real AT element for that same account is also a request.
         self.mention = True
         # Non-owner direct-chat requests are off by default. These lists only avoid reporting obviously inadmissible
@@ -730,9 +732,13 @@ class Connector:
         hooks = self.hooks
         return bool(self.routes) or (hooks is not None and hooks.replies)
 
+    def _has_reply_suffix(self, text):
+        # Both kinds of answer come back under the signed-in account.
+        return text.endswith((self.suffix, self.guest_suffix))
+
     def _is_outgoing(self, message):
         text = (message.get("text") or "").rstrip()
-        if text.endswith(self.suffix):
+        if self._has_reply_suffix(text):
             return True
         if not self._tracks_sends():
             return False
@@ -867,7 +873,7 @@ class Connector:
                                     for key in ("parent", "topic_id", "thread_id"))):
             return None
         text = m.get("text") or ""
-        if text.rstrip().endswith(self.suffix) or self.store.claimed(HOOK_KEY + m["id"]):
+        if self._has_reply_suffix(text.rstrip()) or self.store.claimed(HOOK_KEY + m["id"]):
             return None
         for source in _command_texts(m):
             request = agent_request(source, self.prefix)
@@ -1243,10 +1249,10 @@ class Connector:
         with self._lock:
             signed_in, me = self._signed_in, self._account_id
         raw = (p.get("text") or "").rstrip()
-        text = raw + "\n\n" + self.suffix
         if not p.get("reply_to") and p.get("kind") == PUSH:
             if not signed_in:
                 raise RpcError(SIGNED_OUT_ERROR, CANNOT_SEND)
+            text = raw + "\n\n" + self.suffix
             return self._channel_out("channel:" + ref, None, text, None, account=me)
         guest = self.store.guest_request(p.get("reply_to") or "") if p.get("reply_to") else None
         if guest is not None:
@@ -1254,7 +1260,7 @@ class Connector:
             if (kept is None or kept["chat"] != guest["chat"] or kept["sender"] != guest["sender"]
                     or kept["sender"] == me):
                 raise RpcError("访客请求与原消息不一致", CANNOT_SEND)
-            return self._guest_channel_send(p, ref, text, guest, signed_in, me)
+            return self._guest_channel_send(p, ref, raw, guest, signed_in, me)
         request = self.store.message(p.get("reply_to") or "") if p.get("reply_to") else None
         if not signed_in or request is None or request["sender"] != me:
             # Only an answer to one of the user's own /agent goes out: nothing in a chat they did not ask in.
@@ -1332,7 +1338,7 @@ class Connector:
         finally:
             self._sending.discard(pending)
 
-    def _guest_channel_send(self, p, ref, text, guest, signed_in, me):
+    def _guest_channel_send(self, p, ref, raw, guest, signed_in, me):
         """A hub-authorized answer to a reported visitor request: text only, in that exact DM, under the request's
         topic root when it had one and otherwise quoted under the request in the main stream. No mentions or topic
         content are derived from owner context."""
@@ -1344,6 +1350,7 @@ class Connector:
         root = str(request.get("root") or "") if request else ""
         in_topic = (request is not None and (request.get("position") or 0) < 0 and bool(request.get("in_topic"))
                     and root not in ("", "0", str(request.get("id") or "")))
+        text = raw + "\n\n" + self.guest_suffix
         out = self._channel_out("channel:" + ref, guest["chat"], text,
                                 root if in_topic else guest["id"], reply_in_thread=in_topic, account=me)
         self.store.mark_guest_answered(guest["id"])

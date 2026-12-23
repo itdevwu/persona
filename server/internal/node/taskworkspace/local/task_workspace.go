@@ -37,15 +37,16 @@ type journal struct {
 	StorageRemovals      []repository.StorageRemoval `json:"last_storage_removals,omitempty"`
 }
 type Executor struct {
-	n                    *Service
-	journal              journal
-	path                 string
-	locks                []*os.File
-	mirrorRepos          []string
-	mirrorTTLSeconds     int
-	mirrorCacheOnlyRepos []string
-	mirrorSyncResults    []repository.MirrorInfo
-	coldFetchTimeout     time.Duration
+	n                      *Service
+	journal                journal
+	path                   string
+	locks                  []*os.File
+	mirrorRepos            []string
+	mirrorTTLSeconds       int
+	mirrorCacheOnlyRepos   []string
+	mirrorSyncResults      []repository.MirrorInfo
+	coldFetchTimeout       time.Duration
+	lastPreflightCoalesced bool
 }
 
 func WriteReceipt(path string, v any) error {
@@ -830,6 +831,7 @@ func (e *Executor) prepare(ctx context.Context) taskworkspace.Record {
 	j := &e.journal
 	j.State = "preparing"
 	j.LastGitStderrSummary = ""
+	e.lastPreflightCoalesced = false
 	for i := range j.Repositories {
 		e.reapPrivateGitTemps(&j.Repositories[i])
 	}
@@ -876,6 +878,10 @@ func (e *Executor) prepare(ctx context.Context) taskworkspace.Record {
 			rec := e.fail(code, stage, r.RepoID, r.Path)
 			if code == "local_objects_missing" {
 				rec.Error.Reason = e.localObjectsMissingReason(ctx, r)
+			}
+			if e.n != nil {
+				e.n.logf("task workspace prepare failed: outcome_code=task_workspace_%s stage=%s repo=%s todo=%s workspace=%s op=%s coalesced=%t",
+					code, stage, r.RepoID, j.Plan.Source.TodoID, j.WorkspaceID, j.OperationID, e.lastPreflightCoalesced)
 			}
 			return rec
 		}

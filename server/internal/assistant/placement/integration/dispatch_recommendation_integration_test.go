@@ -68,7 +68,9 @@ func TestDispatchRecommendationRoutesAlignHubAndTaskConstraints(t *testing.T) {
 	if dispatchResponse.AutoMachineID != "healthy-disk" || dispatchResponse.HubFallback {
 		t.Fatalf("dispatch automatic choice = %+v", dispatchResponse)
 	}
-	dispatchExclusion(t, dispatchRecommendation(t, dispatchResponse.Recommendations, "hub-box"), "hub_excluded")
+	if hubRec := dispatchRecommendation(t, dispatchResponse.Recommendations, "hub-box"); !hubRec.Eligible || hubRec.Rank != 2 {
+		t.Fatalf("hub-box must be eligible alongside workers: %+v", hubRec)
+	}
 
 	body := `{"plan_id":"draft-1","task_index":0,"os":"linux","capabilities":["amd64"],"candidate_machines":["healthy-disk","hub-box"],"launcher":"claude","cwd":"/tmp/repo","check_cwd":true}`
 	post := func() assistantwire.PlacementRecommendResponse {
@@ -89,26 +91,28 @@ func TestDispatchRecommendationRoutesAlignHubAndTaskConstraints(t *testing.T) {
 	if response.AutoMachineID != "healthy-disk" || response.AutoMachineName != "Healthy Disk" || response.HubFallback || response.PinnedLocal || response.AutoReason == "" {
 		t.Fatalf("task-aware response = %+v", response)
 	}
-	dispatchExclusion(t, dispatchRecommendation(t, response.Recommendations, "hub-box"), "hub_excluded")
+	if hubRec := dispatchRecommendation(t, response.Recommendations, "hub-box"); !hubRec.Eligible || hubRec.Rank != 2 {
+		t.Fatalf("task-aware hub-box must be eligible: %+v", hubRec)
+	}
 	dispatchExclusion(t, dispatchRecommendation(t, response.Recommendations, "offline-box"), "offline")
 
 	hub.mu.Lock()
 	calls := hub.statCalls
 	hub.mu.Unlock()
-	if calls != 1 {
-		t.Fatalf("first checked recommendation made %d fs.stat calls, want 1", calls)
+	if calls != 2 {
+		t.Fatalf("first checked recommendation made %d fs.stat calls, want 2 (healthy-disk and hub-box)", calls)
 	}
 	response = post()
 	hub.mu.Lock()
 	calls = hub.statCalls
 	hub.mu.Unlock()
-	if calls != 1 || response.AutoMachineID != "healthy-disk" {
+	if calls != 2 || response.AutoMachineID != "healthy-disk" {
 		t.Fatalf("second recommendation did not reuse dirStatus cache: calls=%d response=%+v", calls, response)
 	}
 	assertRecommendationReadOnly(t, hub, st)
 }
 
-func TestDispatchRecommendationFallsBackToHubWhenWorkersOffline(t *testing.T) {
+func TestDispatchRecommendationSelectsHubDirectlyWhenWorkersOffline(t *testing.T) {
 	svc, hub, devs, st := newIntegrationService(t, map[string]any{"enabled": true})
 	hub.mu.Lock()
 	for i := range hub.devices {
@@ -128,14 +132,14 @@ func TestDispatchRecommendationFallsBackToHubWhenWorkersOffline(t *testing.T) {
 	rec := httptest.NewRecorder()
 	svc.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/assistant/machine-resources?for_dispatch=1", nil))
 	if rec.Code != http.StatusOK {
-		t.Fatalf("fallback status=%d body=%s", rec.Code, rec.Body)
+		t.Fatalf("dispatch status=%d body=%s", rec.Code, rec.Body)
 	}
 	var response assistantwire.DispatchMachineResourcesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
 		t.Fatal(err)
 	}
-	if response.AutoMachineID != "hub-box" || !response.HubFallback {
-		t.Fatalf("offline-worker fallback = %+v", response)
+	if response.AutoMachineID != "hub-box" || response.HubFallback {
+		t.Fatalf("offline-worker selection = %+v", response)
 	}
 	assertRecommendationReadOnly(t, hub, st)
 }

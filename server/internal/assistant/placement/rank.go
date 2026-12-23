@@ -377,8 +377,6 @@ func HitText(lang i18n.Lang, key string, args i18n.Args) string {
 		return i18n.T(lang, "assistant-tasks.placement_hit_pending")
 	case "machine_blocked_by_scheduler":
 		return i18n.T(lang, "assistant-tasks.placement_hit_blocked")
-	case "hub_excluded":
-		return i18n.T(lang, "assistant-tasks.placement_hit_hub_excluded")
 	case "hub_required":
 		return i18n.T(lang, "assistant-tasks.placement_hit_hub_required")
 	case "not_candidate":
@@ -486,19 +484,12 @@ func FormatHeadroomSummary(lang i18n.Lang, h *assistantwire.MachinePlacementHead
 }
 
 // FormatAutoSelectionReason formats a concrete headroom-based reason for automatic placement outcomes.
-func FormatAutoSelectionReason(lang i18n.Lang, hubFallback bool, h *assistantwire.MachinePlacementHeadroom) string {
+func FormatAutoSelectionReason(lang i18n.Lang, h *assistantwire.MachinePlacementHeadroom) string {
 	headroom := FormatHeadroomSummary(lang, h)
 	if headroom == "" {
-		if hubFallback {
-			return i18n.T(lang, "assistant-tasks.placement_auto_selected_hub_bare")
-		}
 		return i18n.T(lang, "assistant-tasks.placement_auto_selected_bare")
 	}
-	key := "assistant-tasks.placement_auto_selected"
-	if hubFallback {
-		key = "assistant-tasks.placement_auto_selected_hub"
-	}
-	return i18n.T(lang, key, i18n.Args{"headroom": headroom})
+	return i18n.T(lang, "assistant-tasks.placement_auto_selected", i18n.Args{"headroom": headroom})
 }
 
 // DiagnosticCandidate is one candidate's machine id and hits for diagnostic log formatting.

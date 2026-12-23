@@ -21,3 +21,27 @@ export interface Outgoing {
    *  box, cleared exactly before typing. A refusal leaves the edit in the box unsent, not as a failed bubble. */
   edit?: { clearDraft: string };
 }
+
+const composerOwnedDraftRecovery = new WeakSet<Outgoing>();
+const edgeAuthRejected = new WeakSet<Outgoing>();
+
+/** Mark an Outgoing payload created by Composer.submit so the host lets the composer own plain-draft recovery
+ *  when onSend returns false, preventing duplicate writes without altering the payload's enumerable shape. */
+export function markComposerDraftRecovery<T extends Outgoing>(out: T): T {
+  composerOwnedDraftRecovery.add(out);
+  return out;
+}
+
+export function isComposerDraftRecovery(out: Outgoing): boolean {
+  return composerOwnedDraftRecovery.has(out);
+}
+
+/** Record that the host rejected this payload specifically due to edge sign-in expiry so Composer.submit can
+ *  persist in-memory pasted blocks into localStorage immediately without waiting for pagehide. */
+export function markEdgeAuthRejected(out: Outgoing): void {
+  edgeAuthRejected.add(out);
+}
+
+export function wasEdgeAuthRejected(out: Outgoing): boolean {
+  return edgeAuthRejected.has(out);
+}

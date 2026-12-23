@@ -850,13 +850,7 @@ function PlanTaskRow({ n, planId, taskIndex, conversation, open, task, permissio
       } else if (recData) {
         if (recData.auto_machine_id) {
           const autoRec = recData.recommendations.find((r) => r.machine_id === recData.auto_machine_id);
-          const detail = recData.auto_reason.trim() || formatRecommendationSummary(autoRec);
-          if (recData.hub_fallback) {
-            placementTone = "warn";
-            placementNote = detail || t("assistant-tasks.plan_machine_hub_fallback", { name: autoName });
-          } else {
-            placementNote = detail;
-          }
+          placementNote = recData.auto_reason.trim() || formatRecommendationSummary(autoRec);
         } else {
           placementTone = "warn";
           placementNote = t("assistant-tasks.plan_machine_no_match");

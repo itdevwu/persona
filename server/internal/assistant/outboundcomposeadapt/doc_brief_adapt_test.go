@@ -280,7 +280,7 @@ func TestRunProposalDecisionBriefModesAndLedgerRecord(t *testing.T) {
 	hook := &docBriefHookFixture{text: adaptValidBrief}
 	src := &hookShadowSource{}
 	src.set(hook.provider())
-	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src))
+	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	docURL := "https://team.feishu.cn/docx/doxcnProposal99"
 	req := NewDocBriefRequest(
@@ -399,7 +399,7 @@ func TestPass1HardeningDocLedgerPollutionPrivacyAndConcurrency(t *testing.T) {
 		hook := &docBriefHookFixture{text: adaptValidBrief}
 		src := &hookShadowSource{}
 		src.set(hook.provider())
-		comp := New(host, WithHookProviders(src))
+		comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 		// (a) Default PrivacyExternalShared MUST drop PrivacyInternalWorkspace Todo snippets before the provider.
 		reqExt := NewDocBriefRequest(

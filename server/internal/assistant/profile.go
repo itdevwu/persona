@@ -820,11 +820,15 @@ func (s *Service) memoryExtensionStandingBytes(ctx context.Context) int {
 
 func (v Settings) workGuideOn() bool { return v.WorkGuide == nil || *v.WorkGuide }
 
-func (v Settings) hasTaskWorkspaceSettings() bool {
-	return len(v.Leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
+// hasTaskWorkspaceSettings reports whether any task-workspace setting is on, and returns the saved leader ids that
+// count. The external-source direction check reuses that same raw saved projection before the direction book has it.
+func (v Settings) hasTaskWorkspaceSettings() (bool, []string) {
+	leaders := v.Leaders
+	on := len(leaders) > 0 || string(v.OwnerWordsTriageEnabled) == "true" ||
 		v.todosV2PendingReviewSLAHours() != todosV2DefaultPendingReviewSLAHours ||
 		v.todosV2CanWaitSLAHours() != todosV2DefaultCanWaitSLAHours ||
 		v.todosV2DigestWindowMinutes() != todosV2DefaultDigestWindowMinutes || v.todosV2QuietHours() != ""
+	return on, leaders
 }
 
 func (v Settings) restartAutoResumeOn() bool { return settings.BoolOn(v.RestartAutoResume) }

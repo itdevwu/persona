@@ -76,6 +76,7 @@ func TestStartCardNarrowsBeforeTheWorkspaceResolves(t *testing.T) {
 				hub.launchers[id] = []proto.Launcher{{Name: "codex", Agent: "codex", Source: "zshrc"}}
 			}
 			hub.launchers["healthy-disk"][0].PermissionModes = proto.PermissionModeSetOf(proto.ModeDefault)
+			hub.launchers["hub-box"][0].PermissionModes = proto.PermissionModeSetOf(proto.ModeDefault)
 			hub.mu.Unlock()
 			p := cardRow(t, svc, st, "plan_ws_full", tc.task)
 			if p.Machine != "low-disk" || p.Reason == "unsupported" {

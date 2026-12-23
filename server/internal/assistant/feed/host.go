@@ -22,7 +22,7 @@ import (
 )
 
 // Host is what the feed takes from the rest of the assistant: the platform's base, and what it asks of the other
-// parts in its own words (docs/server/architecture.md "The assistant root package"). The root's feed_wire.go
+// parts in its own words (docs/server/architecture.md "The assistant root package"). kernel/assembly/feed.go
 // implements it.
 type Host interface {
 	platform.Base

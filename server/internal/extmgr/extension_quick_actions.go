@@ -241,7 +241,7 @@ func (h *Manager) quickCall(ctx context.Context, p *extension.Extension, hp *hub
 	if !quickAllowed(p, sc, identity.role) {
 		return out, localizedKind(errQuickDenied, "hub-extension_system.quick_denied", nil)
 	}
-	if !h.healthFormalCallAllowed(ctx, p, false) {
+	if !h.moduleCallAllowed(ctx, p, false) {
 		return out, localizedKind(errQuickDenied, "hub-extension_system.quick_denied", nil)
 	}
 	identity.source = quickSource(identity.role, q.OccurrenceRef != "")

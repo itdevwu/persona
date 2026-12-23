@@ -32,6 +32,13 @@ func MergeNodeSession(newer *NodeSession, older NodeSession) {
 	newer.SubagentOrigin = firstNonEmpty(newer.SubagentOrigin, older.SubagentOrigin)
 	newer.SegmentOperation = firstNonEmpty(newer.SegmentOperation, older.SegmentOperation)
 	newer.StartOpID = firstNonEmpty(newer.StartOpID, older.StartOpID)
+	if older.SessionProfile == "router" || newer.SessionProfile == "router" {
+		newer.SessionProfile = "router"
+	} else {
+		newer.SessionProfile = firstNonEmpty(newer.SessionProfile, older.SessionProfile)
+	}
+	newer.SystemPrompt = firstNonEmpty(newer.SystemPrompt, older.SystemPrompt)
+	newer.RouterPreassignedID = firstNonEmpty(newer.RouterPreassignedID, older.RouterPreassignedID)
 	newer.Cwd = lastNonEmpty(newer.Cwd, older.Cwd)
 	newer.Launcher = lastNonEmpty(newer.Launcher, older.Launcher)
 	newer.InheritedTitle = lastNonEmpty(newer.InheritedTitle, older.InheritedTitle)

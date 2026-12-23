@@ -68,9 +68,8 @@ func (e *Executor) materialize(ctx context.Context, r *taskworkspace.Instance) s
 	if r.Input.Local != nil {
 		// Local remotes and their helpers are outside the workspace trust boundary.
 		// Check only this snapshot offline before Git can leave a new branch behind.
-		// Quiet suppresses the object list, which can exceed the command output limit.
-		if _, err := e.git(ctx, r.CommonDir, "rev-list", "--objects", "--no-walk", "--quiet", "--missing=error", r.ResolvedCommit, "--"); err != nil {
-			return e.checkoutFailure(r, "inspection_failed")
+		if code := e.preflightLocalObjects(ctx, r); code != "" {
+			return code
 		}
 	}
 	r.State = "materializing"

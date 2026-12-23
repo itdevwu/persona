@@ -289,3 +289,15 @@ func TestStateDirtyTwoGenerationReconnectFreshNode2(t *testing.T) {
 		t.Fatalf("aged >60d session kept resyncing on Node_3: %v", pushOrder)
 	}
 }
+
+func TestStateMatchesRemoteTracksRouterFieldsAsDurable(t *testing.T) {
+	local := []byte(`{"launcher":"opencode","cwd":"/a","session_profile":"router","system_prompt":"Route only.","router_preassigned_id":"pre-1"}`)
+	remoteMissing := []byte(`{"launcher":"opencode","cwd":"/a"}`)
+	if resident.StateMatchesRemote(local, remoteMissing) {
+		t.Fatal("StateMatchesRemote ignored missing durable router fields")
+	}
+	remoteFull := []byte(`{"launcher":"opencode","cwd":"/a","session_profile":"router","system_prompt":"Route only.","router_preassigned_id":"pre-1"}`)
+	if !resident.StateMatchesRemote(local, remoteFull) {
+		t.Fatal("StateMatchesRemote rejected identical durable router state")
+	}
+}

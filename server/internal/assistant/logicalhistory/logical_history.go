@@ -202,10 +202,14 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 	case proto.MethodSessionItemsWindow:
 		return s.itemsWindow(ctx, st, c, raw)
 	}
-	var p durablehistory.Params
-	if err := json.Unmarshal(raw, &p); err != nil {
+	var request struct {
+		durablehistory.Params
+		ReferenceOnly bool `json:"reference_only"`
+	}
+	if err := json.Unmarshal(raw, &request); err != nil {
 		return nil, err
 	}
+	p := request.Params
 	if method == "session.item" || method == "session.image" {
 		return s.FullItem(ctx, c, method, p)
 	}
@@ -220,7 +224,7 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 		}
 		partial, summary := page.Partial, ""
 		var recent []prompts.HandoffTurn
-		if hs, ok := s.host.Store().(durablehistory.PageStore); ok {
+		if hs, ok := s.host.Store().(durablehistory.PageStore); ok && !request.ReferenceOnly {
 			segs := HistorySegments(c, false)
 			for i := len(segs) - 1; i >= 0; i-- {
 				seg := segs[i]
@@ -236,6 +240,11 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 		}
 		var rounds prompts.BackgroundRounds
 		for _, it := range page.Items {
+			// A runtime can retain the supervision template without its source metadata.
+			if p.SkipBackground && it.Kind == proto.KindText && it.Role == "user" && !prompts.UserAuthoredContext(it.Text) &&
+				(strings.HasPrefix(strings.TrimSpace(it.Text), "<persona-supervision ") || prompts.SupervisionEventHeader(it.Text) != "") {
+				it.Source = &proto.MessageSource{Kind: proto.SourceSupervision}
+			}
 			background := rounds.In(it)
 			if it.Kind != proto.KindText || (it.Role != "user" && it.Role != "assistant") {
 				continue
@@ -248,6 +257,10 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 				continue
 			}
 			text := strings.TrimSpace(transcript.StripInjected(it.Text))
+			if p.SkipBackground && it.Role == "user" {
+				text = strings.TrimSpace(strings.TrimSuffix(text, "@[/.persona-snapshot (editor contents)]"))
+				text = strings.TrimSpace(strings.TrimSuffix(text, "@[/.persona-snapshot]"))
+			}
 			if text == "" {
 				continue
 			}

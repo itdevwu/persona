@@ -362,7 +362,6 @@
   "plan_machine_auto": "Auto",
   "plan_machine_auto_recommended": "Auto · {name}",
   "plan_machine_checking": "Checking computer availability…",
-  "plan_machine_hub_fallback": "No other eligible computer is online; falling back to {name}.",
   "plan_machine_no_match": "No online computer currently meets all requirements. Open Edit to pick one.",
   "plan_machine_pinned_hub": "Pinned to the computer running Persona for this task.",
   "plan_machine_pinned_local": "Pinned to this computer ({reason}).",

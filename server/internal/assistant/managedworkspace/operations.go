@@ -190,6 +190,7 @@ func (c Component) Prepare(ctx context.Context, id, op string, replacing ...*tas
 			}
 		}
 	}
+	prepareStart := time.Now()
 	result, err := c.host.PrepareWithMirrors(ctx, r.Request(), support.MirrorCacheOnly,
 		func(ctx context.Context, req taskworkspace.Request) (taskworkspace.Record, error) {
 			return c.call(ctx, "prepare", req)
@@ -197,6 +198,9 @@ func (c Component) Prepare(ctx context.Context, id, op string, replacing ...*tas
 	if err != nil {
 		result = *r
 		result.Error = err.(*taskworkspace.Problem)
+	}
+	if result.Error != nil && result.Error.Code != "" {
+		c.logPrepareFailure(ctx, result.Error, id, r.OperationID, r.WorkspaceID, r.Plan.Source.MachineID, time.Since(prepareStart))
 	}
 	if result.Error != nil && result.Error.Code == "operation_busy" {
 		r.Error = result.Error
@@ -462,6 +466,35 @@ func (c Component) PrepareIntent(ctx context.Context, id string, in NamingReques
 		return nil, err
 	}
 	return c.Prepare(ctx, id, in.operationID)
+}
+
+type planCorrelationKey struct{}
+
+type planCorrelation struct {
+	planID string
+	slot   int
+}
+
+// WithPlanCorrelation attaches a task dispatch plan ID and slot index to ctx so
+// workspace preparation failure logs carry batch/plan correlation keys.
+func WithPlanCorrelation(ctx context.Context, planID string, slot int) context.Context {
+	if planID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, planCorrelationKey{}, planCorrelation{planID: planID, slot: slot})
+}
+
+func (c Component) logPrepareFailure(ctx context.Context, p *taskworkspace.Problem, todoID, opID, workspaceID, machine string, took time.Duration) {
+	if p == nil || p.Code == "" {
+		return
+	}
+	if corr, ok := ctx.Value(planCorrelationKey{}).(planCorrelation); ok && corr.planID != "" {
+		c.host.Logf("task workspace prepare failed: outcome_code=task_workspace_%s stage=%s repo=%s todo=%s plan=%s slot=%d op=%s workspace=%s machine=%s took=%s",
+			p.Code, p.Stage, p.RepoID, todoID, corr.planID, corr.slot, opID, workspaceID, machine, took.Round(time.Millisecond))
+		return
+	}
+	c.host.Logf("task workspace prepare failed: outcome_code=task_workspace_%s stage=%s repo=%s todo=%s op=%s workspace=%s machine=%s took=%s",
+		p.Code, p.Stage, p.RepoID, todoID, opID, workspaceID, machine, took.Round(time.Millisecond))
 }
 
 // PrepareForAdmission checks that the ready receipt belongs at the task's

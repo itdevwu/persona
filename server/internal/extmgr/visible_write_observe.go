@@ -286,19 +286,18 @@ func hasLowerPathSegment(trimmed, want string) bool {
 const maxNodeDocObservePathBytes = 512
 
 func parseSafeObservePathSegments(rawPath string) ([]string, bool) {
-	if rawPath == "" || !utf8.ValidString(rawPath) || strings.ContainsAny(rawPath, "#\\") {
+	if rawPath == "" || !utf8.ValidString(rawPath) || strings.ContainsAny(rawPath, "?#\\") {
 		return nil, false
 	}
 	for _, r := range rawPath {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
 			return nil, false
 		}
 	}
-	beforeQuery, _, _ := strings.Cut(rawPath, "?")
-	if !strings.HasPrefix(beforeQuery, "/") {
+	if !strings.HasPrefix(rawPath, "/") {
 		return nil, false
 	}
-	trimmed := strings.TrimSuffix(strings.TrimPrefix(beforeQuery, "/"), "/")
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(rawPath, "/"), "/")
 	if trimmed == "" {
 		return nil, false
 	}
@@ -313,13 +312,72 @@ func parseSafeObservePathSegments(rawPath string) ([]string, bool) {
 			return nil, false
 		}
 		for _, r := range unesc {
-			if unicode.IsControl(r) {
+			if unicode.IsControl(r) || unicode.IsSpace(r) {
 				return nil, false
 			}
 		}
 		segs = append(segs, unesc)
 	}
 	return segs, true
+}
+
+func isSafeObserveAPIVersion(seg string) bool {
+	if len(seg) < 2 || len(seg) > 8 || (seg[0] != 'v' && seg[0] != 'V') {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isNodeObserveWritePath(command, method, rawPath, text string) bool {
+	if !strings.EqualFold(strings.TrimSpace(command), "lark-cli") || text != "" {
+		return false
+	}
+	if isNodeDocObservePath(rawPath) {
+		return true
+	}
+	return isNodeCLIIMObservePath(method, rawPath)
+}
+
+func isNodeCLIIMObservePath(method, rawPath string) bool {
+	segs, ok := parseSafeObservePathSegments(rawPath)
+	if !ok {
+		return false
+	}
+	if len(segs) == 2 && strings.EqualFold(segs[0], "im") {
+		return strings.EqualFold(segs[1], "+messages-send") ||
+			strings.EqualFold(segs[1], "+messages-reply") ||
+			strings.EqualFold(segs[1], "+messages-edit")
+	}
+	if len(segs) == 3 && strings.EqualFold(segs[0], "im") && strings.EqualFold(segs[1], "messages") {
+		return strings.EqualFold(segs[2], "create") ||
+			strings.EqualFold(segs[2], "patch") ||
+			strings.EqualFold(segs[2], "forward")
+	}
+	if len(segs) >= 4 && strings.EqualFold(segs[0], "open-apis") &&
+		strings.EqualFold(segs[1], "im") &&
+		isSafeObserveAPIVersion(segs[2]) &&
+		strings.EqualFold(segs[3], "messages") {
+		for _, seg := range segs[4:] {
+			if strings.EqualFold(seg, "reactions") || strings.EqualFold(seg, "read_users") {
+				return false
+			}
+		}
+		if len(segs) == 4 {
+			return true
+		}
+		if len(segs) == 5 && (method == http.MethodPut || method == http.MethodPatch) && segs[4] == "_" {
+			return true
+		}
+		if len(segs) == 6 && segs[4] == "_" && (strings.EqualFold(segs[5], "reply") || strings.EqualFold(segs[5], "replies")) {
+			return true
+		}
+	}
+	return false
 }
 
 func isNodeDocObservePath(rawPath string) bool {
@@ -330,7 +388,7 @@ func isNodeDocObservePath(rawPath string) bool {
 	first := strings.ToLower(segs[0])
 	switch first {
 	case "open-apis":
-		if len(segs) < 2 {
+		if len(segs) < 3 || !isSafeObserveAPIVersion(segs[2]) {
 			return false
 		}
 		second := strings.ToLower(segs[1])

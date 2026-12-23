@@ -832,6 +832,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	if !executionOption(options).StyleResolved && style == "" {
 		style = st.StyleInstructions
 	}
+	systemPrompt := executionOption(options).SystemPrompt
+	if !executionOption(options).SystemPromptResolved && systemPrompt == "" {
+		systemPrompt = st.SystemPrompt
+	}
 	if !policyRoleResolved {
 		if !policyResolved {
 			policyRole = st.SupervisionRole
@@ -919,6 +923,19 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 	}
 	visitor := guest == nil && ((!resume && requested.Visitor) || st.Visitor || n.isVisitorSession(id))
+	router, routerErr := resolveRouterSessionState(requested.SessionProfile, st.SessionProfile, resume)
+	if guest == nil && !visitor {
+		if routerErr != nil {
+			return "", routerErr
+		}
+		if router {
+			if mode, routerErr = resolveRouterMode(true, mode, callerModeExplicit); routerErr != nil {
+				return "", refusal(assistantwire.CodeRouterPermissionUnsupported, routerErr.Error(), nil)
+			}
+		}
+	} else {
+		router = false
+	}
 	if guest != nil && mode != "" && mode != proto.ModeDefault {
 		// Guests (both Claude and runtime) never escalate permission mode or inherit persisted/cached non-default modes.
 		mode = ""
@@ -1036,6 +1053,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	// decision or a previously persisted one; internal sends retain the decision already in session state.
 	execution.OriginKnown = originKnown
 	execution.Visitor = visitor
+	if router {
+		execution.SessionProfile = assistantwire.SessionProfileRouter
+	}
 	if execution.Source.Role == "" {
 		execution.Source = st.ModelSource
 	}
@@ -1043,6 +1063,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	// keeps the conversation's state, snapshot, mode and memory.
 	rl := launcherOr(launcher, st.Launcher)
 	if proto.IsExternalLauncher(rl) {
+		if router {
+			return "", refusal(assistantwire.CodeRouterRuntimeUnsupported, "external launchers do not support isolated router sessions", nil)
+		}
 		if visitor {
 			n.logVisitorWithoutIsolation(cmp.Or(id, newIDFrom(ctx)), rl)
 		}
@@ -1064,6 +1087,9 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		}
 		if guest != nil || infoGuest {
 			return "", errGuestAgent
+		}
+		if router {
+			return "", refusal(assistantwire.CodeRouterRuntimeUnsupported, "cursor ACP does not support isolated router sessions", nil)
 		}
 		if startTier != "" {
 			return "", serviceTierRefusal(ctx, "assistant_service_tier_unsupported")
@@ -1189,6 +1215,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		if eff == "" {
 			eff = execution.Effort
 		}
+		execution.SystemPrompt = systemPrompt
 		ctx = context.WithValue(ctx, runtimeCacheExecutionKey{}, execution)
 		ctx = withRuntimeOrchestrator(ctx, execution.Orchestrator)
 		ctx = withRuntimeInterject(ctx, interject)
@@ -1204,7 +1231,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			// What it ran, with this message's claude_interactive: the manager's switch, sent with every message, not a
 			// model pick (assistant_tui.go). Without it a message that picks no model (a supervision message, a relay)
 			// started claude -p, and restarted a conversation that runs interactive Claude Code.
-			execution = modelExecution{Source: execution.Source, CacheKeepalive: execution.CacheKeepalive, Strict: execution.Strict, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, StyleInstructions: st.StyleInstructions, Origin: origin, OriginKnown: originKnown, Visitor: visitor, Interactive: execution.Interactive, FollowsSetting: execution.FollowsSetting || st.FollowsSetting || (crossEngineResume && requested.FollowsSetting), PersistedModel: st.Model != "" && guest == nil && !visitor}
+			execution = modelExecution{Source: execution.Source, CacheKeepalive: execution.CacheKeepalive, Strict: execution.Strict, Model: st.Model, Effort: st.ModelEffort, UseEffort: st.ModelFingerprint != "", Fingerprint: st.ModelFingerprint, SupervisionInstructions: st.SupervisionInstructions, SupervisionRole: st.SupervisionRole, StyleInstructions: st.StyleInstructions, SessionProfile: assistantwire.SessionProfile(st.SessionProfile), SystemPrompt: st.SystemPrompt, Origin: origin, OriginKnown: originKnown, Visitor: visitor, Interactive: execution.Interactive, FollowsSetting: execution.FollowsSetting || st.FollowsSetting || (crossEngineResume && requested.FollowsSetting), PersistedModel: st.Model != "" && guest == nil && !visitor}
 		}
 	}
 	if launcher != "" && st.Launcher != "" && launcher != st.Launcher && execution.Fingerprint == "" {
@@ -1280,11 +1307,14 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 	} else if policyRoleResolved {
 		execution.SupervisionRole = policyRole
 	}
-	execution.StyleInstructions = style
+	execution.StyleInstructions, execution.SystemPrompt = style, systemPrompt
+	if router {
+		execution.SessionProfile = assistantwire.SessionProfileRouter
+	}
 	if guest != nil || visitor {
 		execution.SupervisionInstructions = ""
 		execution.SupervisionRole = assistantwire.SupervisionRoleNone
-		execution.StyleInstructions = ""
+		execution.StyleInstructions, execution.SystemPrompt, execution.SessionProfile = "", "", assistantwire.SessionProfileDefault
 		if visitor {
 			execution.CacheKeepalive, execution.Interactive = nil, false
 		}
@@ -1392,8 +1422,8 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		id = cmp.Or(newIDFrom(ctx), newUUID())
 		n.state.put(id, sessionState{Launcher: launcher, Cwd: fileCwd, Model: execution.Model, ModelFingerprint: execution.Fingerprint, ModelEffort: execution.Effort, Guest: guest, GuestKind: guestKind, GuestWebRead: guestWebRead})
 		preStateWritten = true
-	} else if id == "" && visitor {
-		// Visitor sessions never adopt a warm spare.
+	} else if id == "" && (visitor || router) {
+		// Visitor and router sessions never adopt a warm spare.
 		id = cmp.Or(newIDFrom(ctx), newUUID())
 	} else if id == "" && newIDFrom(ctx) != "" && agent == "claude" {
 		id = newIDFrom(ctx) // never the spare either: it has an id of its own
@@ -1408,8 +1438,8 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 			id = newUUID()
 		}
 	}
-	if id != "" && (origin != "" || visitor || resume && originKnown) {
-		// A Claude process can discover MCP as soon as it starts. Persist the origin/visitor mark before spawning it so even
+	if id != "" && (origin != "" || visitor || router || resume && originKnown) {
+		// A Claude process can discover MCP as soon as it starts. Persist the origin/visitor/router mark before spawning it so even
 		// that first request is classified as this conversation, not as an ordinary Agent with the same session id. An
 		// explicitly ordinary resumed decision must also clear a persisted Inbox origin before tool selection and spawn.
 		// On a new conversation, also record the requested model so session snapshots before persistAssistantSendMetadata
@@ -1417,7 +1447,10 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		n.state.updateOrCreate(id, sessionState{Launcher: launcher, Cwd: fileCwd, Model: execution.Model, ModelFingerprint: execution.Fingerprint, ModelEffort: execution.Effort, Visitor: visitor}, func(v *sessionState) bool {
 			v.Origin, v.OriginKnown = origin, originKnown
 			v.Visitor = v.Visitor || visitor
-			if (origin != "" || visitor) && !execution.supervision {
+			if router {
+				v.SessionProfile = string(assistantwire.SessionProfileRouter)
+			}
+			if (origin != "" || visitor || router) && !execution.supervision {
 				v.Launcher = launcher
 				v.Cwd = cmp.Or(cwd, v.Cwd, fileCwd)
 			}
@@ -1676,7 +1709,7 @@ func (n *Node) assistantSend(ctx context.Context, id, cwd, launcher, text string
 		originChanged := routineChanged || assistantOriginToolPolicy(p.origin) != assistantOriginToolPolicy(origin) ||
 			assistantOriginToolPolicy(p.model.Origin) != assistantOriginToolPolicy(origin)
 		supervisionSwitch := (execution.supervision || p.model.supervision) && (p.launcher != launcher || !sameTurn(p.model, execution))
-		visitorChanged := p.visitor != visitor || p.model.Visitor != visitor
+		visitorChanged := p.visitor != visitor || p.model.Visitor != visitor || p.model.IsRouter() != router
 		policyChanged := p.model.SupervisionInstructions != execution.SupervisionInstructions
 		sameRoleRevision := policyChanged &&
 			p.model.SupervisionRole != assistantwire.SupervisionRoleNone &&
@@ -2909,7 +2942,7 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 			st.IsMain == execution.IsMain && st.IsLeader == execution.IsLeader && st.MainCompactWindow == execution.MainCompactWindow &&
 			st.ConfigDir == execution.ConfigDir && st.FollowsSetting == execution.FollowsSetting &&
 			st.SupervisionInstructions == execution.SupervisionInstructions && st.SupervisionRole == execution.SupervisionRole &&
-			st.StyleInstructions == execution.StyleInstructions && (!hasInput || st.TaskExecution == execution.Strict) {
+			st.StyleInstructions == execution.StyleInstructions && st.SystemPrompt == execution.SystemPrompt && (!execution.IsRouter() || st.SessionProfile == string(assistantwire.SessionProfileRouter)) && (!hasInput || st.TaskExecution == execution.Strict) {
 			return false
 		}
 		if st.StartedAt.IsZero() {
@@ -2927,7 +2960,10 @@ func (n *Node) persistAssistantSendMetadata(id, launcher, cwd string, execution 
 		st.IsMain, st.IsLeader, st.MainCompactWindow = execution.IsMain, execution.IsLeader, execution.MainCompactWindow
 		st.SupervisionInstructions = execution.SupervisionInstructions
 		st.SupervisionRole = execution.SupervisionRole
-		st.StyleInstructions = execution.StyleInstructions
+		st.StyleInstructions, st.SystemPrompt = execution.StyleInstructions, execution.SystemPrompt
+		if execution.IsRouter() {
+			st.SessionProfile = string(assistantwire.SessionProfileRouter)
+		}
 		st.FollowsSetting = execution.FollowsSetting
 		st.ConfigDir = execution.ConfigDir
 		if hasInput {

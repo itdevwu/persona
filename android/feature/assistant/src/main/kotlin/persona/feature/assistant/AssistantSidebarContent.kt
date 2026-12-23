@@ -12,9 +12,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.AssistantManagerChoice
@@ -74,6 +72,39 @@ class MergedSidebarContent(
     val herdrTabNameHubs: Set<String?> = emptySet(),
     val searchAgentSessions: (suspend (query: String, limit: Int) -> persona.core.contracts.api.AgentSearchResult?)? = null,
     val onSearchAgentSession: ((Session) -> Unit)? = null,
+)
+
+/** Stable latest-value holders for archive callbacks that outlive the click-time composition (#33698 P1-1). */
+private class SidebarArchiveLatest(
+    val active: State<SessionKey?>,
+    val main: State<SessionKey?>,
+    val previewedSnapshot: State<AssistantSnapshot>,
+    val words: State<ConversationWords>,
+    val conversationTreeEnabled: State<Boolean>,
+    val conversationInFront: State<Boolean>,
+    val onOpen: State<(SessionKey) -> Unit>,
+    val onAction: State<(AssistantSidebarAction) -> Unit>,
+)
+
+@Composable
+private fun rememberSidebarArchiveLatest(
+    active: SessionKey?,
+    mainSession: SessionKey?,
+    previewedSnapshot: AssistantSnapshot,
+    words: ConversationWords,
+    conversationTreeEnabled: Boolean,
+    conversationInFront: Boolean,
+    onOpen: (SessionKey) -> Unit,
+    onAction: (AssistantSidebarAction) -> Unit,
+): SidebarArchiveLatest = SidebarArchiveLatest(
+    active = rememberUpdatedState(active),
+    main = rememberUpdatedState(mainSession),
+    previewedSnapshot = rememberUpdatedState(previewedSnapshot),
+    words = rememberUpdatedState(words),
+    conversationTreeEnabled = rememberUpdatedState(conversationTreeEnabled),
+    conversationInFront = rememberUpdatedState(conversationInFront),
+    onOpen = rememberUpdatedState(onOpen),
+    onAction = rememberUpdatedState(onAction),
 )
 
 /** The real shared history remains available even while a secondary page hides the Assistant root. */
@@ -219,42 +250,73 @@ fun AssistantSidebarContent(
         onRenameFold = foldStore::renameTagGroupFold,
         onFailure = { failure = it },
     )
-    fun performArchive(session: Session) {
-        val target = management?.takeUnless { demo } ?: return
-        if (session.key in history.archiving) return
-        history.beginArchiving(session.key)
-        // As iOS: a tap now, "Archived" once the hub has it (DESIGN_SYSTEM.md 4.3).
-        haptics(persona.core.designsystem.Haptic.Tap)
-        operationScope.launch {
-            var finishArchive: suspend (Boolean) -> Unit = {}
-            val wrote = try {
-                finishArchive = repository.beginConversationArchive(session.key, archived = true)
-                target.archiveConversation(session.key)
-                finishArchive(true)
-                feedback?.notice(archivedWords, persona.core.designsystem.FeedbackStyle.Success)
-                true
-            } catch (cancelled: CancellationException) {
-                withContext(NonCancellable) { finishArchive(false) }
-                history.rollbackArchiving(session.key)
-                throw cancelled
-            } catch (error: Exception) {
-                finishArchive(false)
-                history.rollbackArchiving(session.key)
-                failed(error)
-                false
-            }
-            if (wrote) {
-                // Archiving only hides the row; End below is what retires an open conversation.
-                assistantAttempt { repository.refresh() }
-                history.commitArchiving(session.key)
-            }
-        }
-    }
+    // The visual projection performArchive's navigation order must match; declared before the function because the
+    // async archive/undo callbacks read them.
     val orderedSnapshot = if (conversationArrangeUi.arranging || conversationArrangeUi.pending > 0) {
         received.copy(conversationOrder = conversationArrangeUi.order)
     } else received
     val previewedSnapshot = groupController.applyPreview(orderedSnapshot)
     val conversationTreeEnabled = sidebarConversationTreeEnabled()
+    // The coordinator outlives the composition that started an archive (a late undo-failure callback can land seconds
+    // later); read the current selection, projection and navigation callbacks through stable remembered state so those
+    // callbacks never capture a stale parameter (#33698 P1-1). Bundled in one holder to keep the large composable
+    // under the Compose remember budget.
+    val archiveLatest = rememberSidebarArchiveLatest(
+        active = active,
+        mainSession = received.mainSession,
+        previewedSnapshot = previewedSnapshot,
+        words = words,
+        conversationTreeEnabled = conversationTreeEnabled,
+        conversationInFront = shadedPlace == null || shadedPlace == AssistantSidebarShade.Conversation,
+        onOpen = onOpen,
+        onAction = onAction,
+    )
+    val latestActive = archiveLatest.active
+    val latestMain = archiveLatest.main
+    val latestPreviewedSnapshot = archiveLatest.previewedSnapshot
+    val latestWords = archiveLatest.words
+    val latestConversationTreeEnabled = archiveLatest.conversationTreeEnabled
+    val latestConversationInFront = archiveLatest.conversationInFront
+    val latestOnOpen = archiveLatest.onOpen
+    val latestOnAction = archiveLatest.onAction
+    fun performArchive(session: Session) {
+        if (management?.takeUnless { demo } == null) return
+        if (session.key in history.archiving) return
+        // One state machine and Undo path for the standalone sidebar and the page root (#33698).
+        mutations.archive(
+            session, archivedWords, resources.getString(R.string.assistant_archive_undo),
+            ConversationArchiveCoordinator.Interaction(
+                hide = { history.beginArchiving(session.key) },
+                reveal = { history.rollbackArchiving(session.key) },
+                commit = { history.commitArchiving(session.key, repository.assistant.value.conversations) },
+                isActive = { latestConversationInFront.value && latestActive.value == session.key },
+                moveAway = {
+                    val liveSnapshot = latestPreviewedSnapshot.value
+                    val mainKey = latestMain.value
+                    val target = nextArchiveTargetKey(
+                        archiveVisibleOrderKeys(
+                            snapshot = liveSnapshot.copy(
+                                conversations = history.tagged(liveSnapshot.conversations),
+                            ),
+                            words = latestWords.value,
+                            archivedKey = session.key,
+                            excludedKeys = history.archiving + history.deleted,
+                            activeTag = history.activeTag,
+                            conversationTreeEnabled = latestConversationTreeEnabled.value,
+                        ),
+                        session.key, mainKey,
+                    )
+                    if (target != null) latestOnOpen.value(target)
+                    else latestOnAction.value(AssistantSidebarAction.MainConversation)
+                    target ?: mainKey
+                },
+                moveBack = { latestOnOpen.value(session.key) },
+                isShowing = { target ->
+                    latestConversationInFront.value && latestActive.value == target
+                },
+            ),
+        )
+    }
     val groups = remember(conversationTreeEnabled, previewedSnapshot, query, ended, archived, history.deleted, words, history.titles, history.tagEdits, history.activeTag) {
         orthogonalConversationGroups(previewedSnapshot.copy(conversations = history.tagged(previewedSnapshot.conversations.filter {
             !it.deleted && it.key !in archived && it.key !in history.deleted

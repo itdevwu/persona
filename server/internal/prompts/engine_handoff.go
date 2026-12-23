@@ -80,7 +80,9 @@ type EngineHandoffLine struct {
 
 // EngineHandoffTranscript is a session's transcript file: the engine (as the model reads it), the session, the path.
 type EngineHandoffTranscript struct {
-	Engine, Session, Path string
+	Engine  string `json:"engine"`
+	Session string `json:"native_session_id"`
+	Path    string `json:"transcript_path,omitempty"`
 }
 
 // RenderEngineHandoff is agents/engine_handoff.

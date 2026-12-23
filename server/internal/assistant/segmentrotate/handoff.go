@@ -418,6 +418,20 @@ func ForwardHandoff(prev json.RawMessage, from, to string) (json.RawMessage, err
 		return nil, err
 	}
 	delete(fields, "transcript_path")
+	if raw, ok := fields["older"]; ok {
+		var older []map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &older); err != nil {
+			return nil, err
+		}
+		for _, ref := range older {
+			delete(ref, "transcript_path")
+		}
+		var err error
+		fields["older"], err = json.Marshal(older)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return json.Marshal(fields)
 }
 
@@ -544,15 +558,30 @@ func RenderBoundedHandoffWithProtocols(language, fromLauncher, fromModel, summar
 	})
 }
 
-// RenderSegment includes the optional previous session in the same context budget.
+// BoundReference omits unusable paths instead of directing a reader to a truncated filename.
+func BoundReference(ref prompts.EngineHandoffTranscript) prompts.EngineHandoffTranscript {
+	ref.Engine = ClipUTF8Bytes(ref.Engine, 64)
+	ref.Session = ClipUTF8Bytes(ref.Session, MetaMaxBytes)
+	if len(ref.Path) > 512 || !utf8.ValidString(ref.Path) || strings.ContainsAny(ref.Path, "\r\n") {
+		ref.Path = ""
+	}
+	return ref
+}
+
+// RenderSegment includes the previous sessions in the same context budget.
 func RenderSegment(h prompts.SegmentHandoff) string {
 	launcher, model, cleanSummary, cleanRecent, isPartial := BoundHandoff(h.FromLauncher, h.FromModel, h.Summary, h.Recent, h.Partial)
 	cleanOpenTodos := BoundOpenTodos(h.OpenTodos)
 	cleanProtocols := BoundWorkflowProtocols(h.WorkflowProtocols)
+	older := slices.Clone(h.Older[:min(len(h.Older), prompts.SegmentHistoryLimit-1)])
+	for i := range older {
+		older[i] = BoundReference(older[i])
+	}
 	renderBlock := func(curSummary string, curRecent []prompts.HandoffTurn, curTodos, curProtocols string, curPartial bool, body string) string {
 		return prompts.RenderSegmentHandoff(prompts.SegmentHandoff{
 			Language:          h.Language,
-			Previous:          h.Previous,
+			Previous:          BoundReference(h.Previous),
+			Older:             older,
 			FromLauncher:      launcher,
 			FromModel:         model,
 			Summary:           curSummary,
@@ -565,6 +594,9 @@ func RenderSegment(h prompts.SegmentHandoff) string {
 	}
 	if len(renderBlock(cleanSummary, cleanRecent, cleanOpenTodos, cleanProtocols, isPartial, "")) > BlockMaxBytes {
 		isPartial = true
+		for len(older) > 0 && len(renderBlock(cleanSummary, cleanRecent, cleanOpenTodos, cleanProtocols, isPartial, "")) > BlockMaxBytes {
+			older = older[:len(older)-1]
+		}
 		for len(cleanRecent) > 0 && len(renderBlock(cleanSummary, cleanRecent, cleanOpenTodos, cleanProtocols, isPartial, "")) > BlockMaxBytes {
 			cleanRecent = cleanRecent[1:]
 		}

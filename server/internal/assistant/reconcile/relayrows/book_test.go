@@ -573,13 +573,13 @@ func TestFlushDoesNotBackfillStaleCacheAcrossInvalidate(t *testing.T) {
 	wantMu.Unlock()
 	book.Invalidate()
 
-	// Verify keep() rejects same-rev backfill when existing.val == nil.
+	// Verify keep() rejects same-rev backfill when existing.hasHash is false.
 	book.mu.Lock()
 	prevRev := book.rows["assistant.relay.conv:conv-a"].rev
-	book.keep("assistant.relay.conv:conv-a", row{rev: prevRev, val: []byte(`{"queue":[{"once_id":"m0","text":"kept"}]}`)})
-	if book.rows["assistant.relay.conv:conv-a"].val != nil {
+	book.keep("assistant.relay.conv:conv-a", makeRow(prevRev, []byte(`{"queue":[{"once_id":"m0","text":"kept"}]}`)))
+	if book.rows["assistant.relay.conv:conv-a"].hasHash {
 		book.mu.Unlock()
-		t.Fatal("keep() overwrote invalidated nil val at the same revision")
+		t.Fatal("keep() overwrote invalidated row at the same revision")
 	}
 	book.mu.Unlock()
 
@@ -927,13 +927,13 @@ func TestInvalidateFollowedBySameRevRereadDoesNotRewriteUnchangedRows(t *testing
 	}
 	nextVer := done(revs)
 
-	// Verify b.rows refilled val for conv-a and conv-b at the same revision so subsequent writes skip them too.
+	// Verify b.rows refilled hash for conv-a and conv-b at the same revision so subsequent writes skip them too.
 	book.mu.Lock()
-	valA := book.rows["assistant.relay.conv:conv-a"].val
-	valB := book.rows["assistant.relay.conv:conv-b"].val
+	hasA := book.rows["assistant.relay.conv:conv-a"].hasHash
+	hasB := book.rows["assistant.relay.conv:conv-b"].hasHash
 	book.mu.Unlock()
-	if valA == nil || valB == nil {
-		t.Fatalf("unchanged rows were not refilled after Invalidate+reread+commit: valA=%v valB=%v", valA, valB)
+	if !hasA || !hasB {
+		t.Fatalf("unchanged rows were not refilled after Invalidate+reread+commit: hasA=%v hasB=%v", hasA, hasB)
 	}
 
 	// Next write changing only conv-b must still skip conv-a and conv-c.

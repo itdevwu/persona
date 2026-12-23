@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "larkx",
   "name": "飞书（LarkAgentX）",
-  "version": "0.7.3",
+  "version": "0.7.4",
   "description": "用 LarkAgentX 以你本人的身份接飞书：扫码登录即可同步现有会话和未读消息，全部历史聊天、实时消息与云文档/Wiki 可进知识库并抓事件进收件箱（支持隐私排除会话、自动表情确认、飞书已读自动结单与实时快照），支持在 Persona 内原生打开飞书文档（docx/wiki/docs）与助手读取文档正文，经手机确认后以你的身份发送、编辑或撤回；支持消息/文档搜索、上下文与完整话题回溯、已读状态查询、在任意会话里以触发前缀（默认 /agent）或 @自己交给助手，以及按白名单授权访客私聊代答。走逆向的网页版协议，不是官方接口。",
   "publisher": "nwverse",
   "homepage": "https://github.com/cv-cat/LarkAgentX",
@@ -201,7 +201,7 @@
         "type": "string",
         "title": "/agent 回复末尾",
         "section": "channel",
-        "description": "助手以你的身份回复触发请求（配置的触发前缀，默认 /agent，或 @自己）时加在末尾、标明 AI 代答的一句话。留空或不到 4 个字时用默认的这句，不能去掉。你自己发的消息以这句结尾时不会再次触发助手。",
+        "description": "你用触发前缀（默认 /agent）或 @自己发起请求时，助手在回复末尾加上这句 AI 代答标识。推送和未单独设置末尾的访客私聊回复也使用这句。去掉首尾空白后不足 4 个字符时使用默认标识。以这句结尾的消息不会再次触发助手或命令钩子。",
         "maxLength": 100,
         "default": "🤖 AI 代答，仅供参考"
       },
@@ -238,6 +238,14 @@
         "maxItems": 32,
         "uniqueItems": true,
         "default": []
+      },
+      "guest_dm_reply_suffix": {
+        "type": "string",
+        "title": "访客私聊回复末尾",
+        "section": "channel",
+        "description": "给私聊访客的回复单独使用这句 AI 代答标识，最多 100 个字符。留空或去掉首尾空白后不足 4 个字符时，沿用「/agent 回复末尾」。以这句结尾的消息不会再次触发助手或命令钩子。",
+        "maxLength": 100,
+        "default": ""
       },
       "guest_dm_mode": {
         "type": "string",

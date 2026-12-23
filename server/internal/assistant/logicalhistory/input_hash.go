@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -19,6 +20,8 @@ func QueuedInputParams(p map[string]any) map[string]any {
 	delete(params, "supervision_role")
 	delete(params, "direct_leader")
 	delete(params, "style_instructions")
+	delete(params, assistantwire.SystemPromptParam)
+	delete(params, assistantwire.SessionProfileParam)
 	return params
 }
 

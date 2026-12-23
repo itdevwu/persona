@@ -207,6 +207,7 @@
         "web/src/views/tasks/TasksBasicPage.tsx": {"containers": ["basicLeftPane"]},
         "web/src/views/tasks/TaskDetailView.tsx": {"builders": ["headerActions", "tabActions"], "bindings": ["fallbackHeaderBar"]},
         "web/src/views/tasks/TasksRailToggle.tsx": {"bindings": ["TasksSessionToggle", "TasksDetailToggle"]},
+        "web/src/modules/task-workspace/direction-okr/DirectionOkrSlot.tsx": {"containers": ["DirectionOkrSlot"]},
         "web/src/views/SpacePage.tsx": {"containers": ["header"]},
         "web/src/views/spaces/Space.tsx": {"containers": ["Header"], "builders": ["SpaceChatActions"]},
         "web/src/views/WorkspaceBoard.tsx": {"containers": ["Board", "WorkspaceDetail"]},

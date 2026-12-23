@@ -11,6 +11,7 @@ import {
 } from "../sidebar-placements";
 import { messageMorePlacementBinding } from "../chat/message-footer-placements";
 import { tasksDetailToolbarPlacementBinding } from "../tasks/tasks-detail-toolbar-placements";
+import { tasksDirectionOkrPlacementBinding } from "../tasks/tasks-direction-okr-placements";
 import { agentsLaunchBarPlacementBinding } from "../agents/agents-launch-bar-placements";
 import { WORKBENCH_REGIONS } from "./interface-layout-catalog";
 import { buildAdoptAndReorderOps, buildLimitOps, resolveWorkbenchRegion } from "./interface-layout-model";
@@ -160,5 +161,18 @@ describe("released action bindings in Interface layout", () => {
     expect(region?.clients).toEqual(["web"]);
     const catalogDefaults = Object.fromEntries(region!.items.map((item) => [item.id, item.defaultVisibility]));
     expect(catalogDefaults).toEqual(agentsLaunchBarPlacementBinding.entries);
+  });
+
+  it("exposes core/tasks.direction-okr in WORKBENCH_REGIONS aligned with tasksDirectionOkrPlacementBinding", () => {
+    const region = WORKBENCH_REGIONS.find((r) => r.id === tasksDirectionOkrPlacementBinding.region);
+    expect(region).toBeDefined();
+    expect(region?.scene).toBe("tasks");
+    expect(region?.clients).toEqual(["web"]);
+    const catalogDefaults = Object.fromEntries(region!.items.map((item) => [item.id, item.defaultVisibility]));
+    expect(catalogDefaults).toEqual(
+      Object.fromEntries(
+        Object.entries(tasksDirectionOkrPlacementBinding.entries).map(([id, b]) => [id, b.defaultVisibility]),
+      ),
+    );
   });
 });

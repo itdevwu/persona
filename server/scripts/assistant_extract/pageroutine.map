@@ -14,7 +14,7 @@
 #   pageRoutineHost over platform.Base, and one-line forwarders under the set's old lower-case names
 #   (isPageRoutineConversation, isPageRoutineSession, pageRoutineTask, originTaskRef) for the files that keep calling
 #   them unchanged: orchestration_policy.go (#19908's), tools.go and tool_loading.go (open PRs), fleet_tools.go,
-#   inbox_bulk.go, externalsources_wire.go and modules_ports.go, whose rewrites are undone (git checkout).
+#   inbox_bulk.go, the original external-sources root shell and modules_ports.go, whose rewrites are undone (git checkout).
 # - The origin book is read in the adapter: the Host's Origins and OriginsLocked (a root type and its lock) become
 #   SessionOrigin, a session's recorded origin, machine and ref as values, and OriginTaskRef asks it.
 # - The moved preview test drops the root's shard build line.

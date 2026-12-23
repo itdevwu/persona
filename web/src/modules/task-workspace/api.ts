@@ -1437,3 +1437,644 @@ export function workspaceDirectionNotesDeps(manager: string, owner?: string): Di
     },
   };
 }
+
+// ── Direction OKR & Attribution API (/api/v1/modules/task-workspace/okr/*) ────
+
+export type OkrCyclePhase = "planning" | "tracking" | "review" | "closed";
+export type OkrCycleStatus = "draft" | "active" | "paused" | "completed" | "archived";
+export type OkrMetricDirection = "lower_is_better" | "higher_is_better";
+export type OkrSeriesRole = "primary" | "control" | "history";
+export type OkrObservationQuality = "" | "verified" | "provisional" | "suspect" | "invalid";
+export type OkrAttributionState = "verified_self" | "verified_external" | "unverified";
+export type OkrMeasurementTrust = "missing" | "trusted" | "provisional" | "untrusted" | "definition_changed";
+export type OkrTargetStatus =
+  | "not_configured"
+  | "no_baseline"
+  | "no_measurement"
+  | "achieved"
+  | "not_achieved"
+  | "incomparable";
+export type OkrBudgetStatus = "not_configured" | "unknown" | "within" | "exceeded";
+export type OkrChangeSignificance =
+  | "observing"
+  | "normal_jitter"
+  | "pending_retest"
+  | "confirmed_change"
+  | "no_change"
+  | "incomparable";
+export type OkrAttributionStatus = "none" | "verified_self" | "verified_external" | "mixed" | "unverified";
+export type OkrEvidenceKind = "change" | "milestone";
+export type OkrGuidanceState =
+  | "silent_observing"
+  | "draft_ready"
+  | "proposed"
+  | "tracking"
+  | "snoozed"
+  | "muted";
+export type OkrProposalKind = "initial_draft" | "calibration" | "next_cycle";
+export type OkrProposalStatus =
+  | "draft"
+  | "proposed"
+  | "adjustment_requested"
+  | "accepted"
+  | "snoozed"
+  | "withdrawn";
+export type OkrDecisionAction = "accept" | "adjust" | "snooze" | "mute" | "unmute";
+export type OkrRolloverAction = "archive_and_start_next" | "archive_only" | "keep_observing";
+export type OkrReadinessGap = "no_delivery_evidence" | "no_quantified_baseline";
+
+export interface OkrCycle {
+  id: string;
+  direction_id: string;
+  tenure_id: string;
+  title: string;
+  objective?: string;
+  phase: OkrCyclePhase;
+  period_start: string;
+  period_end: string;
+  status: OkrCycleStatus;
+  previous_cycle_id?: string;
+  revision?: number;
+}
+
+export interface OkrNoisePolicy {
+  absolute_threshold?: number;
+  relative_threshold?: number;
+  min_sample_count?: number;
+  confirmation_windows?: number;
+}
+
+export interface OkrRatioScope {
+  numerator_id: string;
+  denominator_id: string;
+  population_id?: string;
+}
+
+export interface OkrMetricSpec {
+  id: string;
+  direction_id: string;
+  title: string;
+  unit?: string;
+  statistic?: string;
+  direction: OkrMetricDirection;
+  baseline?: number;
+  target?: number;
+  budget_limit?: number;
+  definition_version: string;
+  ratio_scope?: OkrRatioScope;
+  noise_policy?: OkrNoisePolicy;
+}
+
+export interface OkrMetricSeries {
+  id: string;
+  metric_id: string;
+  env_fingerprint: string;
+  role: OkrSeriesRole;
+  baseline_observation_id?: string;
+  /** Expected measurement interval in nanoseconds (Go time.Duration). */
+  expected_cadence?: number;
+}
+
+export interface OkrRatioSnapshot {
+  numerator: number;
+  denominator: number;
+  denominator_id?: string;
+  population_id?: string;
+}
+
+export interface OkrObservation {
+  id: string;
+  series_id?: string;
+  value: number;
+  measured_at: string;
+  env_fingerprint: string;
+  sample_count?: number;
+  dispersion?: number;
+  main_commit?: string;
+  mainline_order?: number;
+  branch_ref_delta?: number;
+  idempotency_key?: string;
+  quality?: OkrObservationQuality;
+  ratio?: OkrRatioSnapshot;
+  definition_version?: string;
+  missing_before?: boolean;
+  artifact_ref?: string;
+}
+
+export interface OkrChange {
+  id: string;
+  state: OkrAttributionState;
+  direction_id?: string;
+  order: number;
+  parent_order?: number;
+  commit?: string;
+  parent_commit?: string;
+  source_refs?: string[];
+  reverts_change_id?: string;
+  indivisible?: boolean;
+}
+
+export interface OkrAttributionEntry {
+  id: string;
+  from_obs_id: string;
+  to_obs_id: string;
+  delta: number;
+  state: OkrAttributionState;
+  source_refs?: string[];
+  change_ids?: string[];
+  reverts_entry_id?: string;
+  reverts_change_ids?: string[];
+}
+
+export interface OkrReconciliation {
+  baseline: number;
+  current: number;
+  net_change: number;
+  verified_self: number;
+  verified_external: number;
+  unverified: number;
+  progress_ratio?: number;
+  change_rate?: number;
+  measurement_trust: OkrMeasurementTrust;
+  target_status: OkrTargetStatus;
+  budget_status: OkrBudgetStatus;
+  change_significance: OkrChangeSignificance;
+  attribution_status: OkrAttributionStatus;
+  baseline_observation_id?: string;
+  current_observation_id?: string;
+}
+
+export interface OkrDefinitionMigration {
+  from_obs_id: string;
+  to_obs_id: string;
+  from_definition_version: string;
+  to_definition_version: string;
+  from_denominator_id?: string;
+  to_denominator_id?: string;
+  from_population_id?: string;
+  to_population_id?: string;
+}
+
+export interface OkrNoiseReport {
+  state: OkrChangeSignificance;
+  exceeds_band: boolean;
+  consecutive_windows: number;
+  required_windows: number;
+}
+
+export interface OkrControls {
+  ui_visible: boolean;
+  target_accepted: boolean;
+  collection_authorized: boolean;
+  alerts_subscribed: boolean;
+}
+
+export interface OkrControlsPatch {
+  direction_id?: string;
+  tenure_id?: string;
+  ui_visible?: boolean;
+  target_accepted?: boolean;
+  collection_authorized?: boolean;
+  alerts_subscribed?: boolean;
+  expected_revision?: number;
+  unmute?: boolean;
+  controls?: OkrControls;
+}
+
+export interface OkrControlsState extends OkrControls {
+  direction_id: string;
+  tenure_id: string;
+  revision: number;
+}
+
+export interface OkrCycleSnapshot {
+  cycle: OkrCycle;
+  metrics: OkrMetricSpec[];
+  series?: OkrMetricSeries[];
+  revision: number;
+  updated_at: string;
+}
+
+export interface OkrCycleInput extends OkrCycle {
+  metrics?: OkrMetricSpec[];
+  series?: OkrMetricSeries[];
+}
+
+export interface OkrCycleSaveRequest {
+  direction_id?: string;
+  tenure_id?: string;
+  expected_revision?: number;
+  cycle?: OkrCycleInput;
+  metrics?: OkrMetricSpec[];
+  series?: OkrMetricSeries[];
+}
+
+export interface OkrCycleSaveResult extends OkrCycleSnapshot {
+  direction_id: string;
+  tenure_id: string;
+}
+
+export interface OkrObservationWriteRequest {
+  direction_id?: string;
+  tenure_id?: string;
+  cycle_id: string;
+  observation: OkrObservation;
+}
+
+export interface OkrObservationWriteResult extends OkrReconciliation {
+  observation_id: string;
+  replayed?: boolean;
+  noise: OkrNoiseReport;
+}
+
+export interface OkrSeriesState extends OkrReconciliation {
+  series: OkrMetricSeries;
+  noise: OkrNoiseReport;
+  migration?: OkrDefinitionMigration;
+  recent_entries?: OkrAttributionEntry[];
+  updated_at: string;
+}
+
+export interface OkrMetricBoard {
+  metric: OkrMetricSpec;
+  primary_series_id?: string;
+  series: OkrSeriesState[];
+}
+
+export interface OkrBoard {
+  direction_id: string;
+  tenure_id: string;
+  controls: OkrControls;
+  controls_revision: number;
+  cycle?: OkrCycleSnapshot;
+  metrics: OkrMetricBoard[];
+  recent_changes?: OkrAttributionEntry[];
+}
+
+export interface OkrEvidence {
+  id: string;
+  kind: OkrEvidenceKind;
+  occurred_at?: string;
+  change?: OkrChange;
+  title?: string;
+  detail?: string;
+  reference?: string;
+}
+
+export interface OkrCycleHistory extends Omit<OkrCycleSnapshot, "series"> {
+  series?: OkrSeriesState[];
+}
+
+export interface OkrHistoryPage {
+  direction_id: string;
+  tenure_id: string;
+  cycles: OkrCycleHistory[];
+  entries?: OkrAttributionEntry[];
+  evidence?: OkrEvidence[];
+  next_cursor?: string;
+  has_more?: boolean;
+}
+
+export interface OkrProposal {
+  id: string;
+  kind: OkrProposalKind;
+  status: OkrProposalStatus;
+  revision: number;
+  evidence_fingerprint: string;
+  evidence_refs?: string[];
+  evidence_summary?: string;
+  source_cycle_id?: string;
+  source_cycle_revision?: number;
+  baseline_fingerprint?: string;
+  bound_cycle_id?: string;
+  expires_at: string;
+  feedback?: string;
+  draft: OkrCycleInput;
+  created_at: string;
+  updated_at: string;
+  proposed_at?: string;
+  accepted_cycle_id?: string;
+}
+
+export interface OkrProposalRequest {
+  direction_id?: string;
+  tenure_id?: string;
+  proposal_id?: string;
+  kind?: OkrProposalKind;
+  expected_revision?: number;
+  expected_cycle_revision?: number;
+  evidence_fingerprint?: string;
+  evidence_refs?: string[];
+  evidence?: OkrEvidence[];
+  evidence_summary?: string;
+  source_cycle_id?: string;
+  expires_at?: string;
+  draft_only?: boolean;
+  draft?: OkrCycleInput;
+}
+
+export interface OkrProposalResult {
+  direction_id: string;
+  tenure_id: string;
+  state: OkrGuidanceState;
+  proposal?: OkrProposal;
+  guidance_revision: number;
+  replayed?: boolean;
+  suppressed?: boolean;
+  reason?: string;
+  retry_at?: string;
+}
+
+export interface OkrDecisionRequest {
+  direction_id?: string;
+  tenure_id?: string;
+  proposal_id?: string;
+  expected_version?: number;
+  expected_revision?: number;
+  decision?: OkrDecisionAction;
+  feedback?: string;
+  idempotency_key?: string;
+  snooze_days?: number;
+  snooze_until?: string;
+  unmute?: boolean;
+}
+
+export interface OkrDecisionResult {
+  direction_id: string;
+  tenure_id: string;
+  proposal_id?: string;
+  proposal_revision?: number;
+  decision: OkrDecisionAction;
+  state: OkrGuidanceState;
+  guidance_revision: number;
+  replayed?: boolean;
+  proposal?: OkrProposal;
+  cycle?: OkrCycleSnapshot;
+}
+
+export interface OkrReadiness {
+  ready: boolean;
+  delivery_evidence: boolean;
+  baseline_evidence: boolean;
+  evidence_fingerprint?: string;
+  missing: OkrReadinessGap[];
+  checked_at: string;
+}
+
+export interface OkrMetricReview {
+  metric_id: string;
+  achieved: boolean;
+  target_status: OkrTargetStatus;
+  measurement_trust: OkrMeasurementTrust;
+  reason?: string;
+}
+
+export interface OkrCycleReview {
+  cycle_id?: string;
+  ready: boolean;
+  achieved: boolean;
+  metrics: OkrMetricReview[];
+  missing?: string[];
+  checked_at: string;
+}
+
+export interface OkrSummary extends OkrBoard {
+  generated_at: string;
+}
+
+export interface OkrGuidanceStatus {
+  direction_id: string;
+  tenure_id: string;
+  state: OkrGuidanceState;
+  revision: number;
+  muted: boolean;
+  direction_ended?: boolean;
+  can_propose: boolean;
+  can_decide: boolean;
+  snoozed_until?: string;
+  proposal?: OkrProposal;
+  proposal_expired?: boolean;
+  readiness: OkrReadiness;
+  review: OkrCycleReview;
+  summary: OkrSummary;
+}
+
+export interface OkrRolloverRequest {
+  direction_id?: string;
+  tenure_id?: string;
+  cycle_id?: string;
+  expected_revision?: number;
+  action: OkrRolloverAction;
+  review_confirmed?: boolean;
+  idempotency_key?: string;
+  next_cycle?: OkrCycleInput;
+}
+
+export interface OkrRolloverResult {
+  direction_id: string;
+  tenure_id: string;
+  action: OkrRolloverAction;
+  replayed?: boolean;
+  archived_cycle?: OkrCycleSnapshot;
+  next_cycle?: OkrCycleSnapshot;
+  review: OkrCycleReview;
+}
+
+export interface OkrDirectionQueryOptions extends WorkspaceRequestOptions {
+  tenureId?: string;
+}
+
+export interface OkrHistoryQueryOptions extends OkrDirectionQueryOptions {
+  cycleId?: string;
+  seriesId?: string;
+  cursor?: string;
+  limit?: number;
+}
+
+export function isOkrUnavailableError(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  if (err.status === 503 || err.status === 404 || err.status === 501) return true;
+  return err.code === "storage_unavailable" || err.code === "direction_not_found";
+}
+
+function okrQueryParams(params: Record<string, string | number | undefined>): Record<string, string> | undefined {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== "") out[k] = String(v);
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+export async function fetchDirectionOkrBoard(
+  directionId: string,
+  opts: OkrDirectionQueryOptions = {},
+): Promise<OkrBoard> {
+  const res = await api<Partial<OkrBoard>>(`${PREFIX}/okr/directions/${enc(directionId)}`, {
+    query: okrQueryParams({ tenure_id: opts.tenureId }),
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    dedupe: false,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+  return {
+    direction_id: res.direction_id || directionId,
+    tenure_id: res.tenure_id || "",
+    controls: res.controls ?? {
+      ui_visible: true,
+      target_accepted: false,
+      collection_authorized: false,
+      alerts_subscribed: false,
+    },
+    controls_revision: typeof res.controls_revision === "number" ? res.controls_revision : 0,
+    cycle: res.cycle,
+    metrics: Array.isArray(res.metrics) ? res.metrics : [],
+    recent_changes: Array.isArray(res.recent_changes) ? res.recent_changes : [],
+  };
+}
+
+export async function saveDirectionOkrCycle(
+  directionId: string,
+  req: OkrCycleSaveRequest,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrCycleSaveResult> {
+  return api<OkrCycleSaveResult>(`${PREFIX}/okr/directions/${enc(directionId)}/cycles`, {
+    method: "POST",
+    json: { ...req, direction_id: directionId },
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}
+
+export async function updateDirectionOkrControls(
+  directionId: string,
+  patch: OkrControlsPatch,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrControlsState> {
+  return api<OkrControlsState>(`${PREFIX}/okr/directions/${enc(directionId)}/controls`, {
+    method: "PUT",
+    json: { ...patch, direction_id: directionId },
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}
+
+export async function recordDirectionOkrObservation(
+  directionId: string,
+  req: OkrObservationWriteRequest,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrObservationWriteResult> {
+  return api<OkrObservationWriteResult>(`${PREFIX}/okr/directions/${enc(directionId)}/observations`, {
+    method: "POST",
+    json: { ...req, direction_id: directionId },
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}
+
+export async function fetchDirectionOkrHistory(
+  directionId: string,
+  opts: OkrHistoryQueryOptions = {},
+): Promise<OkrHistoryPage> {
+  const res = await api<Partial<OkrHistoryPage>>(`${PREFIX}/okr/directions/${enc(directionId)}/history`, {
+    query: okrQueryParams({
+      tenure_id: opts.tenureId,
+      cycle_id: opts.cycleId,
+      series_id: opts.seriesId,
+      cursor: opts.cursor,
+      limit: opts.limit,
+    }),
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    dedupe: false,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+  return {
+    direction_id: res.direction_id || directionId,
+    tenure_id: res.tenure_id || "",
+    cycles: Array.isArray(res.cycles) ? res.cycles : [],
+    entries: Array.isArray(res.entries) ? res.entries : [],
+    evidence: Array.isArray(res.evidence) ? res.evidence : [],
+    next_cursor: res.next_cursor,
+    has_more: Boolean(res.has_more),
+  };
+}
+
+export async function fetchDirectionOkrGuidance(
+  directionId: string,
+  opts: OkrDirectionQueryOptions = {},
+): Promise<OkrGuidanceStatus> {
+  return api<OkrGuidanceStatus>(`${PREFIX}/okr/directions/${enc(directionId)}/guidance`, {
+    query: okrQueryParams({ tenure_id: opts.tenureId }),
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    dedupe: false,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}
+
+export async function proposeDirectionOkr(
+  directionId: string,
+  req: OkrProposalRequest,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrProposalResult> {
+  return api<OkrProposalResult>(`${PREFIX}/okr/directions/${enc(directionId)}/proposals`, {
+    method: "POST",
+    json: { ...req, direction_id: directionId },
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}
+
+export async function decideDirectionOkrProposal(
+  directionId: string,
+  proposalId: string,
+  req: OkrDecisionRequest,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrDecisionResult> {
+  return api<OkrDecisionResult>(
+    `${PREFIX}/okr/directions/${enc(directionId)}/proposals/${enc(proposalId)}/decide`,
+    {
+      method: "POST",
+      json: { ...req, direction_id: directionId, proposal_id: proposalId },
+      headers: managerHeaders(opts.manager),
+      signal: opts.signal,
+      isAuthContextCurrent: authFence(opts.owner),
+    },
+  );
+}
+
+export async function rolloverDirectionOkrCycle(
+  directionId: string,
+  cycleId: string,
+  req: OkrRolloverRequest,
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrRolloverResult> {
+  return api<OkrRolloverResult>(
+    `${PREFIX}/okr/directions/${enc(directionId)}/cycles/${enc(cycleId)}/rollover`,
+    {
+      method: "POST",
+      json: { ...req, direction_id: directionId, cycle_id: cycleId },
+      headers: managerHeaders(opts.manager),
+      signal: opts.signal,
+      isAuthContextCurrent: authFence(opts.owner),
+    },
+  );
+}
+
+export async function unmuteDirectionOkrGuidance(
+  directionId: string,
+  req: Omit<OkrDecisionRequest, "decision" | "unmute"> = {},
+  opts: WorkspaceRequestOptions = {},
+): Promise<OkrDecisionResult> {
+  return api<OkrDecisionResult>(`${PREFIX}/okr/directions/${enc(directionId)}/guidance/unmute`, {
+    method: "POST",
+    json: { ...req, direction_id: directionId, unmute: true },
+    headers: managerHeaders(opts.manager),
+    signal: opts.signal,
+    isAuthContextCurrent: authFence(opts.owner),
+  });
+}

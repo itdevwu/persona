@@ -2,8 +2,6 @@ package node
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -14,10 +12,10 @@ import (
 
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/shellcmd"
 	"github.com/nwverse/persona/server/internal/writeboundary"
 )
 
@@ -117,6 +115,12 @@ func (c *codexConn) decide(ctx context.Context, method string, raw json.RawMessa
 	}
 	var r codexRequest
 	_ = json.Unmarshal(raw, &r)
+	if p.model.IsRouter() {
+		if res, denyMsg, handled := nodekit.CodexRouterApproval(method, r.ServerName, r.Meta.Kind); handled {
+			c.tellModel(denyMsg)
+			return res, nil
+		}
+	}
 	mode, _ := n.modesOf(p.id)
 	cwd := firstNonEmpty(r.Cwd, p.cwd) // where the request runs: what the gate and the memory checks go by
 	// The card is the conversation's: placed in its directory, where it started, not a subfolder the request runs in
@@ -326,26 +330,10 @@ func withReason(s, reason string) string {
 	return firstNonEmpty(s, reason)
 }
 
-// unwrapShell shortens command text for display. Approval classification uses the original command.
-func unwrapShell(cmd string) string {
-	segs, ok := shellcmd.Split(cmd)
-	if !ok || len(segs) != 1 {
-		return cmd
-	}
-	w := segs[0].Words
-	if len(w) == 3 && (w[1] == "-c" || w[1] == "-lc") {
-		switch filepath.Base(w[0]) {
-		case "sh", "bash", "zsh":
-			return w[2]
-		}
-	}
-	return cmd
-}
+func unwrapShell(cmd string) string { return nodekit.UnwrapShell(cmd) }
 
-// codexInteractionID is stable for one request (a retried request finds its card again).
 func codexInteractionID(session, method, item, approval, server string) string {
-	sum := sha256.Sum256([]byte(session + "\x00" + method + "\x00" + item + "\x00" + approval + "\x00" + server))
-	return "ix_" + hex.EncodeToString(sum[:])[:16]
+	return nodekit.CodexInteractionID(session, method, item, approval, server)
 }
 
 func (n *Node) assistantTitle(id, cwd string) string {

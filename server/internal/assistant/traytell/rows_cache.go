@@ -1,44 +1,55 @@
 package traytell
 
 import (
-	"encoding/json"
 	"sync"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 const (
-	maxRowOwners = 4
-	maxRowBytes  = 16 << 20
+	maxRowOwners  = 4
+	maxCachedRows = 8192
 )
 
-type encodedRows struct {
+type cachedRows struct {
 	used  uint64
 	gen   uint64
 	valid bool
-	raw   []byte
+	rows  []assistantwire.TrayTodo
 }
 
 var rowsCache = struct {
 	sync.Mutex
 	tick   uint64
-	owners map[any]*encodedRows
-}{owners: map[any]*encodedRows{}}
+	owners map[any]*cachedRows
+}{owners: map[any]*cachedRows{}}
 
-// CachedRows lazily encodes one manager's list for one to-do generation. The generation is the
-// invalidation token: a to-do push advances it before a new tray round can consume the rows.
-// The returned bytes are read-only and owned by the cache.
-func CachedRows(owner any, gen uint64, value any) func() []byte {
-	return func() []byte {
+// CachedRows lazily builds and caches one manager's typed tray rows for one to-do generation.
+// The generation is the invalidation token: a to-do push advances it before a new tray round
+// can consume the rows. Once materialized, the builder closure is cleared so callers' larger
+// list structures are not retained on the heap. The returned slice is read-only and owned by
+// the cache.
+func CachedRows(owner any, gen uint64, build func() []assistantwire.TrayTodo) func() []assistantwire.TrayTodo {
+	var once sync.Once
+	var local []assistantwire.TrayTodo
+	return func() []assistantwire.TrayTodo {
 		rowsCache.Lock()
 		entry := rowsCache.owners[owner]
 		if entry != nil && entry.valid && entry.gen == gen {
-			raw := entry.raw
+			rows := entry.rows
 			rowsCache.Unlock()
-			return raw
+			return rows
 		}
 		rowsCache.Unlock()
-		raw, _ := json.Marshal(value)
-		if len(raw) > maxRowBytes {
-			return raw
+		once.Do(func() {
+			if build != nil {
+				local = build()
+				build = nil
+			}
+		})
+		rows := local
+		if len(rows) > maxCachedRows {
+			return rows
 		}
 		rowsCache.Lock()
 		defer rowsCache.Unlock()
@@ -55,14 +66,14 @@ func CachedRows(owner any, gen uint64, value any) func() []byte {
 				}
 				delete(rowsCache.owners, oldest)
 			}
-			entry = &encodedRows{}
+			entry = &cachedRows{}
 			rowsCache.owners[owner] = entry
 		}
 		entry.used = rowsCache.tick
 		if entry.valid && entry.gen == gen {
-			return entry.raw
+			return entry.rows
 		}
-		entry.gen, entry.raw, entry.valid = gen, raw, true
-		return raw
+		entry.gen, entry.rows, entry.valid = gen, rows, true
+		return rows
 	}
 }

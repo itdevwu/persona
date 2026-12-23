@@ -290,6 +290,46 @@ test('a mismatched agent on resume refuses the prompt', async (t) => {
   await ask(f, id, 'which policy', 'RULE-ALPHA', 'policy: RULE-ALPHA')
 })
 
+// After a restart the companion has no policy in memory while the policy agent, and the agent Kiro
+// saved for the session, are still on disk: a clear must still remove them (#39724 review).
+test('a clear that is the first input after a companion restart removes the policy agent', async (t) => {
+  const f = await setup(t)
+  const id = await startSupervised(f, 'RULE-ALPHA')
+  const raw = await f.rawOf(id)
+  await ask(f, id, 'which policy', 'RULE-ALPHA', 'policy: RULE-ALPHA')
+  await f.restart()
+  assert.ok(existsSync(f.agentPath(raw)), 'the policy agent survives the restart')
+
+  await ask(f, id, 'which policy', '', 'policy: none')
+  assert.equal(existsSync(f.agentPath(raw)), false)
+  assert.equal(existsSync(join(f.agentsDir, policyAgentName(raw) + '.meta')), false)
+  const all = await f.calls()
+  const load = all.filter((c) => c.type === 'load').at(-1)
+  assert.equal(agentArg(load), '')
+  assert.equal(all.filter((c) => c.type === 'set_mode').at(-1)?.modeId, 'guarded', 'moved back to the configured default agent')
+  // Once cleared, later clears and inputs without the field stay on the default agent.
+  await ask(f, id, 'which policy', '', 'policy: none')
+  await ask(f, id, 'which policy', undefined, 'policy: none')
+})
+
+test('a clear whose default agent cannot be read fails closed without sending the message', async (t) => {
+  const f = await setup(t)
+  const id = await startSupervised(f, 'RULE-ALPHA')
+  const raw = await f.rawOf(id)
+  await ask(f, id, 'which policy', 'RULE-ALPHA', 'policy: RULE-ALPHA')
+  const settings = join(f.home, '.kiro', 'settings', 'cli.json')
+  const good = readFileSync(settings, 'utf8')
+  await writeFile(settings, '{ broken')
+  const prompts = (await f.calls()).filter((c) => c.type === 'prompt').length
+  await assert.rejects(f.call('session.send', { session_id: id, text: 'which policy', assistant: true, supervision_instructions: '' }), { code: 'assistant_supervision_runtime' })
+  await assert.rejects(f.call('session.send', { session_id: id, text: 'which policy', assistant: true }), { code: 'assistant_supervision_runtime' })
+  assert.equal((await f.calls()).filter((c) => c.type === 'prompt').length, prompts, 'no prompt was sent')
+  assert.equal(existsSync(f.agentPath(raw)), false)
+  await writeFile(settings, good)
+  await ask(f, id, 'which policy', '', 'policy: none')
+  assert.equal((await f.calls()).filter((c) => c.type === 'set_mode').at(-1)?.modeId, 'guarded')
+})
+
 test('policies of concurrent conversations stay apart', async (t) => {
   const f = await setup(t)
   const a = await startSupervised(f, 'RULE-ALPHA')

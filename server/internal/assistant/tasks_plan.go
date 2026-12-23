@@ -1361,7 +1361,7 @@ func (s *Service) reviewPlanPermissions(ctx context.Context, p *TaskPlan, edits 
 				}
 				starts.startable = func(id string) bool { return reason(id) != "unsupported" }
 				for _, pl := range []*placement{starts, plain} {
-					if m, ok, _ := s.recommendPlanMachine(ctx, cand, pl); ok {
+					if m, ok := s.recommendPlanMachine(ctx, cand, pl); ok {
 						cand.Machine = m.ID
 						break
 					}

@@ -169,7 +169,7 @@ func TestTaskWorkspaceScratchOldNodeCompatibility(t *testing.T) {
 func TestTaskWorkspaceScratchAutoPlacementAndOldNodeFiltering(t *testing.T) {
 	for _, tc := range []struct{ name, machine, home string }{
 		{"skips_old_node_and_places_on_capable_node", "linux-heavy", "/home/linux"},
-		{"hub_fallback_succeeds_for_scratch", "hub-1", "/home/hub"},
+		{"hub_succeeds_for_scratch", "hub-1", "/home/hub"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			env := newPlacementTestEnv(t)

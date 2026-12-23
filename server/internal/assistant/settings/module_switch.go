@@ -451,6 +451,7 @@ func (c *ModuleChanges) save(ctx context.Context, edit func(ModuleSwitch) (Modul
 	if err != nil {
 		return ModuleSwitch{}, err
 	}
+	defer c.InvalidateHealthProjection() // the next gate reads the new switch after publication
 	// The transaction has released the row lock. Even an unchanged row can need publication after a failed attempt.
 	if c.publish != nil {
 		return saved, c.publish(ctx, saved)

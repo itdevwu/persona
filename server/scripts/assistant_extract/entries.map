@@ -18,12 +18,12 @@
 #   Service field's type (an atomic pointer to the component); the accessor entries(), which makes the component at
 #   its first use, a Service a test builds as a literal too; the adapter entriesHost with the Service in a field; and
 #   what stays in the root: BusHub's EntriesEvent and EntriesReadAccess and their interfaces entriesEventPublisher,
-#   which rulebooks_wire.go publishes through, and entriesAuthorizer, which EntriesReadAccess asks the hub's
+#   which the original rulebooks root shell publishes through, and entriesAuthorizer, which EntriesReadAccess asks the hub's
 #   extension registry for.
 # - service.go: the field entriesDial keeps its name and becomes the component's pointer, of type entriesRef (a new
 #   name would be a field the root ratchet names as gained while the root is over its field limit; the Service gains
 #   no field), and New binds s.entries().Routes(). conversations_rpc.go, entries_sources.go
-#   and rulebooks_wire.go call the component through s.entries(); rulebooks_wire.go keeps the root's
+#   and the original rulebooks root shell call the component through s.entries(); the original rulebooks root shell keeps the root's
 #   entriesEventPublisher.
 # - The component's state is the dial, unexported: c.dial, nil meaning nodeclient.DialInterruptible. The root's tests
 #   set it through the hook SetNodeDialForTest (entries/hooks.go), one line for each of their four writes.

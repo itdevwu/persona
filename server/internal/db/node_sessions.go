@@ -156,6 +156,11 @@ type NodeSession struct {
 	RecoveryHookPending bool   `json:"recovery_hook_pending,omitempty"`
 	// ContentTaint records active external content taint provenance persisted across state.put / state.load.
 	ContentTaint *proto.ContentTaint `json:"content_taint,omitzero"`
+	// SessionProfile, SystemPrompt, and RouterPreassignedID keep manager-attested router isolation,
+	// custom instructions, and preassigned-ID correlation across node restarts.
+	SessionProfile      string `json:"session_profile,omitempty"`
+	SystemPrompt        string `json:"system_prompt,omitempty"`
+	RouterPreassignedID string `json:"router_preassigned_id,omitempty"`
 }
 
 // startedAtUnknown is the effective unknown-start projection for a state, including the private override set by
@@ -206,7 +211,8 @@ const putNodeSessionSQL = `WITH saved AS (
 			|| jsonb_build_object('recovery_pending', $59::text, 'recovery_hook_pending', $60::boolean,
 				'segment_retired', $61::boolean) || jsonb_build_object('side_of', $62::text, 'side_promoted', $63::boolean, 'mcp_policy', $64::jsonb,
 				'compact_profile', $65::text, 'compact_instructions', $66::text, 'discussion_ledger', NULLIF($67::text, ''),
-				'discussion_revision', $68::bigint) || jsonb_build_object('pending_model', $69::jsonb, 'desktop_seed_retry', $70::boolean, 'content_taint', $71::jsonb, 'reclaimed_herdr', $72::boolean), now() FROM saved
+				'discussion_revision', $68::bigint) || jsonb_build_object('pending_model', $69::jsonb, 'desktop_seed_retry', $70::boolean, 'content_taint', $71::jsonb, 'reclaimed_herdr', $72::boolean,
+				'session_profile', $73::text, 'system_prompt', $74::text, 'router_preassigned_id', $75::text), now() FROM saved
 		ON CONFLICT (key) DO UPDATE SET value = (CASE
 			WHEN COALESCE((settings.value->>'stop_cause_at')::bigint, 0) > $26
 				OR (COALESCE((settings.value->>'stop_cause_at')::bigint, 0) = $26
@@ -271,6 +277,13 @@ const putNodeSessionSQL = `WITH saved AS (
 			|| CASE WHEN COALESCE(settings.value->>'start_op_id', '') <> ''
 				THEN jsonb_build_object('start_op_id', settings.value->'start_op_id')
 				ELSE '{}'::jsonb END
+			-- router session isolation, custom prompt, and preassigned correlation latch once recorded.
+			|| jsonb_build_object(
+				'session_profile', CASE
+					WHEN settings.value->>'session_profile' = 'router' OR $73::text = 'router' THEN 'router'
+					ELSE COALESCE(NULLIF(settings.value->>'session_profile', ''), $73::text) END,
+				'system_prompt', COALESCE(NULLIF(settings.value->>'system_prompt', ''), $74::text),
+				'router_preassigned_id', COALESCE(NULLIF(settings.value->>'router_preassigned_id', ''), $75::text))
 			-- segment_inputs are bounded accepted receipts (last 64 kept): merge existing and incoming
 			-- so pre-load or partial puts never wipe persisted receipts.
 			|| CASE WHEN jsonb_typeof(settings.value->'segment_inputs') = 'array'
@@ -340,7 +353,8 @@ func (d *DB) PutNodeSession(ctx context.Context, machine, id string, s NodeSessi
 		jsonOrNil(segmentInputs), jsonOrNil(s.OrcaTerminal), s.RuntimeAssistant, jsonOrNil(s.AgyIdleUncompactable), s.ExternalResume, s.LaunchTranscript, s.AppModeAt,
 		jsonOrNil(s.AgyIdleCompacted), s.IsSubagent, s.ParentSessionID, s.ParentMachineID, s.SubagentOrigin, s.GuestRoomID, s.SegmentOperation, s.AutomaticCompacts,
 		s.FreshFork, s.InheritedTitle, s.TodoCreationID, s.RevokedGuestRoomID, jsonOrNil(s.CodexGoalPause), s.RecoveryPending,
-		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions, s.DiscussionLedger, discussionRevision(s.DiscussionLedger), jsonOrNil(s.PendingModel), s.DesktopSeedRetry, jsonOrNil(contentTaint), s.ReclaimedHerdr && s.Pane == "")
+		s.RecoveryHookPending, s.SegmentRetired, s.SideOf, s.SidePromoted, jsonOrNil(s.MCPPolicy), s.CompactProfile, s.CompactInstructions, s.DiscussionLedger, discussionRevision(s.DiscussionLedger), jsonOrNil(s.PendingModel), s.DesktopSeedRetry, jsonOrNil(contentTaint), s.ReclaimedHerdr && s.Pane == "",
+		s.SessionProfile, s.SystemPrompt, s.RouterPreassignedID)
 	return err
 }
 
@@ -442,6 +456,9 @@ type nodeModel struct {
 	RecoveryPending     string              `json:"recovery_pending"`
 	RecoveryHookPending bool                `json:"recovery_hook_pending"`
 	ContentTaint        *proto.ContentTaint `json:"content_taint"`
+	SessionProfile      string              `json:"session_profile"`
+	SystemPrompt        string              `json:"system_prompt"`
+	RouterPreassignedID string              `json:"router_preassigned_id"`
 }
 
 // jsonOrNil is raw, or nil when it holds nothing (empty, or a JSON null).
@@ -511,6 +528,7 @@ func (d *DB) NodeSessions(ctx context.Context, machine string) (map[string]NodeS
 		s.DiscussionLedger = m.DiscussionLedger
 		s.RecoveryPending, s.RecoveryHookPending = m.RecoveryPending, m.RecoveryHookPending
 		s.ContentTaint = m.ContentTaint.Clone()
+		s.SessionProfile, s.SystemPrompt, s.RouterPreassignedID = m.SessionProfile, m.SystemPrompt, m.RouterPreassignedID
 		s.StopCause, s.StopCauseAt = m.StopCause, m.StopCauseAt
 		s.RanAt = m.RanAt
 		s.ReclaimedHerdr = m.ReclaimedHerdr && s.Pane == ""

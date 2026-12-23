@@ -399,16 +399,14 @@ func TestAutoFreshInputWinsAtActivation(t *testing.T) {
 func TestReferenceCarry(t *testing.T) {
 	for _, source := range []proto.HandoffSummarySource{proto.HandoffSummaryPersisted, proto.HandoffSummaryRuntime, proto.HandoffSummaryNone} {
 		t.Run(string(source), func(t *testing.T) {
-			r := newFreshAgyRig(t, "")
-			ctx := t.Context()
+			r, ctx := newFreshAgyRig(t, ""), t.Context()
 			r.f.setHello(logicalhistorytest.SummaryModel(t, false))
-			want, reply := logicalhistorytest.ReferenceSource(t, r.d, source)
-			r.f.answerNode(DeviceAssistantHandoff, reply)
+			r.f.answerNode(DeviceAssistantHandoff, logicalhistorytest.ReferenceSource(t, r.d, source))
 			c, err := r.d.LogicalConversation(ctx, "server", "agy-chat")
 			mustDo(t, err)
 			h, err := r.s.logicalSwitchHandoff(ctx, r.d, c, "server", assistantwire.SegmentCarryReference)
 			mustDo(t, err)
-			if h.Summary != want || h.SummarySource != source || h.SummaryFallback != "" ||
+			if h.Summary != "" || h.SummarySource != proto.HandoffSummaryNone || h.SummaryFallback != "" ||
 				h.NativeSessionID != "previous" || h.TranscriptPath != "/previous.jsonl" ||
 				h.FromLauncher != "gem-agy" || h.FromModel != "test-model" ||
 				len(h.Recent) != 2 || h.Recent[0].Text != "question" || h.Recent[1].Text != "answer" {

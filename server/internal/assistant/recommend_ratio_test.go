@@ -228,7 +228,7 @@ func TestPlacementFallbackUsesLowestSlotRatio(t *testing.T) {
 			"goal":"Verify fallback picks lowest slot ratio",
 			"user_requested":true,
 			"why":"Ratio placement check",
-			"placement_constraints":{"os":"linux"}
+			"placement_constraints":{"os":"linux","candidate_machines":["linux-idle","linux-heavy"]}
 		}]
 	}`))
 	if err != nil {

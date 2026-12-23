@@ -2,6 +2,7 @@ package intake
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -99,10 +100,23 @@ type ReminderQuickCommand struct {
 	AmountML     int
 }
 
-// ConsumeReminderQuick settles the whole notification instance once. A CAS claim chooses the winning operation
-// before any entry is written, so two devices tapping different buttons cannot both commit. Replaying the winner's
-// operation finishes or returns the same result; every other operation is rejected.
+// ConsumeReminderQuick settles the whole notification instance once. RecordStore commits the entry, operation,
+// occurrence, reminder state and receipt together; lightweight stores retain the legacy CAS-claim sequence.
 func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCommand) (QuickReceiptRecord, bool, error) {
+	if in.store == nil {
+		return QuickReceiptRecord{}, false, ErrUnavailable
+	}
+	if !validQuickIdentity(cmd.DeviceID, cmd.Operation) || cmd.Ref == "" || len(cmd.Ref) > 192 ||
+		!slices.Contains([]ReminderAction{ReminderDrink, ReminderLog, ReminderSnooze}, cmd.Action) {
+		return QuickReceiptRecord{}, false, ErrInvalidEntry
+	}
+	if ops, ok := in.store.(quickOperationStore); ok {
+		return in.consumeReminderQuickAtomic(ctx, cmd, ops)
+	}
+	return in.consumeReminderQuickLegacy(ctx, cmd)
+}
+
+func (in *Intake) consumeReminderQuickLegacy(ctx context.Context, cmd ReminderQuickCommand) (QuickReceiptRecord, bool, error) {
 	if in.store == nil {
 		return QuickReceiptRecord{}, false, ErrUnavailable
 	}
@@ -120,7 +134,7 @@ func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCom
 		if err != nil {
 			return QuickReceiptRecord{}, false, err
 		}
-		if rec, found, err := checkQuickReplay(current, cmd.Operation, cmd.DeviceID, cmd.InputHash); found || err != nil {
+		if rec, found, err := checkQuickReplay(current, cmd.Operation, cmd.DeviceID, cmd.Installation, cmd.InputHash); found || err != nil {
 			return rec, true, err
 		}
 		occ, ok := current.Occurrences[cmd.Ref]
@@ -163,9 +177,10 @@ func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCom
 
 	var entry Entry
 	var changed bool
+	amount := Amount{}
 	confirmedAt := now.UTC()
 	if cmd.Action == ReminderDrink || cmd.Action == ReminderLog {
-		amount := occurrence.PresetAmount
+		amount = occurrence.PresetAmount
 		if cmd.Action == ReminderLog {
 			if cmd.AmountML < 1 || cmd.AmountML > 3000 {
 				return QuickReceiptRecord{}, false, ErrInvalidEntry
@@ -194,8 +209,12 @@ func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCom
 		}
 	}
 	rec := QuickReceiptRecord{
-		Operation: cmd.Operation, DeviceID: cmd.DeviceID, InputHash: cmd.InputHash, Action: string(cmd.Action),
-		ReceiptID: receiptID, Status: "committed", ConfirmedAt: confirmedAt,
+		Operation: cmd.Operation, DeviceID: cmd.DeviceID, Installation: cmd.Installation,
+		InputHash: cmd.InputHash, Action: string(cmd.Action), ReceiptID: receiptID,
+		Status: "committed", ConfirmedAt: confirmedAt,
+	}
+	if cmd.Action != ReminderSnooze {
+		rec.AmountTenths = amount.Tenths()
 	}
 
 	for attempt := 0; attempt < 5; attempt++ {
@@ -204,10 +223,8 @@ func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCom
 			return QuickReceiptRecord{}, false, err
 		}
 		if old, ok := current.QuickReceipts[cmd.Operation]; ok {
-			if old.DeviceID != cmd.DeviceID || old.InputHash != cmd.InputHash {
-				return QuickReceiptRecord{}, false, ErrQuickConflict
-			}
-			return old, true, nil
+			checked, err := checkQuickReceipt(old, cmd.Operation, cmd.DeviceID, cmd.Installation, cmd.InputHash)
+			return checked, true, err
 		}
 		next := cloneReminderState(current)
 		occ, ok := next.Occurrences[cmd.Ref]
@@ -247,6 +264,118 @@ func (in *Intake) ConsumeReminderQuick(ctx context.Context, cmd ReminderQuickCom
 			in.wakeScheduler()
 			return rec, replay || !changed, nil
 		}
+	}
+	return QuickReceiptRecord{}, false, ErrReminderConflict
+}
+
+func (in *Intake) consumeReminderQuickAtomic(ctx context.Context, cmd ReminderQuickCommand,
+	ops quickOperationStore) (QuickReceiptRecord, bool, error) {
+	op := quickEntryOperation(cmd.Operation)
+	for attempt := 0; attempt < 5; attempt++ {
+		current, err := in.store.LoadReminder(ctx)
+		if err != nil {
+			return QuickReceiptRecord{}, false, err
+		}
+		if rec, found, err := in.findQuickReplay(ctx, current, cmd.Operation, cmd.DeviceID, cmd.Installation, cmd.InputHash); found || err != nil {
+			return rec, true, err
+		}
+		occ, ok := current.Occurrences[cmd.Ref]
+		if !ok {
+			return QuickReceiptRecord{}, false, ErrOccurrenceInvalid
+		}
+		if occ.WinningOperation != "" {
+			if occ.WinningOperation != cmd.Operation {
+				return QuickReceiptRecord{}, false, ErrOccurrenceConsumed
+			}
+			if occ.WinningAction != cmd.Action {
+				return QuickReceiptRecord{}, false, ErrQuickConflict
+			}
+			// A previous-version process may have left a CAS claim without its entry/receipt. Its legacy completion is
+			// idempotent by the stable operation and occurrence identity.
+			return in.consumeReminderQuickLegacy(ctx, cmd)
+		}
+		if err := in.validateOccurrenceChoice(ctx, current, occ, cmd, in.clock.Now()); err != nil {
+			return QuickReceiptRecord{}, false, err
+		}
+
+		now := in.clock.Now().UTC()
+		amount := Amount{}
+		if cmd.Action == ReminderDrink {
+			amount = occ.PresetAmount
+			if cmd.AmountML != 0 || !amount.ValidFor(KindWater) {
+				return QuickReceiptRecord{}, false, ErrInvalidEntry
+			}
+		} else if cmd.Action == ReminderLog {
+			if cmd.AmountML < 1 || cmd.AmountML > 3000 {
+				return QuickReceiptRecord{}, false, ErrInvalidEntry
+			}
+			amount = AmountFromTenths(int64(cmd.AmountML) * 10)
+		} else if cmd.AmountML != 0 {
+			return QuickReceiptRecord{}, false, ErrInvalidEntry
+		}
+
+		var entry *AddEntry
+		receiptID := "snooze:" + cmd.Ref
+		if cmd.Action != ReminderSnooze {
+			entry = &AddEntry{
+				Operation: op, ID: operationEntryID(op), Kind: KindWater, Amount: amount,
+				At: now.In(in.location), Zone: in.location.String(),
+			}
+			receiptID = string(entry.ID)
+		}
+		rec := QuickReceiptRecord{
+			Operation: cmd.Operation, DeviceID: cmd.DeviceID, Installation: cmd.Installation,
+			InputHash: cmd.InputHash, Action: string(cmd.Action), ReceiptID: receiptID,
+			Status: "committed", ConfirmedAt: now,
+		}
+		if entry != nil {
+			rec.AmountTenths = amount.Tenths()
+		}
+
+		next := cloneReminderState(current)
+		settled := next.Occurrences[cmd.Ref]
+		settled.State = OccurrenceConsumed
+		settled.WinningOperation = cmd.Operation
+		settled.WinningAction = cmd.Action
+		settled.ConfirmedAt = now
+		if entry != nil {
+			settled.EntryID = entry.ID
+			next.Snooze = time.Time{}
+			next.Pending = nil
+			next.Reason = ReasonNone
+		} else {
+			snoozeUntil := settled.SnoozeUntil
+			if snoozeUntil.IsZero() {
+				snoozeUntil = now.Add(snoozeDuration)
+			}
+			if current.Snooze.After(now) {
+				snoozeUntil = current.Snooze
+			}
+			settled.SnoozeUntil = snoozeUntil
+			next.Snooze = snoozeUntil
+			next.Pending = nil
+			next.Reason = ReasonNone
+		}
+		next.Occurrences[cmd.Ref] = settled
+		rememberQuickReceipt(&next, rec)
+
+		result, err := ops.CommitQuick(ctx, quickCommit{
+			Operation: cmd.Operation, Entry: entry, Receipt: rec, Expected: current, Next: next,
+		})
+		if err == nil {
+			in.wakeScheduler()
+			return result.Receipt, !result.Changed, nil
+		}
+		if errors.Is(err, errRecordCAS) {
+			continue
+		}
+		if saved, found, readErr := ops.LoadQuickOperation(ctx, cmd.Operation); readErr == nil && found && saved.Receipt != nil {
+			if checkErr := checkQuickCommitReceipt(*saved.Receipt, rec); checkErr != nil {
+				return QuickReceiptRecord{}, true, checkErr
+			}
+			return *saved.Receipt, true, nil
+		}
+		return QuickReceiptRecord{}, false, err
 	}
 	return QuickReceiptRecord{}, false, ErrReminderConflict
 }

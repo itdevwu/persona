@@ -24,7 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
-// Host is what the component takes from the rest of the assistant. The root's rulebooks_wire.go implements it.
+// Host is what the component takes from the rest of the assistant. kernel/assembly/rulebooks.go implements it.
 type Host interface {
 	// Store is where the sets are kept (a tonecardstore.Store); nil before the assistant has a database, when every
 	// place resolves to no card and nothing can be saved.
@@ -45,7 +45,7 @@ type Host interface {
 }
 
 // Chats is what the component reads of the chat a place is in, beyond what the caller says (SetChats): the sources the
-// owner marked internal and how often the owner writes in a chat. The root's rulebooks_wire.go implements it; without
+// owner marked internal and how often the owner writes in a chat. kernel/assembly/rulebooks.go implements it; without
 // one, nothing is filled in and every place resolves with what its caller said.
 type Chats interface {
 	// InternalSources are the sources (channel or connector ids) the owner said only ever reach people inside their

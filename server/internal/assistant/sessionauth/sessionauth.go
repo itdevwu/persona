@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth/sessionprofile"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -31,7 +32,12 @@ type Starts struct {
 	aside map[string]map[string]int
 	// pageRoutines correlates fresh page-routine starts with their first node discovery.
 	pageRoutines PageRoutineStartBook
+	// profiles stores durable router session profiles and tracks in-flight profile starts.
+	profiles sessionprofile.Book
 }
+
+// Profiles returns the session profile book owned by Starts.
+func (b *Starts) Profiles() *sessionprofile.Book { return &b.profiles }
 
 // StartCatalog holds the manager's facts about a start for tool listing.
 type StartCatalog struct {

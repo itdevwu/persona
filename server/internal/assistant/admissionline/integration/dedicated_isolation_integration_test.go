@@ -175,7 +175,7 @@ func TestDedicatedMachineAutomaticPlacementAndUnlockPaths(t *testing.T) {
 		},
 	}
 
-	// 1. General automatic placement skips gpu-box (despite larger RAM/disk) and lands on shared.
+	// 1. General automatic placement skips gpu-box (despite larger RAM/disk) and lands on a non-dedicated computer (hub or shared).
 	svc, hub, _, _ := newDedicatedService(t, adm, nil)
 	res := svc.Tool(ctx, assistant.ToolCall{
 		Name:      "task_plan",
@@ -186,8 +186,8 @@ func TestDedicatedMachineAutomaticPlacementAndUnlockPaths(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("general task_plan failed: %+v", res)
 	}
-	if got := waitStartedMachine(t, hub.starts); got != "shared" {
-		t.Fatalf("general automatic placement picked %q, want shared", got)
+	if got := waitStartedMachine(t, hub.starts); got != "hub" && got != "shared" {
+		t.Fatalf("general automatic placement picked %q, want non-dedicated computer (hub or shared)", got)
 	}
 
 	// 2. Requesting a matching capability (case-insensitive, combined with built-in OS tag) unlocks gpu-box.

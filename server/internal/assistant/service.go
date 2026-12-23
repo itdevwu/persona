@@ -71,7 +71,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/reviews"
 	"github.com/nwverse/persona/server/internal/assistant/reworkescalation"
-	"github.com/nwverse/persona/server/internal/assistant/rulebooks"
 	"github.com/nwverse/persona/server/internal/assistant/saved"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/screencard"
@@ -536,7 +535,7 @@ type Service struct {
 	cardAsks           sync.Map                     // card_layers.go: the source of each card ask has up (interaction id → source)
 	ownerQuestions     *cardburst.OwnerQuestionGate // fleet_ix.go: one push per owner question
 	live               contextState                 // context.go
-	rulebooksComponent rulebooksRef                 // rulebooks_wire.go: the managed rulebooks (internal/assistant/rulebooks)
+	rulebooksComponent rulebooksRef                 // settings_tool.go: the managed rulebooks and tone cards (internal/assistant/rulebooks, tonecards)
 	todos              todoBook                     // todos.go
 	rolePipelines      rolePipelineBook             // role_pipeline.go: the collaboration role stages of a task
 	personalHandoffs   singleflight.Group           // concurrent retries of the same personal to-do hand-off
@@ -787,15 +786,14 @@ func New(o Options) *Service {
 	assembly.RegisterMemoryDreaming(reg, s.memoryDreams())
 	// saved's legacy untyped ports, until #15222 types them; a new module takes typed ports through its NewModule.
 	reg.Register(saved.NewModule(func() any { return s.store() }, s.event))
-	reg.Register(s.externalSources().SourceRoutes())
-	reg.Register(s.externalSources().WatchRoutes())
+	assembly.RegisterExternalSources(reg, s.externalSources())
 	reg.Register(integrationsV1Compat{s: s})
 	reg.Register(s.overviewDigestRoutes().WithIDs(promisecheckadapt.IDs)) // the Overview's digest and outline; its extraction (#38708)
 	s.capabilityCatalogRoutes()
 	reg.Register(source.NewModule(ownerWordsHost{s, s}))   // owner_messages (ownerwords/source; its host: owner_agent_words.go)
 	reg.Register(hometerm.NewModule(ownerWordsHost{s, s})) // home_terminal_read (#24424; listed: homeTerminalTools)
 	// The capture-sort loop lives in the optional captures module and starts via s.captureLoop in Service.Run.
-	reg.Register(rulebooks.NewModule(s.rulebooks()))                                       // rulebook_read tool and rulebook-views loop (rulebooks/module.go)
+	assembly.RegisterRulebooks(reg, s.rulebooks())                                         // rulebook_read tool and rulebook-views loop (rulebooks/module.go)
 	reg.Register(turnchanges.NewModule(s))                                                 // the Changed files card's switch (#23287)
 	reg.Register(promisecheck.NewModule(s, promiseCheckHost{s, s}, promisecheckadapt.IDs)) // untracked follow-up promises
 	registerAiSearch(reg, s)

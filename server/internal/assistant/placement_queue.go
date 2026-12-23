@@ -184,30 +184,28 @@ func (s *Service) isHubDevice(ctx context.Context, d Device) bool {
 	return s.isHubMachine(ctx, d, m)
 }
 
-// machineMatchesPlacementConstraintsWith checks kernel-enforced hard placement constraints for candidate device d.
+// machineMatchesPlacementConstraints checks kernel-enforced hard placement constraints for candidate device d.
 // Unknown capability tags are passed through because custom inventory belongs to the extension layer.
-// When allowHubFallback is true, the default hub exclusion is relaxed because no online non-hub computer satisfies
-// the task's hard constraints (require_hub=true, candidate_machines, os, capabilities, and hub admission still apply).
-func (s *Service) machineMatchesPlacementConstraintsWith(ctx context.Context, t PlanTask, d Device, allowHubFallback bool) (hitKey string, hitArgs i18n.Args, err error) {
+func (s *Service) machineMatchesPlacementConstraints(ctx context.Context, t PlanTask, d Device) (hitKey string, hitArgs i18n.Args, err error) {
 	var m *proto.Machine
 	if s.devs != nil {
 		m, _, _ = s.devs.MachineResources(d.ID)
 	}
 	isHub := s.isHubMachine(ctx, d, m)
-	if key, args, err := admissionline.CheckPlacementHardConstraints(t.spaceWorkspace(), t.Machine, d.ID, d.Name, machinePlatformOS(m), machinePlatformArch(m), isHub, allowHubFallback, s.admissionSettings(ctx), s.canonical, t.PlacementConstraints); err != nil {
+	if key, args, err := admissionline.CheckPlacementHardConstraints(t.spaceWorkspace(), t.Machine, d.ID, d.Name, machinePlatformOS(m), machinePlatformArch(m), isHub, s.admissionSettings(ctx), s.canonical, t.PlacementConstraints); err != nil {
 		return key, args, err
 	}
 	return placementrank.EvaluateTaskManifestConstraints(s.devs, d.ID, firstNonEmpty(d.Name, d.ID), t.TodoID, t.PlacementConstraints, s.logf)
 }
 
-func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt PlanTask, d Device, allowHubFallback, checkPresence bool, pl *placement) (eligible, structurallyEligible bool) {
+func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt PlanTask, d Device, checkPresence bool, pl *placement) (eligible, structurallyEligible bool) {
 	checkCtx := ctx
 	if pl == nil {
 		checkCtx = context.WithValue(ctx, placementKey{}, (*placement)(nil))
 	} else if placementOf(ctx) != pl {
 		checkCtx = context.WithValue(ctx, placementKey{}, pl)
 	}
-	if hitKey, hitArgs, err := s.machineMatchesPlacementConstraintsWith(checkCtx, pt, d, allowHubFallback); err != nil {
+	if hitKey, hitArgs, err := s.machineMatchesPlacementConstraints(checkCtx, pt, d); err != nil {
 		pl.hit(d.ID, hitKey, hitArgs)
 		return false, false
 	}
@@ -249,43 +247,12 @@ func (s *Service) devicePassesPlacementHardConstraints(ctx context.Context, pt P
 		return false, false
 	}
 	// The same on-the-spot probe assignPendingPlacement runs: a stale failing record clears here too instead
-	// of requeuing a task a healthy computer could start. A transient launcher failure leaves the computer
-	// structurally eligible so online non-hub workers still protect the hub from unintended fallback.
+	// of requeuing a task a healthy computer could start.
 	if h, bad := s.models().LauncherUnusableNowFor(checkCtx, d.ID, resolved, model); bad {
 		pl.hit(d.ID, "launcher_unhealthy", i18n.Args{"launcher": resolved, "kind": cmp.Or(h.Kind, "unhealthy")})
 		return false, true
 	}
 	return true, true
-}
-
-// hasOnlineNonHubEligibleForHardConstraints reports whether at least one reachable non-hub computer satisfies
-// pt's non-capacity hard constraints. When false, automatic placement may fall back to the hub computer.
-func (s *Service) hasOnlineNonHubEligibleForHardConstraints(ctx context.Context, pt PlanTask) bool {
-	checkPresence := pt.Launcher != "" || pt.Tier != ""
-	for _, d := range s.devices(ctx) {
-		if !d.Reachable || s.isHubDevice(ctx, d) {
-			continue
-		}
-		if _, structural := s.devicePassesPlacementHardConstraints(ctx, pt, d, false, checkPresence, nil); structural {
-			return true
-		}
-	}
-	return false
-}
-
-func replacePlacementCandidate(dst *placement, src placementCandidate) {
-	if dst == nil {
-		return
-	}
-	cp := src
-	cp.Hits = slices.Clone(src.Hits)
-	for i := range dst.Candidates {
-		if dst.Candidates[i].Machine == src.Machine {
-			dst.Candidates[i] = cp
-			return
-		}
-	}
-	dst.Candidates = append(dst.Candidates, cp)
 }
 
 func (s *Service) placementLocalizedErr(ctx context.Context, err error) string {
@@ -569,18 +536,17 @@ func (s *Service) fallbackTaskLauncher(ctx context.Context, pt PlanTask, machine
 
 // recommendPlanMachine is the read-only portion of placement. An owner
 // reviewing permissions and a queued task use the same constraints and ranking.
-func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool, bool) {
+func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *placement) (Device, bool) {
 	pctx := placementrank.WithManifestConstraints(context.WithValue(ctx, placementKey{}, pl), pt.PlacementConstraints)
-	nonHubEligible := false
 	// Candidate filtering must match what assignPendingPlacement enforces. checkPresence is only relaxed on a second
 	// pass for tasks without any launcher or tier: fitLauncher swaps a default launcher a computer lacks instead of
 	// refusing, so a missing default alone must not starve the task when no computer offers it. A failing launcher is
 	// always a refusal there and stays one here.
 	suitable := func(checkPresence bool) func(Device) bool {
 		return func(d Device) bool {
-			eligible, structural := s.devicePassesPlacementHardConstraints(pctx, pt, d, false, checkPresence, pl)
+			eligible, structural := s.devicePassesPlacementHardConstraints(pctx, pt, d, checkPresence, pl)
 			if structural {
-				pl.considered, nonHubEligible = append(pl.considered, d.ID), nonHubEligible || !s.isHubDevice(pctx, d)
+				pl.considered = append(pl.considered, d.ID)
 			}
 			return eligible && (pl.startable == nil || pl.startable(d.ID))
 		}
@@ -591,43 +557,7 @@ func (s *Service) recommendPlanMachine(ctx context.Context, pt PlanTask, pl *pla
 		// launcher the chosen computer has rather than failing at the queue deadline. Health stays enforced.
 		alt, ok = s.recommendMachine(pctx, "", suitable(false))
 	}
-
-	hubFallback := false
-	requireHub := pt.PlacementConstraints != nil && pt.PlacementConstraints.RequireHub
-	if !ok && !nonHubEligible && !requireHub {
-		tryHub := func(checkPresence bool) (*placement, Device, bool) {
-			hubPl := newPlacement("auto", "enforce")
-			hubPl.TaskID = pt.TodoID
-			hubCtx := placementrank.WithManifestConstraints(context.WithValue(ctx, placementKey{}, hubPl), pt.PlacementConstraints)
-			hubAlt, hubOK := s.recommendMachine(hubCtx, "", func(d Device) bool {
-				if !s.isHubDevice(hubCtx, d) {
-					return false
-				}
-				eligible, structural := s.devicePassesPlacementHardConstraints(hubCtx, pt, d, true, checkPresence, hubPl)
-				if structural {
-					pl.considered = append(pl.considered, d.ID)
-				}
-				return eligible && (pl.startable == nil || pl.startable(d.ID))
-			})
-			return hubPl, hubAlt, hubOK
-		}
-		hubPl, hubAlt, hubOK := tryHub(true)
-		if !hubOK && pt.Launcher == "" && pt.Tier == "" {
-			if swapPl, swapAlt, swapOK := tryHub(false); swapOK {
-				hubPl, hubAlt, hubOK = swapPl, swapAlt, true
-			}
-		}
-		for _, c := range hubPl.Candidates {
-			if d, found := s.device(ctx, c.Machine); found && s.isHubDevice(ctx, d) {
-				replacePlacementCandidate(pl, c)
-			}
-		}
-		if hubOK {
-			alt, ok, hubFallback = hubAlt, true, true
-		}
-	}
-
-	return alt, ok, hubFallback
+	return alt, ok
 }
 
 func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int, pt PlanTask, version int, now time.Time) {
@@ -651,13 +581,13 @@ func (s *Service) runPlacementFallback(ctx context.Context, p *TaskPlan, idx int
 	pl.TaskID = pt.TodoID
 	pctx := context.WithValue(ctx, placementKey{}, pl)
 
-	alt, ok, hubFallback := s.recommendPlanMachine(pctx, pt, pl)
+	alt, ok := s.recommendPlanMachine(pctx, pt, pl)
 	var failReason string
 	var assignErr error
 	if ok {
 		pl.Headroom = s.machineHeadroom(alt.ID)
-		reason := placementrank.FormatAutoSelectionReason(s.lang(ctx), hubFallback, pl.Headroom)
-		if _, err := s.assignPendingPlacementWith(pctx, p.ID, p.Conversation, idx, pt, alt.ID, version, placementReasonFallback, reason, pl, hubFallback); err == nil {
+		reason := placementrank.FormatAutoSelectionReason(s.lang(ctx), pl.Headroom)
+		if _, err := s.assignPendingPlacement(pctx, p.ID, p.Conversation, idx, pt, alt.ID, version, placementReasonFallback, reason, pl); err == nil {
 			return
 		} else {
 			assignErr = err
@@ -782,26 +712,6 @@ func (s *Service) assignPendingPlacement(
 	reasonKey, reason string,
 	audit *placement,
 ) (*placementAssignResult, error) {
-	ctx, cancel, _ := s.placementAssignBudgetContext(ctx)
-	defer cancel()
-	allowHubFallback := false
-	if m, ok := s.machineByName(ctx, targetMachine); ok && s.isHubDevice(ctx, m) && (pt.PlacementConstraints == nil || !pt.PlacementConstraints.RequireHub) {
-		allowHubFallback = !s.hasOnlineNonHubEligibleForHardConstraints(ctx, pt)
-	}
-	return s.assignPendingPlacementWith(ctx, planID, conversation, idx, pt, targetMachine, expectedVersion, reasonKey, reason, audit, allowHubFallback)
-}
-
-func (s *Service) assignPendingPlacementWith(
-	ctx context.Context,
-	planID, conversation string,
-	idx int,
-	pt PlanTask,
-	targetMachine string,
-	expectedVersion int,
-	reasonKey, reason string,
-	audit *placement,
-	allowHubFallback bool,
-) (*placementAssignResult, error) {
 	ctx, cancel, budget := s.placementAssignBudgetContext(ctx)
 	defer cancel()
 	requestCtx := placementAssignRequestContext(ctx)
@@ -820,7 +730,7 @@ func (s *Service) assignPendingPlacementWith(
 	if err := s.enforcePlacementMachineVerdict(ctx, &pt, m.ID, false); err != nil {
 		return nil, err
 	}
-	if hitKey, _, err := s.machineMatchesPlacementConstraintsWith(ctx, pt, m, allowHubFallback); err != nil {
+	if hitKey, _, err := s.machineMatchesPlacementConstraints(ctx, pt, m); err != nil {
 		if timeout := placementAssignRPCError(ctx, m.ID, budget, err); timeout != nil {
 			return nil, timeout
 		}

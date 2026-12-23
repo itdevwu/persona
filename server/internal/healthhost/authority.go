@@ -3,14 +3,16 @@ package healthhost
 import (
 	"context"
 	"errors"
+
+	"github.com/nwverse/persona/server/internal/modapi"
 )
 
 // Authority states are the persisted Health data-ownership states. They are deliberately strings at this seam so
 // the core package adds no named primitive or exported record type to the legacy healthhost package.
 const (
-	AuthorityLegacy  = "LEGACY"
-	AuthorityFrozen  = "FROZEN"
-	AuthorityClaimed = "CLAIMED"
+	AuthorityLegacy  = modapi.ModuleOwnershipLegacy
+	AuthorityFrozen  = modapi.ModuleOwnershipFrozen
+	AuthorityClaimed = modapi.ModuleOwnershipClaimed
 )
 
 var ErrAuthorityClosed = errors.New("health writes are closed by authority")

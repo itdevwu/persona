@@ -12,6 +12,10 @@
     {
       "region": "core/shell.side-workspace",
       "parent_gate": {"kind": "feature", "id": "side_workspace"}
+    },
+    {
+      "region": "core/tasks.direction-okr",
+      "parent_gate": {"kind": "module", "id": "task-workspace"}
     }
   ]
 }

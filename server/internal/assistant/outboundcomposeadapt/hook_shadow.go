@@ -151,9 +151,11 @@ func WithHookProviders(v any) ComponentOption {
 }
 
 // RecordNodeDocWriteWithHook is the single root delegate for a gated node
-// document write: it always emits the anonymous document observation, then
-// runs the legacy doc-brief ledger only outside ModeOff.
+// write: it exposes direct Bash CLI bypasses into ActionLedger's universal
+// denominator regardless of mode, emits the anonymous document observation,
+// and writes the legacy doc-brief ledger only outside ModeOff.
 func (c *Component) RecordNodeDocWriteWithHook(ctx context.Context, params json.RawMessage, mode outboundcompose.Mode) {
+	c.RecordNodeWriteBypassAudit(params)
 	c.HookObserveDocWrite(ctx, params)
 	if mode == outboundcompose.ModeOff {
 		return

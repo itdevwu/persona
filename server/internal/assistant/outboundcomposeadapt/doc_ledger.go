@@ -645,10 +645,10 @@ func sanitizeLedgerRevision(raw string) string {
 		return ""
 	}
 	var b strings.Builder
-	b.Grow(min(len(s), 32))
-	for i := 0; i < len(s) && b.Len() < 32; i++ {
+	b.Grow(min(len(s), 128))
+	for i := 0; i < len(s) && b.Len() < 128; i++ {
 		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
+		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' || c == ':' {
 			b.WriteByte(c)
 		}
 	}
@@ -714,13 +714,15 @@ func extractNodeLarkDocEvent(rawParams json.RawMessage) (docKey, tool, accountSc
 			if strings.EqualFold(segs[i], "documents") {
 				if i+1 < len(segs) {
 					cand := segs[i+1]
-					if isLarkDocReservedSegment(cand) {
+					if cand != "_" {
+						if isLarkDocReservedSegment(cand) {
+							return "", "", "", false, false
+						}
+						if tok := cleanDocToken(cand); tok != "" {
+							return "feishu:docx/" + tok, toolName, acct, false, true
+						}
 						return "", "", "", false, false
 					}
-					if tok := cleanDocToken(cand); tok != "" {
-						return "feishu:docx/" + tok, toolName, acct, false, true
-					}
-					return "", "", "", false, false
 				}
 				if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
 					return key, toolName, acct, false, true
@@ -744,13 +746,15 @@ func extractNodeLarkDocEvent(rawParams json.RawMessage) (docKey, tool, accountSc
 			if strings.EqualFold(segs[i], "documents") {
 				if i+1 < len(segs) {
 					cand := segs[i+1]
-					if isLarkDocReservedSegment(cand) {
+					if cand != "_" {
+						if isLarkDocReservedSegment(cand) {
+							return "", "", "", false, false
+						}
+						if tok := cleanDocToken(cand); tok != "" {
+							return "feishu:docs/" + tok, toolName, acct, false, true
+						}
 						return "", "", "", false, false
 					}
-					if tok := cleanDocToken(cand); tok != "" {
-						return "feishu:docs/" + tok, toolName, acct, false, true
-					}
-					return "", "", "", false, false
 				}
 				if key := normalizeRouteDocRef(p.DocRef, "docs"); key != "" {
 					return key, toolName, acct, false, true
@@ -770,7 +774,7 @@ func extractNodeLarkDocEvent(rawParams json.RawMessage) (docKey, tool, accountSc
 			}
 			return "", "", "", false, false
 		}
-		if len(segs) == 3 || (len(segs) >= 4 && strings.EqualFold(segs[3], "create")) {
+		if len(segs) == 3 || (len(segs) >= 4 && (strings.EqualFold(segs[3], "create") || segs[3] == "_")) {
 			if key := normalizeRouteDocRef(p.DocRef, "docs"); key != "" {
 				return key, toolName, acct, false, true
 			}
@@ -819,7 +823,9 @@ func extractNodeLarkDocEvent(rawParams json.RawMessage) (docKey, tool, accountSc
 		if commentRoute {
 			return "", toolName, acct, true, false
 		}
-		if strings.EqualFold(segs[1], "+create") || strings.EqualFold(segs[1], "+update") || strings.EqualFold(segs[1], "create") {
+		if strings.EqualFold(segs[1], "+create") || strings.EqualFold(segs[1], "+update") ||
+			strings.EqualFold(segs[1], "+block-replace") || strings.EqualFold(segs[1], "+block_replace") ||
+			strings.EqualFold(segs[1], "create") {
 			if key := normalizeRouteDocRef(p.DocRef, "docx"); key != "" {
 				return key, toolName, acct, false, true
 			}
@@ -911,7 +917,7 @@ func isLarkOrFeishuCommand(cmd string) bool {
 
 func isLarkDocReservedSegment(seg string) bool {
 	switch strings.ToLower(strings.TrimSpace(seg)) {
-	case "v1", "v2", "v3", "v4",
+	case "_", "v1", "v2", "v3", "v4",
 		"space", "spaces", "settings", "blocks", "create", "documents",
 		"convert", "nodes", "get_node", "edit", "new", "list", "search",
 		"batch_update", "content", "meta", "raw_content",

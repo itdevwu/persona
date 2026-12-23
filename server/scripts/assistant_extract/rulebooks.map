@@ -1,3 +1,7 @@
+# C6 shell removal: the rulebooks Host/module and the tone cards' Host/Chats now live in
+# kernel/assembly/rulebooks.go; rulebook construction and the settings forwarders are in settings_tool.go, and the
+# tone proposal-card flow is in outbound_settings_approval.go. References below to the original root shell describe
+# the historical replay.
 # The managed rulebooks' component mappings (internal/assistant/rulebooks, #7891): the assistant.rulebooks and
 # assistant.factbooks settings, the extensions' managed calls (list, write, withdraw) with the writer checks and the
 # factbooks component's dispatch, the rulebook_read tool, the rendering, and the read-only copies on computers. Replay
@@ -7,9 +11,9 @@
 #     -set rulebook_materialize.go,rulebook_tool.go,rulebooks.go,rulebooks_rpc.go,rulebooks_unit_test.go \
 #     -state views -field zzrulebooks -to internal/assistant/rulebooks \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/rulebooks.map rewrite
-# Then the hand edits, which the move's commit lists: s.zzrulebooks.X becomes s.rulebooks().X (rulebooks_wire.go makes
+# Then the hand edits, which the move's commit lists: s.zzrulebooks.X becomes s.rulebooks().X (the original rulebooks root shell makes
 # the component on first use, in the Service's rulebooksComponent field, which takes the place of the views field, so
-# the move adds no field); the generated zzrulebooks_wire.go becomes rulebooks_wire.go, whose adapter answers the
+# the move adds no field); the generated zzthe original rulebooks root shell becomes the original rulebooks root shell, whose adapter answers the
 # narrow Host methods itself: the settings come in as values (SavedRulebooks, SavedFactbooks, OwnMachine,
 # MainConversation) and go out as SaveRulebooks and SaveFactbooks over updateSettings; guestOf and isOutwardReader
 # become one question, OwnerReader; directionSnapshot becomes DirectionProject; the hub's entries events become
@@ -28,7 +32,7 @@
 #
 # What stays in the root, and why: leader_rulebooks.go (a leader's rulebooks in its context; #19908's lane owns it)
 # and the settings tool's list (settings_tool.go), which read the rulebooks through one-line forwarders in
-# rulebooks_wire.go (LoadRulebooks, rulebookEntries, RenderRulebook, rulebookActive, and the four settings get/set);
+# the original rulebooks root shell (LoadRulebooks, rulebookEntries, RenderRulebook, rulebookActive, and the four settings get/set);
 # and the tests that run the rulebooks through the whole Service (rulebooks_test.go, rulebook_materialize_test.go,
 # settings_card_context_test.go, leader_rulebooks_test.go).
 

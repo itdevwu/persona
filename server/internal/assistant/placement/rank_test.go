@@ -181,26 +181,17 @@ func TestBuildRecommendationsAndAutoSelectionReason(t *testing.T) {
 	}
 
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		normal := FormatAutoSelectionReason(lang, false, hBest)
-		hub := FormatAutoSelectionReason(lang, true, hBest)
+		normal := FormatAutoSelectionReason(lang, hBest)
 		if !strings.Contains(normal, "24.0 GiB") || !strings.Contains(normal, "240.0 GiB") {
 			t.Fatalf("lang=%s normal auto reason missing metrics: %q", lang, normal)
-		}
-		if !strings.Contains(hub, "24.0 GiB") || !strings.Contains(hub, "240.0 GiB") {
-			t.Fatalf("lang=%s hub auto reason missing metrics: %q", lang, hub)
 		}
 	}
 
 	// Without headroom figures the reason is the catalog's bare wording, in the reader's language.
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
-		for _, hubFallback := range []bool{false, true} {
-			want := i18n.T(lang, "assistant-tasks.placement_auto_selected_bare")
-			if hubFallback {
-				want = i18n.T(lang, "assistant-tasks.placement_auto_selected_hub_bare")
-			}
-			if got := FormatAutoSelectionReason(lang, hubFallback, nil); got != want || strings.Contains(got, "hub") {
-				t.Fatalf("lang=%s hubFallback=%v bare auto reason = %q, want %q", lang, hubFallback, got, want)
-			}
+		want := i18n.T(lang, "assistant-tasks.placement_auto_selected_bare")
+		if got := FormatAutoSelectionReason(lang, nil); got != want || strings.Contains(got, "hub") {
+			t.Fatalf("lang=%s bare auto reason = %q, want %q", lang, got, want)
 		}
 	}
 
@@ -208,7 +199,7 @@ func TestBuildRecommendationsAndAutoSelectionReason(t *testing.T) {
 		MemoryAvailableBytes: i64(12 * giB),
 		WorkingAgents:        intPtr(0),
 	}
-	got := FormatAutoSelectionReason(i18n.En, false, noDisk)
+	got := FormatAutoSelectionReason(i18n.En, noDisk)
 	if !strings.Contains(got, "12.0 GiB free RAM") || !strings.Contains(got, "0 active") || strings.Contains(got, "disk") {
 		t.Fatalf("no-disk auto reason = %q", got)
 	}

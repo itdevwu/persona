@@ -93,6 +93,10 @@ func agentAPIWriteGETParts(rawPath string) []string {
 	return parts
 }
 
+// OutboundActionID is the optional opaque action correlation token ("obe_" + 32 lowercase hex chars)
+// linking an observed CLI write back to a Core ActionReceipt.
+type OutboundActionID string
+
 // LarkSent is one write the gate proxy forwarded and the API answered with a 2xx. Which machine it happened on is not
 // in it: the manager takes that from the connection the request came in on.
 type LarkSent struct {
@@ -116,6 +120,9 @@ type LarkSent struct {
 	// document-write call (response body, request body, or route path), bounded and free of control characters
 	// or raw document body text.
 	DocRef string `json:"doc_ref,omitempty"`
+	// OutboundActionID optionally carries an opaque pre-skip action token ("obe_" + 32 lowercase hex chars)
+	// supplied via PERSONA_OUTBOUND_ACTION_ID when a CLI write was prepared through Core's primitive.
+	OutboundActionID OutboundActionID `json:"outbound_action_id,omitempty"`
 }
 
 // LarkLetThrough is how the gate let a write through.

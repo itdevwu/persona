@@ -240,6 +240,7 @@ func TestQueuedRuntimeTaskKeepsTemporaryLauncherFailureStructural(t *testing.T) 
 	hub.mu.Lock()
 	hub.launchers[preferredExecutionMachine] = []proto.Launcher{{Name: "codex", Agent: "codex", Source: "path"}}
 	hub.launchers[codexExecutionMachine] = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}}
+	hub.launchers[hubExecutionMachine] = []proto.Launcher{{Name: "claude", Agent: "claude", Source: "path"}}
 	hub.mu.Unlock()
 
 	seedAutoPlacementPlan(t, st, planID, map[string]any{

@@ -702,24 +702,43 @@ func (n *Node) isolatedSettingsFile(id, cwd, configDir, settings string, persona
 	return writeSettings(cmp.Or(n.dir, filepath.Join(n.home, ".persona")), nodekit.IsolatedSettingsName(id, visitor, n.guestKindOf(id) == guestMeeting), b)
 }
 
-// isVisitorSession reports whether session id is marked as a private-DM visitor's session in persisted state or live processes.
-func (n *Node) isVisitorSession(id string) bool {
+func (n *Node) sessionFlag(id string, fromState func(sessionState) bool, fromProc func(*assistantProc) bool) bool {
 	if n == nil || id == "" {
 		return false
 	}
 	id, _, _ = strings.Cut(id, subagentSep)
 	if n.state != nil {
-		if st, ok := n.state.get(id); ok && st.Visitor {
+		if st, ok := n.state.get(id); ok && fromState(st) {
 			return true
 		}
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if p := n.processes.Session(id); p != nil && p.visitor {
+	if p := n.processes.Session(id); p != nil && fromProc(p) {
 		return true
 	}
 	p := n.processes.Provisional(id)
-	return p != nil && p.visitor
+	return p != nil && fromProc(p)
+}
+
+func (n *Node) isVisitorSession(id string) bool {
+	return n.sessionFlag(id, func(st sessionState) bool { return st.Visitor }, func(p *assistantProc) bool { return p.visitor })
+}
+
+func (n *Node) isRouterSession(id string) bool {
+	return n.sessionFlag(id, func(st sessionState) bool { return st.SessionProfile == string(assistantwire.SessionProfileRouter) }, func(p *assistantProc) bool { return p.model.IsRouter() })
+}
+
+func (n *Node) routerMCPAttestation(id string) nodekit.RouterMCPAttestation {
+	if !n.isRouterSession(id) {
+		return nodekit.RouterMCPAttestation{}
+	}
+	base, _, _ := strings.Cut(id, subagentSep)
+	var st sessionState
+	if n.state != nil {
+		st, _ = n.state.get(base)
+	}
+	return nodekit.NewRouterMCPAttestation(true, st.StartOpID, st.RouterPreassignedID)
 }
 
 // guestOf is conversation id's guest tools (nil: not a guest).

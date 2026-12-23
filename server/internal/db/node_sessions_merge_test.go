@@ -917,3 +917,86 @@ func TestMergeNodeSessionContentTaintNewestWins(t *testing.T) {
 		t.Fatalf("inactive ContentTaint should normalize to nil, got %+v", inactive.ContentTaint)
 	}
 }
+
+func TestNodeSessionRouterMetadataPersistsAndLatches(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+
+	initial := NodeSession{
+		Launcher:            "opencode",
+		Cwd:                 "/assistant",
+		StartedAt:           now,
+		SessionProfile:      "router",
+		SystemPrompt:        "[Session Profile: router - Custom Instructions]\n\nRoute only.",
+		RouterPreassignedID: "pre-router-1",
+		StartOpID:           "op-router-1",
+	}
+	partial := NodeSession{
+		Launcher:  "opencode",
+		Cwd:       "/assistant",
+		StartedAt: now,
+		RanAt:     42,
+	}
+
+	// Sequential DB puts: partial put omitting router fields must preserve all router metadata.
+	if err := d.PutNodeSession(ctx, "router-seq", "rt-final", initial); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutNodeSession(ctx, "router-seq", "rt-final", partial); err != nil {
+		t.Fatal(err)
+	}
+	seqRows, err := d.NodeSessions(ctx, "router-seq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotSeq := seqRows["rt-final"]
+	if gotSeq.SessionProfile != "router" || gotSeq.SystemPrompt != initial.SystemPrompt ||
+		gotSeq.RouterPreassignedID != "pre-router-1" || gotSeq.StartOpID != "op-router-1" {
+		t.Fatalf("sequential router round-trip lost fields: %+v", gotSeq)
+	}
+
+	// In-memory MergeNodeSession coalescing must match sequential DB projection exactly.
+	merged := partial
+	MergeNodeSession(&merged, initial)
+	if err := d.PutNodeSession(ctx, "router-merge", "rt-final", merged); err != nil {
+		t.Fatal(err)
+	}
+	mergeRows, err := d.NodeSessions(ctx, "router-merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := sessionProjectionJSON(t, gotSeq), sessionProjectionJSON(t, mergeRows["rt-final"])
+	if !bytes.Equal(a, b) {
+		t.Fatalf("sequential projection %s != merged projection %s", a, b)
+	}
+
+	// Router profile latches even when an earlier snapshot had empty profile and a later one sets router.
+	earlierEmpty := NodeSession{Launcher: "opencode", Cwd: "/assistant", StartedAt: now}
+	laterRouter := initial
+	if err := d.PutNodeSession(ctx, "router-late-seq", "rt-late", earlierEmpty); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.PutNodeSession(ctx, "router-late-seq", "rt-late", laterRouter); err != nil {
+		t.Fatal(err)
+	}
+	lateMerged := laterRouter
+	MergeNodeSession(&lateMerged, earlierEmpty)
+	if err := d.PutNodeSession(ctx, "router-late-merge", "rt-late", lateMerged); err != nil {
+		t.Fatal(err)
+	}
+	lateSeqRows, err := d.NodeSessions(ctx, "router-late-seq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lateMergeRows, err := d.NodeSessions(ctx, "router-late-merge")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lateSeqRows["rt-late"].SessionProfile != "router" || lateSeqRows["rt-late"].RouterPreassignedID != "pre-router-1" {
+		t.Fatalf("late router latch failed: %+v", lateSeqRows["rt-late"])
+	}
+	la, lb := sessionProjectionJSON(t, lateSeqRows["rt-late"]), sessionProjectionJSON(t, lateMergeRows["rt-late"])
+	if !bytes.Equal(la, lb) {
+		t.Fatalf("late sequential %s != merged %s", la, lb)
+	}
+}

@@ -684,22 +684,31 @@ func TestOnRefusalSpillEligibilityAndIsolation(t *testing.T) {
 		useAdmissionSettings(t, s, cfg)
 		return s, f, d
 	}
-	t.Run("unset policy moves", func(t *testing.T) {
-		s, _, _ := newSpillService(t, AdmissionSettings{})
-		task := admissionPlanTask("busy", "")
-		release, err := s.admitTaskStart(context.Background(), task)
-		if err != nil || task.Machine != "idle" {
-			t.Fatalf("spill = %v, machine %q", err, task.Machine)
+	for _, hubTarget := range []bool{false, true} {
+		name := "unset policy moves"
+		if hubTarget {
+			name = "unset policy moves to hub"
 		}
-		release()
-	})
-	for _, kind := range []string{"fixed", "in_pane", "resolved", "backend", "container", "space", "existing", "dedicated", "source_dedicated", "hub", "os", "launcher"} {
+		t.Run(name, func(t *testing.T) {
+			s, f, _ := newSpillService(t, AdmissionSettings{})
+			if hubTarget {
+				f.hello.Assistant.MachineID = "idle"
+			}
+			task := admissionPlanTask("busy", "")
+			release, err := s.admitTaskStart(context.Background(), task)
+			if err != nil || task.Machine != "idle" {
+				t.Fatalf("spill = %v, machine %q", err, task.Machine)
+			}
+			release()
+		})
+	}
+	for _, kind := range []string{"fixed", "in_pane", "resolved", "backend", "container", "space", "existing", "dedicated", "source_dedicated", "os", "launcher"} {
 		t.Run(kind+" stays", func(t *testing.T) {
 			cfg := AdmissionSettings{}
 			if kind == "dedicated" {
 				cfg.Machines = map[string]MachineAdmission{"idle": {DedicatedCapabilities: []string{"gpu"}}}
 			}
-			s, f, _ := newSpillService(t, cfg)
+			s, _, _ := newSpillService(t, cfg)
 			task := admissionPlanTask("busy", "")
 			switch kind {
 			case "fixed":
@@ -718,8 +727,6 @@ func TestOnRefusalSpillEligibilityAndIsolation(t *testing.T) {
 				task.Workspace = &TaskWorkspace{Mode: workspaceExisting}
 			case "source_dedicated":
 				s.admission.cached.Machines = map[string]MachineAdmission{"busy": {DedicatedCapabilities: []string{"gpu"}}}
-			case "hub":
-				f.hello.Assistant.MachineID = "idle"
 			case "os":
 				task.PlacementConstraints = &assistantwire.PlacementConstraints{OS: "darwin"}
 			case "launcher":
@@ -733,7 +740,7 @@ func TestOnRefusalSpillEligibilityAndIsolation(t *testing.T) {
 }
 
 func TestDynamicDispatchLimitCap(t *testing.T) {
-	s, _, d := admissionHub(t)
+	s, f, d := admissionHub(t)
 	healthyIdle(d)
 	ctx := context.Background()
 	if limit, basis := s.dispatchLimit(ctx); limit != 3 || basis != "configured" {
@@ -744,5 +751,9 @@ func TestDynamicDispatchLimitCap(t *testing.T) {
 	useAdmissionSettings(t, s, AdmissionSettings{Enabled: ptrBool(true), DynamicSlots: "on"})
 	if limit, basis := s.dispatchLimit(ctx); limit != 12 || basis != "fleet_headroom" {
 		t.Fatalf("fleet dispatch limit = %d,%s, want 12,fleet_headroom", limit, basis)
+	}
+	f.hello.Assistant.MachineID = "idle"
+	if limit, basis := s.dispatchLimit(ctx); limit != 12 || basis != "fleet_headroom" {
+		t.Fatalf("fleet dispatch limit with hub = %d,%s, want 12,fleet_headroom", limit, basis)
 	}
 }

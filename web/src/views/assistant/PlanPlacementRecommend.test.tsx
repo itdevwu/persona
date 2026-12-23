@@ -125,15 +125,15 @@ describe("PlanCard auto-placement recommendation display", () => {
     expect(note?.dataset.placementTone).toBe("muted");
   });
 
-  it("shows honest hub_fallback and pinned_local explanations and degrades gracefully on 403/503", async () => {
+  it("shows ordinary hub auto-selection and pinned_local explanations and degrades gracefully on 403/503", async () => {
     vi.stubGlobal("fetch", vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const body = JSON.parse(String(init?.body ?? "{}"));
       if (body.plan_id === "plan-hub") {
         return json({
           auto_machine_id: "hub",
           auto_machine_name: "Main Hub",
-          auto_reason: "auto-selected hub fallback: 12 GiB free RAM",
-          hub_fallback: true,
+          auto_reason: "auto-selected: 12 GiB free RAM",
+          hub_fallback: false,
           pinned_local: false,
           pinned_reason: "",
           recommendations: [{ machine_id: "hub", name: "Main Hub", eligible: true, rank: 1, is_hub: true, summary: "12 GiB free RAM" }],
@@ -162,8 +162,8 @@ describe("PlanCard auto-placement recommendation display", () => {
 
     await act(async () => root.render(<PlanCard plan={mkPlan("plan-hub")} />));
     await flush();
-    expect(host.querySelector<HTMLElement>('[data-testid="plan-task-placement"]')?.dataset.placementTone).toBe("warn");
-    expect(host.textContent).toContain("auto-selected hub fallback: 12 GiB free RAM");
+    expect(host.querySelector<HTMLElement>('[data-testid="plan-task-placement"]')?.dataset.placementTone).toBe("muted");
+    expect(host.textContent).toContain("auto-selected: 12 GiB free RAM");
 
     await act(async () => root.render(<PlanCard plan={mkPlan("plan-pinned")} />));
     await flush();
@@ -397,7 +397,7 @@ describe("PlanEditDialog auto-selection, ranking, machine='auto', pinned_local, 
     expect(document.querySelector('[data-testid="plan-edit-pinned-0"]')?.textContent).toContain(t("assistant-taskeditor.plan_edit_machine_local_bound"));
   });
 
-  it("shows hub_fallback clearly and recovers via Retry after a transient 503 failure", async () => {
+  it("shows recommended hub clearly and recovers via Retry after a transient 503 failure", async () => {
     let calls = 0;
     vi.stubGlobal("fetch", vi.fn(async () => {
       calls++;
@@ -405,8 +405,8 @@ describe("PlanEditDialog auto-selection, ranking, machine='auto', pinned_local, 
       return json({
         auto_machine_id: "hub",
         auto_machine_name: "Main Hub",
-        auto_reason: "auto-selected hub fallback: 10 GiB free RAM",
-        hub_fallback: true,
+        auto_reason: "auto-selected: 10 GiB free RAM",
+        hub_fallback: false,
         pinned_local: false,
         pinned_reason: "",
         recommendations: [{ machine_id: "hub", name: "Main Hub", eligible: true, rank: 1, is_hub: true, summary: "10 GiB free RAM" }],
@@ -429,8 +429,8 @@ describe("PlanEditDialog auto-selection, ranking, machine='auto', pinned_local, 
     await act(async () => retryBtn.click());
     await flush();
 
-    expect(status.textContent).toContain(t("assistant-taskeditor.plan_edit_machine_fallback_badge", { name: "Main Hub" }));
-    expect(status.textContent).toContain("auto-selected hub fallback: 10 GiB free RAM");
+    expect(status.textContent).toContain(t("assistant-taskeditor.plan_edit_machine_recommended_badge", { name: "Main Hub" }));
+    expect(status.textContent).toContain("auto-selected: 10 GiB free RAM");
   });
 
   it("guards against ABA race when cwd changes rapidly and an older response returns last", async () => {

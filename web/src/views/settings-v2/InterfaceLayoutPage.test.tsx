@@ -397,7 +397,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
     );
     const validCategories = new Set(Object.values(SETTINGS_CATEGORY_GROUPS).flat());
 
-    expect(WORKBENCH_REGIONS.length).toBe(52);
+    expect(WORKBENCH_REGIONS.length).toBe(53);
     for (const id of [
       "core/agents.launch-bar",
       "core/composer.trailing-actions",
@@ -410,6 +410,7 @@ describe("InterfaceLayout composition-root reconciliation & pure model", () => {
       "core/usage.task-outcomes",
       "core/media.online-meetings",
       "core/media.health-starter",
+      "core/tasks.direction-okr",
       "core/navigation.sidebar-hover-card",
       "core/navigation.sidebar-agents",
       "core/navigation.sidebar-footer",
@@ -1197,10 +1198,10 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     await flush();
 
     // Non-fullscreen Feed shows all enabled public regions + 1 assistant-private Saved Prompts region;
-    // the 3 module-only regions (trailing-actions/voice, online-meetings/recording, health-starter/health)
-    // stay hidden when their modules are not registered/enabled.
+    // the 4 module-only regions (trailing-actions/voice, online-meetings/recording, health-starter/health,
+    // direction-okr/task-workspace) stay hidden when their modules are not registered/enabled.
     // Filter to "agents" narrows to 6 regions, and "workspace" narrows to 18 enabled regions.
-    expect(host.querySelectorAll("[data-feed-slot]")).toHaveLength(WORKBENCH_REGIONS.length - 3 + 1);
+    expect(host.querySelectorAll("[data-feed-slot]")).toHaveLength(WORKBENCH_REGIONS.length - 4 + 1);
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-feed-filter="agents"]')!.click();
     });

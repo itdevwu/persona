@@ -610,6 +610,41 @@ func TestBoundAndRenderBoundedHandoffPreserveLargeMultibyteCore(t *testing.T) {
 	}
 }
 
+func TestSegmentHistoryFitsHandoffBudget(t *testing.T) {
+	h := prompts.SegmentHandoff{
+		Previous:  prompts.EngineHandoffTranscript{Engine: "agy", Session: "newest", Path: "/" + strings.Repeat("x", 512)},
+		Recent:    []prompts.HandoffTurn{{Role: "user", Text: "real request"}},
+		OpenTodos: "todo-open", WorkflowProtocols: "loaded protocol", Text: "Next",
+	}
+	for i := range 8 {
+		h.Older = append(h.Older, prompts.EngineHandoffTranscript{Engine: "codex", Session: fmt.Sprintf("thread-%d", i), Path: "/" + strings.Repeat("x", 511)})
+	}
+	for _, language := range []string{"en", "zh-Hans", "ja"} {
+		h.Language = language
+		got := RenderSegment(h)
+		if strings.Count(got, "thread-") != 4 || !strings.Contains(got, "thread-3") || strings.Contains(got, "thread-4") || strings.Contains(got, h.Previous.Path) {
+			t.Fatalf("invalid session list: %s", got)
+		}
+		for _, want := range []string{"newest", "conversation_read", "real request", "todo-open", "loaded protocol", h.Older[0].Path} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("%s missing %q", language, want)
+			}
+		}
+		full := h
+		full.Summary = strings.Repeat("s", SummaryMaxBytes)
+		full.OpenTodos = strings.Repeat("t", OpenTodosMaxBytes)
+		full.WorkflowProtocols = strings.Repeat("p", WorkflowProtocolMaxBytes)
+		full.Recent = []prompts.HandoffTurn{}
+		for range 5 {
+			full.Recent = append(full.Recent, prompts.HandoffTurn{Role: "user", Text: strings.Repeat("q", 1180)})
+		}
+		got = RenderSegment(full)
+		if !utf8.ValidString(got) || len(strings.TrimSuffix(got, h.Text)) > BlockMaxBytes || !strings.HasSuffix(got, h.Text) || !strings.Contains(got, "newest") {
+			t.Fatalf("%s over budget or lost latest session: %d bytes", language, len(got))
+		}
+	}
+}
+
 func TestHandoffComponentBudgetsFitStoredDatabaseEnvelope(t *testing.T) {
 	// Mirrors conversation_switches.handoff's CHECK (octet_length(handoff) <= 262144)
 	// and PutConversationHandoff's serialized-JSON limit.

@@ -77,7 +77,10 @@ func (c *codexConn) start(ctx context.Context, id, cwd string, resume bool, star
 	}
 	mode := firstNonEmpty(opts.mode, n.codexPermissionMode(id))
 	params := map[string]any{"cwd": cwd}
-	if mode != "" {
+	if c.p.model.IsRouter() {
+		approval, sandbox, _ := nodekit.CodexRouterSandbox()
+		params["approvalPolicy"], params["sandbox"] = approval, sandbox
+	} else if mode != "" {
 		approval, sandbox := codexPolicy(mode)
 		params["approvalPolicy"], params["sandbox"] = approval, sandbox
 	}
@@ -300,7 +303,7 @@ func (n *Node) checkCodexAssistantPick(ctx context.Context, id, mode, effort str
 	p := n.processes.Session(id)
 	n.mu.Unlock()
 	st, _ := n.state.get(id)
-	if mode != "" && (st.DispatchReadonly || st.IsSubagent || st.Guest != nil || st.Origin == originInbox || mode == proto.ModeBypass && codexModeIsReadOnly(st.AppMode)) {
+	if mode != "" && (st.DispatchReadonly || st.IsSubagent || st.Guest != nil || st.Origin == originInbox || n.isRouterSession(id) || mode == proto.ModeBypass && codexModeIsReadOnly(st.AppMode)) {
 		return codexPermissionUnavailable(ctx)
 	}
 	if p == nil || p.agent != "codex" || p.cx == nil || !p.alive() {
@@ -312,7 +315,7 @@ func (n *Node) checkCodexAssistantPick(ctx context.Context, id, mode, effort str
 	p.mu.Lock()
 	execution := p.model
 	p.mu.Unlock()
-	if mode != "" && (p.guest || p.origin == originInbox || (execution.IsMain || st.IsMain) && n.codexBoundaryApplies(ctx, p.writeLaunchPolicy)) {
+	if mode != "" && (p.guest || p.origin == originInbox || execution.IsRouter() || (execution.IsMain || st.IsMain) && n.codexBoundaryApplies(ctx, p.writeLaunchPolicy)) {
 		return codexPermissionUnavailable(ctx)
 	}
 	if err := p.cx.checkModelEffort(execution.Model, effort); err != nil {
@@ -473,7 +476,11 @@ func (c *codexConn) deliver(ctx context.Context, live, text string, images []pro
 		effort = modelEffort
 	}
 	params := map[string]any{"threadId": thread, "input": input}
-	applyCodexTurn(params, permissions.ForTurn(mode, c.memDir))
+	if c.p.model.IsRouter() {
+		nodekit.ApplyCodexRouterTurn(params)
+	} else {
+		applyCodexTurn(params, permissions.ForTurn(mode, c.memDir))
+	}
 	if writeBoundary && !codexModeIsReadOnly(mode) { // a read-only turn writes nothing: no roots to look up
 		params["approvalPolicy"], params["approvalsReviewer"] = "on-request", "user"
 		roots, err := n.codexBoundaryRoots(ctx, true, c.p.cwd, c.p.writeLaunchPolicy)

@@ -992,6 +992,423 @@ func TestCompactSearchRowsDetachesBackingArrayWhenLenEqualsCap(t *testing.T) {
 	}
 }
 
+func assertVerifyAccounting(t *testing.T, c *Component, limit int64) (int64, int) {
+	t.Helper()
+	c.search.mu.Lock()
+	defer c.search.mu.Unlock()
+	var sumStored, sumEstimated int64
+	for k, vs := range c.search.verify {
+		if vs == nil {
+			t.Fatalf("nil verifyState entry stored for %+v", k)
+		}
+		if len(vs.rawItems) != 0 {
+			t.Fatalf("verifyState %+v retained %d rawItems", k, len(vs.rawItems))
+		}
+		est := vs.estimatedBytes()
+		if vs.bytes != est {
+			t.Fatalf("verifyState %+v bytes=%d, want estimatedBytes=%d", k, vs.bytes, est)
+		}
+		sumStored += vs.bytes
+		sumEstimated += est
+	}
+	if c.search.verifyBytes < 0 {
+		t.Fatalf("verifyBytes went negative: %d", c.search.verifyBytes)
+	}
+	if c.search.verifyBytes != sumStored || c.search.verifyBytes != sumEstimated {
+		t.Fatalf("verifyBytes=%d diverged from resident sum=%d (estimated=%d, entries=%d)",
+			c.search.verifyBytes, sumStored, sumEstimated, len(c.search.verify))
+	}
+	if c.search.verifyBytes > limit {
+		t.Fatalf("verifyBytes=%d exceeded cap=%d (entries=%d)", c.search.verifyBytes, limit, len(c.search.verify))
+	}
+	return c.search.verifyBytes, len(c.search.verify)
+}
+
+func TestVerifyStateSamePointerResaveAccounting(t *testing.T) {
+	makeRows := func(prefix string, startSeq, count, bodySize int) []db.SearchItemRow {
+		body := strings.Repeat("x", bodySize)
+		rows := make([]db.SearchItemRow, count)
+		for i := range count {
+			rows[i] = db.SearchItemRow{
+				Seq:    startSeq + i,
+				ItemID: fmt.Sprintf("%s-%03d", prefix, startSeq+i),
+				Role:   "user",
+				Body:   body,
+				Folded: body,
+			}
+		}
+		return rows
+	}
+
+	t.Run("same pointer growth evicts sibling under global cap", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		c := New(&fakeHost{FakeBase: base})
+		const capBytes int64 = 120 * 1024
+		c.search.verifyMaxBytes = capBytes
+
+		kA := searchKey{"server", "chat-a"}
+		kB := searchKey{"server", "chat-b"}
+
+		stA := newVerifyState(searchCursor{history: "h1", afterSeq: 100}, "h2")
+		stA.haveMatched = true
+		stA.lastMatchedSeq = 1
+		stA.lastMatchedID = "a-001"
+		stA.stored = makeRows("a", 2, 2, 1024) // ~4.5 KiB
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("initial save for chat-a failed")
+		}
+		assertVerifyAccounting(t, c, capBytes)
+
+		stB := newVerifyState(searchCursor{history: "h1", afterSeq: 100}, "h2")
+		stB.haveMatched = true
+		stB.lastMatchedSeq = 1
+		stB.lastMatchedID = "b-001"
+		stB.stored = makeRows("b", 2, 16, 2048) // ~68 KiB
+		if !c.saveVerifyState(kB, stB) {
+			t.Fatal("initial save for chat-b failed")
+		}
+		assertVerifyAccounting(t, c, capBytes)
+
+		// Grow stA in place across multiple rounds (same pointer already stored in verify[kA]).
+		stA.stored = makeRows("a", 2, 10, 2048) // ~43 KiB; total ~111 KiB <= 120 KiB
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("second save for chat-a failed")
+		}
+		_, entries := assertVerifyAccounting(t, c, capBytes)
+		if entries != 2 {
+			t.Fatalf("entries after moderate growth = %d, want 2", entries)
+		}
+
+		// Grow stA again so stA (~85 KiB) + stB (~68 KiB) > 120 KiB: stB must be evicted.
+		stA.stored = makeRows("a", 2, 20, 2048)
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("third save for chat-a failed")
+		}
+		_, entries = assertVerifyAccounting(t, c, capBytes)
+		if entries != 1 {
+			t.Fatalf("entries after cap-crossing growth = %d, want 1 (sibling evicted)", entries)
+		}
+		c.search.mu.Lock()
+		_, hasA := c.search.verify[kA]
+		_, hasB := c.search.verify[kB]
+		c.search.mu.Unlock()
+		if !hasA || hasB {
+			t.Fatalf("expected chat-a kept and chat-b evicted: hasA=%v hasB=%v", hasA, hasB)
+		}
+
+		// Shrink stA in place and verify verifyBytes decreases to match.
+		stA.stored = makeRows("a", 2, 1, 512)
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("shrink save for chat-a failed")
+		}
+		shrunkBytes, _ := assertVerifyAccounting(t, c, capBytes)
+		if shrunkBytes > 4096 {
+			t.Fatalf("verifyBytes after shrink = %d, want <= 4096", shrunkBytes)
+		}
+
+		// Clear chat-a and verify accounting returns to 0.
+		if !c.saveVerifyState(kA, nil) {
+			t.Fatal("clearing chat-a returned false")
+		}
+		total, entries := assertVerifyAccounting(t, c, capBytes)
+		if total != 0 || entries != 0 {
+			t.Fatalf("after clear: total=%d entries=%d, want 0/0", total, entries)
+		}
+	})
+
+	t.Run("same pointer over-cap shed and drop preserve sibling accounting", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		c := New(&fakeHost{FakeBase: base})
+		const capBytes int64 = 64 * 1024
+		c.search.verifyMaxBytes = capBytes
+
+		kA := searchKey{"server", "chat-a"}
+		kB := searchKey{"server", "chat-b"}
+
+		stB := newVerifyState(searchCursor{history: "h1", afterSeq: 100}, "h2")
+		stB.haveMatched = true
+		stB.lastMatchedSeq = 1
+		stB.lastMatchedID = "b-001"
+		stB.stored = makeRows("b", 2, 8, 2048) // ~34 KiB
+		if !c.saveVerifyState(kB, stB) {
+			t.Fatal("initial save for chat-b failed")
+		}
+		bBytes, _ := assertVerifyAccounting(t, c, capBytes)
+
+		stA := newVerifyState(searchCursor{history: "h1", afterSeq: 100}, "h2")
+		stA.haveMatched = true
+		stA.lastMatchedSeq = 1
+		stA.lastMatchedID = "a-001"
+		stA.stored = makeRows("a", 2, 2, 1024) // ~4.5 KiB
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("initial save for chat-a failed")
+		}
+		assertVerifyAccounting(t, c, capBytes)
+
+		// Grow stA over cap at a clean seq boundary (stored[0].Seq=2 > lastMatchedSeq=1):
+		// saveVerifyState sheds row buffers to scalar cursor while keeping sibling chat-b exact.
+		stA.stored = makeRows("a", 2, 20, 2048) // ~85 KiB > 64 KiB
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("shedding save for chat-a unexpectedly dropped checkpoint")
+		}
+		total, entries := assertVerifyAccounting(t, c, capBytes)
+		if entries != 2 || total <= bBytes {
+			t.Fatalf("after shed: entries=%d total=%d bBytes=%d", entries, total, bBytes)
+		}
+		if len(stA.stored) != 0 || len(stA.srcRows) != 0 {
+			t.Fatalf("expected stA buffers shed: stored=%d src=%d", len(stA.stored), len(stA.srcRows))
+		}
+
+		// Grow stA over cap without a clean seq boundary (stored[0].Seq == lastMatchedSeq):
+		// saveVerifyState must drop chat-a and leave chat-b's accounted bytes untouched.
+		stA.stored = makeRows("a", 1, 20, 2048)
+		stA.stored[0].Seq = 1
+		if c.saveVerifyState(kA, stA) {
+			t.Fatal("unsheddable oversized checkpoint should return false")
+		}
+		total, entries = assertVerifyAccounting(t, c, capBytes)
+		if entries != 1 || total != bBytes {
+			t.Fatalf("after drop: entries=%d total=%d, want 1 and %d", entries, total, bBytes)
+		}
+	})
+
+	t.Run("same pointer growth respects default searchVerifyMaxBytes cap", func(t *testing.T) {
+		base := platformtest.NewBase(t)
+		c := New(&fakeHost{FakeBase: base})
+
+		kA := searchKey{"server", "default-cap-a"}
+		kB := searchKey{"server", "default-cap-b"}
+
+		// Start chat-a small (~130 KiB) and chat-b large (~3 MiB); both fit under the 4 MiB default cap.
+		stA := newVerifyState(searchCursor{history: "h1", afterSeq: 200}, "h2")
+		stA.haveMatched = true
+		stA.lastMatchedSeq = 1
+		stA.lastMatchedID = "a-001"
+		stA.stored = makeRows("a", 2, 1, 64*1024)
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("initial save for default-cap-a failed")
+		}
+		assertVerifyAccounting(t, c, searchVerifyMaxBytes)
+
+		stB := newVerifyState(searchCursor{history: "h1", afterSeq: 200}, "h2")
+		stB.haveMatched = true
+		stB.lastMatchedSeq = 1
+		stB.lastMatchedID = "b-001"
+		stB.stored = makeRows("b", 2, 24, 64*1024) // ~3 MiB
+		if !c.saveVerifyState(kB, stB) {
+			t.Fatal("initial save for default-cap-b failed")
+		}
+		assertVerifyAccounting(t, c, searchVerifyMaxBytes)
+
+		// Grow stA in place across two saves: first ~1.5 MiB (combined ~4.5 MiB > 4 MiB -> evicts chat-b),
+		// then ~5 MiB (> 4 MiB alone -> sheds row buffers to scalar cursor under 4 MiB).
+		stA.stored = makeRows("a", 2, 12, 64*1024)
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("growth save for default-cap-a failed")
+		}
+		_, entries := assertVerifyAccounting(t, c, searchVerifyMaxBytes)
+		if entries != 1 {
+			t.Fatalf("expected default-cap-b evicted once combined size exceeded 4 MiB; entries=%d", entries)
+		}
+
+		stA.stored = makeRows("a", 2, 40, 64*1024) // ~5 MiB > 4 MiB
+		if !c.saveVerifyState(kA, stA) {
+			t.Fatal("over-cap shedding save for default-cap-a failed")
+		}
+		shedBytes, entries := assertVerifyAccounting(t, c, searchVerifyMaxBytes)
+		if entries != 1 || shedBytes >= 4096 || len(stA.stored) != 0 {
+			t.Fatalf("expected scalar cursor after shedding over 4 MiB: entries=%d bytes=%d stored=%d",
+				entries, shedBytes, len(stA.stored))
+		}
+	})
+}
+
+func TestVerifyStateResaveAcrossSweepsTracksBytesAndCap(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	base := platformtest.NewBase(t)
+	st := newMemIndexStore()
+	feed := newTestFeed()
+	feed.page = 500
+
+	// chat-a has 503 items: rows 1..500 are tiny (batch 1), rows 501..503 are large (batch 2).
+	// On sweep 1, verifyPrefix compares 400 rows and yields with 100 tiny stored rows (~18 KiB).
+	// On sweep 2, verifyPrefix resumes the same checkpoint, finishes rows 401..500, loads batch 2
+	// (~68 KiB stored + ~68 KiB srcRows = ~136 KiB, within the 160 KiB cap individually), and
+	// yields before finishing -- pushing chat-a + chat-b over the 160 KiB global cap.
+	largeBody := strings.Repeat("largechunk ", 1024) // ~11 KiB -> ~22.5 KiB Body+Folded per row
+	itemsA := make([]proto.Item, 0, 503)
+	for seq := 1; seq <= 500; seq++ {
+		itemsA = append(itemsA, proto.Item{
+			ID:   fmt.Sprintf("a%04d", seq),
+			Seq:  seq,
+			Role: "user",
+			Kind: proto.KindText,
+			Text: fmt.Sprintf("small %04d", seq),
+			TS:   t0.Add(time.Duration(seq) * time.Millisecond),
+		})
+	}
+	for seq := 501; seq <= 503; seq++ {
+		itemsA = append(itemsA, proto.Item{
+			ID:   fmt.Sprintf("a%04d", seq),
+			Seq:  seq,
+			Role: "user",
+			Kind: proto.KindText,
+			Text: fmt.Sprintf("heavy %04d %s", seq, largeBody),
+			TS:   t0.Add(time.Duration(seq) * time.Millisecond),
+		})
+	}
+
+	// chat-b has 3 large items (~68 KiB stored + ~68 KiB srcRows = ~136 KiB when paused mid-verify).
+	itemsB := make([]proto.Item, 0, 3)
+	for seq := 1; seq <= 3; seq++ {
+		itemsB = append(itemsB, proto.Item{
+			ID:   fmt.Sprintf("b%04d", seq),
+			Seq:  seq,
+			Role: "user",
+			Kind: proto.KindText,
+			Text: fmt.Sprintf("sibling %04d %s", seq, largeBody),
+			TS:   t0.Add(time.Duration(seq) * time.Second),
+		})
+	}
+
+	feed.history["chat-a"] = "h1"
+	feed.items["chat-a"] = itemsA
+	feed.history["chat-b"] = "h1"
+	feed.items["chat-b"] = itemsB
+
+	sessA := proto.Session{SessionID: "chat-a", MachineID: "server", Assistant: true, Rev: 1, UpdatedAt: t0}
+	sessB := proto.Session{SessionID: "chat-b", MachineID: "server", Assistant: true, Rev: 1, UpdatedAt: t0.Add(time.Second)}
+	h := &fakeHost{FakeBase: base, list: []proto.Session{sessA, sessB}}
+
+	c := New(h)
+	c.UseIndexFakes(feed.fetch, st)
+	c.search.pagePace = time.Microsecond
+	c.search.sweepBudgetOverride = 5 * time.Second
+	c.search.readBudgetOverride = 5 * time.Second
+	const capBytes int64 = 160 * 1024
+	c.search.verifyMaxBytes = capBytes
+
+	for i := 0; i < 64; i++ {
+		if c.searchSweep(t.Context()) != 0 {
+			break
+		}
+	}
+
+	// Switch both conversations to h2 with a new tail message.
+	feed.history["chat-a"] = "h2"
+	feed.items["chat-a"] = append(slices.Clone(itemsA), proto.Item{
+		ID:   "a-tail",
+		Seq:  504,
+		Role: "assistant",
+		Kind: proto.KindText,
+		Text: "chat-a resumed tail marker",
+		TS:   t0.Add(10 * time.Second),
+	})
+	feed.history["chat-b"] = "h2"
+	feed.items["chat-b"] = append(slices.Clone(itemsB), proto.Item{
+		ID:   "b-tail",
+		Seq:  4,
+		Role: "assistant",
+		Kind: proto.KindText,
+		Text: "chat-b resumed tail marker",
+		TS:   t0.Add(10 * time.Second),
+	})
+	sessA.Rev = 2
+	sessB.Rev = 2
+
+	// Sweep 1 for chat-a: hits searchVerifyRowsStep=400 and saves a small checkpoint (~18 KiB).
+	h.list = []proto.Session{sessA}
+	_ = c.searchSweep(t.Context())
+	bytesAfterA1, entriesAfterA1 := assertVerifyAccounting(t, c, capBytes)
+	c.search.mu.Lock()
+	ptrA1 := c.search.verify[searchKey{"server", "chat-a"}]
+	c.search.mu.Unlock()
+	if entriesAfterA1 != 1 || ptrA1 == nil || bytesAfterA1 >= 64*1024 {
+		t.Fatalf("after chat-a sweep 1: entries=%d ptr=%v bytes=%d", entriesAfterA1, ptrA1 != nil, bytesAfterA1)
+	}
+
+	// Sweep 1 for chat-b: pause via ForegroundRead right after trigger fetch so chat-b holds ~135 KiB.
+	h.list = []proto.Session{sessB}
+	var releaseB func()
+	bCalls := 0
+	c.UseIndexFakes(func(ctx context.Context, machine, session string, afterSeq int) (searchPage, error) {
+		bCalls++
+		p, err := feed.fetch(ctx, machine, session, afterSeq)
+		if session == "chat-b" && bCalls == 2 && releaseB == nil {
+			releaseB = c.ForegroundRead()
+		}
+		return p, err
+	}, st)
+	_ = c.searchSweep(t.Context())
+	if releaseB == nil {
+		t.Fatal("expected foreground pause while verifying chat-b")
+	}
+	releaseB()
+	bytesAfterB, entriesAfterB := assertVerifyAccounting(t, c, capBytes)
+	if entriesAfterB != 2 || bytesAfterB <= bytesAfterA1 {
+		t.Fatalf("after chat-b pause: entries=%d bytes=%d (a1=%d)", entriesAfterB, bytesAfterB, bytesAfterA1)
+	}
+
+	// Sweep 2 for chat-a: resumes ptrA1, finishes rows 401..500, loads batch 2 (6 huge stored rows, ~135 KiB),
+	// and yields right after the source fetch for seq > 500 so ptrA1 grows well past its initial size.
+	h.list = []proto.Session{sessA}
+	var releaseA2 func()
+	c.UseIndexFakes(func(ctx context.Context, machine, session string, afterSeq int) (searchPage, error) {
+		p, err := feed.fetch(ctx, machine, session, afterSeq)
+		if session == "chat-a" && afterSeq == 500 && releaseA2 == nil {
+			releaseA2 = c.ForegroundRead()
+		}
+		return p, err
+	}, st)
+	_ = c.searchSweep(t.Context())
+	if releaseA2 == nil {
+		t.Fatal("expected foreground pause on chat-a sweep 2 after loading large stored batch")
+	}
+	releaseA2()
+
+	bytesAfterA2, entriesAfterA2 := assertVerifyAccounting(t, c, capBytes)
+	c.search.mu.Lock()
+	ptrA2 := c.search.verify[searchKey{"server", "chat-a"}]
+	_, stillHasB := c.search.verify[searchKey{"server", "chat-b"}]
+	c.search.mu.Unlock()
+	if ptrA2 != ptrA1 {
+		t.Fatalf("expected chat-a sweep 2 to resume and resave the same *verifyState pointer")
+	}
+	if bytesAfterA2 <= bytesAfterA1 {
+		t.Fatalf("expected chat-a checkpoint to grow across sweeps: before=%d after=%d", bytesAfterA1, bytesAfterA2)
+	}
+	if stillHasB || entriesAfterA2 != 1 {
+		t.Fatalf("expected chat-b evicted when chat-a grew across sweeps: entries=%d stillHasB=%v bytes=%d cap=%d",
+			entriesAfterA2, stillHasB, bytesAfterA2, capBytes)
+	}
+
+	// Finish both conversations cleanly and assert verify accounting drains back to 0.
+	h.list = []proto.Session{sessA, sessB}
+	c.UseIndexFakes(feed.fetch, st)
+	completed := false
+	for i := 0; i < 32; i++ {
+		next := c.searchSweep(t.Context())
+		assertVerifyAccounting(t, c, capBytes)
+		if next != 0 {
+			completed = true
+			break
+		}
+	}
+	if !completed {
+		t.Fatal("conversations did not finish verification within 32 sweeps")
+	}
+	finalBytes, finalEntries := assertVerifyAccounting(t, c, capBytes)
+	if finalBytes != 0 || finalEntries != 0 {
+		t.Fatalf("after completion: verifyBytes=%d entries=%d, want 0/0", finalBytes, finalEntries)
+	}
+	if ans := c.AnswerQuery(t.Context(), "chat-a resumed tail marker"); len(ans.Results) != 1 {
+		t.Fatalf("chat-a tail search = %+v, want 1 hit", ans.Results)
+	}
+	if ans := c.AnswerQuery(t.Context(), "chat-b resumed tail marker"); len(ans.Results) != 1 {
+		t.Fatalf("chat-b tail search = %+v, want 1 hit", ans.Results)
+	}
+}
+
 func TestSearchSweepPrunesRemovedMachineKeepsOfflineMachine(t *testing.T) {
 	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
 	base := platformtest.NewBase(t)

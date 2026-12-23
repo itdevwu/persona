@@ -66,6 +66,10 @@ type ConversationInput struct {
 	Purpose   string            `json:"purpose,omitempty"`
 	MachineID wireids.MachineID `json:"machine_id,omitempty"`
 	Space     string            `json:"space,omitempty"` // a registered space, e.g. "health" (docs/assistant/health.md)
+	// SessionProfile selects an explicit session profile ("" default, "router" independent router session).
+	SessionProfile SessionProfile `json:"session_profile,omitempty"`
+	// SystemPrompt is an optional custom system prompt appendix valid only when SessionProfile is "router".
+	SystemPrompt string `json:"system_prompt,omitempty"`
 	// Via marks indirect input (intent, share, card or handoff). It is never the user's own words.
 	Via string `json:"via,omitempty"`
 }

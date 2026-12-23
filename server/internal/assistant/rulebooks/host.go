@@ -20,7 +20,7 @@ import (
 
 // Host is what the rulebooks take from the rest of the assistant: the platform's base, and what they ask of the other
 // parts, each the root Service's member it names, narrowed to the values the rulebooks read
-// (docs/server/architecture.md "The assistant root package"). The root's rulebooks_wire.go implements it.
+// (docs/server/architecture.md "The assistant root package"). kernel/assembly/rulebooks.go implements it.
 type Host interface {
 	platform.Base
 
@@ -62,7 +62,7 @@ type Host interface {
 }
 
 // Component is the rulebooks on a Host, with the state the Service held before the move: the views' (rulebookViews).
-// A Service gets it at its first use (the root's rulebooks_wire.go).
+// A Service gets it at its first use (the root's settings_tool.go).
 type Component struct {
 	host    Host
 	views   rulebookViews

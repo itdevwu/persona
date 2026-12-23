@@ -165,12 +165,12 @@ func NormalizePlacementConstraints(
 	}, nil
 }
 
-// CheckPlacementHardConstraints verifies the pure kernel-enforced placement constraints (space pinning, hub exclusion,
+// CheckPlacementHardConstraints verifies the pure kernel-enforced placement constraints (space pinning, hub requirement,
 // candidate list, dedicated capability isolation, and OS/platform tags) for one candidate computer.
 func CheckPlacementHardConstraints(
 	spaceFixed bool,
 	taskMachine, machineID, machineName, osName, arch string,
-	isHub, allowHubFallback bool,
+	isHub bool,
 	cfg assistantwire.AdmissionSettings,
 	canonical func(string) string,
 	c *assistantwire.PlacementConstraints,
@@ -182,9 +182,6 @@ func CheckPlacementHardConstraints(
 		return "space_host_fixed", nil, errors.New("a Space workspace cannot move to another computer")
 	}
 	requireHub := c != nil && c.RequireHub
-	if !requireHub && isHub && !allowHubFallback {
-		return "hub_excluded", nil, errors.New("automatic placement excludes the hub computer unless require_hub is true")
-	}
 	if requireHub && !isHub {
 		return "hub_required", nil, errors.New("placement_constraints.require_hub requires the hub computer")
 	}

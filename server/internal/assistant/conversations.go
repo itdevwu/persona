@@ -427,6 +427,7 @@ func (s *Service) relayLocked(ctx context.Context) bool {
 	if s.relayLaterStore() != nil {
 		persisted.Later, persisted.LaterSends = nil, nil
 	}
+	b.rows.SetExcludedHead(s.relayLaterStore() != nil, "later", "later_sends")
 	b.st, b.rev, b.persisted, b.loaded = rs, rev, persisted, true
 	if len(rs.Fanout) > 0 {
 		s.sendFanout.Merge(rs.Fanout, time.Now())
@@ -843,25 +844,8 @@ func (s *Service) admitRelay(to string, msg relayMsg, durable bool) (int, error)
 				rs.SupervisePending = nil
 			}
 		}
-		rs.Fanout = mergeFanoutDelta(b.persisted.Fanout, s.sendFanout.Snapshot(now), rs.Fanout)
 	}
-	if msg.Tool == "conversation_send" && b.rows.Ready() {
-		return s.admitRelayRowsLocked(to, msg.From, durable, applyAdmit)
-	}
-	bound := s.boundWriterLease()
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(s.runCtx()), relayWriteTimeout)
-	defer cancel()
-	if _, err := s.commitRelayUpdateLocked(writeCtx, applyAdmit); err != nil {
-		s.logf("save conversation relay: %v", err)
-		if !durable {
-			applyAdmit(&b.st)
-			s.scheduleRelayRetryLocked(bound, err)
-			return len(b.st.Queue[to]), nil
-		}
-		return 0, err
-	}
-	b.retry.Clear()
-	return len(b.st.Queue[to]), nil
+	return s.admitRelayLocked(to, msg.From, msg.Tool, durable, now, applyAdmit)
 }
 
 // queueRelayDurable is the supervision delivery boundary. Unlike best-effort conversation relays, a supervision

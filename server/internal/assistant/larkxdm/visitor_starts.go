@@ -686,8 +686,10 @@ func ValidateGuestTools(tools []string, maxTools int, allowed func(name string) 
 }
 
 // RunStartGuest executes the private-DM visitor start sequence (full session or narrow guest with pre-registration,
-// rollback on start error, and session-ID verification).
-func RunStartGuest(fullSession bool, tools []string, startFull func() (string, error), register func([]string) error, startNarrow func([]string) (string, error), drop func(), expectID string) (string, error) {
+// rollback on start error, and session-ID verification). A verified guest-isolated runtime may return its own runtime
+// session ID (such as agy-...) once durably adopted onto expectID in the guest ledger (GuestRuntimeAdopted); any
+// empty or unadopted mismatch drops the placeholder before failing.
+func RunStartGuest(fullSession bool, tools []string, startFull func() (string, error), register func([]string) error, startNarrow func([]string) (string, error), drop func(), machine, key, expectID string, lookup GuestSessionLookup) (string, error) {
 	if fullSession {
 		return startFull()
 	}
@@ -702,7 +704,12 @@ func RunStartGuest(fullSession bool, tools []string, startFull func() (string, e
 		drop()
 		return "", err
 	}
-	if sid != expectID {
+	if sid == "" {
+		drop()
+		return "", errors.New("guest session id is empty")
+	}
+	if sid != expectID && !GuestRuntimeAdopted(machine, key, expectID, sid, tools, lookup) {
+		drop()
 		return "", errors.New("guest session id changed")
 	}
 	return sid, nil

@@ -32,6 +32,7 @@ class ManifestTest(unittest.TestCase):
             "guest_dm_enabled": "channel",
             "guest_dm_allowed_senders": "channel",
             "guest_dm_allowed_chats": "channel",
+            "guest_dm_reply_suffix": "channel",
             "guest_dm_mode": "advanced",
             "guest_dm_project_summaries": "advanced",
             "guest_dm_topic_summaries": "advanced",
@@ -62,6 +63,19 @@ class ManifestTest(unittest.TestCase):
             "message_retention_days": "advanced",
         }
         self.assertEqual(actual, expected)
+
+    def test_guest_reply_suffix_is_optional_and_localized(self):
+        properties = self.manifest["configuration"]["properties"]
+        field = properties["guest_dm_reply_suffix"]
+        self.assertEqual(field["type"], "string")
+        self.assertEqual(field["default"], "")
+        self.assertEqual(field["maxLength"], properties["agent_reply_suffix"]["maxLength"])
+        for language in ("en", "zh-Hans", "ja"):
+            with self.subTest(language=language):
+                path = Path(__file__).resolve().parents[1] / "l10n" / (language + ".json")
+                labels = json.loads(path.read_text(encoding="utf-8"))["configuration"]["guest_dm_reply_suffix"]
+                self.assertTrue(labels["title"])
+                self.assertTrue(labels["description"])
 
     def test_guest_hub_policy_settings_match_the_declared_contract(self):
         properties = self.manifest["configuration"]["properties"]

@@ -166,8 +166,6 @@
   "plan_edit_machine_auto_checking": "Auto (Checking…)",
   "plan_edit_machine_checking": "Checking real-time computer headroom…",
   "plan_edit_machine_recommended_badge": "Recommended · {name}",
-  "plan_edit_machine_fallback_badge": "Fallback · {name}",
-  "plan_edit_machine_hub_fallback_note": "No other eligible computer is online, so this uses the computer running Persona.",
   "plan_edit_machine_no_match": "No online computer currently matches every requirement. Choose a computer manually or adjust options.",
   "plan_edit_machine_pinned_hub": "Pinned to the computer running Persona for this task.",
   "plan_edit_machine_pinned_reason": "Pinned to local computer: {reason}",

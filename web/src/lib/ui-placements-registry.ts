@@ -753,6 +753,10 @@ export const WEB_UI_PLACEMENT_REGISTRY = {
         "web/src/core/TasksSlots.tsx",
       ],
     },
+    {
+      ...items("core/tasks.direction-okr", "module/task-workspace/direction-okr"),
+      migratedHosts: ["web/src/modules/task-workspace/direction-okr/DirectionOkrSlot.tsx"],
+    },
     surface("core/tasks.board-content"),
   ],
   "tasks.detail-toolbar-and-handoff": [

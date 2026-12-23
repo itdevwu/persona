@@ -3,13 +3,10 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"reflect"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -69,10 +66,8 @@ func (s *Service) toolVisibilityPolicies(ctx context.Context) (*assistantwire.To
 	return policy, policy != nil && policy != transitioningToolVisibility
 }
 
-var (
-	visibilityOpen       = assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
-	visibilityFailClosed = assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}
-)
+var visibilityOpen = assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
+var visibilityFailClosed = assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}
 
 // Visibility is an additional restriction on the caller's existing tool authorization. Session-less discovery is a registration catalog and confers no call authority.
 func (s *Service) toolVisibilityDecision(ctx context.Context, machine, session string, discovery bool) (decision assistantwire.ToolVisibilityDecision) {
@@ -92,43 +87,29 @@ func (s *Service) toolVisibilityDecision(ctx context.Context, machine, session s
 	if !ok {
 		return visibilityFailClosed
 	}
-	if len(policy.Roles) == 0 && len(policy.Sessions) == 0 {
-		return visibilityOpen
-	}
-	now := time.Now()
-	roleRules := foldadapt.HasActiveRoleVisibility(policy, now)
-	hasSessionRules := slices.ContainsFunc(policy.Sessions, func(rule assistantwire.SessionToolVisibility) bool {
-		return foldadapt.ActiveVisibilityRule(rule.ToolVisibilityRule, now)
+	return foldadapt.EvaluateVisibility(policy, time.Now(), machine, session, discovery, s.canonical, func() (bool, error) {
+		binding, found, err := s.startingAssistants.Profiles().Lookup(ctx, s.store(), s.canonical(machine), session, s.sameMachine, s.queryStartOpStatus)
+		return found && binding.Profile().IsRouter(), err
+	}, func() (assistantwire.ToolVisibilityRole, bool) {
+		return s.toolVisibilityRole(ctx, machine, session)
 	})
-	if !roleRules && !hasSessionRules {
-		return visibilityOpen
-	}
-	if session == "" || machine == "" {
-		if discovery {
-			return assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityUnattributed}
-		}
-		return visibilityFailClosed
-	}
+}
 
-	// A running session can change roles or become the active segment of a logical conversation.
-	decision.Mode = assistantwire.ToolVisibilityCheck
-	if roleRules {
-		role, known := s.toolVisibilityRole(ctx, machine, session)
-		if !known {
-			return visibilityFailClosed
-		}
-		foldadapt.ApplyVisibilityRule(&decision, policy.Roles[role], now)
-	}
-	machine = s.canonical(machine)
-	for _, rule := range policy.Sessions {
-		if rule.Session.String() == session && s.canonical(rule.Machine.String()) == machine {
-			foldadapt.ApplyVisibilityRule(&decision, rule.ToolVisibilityRule, now)
-		}
-	}
-	return decision
+func checkNotRouterRole(ctx context.Context, s *Service, sessionID, role string) error {
+	return s.startingAssistants.Profiles().CheckRoleChange(ctx, s.store(), sessionID, role, s.queryStartOpStatus)
+}
+
+func isRouterSessionRestricted(ctx context.Context, s *Service, sessionID string) bool {
+	isRouter, err := s.startingAssistants.Profiles().IsRouterSession(ctx, s.store(), sessionID, s.queryStartOpStatus)
+	return isRouter || err != nil
 }
 
 func (s *Service) toolVisibilityRole(ctx context.Context, machine, session string) (assistantwire.ToolVisibilityRole, bool) {
+	if binding, ok, err := s.startingAssistants.Profiles().Lookup(ctx, s.store(), s.canonical(machine), session, s.sameMachine, s.queryStartOpStatus); err != nil {
+		return "", false
+	} else if ok && binding.Profile().IsRouter() {
+		return assistantwire.ToolRoleRouter, true
+	}
 	cfg, ok := s.settingsLastGood(ctx)
 	if !ok {
 		return "", false
@@ -278,26 +259,20 @@ func (s *Service) toolVisibilityRoutes() {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("assistant-tool_visibility.owner_only"))
 			return
 		}
-		var in toolVisibilitySetting
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&in); err != nil {
+		policy, invalid, err := foldadapt.DecodeVisibilityRequest(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err != nil {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
-		if in.ToolVisibility == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		if invalid {
 			apierr.Write(w, http.StatusBadRequest, i18n.Err("assistant-tool_visibility.invalid"))
 			return
 		}
-		if err := foldadapt.NormalizeVisibility(in.ToolVisibility); err != nil {
-			apierr.Write(w, http.StatusBadRequest, err)
-			return
-		}
-		if err := s.saveToolVisibility(r.Context(), in.ToolVisibility); err != nil {
+		if err := s.saveToolVisibility(r.Context(), policy); err != nil {
 			s.logf("mcp visibility: save: %v", err)
 			apierr.Write(w, http.StatusServiceUnavailable, i18n.Err("assistant-tool_visibility.unavailable"))
 			return
 		}
-		apierr.WriteJSON(w, in)
+		apierr.WriteJSON(w, toolVisibilitySetting{ToolVisibility: policy})
 	})
 }

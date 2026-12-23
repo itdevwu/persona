@@ -2180,7 +2180,10 @@ they already do on seen (`docs/assistant/todo-status-sop.md` "Seen"):
   date is stored as that time, so that "put off until" is the one rule for both. A to-do is in Someday only while
   `someday_until` is ahead: the field stays after the time passes, and the status the hub works out decides, never a
   client reading the raw field. Closing the to-do keeps the mark; reopening it, or retrying a failed start, takes it out
-  of Someday, since the owner is on it again.
+  of Someday, since the owner is on it again. So does starting a plan that takes it over (`todo_id` or `continues`,
+  #39648), with the write that queues its start (`db.TakeTodoRun`), whether its Agent starts at once or has to wait. The
+  mark does not come back when that plan is cancelled before the start. One put on after the plan was started stays, also
+  when the start then goes ahead.
 - Neither is an edit: `updated_at` stays, as with seen. Both send the settled `{"type":"todos"}`.
 - The manager's `view` on every row of `GET /api/v1/todos` reads both (the redesign's status projection, the
   proposal's section 6.3, rows 12 and 13; `docs/assistant/todo-status-sop.md` "The hub's view"), but no client reads

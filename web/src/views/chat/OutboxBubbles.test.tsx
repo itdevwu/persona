@@ -127,4 +127,48 @@ describe("OutboxBubbles", () => {
     act(() => root.render(<OutboxBubbles mid="m" sid="s" entries={[failed]} />));
     expect(host.textContent).not.toContain("Open terminal");
   });
+
+  it("hides Resend on reloaded unconfirmed bubbles with lostImages while keeping Check, Copy, and Delete", async () => {
+    await initI18n("en");
+    const lost = entry({
+      id: "lost-img",
+      text: "Check attached image",
+      state: "failed",
+      inDoubt: true,
+      checkFailed: true,
+      unconfirmedEcho: true,
+      lostImages: true,
+      error: t("lib-outbox.not_confirmed_images"),
+    });
+    act(() => root.render(<OutboxBubbles mid="m" sid="s" entries={[lost]} />));
+    const status = host.querySelector('[role="status"]');
+    expect(status?.textContent).toContain(t("lib-outbox.not_confirmed_images"));
+    expect(status?.querySelector('[data-testid="outbox-resend"]')).toBeNull();
+    expect(status?.querySelector('[data-testid="outbox-copy"]')?.textContent).toBe(t("chat-outboxbubbles.copy"));
+    expect([...status!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      t("chat-outboxbubbles.check"),
+      t("chat-outboxbubbles.copy"),
+      t("chat-outboxbubbles.delete"),
+    ]);
+  });
+
+  it("shows neutral waiting-echo copy without presetting Check for a delivered working degraded bubble", async () => {
+    await initI18n("en");
+    const delivered = entry({
+      id: "working-delivered",
+      text: "Keep working",
+      state: "failed",
+      inDoubt: true,
+      unconfirmedEcho: true,
+      error: t("lib-outbox.delivered_waiting_echo"),
+    });
+    act(() => root.render(<OutboxBubbles mid="m" sid="s" entries={[delivered]} />));
+    const status = host.querySelector('[role="status"]');
+    expect(status?.textContent).toContain(t("lib-outbox.delivered_waiting_echo"));
+    expect([...status!.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
+      t("chat-outboxbubbles.copy"),
+      t("chat-outboxbubbles.resend"),
+      t("chat-outboxbubbles.delete"),
+    ]);
+  });
 });

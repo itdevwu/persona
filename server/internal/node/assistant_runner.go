@@ -549,14 +549,17 @@ func (p *assistantProc) registered() bool {
 		return false
 	}
 	o.mu.Lock()
-	in := o.processes.Session(p.id) == p
+	p.mu.Lock()
+	id := p.id
+	p.mu.Unlock()
+	in := id != "" && o.processes.Session(id) == p
 	o.mu.Unlock()
-	if in || o.keeper() == nil {
+	if in || id == "" || o.keeper() == nil {
 		return in
 	}
 	o.keeper().mu.Lock()
 	defer o.keeper().mu.Unlock()
-	return o.keeper().sessions.Has(p.id, p)
+	return o.keeper().sessions.Has(id, p)
 }
 
 // snapshot is p's record now, with cursor as its applied sequence.

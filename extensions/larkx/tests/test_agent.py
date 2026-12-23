@@ -1012,6 +1012,7 @@ class AgentTopicTest(unittest.TestCase):
                 "guest_dm_enabled",
                 "guest_dm_allowed_senders",
                 "guest_dm_allowed_chats",
+                "guest_dm_reply_suffix",
                 "guest_dm_mode",
                 "guest_dm_project_summaries",
                 "guest_dm_topic_summaries",
@@ -1405,23 +1406,15 @@ class AgentSuffixTest(unittest.TestCase):
         self.assertEqual(setting["maxLength"], AGENT_SUFFIX_MOST)
 
     def test_initialize_hands_the_setting_to_the_connector(self):
-        got = {}
-
-        class Recorder:
-            def __init__(self, backend, store, hub, rules="", suffix="", prefix="", command_threads=()):
-                got.update(rules=rules, suffix=suffix, prefix=prefix)
-
-            def start(self):
-                pass
-
-        real = main.Connector
-        main.Connector = Recorder
-        self.addCleanup(setattr, main, "Connector", real)
         plugin = Plugin({"id": "larkx", "version": "0", "contributes": {}}, lambda *_: None)
-        plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name},
-                           "config": {"triage_rules": "规则", "agent_reply_suffix": "— AI 代答", "agent_prefix": "/ai",
-                                      "inbox_triage_chats": ["g1", "g2"]}})
-        self.assertEqual(got, {"rules": "规则", "suffix": "— AI 代答", "prefix": "/ai"})
+        with mock.patch.object(Connector, "start"):
+            plugin.initialize({"protocol": main.PROTOCOL, "extension": {"data_dir": self.dir.name},
+                               "config": {"triage_rules": "规则", "agent_reply_suffix": "— AI 代答", "agent_prefix": "/ai",
+                                          "inbox_triage_chats": ["g1", "g2"]}})
+        self.addCleanup(plugin.connector.close)
+        self.assertEqual(plugin.connector.rules, "规则")
+        self.assertEqual(plugin.connector.suffix, "— AI 代答")
+        self.assertEqual(plugin.connector.prefix, "/ai")
         self.assertEqual(plugin.connector.inbox_triage_chats, {"g1", "g2"})
 
 

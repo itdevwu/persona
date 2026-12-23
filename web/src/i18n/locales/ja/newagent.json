@@ -139,8 +139,6 @@
   "machine_rec_checking": "リアルタイムの余力を確認中…",
   "machine_rec_auto_detail": "自動選択：{name} · {summary}",
   "machine_rec_auto_bare": "リアルタイムの余力から {name} を自動選択しました。",
-  "machine_rec_hub_fallback": "ほかに利用可能なコンピューターがオンラインでないため、{name} にフォールバックします。",
-  "machine_rec_hub_fallback_detail": "{name} にフォールバック（ほかに利用可能なコンピューターがオンラインでないため）· {summary}",
   "machine_rec_no_match": "現在、推奨余力の条件を満たすオンラインのコンピューターがありません。必要に応じて手動で選べます。",
   "machine_rec_manual_hint": "自動おすすめ：{name}",
   "machine_rec_unavailable": "リアルタイムの余力を取得できませんでした。コンピューターはそのまま選べます。",

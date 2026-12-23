@@ -81,6 +81,24 @@ type searchMeta struct {
 	EditTime   json.RawMessage `json:"edit_time"`
 }
 
+func (r *run) finishSearchPass(resource string, since, newest int64, passHits, windowsChecked, prevZeroRuns int) {
+	zeroRuns := 0
+	if passHits == 0 {
+		zeroRuns = prevZeroRuns + 1
+	}
+	raw, _ := json.Marshal(docSearchProgress{
+		Version:        searchProgressV2,
+		Done:           true,
+		Since:          since,
+		Newest:         newest,
+		LastRunAt:      r.start.Unix(),
+		LastHits:       passHits,
+		WindowsChecked: windowsChecked,
+		ZeroRuns:       zeroRuns,
+	})
+	r.moveCursor(resource, string(raw))
+}
+
 // readDocSearch finds documents and wiki pages the owner can read (including documents shared with them outside their
 // own Drive) by slicing POST /open-apis/search/v2/doc_wiki/search into bounded open_time windows on both doc_filter
 // and wiki_filter. Using open_time avoids unfiltered empty-query search returning 0 or truncating on enterprise
@@ -180,20 +198,7 @@ func (r *run) readDocSearch(ctx context.Context) error {
 			next.Page = ""
 			next.WindowHits = 0
 		}
-		zeroRuns := 0
-		if next.PassHits == 0 {
-			zeroRuns = next.ZeroRuns + 1
-		}
-		save(docSearchProgress{
-			Version:        searchProgressV2,
-			Done:           true,
-			Since:          next.Started,
-			Newest:         walkCursor(next.Newest, 0, r.start),
-			LastRunAt:      r.start.Unix(),
-			LastHits:       next.PassHits,
-			WindowsChecked: next.PassWindows,
-			ZeroRuns:       zeroRuns,
-		})
+		r.finishSearchPass(resource, next.Started, walkCursor(next.Newest, 0, r.start), next.PassHits, next.PassWindows, next.ZeroRuns)
 		return nil
 	}
 	// Incremental pass: single bounded window [Since - editOverlap, Started] across phases.
@@ -254,20 +259,7 @@ func (r *run) readDocSearch(ctx context.Context) error {
 		inc.Phase, inc.Page = inc.Phase+1, ""
 		restarted = false
 	}
-	zeroRuns := 0
-	if inc.PassHits == 0 {
-		zeroRuns = prog.ZeroRuns + 1
-	}
-	save(docSearchProgress{
-		Version:        searchProgressV2,
-		Done:           true,
-		Since:          inc.Started,
-		Newest:         inc.Newest,
-		LastRunAt:      r.start.Unix(),
-		LastHits:       inc.PassHits,
-		WindowsChecked: 1,
-		ZeroRuns:       zeroRuns,
-	})
+	r.finishSearchPass(resource, inc.Started, inc.Newest, inc.PassHits, 1, prog.ZeroRuns)
 	return nil
 }
 
@@ -582,19 +574,7 @@ func (r *run) readMinuteSearch(ctx context.Context) error {
 			next.Page = ""
 			next.WindowHits = 0
 		}
-		zeroRuns := 0
-		if next.PassHits == 0 {
-			zeroRuns = next.ZeroRuns + 1
-		}
-		save(minuteSearchProgress{
-			Version:        searchProgressV2,
-			Done:           true,
-			Since:          next.Started,
-			LastRunAt:      r.start.Unix(),
-			LastHits:       next.PassHits,
-			WindowsChecked: next.PassWindows,
-			ZeroRuns:       zeroRuns,
-		})
+		r.finishSearchPass(resource, next.Started, 0, next.PassHits, next.PassWindows, next.ZeroRuns)
 		return nil
 	}
 
@@ -652,19 +632,7 @@ func (r *run) readMinuteSearch(ctx context.Context) error {
 		inc.Phase, inc.Page = inc.Phase+1, ""
 		restarted = false
 	}
-	zeroRuns := 0
-	if inc.PassHits == 0 {
-		zeroRuns = prog.ZeroRuns + 1
-	}
-	save(minuteSearchProgress{
-		Version:        searchProgressV2,
-		Done:           true,
-		Since:          inc.Started,
-		LastRunAt:      r.start.Unix(),
-		LastHits:       inc.PassHits,
-		WindowsChecked: 1,
-		ZeroRuns:       zeroRuns,
-	})
+	r.finishSearchPass(resource, inc.Started, 0, inc.PassHits, 1, prog.ZeroRuns)
 	return nil
 }
 

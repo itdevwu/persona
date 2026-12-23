@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
-	"strings"
 )
 
 // conversationFields are the JSON names of the sections keyed by conversation.
@@ -144,28 +143,68 @@ func messageKey(raw json.RawMessage) string {
 	return string(canonical(raw))
 }
 
-// conversationMaps are the per-conversation maps of the struct state points to.
-func conversationMaps(state any) map[string]reflect.Value {
-	v := reflect.ValueOf(state).Elem()
-	out := map[string]reflect.Value{}
-	for i := range v.NumField() {
-		name, _, _ := strings.Cut(v.Type().Field(i).Tag.Get("json"), ",")
-		if slices.Contains(conversationFields, name) && v.Field(i).Kind() == reflect.Map {
-			out[name] = v.Field(i)
-		}
-	}
-	return out
-}
-
 // section is one conversation's row as state holds it.
 func section(state any, conv string) (json.RawMessage, error) {
-	out := map[string]any{}
-	for name, m := range conversationMaps(state) {
-		if e := m.MapIndex(reflect.ValueOf(conv).Convert(m.Type().Key())); e.IsValid() {
-			out[name] = e.Interface()
+	v := reflect.ValueOf(state).Elem()
+	layout := layoutOf(v.Type())
+	out := make(map[string]any, len(layout.convFields))
+	for _, f := range layout.convFields {
+		m := v.Field(f.index)
+		if m.IsNil() {
+			continue
+		}
+		if e := m.MapIndex(reflect.ValueOf(conv).Convert(f.fieldType.Key())); e.IsValid() {
+			out[f.jsonName] = e.Interface()
 		}
 	}
 	return json.Marshal(out)
+}
+
+// headSection encodes only the cross-conversation head fields of state into canonical
+// JSON without reading or marshaling any per-conversation maps.
+func headSection(state any) (json.RawMessage, error) {
+	return headSectionExcluding(state, nil)
+}
+
+func headSectionExcluding(state any, exclude []string) (json.RawMessage, error) {
+	v := reflect.ValueOf(state).Elem()
+	t := v.Type()
+	layout := layoutOf(t)
+	if len(layout.headFields) == 0 {
+		return json.RawMessage(empty), nil
+	}
+	headOnly := reflect.New(t).Elem()
+	stripExcluded := false
+	for _, f := range layout.headFields {
+		if len(exclude) > 0 && slices.Contains(exclude, f.jsonName) {
+			if !f.omitEmpty {
+				stripExcluded = true
+			}
+			continue
+		}
+		headOnly.Field(f.index).Set(v.Field(f.index))
+	}
+	raw, err := json.Marshal(headOnly.Interface())
+	if err != nil {
+		return nil, err
+	}
+	if !layout.allConvOmitEmpty || stripExcluded {
+		var top sections
+		if err := json.Unmarshal(raw, &top); err != nil {
+			return nil, err
+		}
+		for _, f := range layout.convFields {
+			delete(top, f.jsonName)
+		}
+		for _, name := range exclude {
+			delete(top, name)
+		}
+		raw, err = json.Marshal(top)
+		if err != nil {
+			return nil, err
+		}
+	}
+	return canonical(raw), nil
 }
 
 // applySection replaces dst's per-conversation entries for conv with those encoded in raw.
@@ -176,52 +215,83 @@ func applySection(dst any, conv string, raw json.RawMessage) error {
 			return err
 		}
 	}
-	for name, to := range conversationMaps(dst) {
-		key := reflect.ValueOf(conv).Convert(to.Type().Key())
-		v, ok := s[name]
+	v := reflect.ValueOf(dst).Elem()
+	layout := layoutOf(v.Type())
+	for _, f := range layout.convFields {
+		to := v.Field(f.index)
+		key := reflect.ValueOf(conv).Convert(f.fieldType.Key())
+		val, ok := s[f.jsonName]
 		if !ok {
 			if !to.IsNil() {
 				to.SetMapIndex(key, reflect.Value{})
 			}
 			continue
 		}
-		clone := reflect.New(to.Type().Elem())
-		if err := json.Unmarshal(v, clone.Interface()); err != nil {
+		clone := reflect.New(f.fieldType.Elem())
+		if err := json.Unmarshal(val, clone.Interface()); err != nil {
 			return err
 		}
 		if to.IsNil() {
-			to.Set(reflect.MakeMap(to.Type()))
+			to.Set(reflect.MakeMap(f.fieldType))
 		}
 		to.SetMapIndex(key, clone.Elem())
 	}
 	return nil
 }
 
-// copyConversation makes dst hold a deep copy of src's entries for conv.
-func copyConversation(dst, src any, conv string) error {
-	from := conversationMaps(src)
-	for name, to := range conversationMaps(dst) {
-		m := from[name]
-		key := reflect.ValueOf(conv).Convert(to.Type().Key())
-		e := m.MapIndex(key)
-		if !e.IsValid() {
-			if !to.IsNil() {
-				to.SetMapIndex(key, reflect.Value{})
-			}
+// applyHeadSection replaces dst's cross-conversation head fields with those encoded in raw,
+// leaving all per-conversation maps in dst untouched.
+func applyHeadSection(dst any, raw json.RawMessage) error {
+	return applyHeadSectionExcluding(dst, raw, nil)
+}
+
+func applyHeadSectionExcluding(dst any, raw json.RawMessage, exclude []string) error {
+	v := reflect.ValueOf(dst).Elem()
+	t := v.Type()
+	layout := layoutOf(t)
+	tmp := reflect.New(t)
+	if len(raw) > 0 && string(raw) != "null" && string(raw) != empty {
+		if err := json.Unmarshal(raw, tmp.Interface()); err != nil {
+			return err
+		}
+	}
+	src := tmp.Elem()
+	for _, f := range layout.headFields {
+		if len(exclude) > 0 && slices.Contains(exclude, f.jsonName) {
 			continue
 		}
-		raw, err := json.Marshal(e.Interface())
-		if err != nil {
-			return err
-		}
-		clone := reflect.New(to.Type().Elem())
-		if err := json.Unmarshal(raw, clone.Interface()); err != nil {
-			return err
-		}
-		if to.IsNil() {
-			to.Set(reflect.MakeMap(to.Type()))
-		}
-		to.SetMapIndex(key, clone.Elem())
+		v.Field(f.index).Set(src.Field(f.index))
 	}
+	return nil
+}
+
+// rawHasNonEmptyKeys reports whether raw JSON object contains any key in keys with a
+// non-empty value (not null, {}, [], "", 0, or false).
+func rawHasNonEmptyKeys(raw json.RawMessage, keys []string) bool {
+	if len(keys) == 0 || len(raw) == 0 || string(raw) == empty || string(raw) == "null" {
+		return false
+	}
+	var top sections
+	if err := json.Unmarshal(raw, &top); err != nil {
+		return false
+	}
+	for _, k := range keys {
+		val, ok := top[k]
+		if !ok {
+			continue
+		}
+		switch string(canonical(val)) {
+		case "", "null", "{}", "[]", `""`, "0", "false":
+			continue
+		default:
+			return true
+		}
+	}
+	return false
+}
+
+// copyConversation makes dst hold a deep copy of src's entries for conv.
+func copyConversation(dst, src any, conv string) error {
+	CopyConversation(dst, src, conv)
 	return nil
 }

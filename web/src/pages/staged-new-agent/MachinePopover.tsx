@@ -31,7 +31,6 @@ export interface MachineSelectorProps {
   autoMachine: boolean;
   showAutoChoice: boolean;
   autoTargetName: string;
-  hubFallback: boolean;
   selectedRec: PlacementRecommendation | undefined;
   headroomSummary?: string;
   workspaceLocked: boolean;
@@ -52,7 +51,6 @@ export function MachineSelector({
   autoMachine,
   showAutoChoice,
   autoTargetName,
-  hubFallback,
   selectedRec,
   headroomSummary,
   workspaceLocked,
@@ -60,7 +58,7 @@ export function MachineSelector({
 }: MachineSelectorProps) {
   const autoActive = showAutoChoice && autoMachine;
   const dotClass = autoActive
-    ? (hubFallback ? "bg-orange" : "bg-accent")
+    ? "bg-accent"
     : !pickedMachine?.online
       ? "bg-ink-3"
       : selectedRec?.eligible === false
@@ -114,7 +112,7 @@ export function MachineSelector({
           {machineChips.map((m) => {
             const pressed = m.isAutoChoice ? autoMachine : (showAutoChoice ? (!autoMachine && mid === m.id) : mid === m.id);
             const itemDot = m.isAutoChoice
-              ? (hubFallback ? "bg-orange" : "bg-accent")
+              ? "bg-accent"
               : !m.online
                 ? "bg-ink-3"
                 : m.eligible === false
@@ -175,7 +173,6 @@ export interface MachineRecommendationStripProps {
   autoTargetId: string;
   autoTargetName: string;
   mid: string;
-  activeAutoSummary: string;
   selectedRec: PlacementRecommendation | undefined;
   selectedRecSummary: string;
   workspaceLocked: boolean;
@@ -189,7 +186,6 @@ export function MachineRecommendationStrip({
   autoTargetId,
   autoTargetName,
   mid,
-  activeAutoSummary,
   selectedRec,
   selectedRecSummary,
   workspaceLocked,
@@ -239,21 +235,7 @@ export function MachineRecommendationStrip({
   }
 
   if (showAutoChoice && autoMachine) {
-    if (!dispatchData.hub_fallback) return null;
-    const text = activeAutoSummary
-      ? t("newagent.machine_rec_hub_fallback_detail", { name: autoTargetName, summary: activeAutoSummary })
-      : t("newagent.machine_rec_hub_fallback", { name: autoTargetName });
-    return (
-      <div
-        data-testid="new-agent-machine-recommendation"
-        aria-live="polite"
-        role="status"
-        className="flex items-center gap-x-1.5 px-1 text-submeta text-orange"
-      >
-        <Icon name="warning" size={12} className="shrink-0 text-orange" />
-        <span className="min-w-0 truncate" title={text}>{text}</span>
-      </div>
-    );
+    return null;
   }
 
   if (!selectedIneligible && !canSwitchToRecommended) return null;

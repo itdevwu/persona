@@ -24,6 +24,7 @@ import (
 type State struct {
 	mirrors                   mirrorManager
 	remoteFetches             remoteFetchCoordinator
+	localObjectPreflights     localObjectPreflightCoordinator
 	buildCache                atomic.Bool
 	worktreeCacheSweepRunning atomic.Bool
 }

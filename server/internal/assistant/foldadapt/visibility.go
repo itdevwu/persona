@@ -1,8 +1,10 @@
 package foldadapt
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +14,25 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
+
+// DecodeVisibilityRequest decodes, checks single-object framing, and normalizes a tool_visibility PUT body.
+func DecodeVisibilityRequest(r io.Reader) (*assistantwire.ToolVisibilityPolicies, bool, error) {
+	var in struct {
+		ToolVisibility *assistantwire.ToolVisibilityPolicies `json:"tool_visibility"`
+	}
+	dec := json.NewDecoder(r)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&in); err != nil {
+		return nil, false, err
+	}
+	if in.ToolVisibility == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, true, nil
+	}
+	if err := NormalizeVisibility(in.ToolVisibility); err != nil {
+		return nil, false, err
+	}
+	return in.ToolVisibility, false, nil
+}
 
 func normalizeVisibilityRule(rule assistantwire.ToolVisibilityRule) (assistantwire.ToolVisibilityRule, error) {
 	normalize := func(names []string) ([]string, error) {
@@ -112,4 +133,73 @@ func ApplyVisibilityRule(d *assistantwire.ToolVisibilityDecision, rule assistant
 		}
 	}
 	d.Denylist = append(d.Denylist, rule.Denylist...)
+}
+
+// FinalizeRouterVisibility ensures a router session never defaults to ToolVisibilityOpen when no
+// allowlist policy is configured for roles.router or the session: without an explicit allowlist it
+// fails closed to an empty allowlist so zero Persona MCP tools are exposed by default.
+func FinalizeRouterVisibility(d *assistantwire.ToolVisibilityDecision) {
+	d.Mode = assistantwire.ToolVisibilityCheck
+	if d.Allowlist == nil {
+		d.Allowlist = []string{}
+	}
+}
+
+// EvaluateVisibility resolves the effective ToolVisibilityDecision for (machine, session) against
+// policy at now. Non-router sessions keep exact ToolVisibilityOpen parity when no active rules
+// exist; router sessions always fail closed to an empty allowlist unless an explicit allowlist
+// applies via roles.router or the session's policy.
+func EvaluateVisibility(
+	policy *assistantwire.ToolVisibilityPolicies,
+	now time.Time,
+	machine, session string,
+	discovery bool,
+	canonical func(string) string,
+	lookupRouter func() (bool, error),
+	resolveRole func() (assistantwire.ToolVisibilityRole, bool),
+) assistantwire.ToolVisibilityDecision {
+	failClosed := assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityFailClosed}
+	open := assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityOpen}
+
+	isRouter := false
+	if session != "" && machine != "" && lookupRouter != nil {
+		r, err := lookupRouter()
+		if err != nil {
+			return failClosed
+		}
+		isRouter = r
+	}
+	roleRules := HasActiveRoleVisibility(policy, now)
+	hasSessionRules := slices.ContainsFunc(policy.Sessions, func(rule assistantwire.SessionToolVisibility) bool {
+		return ActiveVisibilityRule(rule.ToolVisibilityRule, now)
+	})
+	if !isRouter && !roleRules && !hasSessionRules {
+		return open
+	}
+	if session == "" || machine == "" {
+		if discovery {
+			return assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityUnattributed}
+		}
+		return failClosed
+	}
+	decision := assistantwire.ToolVisibilityDecision{Mode: assistantwire.ToolVisibilityCheck}
+	if isRouter {
+		ApplyVisibilityRule(&decision, policy.Roles[assistantwire.ToolRoleRouter], now)
+	} else if roleRules {
+		role, known := resolveRole()
+		if !known {
+			return failClosed
+		}
+		ApplyVisibilityRule(&decision, policy.Roles[role], now)
+	}
+	canonMachine := canonical(machine)
+	for _, rule := range policy.Sessions {
+		if rule.Session.String() == session && canonical(rule.Machine.String()) == canonMachine {
+			ApplyVisibilityRule(&decision, rule.ToolVisibilityRule, now)
+		}
+	}
+	if isRouter {
+		FinalizeRouterVisibility(&decision)
+	}
+	return decision
 }

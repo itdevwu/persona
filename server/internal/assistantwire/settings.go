@@ -218,6 +218,10 @@ type StartParams struct {
 	// Space: "health" starts it in the health space (its own directory, instructions and memory, docs/assistant/health.md);
 	// "" is the assistant's own.
 	Space string `json:"space,omitempty"`
+	// SessionProfile selects an explicit session profile ("" default, "router" independent router session).
+	SessionProfile SessionProfile `json:"session_profile,omitempty"`
+	// SystemPrompt is an optional custom system prompt appendix valid only when SessionProfile is "router".
+	SystemPrompt string `json:"system_prompt,omitempty"`
 	// Main: it becomes the main conversation (what the old one left goes before Text).
 	Main bool `json:"main,omitempty"`
 	// Public: the first message answers in someone else's chat. It suppresses the owner's live snapshot for this turn

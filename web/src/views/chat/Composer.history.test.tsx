@@ -174,4 +174,95 @@ describe("composer sent history", () => {
     autosave();
     expect(saved()).toBe("Please try again");
   });
+
+  it("keeps collapsed pasted blocks together with typed text in localStorage across edge-auth rejection and pagehide", async () => {
+    onSend.mockImplementationOnce(async ({ text }) => {
+      // Mirrors ChatView's edge-auth catch: persist full unsent text immediately and return false.
+      localStorage.setItem(`draft:${key}`, text);
+      return false;
+    });
+    mount();
+    type("Check these error lines");
+    await act(async () => { addComposerPasted(key, "Collapsed long pasted output"); });
+
+    await act(async () => send().click());
+    expect(onSend).toHaveBeenCalledExactlyOnceWith({
+      text: "Collapsed long pasted output\n\nCheck these error lines",
+      images: [],
+    });
+    expect(field().value).toBe("Check these error lines");
+    expect(getComposerPasted(key).map((block) => block.text)).toEqual(["Collapsed long pasted output"]);
+
+    // Firing pagehide immediately (as reloadForSignIn triggers) must not overwrite localStorage with typed-only text.
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines");
+
+    // Even after a later edit debounces to typed-only storage, a subsequent pagehide still folds the pasted block back in.
+    type("Check these error lines now");
+    autosave();
+    expect(saved()).toBe("Check these error lines now");
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines now");
+
+    // Unmounting after pagehide (simulated reload teardown) must not revert the persisted merged draft.
+    act(() => root.unmount());
+    expect(saved()).toBe("Collapsed long pasted output\n\nCheck these error lines now");
+    for (const block of getComposerPasted(key)) removeComposerPasted(key, block.id);
+    root = createRoot(host);
+  });
+
+  it("folds collapsed pasted blocks on visibilitychange hidden and restores typed-only storage when returning visible", async () => {
+    mount();
+    type("Check background handling");
+    await act(async () => { addComposerPasted(key, "Long pasted trace"); });
+    autosave();
+    expect(saved()).toBe("Check background handling");
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(saved()).toBe("Long pasted trace\n\nCheck background handling");
+
+    // Returning to foreground restores typed-only storage so the in-memory pasted block is not duplicated.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(saved()).toBe("Check background handling");
+    expect(getComposerPasted(key).map((block) => block.text)).toEqual(["Long pasted trace"]);
+
+    // Going hidden followed by pagehide + unmount (browser reload sequence) keeps the merged draft once.
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved()).toBe("Long pasted trace\n\nCheck background handling");
+    act(() => root.unmount());
+    expect(saved()).toBe("Long pasted trace\n\nCheck background handling");
+
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    for (const block of getComposerPasted(key)) removeComposerPasted(key, block.id);
+    root = createRoot(host);
+  });
+
+  it("keeps same-tab conversation switching duplicate-free and flushes unmounted pasted blocks on pagehide", async () => {
+    const other = "hub/other";
+    mount({ draftKey: key });
+    type("Notes in chat A");
+    await act(async () => { addComposerPasted(key, "Pasted block in chat A"); });
+    autosave();
+    expect(saved(key)).toBe("Notes in chat A");
+
+    // Switch to chat B in the same tab and return to chat A: no duplication.
+    mount({ draftKey: other });
+    expect(saved(key)).toBe("Notes in chat A");
+    expect(getComposerPasted(key).map((block) => block.text)).toEqual(["Pasted block in chat A"]);
+
+    mount({ draftKey: key });
+    expect(field().value).toBe("Notes in chat A");
+    expect(getComposerPasted(key).map((block) => block.text)).toEqual(["Pasted block in chat A"]);
+
+    // Switch back to chat B, then reload (pagehide): chat A's unmounted pasted block is folded into storage too.
+    mount({ draftKey: other });
+    act(() => { window.dispatchEvent(new Event("pagehide")); });
+    expect(saved(key)).toBe("Pasted block in chat A\n\nNotes in chat A");
+
+    for (const block of getComposerPasted(key)) removeComposerPasted(key, block.id);
+  });
 });

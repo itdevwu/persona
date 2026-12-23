@@ -510,9 +510,6 @@ func (s *Service) placeStart(ctx context.Context, t *PlanTask, stage placementSt
 			firstBlocked := ""
 			for _, ranked := range s.rankedAdmissionCandidates(placementrank.WithManifestConstraints(ctx, t.PlacementConstraints), from.ID, nil, lim.Workload) {
 				alt := ranked.d
-				if !t.canReroute() && s.isHubDevice(ctx, alt) {
-					continue // spill-only movement keeps the hub excluded; ordinary flexible fallback is unchanged
-				}
 				if !s.admissionRerouteCompatible(ctx, *t, from, alt, launcher) {
 					continue
 				}

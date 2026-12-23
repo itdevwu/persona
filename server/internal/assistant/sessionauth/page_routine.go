@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/assistant/sessionauth/sessionprofile"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 )
 
 // PageRoutinePendingStartLifetime bounds the bridge between a returned page-routine start and its durable run record.
@@ -25,6 +28,17 @@ type PageRoutineAttestation struct {
 // WithPageRoutineAttestation attaches a node's routine claim to one discovery request.
 func WithPageRoutineAttestation(ctx context.Context, known bool, routine string) context.Context {
 	return context.WithValue(ctx, pageRoutineAttestationKey{}, PageRoutineAttestation{known: known, routine: routine})
+}
+
+// WithMCPAttestation attaches both routine and router node attestations to one discovery request.
+func WithMCPAttestation(ctx context.Context, known bool, routine string, profile assistantwire.SessionProfile, startOpID, preassignedSession string) context.Context {
+	ctx = WithPageRoutineAttestation(ctx, known, routine)
+	return sessionprofile.WithNodeAttestation(ctx, profile, startOpID, preassignedSession)
+}
+
+// WithRouterAttestation attaches a node's authoritative router profile attestation to one MCP request.
+func WithRouterAttestation(ctx context.Context, profile assistantwire.SessionProfile, startOpID, preassignedSession string) context.Context {
+	return sessionprofile.WithNodeAttestation(ctx, profile, startOpID, preassignedSession)
 }
 
 // PageRoutineAttestationOf returns the request's routine claim, or the unknown zero value.

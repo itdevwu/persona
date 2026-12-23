@@ -139,8 +139,6 @@
   "machine_rec_checking": "Checking real-time headroom…",
   "machine_rec_auto_detail": "Auto picks {name} · {summary}",
   "machine_rec_auto_bare": "Auto picks {name} based on live availability.",
-  "machine_rec_hub_fallback": "No other eligible computer is online; falling back to {name}.",
-  "machine_rec_hub_fallback_detail": "Falling back to {name} (no other eligible computer online) · {summary}",
   "machine_rec_no_match": "No online computer currently meets dispatch headroom limits. Pick one manually if needed.",
   "machine_rec_manual_hint": "Auto recommends {name}",
   "machine_rec_unavailable": "Live headroom unavailable. You can still pick a computer.",

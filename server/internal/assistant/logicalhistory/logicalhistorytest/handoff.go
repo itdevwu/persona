@@ -60,22 +60,22 @@ func SeedHandoff(t *testing.T, d *db.DB, summary string) {
 }
 
 // ReferenceSource prepares the active segment and the node reply for each summary source.
-func ReferenceSource(t *testing.T, d *db.DB, source proto.HandoffSummarySource) (string, func(string, json.RawMessage) (any, error)) {
+func ReferenceSource(t *testing.T, d *db.DB, source proto.HandoffSummarySource) func(string, json.RawMessage) (any, error) {
 	t.Helper()
 	if err := d.AdoptConversation(t.Context(), "server", "agy-chat", "one", "agy", "h1"); err != nil {
 		t.Fatal(err)
 	}
-	saved, live, want := "", "live", "live"
+	saved, live := "", "live"
 	switch source {
 	case proto.HandoffSummaryPersisted:
-		saved, want = "saved", "saved"
+		saved = "saved"
 	case proto.HandoffSummaryNone:
-		live, want = "", ""
+		live = ""
 	}
 	SeedHandoff(t, d, saved)
-	return want, func(_ string, raw json.RawMessage) (any, error) {
-		if saved == "" && !strings.Contains(string(raw), `"include_reference":true`) {
-			t.Errorf("missing runtime summary or reference request: %s", raw)
+	return func(_ string, raw json.RawMessage) (any, error) {
+		if !strings.Contains(string(raw), `"reference_only":true`) || strings.Contains(string(raw), "include_reference") {
+			t.Errorf("expected a reference-only request: %s", raw)
 		}
 		return map[string]string{"summary": live, "native_session_id": "previous", "transcript_path": "/previous.jsonl"}, nil
 	}

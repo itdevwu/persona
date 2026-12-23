@@ -42,11 +42,12 @@ const (
 	ToolRoleLeader     ToolVisibilityRole = "leader"
 	ToolRoleBackground ToolVisibilityRole = "background"
 	ToolRoleOrdinary   ToolVisibilityRole = "ordinary"
+	ToolRoleRouter     ToolVisibilityRole = "router"
 )
 
 func (r ToolVisibilityRole) Valid() bool {
 	switch r {
-	case ToolRoleMain, ToolRoleLeader, ToolRoleBackground, ToolRoleOrdinary:
+	case ToolRoleMain, ToolRoleLeader, ToolRoleBackground, ToolRoleOrdinary, ToolRoleRouter:
 		return true
 	default:
 		return false
@@ -144,6 +145,13 @@ type MCPToolsQuery struct {
 	// New nodes overwrite both from local state before sending; neither a runtime nor a model tool argument supplies them.
 	ModelSourceKnown   bool   `json:"model_source_known,omitempty"`
 	ModelSourceRoutine string `json:"model_source_routine,omitempty"`
+	// SessionProfile, RouterStartOpID, and RouterPreassignedSession are the node's attestation of its own
+	// router session state. New nodes overwrite all three from local state before sending so neither a
+	// runtime nor a model can forge or strip router isolation, allowing the manager to verify and durably
+	// recover finalID != preassignedID bindings after an outcome-unknown start RPC.
+	SessionProfile           SessionProfile    `json:"session_profile,omitempty"`
+	RouterStartOpID          proto.StartOpID   `json:"router_start_op_id,omitempty"`
+	RouterPreassignedSession wireids.SessionID `json:"router_preassigned_session,omitempty"`
 }
 
 type MCPToolsReply struct {

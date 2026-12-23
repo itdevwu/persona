@@ -13,7 +13,7 @@ import (
 // copy of the root's (named after it), which keeps its own.
 
 // errNoSuchConversation is the 404 to an extension's token for a conversation it is not shown (the root's
-// feed_wire.go).
+// interruptions.go).
 var errNoSuchConversation = i18n.Err("hub-deleted_sessions.unknown")
 
 // roleExtension is an extension's token in the request's role header (the root's handler.go).

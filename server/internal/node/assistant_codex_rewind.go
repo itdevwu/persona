@@ -102,6 +102,7 @@ func (n *Node) rewindCodexAssistant(ctx context.Context, id string, o rewindOpts
 			SupervisionInstructions: st.SupervisionInstructions,
 			SupervisionRole:         st.SupervisionRole,
 			StyleInstructions:       st.StyleInstructions,
+			SystemPrompt:            st.SystemPrompt,
 			Origin:                  st.Origin,
 			OriginKnown:             st.OriginKnown,
 			FollowsSetting:          st.FollowsSetting,

@@ -195,6 +195,37 @@ describe("normalizeMath review cases", () => {
     expect(normalizeMath("Name | Value\n--- | ---\nnorm | $|x|$")).toBe("Name | Value\n--- | ---\nnorm | $\\vert{}x\\vert{}$");
     expect(normalizeMath("| `c` | $|x|$ |\n| --- | --- |")).toBe("| `c` | $\\vert{}x\\vert{}$ |\n| --- | --- |");
   });
+
+  it("keeps escaped brackets inside Markdown links and inline prose tags as literal text (#39750)", async () => {
+    const linkLine =
+      "[\\[WIP\\] SOC Agent Tech Proposal](https://example.com/a) (rev 490), compared against [\\[AI维护\\] Board Collection](https://example.com/b)";
+    expect(normalizeMath(linkLine)).toBe(linkLine);
+    expect(hasMath(normalizeMath(linkLine))).toBe(false);
+
+    // Even math-like operators inside a link label must never be split into a display math block.
+    const mathyLink = "[\\[v1.0+fix\\] Release Notes](https://example.com/rel) and [\\[a=1\\] Ref][r1]";
+    expect(normalizeMath(mathyLink)).toBe(mathyLink);
+    expect(hasMath(normalizeMath(mathyLink))).toBe(false);
+
+    // Tight inline escaped-bracket tags in prose stay literal brackets, while standalone or mathy \[...\] remain display math.
+    const proseTag = "状态：\\[WIP\\]，对照 \\[AI维护\\] 与 \\[1\\] 看板";
+    expect(normalizeMath(proseTag)).toBe(proseTag);
+    expect(hasMath(normalizeMath(proseTag))).toBe(false);
+    expect(normalizeMath("\\[WIP\\] `code`")).toBe("\\[WIP\\] `code`");
+    expect(normalizeMath("\\[E=mc^2\\] 推导")).toBe("$$\nE=mc^2\n$$\n 推导");
+    expect(normalizeMath("\\[x\\]")).toBe("$$\nx\n$$");
+
+    // End-to-end render keeps both links intact with literal brackets and no math nodes.
+    const { renderToStaticMarkup } = await import("react-dom/server");
+    const { createElement } = await import("react");
+    const { Markdown } = await import("./Markdown");
+    const html = renderToStaticMarkup(createElement(Markdown, { text: linkLine }));
+    expect(html).toContain('href="https://example.com/a"');
+    expect(html).toContain("[WIP] SOC Agent Tech Proposal</a>");
+    expect(html).toContain('href="https://example.com/b"');
+    expect(html).toContain("[AI维护] Board Collection</a>");
+    expect(html).not.toContain("data-math-pending");
+  });
 });
 
 describe("linkify", () => {

@@ -9531,6 +9531,9 @@ the current Manager cannot serve the contract.
   `core/media.health-starter` has Health's starter on the trial layout (#36574, Settings › Labs › Health conversations
   and dashboard): `module/health/starter-prompts`, its prompts and the report upload, and `module/health/starter-retry`,
   Retry when the earlier health chats could not be read. Both are `pinned` under the default-off `health_workspace`.
+  `core/tasks.direction-okr` has the direction overview OKR and attribution section in Task Workspace (#39544):
+  `module/task-workspace/direction-okr` defaults to `pinned` under the opt-in `task-workspace` module and can be hidden
+  from Interface Layout.
   `core/agents.launch-bar` has the eight pre-session launch controls on the staged `/agents/new` page (#38552, Settings ›
   Labs › Staged New Agent page): `core/agents.launch-machine`, `core/agents.launch-workspace`,
   `core/agents.launch-empty-start` and `core/agents.launch-recent-setups` default to `pinned`, while

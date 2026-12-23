@@ -565,7 +565,7 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
             excluded_count: 0,
             machines: [],
             auto_machine_id: "mac",
-            hub_fallback: true,
+            hub_fallback: false,
             recommendations: [
               { machine_id: "mac", name: "MacBook", eligible: true, rank: 1, is_hub: true, summary: "14 GiB free RAM" },
             ],
@@ -619,14 +619,12 @@ describe("Staged /agents/new page, quick empty start, and sidebar preset handoff
     await flush();
     expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
 
-    // 2. Hub fallback shows frameless warning text (without Pill badge).
+    // 2. Hub auto-selection stays silent like any other healthy computer (headroom on trigger tooltip).
     dispatchMode = "fallback";
     act(() => root.render(<StagedNewAgentPage open key="fallback" onClose={() => {}} />));
     await flush();
-    const fallbackNotice = q<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
-    expect(fallbackNotice).not.toBeNull();
-    expect(fallbackNotice.className).not.toContain("bg-inset");
-    expect(fallbackNotice.textContent).toContain("14 GiB free RAM");
+    expect(q('[data-testid="new-agent-machine-recommendation"]')).toBeNull();
+    expect(q<HTMLButtonElement>('[data-testid="new-agent-machine-trigger"]')?.title).toContain("14 GiB free RAM");
 
     // 3. No matching machine shows frameless warning text.
     dispatchMode = "none";

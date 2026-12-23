@@ -1,9 +1,13 @@
 package outboundcomposeadapt
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -22,11 +26,15 @@ import (
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devices"
+	"github.com/nwverse/persona/server/internal/extmgr"
 	"github.com/nwverse/persona/server/internal/kb"
+	"github.com/nwverse/persona/server/internal/node/larkgateport"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/visiblewrite"
+	"github.com/nwverse/persona/server/internal/voicelint"
 )
 
 type funcCompleter struct {
@@ -1214,4 +1222,676 @@ func fi2MessageSendDurable(t *testing.T, id, eventID, sendID string) *approvalop
 	}
 	d = d.WithOrigin("m1", "s1").WithIdempotencyToken(sendID + ":" + id)
 	return &d
+}
+
+// FI-5: Controlled document write seam reusing CoreCompose (30s single clock, AudienceDoc,
+// PrepareMarkdown ~ -> – with protected spans and no false breaker hash-mismatch, production
+// nil-completer zero IPC hook fallback, timeout + paid-gen-zero-render breaker, optimistic-lock
+// base_revision 409 conflicts, and all 6 VerifyReadback warning codes + clean 1-step & 2-step).
+func TestFI5ControlledDocWriteCoreComposeTildePrepRevisionConflictAndReadback(t *testing.T) {
+	kbDir := t.TempDir()
+	now := time.Date(2026, 12, 23, 16, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advanceClock := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	sh := newStubHost(t)
+	sh.telemetryDir = kbDir
+	host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeOff}
+
+	mockHook := &hookShadowProvider{id: "legacy-doc-hook", prepareRes: outboundhookwire.PrepareResult{Text: "LEGACY HOOK MUST NEVER RUN"}}
+	hookSrc := &hookShadowSource{}
+	hookSrc.set(mockHook)
+
+	docIntent := outboundcompose.NewOutboundIntent(
+		outboundcompose.NewRecipientProfile(outboundcompose.AudienceDoc, true, 0, visiblewrite.RegisterExecutive, visiblewrite.PrivacyExternalShared, "engineering leadership"),
+		visiblewrite.PurposeReview,
+		outboundcompose.WithIntentContext("Canary Migration Plan", ""),
+		outboundcompose.WithRequestedAction("Approve moving canary traffic from 50% to 100%."),
+		outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+			outboundcompose.NewDisclosableFact("P99 latency stays at 10~20ms with inline `10~20ms` unchanged and ~~legacy~~ strike preserved.", visiblewrite.EpistemicObserved, "metrics"),
+			outboundcompose.NewDisclosableFact("Do not skip rollback rehearsal before cutover.", visiblewrite.EpistemicObserved, "policy"),
+			outboundcompose.NewDisclosableFact("```sh\ncurl https://docs.example.com/~v1/plan\n```", visiblewrite.EpistemicObserved, "snippet"),
+			outboundcompose.NewDisclosableFact("Checklist: Item 1, Item 2, Item 3, Item 4, Item 5.", visiblewrite.EpistemicObserved, "checklist"),
+		}),
+		outboundcompose.WithIntentRefs([]outboundcompose.IntentRef{
+			outboundcompose.NewIntentRef("SPEC-42", "Migration Spec", "https://docs.example.com/~v1/plan", ""),
+		}),
+	)
+
+	// 1. ModeOff: 0 model calls, 0 hook calls, 0 disk writes, ActionReceipt=skipped_mode_off, raw body unchanged.
+	var modeOffCalls atomic.Int32
+	compOff := New(host, WithClock(clock), WithHookProviders(hookSrc), WithCompleter(&funcCompleter{fn: func(context.Context, outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		modeOffCalls.Add(1)
+		return outboundcompose.NewCompletionResponse(`{"text":"unused"}`, false, "m", 10, 5), nil
+	}}))
+	rawOff := "Untouched draft with 10~20ms range."
+	resOff := compOff.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, rawOff,
+		WithDocBriefDocKey("https://team.feishu.cn/docx/doxcnFi5Off"),
+		WithDocBriefIntent(docIntent),
+	))
+	if resOff.Applied() || resOff.FinalDoc() != rawOff || modeOffCalls.Load() != 0 {
+		t.Fatalf("ModeOff failed: applied=%v calls=%d final=%q", resOff.Applied(), modeOffCalls.Load(), resOff.FinalDoc())
+	}
+	if calls, _ := mockHook.counts(); calls != 0 {
+		t.Fatalf("ModeOff invoked hook %d times, want 0", calls)
+	}
+	if entries, err := os.ReadDir(kbDir); err != nil || len(entries) != 0 {
+		t.Fatalf("ModeOff must write 0 files to disk, got %v err=%v", entries, err)
+	}
+	if recOff, ok := compOff.ActionLedger().Get(resOff.ActionID()); !ok || recOff.EligibilityOutcome() != outboundreceipt.EligibilitySkippedModeOff || recOff.ModelCalled() {
+		t.Fatalf("ModeOff ActionReceipt mismatch: ok=%v elig=%s called=%v", ok, recOff.EligibilityOutcome(), recOff.ModelCalled())
+	}
+
+	// 2. Production Completer==nil with mock hook attached (NO WithLegacyHookFallbackForTest):
+	//    0 IPC hook calls, skipped_no_model, explicit intent degrades cleanly with ~ -> – normalization.
+	host.docBriefMode = outboundcompose.ModeEnforce
+	compNoModel := New(host, WithClock(clock), WithHookProviders(hookSrc))
+	resNoModel := compNoModel.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "INTERNAL SCRATCHPAD DO NOT LEAK",
+		WithDocBriefIntent(docIntent),
+	))
+	if calls, _ := mockHook.counts(); calls != 0 {
+		t.Fatalf("production nil completer invoked legacy IPC hook %d times, want 0", calls)
+	}
+	if resNoModel.Applied() || !resNoModel.Degraded() || strings.Contains(resNoModel.FinalDoc(), "INTERNAL SCRATCHPAD") {
+		t.Fatalf("nil-model explicit intent degraded unsafely: applied=%v degraded=%v text=%q", resNoModel.Applied(), resNoModel.Degraded(), resNoModel.FinalDoc())
+	}
+	if !strings.Contains(resNoModel.FinalDoc(), "10–20ms") || !strings.Contains(resNoModel.FinalDoc(), "`10~20ms`") {
+		t.Fatalf("nil-model degraded doc did not apply context-aware PrepareMarkdown: %q", resNoModel.FinalDoc())
+	}
+	if recNM, ok := compNoModel.ActionLedger().Get(resNoModel.ActionID()); !ok || recNM.EligibilityOutcome() != outboundreceipt.EligibilitySkippedNoModel || !recNM.CoveredByPrimitive() {
+		t.Fatalf("nil-model receipt mismatch: ok=%v elig=%s covered=%v", ok, recNM.EligibilityOutcome(), recNM.CoveredByPrimitive())
+	}
+
+	// 3. ModeEnforce via CoreCompose: verifies AudienceDoc, 30s single clock, PrepareMarkdown
+	//    ~ -> – preserving code fences / inline code / URLs / ~~strike~~, ComposedAdopted==true
+	//    (zero false hash-mismatch breaker trip!), and pre_send_warnings propagation.
+	var capturedPrompt string
+	var capturedDeadline time.Duration
+	composedModelText := strings.Join([]string{
+		"## Rollout Summary",
+		"P99 latency stays at 10~20ms with inline `10~20ms` unchanged and ~~legacy~~ strike preserved.",
+		"Do not skip rollback rehearsal before cutover. Spec: https://docs.example.com/~v1/plan",
+		"```sh",
+		"curl https://docs.example.com/~v1/plan",
+		"```",
+		"- Item 1",
+		"- Item 2",
+		"- Item 3",
+		"- Item 4",
+		"- Item 5",
+	}, "\n")
+	rawJSONOut, _ := json.Marshal(map[string]any{
+		"text":              composedModelText,
+		"pre_send_warnings": []string{"Confirm rollback drill owner before 100% cutover."},
+	})
+	docLedger := outboundreceipt.NewActionLedger(
+		outboundreceipt.WithLedgerClock(clock),
+		outboundreceipt.WithBreakerThreshold(5),
+		outboundreceipt.WithBreakerWindow(15*time.Minute),
+		outboundreceipt.WithBreakerCooldown(10*time.Minute),
+	)
+	compEnf := New(host, WithClock(clock), WithActionLedger(docLedger), WithHookProviders(hookSrc), WithCompleter(&funcCompleter{
+		fn: func(ctx context.Context, req outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+			capturedPrompt = req.UserPrompt()
+			if dl, ok := ctx.Deadline(); ok {
+				capturedDeadline = time.Until(dl)
+			}
+			return outboundcompose.NewCompletionResponse(string(rawJSONOut), false, "doc-core-v1", 120, 64), nil
+		},
+	}))
+
+	docURL := "https://team.feishu.cn/docx/doxcnFi5Enf"
+	resEnf := compEnf.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefDocTitle("Canary Migration Plan"),
+		WithDocBriefDocKey(docURL),
+		WithDocBriefBaseRevision("rev-10"),
+		WithDocBriefIntent(docIntent),
+	))
+	if !resEnf.Applied() || !resEnf.Composed() || resEnf.Degraded() {
+		t.Fatalf("ModeEnforce doc compose failed: applied=%v composed=%v degraded=%v outcome=%s guards=%v",
+			resEnf.Applied(), resEnf.Composed(), resEnf.Degraded(), resEnf.Outcome().Kind(), resEnf.Outcome().GuardCodes())
+	}
+	if !strings.Contains(capturedPrompt, `"audience":"doc"`) {
+		t.Fatalf("CoreCompose prompt did not target AudienceDoc: %s", capturedPrompt)
+	}
+	if capturedDeadline < 25*time.Second || capturedDeadline > 31*time.Second {
+		t.Fatalf("single-clock doc deadline = %s, want ~30s", capturedDeadline)
+	}
+	finalDoc := resEnf.FinalDoc()
+	if !strings.Contains(finalDoc, "P99 latency stays at 10–20ms") ||
+		!strings.Contains(finalDoc, "`10~20ms`") ||
+		!strings.Contains(finalDoc, "~~legacy~~") ||
+		!strings.Contains(finalDoc, "https://docs.example.com/~v1/plan") ||
+		!strings.Contains(finalDoc, "```sh\ncurl https://docs.example.com/~v1/plan\n```") {
+		t.Fatalf("PrepareMarkdown context-aware escaping mismatch:\n%s", finalDoc)
+	}
+	recEnf, ok := docLedger.Get(resEnf.ActionID())
+	if !ok || !recEnf.ComposedAdopted() || recEnf.CandidateHash() != outboundreceipt.HashPayload(finalDoc) ||
+		recEnf.RenderedCardHash() != outboundreceipt.HashPayload(finalDoc) ||
+		docLedger.CoverageSnapshot().PaidZeroRenderCount() != 0 {
+		t.Fatalf("tilde normalization caused false hash mismatch or breaker count: ok=%v adopted=%v cand=%q rend=%q zeroRender=%d",
+			ok, recEnf.ComposedAdopted(), recEnf.CandidateHash(), recEnf.RenderedCardHash(), docLedger.CoverageSnapshot().PaidZeroRenderCount())
+	}
+	if ws := resEnf.PreSendWarnings(); len(ws) != 1 || ws[0] != "Confirm rollback drill owner before 100% cutover." {
+		t.Fatalf("pre_send_warnings mismatch: %#v", ws)
+	}
+	if lRec, found := compEnf.DocWriteLedger().Lookup(docURL, "", visiblewrite.PrivacyExternalShared); !found || lRec.Revision() != "rev-10" {
+		t.Fatalf("DocWriteLedger did not record rev-10: found=%v rev=%q", found, lRec.Revision())
+	}
+
+	// 4. Revision conflict checks (local ledger mismatch, explicit base != current, edit missing base_revision):
+	//    HTTP 409 Conflict (doc_brief_revision_conflict), 0 LLM calls, 0 ledger writes, PlatformRefused.
+	var conflictHandler http.HandlerFunc
+	RegisterDocBriefRoute(func(_ string, fn http.HandlerFunc) { conflictHandler = fn }, func() *Component { return compEnf })
+	for _, tc := range []struct {
+		name string
+		req  assistantwire.OutboundDocBriefRequest
+	}{
+		{"explicit_mismatch", assistantwire.OutboundDocBriefRequest{RawBody: "body", BaseRevision: "rev-1", CurrentRevision: "rev-2"}},
+		{"local_ledger_mismatch", assistantwire.OutboundDocBriefRequest{RawBody: "body", DocKey: docURL, BaseRevision: "rev-9"}},
+		{"edit_missing_base", assistantwire.OutboundDocBriefRequest{RawBody: "body", Operation: "partial_edit", CurrentRevision: "rev-10"}},
+	} {
+		t.Run("conflict_"+tc.name, func(t *testing.T) {
+			aid := compEnf.BeginMessageSendIngress()
+			tc.req.ActionID = connectorwire.OutboundEventID(aid)
+			raw, _ := json.Marshal(tc.req)
+			hReq := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(raw))
+			hRec := httptest.NewRecorder()
+			conflictHandler(hRec, hReq)
+			if hRec.Code != http.StatusConflict || !strings.Contains(hRec.Body.String(), assistantwire.CodeDocBriefRevisionConflict) {
+				t.Fatalf("conflict %s status=%d body=%s", tc.name, hRec.Code, hRec.Body.String())
+			}
+			if rConf, ok := docLedger.Get(aid); !ok || rConf.PlatformOutcome() != outboundreceipt.PlatformRefused || rConf.ModelCalled() {
+				t.Fatalf("conflict %s receipt mismatch: ok=%v plat=%s called=%v", tc.name, ok, rConf.PlatformOutcome(), rConf.ModelCalled())
+			}
+		})
+	}
+
+	// 5. VerifyReadback fault injection across ALL 6 warning codes + clean 1-step & 2-step readback.
+	faultCases := []struct {
+		name     string
+		format   string
+		remote   string
+		wantCode assistantwire.DocReadbackWarningCode
+	}{
+		{
+			name:     "unexpected_strikethrough_xml",
+			format:   voicelint.ReadbackFormatXML,
+			remote:   "<doc><h2>Rollout Summary</h2><p>P99 latency <del>old</del> <del>unexpected</del> 10–20ms. Do not skip rollback rehearsal. https://docs.example.com/~v1/plan</p><code lang=\"sh\">curl</code><ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ul></doc>",
+			wantCode: assistantwire.DocReadbackWarningUnexpectedStrikethrough,
+		},
+		{
+			name:     "missing_url",
+			format:   voicelint.ReadbackFormatMarkdown,
+			remote:   strings.ReplaceAll(finalDoc, "https://docs.example.com/~v1/plan", "link-removed"),
+			wantCode: assistantwire.DocReadbackWarningMissingURL,
+		},
+		{
+			name:     "missing_heading",
+			format:   voicelint.ReadbackFormatMarkdown,
+			remote:   strings.ReplaceAll(finalDoc, "## Rollout Summary", "Rollout body"),
+			wantCode: assistantwire.DocReadbackWarningMissingHeading,
+		},
+		{
+			name:     "missing_code_block",
+			format:   voicelint.ReadbackFormatMarkdown,
+			remote:   strings.ReplaceAll(finalDoc, "```sh\ncurl https://docs.example.com/~v1/plan\n```", "curl https://docs.example.com/~v1/plan"),
+			wantCode: assistantwire.DocReadbackWarningMissingCodeBlock,
+		},
+		{
+			name:     "list_item_drop",
+			format:   voicelint.ReadbackFormatMarkdown,
+			remote:   strings.ReplaceAll(finalDoc, "- Item 3\n- Item 4\n- Item 5", ""),
+			wantCode: assistantwire.DocReadbackWarningListItemDrop,
+		},
+		{
+			name:     "missing_negation_anchor",
+			format:   voicelint.ReadbackFormatMarkdown,
+			remote:   strings.ReplaceAll(finalDoc, "Do not skip rollback rehearsal", "Proceed directly with rehearsal"),
+			wantCode: assistantwire.DocReadbackWarningMissingNegationAnchor,
+		},
+	}
+	for _, fc := range faultCases {
+		t.Run("readback_"+fc.name, func(t *testing.T) {
+			rb := compEnf.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+				"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, finalDoc,
+				WithDocBriefActionID(resEnf.ActionID()),
+				WithDocBriefDocTitle("Canary Migration Plan"),
+				WithDocBriefWrittenContent(fc.remote, fc.format),
+			))
+			v := rb.ReadbackVerdict()
+			if v == nil || v.Status != assistantwire.DocReadbackStatusWarned || v.OK {
+				t.Fatalf("expected warned verdict for %s, got %+v", fc.name, v)
+			}
+			found := false
+			for _, w := range v.Warnings {
+				if w.Code == fc.wantCode && w.Count > 0 {
+					found = true
+				}
+				if strings.Contains(w.Detail, "docs.example.com") || strings.Contains(w.Detail, "Rollout") {
+					t.Fatalf("readback warning detail leaked raw prose/URL: %+v", w)
+				}
+			}
+			if !found {
+				t.Fatalf("expected warning code %s in %+v", fc.wantCode, v.Warnings)
+			}
+		})
+	}
+
+	// Clean 2-step readback reusing resEnf.ActionID() settles PlatformSent without re-calling LLM.
+	rbClean2 := compEnf.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, finalDoc,
+		WithDocBriefActionID(resEnf.ActionID()),
+		WithDocBriefDocTitle("Canary Migration Plan"),
+		WithDocBriefWrittenContent(finalDoc, voicelint.ReadbackFormatMarkdown),
+	))
+	if v := rbClean2.ReadbackVerdict(); v == nil || v.Status != assistantwire.DocReadbackStatusPassed || !v.OK || len(v.Warnings) != 0 {
+		t.Fatalf("expected clean 2-step readback passed, got %+v", v)
+	}
+	if rSettled, _ := docLedger.Get(resEnf.ActionID()); rSettled.PlatformOutcome() != outboundreceipt.PlatformSent ||
+		rSettled.ApprovedPayloadHash() != outboundreceipt.HashPayload(finalDoc) ||
+		rSettled.SentPayloadHash() != outboundreceipt.HashPayload(finalDoc) {
+		t.Fatalf("2-step readback did not settle PlatformSent cleanly: %+v", rSettled)
+	}
+
+	// Clean 1-step compose + readback in one call.
+	rbClean1 := compEnf.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefDocTitle("Canary Migration Plan"),
+		WithDocBriefIntent(docIntent),
+		WithDocBriefWrittenContent(finalDoc, voicelint.ReadbackFormatMarkdown),
+	))
+	if !rbClean1.Applied() || rbClean1.ReadbackVerdict() == nil || !rbClean1.ReadbackVerdict().OK {
+		t.Fatalf("1-step compose+readback mismatch: applied=%v verdict=%+v", rbClean1.Applied(), rbClean1.ReadbackVerdict())
+	}
+
+	// 6. Timeout injection (25ms single clock) + 5 paid-gen-zero-render trips BreakerOpen -> 6th burns 0 tokens.
+	canceledCh := make(chan error, 1)
+	timeoutLedger := outboundreceipt.NewActionLedger(
+		outboundreceipt.WithLedgerClock(clock),
+		outboundreceipt.WithBreakerThreshold(5),
+		outboundreceipt.WithBreakerWindow(15*time.Minute),
+		outboundreceipt.WithBreakerCooldown(10*time.Minute),
+	)
+	var failCalls atomic.Int32
+	compTimeout := New(host, WithClock(clock), WithActionLedger(timeoutLedger), WithCompleter(&funcCompleter{
+		fn: func(ctx context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+			n := failCalls.Add(1)
+			if n == 1 {
+				<-ctx.Done()
+				canceledCh <- ctx.Err()
+				return outboundcompose.NewCompletionResponse("", false, "slow-doc", 50, 0), ctx.Err()
+			}
+			// Subsequent 4 calls inject fabricated URL -> airlock rejection (paid-gen-zero-render).
+			return outboundcompose.NewCompletionResponse(`{"text":"See https://fabricated.example.com/nope"}`, false, "bad-doc", 50, 20), nil
+		},
+	}))
+	resTO := compTimeout.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefIntent(docIntent),
+		WithDocBriefDeadline(25*time.Millisecond),
+	))
+	select {
+	case err := <-canceledCh:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded on upstream doc completer, got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("doc timeout did not cancel upstream completer promptly")
+	}
+	if resTO.Applied() || !resTO.Degraded() || !strings.Contains(resTO.FinalDoc(), "10–20ms") {
+		t.Fatalf("timeout degraded doc missing ~ -> – protection: applied=%v degraded=%v doc=%q", resTO.Applied(), resTO.Degraded(), resTO.FinalDoc())
+	}
+	if recTO, _ := timeoutLedger.Get(resTO.ActionID()); recTO.CallOutcome() != outboundreceipt.CallTimeout || recTO.ComposedAdopted() {
+		t.Fatalf("timeout receipt mismatch: call=%s adopted=%v", recTO.CallOutcome(), recTO.ComposedAdopted())
+	}
+
+	for i := range 4 {
+		advanceClock(20 * time.Second)
+		r := compTimeout.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+			"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+			WithDocBriefIntent(docIntent),
+		))
+		if r.Applied() {
+			t.Fatalf("failure %d unexpectedly adopted", i+2)
+		}
+	}
+	if timeoutLedger.CoverageSnapshot().BreakerState() != outboundreceipt.BreakerOpen {
+		t.Fatalf("expected BreakerOpen after 5 doc paid-gen-zero-render calls, got %s", timeoutLedger.CoverageSnapshot().BreakerState())
+	}
+
+	callsBeforeOpen := failCalls.Load()
+	resOpen := compTimeout.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "",
+		WithDocBriefIntent(docIntent),
+	))
+	if failCalls.Load() != callsBeforeOpen {
+		t.Fatalf("6th call while BreakerOpen burned %d model calls, want 0", failCalls.Load()-callsBeforeOpen)
+	}
+	if resOpen.Applied() || !resOpen.Degraded() || !strings.Contains(resOpen.FinalDoc(), "10–20ms") {
+		t.Fatalf("breaker-open degraded doc mismatch: %q", resOpen.FinalDoc())
+	}
+	if recOpen, _ := timeoutLedger.Get(resOpen.ActionID()); recOpen.ModelCalled() || recOpen.EligibilityOutcome() != outboundreceipt.EligibilitySkippedBreakerOpen {
+		t.Fatalf("breaker-open receipt mismatch: called=%v elig=%s", recOpen.ModelCalled(), recOpen.EligibilityOutcome())
+	}
+}
+
+type fi6Devices struct{}
+
+func (fi6Devices) Has(id string) bool { return id == "box" }
+func (fi6Devices) CallNode(context.Context, string, string, json.RawMessage) (json.RawMessage, error) {
+	return nil, nil
+}
+func (fi6Devices) Views() []devices.View {
+	return []devices.View{{ID: "box", Name: "box", Online: true, Reachable: true}}
+}
+
+type fi6SentStore struct {
+	mu   sync.Mutex
+	rows []db.SentAsUser
+}
+
+func (s *fi6SentStore) Setting(context.Context, string, any) (bool, error) { return false, nil }
+func (s *fi6SentStore) PutSetting(context.Context, string, any) error      { return nil }
+func (s *fi6SentStore) RecordSentAsUser(_ context.Context, row db.SentAsUser) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rows = append(s.rows, row)
+	return int64(len(s.rows)), nil
+}
+func (s *fi6SentStore) SentAsUsers(context.Context, int64, int, string) ([]db.SentAsUser, int64, error) {
+	return nil, 0, nil
+}
+func (s *fi6SentStore) PruneSentAsUser(context.Context, time.Time) (int64, error) { return 0, nil }
+func (s *fi6SentStore) count() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.rows)
+}
+
+// FI-6: Full Bash lark-cli bypass chain (larkgateport.PostToolLarkWriteEvents -> extmgr.RecordNodeSent
+// -> outboundcomposeadapt.RecordNodeDocWriteWithHook -> ActionLedger.CoverageSnapshot) proves all 7
+// bypass shapes are audited with zero PII, 0 sent_as_user rows, 0 ModeOff disk writes, fail-closed
+// action_id channel verification, and honest universal denominator math (CoverageRatio == 0.4).
+func TestFI6BashLarkCLIBypassAuditGapAndActionReceiptUniversalDenominator(t *testing.T) {
+	sentStore := &fi6SentStore{}
+	extMgr := extmgr.New(extmgr.Options{
+		Dir:     t.TempDir(),
+		Config:  &extmgr.Config{},
+		Store:   sentStore,
+		Devices: fi6Devices{},
+	})
+
+	runThroughChain := func(t *testing.T, comp *Component, mode outboundcompose.Mode, cmd, resp string) ([]proto.LarkSent, bool) {
+		t.Helper()
+		inJSON, _ := json.Marshal(map[string]string{"command": cmd})
+		events, noRef := larkgateport.PostToolLarkWriteEvents("Bash", inJSON, []byte(resp), "sess-fi6")
+		for _, ev := range events {
+			if ev.Text != "" || ev.MessageRef != "" {
+				t.Fatalf("event leaked raw text or message_ref: %+v", ev)
+			}
+			raw, err := json.Marshal(ev)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := extMgr.RecordNodeSent(context.Background(), "box", raw); err != nil {
+				t.Fatalf("extmgr.RecordNodeSent rejected valid observe event (%s %s): %v", ev.Method, ev.Path, err)
+			}
+			comp.RecordNodeDocWriteWithHook(context.Background(), raw, mode)
+		}
+		return events, noRef
+	}
+
+	// Part 1: Verify all 7 direct Bash lark-cli bypass shapes through the full chain (including ModeOff -> 0 disk writes!).
+	kbDirAll := t.TempDir()
+	shAll := newStubHost(t)
+	shAll.telemetryDir = kbDirAll
+	compAll := New(&docBriefStubHost{stubHost: shAll, docBriefMode: outboundcompose.ModeOff})
+
+	bypassCmds := []struct {
+		name      string
+		cmd       string
+		resp      string
+		wantNoRef bool
+	}{
+		{"docs_create_with_ref", `lark-cli docs +create --title 'Spec'`, `{"exit_code":0,"stdout":"{\"document_id\":\"doxcnFi6_1\"}"}`, false},
+		{"docs_create_without_ref", `lark-cli docs +create --title 'SpecNoRef'`, `{"exit_code":0,"stdout":"done"}`, true},
+		{"docs_update", `lark-cli docs +update --doc doxcnFi6_2 --markdown 'SECRET_DOC_BODY'`, `{"exit_code":0}`, false},
+		{"docs_block_replace", `lark-cli docs +block-replace --doc doxcnFi6_3 --block-id blk_1`, `{"exit_code":0}`, false},
+		{"im_messages_send", `lark-cli im +messages-send --receive-id oc_secretchat --receive-id-type chat_id --text 'SECRET_IM_MSG'`, `{"exit_code":0,"stdout":"{\"data\":{\"message_id\":\"om_secret1\"}}"}`, false},
+		{"im_messages_reply", `lark-cli im +messages-reply --message-id om_secret2 --text 'SECRET_REPLY_MSG'`, `{"exit_code":0}`, false},
+		{"api_post_docx", `lark-cli api POST /open-apis/docx/v1/documents/doxcnFi6_4/blocks/blk_2/children -d '{}'`, `{"exit_code":0}`, false},
+		{"api_post_im", `lark-cli api POST "/open-apis/im/v1/messages?receive_id_type=chat_id" -d '{"receive_id":"oc_secretchat","content":"SECRET_API_MSG"}'`, `{"exit_code":0}`, false},
+	}
+	for _, bc := range bypassCmds {
+		events, noRef := runThroughChain(t, compAll, outboundcompose.ModeOff, bc.cmd, bc.resp)
+		if len(events) != 1 || noRef != bc.wantNoRef {
+			t.Fatalf("%s: len(events)=%d noRef=%v (want 1, %v)", bc.name, len(events), noRef, bc.wantNoRef)
+		}
+		rawEv, _ := json.Marshal(events[0])
+		for _, forbidden := range []string{"SECRET_DOC_BODY", "SECRET_IM_MSG", "SECRET_REPLY_MSG", "SECRET_API_MSG", "oc_secretchat", "om_secret1", "om_secret2"} {
+			if strings.Contains(string(rawEv), forbidden) {
+				t.Fatalf("%s leaked %q into wire event: %s", bc.name, forbidden, string(rawEv))
+			}
+		}
+	}
+	snapAll := compAll.ActionLedger().CoverageSnapshot()
+	if snapAll.UncoveredBypassCount() != len(bypassCmds) || snapAll.TotalEligibleExternal() != len(bypassCmds) || snapAll.CoverageRatio() != 0 {
+		t.Fatalf("all-bypass snapshot mismatch: %+v ratio=%v", snapAll, snapAll.CoverageRatio())
+	}
+	if sentStore.count() != 0 {
+		t.Fatalf("observe-only bypass events inserted %d sent_as_user rows, want 0", sentStore.count())
+	}
+	if entries, err := os.ReadDir(kbDirAll); err != nil || len(entries) != 0 {
+		t.Fatalf("ModeOff bypass auditing must write 0 files to disk, got %v err=%v", entries, err)
+	}
+
+	// Confirm non-anonymous / non-lark-cli IM observe report is STILL rejected by extmgr.
+	badObs, _ := json.Marshal(proto.LarkSent{
+		Command:    "ex",
+		Method:     http.MethodPost,
+		Path:       "/conversations/c1/messages",
+		Text:       "hello",
+		LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+	})
+	if _, err := extMgr.RecordNodeSent(context.Background(), "box", badObs); err == nil {
+		t.Fatal("extmgr must still reject non-anonymous ex /conversations/c1/messages observe report")
+	}
+
+	// Confirm read-only, --dry-run, non-zero exit, blocks/convert, and reactions emit 0 false positives.
+	for _, quiet := range []struct{ cmd, resp string }{
+		{`lark-cli docs +fetch --doc doxcn1`, `{"exit_code":0}`},
+		{`lark-cli im +messages-send --dry-run --chat-id oc_1 --text hi`, `{"exit_code":0}`},
+		{`lark-cli im +messages-send --chat-id oc_1 --text hi`, `{"exit_code":1}`},
+		{`lark-cli api POST /open-apis/docx/v1/documents/blocks/convert -d '{}'`, `{"exit_code":0}`},
+		{`lark-cli api POST /open-apis/im/v1/messages/om_1/reactions -d '{}'`, `{"exit_code":0}`},
+	} {
+		if events, _ := runThroughChain(t, compAll, outboundcompose.ModeOff, quiet.cmd, quiet.resp); len(events) != 0 {
+			t.Fatalf("quiet command %q emitted false positive: %+v", quiet.cmd, events)
+		}
+	}
+	if compAll.ActionLedger().CoverageSnapshot().UncoveredBypassCount() != len(bypassCmds) {
+		t.Fatalf("quiet commands inflated uncovered bypass count: got %d, want %d", compAll.ActionLedger().CoverageSnapshot().UncoveredBypassCount(), len(bypassCmds))
+	}
+
+	// Part 2: Exact universal denominator math — 2 covered (1 doc + 1 im, valid PERSONA_OUTBOUND_ACTION_ID
+	// settles PlatformSent) + 3 uncovered Bash bypasses (no id, forged id, cross-channel id in ModeOff)
+	// => TotalEligibleExternal == 5, CoveredCount == 2, UncoveredBypassCount == 3, CoverageRatio() == 0.4!
+	kbDirMath := t.TempDir()
+	shMath := newStubHost(t)
+	shMath.telemetryDir = kbDirMath
+	hostMath := &docBriefStubHost{stubHost: shMath, docBriefMode: outboundcompose.ModeEnforce}
+	compMath := New(hostMath, WithCompleter(&funcCompleter{
+		fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+			return outboundcompose.NewCompletionResponse(`{"text":"Rollout update ready for review."}`, false, "core-v1", 40, 15), nil
+		},
+	}))
+
+	// Covered #1: Doc composed via Core primitive, then written via lark-cli carrying PERSONA_OUTBOUND_ACTION_ID.
+	docIntent := outboundcompose.NewOutboundIntent(
+		outboundcompose.NewRecipientProfile(outboundcompose.AudienceDoc, true, 0, visiblewrite.RegisterExecutive, visiblewrite.PrivacyExternalShared, ""),
+		visiblewrite.PurposeInform,
+		outboundcompose.WithDisclosableFacts([]outboundcompose.DisclosableFact{
+			outboundcompose.NewDisclosableFact("Rollout update ready for review.", visiblewrite.EpistemicObserved, "status"),
+		}),
+	)
+	coveredDocRes := compMath.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeInform, outboundcompose.DocOpNew, "",
+		WithDocBriefIntent(docIntent),
+	))
+	coveredDocID := coveredDocRes.ActionID()
+	runThroughChain(t, compMath, outboundcompose.ModeOff,
+		`PERSONA_OUTBOUND_ACTION_ID=`+coveredDocID+` lark-cli docs +create --title 'Covered Doc'`,
+		`{"exit_code":0,"stdout":"{\"document_id\":\"doxcnCovDoc\"}"}`,
+	)
+	if recDoc, ok := compMath.ActionLedger().Get(coveredDocID); !ok || !recDoc.CoveredByPrimitive() || recDoc.PlatformOutcome() != outboundreceipt.PlatformSent {
+		t.Fatalf("covered doc receipt did not settle PlatformSent via PERSONA_OUTBOUND_ACTION_ID: ok=%v covered=%v plat=%s", ok, recDoc.CoveredByPrimitive(), recDoc.PlatformOutcome())
+	}
+
+	// Covered #2: IM composed via Core primitive, then sent via lark-cli carrying matching IM PERSONA_OUTBOUND_ACTION_ID.
+	coveredIMID := compMath.BeginMessageSendIngress()
+	compMath.ActionLedger().UpdateEligibility(coveredIMID, "larkcli", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+	runThroughChain(t, compMath, outboundcompose.ModeOff,
+		`PERSONA_OUTBOUND_ACTION_ID=`+coveredIMID+` lark-cli im +messages-send --chat-id oc_team --text 'hi'`,
+		`{"exit_code":0}`,
+	)
+	if recIM, ok := compMath.ActionLedger().Get(coveredIMID); !ok || !recIM.CoveredByPrimitive() || recIM.PlatformOutcome() != outboundreceipt.PlatformSent {
+		t.Fatalf("covered IM receipt did not settle PlatformSent via PERSONA_OUTBOUND_ACTION_ID: ok=%v covered=%v plat=%s", ok, recIM.CoveredByPrimitive(), recIM.PlatformOutcome())
+	}
+
+	// Uncovered #1: No PERSONA_OUTBOUND_ACTION_ID (in ModeOff).
+	runThroughChain(t, compMath, outboundcompose.ModeOff,
+		`lark-cli im +messages-send --chat-id oc_bypass --text 'direct bypass'`,
+		`{"exit_code":0}`,
+	)
+	// Uncovered #2: Syntactically valid but unknown/forged PERSONA_OUTBOUND_ACTION_ID (not in ActionLedger).
+	runThroughChain(t, compMath, outboundcompose.ModeOff,
+		`PERSONA_OUTBOUND_ACTION_ID=obe_deadbeefdeadbeefdeadbeefdeadbeef lark-cli docs +update --doc doxcnForge`,
+		`{"exit_code":0}`,
+	)
+	// Uncovered #3: Cross-channel reuse (passing covered DOC action_id to an IM send -> MUST fail closed!).
+	runThroughChain(t, compMath, outboundcompose.ModeOff,
+		`PERSONA_OUTBOUND_ACTION_ID=`+coveredDocID+` lark-cli im +messages-reply --message-id om_cross --text 'cross'`,
+		`{"exit_code":0}`,
+	)
+
+	snap := compMath.ActionLedger().CoverageSnapshot()
+	if snap.TotalEligibleExternal() != 5 || snap.CoveredCount() != 2 || snap.UncoveredBypassCount() != 3 || snap.CoverageRatio() != 0.4 {
+		t.Fatalf("universal denominator mismatch: total=%d covered=%d bypass=%d ratio=%v (want 5, 2, 3, 0.4)",
+			snap.TotalEligibleExternal(), snap.CoveredCount(), snap.UncoveredBypassCount(), snap.CoverageRatio())
+	}
+	if sentStore.count() != 0 {
+		t.Fatalf("expected 0 sent_as_user rows across entire FI-6 run, got %d", sentStore.count())
+	}
+	if entries, err := os.ReadDir(kbDirMath); err != nil || len(entries) != 0 {
+		t.Fatalf("ModeOff bypass audit in compMath wrote unexpected disk files: %v err=%v", entries, err)
+	}
+
+	// Part 3: Pass-1 adversarial hardening — action_id replay spoofing, declined/withdrawn receipt
+	// hijack, non-Lark IM channel rejection, concurrent TOCTOU double-claim, and expanded CLI shapes.
+	t.Run("pass1_replay_declined_slack_concurrent_and_expanded_cli", func(t *testing.T) {
+		shHard := newStubHost(t)
+		shHard.telemetryDir = t.TempDir()
+		compHard := New(&docBriefStubHost{stubHost: shHard, docBriefMode: outboundcompose.ModeOff})
+
+		// 3a. Replay: first IM observe claims coveredIM; second replay MUST count as uncovered_bypass!
+		covIM := compHard.BeginMessageSendIngress()
+		compHard.ActionLedger().UpdateEligibility(covIM, "larkcli", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+		runThroughChain(t, compHard, outboundcompose.ModeOff,
+			`PERSONA_OUTBOUND_ACTION_ID=`+covIM+` lark-cli im +messages-send --chat-id oc_1 --text first`,
+			`{"exit_code":0}`,
+		)
+		runThroughChain(t, compHard, outboundcompose.ModeOff,
+			`PERSONA_OUTBOUND_ACTION_ID=`+covIM+` lark-cli im +messages-send --chat-id oc_2 --text replay`,
+			`{"exit_code":0}`,
+		)
+		if got := compHard.ActionLedger().CoverageSnapshot().UncoveredBypassCount(); got != 1 {
+			t.Fatalf("replayed IM action_id must record 1 uncovered_bypass, got %d", got)
+		}
+
+		// 3b. Declined receipt cannot be hijacked by Bash CLI.
+		declinedIM := compHard.BeginMessageSendIngress()
+		compHard.ActionLedger().UpdateEligibility(declinedIM, "larkcli", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+		compHard.ActionLedger().RecordUserResolution(declinedIM, outboundreceipt.ResolutionDeclined, "")
+		runThroughChain(t, compHard, outboundcompose.ModeOff,
+			`PERSONA_OUTBOUND_ACTION_ID=`+declinedIM+` lark-cli im +messages-reply --message-id om_1 --text hijack`,
+			`{"exit_code":0}`,
+		)
+		if got := compHard.ActionLedger().CoverageSnapshot().UncoveredBypassCount(); got != 2 {
+			t.Fatalf("declined IM receipt hijack must record uncovered_bypass (want 2), got %d", got)
+		}
+
+		// 3c. Non-Lark IM channel (slack) receipt cannot cover lark-cli IM bypass.
+		slackID := compHard.BeginMessageSendIngress()
+		compHard.ActionLedger().UpdateEligibility(slackID, "slack", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+		runThroughChain(t, compHard, outboundcompose.ModeOff,
+			`PERSONA_OUTBOUND_ACTION_ID=`+slackID+` lark-cli im +messages-edit --message-id om_1 --text edit`,
+			`{"exit_code":0}`,
+		)
+		if got := compHard.ActionLedger().CoverageSnapshot().UncoveredBypassCount(); got != 3 {
+			t.Fatalf("slack receipt must not cover lark-cli IM bypass (want 3), got %d", got)
+		}
+
+		// 3d. Concurrent TOCTOU double-claim race: 8 goroutines racing on the same covered IM action_id
+		//     produce strictly 1 covered claim and 7 uncovered bypasses!
+		raceIM := compHard.BeginMessageSendIngress()
+		compHard.ActionLedger().UpdateEligibility(raceIM, "larkcli", "main", outboundreceipt.AudienceExternalHuman, true, outboundreceipt.EligibilityEligible)
+		raceEv, _ := json.Marshal(proto.LarkSent{
+			Command:          "lark-cli",
+			Method:           http.MethodPut,
+			Path:             "/open-apis/im/v1/messages/_",
+			OutboundActionID: proto.OutboundActionID(raceIM),
+			LetThrough:       proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+		})
+		const racers = 8
+		start := make(chan struct{})
+		var recordedBypasses atomic.Int32
+		var wg sync.WaitGroup
+		wg.Add(racers)
+		for range racers {
+			go func() {
+				defer wg.Done()
+				<-start
+				if rec, _ := compHard.RecordNodeWriteBypassAudit(raceEv); rec {
+					recordedBypasses.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		if got := recordedBypasses.Load(); got != racers-1 {
+			t.Fatalf("concurrent double-claim recorded %d bypasses, want %d", got, racers-1)
+		}
+
+		// 3e. Expanded CLI bypass shapes through full chain: sh -c, dynamic $MSG_ID, PUT edit, native im messages.
+		expandedCmds := []string{
+			`sh -c 'lark-cli api PUT /open-apis/im/v1/messages/$MSG_ID -d"{\"content\":\"hi\"}"'`,
+			`bash -lc 'env FOO="$BAR" lark-cli im messages create --chat-id oc_1'`,
+			`timeout -s TERM 10s lark-cli im messages patch --message-id om_1`,
+			`lark-cli -- im messages forward --message-id om_1`,
+			`lark-cli im +messages-edit --message-id om_1 --text updated`,
+		}
+		beforeExp := compHard.ActionLedger().CoverageSnapshot().UncoveredBypassCount()
+		for _, cmd := range expandedCmds {
+			evs, _ := runThroughChain(t, compHard, outboundcompose.ModeOff, cmd, `{"exit_code":0}`)
+			if len(evs) != 1 {
+				t.Fatalf("expanded bypass %q emitted %d events, want 1", cmd, len(evs))
+			}
+		}
+		if got := compHard.ActionLedger().CoverageSnapshot().UncoveredBypassCount(); got != beforeExp+len(expandedCmds) {
+			t.Fatalf("expanded bypasses count = %d, want %d", got, beforeExp+len(expandedCmds))
+		}
+	})
 }

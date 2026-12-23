@@ -15,7 +15,7 @@ import (
 func TestRoundStampCacheHitAndImmediateInvalidation(t *testing.T) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	todos, sessions, interactions := buildBenchFixture(t, now)
-	rows := trayRowsJSON(t, todos)
+	rows := trayRowsSlice(todos)
 
 	var tl Teller
 	in := assistantwire.TrayInput{
@@ -124,7 +124,7 @@ func TestRoundStampCacheHitAndImmediateInvalidation(t *testing.T) {
 		}},
 	}
 	todos = append(todos, newTodo)
-	rows2 := trayRowsJSON(t, todos)
+	rows2 := trayRowsSlice(todos)
 	in.Now = now.Add(500 * time.Millisecond)
 	genEvents := tl.Round(2, rows2, nil, in, sessions, time.UTC)
 	var sawFresh bool
@@ -171,7 +171,7 @@ func TestRoundStampZoneHandling(t *testing.T) {
 		UpdatedAt: now.Add(-72 * time.Hour),
 		DueDate:   "2026-12-16",
 	}}
-	rows := trayRowsJSON(t, todos)
+	rows := trayRowsSlice(todos)
 	in := assistantwire.TrayInput{Main: "main-chat", Now: now}
 	var tl Teller
 
@@ -219,7 +219,7 @@ func TestTellerLiveConversationCacheUsesWallClock(t *testing.T) {
 		UpdatedAt: doneAt,
 		DoneAt:    doneAt,
 	}}
-	rows := trayRowsJSON(t, todos)
+	rows := trayRowsSlice(todos)
 	var tl Teller
 	tl.Round(1, rows, nil, assistantwire.TrayInput{Main: "main-chat", Now: now}, nil, time.UTC)
 	if tl.liveConvAt != tl.liveConvAt.Round(0) {
@@ -275,7 +275,7 @@ func TestTellerConcurrentRoundOfAndRunningOf(t *testing.T) {
 			Agents:    []assistantwire.TrayAgent{{MachineID: wireids.MachineID(sess.MachineID), SessionID: wireids.SessionID(sess.SessionID)}},
 		})
 	}
-	rows1 := trayRowsJSON(t, baseTodos)
+	rows1 := trayRowsSlice(baseTodos)
 	todos2 := append(append([]assistantwire.TrayTodo(nil), baseTodos...), assistantwire.TrayTodo{
 		ID:        "live_extra",
 		Title:     "Extra live task",
@@ -284,7 +284,7 @@ func TestTellerConcurrentRoundOfAndRunningOf(t *testing.T) {
 		UpdatedAt: now,
 		Agents:    []assistantwire.TrayAgent{{MachineID: "host-00", SessionID: "sess-00"}},
 	})
-	rows2 := trayRowsJSON(t, todos2)
+	rows2 := trayRowsSlice(todos2)
 
 	var tl Teller
 	in := assistantwire.TrayInput{Main: "main-chat", Now: now}

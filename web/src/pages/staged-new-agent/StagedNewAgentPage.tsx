@@ -1596,7 +1596,6 @@ export function StagedNewAgentPage({
       autoMachine={autoMachine}
       showAutoChoice={showAutoChoice}
       autoTargetName={autoTargetName}
-      hubFallback={Boolean(dispatchData?.hub_fallback)}
       selectedRec={selectedRec}
       headroomSummary={showAutoChoice && autoMachine ? activeAutoSummary : selectedRecSummary}
       workspaceLocked={workspaceLocked}
@@ -2176,7 +2175,6 @@ export function StagedNewAgentPage({
               autoTargetId={autoTargetId}
               autoTargetName={autoTargetName}
               mid={mid}
-              activeAutoSummary={activeAutoSummary}
               selectedRec={selectedRec}
               selectedRecSummary={selectedRecSummary}
               workspaceLocked={workspaceLocked}

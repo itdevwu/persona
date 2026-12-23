@@ -39,6 +39,7 @@
     <string name="assistant_clear_context_failed">没能清理上下文：%1$s</string>
     <string name="assistant_archive">归档</string>
     <string name="assistant_archived">已归档</string>
+    <string name="assistant_archive_undo">撤销</string>
     <string name="assistant_copy_session_id">复制会话 ID</string>
     <string name="assistant_new_main_title">新建主对话？</string>
     <string name="assistant_new_main_text">当前的主对话会归档，改名为「旧主对话 · 至 %1$s」，以后仍能找到。发出的下一条消息会开始新的主对话。</string>

@@ -251,7 +251,7 @@ func (s *Service) supervisors(ctx context.Context) supervisionstore.Directory {
 		_, _, external, err := s.externalAgentOriginOf(ctx, "", id)
 		source, _, _, _, _, sourceErr := s.conversationOriginOf(ctx, "", id)
 		return guest || origin == OriginInbox || external || err != nil || sourceErr != nil ||
-			supervisionstore.RestrictedOrigin(source) || s.activeTodoOf(cfg.MachineID, id) != ""
+			supervisionstore.RestrictedOrigin(source) || s.activeTodoOf(cfg.MachineID, id) != "" || isRouterSessionRestricted(ctx, s, id)
 	}).Shared(&s.directions.seats, cfg.Leaders, func(ctx context.Context, add func(string, string, string)) {
 		for _, e := range s.tracks(ctx) {
 			if !e.Archived {

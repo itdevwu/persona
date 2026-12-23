@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/foldadapt"
 	"github.com/nwverse/persona/server/internal/assistant/hometerm"
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
@@ -200,7 +201,7 @@ func (s *Service) sessionMCPToolsVisible(ctx context.Context, machine, session s
 		return exttools.GuestTools(s.larkModule().HandoffTools(), allowed), nil
 	}
 	if key, dm, err := larkxDMGuestOf(s, ctx, machine, session); guest && err == nil && dm {
-		return exttools.GuestTools((&s.guests.dm).WorkspaceTools(ctx, key, session), allowed), nil
+		return exttools.GuestTools(larkxComponent(s).WorkspaceTools(ctx, key, session), allowed), nil
 	}
 	// A group guest lists the reply tool, owner-listed connector tools, and (when scoped) read-only KB tools.
 	if key, group, err := s.groupGuestOf(ctx, machine, session); guest && err == nil && group {
@@ -728,4 +729,129 @@ func (s *Service) toolLanguage(ctx context.Context) string {
 		return ""
 	}
 	return string(s.lang(ctx))
+}
+
+// The external sources' side of the root package (#7891, internal/assistant/externalsources): the component on a
+// Service and the names the rest of the package reads it by. The component holds no state of its own, so a Service
+// makes it at each use, a Service a test builds as a literal too, and keeps no field for it.
+
+func (s *Service) externalSources() *externalsources.Component {
+	return assembly.NewExternalSources(s, s, assembly.ExternalSourcesPorts{
+		AuditFleetAutonomy:            s.auditFleetAutonomy,
+		CardWait:                      func() time.Duration { return settingCardWait },
+		Direction:                     s.externalSourceDirection,
+		DispatchScheduleGuard:         s.dispatchScheduleGuard,
+		EnsureTodosLoaded:             s.ensureTodosLoaded,
+		InternalFleetAutonomyCallerOK: s.internalFleetAutonomyCallerOK,
+		IsGuest:                       s.isGuest,
+		IsPageRoutineConversation:     s.isPageRoutineConversation,
+		KnownSpace:                    s.knownSpace,
+		SavedLeaders:                  s.externalSourceLeaders,
+		MainOn:                        s.externalSourceMainOn,
+		OwnerTurnTexts: func(ctx context.Context, machine, session string) ([]string, bool) {
+			return s.schedule().VerifiedOwnerTurnTexts(ctx, machine, session)
+		},
+		TodoTitle:        s.externalSourceTodoTitle,
+		TodosChanged:     s.todosChanged,
+		ToolsNamed:       s.externalSourceToolsNamed,
+		TrackTitle:       s.externalSourceTrackTitle,
+		WaitPreparedCard: s.waitPreparedCard,
+		WatchesChanged:   s.broadcastWatchesChanged,
+	}).WithSendFactNotifier(s.approvalDurable().NotifySentRow).
+		WithLeaderCaller(s.externalSourceLeaderCaller)
+}
+
+func (s *Service) externalSourceLeaderCaller(ctx context.Context, machine, session string) bool {
+	role, ok := s.toolVisibilityRole(ctx, machine, session)
+	if !ok || role != assistantwire.ToolRoleLeader {
+		return false
+	}
+	seat, _ := s.activeSupervisor(ctx, session)
+	return !seat.IsSpace()
+}
+
+const (
+	externalSourcesReadTool  = externalsources.ReadTool
+	externalSourcesWriteTool = externalsources.WriteTool
+	watchSourceTool          = externalsources.WatchTool
+)
+
+type (
+	externalSourceStore = externalsources.SourceStore
+	externalWatchStore  = externalsources.WatchStore
+)
+
+// externalSourceToolCaller says whether the external source tools serve this conversation
+// (externalsources.Component.ToolCaller).
+func (s *Service) externalSourceToolCaller(ctx context.Context, machine, session string) bool {
+	return s.externalSources().ToolCaller(ctx, machine, session)
+}
+
+// externalSourceTools are the external source tools this conversation gets (externalsources.Component.SourceTools).
+func (s *Service) externalSourceTools(ctx context.Context, machine, session string) []proto.Tool {
+	return s.externalSources().SourceTools(ctx, machine, session)
+}
+
+// externalWatchTools are the watch_source tool, when this conversation gets it (externalsources.Component.WatchTools).
+func (s *Service) externalWatchTools(ctx context.Context, machine, session string) []proto.Tool {
+	return s.externalSources().WatchTools(ctx, machine, session)
+}
+
+// externalDirectionExists says whether direction id exists (externalsources.Component.DirectionExists).
+func (s *Service) externalDirectionExists(ctx context.Context, id assistantwire.ExternalTargetID) (bool, error) {
+	return s.externalSources().DirectionExists(ctx, id)
+}
+
+// broadcastWatchesChanged tells the apps that the watch rules changed.
+func (s *Service) broadcastWatchesChanged(ctx context.Context) {
+	s.broadcastEvent(ctx, assistantwire.ExternalWatchesChangedEvent{Type: assistantwire.EventExternalWatchesChanged})
+}
+
+// externalSourceDirection reads the direction book (directions.go) under its lock.
+func (s *Service) externalSourceDirection(ctx context.Context, id string) (name string, exists, loaded bool) {
+	book := &s.directions
+	book.mu.Lock()
+	defer book.mu.Unlock()
+	if !s.directionsLocked(ctx) {
+		return "", false, false
+	}
+	d := book.m[id]
+	if d == nil {
+		return "", false, true
+	}
+	return d.Name, true, true
+}
+
+// externalSourceLeaders are the saved settings' Leaders, read through the task-workspace projection that already
+// counts them.
+func (s *Service) externalSourceLeaders(ctx context.Context) ([]string, bool) {
+	saved, ok := s.savedSettings(ctx)
+	if !ok {
+		return nil, false
+	}
+	_, leaders := saved.hasTaskWorkspaceSettings()
+	return leaders, true
+}
+
+// externalSourceMainOn compares with the saved settings' Main and the machine their route runs it on.
+func (s *Service) externalSourceMainOn(ctx context.Context, machine string, session string) bool {
+	saved, ok := s.savedSettings(ctx)
+	return ok && saved.Main == session && s.sameMachine(machine, s.effective(ctx, saved).mainRouteMachine())
+}
+
+// externalSourceTodoTitle is the title of the to-do as it is now (Service.todoNow).
+func (s *Service) externalSourceTodoTitle(id string) (string, bool) {
+	t, ok := s.todoNow(id)
+	return t.Title, ok
+}
+
+// externalSourceToolsNamed are the tools as prompts/mcp has them (toolsNamed), localized in the tool language.
+func (s *Service) externalSourceToolsNamed(ctx context.Context, names ...string) []proto.Tool {
+	return localizedMCPTools(toolsNamed(names), s.toolLanguage(ctx))
+}
+
+// externalSourceTrackTitle is the registered track's title (Service.trackEntryOf).
+func (s *Service) externalSourceTrackTitle(ctx context.Context, slug string) (string, bool) {
+	entry, ok := s.trackEntryOf(ctx, slug)
+	return entry.Title, ok
 }

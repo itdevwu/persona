@@ -192,7 +192,7 @@ func TestLogicalHandoffIncludesToolOutcomesAndPreviousExecution(t *testing.T) {
 }
 
 func TestForwardLogicalHandoffAcrossMachines(t *testing.T) {
-	prev := json.RawMessage(`{"summary":"Earlier work","transcript_path":"/example/session.jsonl","prepared_supervision":"keep"}`)
+	prev := json.RawMessage(`{"summary":"Earlier work","transcript_path":"/example/session.jsonl","older":[{"native_session_id":"prior","transcript_path":"/example/prior.jsonl"},{"native_session_id":"old","transcript_path":"/example/old.jsonl"}],"prepared_supervision":"keep"}`)
 	for _, target := range []string{"local", "other"} {
 		raw, err := ForwardHandoff(prev, "local", target)
 		var got struct {
@@ -200,7 +200,9 @@ func TestForwardLogicalHandoffAcrossMachines(t *testing.T) {
 			TranscriptPath      string `json:"transcript_path"`
 			PreparedSupervision string `json:"prepared_supervision"`
 		}
-		if err != nil || json.Unmarshal(raw, &got) != nil || got.Summary != "Earlier work" || got.PreparedSupervision != "keep" || (got.TranscriptPath != "") != (target == "local") {
+		if err != nil || json.Unmarshal(raw, &got) != nil || got.Summary != "Earlier work" || got.PreparedSupervision != "keep" || (got.TranscriptPath != "") != (target == "local") ||
+			!strings.Contains(string(raw), "prior") || !strings.Contains(string(raw), "old") ||
+			strings.Count(string(raw), "transcript_path") != map[string]int{"local": 3, "other": 0}[target] {
 			t.Fatalf("forward to %s: %s, %v", target, raw, err)
 		}
 	}

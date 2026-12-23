@@ -1910,6 +1910,33 @@ export const WORKBENCH_REGIONS: readonly WorkbenchRegionDef[] = [
     ],
   },
   {
+    id: "core/tasks.direction-okr",
+    domain: "workspace",
+    scene: "tasks",
+    containerKind: "ordered_pinned",
+    owner: "ui_placements",
+    titleKey: "settings-ui-layout.slot_tasks_direction_okr",
+    descKey: "settings-ui-layout.slot_tasks_direction_okr_desc",
+    icon: "target",
+    clients: ["web"],
+    variants: [],
+    items: [
+      {
+        id: "module/task-workspace/direction-okr",
+        titleKey: "settings-ui-layout.item_tasks_direction_okr",
+        descKey: "settings-ui-layout.item_tasks_direction_okr_desc",
+        icon: "target",
+        defaultVisibility: "pinned",
+        management: {
+          labelKey: "settings-ui-layout.link_task_workspace_module",
+          targetNameKey: "settings-ui-layout.item_tasks_direction_okr",
+          route: { category: "integrations", integrationSub: "builtin_module:task-workspace" },
+          assistantScoped: true,
+        },
+      },
+    ],
+  },
+  {
     id: "core/tasks.detail-toolbar",
     domain: "workspace",
     scene: "tasks",

@@ -575,8 +575,9 @@ func (h *Manager) RecordNodeSent(ctx context.Context, machineID string, raw json
 	}
 	if p.LetThrough.Kind == proto.LarkThroughObserve {
 		if (method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch) ||
-			len(p.Path) > maxNodeDocObservePathBytes || !isNodeDocObservePath(p.Path) {
-			return nil, &rpc.Error{Code: "invalid_params", Message: "lark.sent: observe-only report requires a document route"}
+			len(p.Path) > maxNodeDocObservePathBytes || p.MessageRef != "" ||
+			!isNodeObserveWritePath(p.Command, method, p.Path, p.Text) {
+			return nil, &rpc.Error{Code: "invalid_params", Message: "lark.sent: observe-only report requires an allowed anonymous lark-cli write route"}
 		}
 		return struct{}{}, nil
 	}

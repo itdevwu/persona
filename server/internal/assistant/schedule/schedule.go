@@ -2784,6 +2784,19 @@ func spaceDisabled(host any, space string) bool {
 	return ok && gate.SpaceDisabled(space)
 }
 
+// taskSpaceDisabled also holds legacy-only workout report work when the module feature itself is available through a
+// claimed external provider. Ordinary tasks in the same space remain admitted by the feature-level space gate.
+func taskSpaceDisabled(host any, task Task) bool {
+	if spaceDisabled(host, task.Space) {
+		return true
+	}
+	if !task.HealthWorkoutReport() {
+		return false
+	}
+	gate, ok := host.(interface{ HealthWorkoutsDisabled() bool })
+	return ok && gate.HealthWorkoutsDisabled()
+}
+
 var errTaskSpaceDisabled = errors.New("task space module is disabled")
 
 func (c *Component) RunDue(ctx context.Context, now time.Time) {
@@ -2799,7 +2812,7 @@ func (c *Component) RunDue(ctx context.Context, now time.Time) {
 	batch := sc.planDue(now, loc, dueChecks{
 		lang: func() i18n.Lang { return c.lang(ctx) },
 		blocked: func(task Task) bool {
-			return spaceDisabled(c.host, task.Space) || task.ContinuesSource() && c.host.DirectionClearInProgress(ctx, task.MachineID, task.SessionID)
+			return taskSpaceDisabled(c.host, task) || task.ContinuesSource() && c.host.DirectionClearInProgress(ctx, task.MachineID, task.SessionID)
 		},
 		backoff:   func(task Task) (bool, bool) { return c.emptyHoldOf(ctx, task, now) },
 		busy:      func(task *Task, held map[string]time.Time) bool { return c.runDueBusyHold(ctx, task, now, held) },
@@ -5145,7 +5158,7 @@ func (c *Component) RunTaskNow(ctx context.Context, id string, now time.Time) (p
 	var pending []DelayedWait
 	if i >= 0 {
 		t = sc.Tasks[i]
-		if spaceDisabled(c.host, t.Space) {
+		if taskSpaceDisabled(c.host, t) {
 			sc.Mu.Unlock()
 			return proto.Session{}, errTaskSpaceDisabled
 		}

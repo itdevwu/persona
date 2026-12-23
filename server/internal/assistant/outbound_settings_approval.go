@@ -13,14 +13,19 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/appointments"
+	"github.com/nwverse/persona/server/internal/assistant/repositorystore"
+	"github.com/nwverse/persona/server/internal/assistant/tonecards"
+	"github.com/nwverse/persona/server/internal/assistant/tonecardstore"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 const outboundSettingsCardPrefix = "ix_outbound_settings_"
-const toneProposalCardPrefix = "ix_tone_proposal_" // a tone card proposal (rulebooks_wire.go), the same kind of card
+const toneProposalCardPrefix = "ix_tone_proposal_" // a tone card proposal (tonecards), the same kind of card
 const outboundSettingsCardTTL = 24 * time.Hour
 
 var errOutboundSettingsChanged = i18n.Err("assistant-outbound.settings_changed")
@@ -57,7 +62,7 @@ func (p outboundSettingsProposal) standingChange(before StandingAuthorizations, 
 }
 
 func (s *Service) outboundMessageRoutes() {
-	s.handle("GET /api/v1/style/resolve", func(w http.ResponseWriter, r *http.Request) { // tone cards (rulebooks_wire.go)
+	s.handle("GET /api/v1/style/resolve", func(w http.ResponseWriter, r *http.Request) { // tone cards (tonecards)
 		if !todoWriter(r) { // a full device, or an extension token the hub let through with style.read
 			apierr.Write(w, http.StatusForbidden, errOutboundOwnerAnswer)
 			return
@@ -259,7 +264,7 @@ func (s *Service) resolveOutboundSettingsCard(ctx context.Context, id string, r 
 		return errors.New("outward-message approvals need persistent settings")
 	}
 	answer := proto.Resolution{Allow: r.Allow, Dismiss: r.Dismiss}
-	status, answer, err := tonecardsHost{s}.commit(ctx, ix, answer) // endStatus(answer), or a tone proposal's own end
+	status, answer, err := s.commitToneProposal(ctx, ix, answer) // endStatus(answer), or a tone proposal's own end
 	if err != nil {
 		return err
 	}
@@ -337,4 +342,98 @@ func (s *Service) outboundApprovalStatus(w http.ResponseWriter, r *http.Request,
 		status = "declined"
 	}
 	apierr.WriteJSON(w, map[string]string{"status": status})
+}
+
+// tonecardSets is where the tone card sets are kept (a tonecardstore.Store); nil before the assistant has a database,
+// when every place resolves to no card and nothing can be saved.
+func (s *Service) tonecardSets() tonecards.Sets {
+	switch st := s.store().(type) {
+	case *repositorystore.Store: // the manager's store (main.go)
+		return tonecardstore.New(st.DB)
+	case *db.DB:
+		return tonecardstore.New(st)
+	}
+	return nil
+}
+
+// askToneOwner puts ask on the owner's phone: an outward decision when the change can reach what is written as the
+// owner. An extension has at most toneProposalsEach cards waiting at once, and all extensions 8 (ownerSettingsCard):
+// tone_busy.
+func (s *Service) askToneOwner(ctx context.Context, ask tonecards.Ask) (assistantwire.ToneApprovalID, error) {
+	class, ix := proto.DecisionOwnerKnows, proto.Interaction{}
+	if ask.Outward() {
+		class = proto.DecisionOutward
+	}
+	if n := s.pendingToneProposals(ask.By()); n >= toneProposalsEach {
+		return "", &rpc.Error{Code: assistantwire.CodeToneBusy, Message: "tone card proposals from " + ask.By() + " already wait for the owner"}
+	}
+	raw, err := json.Marshal(ask)
+	if err == nil {
+		if ix, err = s.ownerSettingsCard(ctx, toneProposalCardPrefix, ask.Summary(s.lang(ctx)), raw, class); err == nil {
+			s.tellApps(ix)
+		} else if errors.Is(err, errOwnerCardsBusy) {
+			err = &rpc.Error{Code: assistantwire.CodeToneBusy, Message: "too many tone card proposals wait for the owner"}
+		}
+	}
+	return assistantwire.ToneApprovalID(ix.ID), err
+}
+
+// toneProposalsEach is how many tone card proposals of one extension may wait for the owner at once.
+const toneProposalsEach = 2
+
+// pendingToneProposals counts the tone card proposals from by still waiting for the owner.
+func (s *Service) pendingToneProposals(by string) (n int) {
+	s.fleet.mu.Lock()
+	defer s.fleet.mu.Unlock()
+	for _, p := range s.fleet.interactions {
+		var ask tonecards.Ask
+		if strings.HasPrefix(p.ix.ID, toneProposalCardPrefix) && time.Now().Before(p.ix.ExpiresAt) && json.Unmarshal(p.ix.ToolInput, &ask) == nil && ask.By() == by {
+			n++
+		}
+	}
+	return n
+}
+
+// toneProposal is where the card for id stands, told only to the extension that proposed it (or the owner's device,
+// for its own).
+func (s *Service) toneProposal(ctx context.Context, id assistantwire.ToneApprovalID) (assistantwire.ToneProposalStatus, error) {
+	var rec *db.InteractionRecord
+	var ask tonecards.Ask
+	if st, ok := s.store().(interactionRecorder); ok && strings.HasPrefix(string(id), toneProposalCardPrefix) {
+		if rec, _ = st.InteractionRecord(ctx, string(id)); rec != nil && json.Unmarshal(rec.Interaction.ToolInput, &ask) != nil {
+			rec = nil
+		}
+	}
+	if rec == nil || ask.By() != assistantwire.ToneCaller(ctx) {
+		return assistantwire.ToneProposalStatus{}, &rpc.Error{Code: proto.CodeNotFound, Message: "no such tone card proposal"}
+	}
+	return s.tonecards().ProposalStatus(ctx, id, rec.Status, rec.Interaction.ExpiresAt), nil
+}
+
+// commitToneProposal is the end status and answer the card ix finishes with, answered with answer
+// (outbound_settings_approval.go). A tone card proposal whose change this card already saved (an Allow whose finish
+// failed) ends allowed whatever the answer now, so the card never reads declined while its change is in effect; an
+// allowed one ends once its change is committed, or failed when the cards changed since or the change no longer holds;
+// a denied one holds its extension's next proposals back a while (tonecards.Declined). Any other card ends as answered.
+func (s *Service) commitToneProposal(ctx context.Context, ix proto.Interaction, answer proto.Resolution) (string, proto.Resolution, error) {
+	var ask tonecards.Ask
+	if !strings.HasPrefix(ix.ID, toneProposalCardPrefix) {
+		return endStatus(answer), answer, nil
+	} else if err := json.Unmarshal(ix.ToolInput, &ask); err != nil {
+		return "", answer, err
+	}
+	tc, id, allow := s.tonecards(), assistantwire.ToneApprovalID(ix.ID), true
+	if _, saved := tc.Applied(ctx, id); saved {
+		return "resolved", proto.Resolution{Allow: &allow}, nil
+	} else if !answer.UserAllowed() {
+		if answer.UserDenied() {
+			tc.Declined(ask.By())
+		}
+		return endStatus(answer), answer, nil
+	}
+	_, err := tc.Commit(ctx, ask, id)
+	if re := (*rpc.Error)(nil); errors.As(err, &re) && (re.Code == assistantwire.CodeToneConflict || re.Code == assistantwire.CodeToneInvalid) {
+		return "failed", answer, nil
+	}
+	return endStatus(answer), answer, err
 }

@@ -199,14 +199,8 @@ func TestPlacementAssignEnforcesHardConstraintsAdmissionAndCAS(t *testing.T) {
 	p, _ := e.s.loadPlan(ctx, planID)
 	todoID := p.Tasks[0].TodoID
 
-	// 1. Hub machine rejected when require_hub is false (default).
-	rec := e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"hub-1","reason":"try hub","version":1}`)
-	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "hub_excluded") {
-		t.Fatalf("hub assign = %d %s, want 422 hub_excluded", rec.Code, rec.Body.String())
-	}
-
-	// 2. OS mismatch rejected (mac-1 is darwin).
-	rec = e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"mac-1","reason":"try mac","version":1}`)
+	// 1. Non-candidate machine rejected; hub-1 is allowed when require_hub is omitted/false.
+	rec := e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"mac-1","reason":"try mac","version":1}`)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "os_mismatch") {
 		t.Fatalf("os mismatch assign = %d %s, want 422 os_mismatch", rec.Code, rec.Body.String())
 	}
@@ -427,7 +421,7 @@ func TestPlacementFallbackZeroSecondFifteenSecondAndTimeout(t *testing.T) {
 			t.Fatal(err)
 		}
 		planID := extractPlanID(t, res)
-		// No lease exists -> 0s immediate fallback on sweep picks linux-idle (lowest load, excluding hub-1).
+		// No lease exists -> 0s immediate fallback on sweep picks linux-idle (most available memory).
 		e.s.sweepPendingPlacement(ctx)
 		p := fallbackStartedOn(t, e, planID, "linux-idle")
 		if p.Tasks[0].Placement == nil || p.Tasks[0].Placement.ReasonKey != placementReasonFallback {
@@ -636,33 +630,21 @@ func TestPlacementFallbackUsesHubWhenNoEligibleNonHubOnline(t *testing.T) {
 		}
 	})
 
-	t.Run("extension-assign-allows-hub-when-no-eligible-non-hub-online", func(t *testing.T) {
+	t.Run("extension-assign-allows-hub-when-non-hub-workers-online", func(t *testing.T) {
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
-		e.setDevicesOnline(map[string]bool{"hub-1": true})
 		_ = e.doReq(http.MethodGet, "/api/v1/assistant/placement/pending", roleExtension, "sched-ext", "")
 
-		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
-			"tasks":[{
-				"title":"Extension hub fallback",
-				"prompt":"Run via scheduler on hub",
-				"cwd":"~/repo",
-				"role":"worker",
-				"readonly":true,
-				"goal":"Confirm hub assign",
-				"user_requested":true,
-				"why":"Single online hub"
-			}]
-		}`))
+		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{"tasks":[{"title":"Extension assign hub","prompt":"Run via scheduler on hub","cwd":"~/repo","role":"worker","readonly":true,"goal":"Confirm hub assign","user_requested":true,"why":"Hub is ordinary candidate"}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
 		planID := extractPlanID(t, res)
 		p, _ := e.s.loadPlan(ctx, planID)
 		todoID := p.Tasks[0].TodoID
-		rec := e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"hub-1","reason":"only online computer","version":1}`)
+		rec := e.doReq(http.MethodPost, "/api/v1/assistant/placement/"+todoID+"/assign", roleExtension, "sched-ext", `{"machine":"hub-1","reason":"hub has best fit","version":1}`)
 		if rec.Code != http.StatusOK {
-			t.Fatalf("hub assign with no online non-hub = %d %s, want 200", rec.Code, rec.Body.String())
+			t.Fatalf("hub assign with online non-hub = %d %s, want 200", rec.Code, rec.Body.String())
 		}
 		waitFor(t, "assigned hub task starts", func() bool {
 			return len(taskStartMachines(e.f.Hub.(*fakeHub))) == 1 && e.s.taskStarting.Load() == 0
@@ -674,27 +656,16 @@ func TestPlacementFallbackUsesHubWhenNoEligibleNonHubOnline(t *testing.T) {
 }
 
 func TestPlacementDiagnosticReasonAndGiveUpLogNameGateAndNumbers(t *testing.T) {
-	t.Run("overloaded-non-hub-keeps-hub-protected-and-reports-exact-numbers", func(t *testing.T) {
+	t.Run("all-overloaded-including-hub-reports-exact-numbers", func(t *testing.T) {
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
 		e.f.Hub.(*fakeHub).hello.Locale = "en"
 		e.setDevicesOnline(map[string]bool{"hub-1": true, "linux-idle": true, "linux-heavy": true})
 		e.d.samples["linux-idle"] = admissionSample(99.0, 32<<30, 8<<30, 0)
 		e.d.samples["linux-heavy"] = admissionSample(0.5, 32<<30, 8<<30, 40)
+		e.d.samples["hub-1"] = admissionSample(0.2, 32<<30, 8<<30, admissionHubMaxClaudeProcs)
 
-		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{
-			"tasks":[{
-				"title":"Busy linux fleet",
-				"prompt":"Wait for linux capacity",
-				"cwd":"~/repo",
-				"role":"worker",
-				"readonly":true,
-				"goal":"Check capacity",
-				"user_requested":true,
-				"why":"Capacity test",
-				"placement_constraints":{"os":"linux"}
-			}]
-		}`))
+		res, err := e.s.toolTaskPlan(ctx, "conv_pub", json.RawMessage(`{"tasks":[{"title":"Busy linux fleet","prompt":"Wait for linux capacity","cwd":"~/repo","role":"worker","readonly":true,"goal":"Check capacity","user_requested":true,"why":"Capacity test","placement_constraints":{"os":"linux"}}]}`))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -702,17 +673,21 @@ func TestPlacementDiagnosticReasonAndGiveUpLogNameGateAndNumbers(t *testing.T) {
 		e.s.sweepPendingPlacement(ctx)
 
 		if starts := taskStartMachines(e.f.Hub.(*fakeHub)); len(starts) != 0 {
-			t.Fatalf("hub must stay protected when matching non-hub workers are online: %v", starts)
+			t.Fatalf("all computers over admission lines must not start: %v", starts)
 		}
 		p, _ := e.s.loadPlan(ctx, planID)
 		todoID := p.Tasks[0].TodoID
 		if p.Tasks[0].Queue == nil || p.Tasks[0].Queue.Attempt != 1 {
 			t.Fatalf("expected queued attempt 1, got %+v", p.Tasks[0].Queue)
 		}
-		for _, want := range []string{"Linux Idle", "99.0", "8", "Linux Heavy", "40", "Hub", "require_hub=false"} {
+		wantProcs := fmt.Sprintf("%d", admissionHubMaxClaudeProcs)
+		for _, want := range []string{"Linux Idle", "99.0", "8", "Linux Heavy", "40", "Hub", wantProcs} {
 			if !strings.Contains(p.Tasks[0].Queue.Reason, want) {
 				t.Errorf("queue reason missing %q: %s", want, p.Tasks[0].Queue.Reason)
 			}
+		}
+		if strings.Contains(p.Tasks[0].Queue.Reason, "require_hub=false") {
+			t.Errorf("queue reason must not mention require_hub=false: %s", p.Tasks[0].Queue.Reason)
 		}
 
 		// Task card displays the concrete blocking gate and numbers while waiting.
@@ -1002,7 +977,7 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		planID := createFallbackPlan(t, e, queuedFallbackTask(t, nil))
 
 		e.s.sweepPendingPlacement(ctx)
-		p := fallbackStartedOn(t, e, planID, "linux-heavy")
+		p := fallbackStartedOn(t, e, planID, "hub-1")
 		if p.Tasks[0].Queue != nil {
 			t.Fatalf("task must leave the queue, still queued: %+v", p.Tasks[0].Queue)
 		}
@@ -1020,7 +995,7 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		planID := createFallbackPlan(t, e, queuedFallbackTask(t, nil))
 
 		e.s.sweepPendingPlacement(ctx)
-		p := fallbackStartedOn(t, e, planID, "linux-heavy")
+		p := fallbackStartedOn(t, e, planID, "hub-1")
 		if got := placementAuditHitKeys(t, p.Tasks[0].Placement, "linux-idle"); !slices.Contains(got, "launcher_missing") {
 			t.Fatalf("linux-idle audit hits = %v, want launcher_missing", got)
 		}
@@ -1056,9 +1031,9 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		rec  *models.LauncherHealth
 		want string
 	}{
-		"unhealthy tier launcher skips lowest load on the per-machine tier resolution": {failingUsageLimit("linux-idle", "codex"), "linux-heavy"},
+		"unhealthy tier launcher skips lowest load on the per-machine tier resolution": {failingUsageLimit("linux-idle", "codex"), "hub-1"},
 		"model_route failure on another model leaves a tier task startable":            {failingRoute("m-other"), "linux-idle"},
-		"model_route failure on the tier's own model still skips the computer":         {failingRoute("m1"), "linux-heavy"},
+		"model_route failure on the tier's own model still skips the computer":         {failingRoute("m1"), "hub-1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newPlacementTestEnv(t)
@@ -1085,6 +1060,7 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		// No candidate machine offers codex: fitLauncher swaps a missing default launcher rather than refusing, so
 		// the fallback must not starve the task at the queue deadline (it keeps preferring machines that offer it).
 		e.f.Hub.(*fakeHub).zshrc = map[string][]proto.Launcher{
+			"hub-1":       {{Name: "claude"}},
 			"linux-idle":  {{Name: "claude"}},
 			"linux-heavy": {{Name: "claude"}},
 		}
@@ -1116,6 +1092,7 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		e := newPlacementTestEnv(t)
 		ctx := context.Background()
 		e.s.models().HealthState().Recs = map[string]*models.LauncherHealth{
+			"hub-1/claude":       failingUsageLimit("hub-1", "claude"),
 			"linux-idle/claude":  failingUsageLimit("linux-idle", "claude"),
 			"linux-heavy/claude": failingUsageLimit("linux-heavy", "claude"),
 		}
@@ -1132,7 +1109,7 @@ func TestPlacementFallbackChecksResolvedLauncherHealthAndPresence(t *testing.T) 
 		if p.Tasks[0].Queue.Reason == "" {
 			t.Fatal("queued task must record why no machine matched")
 		}
-		for _, machine := range []string{"linux-idle", "linux-heavy"} {
+		for _, machine := range []string{"hub-1", "linux-idle", "linux-heavy"} {
 			if got := placementAuditHitKeys(t, p.Tasks[0].Placement, machine); !slices.Contains(got, "launcher_unhealthy") {
 				t.Fatalf("%s audit hits = %v, want launcher_unhealthy", machine, got)
 			}

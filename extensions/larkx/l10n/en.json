@@ -1,5 +1,13 @@
 {
   "configuration": {
+    "agent_reply_suffix": {
+      "title": "/agent reply suffix",
+      "description": "The AI disclosure added to replies to your own commands (default /agent) and self-mentions. Pushes and guest replies without a separate suffix also use it. Fewer than 4 characters after trimming restores the default. Messages ending with this line cannot trigger the assistant or command hooks."
+    },
+    "guest_dm_reply_suffix": {
+      "title": "Guest DM reply suffix",
+      "description": "Use a separate AI disclosure for replies to private chat visitors. Up to 100 characters. Leave it blank or enter fewer than 4 characters after trimming to use the /agent reply suffix. Messages ending with this line cannot trigger the assistant or command hooks."
+    },
     "guest_dm_owner_note": {
       "title": "Owner instructions for the guest assistant",
       "description": "Up to 2000 characters, optional. A global default boundary for every private-DM guest; it grants no data or permission by itself. A per-visitor rule, when present, takes precedence."

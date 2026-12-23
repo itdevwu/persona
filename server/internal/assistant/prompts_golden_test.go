@@ -206,6 +206,7 @@ func TestGoldenLogicalSegmentHandoff(t *testing.T) {
 		golden(t, "segment_handoff_"+language, prompts.RenderSegmentHandoff(prompts.SegmentHandoff{
 			Language: language,
 			Previous: prompts.EngineHandoffTranscript{Engine: "agy", Session: "11111111-2222-3333-4444-555555555555", Path: "/example/session.jsonl"},
+			Older:    []prompts.EngineHandoffTranscript{{Engine: "codex", Session: "earlier-thread"}},
 			Summary:  "Earlier work", Recent: []prompts.HandoffTurn{{Role: "user", Text: "Continue the same task"}},
 			Partial: true, Text: "Next message",
 		}))

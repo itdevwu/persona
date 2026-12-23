@@ -547,6 +547,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			if origin := n.assistantOrigin(sid); origin != "" {
 				params["origin"] = origin
 			}
+			n.routerMCPAttestation(sid).ApplyCallParams(params, !guest && sid != "")
 			if req.WaitUpdates {
 				waitID, wait = n.beginMCPWait(c)
 				if wait != nil {

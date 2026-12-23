@@ -1721,8 +1721,10 @@ freezes and the rolling-upgrade gates — is recorded in
   read-only copies a computer's node keeps, four files moved with the same codemod
   (`server/scripts/assistant_extract/rulebooks.map` has the replay command). Its state (the copies' timers, what each
   computer confirmed and the pushes waiting for a computer) is the component's; the root reaches it through
-  `s.rulebooks()` (`rulebooks_wire.go`, with its `Host` over `platform.Base`), which makes it on first use in the
-  `Service` field that held that state, so the move adds no field. The `Host` asks in narrow words (the saved books,
+  `s.rulebooks()` (`settings_tool.go`), which makes it on first use in the `Service` field that held that state, so the
+  move adds no field. `kernel/assembly/rulebooks.go` supplies its `Host` over `platform.Base` and registers its module;
+  the same file adapts the tone cards' `Host` and `Chats`, while their lazy construction and proposal-card approval
+  live in `settings_tool.go` and `outbound_settings_approval.go`. The `Host` asks in narrow words (the saved books,
   the owner's computer, the main conversation, whether a reader is the owner's own, a direction's project, the hub's
   entries events), so no root type is in its signatures. A leader's rulebooks in its context are the component's too
   (`LeaderSection`, moved later with `server/scripts/assistant_extract/rulebooksleader.map`): the `Host`'s
@@ -1797,8 +1799,9 @@ freezes and the rolling-upgrade gates — is recorded in
   `external_sources_read` and `external_sources_write` tools and the write's durable approval, and the watch rules with
   the `watch_source` tool and their routes, five files moved with the codemod
   (`server/scripts/assistant_extract/externalsources.map` has the replay command and the hand edits). The component
-  holds no state, so the root makes it at each use through `s.externalSources()` (`externalsources_wire.go`, with its
-  `Host` over `platform.Base` and `platform.Request`) and the move adds no `Service` field. The `Host` asks in narrow
+  holds no state, so the root makes it at each use through `s.externalSources()` (`fleet_tools.go`);
+  `kernel/assembly/externalsources.go` supplies its `Host` over `platform.Base` and `platform.Request` and registers
+  its source and watch route modules, and the move adds no `Service` field. The `Host` asks in narrow
   words (a direction's name and existence, the leaders and the main conversation's computer rather than the
   settings, a to-do's or a tracked item's title rather than the books, the owner's verified turns, the tools by name,
   the card's wait), so no root type is in its signatures. The root keeps the Inbox's delivery of a watch's matches
@@ -1866,8 +1869,8 @@ freezes and the rolling-upgrade gates — is recorded in
   conversations, whether it may read a feed, and which of the feed's items, the plans they name, their digests' rows and
   the task cards worked out from them, failing closed), `feed_scope.go` and `feed_pagination.go` moved with the codemod
   (`server/scripts/assistant_extract/feed.map` has the replay command and the hand edits). It holds no state, so the
-  `Service` gains no field: the root makes it on each use through `feedOf(s)` (`feed_wire.go`, with its `Host` over
-  `platform.Base`), a function, so the `Service` gains no method either. The `Host` asks for values and single steps in
+  `Service` gains no field: the root makes it on each use through `feedOf(s)` (`interruptions.go`), a function, so the
+  `Service` gains no method either; `kernel/assembly/feed.go` supplies its `Host` over `platform.Base`. The `Host` asks for values and single steps in
   its own words (the settings' machine check, the hidden and open to-dos, the to-dos an Agent session works on, the
   later asks' to-dos, the routines' conversations, the feed kept without a database, handed to the component's predicate
   under its lock), so no root type is in its signatures; a plan is read through the caller's type, which a plan card

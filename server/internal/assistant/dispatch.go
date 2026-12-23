@@ -186,9 +186,8 @@ func (s *Service) dispatchStart(ctx context.Context, machine, session string, ar
 		if task.PlacementConstraints != nil {
 			workload = []string{task.PlacementConstraints.Workload}
 		}
-		requireHub := task.PlacementConstraints != nil && task.PlacementConstraints.RequireHub
 		suitable := func(alt Device) bool {
-			return (requireHub || !s.isHubDevice(ctx, alt)) && s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
+			return s.admissionRerouteCompatible(ctx, task, from, alt, s.models().StartLauncher(ctx, a.Launcher))
 		}
 		alt, ok := s.recommendMachine(placementrank.WithManifestConstraints(ctx, task.PlacementConstraints), machine, suitable, workload...)
 		if !ok {

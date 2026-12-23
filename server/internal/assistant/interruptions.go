@@ -3,12 +3,20 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"maps"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/feed"
+	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	taskview "github.com/nwverse/persona/server/internal/assistant/task/projection"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // Interrupted receipts after the fact (docs/assistant/unified-entry.md "Interrupted receipts"): a receipt for a turn the
@@ -374,4 +382,229 @@ func (s *Service) refreshInterruptions(ctx context.Context) {
 			s.broadcastFeedItem(ctx, conv, it)
 		}
 	}
+}
+
+// The feed's side of the root package (internal/assistant/feed): the component and its Host; what tasks.go's feed
+// route reads besides it (the 404 an extension's token gets, the clear window, the feed as the apps read it); and the
+// root's names for what tasks.go, profile.go, fleet_routes.go and the root's tests call.
+
+// feedOf is the Service's feed: a conversation feed's pages and its scope for an extension's token
+// (internal/assistant/feed). It holds no state, so each use makes it on the Service, a Service a test builds as a
+// literal too; and it is no Service method, so the move adds none (the root's feed method is the feed's items and
+// their plans, tasks.go).
+func feedOf(s *Service) *feed.Component {
+	return assembly.NewFeed(s, assembly.FeedPorts{
+		ConversationMachine:        s.conversationMachine,
+		ConversationSpace:          s.conversationSpace,
+		EnsureTodosLoaded:          s.ensureTodosLoaded,
+		ExtensionHides:             s.extensionHides,
+		ExtensionHidesConversation: s.extensionHidesConversation,
+		InteractionStore:           s.feedInteractionStore,
+		IsAssistantRow:             s.isAssistantRow,
+		IsLogicalOfflineRow: func(row proto.Session) bool {
+			return s.logicalHistory().IsLogicalOfflineRow(row)
+		},
+		KeptFeed:   s.feedKept,
+		LaterTodos: s.feedLaterTodos,
+		LogicalRowSpace: func(ctx context.Context, row proto.Session) (string, bool) {
+			return s.logicalHistory().LogicalRowSpace(ctx, row)
+		},
+		MachineAllowed: func(ctx context.Context, machine string, id string) bool {
+			return s.spaceMachineAllowed(ctx, s.settings(ctx), machine, id)
+		},
+		NotedSpaces:         s.notedSpaces,
+		PendingInteractions: s.pendingInteractions,
+		RoutineSessions:     s.feedRoutineSessions,
+		SessionTodos:        s.feedSessionTodos,
+		Shown:               s.feedShown,
+		TodoOpen:            s.feedTodoOpen,
+		TodosHidden: func(ctx context.Context, ids []string) map[string]bool {
+			return s.todosHidden(ctx, ids, nil)
+		},
+	})
+}
+
+// serveInteractionHistory is GET /api/v1/interactions/history (feed.Component.ServeInteractionHistory), under the
+// name fleet_routes.go registers on the fleet handler.
+func (s *Service) serveInteractionHistory(w http.ResponseWriter, r *http.Request) {
+	feedOf(s).ServeInteractionHistory(w, r)
+}
+
+// errNoSuchConversation is the feed's 404 to an extension's token, as /sessions answers it for a chat it is not shown.
+var errNoSuchConversation = i18n.Err("hub-deleted_sessions.unknown")
+
+type feedClearWindow struct {
+	at     *time.Time
+	now    time.Time
+	before bool
+}
+
+type feedClearWindowKey struct{}
+
+func (s *Service) feedClearWindow(ctx context.Context, conversation string, before bool, now time.Time) (feedClearWindow, error) {
+	at, err := feedwindow.ClearFloorAt(ctx, s.store(), s.settings(ctx).MachineID, conversation)
+	return feedClearWindow{at: at, now: now, before: at != nil && before}, err
+}
+
+// pagedFeed is a page of the conversation's feed (feed.Component.Page) in the clear window tasks.go's route puts in
+// ctx (feedClearWindowKey), else up to now.
+func (s *Service) pagedFeed(ctx context.Context, conversation string, since time.Time, cursor string) ([]FeedItem, string, error) {
+	window, ok := ctx.Value(feedClearWindowKey{}).(feedClearWindow)
+	if !ok {
+		window.now = decisionNow()
+	}
+	return feedOf(s).Page(ctx, conversation, since, cursor, window.now, window.at, window.before)
+}
+
+// openFeed is page with the cards from before its window that still ask something of the owner
+// (feed.Component.OpenFeed; tasks.go).
+func (s *Service) openFeed(ctx context.Context, conversation string, before time.Time, floor *time.Time, page []FeedItem) ([]FeedItem, error) {
+	return feedOf(s).OpenFeed(ctx, conversation, before, floor, page)
+}
+
+// shownFeed is items as the apps read them: task notices and plan snapshots worked out, message cards settled and
+// filed, archived cards left out.
+func (s *Service) shownFeed(ctx context.Context, conversation string, items []FeedItem) []FeedItem {
+	for i, item := range items {
+		items[i] = s.presentFeedItem(ctx, readTaskNotice(item), nil)
+	}
+	s.settleCards(ctx, items)
+	s.fileCards(ctx, items)
+	return s.logicalHistory().FilterArchivedFeed(ctx, conversation, items)
+}
+
+// extensionFeed is what of a feed's items and of the plans they name an extension's token is shown
+// (feed.ExtensionFeed), the plans as tasks.go keeps them.
+func (s *Service) extensionFeed(ctx context.Context, items []FeedItem, plans map[string]*TaskPlan) ([]FeedItem, map[string]*TaskPlan, func(TaskCard) bool) {
+	return feed.ExtensionFeed(feedOf(s), ctx, items, plans, planScope, s.todosSaid)
+}
+
+// planScope is what an extension's scope reads of a plan (feed.ExtensionFeed): its tasks' to-dos and directories, in
+// its order; false for no plan.
+func planScope(p *TaskPlan) (todos, dirs []string, ok bool) {
+	if p == nil {
+		return nil, nil, false
+	}
+	for _, t := range p.Tasks {
+		todos, dirs = append(todos, t.TodoID), append(dirs, t.Cwd)
+	}
+	return todos, dirs, true
+}
+
+// feedHiddenFromExtension says whether an extension's token is not shown conversation id's feed
+// (feed.Component.HiddenFromExtension; tasks.go).
+func (s *Service) feedHiddenFromExtension(ctx context.Context, id string) bool {
+	return feedOf(s).HiddenFromExtension(ctx, id)
+}
+
+// extensionViewConversations is list as an extension's token is shown it (feed.Component.ExtensionViewConversations;
+// profile.go).
+func (s *Service) extensionViewConversations(ctx context.Context, list []proto.Session) []proto.Session {
+	return feedOf(s).ExtensionViewConversations(ctx, list)
+}
+
+// A brief's body as the scope filters it, which feed_scope_test.go builds and reads.
+type (
+	extBriefBody      = feed.ExtBriefBody
+	extBriefAcceptRow = feed.ExtBriefAcceptRow
+)
+
+// feedInteractionStore is the fleet's store, guarded (fleetStore), and machine as the fleet names it (fleetMachine).
+func (s *Service) feedInteractionStore(machine string) (feed.InteractionStore, string) {
+	st := s.fleetStore()
+	if st == nil {
+		return nil, machine
+	}
+	if m, ok := s.fleetMachine(machine); ok {
+		machine = m.ID
+	}
+	return st, machine
+}
+
+func (s *Service) feedKept(conversation string, keep func(it FeedItem, planAt *time.Time, planOpen bool) bool) []FeedItem {
+	var items []FeedItem
+	s.tasks.mu.Lock()
+	for _, it := range s.tasks.feed[conversation] {
+		var at *time.Time
+		open := false
+		if p := s.tasks.plans[it.Ref]; p != nil {
+			updated := p.UpdatedAt
+			at, open = &updated, p.State == planOpen
+		}
+		if keep(it, at, open) {
+			items = append(items, it)
+		}
+	}
+	s.tasks.mu.Unlock()
+	return items
+}
+
+func (s *Service) feedLaterTodos(ctx context.Context) (map[string]string, bool) {
+	todos := map[string]string{}
+	b := &s.later
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err := s.loadLaterLocked(ctx); err != nil {
+		return todos, false
+	}
+	for _, a := range b.asks {
+		if a.ID != "" && a.TodoID != "" {
+			todos[a.ID] = a.TodoID
+		}
+	}
+	return todos, true
+}
+
+func (s *Service) feedRoutineSessions(ctx context.Context) (map[string]string, bool) {
+	sessions := map[string]string{}
+	sc, err := s.schedule().LockedSchedule(ctx)
+	if err != nil {
+		return sessions, false
+	}
+	for _, t := range sc.Tasks {
+		sessions[t.ID] = t.SessionID
+	}
+	sc.Mu.Unlock()
+	return sessions, true
+}
+
+func (s *Service) feedSessionTodos(want map[[2]string]bool) map[[2]string][]string {
+	held := map[[2]string][]string{}
+	s.todos.mu.RLock()
+	for id, t := range s.todos.todos {
+		for _, a := range t.Agents {
+			ref := [2]string{a.MachineID, a.SessionID}
+			if want[ref] {
+				held[ref] = append(held[ref], id)
+			}
+		}
+	}
+	s.todos.mu.RUnlock()
+	return held
+}
+
+// feedShown presents a page of a paged or open-feed read. Those reads cover a clipped window or a clear floor, so the
+// inbox's send and filing facts are projected onto the response only: a read of old, cleared data must not repair
+// stored rows. Full and raw reads keep shownFeed's durable reconciliation.
+func (s *Service) feedShown(ctx context.Context, conversation string, items []FeedItem) []FeedItem {
+	for i, item := range items {
+		items[i] = s.presentFeedItem(ctx, readTaskNotice(item), nil)
+	}
+	items = feed.PresentMessageCards(ctx, items, s.inboxCardDoneAt)
+	return s.logicalHistory().FilterArchivedFeed(ctx, conversation, items)
+}
+
+func (s *Service) feedTodoOpen(id string) bool {
+	todo, ok := s.todoNow(id)
+	return ok && todo.DoneAt == nil
+}
+
+func (s *Service) todosSaid(texts []string) [][]string {
+	s.todos.mu.RLock()
+	titles := make(map[string]string, len(s.todos.todos))
+	for id, t := range s.todos.todos {
+		titles[id] = t.Title
+	}
+	s.todos.mu.RUnlock()
+	return taskview.Said(texts, maps.All(titles))
 }

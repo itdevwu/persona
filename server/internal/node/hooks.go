@@ -119,7 +119,7 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 					rows = nil
 				}
 				out = n.receipts.Observe(in, rows, out)
-				if events, noRef := larkgateport.PostToolDocWriteEvents(in.ToolName, toolInput, []byte(in.ToolResponse), sid); n.peer != nil {
+				if events, noRef := larkgateport.PostToolLarkWriteEvents(in.ToolName, toolInput, []byte(in.ToolResponse), sid); n.peer != nil {
 					if len(events) > 0 {
 						gp := n.gates()
 						for _, sent := range events {
@@ -245,11 +245,15 @@ func (n *Node) handleHookWithResult(ctx context.Context, req sockRequest, owns f
 		}
 		return elicitationOutput(ix, res), nil
 
-	case (in.HookEventName == "PreToolUse" || in.HookEventName == "PermissionRequest") && !nodekit.VisitorHookAllowsTool(in.ToolName) && n.isVisitorSession(sid):
-		if in.HookEventName == "PreToolUse" {
-			return preToolDecision("deny", nodekit.VisitorToolDeniedMessage), nil
+	case (in.HookEventName == "PreToolUse" || in.HookEventName == "PermissionRequest") && !nodekit.VisitorHookAllowsTool(in.ToolName) && (n.isVisitorSession(sid) || n.isRouterSession(sid)):
+		msg := nodekit.VisitorToolDeniedMessage
+		if !n.isVisitorSession(sid) {
+			msg = nodekit.RouterToolDeniedMessage
 		}
-		return permissionDecision(map[string]any{"behavior": "deny", "message": nodekit.VisitorToolDeniedMessage}), nil
+		if in.HookEventName == "PreToolUse" {
+			return preToolDecision("deny", msg), nil
+		}
+		return permissionDecision(map[string]any{"behavior": "deny", "message": msg}), nil
 
 	case in.HookEventName == "PreToolUse" && cuaToolOf(in.ToolName) != "":
 		// An Agent's own Cua Driver: never System Settings or a permission prompt (cua_gate.go, #4349).

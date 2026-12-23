@@ -23,8 +23,8 @@ import (
 
 // Host is what the external sources take from the rest of the assistant: the platform's base and the request's
 // language, and what they ask of the other parts, each the root Service's member it names, narrowed to the values the
-// external sources read (docs/server/architecture.md "The assistant root package"). The root's
-// externalsources_wire.go implements it.
+// external sources read (docs/server/architecture.md "The assistant root package"). kernel/assembly/externalsources.go
+// implements it.
 type Host interface {
 	platform.Base
 	platform.Request

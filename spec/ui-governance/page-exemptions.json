@@ -130,12 +130,13 @@
     {
       "client": "web",
       "root": "web/src/modules/task-workspace/",
-      "rationale": "Task workspace business pages. The module descriptor is a registered slot host; code.tsx is the ModuleCode registrar for tasks.page/tasks.detail/settings, and TaskWorkspaceDetailContext is the tasks.detail implementation mounted inside the Core TaskDetailView. That host renders TaskWorkspaceOrchestration, the orchestration control panel, so the detail host and its orchestration controls are shell/detail surfaces. All four stay governed; the board and settings page bodies remain exempt. WorkspaceScopeContext is a render-free context and store bridge shared with the board and is not an interactive component, so it stays covered.",
+      "rationale": "Task workspace business pages. The module descriptor is a registered slot host; code.tsx is the ModuleCode registrar for tasks.page/tasks.detail/settings, TaskWorkspaceDetailContext is the tasks.detail implementation mounted inside the Core TaskDetailView (which renders TaskWorkspaceOrchestration), and direction-okr/DirectionOkrSlot.tsx is the registered placement slot host for the direction overview OKR section (core/tasks.direction-okr). All five stay governed; the board, OKR body and settings page bodies remain exempt. WorkspaceScopeContext is a render-free context and store bridge shared with the board and is not an interactive component, so it stays covered.",
       "exclude": [
         "web/src/modules/task-workspace/module.ts",
         "web/src/modules/task-workspace/code.tsx",
         "web/src/modules/task-workspace/TaskWorkspaceDetailContext.tsx",
-        "web/src/modules/task-workspace/TaskWorkspaceOrchestration.tsx"
+        "web/src/modules/task-workspace/TaskWorkspaceOrchestration.tsx",
+        "web/src/modules/task-workspace/direction-okr/DirectionOkrSlot.tsx"
       ]
     },
     {
@@ -355,6 +356,11 @@
       "client": "apple",
       "root": "apple/Persona/Views/Mail/",
       "rationale": "Apple Mail business views (message detail reader, stored mail fallback, account management and Outlook sign-in forms), matching the existing web/src/modules/mail/ root. The directory holds only mail page bodies and account sheets: shell tabs, Inbox hosts and registered slots stay outside it, no file under it carries a protected shell or conversation symbol, and slots.json registers no host under it."
+    },
+    {
+      "client": "web",
+      "root": "web/src/admin/pages/",
+      "rationale": "Standalone server-administration sub-app pages (/admin, built separately via build-subapps.mjs); verified independent of main client shell, conversation, and navigation surfaces."
     }
   ]
 }

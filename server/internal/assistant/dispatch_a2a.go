@@ -147,7 +147,7 @@ func (s *Service) dispatchLimit(ctx context.Context) (int, string) {
 	}
 	free := 0
 	for _, c := range s.rankedAdmissionCandidates(ctx, "", func(d Device) bool {
-		return !s.isHubDevice(ctx, d) && len(admissionline.DedicatedCapabilitiesFor(cfg, d.ID, s.canonical)) == 0
+		return len(admissionline.DedicatedCapabilitiesFor(cfg, d.ID, s.canonical)) == 0
 	}) {
 		free += c.score.FreeSlots()
 	}

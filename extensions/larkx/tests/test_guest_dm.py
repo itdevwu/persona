@@ -14,10 +14,10 @@ from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from test_agent import ChannelHub
+import test_agent
 from test_connector import ME, Backend, message
 
-from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, Connector, HOOK_KEY
+from larkx_persona.connector import AGENT_EMPTY, AGENT_PREFIX, AGENT_SUFFIX, AGENT_SUFFIX_MOST, Connector, HOOK_KEY
 from larkx_persona.store import Store
 from larkx_persona.wire import RpcError
 
@@ -47,7 +47,7 @@ class GuestDMTest(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         self.db_path = os.path.join(self.dir.name, "x.db")
         self.backend = Backend()
-        self.hub = ChannelHub()
+        self.hub = test_agent.ChannelHub()
         self.store = Store(self.db_path)
         self.c = Connector(self.backend, self.store, self.hub)
         self.c._ready.set()
@@ -308,6 +308,67 @@ class GuestDMTest(unittest.TestCase):
         self.c._on_live(dict(m))
         time.sleep(0.1)
         self.assertEqual(len(self.hub.received), 1)
+
+
+class GuestReplySuffixTest(unittest.TestCase):
+    initialize = test_agent.CommandThreadTest.initialize
+
+    def send_guest_answer(self):
+        self.c.on_message(guest_message())
+        self.c.store.register_guest_request("g1", CHAT, GUEST, time.time())
+        self.c.channel_send({"ref": "guest", "reply_to": "g1", "text": "answer  ", "kind": "answer"})
+
+    def test_only_the_guest_answer_uses_the_override(self):
+        self.initialize({"agent_reply_suffix": "Owner AI", "guest_dm_reply_suffix": "  Guest AI  "})
+        self.send_guest_answer()
+        self.c.on_message(message("owner", CHAT, 2, sender=ME, text="/agent help"))
+        self.c.channel_send({"ref": "owner", "reply_to": "owner", "text": "answer", "kind": "answer"})
+        self.c.channel_send({"ref": "push", "text": "update", "kind": "push"})
+        self.assertEqual(self.backend.sent, [
+            (CHAT, "answer\n\nGuest AI", "g1"),
+            (CHAT, "answer\n\nOwner AI", "owner"),
+            ("c_me", "update\n\nOwner AI", None),
+        ])
+
+    def test_guest_suffix_inherits_or_trims_to_the_same_limits(self):
+        long = "A" * AGENT_SUFFIX_MOST
+        for owner, guest, expected in (
+            (" Owner AI ", None, "Owner AI"),
+            ("Owner AI", "", "Owner AI"),
+            ("Owner AI", " \n ", "Owner AI"),
+            ("Owner AI", " AI! ", "Owner AI"),
+            ("AI", " AI ", AGENT_SUFFIX),
+            ("Owner AI", " AI代答 ", "AI代答"),
+            ("Owner AI", long + "extra", long),
+            ("Owner AI", long[:-1] + " tail", long[:-1]),
+        ):
+            with self.subTest(owner=owner, guest=guest):
+                config = {"agent_reply_suffix": owner}
+                if guest is not None:
+                    config["guest_dm_reply_suffix"] = guest
+                self.initialize(config)
+                self.send_guest_answer()
+                self.assertEqual(self.backend.sent[0][1], "answer\n\n" + expected)
+                self.assertTrue(self.c._is_outgoing({"text": self.backend.sent[0][1] + " \n"}))
+
+    def test_both_suffixes_block_owner_commands_mentions_hooks_and_guest_triggers(self):
+        self.initialize({"agent_reply_suffix": "Owner AI", "guest_dm_reply_suffix": "Guest AI",
+                         "guest_dm_enabled": True, "guest_dm_allowed_senders": [GUEST],
+                         "command_hooks": ["/todo"], "command_hook_url": "https://example.com/hook"})
+        for suffix in ("Owner AI", "Guest AI"):
+            tail = "\n\n" + suffix + " \n"
+            with self.subTest(suffix=suffix, trigger="command"):
+                self.assertIsNone(self.c._agent_request(guest_message(sender=ME, text="/agent done" + tail), ME))
+            with self.subTest(suffix=suffix, trigger="mention"):
+                mention = owner_mention(text=OWNER_LABEL + " done" + tail)
+                self.assertIsNone(self.c._agent_request(dict(mention, sender=ME), ME))
+            with self.subTest(suffix=suffix, trigger="guest"):
+                self.assertIsNone(self.c._guest_request(guest_message(text="/agent done" + tail), ME))
+            with self.subTest(suffix=suffix, trigger="hook"), mock.patch.object(self.c.hooks, "dispatch") as dispatch:
+                self.c._on_live(guest_message("hook-" + suffix, sender=ME, text="/todo done" + tail))
+                dispatch.assert_not_called()
+        self.assertEqual(self.c._agent_request(guest_message(sender=ME, text="/agent Guest AI details"), ME),
+                         "Guest AI details")
 
 
 class GuestSettingsAndMigrationTest(unittest.TestCase):

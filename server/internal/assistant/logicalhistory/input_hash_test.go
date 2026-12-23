@@ -55,6 +55,7 @@ func TestCanonicalizeLogicalInputParams(t *testing.T) {
 		"follows_setting": true, "claude_interactive": true, "tui_submit_confirm": false, "main_compact_window": 100,
 		"idle_compaction": true, "cache_keepalive": true, "interject": true, "interject_background": false,
 		"supervision_instructions": "old", "supervision_role": "main", "direct_leader": true, "style_instructions": "old",
+		"system_prompt": "old router prompt", "session_profile": "router",
 		"categories": []string{"work"}, "origin_known": true, "inbox_permission_mode": "plan", "hold_pushes": true,
 		"content_taint": map[string]any{"origin": "external", "marked_at": "first"},
 	})

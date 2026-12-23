@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.isSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
@@ -30,6 +31,7 @@ import persona.core.contracts.Session
 import persona.core.contracts.SessionKey
 import persona.core.contracts.api.*
 import persona.core.designsystem.AppFeedback
+import persona.core.designsystem.FeedbackAction
 import persona.core.designsystem.LocalAppFeedback
 import persona.core.designsystem.feedbackType
 import persona.core.navigation.AppTab
@@ -45,6 +47,7 @@ class AssistantArchiveNavigationTest {
     private val second = Session(machineId = "hub", sessionId = "b", title = "第二个任务")
     private val navigations = mutableListOf<Any>()
     private val notices = mutableListOf<Pair<String, persona.core.designsystem.FeedbackStyle>>()
+    private val undoActions = mutableListOf<FeedbackAction>()
     private val haptics = mutableListOf<androidx.compose.ui.hapticfeedback.HapticFeedbackType>()
     private val navigator = object : Navigator {
         override fun navigate(key: NavKey) { navigations += key }
@@ -65,6 +68,14 @@ class AssistantArchiveNavigationTest {
                 override fun notice(message: String, style: persona.core.designsystem.FeedbackStyle): Boolean {
                     notices += message to style
                     return true
+                }
+                override fun notice(
+                    message: String, action: FeedbackAction, style: persona.core.designsystem.FeedbackStyle,
+                ): Boolean {
+                    notices += message to style
+                    undoActions += action
+                    // Decline to present the action so the page's real toast host renders the tappable Undo button.
+                    return false
                 }
             }, androidx.compose.ui.platform.LocalHapticFeedback provides object : androidx.compose.ui.hapticfeedback.HapticFeedback {
                 override fun performHapticFeedback(hapticFeedbackType: androidx.compose.ui.hapticfeedback.HapticFeedbackType) {
@@ -118,7 +129,7 @@ class AssistantArchiveNavigationTest {
         assertTrue(navigations.isEmpty())
     }
 
-    // As iOS (#4209, DESIGN_SYSTEM.md 4.3): a tap on archiving, then "Archived" once the hub has it.
+    // A tap now, "Archived" success with an Undo action immediately (#33698, DESIGN_SYSTEM.md 4.3).
     @Test fun archivingIsFeltAndSaysArchived() {
         show()
         haptics.clear()
@@ -126,24 +137,57 @@ class AssistantArchiveNavigationTest {
         rule.runOnIdle {
             assertTrue(persona.core.designsystem.Haptic.Tap.feedbackType() in haptics)
             assertEquals(listOf("已归档" to persona.core.designsystem.FeedbackStyle.Success), notices)
+            assertEquals(listOf("撤销"), undoActions.map { it.label })
         }
+        // The fallback toast renders the same Undo label as a real button.
+        rule.onNodeWithText("撤销").assertExists()
     }
 
-    // Archiving only hides the row. The open conversation stays put; a later Back still goes to Main.
-    @Test fun archivingTheActiveConversationKeepsItOpenWithoutClosingTheList() {
+    // Archiving the open chat moves to the adjacent next one; Undo restores the row and switches back (#33698).
+    @Test fun archivingTheActiveConversationMovesToNextAndUndoReturns() {
         val hub = show(first)
         archiveFirst()
         rule.onAllNodesWithText(first.title!!).assertCountEquals(0)
         rule.onNodeWithText("已归档（1）").assertExists()
         assertEquals(listOf(first.key), hub.archived)
-        rule.onNodeWithText("chat:a").assertExists()
-        rule.onAllNodesWithText("chat:main").assertCountEquals(0)
-        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-        rule.onNodeWithText("chat:a").assertExists()
-        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.onNodeWithText("chat:b").assertExists()
         rule.onAllNodesWithText("chat:a").assertCountEquals(0)
+
+        // The narrow list is a modal sheet over the page toast; dismiss it so the Undo button is directly targetable.
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithText("撤销").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(first.key), hub.unarchived)
+        assertTrue(hub.archived.isEmpty())
+        rule.onNodeWithText("chat:a").assertExists()
+        rule.onNodeWithContentDescription("对话列表").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasText(first.title!!) and hasAnyAncestor(isDialog()) and isSelected()).assertExists()
+    }
+
+    // Archiving the last open chat has no adjacent next: it lands on Main and Undo returns (#33698).
+    @Test fun archivingTheLastConversationOpensMainAndUndoReturns() {
+        val hub = show(second)
+        // Archive the active second chat directly from its row action (it is a leader, so confirm first).
+        rule.onAllNodesWithContentDescription("对话操作")[1].performClick()
+        rule.onNodeWithText("归档").performClick()
+        rule.onNode(hasText("归档这个方向？") and hasAnyAncestor(isDialog())).assertExists()
+        rule.onNode(hasText("归档") and hasAnyAncestor(isDialog())).performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(second.key), hub.archived)
         rule.onNodeWithText("chat:main").assertExists()
-        assertTrue(navigations.isEmpty())
+        rule.onAllNodesWithText("chat:b").assertCountEquals(0)
+
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        rule.waitForIdle()
+        rule.onNodeWithText("撤销").performClick()
+        rule.waitForIdle()
+        assertEquals(listOf(second.key), hub.unarchived)
+        rule.onNodeWithText("chat:b").assertExists()
+        rule.onNodeWithContentDescription("对话列表").performClick()
+        rule.waitForIdle()
+        rule.onNode(hasText(second.title!!) and hasAnyAncestor(isDialog()) and isSelected()).assertExists()
     }
 
     @Test fun endingTheActiveConversationStillOpensTheMainOneWithoutClosingTheList() {
@@ -187,16 +231,21 @@ class AssistantArchiveNavigationTest {
         override val assistant = MutableStateFlow(AssistantSnapshot(main.key, listOf(main, first, second), leaders = listOf(first.sessionId, second.sessionId)))
         override val outbox = MutableStateFlow(emptyList<OutboxMessage>())
         val archived = mutableListOf<SessionKey>()
+        val unarchived = mutableListOf<SessionKey>()
         val ended = mutableListOf<SessionKey>()
         var fail = false
         override suspend fun archiveConversation(session: SessionKey) {
             check(!fail) { "归档失败" }
             archived += session
         }
+        override suspend fun unarchiveConversation(session: SessionKey) {
+            archived.remove(session)
+            unarchived += session
+        }
         override suspend fun archivedConversations(): List<Session> =
             listOf(first, second).filter { it.key in archived }.map { it.copy(archived = true) }
         override suspend fun refresh() {
-            assistant.value = assistant.value.copy(conversations = assistant.value.conversations.filter { it.key !in archived })
+            assistant.value = assistant.value.copy(conversations = listOf(main, first, second).filter { it.key !in archived })
         }
         override suspend fun warm() = Unit
         override suspend fun send(session: SessionKey, text: String, clientMessageId: String, clearDraft: String?) = error("Unexpected send")

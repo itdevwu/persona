@@ -145,8 +145,8 @@ func TestPlanJSONKeepsEachTellersOwn(t *testing.T) {
 	}
 }
 
-// Round decodes only the rows and plans whose bytes changed, and what it keeps is always what a fresh decode of the
-// rows and plans reads: rows edited, added, removed and reordered, plans edited and dropped (#34657).
+// Round compares structured rows and plans directly, preserving analysis on unchanged generations and
+// keeping what fresh typed inputs describe across edits, additions, removals, reorderings, and plan updates.
 func TestRoundKeepsWhatAFreshDecodeReads(t *testing.T) {
 	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
 	todos := []assistantwire.TrayTodo{
@@ -164,13 +164,12 @@ func TestRoundKeepsWhatAFreshDecodeReads(t *testing.T) {
 	round := func(step string) {
 		t.Helper()
 		gen++
-		rows, _ := json.Marshal(todos)
-		raw, _ := json.Marshal(plans)
-		tl.Round(gen, func() []byte { return rows }, func([]string) []byte { return raw }, in, nil, time.UTC)
-		var wantTodos []assistantwire.TrayTodo
-		var wantPlans map[string]assistantwire.TrayPlan
-		_ = json.Unmarshal(rows, &wantTodos)
-		_ = json.Unmarshal(raw, &wantPlans)
+		wantTodos := append([]assistantwire.TrayTodo(nil), todos...)
+		wantPlans := make(map[string]assistantwire.TrayPlan, len(plans))
+		for k, v := range plans {
+			wantPlans[k] = v
+		}
+		tl.Round(gen, trayRowsSlice(todos), func([]string) map[string]assistantwire.TrayPlan { return wantPlans }, in, nil, time.UTC)
 		if !reflect.DeepEqual(tl.todos, wantTodos) || !reflect.DeepEqual(tl.plans, wantPlans) {
 			t.Fatalf("%s: kept\n%+v\n%+v\nwant\n%+v\n%+v", step, tl.todos, tl.plans, wantTodos, wantPlans)
 		}
@@ -195,10 +194,10 @@ func TestRoundKeepsWhatAFreshDecodeReads(t *testing.T) {
 	round("a plan edited")
 	delete(plans, "p2")
 	round("a plan dropped")
-	// A list this build cannot read keeps what was told; the next good list is read whole.
+	// A nil snapshot keeps what was told; the next good list updates cleanly.
 	gen++
-	tl.Round(gen, func() []byte { return []byte(`[{"id":1}]`) }, nil, in, nil, time.UTC)
-	round("after an unreadable list")
+	tl.Round(gen, func() []assistantwire.TrayTodo { return nil }, nil, in, nil, time.UTC)
+	round("after a nil list")
 }
 
 // Sessions are every list's sessions, in order.
@@ -229,18 +228,18 @@ func TestRoundKeepsOnlyLivePlans(t *testing.T) {
 		st.rows[id] = db.TaskPlanRow{ID: id, Tasks: json.RawMessage("[]")}
 	}
 	var requested []string
-	r := round{gen: 1, rows: trayRowsJSON(t, rows), in: assistantwire.TrayInput{Now: now}, plans: func(ids []string) []byte {
+	r := round{gen: 1, rows: trayRowsSlice(rows), in: assistantwire.TrayInput{Now: now}, plans: func(ids []string) map[string]assistantwire.TrayPlan {
 		requested = append(requested, ids...)
-		return PlanJSON(t.Context(), &tl, ids, st.load, st.decode)
+		return PlanMap(t.Context(), &tl, ids, st.load)
 	}}
 	check := func(want ...string) {
 		t.Helper()
 		tl.run(r)
-		if len(tl.plans) != len(want) || len(tl.planSums) != len(want) || len(tl.planRows) != len(want) {
-			t.Fatalf("kept %v, sums %v, rows %v, want %v", tl.plans, tl.planSums, tl.planRows, want)
+		if len(tl.plans) != len(want) || len(tl.planRows) != len(want) {
+			t.Fatalf("kept %v, rows %v, want %v", tl.plans, tl.planRows, want)
 		}
 		for _, id := range want {
-			if string(tl.plans[id].ID) != id || len(tl.planRows[id].raw) == 0 {
+			if string(tl.plans[id].ID) != id || !tl.planRows[id].hasPlan {
 				t.Fatalf("missing plan %s", id)
 			}
 		}
@@ -251,7 +250,7 @@ func TestRoundKeepsOnlyLivePlans(t *testing.T) {
 	r.in.Now = now.Add(liveFor)
 	check("active")
 	r.gen++
-	r.rows = trayRowsJSON(t, rows[:1])
+	r.rows = trayRowsSlice(rows[:1])
 	check()
 	if !slices.Equal(requested, []string{"active", "edge", "recent"}) {
 		t.Fatalf("requested %v", requested)

@@ -278,6 +278,10 @@ func (h larkxDMHost) SessionReusable(ctx context.Context, machine, session strin
 func (h larkxDMHost) MemoryContents(ctx context.Context, names []string) (map[string]string, error) {
 	return larkxdm.DecodeMemoryList(func(out any) error { return h.s.memory(ctx, map[string]any{"op": "list", "names": names}, out) })
 }
+func (h larkxDMHost) guestEntry(ctx context.Context, id string) (larkxdm.GuestSessionEntry, bool) {
+	rec, ok, err := h.s.meetingSession().GuestRecord(ctx, id)
+	return larkxdm.GuestSessionEntry{MachineID: string(rec.MachineID), Kind: string(rec.Kind), LarkxDM: rec.LarkxDM, RuntimeSession: rec.RuntimeSession, Tools: rec.Tools}, err == nil && ok
+}
 func (h larkxDMHost) StartGuest(ctx context.Context, machine, id, key, prompt string, tools []string, purpose string, fullSession bool) (string, error) {
 	s, run := h.s, func(p StartParams) (string, error) { sess, err := h.s.Start(ctx, p); return sess.SessionID, err }
 	return larkxdm.RunStartGuest(fullSession, tools,
@@ -288,14 +292,10 @@ func (h larkxDMHost) StartGuest(ctx context.Context, machine, id, key, prompt st
 		func(t []string) (string, error) {
 			return run(StartParams{Text: prompt, MachineID: machine, GuestTools: t, GuestLarkxDM: key, NewSessionID: id, Origin: OriginChannel, OriginRef: "larkx", Purpose: purpose})
 		},
-		func() { _ = s.guestDrop(context.WithoutCancel(ctx), id) }, id)
+		func() { _ = s.guestDrop(context.WithoutCancel(ctx), id) }, machine, key, id, func(sid string) (larkxdm.GuestSessionEntry, bool) { return h.guestEntry(ctx, sid) })
 }
 func (h larkxDMHost) KnowsSession(ctx context.Context, key, requestSession, session string) bool {
-	if session == requestSession {
-		return true
-	}
-	rec, ok, err := h.s.meetingSession().GuestRecord(ctx, requestSession)
-	return err == nil && ok && larkxdm.SessionMatches(key, requestSession, session, string(rec.Kind), rec.LarkxDM, rec.RuntimeSession)
+	return larkxdm.KnowsGuestSession(key, requestSession, session, func(sid string) (larkxdm.GuestSessionEntry, bool) { return h.guestEntry(ctx, sid) })
 }
 func (h larkxDMHost) Audit(ctx context.Context, a, reason string, turn assistantwire.LarkxDMGuestTurn, session string) {
 	_ = h.s.appCall(ctx, AppPlugins, assistantwire.PluginsLarkxDMAudit, larkxdm.AuditPayload(a, reason, turn, session), nil)

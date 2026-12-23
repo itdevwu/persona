@@ -171,6 +171,9 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	if id == cfg.BackgroundSupervisor {
 		return nil, errors.New("the background supervisor is built in: a direction is another side conversation")
 	}
+	if err := checkNotRouterRole(ctx, s, id, "a direction leader"); err != nil {
+		return nil, err
+	}
 	c, machine, ok := s.leaderCandidateSession(ctx, cfg, id)
 	if !ok {
 		return nil, fmt.Errorf("%s is not a Persona conversation on any computer of this assistant", id)
@@ -189,7 +192,7 @@ func (s *Service) makeDirection(ctx context.Context, id, project, newProject, ti
 	// a direction that exists.
 	added := false
 	if _, err := s.updateProfile(context.WithoutCancel(ctx), func(v *Settings, write settings.ProfileEdit) error {
-		if id == v.Main || id == v.BackgroundSupervisor {
+		if id == v.Main || id == v.BackgroundSupervisor || isRouterSessionRestricted(ctx, s, id) {
 			return convpins.ErrRole
 		}
 		var err error

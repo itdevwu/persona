@@ -225,7 +225,7 @@ func (s *Service) admitBackendTask(ctx context.Context, t *PlanTask) error {
 
 func (s *Service) admitPreparedTaskWorkspace(ctx context.Context, t *PlanTask, op string) error {
 	workspace := s.managedWorkspace()
-	r, err := workspace.PrepareForAdmission(ctx, t.TodoID, op, t.Machine, t.Cwd, t.containerWorkspace())
+	r, err := workspace.PrepareForAdmission(managedworkspace.WithPlanCorrelation(ctx, t.planID, t.planIndex), t.TodoID, op, t.Machine, t.Cwd, t.containerWorkspace())
 	if err != nil {
 		return err
 	}

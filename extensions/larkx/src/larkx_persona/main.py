@@ -82,7 +82,8 @@ class Plugin:
             hub = Hub(self.peer)
             self.connector = Connector(backend, Store(os.path.join(data_dir, "larkx.db")), hub,
                                        config.get("triage_rules") or "", config.get("agent_reply_suffix") or "",
-                                       prefix, command_threads=command_threads)
+                                       prefix, command_threads=command_threads,
+                                       guest_suffix=config.get("guest_dm_reply_suffix") or "")
             self.connector.chat_filters = chat_filters
             if routes:
                 self.connector.configure_routes(routes)

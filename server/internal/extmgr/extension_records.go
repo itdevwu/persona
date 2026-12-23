@@ -57,7 +57,7 @@ func (ps *extensions) recordsCall(ctx context.Context, p *extension.Extension, m
 	}
 
 	write := method == "storage.records.commit"
-	if write && !ps.h.healthFormalCallAllowed(ctx, p, true) {
+	if write && !ps.h.moduleCallAllowed(ctx, p, true) {
 		return nil, storeError(ctx, storage.ErrDenied)
 	}
 	release, err := ps.storageGate.Acquire(ctx, scope.Plugin, write)

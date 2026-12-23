@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -52,20 +53,58 @@ type recordEntryDTO struct {
 }
 
 type recordOperationDTO struct {
-	EntryID      EntryID `json:"entry_id"`
-	Kind         Kind    `json:"kind"`
-	AmountTenths int64   `json:"amount_tenths"`
+	EntryID      EntryID `json:"entry_id,omitempty"`
+	Kind         Kind    `json:"kind,omitempty"`
+	AmountTenths int64   `json:"amount_tenths,omitempty"`
 	Note         string  `json:"note,omitempty"`
+	// Preparation is written before a default-cup execute. Quick is the final durable receipt and remains after the
+	// bounded reminder cache evicts this operation.
+	Preparation *QuickPreparation   `json:"preparation,omitempty"`
+	Quick       *QuickReceiptRecord `json:"quick,omitempty"`
+}
+
+// UnmarshalJSON accepts the PascalCase operation fields written briefly by the X2-A change alongside the stable
+// snake_case encoding. Older persisted rows use entry_id/amount_tenths, so canonical writes stay snake_case.
+func (d *recordOperationDTO) UnmarshalJSON(data []byte) error {
+	type canonical recordOperationDTO
+	var decoded canonical
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var legacy struct {
+		EntryID      EntryID `json:"EntryID"`
+		Kind         Kind    `json:"Kind"`
+		AmountTenths int64   `json:"AmountTenths"`
+		Note         string  `json:"Note"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if decoded.EntryID == "" {
+		decoded.EntryID = legacy.EntryID
+	}
+	if decoded.Kind == "" {
+		decoded.Kind = legacy.Kind
+	}
+	if decoded.AmountTenths == 0 {
+		decoded.AmountTenths = legacy.AmountTenths
+	}
+	if decoded.Note == "" {
+		decoded.Note = legacy.Note
+	}
+	*d = recordOperationDTO(decoded)
+	return nil
 }
 
 type recordReminderDTO struct {
-	Last          time.Time                      `json:"last,omitempty"`
-	Snooze        time.Time                      `json:"snooze,omitempty"`
-	Reason        ReminderReason                 `json:"reason,omitempty"`
-	Pending       *PendingReminder               `json:"pending,omitempty"`
-	Installation  string                         `json:"installation,omitempty"`
-	Occurrences   map[string]recordOccurrenceDTO `json:"occurrences,omitempty"`
-	QuickReceipts map[string]QuickReceiptRecord  `json:"quick_receipts,omitempty"`
+	Last                 time.Time                      `json:"last,omitempty"`
+	Snooze               time.Time                      `json:"snooze,omitempty"`
+	Reason               ReminderReason                 `json:"reason,omitempty"`
+	Pending              *PendingReminder               `json:"pending,omitempty"`
+	Installation         string                         `json:"installation,omitempty"`
+	RevokedInstallations []string                       `json:"revoked_installations,omitempty"`
+	Occurrences          map[string]recordOccurrenceDTO `json:"occurrences,omitempty"`
+	QuickReceipts        map[string]QuickReceiptRecord  `json:"quick_receipts,omitempty"`
 }
 
 type recordOccurrenceDTO struct {
@@ -272,18 +311,31 @@ func (s *RecordStore) EntriesBetween(ctx context.Context, from, until time.Time)
 }
 
 func (s *RecordStore) LoadSettings(ctx context.Context) (Settings, error) {
+	settings, _, err := s.LoadQuickSettings(ctx)
+	return settings, err
+}
+
+// LoadQuickSettings returns the settings value together with its state-record revision. The revision is checked in the
+// same transaction as a default-cup quick write so a cup change between prepare and commit cannot pass silently.
+func (s *RecordStore) LoadQuickSettings(ctx context.Context) (Settings, int64, error) {
+	if s == nil || s.hub == nil {
+		return Settings{}, 0, ErrUnavailable
+	}
 	record, err := s.state(ctx, recordStateSettings)
 	if err != nil {
-		return Settings{}, err
+		return Settings{}, 0, err
 	}
 	if !record.found {
-		return DefaultSettings(), nil
+		return DefaultSettings(), 0, nil
 	}
 	var settings Settings
 	if err := json.Unmarshal(record.data, &settings); err != nil {
-		return Settings{}, err
+		return Settings{}, 0, err
 	}
-	return settings, nil
+	if settings.Validate() != nil {
+		settings = DefaultSettings()
+	}
+	return settings, revisionOrZero(record), nil
 }
 
 func (s *RecordStore) SaveSettings(ctx context.Context, settings Settings) error {
@@ -561,6 +613,199 @@ func (s *RecordStore) operationEntry(ctx context.Context, operation OperationID)
 	return s.entry(ctx, operationDTO.EntryID)
 }
 
+func (s *RecordStore) loadOperationDTO(ctx context.Context, operation OperationID) (recordOperationDTO, storedRecord, error) {
+	record, err := s.one(ctx, recordCollectionOperations, string(operation))
+	if err != nil || !record.found {
+		return recordOperationDTO{}, record, err
+	}
+	var dto recordOperationDTO
+	if err := json.Unmarshal(record.data, &dto); err != nil {
+		return recordOperationDTO{}, record, err
+	}
+	return dto, record, nil
+}
+
+// LoadQuickOperation reads the unbounded durable operation index, not the 64-entry reminder receipt cache.
+func (s *RecordStore) LoadQuickOperation(ctx context.Context, operation string) (quickOperationState, bool, error) {
+	if s == nil || s.hub == nil {
+		return quickOperationState{}, false, ErrUnavailable
+	}
+	dto, record, err := s.loadOperationDTO(ctx, quickEntryOperation(operation))
+	if err != nil {
+		return quickOperationState{}, false, err
+	}
+	if !record.found {
+		return quickOperationState{}, false, nil
+	}
+	return quickOperationState{EntryID: dto.EntryID, Preparation: dto.Preparation, Receipt: dto.Quick}, true, nil
+}
+
+// SaveQuickPreparation records the exact default-cup value and settings revision confirmed by the owner.
+func (s *RecordStore) SaveQuickPreparation(ctx context.Context, operation string,
+	preparation QuickPreparation) (quickOperationState, error) {
+	if s == nil || s.hub == nil {
+		return quickOperationState{}, ErrUnavailable
+	}
+	op := quickEntryOperation(operation)
+	_, record, err := s.loadOperationDTO(ctx, op)
+	if err != nil {
+		return quickOperationState{}, err
+	}
+	if record.found {
+		return quickOperationState{}, errRecordCAS
+	}
+	data, err := json.Marshal(recordOperationDTO{Preparation: &preparation})
+	if err != nil {
+		return quickOperationState{}, err
+	}
+	put, err := ext.RecordPut(recordCollectionOperations, string(op), 0, []byte(op), data)
+	if err != nil {
+		return quickOperationState{}, err
+	}
+	if err := s.commit(ctx, []wire.RecordOperation{put}); err != nil {
+		if isRecordConflict(err) {
+			return quickOperationState{}, errRecordCAS
+		}
+		return quickOperationState{}, err
+	}
+	return quickOperationState{Preparation: &preparation}, nil
+}
+
+// CommitQuick commits at most one entry, the durable operation/receipt record and the reminder state as one record
+// batch. A settings revision check can be part of the same batch. No second receipt-only transaction is needed.
+func (s *RecordStore) CommitQuick(ctx context.Context, commit quickCommit) (quickCommitResult, error) {
+	if s == nil || s.hub == nil {
+		return quickCommitResult{}, ErrUnavailable
+	}
+	op := quickEntryOperation(commit.Operation)
+	opDTO, opRecord, err := s.loadOperationDTO(ctx, op)
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	if opDTO.Quick != nil {
+		if err := checkQuickCommitReceipt(*opDTO.Quick, commit.Receipt); err != nil {
+			return quickCommitResult{}, err
+		}
+		return quickCommitResult{Receipt: *opDTO.Quick, Changed: false}, nil
+	}
+	if opDTO.EntryID != "" {
+		// An older process committed the entry but crashed before its receipt. Do not overwrite that operation under a
+		// new identity; the caller can reconcile it through the legacy path.
+		return quickCommitResult{}, ErrOperationConflict
+	}
+	if prep := opDTO.Preparation; prep != nil &&
+		(prep.DeviceID != commit.Receipt.DeviceID || prep.Installation != commit.Receipt.Installation ||
+			prep.InputHash != commit.Receipt.InputHash || prep.Action != commit.Receipt.Action) {
+		return quickCommitResult{}, ErrQuickConflict
+	}
+
+	reminderRecord, err := s.state(ctx, recordStateReminder)
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	current := ReminderState{}
+	if reminderRecord.found {
+		dto := recordReminderDTO{}
+		if err := json.Unmarshal(reminderRecord.data, &dto); err != nil {
+			return quickCommitResult{}, err
+		}
+		current = reminderFromDTO(dto)
+	}
+	if !sameReminderRecord(current, commit.Expected) {
+		return quickCommitResult{}, errRecordCAS
+	}
+
+	now := time.Now().UTC()
+	receipt := commit.Receipt
+	receipt.ConfirmedAt = now
+	next := cloneReminderState(commit.Next)
+	if next.QuickReceipts == nil {
+		next.QuickReceipts = map[string]QuickReceiptRecord{}
+	}
+	next.QuickReceipts[receipt.Operation] = receipt
+
+	result := quickCommitResult{Receipt: receipt, Changed: true}
+	ops := make([]wire.RecordOperation, 0, 4)
+	if commit.SettingsRevision != nil {
+		ops = append(ops, ext.RecordCheck(recordCollectionState, recordStateSettings, *commit.SettingsRevision))
+	}
+	if commit.Entry != nil {
+		command := *commit.Entry
+		if command.Operation == "" {
+			command.Operation = op
+		}
+		if command.ID == "" {
+			command.ID = operationEntryID(command.Operation)
+		}
+		entry := Entry{
+			ID: command.ID, Kind: command.Kind, Amount: command.Amount, At: command.At, Note: command.Note,
+			Zone: command.Zone, CreatedAt: now,
+		}
+		entryData, err := json.Marshal(entryDTO(entry))
+		if err != nil {
+			return quickCommitResult{}, err
+		}
+		entryPut, err := ext.RecordPut(recordCollectionEntries, string(entry.ID), 0,
+			entryTimeKey(entry.At, entry.ID), entryData)
+		if err != nil {
+			return quickCommitResult{}, err
+		}
+		ops = append(ops, entryPut)
+		opDTO.EntryID = entry.ID
+		opDTO.Kind = entry.Kind
+		opDTO.AmountTenths = entry.Amount.Tenths()
+		opDTO.Note = entry.Note
+		result.Entry = entry
+		if now.After(next.Last) {
+			next.Last = now
+		}
+	}
+	for ref, occurrence := range next.Occurrences {
+		if occurrence.WinningOperation == receipt.Operation {
+			occurrence.ConfirmedAt = now
+			if result.Entry.ID != "" {
+				occurrence.EntryID = result.Entry.ID
+			}
+			next.Occurrences[ref] = occurrence
+		}
+	}
+	opDTO.Quick = &receipt
+	operationData, err := json.Marshal(opDTO)
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	operationPut, err := ext.RecordPut(recordCollectionOperations, string(op), revisionOrZero(opRecord),
+		[]byte(op), operationData)
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	reminderData, err := json.Marshal(reminderToDTO(next))
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	reminderPut, err := ext.RecordPut(recordCollectionState, recordStateReminder, revisionOrZero(reminderRecord),
+		[]byte(recordStateReminder), reminderData)
+	if err != nil {
+		return quickCommitResult{}, err
+	}
+	ops = append(ops, operationPut, reminderPut)
+	if err := s.commit(ctx, ops); err != nil {
+		// A lost commit response is uncertain. If the identical durable operation is now visible, return its original
+		// receipt; otherwise a definite revision conflict is retried by the caller.
+		if committed, _, readErr := s.loadOperationDTO(ctx, op); readErr == nil && committed.Quick != nil {
+			if err := checkQuickCommitReceipt(*committed.Quick, commit.Receipt); err != nil {
+				return quickCommitResult{}, err
+			}
+			return quickCommitResult{Receipt: *committed.Quick, Changed: false}, nil
+		}
+		if isRecordConflict(err) {
+			return quickCommitResult{}, errRecordCAS
+		}
+		return quickCommitResult{}, err
+	}
+	return result, nil
+}
+
 func (s *RecordStore) entry(ctx context.Context, id EntryID) (Entry, bool, error) {
 	record, err := s.one(ctx, recordCollectionEntries, string(id))
 	if err != nil || !record.found {
@@ -702,7 +947,8 @@ func slicesEqual[T comparable](a, b []T) bool {
 func reminderToDTO(state ReminderState) recordReminderDTO {
 	dto := recordReminderDTO{
 		Last: state.Last, Snooze: state.Snooze, Reason: state.Reason, Pending: state.Pending,
-		Installation: state.Installation, QuickReceipts: state.QuickReceipts,
+		Installation: state.Installation, RevokedInstallations: state.RevokedInstallations,
+		QuickReceipts: state.QuickReceipts,
 	}
 	if state.Occurrences != nil {
 		dto.Occurrences = make(map[string]recordOccurrenceDTO, len(state.Occurrences))
@@ -724,7 +970,8 @@ func reminderToDTO(state ReminderState) recordReminderDTO {
 func reminderFromDTO(dto recordReminderDTO) ReminderState {
 	state := ReminderState{
 		Last: dto.Last, Snooze: dto.Snooze, Reason: dto.Reason, Pending: dto.Pending,
-		Installation: dto.Installation, QuickReceipts: dto.QuickReceipts,
+		Installation: dto.Installation, RevokedInstallations: dto.RevokedInstallations,
+		QuickReceipts: dto.QuickReceipts,
 	}
 	if dto.Occurrences != nil {
 		state.Occurrences = make(map[string]ReminderOccurrence, len(dto.Occurrences))
@@ -745,6 +992,7 @@ func reminderFromDTO(dto recordReminderDTO) ReminderState {
 
 func sameReminderRecord(a, b ReminderState) bool {
 	if !a.Last.Equal(b.Last) || !a.Snooze.Equal(b.Snooze) || a.Reason != b.Reason || a.Installation != b.Installation ||
+		!slices.Equal(a.RevokedInstallations, b.RevokedInstallations) ||
 		len(a.Occurrences) != len(b.Occurrences) || len(a.QuickReceipts) != len(b.QuickReceipts) {
 		return false
 	}
@@ -770,7 +1018,8 @@ func sameReminderRecord(a, b ReminderState) bool {
 	}
 	for operation, ar := range a.QuickReceipts {
 		br, ok := b.QuickReceipts[operation]
-		if !ok || ar.Operation != br.Operation || ar.DeviceID != br.DeviceID || ar.InputHash != br.InputHash || ar.Action != br.Action ||
+		if !ok || ar.Operation != br.Operation || ar.DeviceID != br.DeviceID || ar.Installation != br.Installation ||
+			ar.InputHash != br.InputHash || ar.Action != br.Action || ar.AmountTenths != br.AmountTenths ||
 			ar.ReceiptID != br.ReceiptID || ar.Status != br.Status || !ar.ConfirmedAt.Equal(br.ConfirmedAt) {
 			return false
 		}

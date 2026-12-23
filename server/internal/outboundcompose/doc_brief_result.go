@@ -2,7 +2,11 @@ package outboundcompose
 
 import (
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
 // DocBriefMarker is the idempotency sentinel prepended above a Core-adopted
@@ -80,3 +84,84 @@ func (r DocBriefResult) Outcome() DocBriefOutcome { return r.outcome }
 
 // HookCodes returns a defensive copy of the provider annotation/guard codes.
 func (r DocBriefResult) HookCodes() []string { return slices.Clone(r.hookCodes) }
+
+// NewCoreDocBriefResult projects a CoreComposeResult and post-processed finalDoc onto the canonical
+// DocBriefResult shape without exposing mutable exported fields.
+func NewCoreDocBriefResult(
+	now func() time.Time,
+	env visiblewrite.Envelope,
+	op DocOperation,
+	rawBody, finalDoc string,
+	mode Mode,
+	coreRes CoreComposeResult,
+	applied bool,
+) DocBriefResult {
+	if now == nil {
+		now = time.Now
+	}
+	if !mode.Valid() {
+		mode = ModeOff
+	}
+	at := now()
+	docRunes := utf8.RuneCountInString(strings.TrimSpace(normalizeLF(rawBody)))
+	briefRunes := 0
+	if applied {
+		briefRunes = utf8.RuneCountInString(strings.TrimSpace(normalizeLF(finalDoc)))
+	}
+	return DocBriefResult{
+		finalDoc: finalDoc,
+		inserted: applied,
+		outcome: DocBriefOutcome{
+			mode:             mode,
+			operation:        op,
+			kind:             coreRes.Outcome(),
+			fallbackReason:   coreRes.Fallback(),
+			actionHash:       HashAnonymous16(env.ActionID()),
+			accountScopeHash: HashAnonymous16(strings.ToLower(strings.TrimSpace(env.Target().AccountScope()))),
+			targetScopeHash:  HashAnonymous16(env.Scope().String()),
+			modelID:          SanitizeModelID(coreRes.ModelName()),
+			latencyMs:        coreRes.LatencyMS(),
+			docRunes:         docRunes,
+			briefRunes:       briefRunes,
+			inserted:         applied,
+			guardCodes:       coreRes.GuardCodes(),
+			recordedAt:       formatRecordedAt(at),
+		},
+	}
+}
+
+// NewDocBriefOutcomeResult constructs a DocBriefResult with an explicit outcome/fallback and
+// finalDoc (for example when the paid-gen-zero-render breaker degrades a document without a call).
+func NewDocBriefOutcomeResult(
+	now func() time.Time,
+	env visiblewrite.Envelope,
+	op DocOperation,
+	rawBody, finalDoc string,
+	mode Mode,
+	kind OutcomeKind,
+	reason FallbackReason,
+) DocBriefResult {
+	if now == nil {
+		now = time.Now
+	}
+	if !mode.Valid() {
+		mode = ModeOff
+	}
+	at := now()
+	docRunes := utf8.RuneCountInString(strings.TrimSpace(normalizeLF(rawBody)))
+	return DocBriefResult{
+		finalDoc: finalDoc,
+		inserted: false,
+		outcome: DocBriefOutcome{
+			mode:             mode,
+			operation:        op,
+			kind:             kind,
+			fallbackReason:   reason,
+			actionHash:       HashAnonymous16(env.ActionID()),
+			accountScopeHash: HashAnonymous16(strings.ToLower(strings.TrimSpace(env.Target().AccountScope()))),
+			targetScopeHash:  HashAnonymous16(env.Scope().String()),
+			docRunes:         docRunes,
+			recordedAt:       formatRecordedAt(at),
+		},
+	}
+}

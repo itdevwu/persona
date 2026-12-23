@@ -419,6 +419,11 @@ export function onDraftEvent(key: string, l: Listener): () => void {
   };
 }
 
+/** Whether a mounted composer is currently listening for draft events on `key`. */
+export function hasDraftListener(key: string): boolean {
+  return Boolean(listeners.get(key)?.size);
+}
+
 /** Tests only: how many draft keys have a listener set. */
 export function draftListenerKeysForTests() {
   return listeners.size;
@@ -593,6 +598,19 @@ export function sendDraft(key: string, e: DraftEvent): boolean {
   const next = split ? split.rest : applyDraft(storedValue(`draft:${key}`) ?? "", e);
   storeDraft(key, next);
   return true;
+}
+
+/** Restores an unsent plain-text message to the conversation's draft and persists it immediately so a pending
+ *  page reload (such as edge sign-in expiry) cannot drop it before a mounted composer debounces. */
+export function recoverUnsentDraft(key: string, text: string): boolean {
+  if (conversationKeyDeleted(key) || !text.trim()) return false;
+  const ls = listeners.get(key);
+  if (ls?.size) {
+    storeDraft(key, withUnsent(storedPageDraft(key), text));
+    ls.forEach((l) => l({ type: "unsent", text }));
+    return true;
+  }
+  return sendDraft(key, { type: "unsent", text });
 }
 
 onConversationDeleted((mid, sid) => {

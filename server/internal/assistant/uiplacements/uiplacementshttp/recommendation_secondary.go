@@ -49,6 +49,14 @@ func globalSecondaryPageBuckets() []assistantwire.UIPlacementBucket {
 			},
 		},
 		{
+			// Direction OKR & attribution board embedded in Task Workspace direction overview (#39544).
+			// Shown by default while the opt-in task-workspace module is enabled; users can hide it in Interface Layout.
+			Scope: "global", RegionID: "core/tasks.direction-okr",
+			Entries: []assistantwire.UIPlacementEntry{
+				web("module/task-workspace/direction-okr", pinned),
+			},
+		},
+		{
 			Scope: "global", RegionID: "core/tasks.detail-toolbar",
 			Entries: []assistantwire.UIPlacementEntry{
 				web("core/tasks.split", hidden),

@@ -1,50 +1,50 @@
 package traytell
 
 import (
-	"encoding/json"
 	"fmt"
 	"sync/atomic"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/wireids"
 )
-
-type countedRows struct {
-	calls *atomic.Int64
-	Value string
-}
-
-func (r *countedRows) MarshalJSON() ([]byte, error) {
-	r.calls.Add(1)
-	return json.Marshal(r.Value)
-}
 
 func TestCachedRowsUsesGenerationAsInvalidation(t *testing.T) {
 	owner, calls := &struct{}{}, &atomic.Int64{}
-	value := &countedRows{calls: calls, Value: "first"}
-	first := CachedRows(owner, 1, value)
-	second := CachedRows(owner, 2, value)
-	if string(first()) != `"first"` || string(first()) != `"first"` || calls.Load() != 1 {
-		t.Fatalf("same generation marshals = %d", calls.Load())
+	title := "first"
+	makeRows := func() []assistantwire.TrayTodo {
+		calls.Add(1)
+		return []assistantwire.TrayTodo{{ID: "t1", Title: title}}
 	}
-	value.Value = "second"
-	if string(first()) != `"first"` {
+	first := CachedRows(owner, 1, makeRows)
+	second := CachedRows(owner, 2, makeRows)
+	if got := first(); len(got) != 1 || got[0].Title != "first" || len(first()) != 1 || calls.Load() != 1 {
+		t.Fatalf("same generation builds = %d, got = %+v", calls.Load(), got)
+	}
+	title = "second"
+	if got := first(); len(got) != 1 || got[0].Title != "first" {
 		t.Fatal("same-generation read did not retain its snapshot")
 	}
-	if string(second()) != `"second"` || calls.Load() != 2 {
-		t.Fatalf("new generation = %s, marshals %d", second(), calls.Load())
+	if got := second(); len(got) != 1 || got[0].Title != "second" || calls.Load() != 2 {
+		t.Fatalf("new generation = %+v, builds %d", got, calls.Load())
 	}
 }
 
-func benchmarkTrayRows(n int) []map[string]any {
-	rows := make([]map[string]any, n)
+func benchmarkTrayRows(n int) []assistantwire.TrayTodo {
+	rows := make([]assistantwire.TrayTodo, n)
 	for i := range rows {
-		rows[i] = map[string]any{"id": fmt.Sprintf("todo-%04d", i), "title": "historical work", "agents": []any{}}
+		rows[i] = assistantwire.TrayTodo{
+			ID:     wireids.TodoID(fmt.Sprintf("todo-%04d", i)),
+			Title:  "historical work",
+			Agents: []assistantwire.TrayAgent{},
+		}
 	}
 	return rows
 }
 
 func BenchmarkRows5000Cached(b *testing.B) {
 	owner, rows := &struct{}{}, benchmarkTrayRows(5000)
-	read := CachedRows(owner, 1, rows)
+	read := CachedRows(owner, 1, func() []assistantwire.TrayTodo { return rows })
 	read()
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -59,9 +59,9 @@ func BenchmarkRows5000Direct(b *testing.B) {
 	rows := benchmarkTrayRows(5000)
 	b.ReportAllocs()
 	for b.Loop() {
-		raw, err := json.Marshal(rows)
-		if err != nil || len(raw) == 0 {
-			b.Fatal(err)
+		out := append([]assistantwire.TrayTodo(nil), rows...)
+		if len(out) == 0 {
+			b.Fatal("empty rows")
 		}
 	}
 }

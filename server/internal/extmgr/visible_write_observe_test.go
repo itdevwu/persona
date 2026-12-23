@@ -585,4 +585,65 @@ func TestNodeSentVisiblePolicyDocumentsAndObserveOnlyLedgerSkip(t *testing.T) {
 	if len(st.all()) != 0 {
 		t.Fatalf("rejected observe-only calls must not insert rows, got %d", len(st.all()))
 	}
+
+	// Anonymous lark-cli IM & block-replace observe-only reports succeed with 0 sent_as_user rows.
+	for _, tc := range []struct {
+		method string
+		path   string
+	}{
+		{"POST", "/docs/+block-replace"},
+		{"POST", "/im/+messages-send"},
+		{"POST", "/im/+messages-reply"},
+		{"PATCH", "/im/+messages-edit"},
+		{"POST", "/im/messages/create"},
+		{"PATCH", "/im/messages/patch"},
+		{"POST", "/im/messages/forward"},
+		{"POST", "/open-apis/im/v1/messages"},
+		{"PUT", "/open-apis/im/v1/messages/_"},
+		{"PATCH", "/open-apis/im/v1/messages/_"},
+		{"POST", "/open-apis/im/v1/messages/_/reply"},
+		{"POST", "/open-apis/im/v1/messages/_/replies"},
+	} {
+		if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, proto.LarkSent{
+			Command:    "lark-cli",
+			Method:     tc.method,
+			Path:       tc.path,
+			LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve},
+		}, nil)); err != nil {
+			t.Fatalf("anonymous lark-cli observe %s %q returned error: %v", tc.method, tc.path, err)
+		}
+	}
+	if len(st.all()) != 0 {
+		t.Fatalf("anonymous lark-cli observe reports must insert 0 sent_as_user rows, got %d", len(st.all()))
+	}
+
+	// Non-empty text, non-empty message_ref, non-lark-cli command (even on doc routes!), query/space,
+	// bad API versions, raw message IDs, reactions/read_users, and traversal MUST fail closed.
+	for _, bad := range []proto.LarkSent{
+		{Command: "ex", Method: "POST", Path: "/docs/+create", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "ol", Method: "POST", Path: "/open-apis/docx/v1/documents/_", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/docs/+create", Text: "secret doc body", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/docs/+create", MessageRef: "om_123", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/im/+messages-send", Text: "secret body", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/im/+messages-send", MessageRef: "om_123", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "ex", Method: "POST", Path: "/im/+messages-send", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages?receive_id_type=chat_id", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages ", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/vX/messages", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/docx/vBad/documents/_", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages/_", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "PATCH", Path: "/open-apis/im/v1/messages/om_raw1", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages/om_raw1/reply", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages/_/reactions", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages/_/read_users", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/im/../conversations/c1/messages", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+		{Command: "lark-cli", Method: "POST", Path: "/open-apis/im/v1/messages/om_1/extra/reply", LetThrough: proto.LarkLetThrough{Kind: proto.LarkThroughObserve}},
+	} {
+		if _, err := h.RecordNodeSent(context.Background(), "box", larkSentParams(t, bad, nil)); err == nil {
+			t.Fatalf("invalid observe report must be rejected: %+v", bad)
+		}
+	}
+	if len(st.all()) != 0 {
+		t.Fatalf("rejected observe reports must insert 0 sent_as_user rows, got %d", len(st.all()))
+	}
 }

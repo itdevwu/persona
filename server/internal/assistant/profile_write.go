@@ -556,6 +556,10 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if in.Main != "" && in.Main != "-" {
+		if err := checkNotRouterRole(ctx, s, in.Main, "the main conversation"); err != nil {
+			apierr.Write(w, http.StatusConflict, err)
+			return
+		}
 		// The user's from now on, as a main conversation started as one (startMain): no extension keeps its mode.
 		if err := s.originMadeMain(ctx, in.Main); err != nil {
 			apierr.Write(w, http.StatusInternalServerError, err)
@@ -629,6 +633,9 @@ func (s *Service) putSettings(w http.ResponseWriter, r *http.Request) {
 			v.Main, v.MainMachineID = "", ""
 			v.MainRotatedFrom = nil
 		} else if in.Main != "" && in.Main != before.Main {
+			if err := checkNotRouterRole(ctx, s, in.Main, "the main conversation"); err != nil {
+				return err
+			}
 			v.Main, v.MainMachineID = in.Main, mainMachine
 			v.MainRotatedFrom = nil
 		} else if v.Main == before.Main && v.MainMachineID == "" {

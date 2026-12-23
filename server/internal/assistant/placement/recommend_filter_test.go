@@ -66,7 +66,7 @@ func dispatchExclusion(t *testing.T, rec assistantwire.MachinePlacementRecommend
 	return assistantwire.MachinePlacementExclusion{}
 }
 
-func TestBuildDispatchRecommendationsExcludesHubAndRanksWorkers(t *testing.T) {
+func TestBuildDispatchRecommendationsRanksHubWithWorkers(t *testing.T) {
 	snaps := []ResourceSnapshot{
 		dispatchSnapshot("worker-b", false, "online", "linux", "amd64"),
 		dispatchSnapshot("hub", true, "online", "linux", "amd64"),
@@ -79,7 +79,23 @@ func TestBuildDispatchRecommendationsExcludesHubAndRanksWorkers(t *testing.T) {
 	if rec := response.Recommendations[0]; rec.MachineID != "worker-a" || rec.Rank != 1 {
 		t.Fatalf("rank 1 = %+v", rec)
 	}
-	dispatchExclusion(t, dispatchRec(t, response, "hub"), "hub_excluded")
+	if hubRec := dispatchRec(t, response, "hub"); !hubRec.Eligible || hubRec.Rank != 2 || len(hubRec.Exclusions) != 0 {
+		t.Fatalf("hub must be eligible without hub_excluded: %+v", hubRec)
+	}
+
+	// When hub has the most headroom, automatic placement picks it directly with hub_fallback=false.
+	hubBestReview := func(machineID string, working *int, exclude bool) ResourceReview {
+		memory := int64(16 * giB)
+		if machineID == "hub" {
+			memory = 48 * giB
+		}
+		headroom, score := BuildHeadroomAndScore(machineID, memory, 64*giB, i64(200*giB), i64(500*giB), "/", intPtr(0), 0, 8, f64(0.5))
+		return NewResourceReview(headroom, score, nil)
+	}
+	hubWins := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, hubBestReview, dispatchHooks())
+	if hubWins.AutoMachineID != "hub" || hubWins.HubFallback || hubWins.PinnedLocal || hubWins.AutoReason == "" {
+		t.Fatalf("hub-best automatic choice = %+v", hubWins)
+	}
 }
 
 func TestBuildDispatchRecommendationsRequiresHubWithoutMarkingFallback(t *testing.T) {
@@ -91,37 +107,36 @@ func TestBuildDispatchRecommendationsRequiresHubWithoutMarkingFallback(t *testin
 	dispatchExclusion(t, dispatchRec(t, response, "worker"), "hub_required")
 }
 
-func TestBuildDispatchRecommendationsFallsBackOnlyWithoutStructuralNonHub(t *testing.T) {
-	t.Run("offline worker permits fallback", func(t *testing.T) {
+func TestBuildDispatchRecommendationsSelectsHubDirectlyWhenWorkersIneligible(t *testing.T) {
+	t.Run("offline worker selects hub normally", func(t *testing.T) {
 		snaps := []ResourceSnapshot{dispatchSnapshot("worker", false, "offline", "linux", "amd64"), dispatchSnapshot("hub", true, "online", "linux", "amd64")}
 		response := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, dispatchReview, dispatchHooks())
-		if response.AutoMachineID != "hub" || !response.HubFallback || response.PinnedLocal || response.AutoReason == "" {
-			t.Fatalf("fallback response = %+v", response)
+		if response.AutoMachineID != "hub" || response.HubFallback || response.PinnedLocal || response.AutoReason == "" {
+			t.Fatalf("offline worker response = %+v", response)
 		}
 	})
 
-	t.Run("hard OS mismatch permits fallback only to a matching hub", func(t *testing.T) {
+	t.Run("hard OS mismatch selects matching hub normally", func(t *testing.T) {
 		snaps := []ResourceSnapshot{dispatchSnapshot("worker", false, "online", "darwin", "arm64"), dispatchSnapshot("hub", true, "online", "linux", "amd64")}
 		response := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{OS: "linux"}, i18n.En, false, dispatchReview, dispatchHooks())
-		if response.AutoMachineID != "hub" || !response.HubFallback {
-			t.Fatalf("OS fallback response = %+v", response)
+		if response.AutoMachineID != "hub" || response.HubFallback {
+			t.Fatalf("OS response = %+v", response)
 		}
 		dispatchExclusion(t, dispatchRec(t, response, "worker"), "os_mismatch")
 	})
 
-	t.Run("unhealthy worker keeps hub protected", func(t *testing.T) {
+	t.Run("unhealthy worker selects healthy hub", func(t *testing.T) {
 		hooks := dispatchHooks()
 		hooks.launcherUnusable = func(_ context.Context, machine, _ string) (string, bool) { return "quota", machine == "worker" }
 		snaps := []ResourceSnapshot{dispatchSnapshot("worker", false, "online", "linux", "amd64"), dispatchSnapshot("hub", true, "online", "linux", "amd64")}
 		response := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, dispatchReview, hooks)
-		if response.AutoMachineID != "" || response.HubFallback {
-			t.Fatalf("unhealthy worker must not cause fallback: %+v", response)
+		if response.AutoMachineID != "hub" || response.HubFallback {
+			t.Fatalf("healthy hub should be chosen when worker launcher is unhealthy: %+v", response)
 		}
 		dispatchExclusion(t, dispatchRec(t, response, "worker"), "launcher_unhealthy")
-		dispatchExclusion(t, dispatchRec(t, response, "hub"), "hub_excluded")
 	})
 
-	t.Run("capacity-only refusal keeps hub protected", func(t *testing.T) {
+	t.Run("capacity-only refusal on worker selects healthy hub", func(t *testing.T) {
 		review := func(id string, working *int, exclude bool) ResourceReview {
 			result := dispatchReview(id, working, exclude)
 			if id == "worker" {
@@ -132,8 +147,8 @@ func TestBuildDispatchRecommendationsFallsBackOnlyWithoutStructuralNonHub(t *tes
 		}
 		snaps := []ResourceSnapshot{dispatchSnapshot("worker", false, "online", "linux", "amd64"), dispatchSnapshot("hub", true, "online", "linux", "amd64")}
 		response := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, review, dispatchHooks())
-		if response.AutoMachineID != "" || response.HubFallback {
-			t.Fatalf("capacity refusal must not cause fallback: %+v", response)
+		if response.AutoMachineID != "hub" || response.HubFallback {
+			t.Fatalf("healthy hub should be chosen when worker hits capacity limit: %+v", response)
 		}
 	})
 }
@@ -154,7 +169,7 @@ func TestBuildDispatchRecommendationsFiltersTaskConstraints(t *testing.T) {
 	dispatchExclusion(t, dispatchRec(t, response, "wrong-os"), "os_mismatch")
 	dispatchExclusion(t, dispatchRec(t, response, "wrong-arch"), "capability_mismatch")
 	dispatchExclusion(t, dispatchRec(t, response, "not-candidate"), "not_candidate")
-	dispatchExclusion(t, dispatchRec(t, response, "hub"), "hub_excluded")
+	dispatchExclusion(t, dispatchRec(t, response, "hub"), "os_mismatch")
 }
 
 func TestBuildDispatchRecommendationsLauncherPresenceMatchesFallbackPasses(t *testing.T) {
@@ -167,9 +182,10 @@ func TestBuildDispatchRecommendationsLauncherPresenceMatchesFallbackPasses(t *te
 		t.Fatalf("explicit missing launcher selected %+v", explicit)
 	}
 	dispatchExclusion(t, dispatchRec(t, explicit, "worker"), "launcher_missing")
+	dispatchExclusion(t, dispatchRec(t, explicit, "hub"), "launcher_missing")
 
 	relaxed := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, dispatchReview, hooks)
-	if relaxed.AutoMachineID != "worker" || relaxed.HubFallback {
+	if relaxed.AutoMachineID != "hub" || relaxed.HubFallback {
 		t.Fatalf("default launcher swap response = %+v", relaxed)
 	}
 }
@@ -219,10 +235,13 @@ func TestBuildDispatchRecommendationsDedicatedMachineIsolation(t *testing.T) {
 		dispatchSnapshot("hub", true, "online", "linux", "amd64"),
 	}
 
-	// 1. General dispatch skips dedicated computer and selects shared.
+	// 1. General dispatch skips dedicated computer and keeps both hub and shared eligible.
 	general := BuildDispatchRecommendations(context.Background(), snaps, assistantwire.PlacementRecommendRequest{}, i18n.En, false, dispatchReview, dispatchHooks())
-	if general.AutoMachineID != "shared" {
-		t.Fatalf("general auto = %q, want shared (%+v)", general.AutoMachineID, general)
+	if general.AutoMachineID != "hub" && general.AutoMachineID != "shared" {
+		t.Fatalf("general auto = %q, want hub or shared (%+v)", general.AutoMachineID, general)
+	}
+	if !dispatchRec(t, general, "hub").Eligible || !dispatchRec(t, general, "shared").Eligible {
+		t.Fatalf("non-dedicated computers must be eligible: %+v", general.Recommendations)
 	}
 	gpuRec := dispatchRec(t, general, "gpu-box")
 	if gpuRec.Eligible {

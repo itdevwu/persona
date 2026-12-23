@@ -122,12 +122,14 @@ func (slot Installation) matchesRun(runtime *hubExtension) bool {
 // snapshot as the switch, without exposing a raw bootstrap error to clients.
 func (manager *Manager) verifiedInstallation(ctx context.Context, provider *extension.Extension, epoch uint64) (Installation, assistantwire.CapabilityReasonCode) {
 	approved := provider != nil && manager.extensions.reg.ContributionProvider(ctx, provider)
-	if !approved && provider != nil && provider.Record.ID == healthProviderID {
-		// Health is deliberately not a generic alias. Its exact claimed target is admitted here so the existing
-		// Resolve/Bind/Current generation checks can serve X3/X4 without adding it to ExtensionAliases.
-		status, err := manager.ModuleProviderStatus(ctx)
-		approved = err == nil && status.Matched && status.Provider != nil &&
-			status.Provider.InstallationGeneration == provider.Record.InstalledAt.UnixMicro()
+	if !approved && provider != nil {
+		if policy := manager.claimedModuleFor(provider.Record.ID); policy != nil {
+			// A claimed module is not a generic alias. Its exact enabled target is admitted here so the existing
+			// Resolve/Bind/Current generation checks can serve runtime takeover without joining ExtensionAliases.
+			status, err := manager.moduleProviderStatus(ctx, policy)
+			approved = err == nil && status.Matched && status.Enabled && status.Provider != nil &&
+				status.Provider.InstallationGeneration == provider.Record.InstalledAt.UnixMicro()
+		}
 	}
 	switch {
 	case epoch%2 != 0 || provider == nil:
@@ -261,7 +263,7 @@ func (slot Installation) Dispatch(out http.ResponseWriter, req *http.Request, pa
 
 func (slot *Installation) dispatch(out http.ResponseWriter, req *http.Request, path string) error {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead &&
-		!slot.host.healthFormalCallAllowed(req.Context(), slot.provider, false) {
+		!slot.host.moduleCallAllowed(req.Context(), slot.provider, false) {
 		return storage.ErrDenied
 	}
 	forward, err := slot.host.installationRequest(req, path)

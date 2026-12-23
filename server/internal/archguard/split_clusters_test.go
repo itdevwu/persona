@@ -391,8 +391,9 @@ var movedClusters = []struct {
 		"conversation_branches", "logical_devices.go", "logical_clear.go", "logical_authority.go",
 		"logical_events.go", "logical_undelivered.go", "logical_delivery.go", "logical_lease.go"}, nil},
 	// The managed rulebooks (#7891): the rulebooks' and factbooks' settings, the extensions' managed calls, the
-	// rulebook_read tool, the rendering and the copies on computers. leader_rulebooks.go (the root's forwarders of a
-	// leader's rulebooks in its context) and rulebooks_wire.go stay in the root and match none of these prefixes.
+	// rulebook_read tool, the rendering and the copies on computers. settings_tool.go keeps construction and the
+	// settings forwarders in the root, kernel/assembly supplies the Host and registers the module, and none matches
+	// these prefixes.
 	{"assistant", "assistant/rulebooks", []string{"rulebook_", "rulebooks.go", "rulebooks_rpc"}, nil},
 	// The conversation switch book (#7891): the conversations_switch tool and routes, the durable batches of logical
 	// switches, restore and cancel, the wake, and the marks the automatic batches carry. logical_switch.go keeps the
@@ -413,8 +414,9 @@ var movedClusters = []struct {
 	// integration tests keep their files' names.
 	{"assistant", "assistant/readiness", []string{"readiness.go", "readiness_probe_target", "readiness_success"}, nil},
 	// The external sources (#7891): the bindings, their policies, routes and tools, the write's durable approval, and
-	// the watch rules with their tool and routes. externalsources_wire.go is the root's side, and the Inbox's delivery
-	// of a watch's matches (inbox_external_watch.go) stays in the root; neither matches these prefixes.
+	// the watch rules with their tool and routes. fleet_tools.go keeps construction, the tools' forwarders and the
+	// watches' change event in the root, kernel/assembly supplies the Host and registers the two route modules, and
+	// the Inbox's delivery of a watch's matches (inbox_external_watch.go) stays in the root; none matches these prefixes.
 	{"assistant", "assistant/externalsources", []string{"external_sources.go", "external_sources_durable",
 		"external_sources_tools", "external_watch_tools", "external_watches_routes"}, nil},
 	// The north star (#7891): what the manager records for it, the readout, its route, the briefing's opening lines
@@ -435,9 +437,9 @@ var movedClusters = []struct {
 	{"assistant", "assistant/notifylog", []string{"notifications_log"}, nil},
 	// A conversation feed's pages and what an extension's token is shown of it (#7891): the window, the cursor and the
 	// open cards of a read, and the scope of the conversations, a feed, its items, plans, digests and task cards.
-	// feed_wire.go (the Host, the clear window and the feed as the apps read it, and the forwarders tasks.go and
-	// profile.go call) is the root's side and matches neither prefix; the root's integration tests keep their files'
-	// names.
+	// interruptions.go keeps construction, the clear window and the feed as the apps read it, and the forwarders
+	// tasks.go and profile.go call; kernel/assembly supplies the Host. None matches these prefixes; the root's
+	// integration tests keep their files' names.
 	{"assistant", "assistant/feed", []string{"feed_scope", "feed_pagination"}, nil},
 	// The fleet's live content (#7891): the Live Activity's content and the island's numbers, Persona Link's "Needs
 	// you" summary and the counts view's fill of the same agents. kernel/assembly supplies the Host; liveState and the
@@ -989,7 +991,7 @@ var movedClusters = []struct {
 	// cards, in the feed component beside the scope that reads the same spaces and conversations.
 	// interaction_history.go moved whole and no root file keeps its stem (the root's interaction_history_test.go
 	// keeps its name; the check does not read tests). The row lists the top-level names that left; the rest were
-	// Service methods, which the check does not read (feed_wire.go keeps serveInteractionHistory as a forwarder).
+	// Service methods, which the check does not read (interruptions.go keeps serveInteractionHistory as a forwarder).
 	{"assistant", "assistant/feed", []string{"interaction_history"}, []string{"historyRecord", "historyTime",
 		"reanswerable"}},
 	// The secret fill (#7891, #20352): whether a computer can take a fill of secrets into a page or an app now, why its

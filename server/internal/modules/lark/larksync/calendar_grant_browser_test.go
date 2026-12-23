@@ -132,7 +132,7 @@ func TestBrowserGrantRejectsBadRedirects(t *testing.T) {
 	}
 }
 
-// ADV-2: browser grant callback enforces state binding, expiry, PKCE verifier/redirect, and single-use replay rejection.
+// ADV-2: browser grant callback enforces state binding, expiry, redirect, no PKCE in token-source mode, and single-use replay rejection.
 func TestBrowserGrantCallbackState(t *testing.T) {
 	w := newTokenSourceWorld(t)
 	w.adopt(t, larksyncwire.PrimaryBot, "ou_owner", "acc", "ref", time.Hour)
@@ -140,8 +140,8 @@ func TestBrowserGrantCallbackState(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := lastAuthReq(t, w)
-	if len(req.State) != 64 || len(req.Verifier) < 43 {
-		t.Fatalf("state %q / verifier len %d: want 64-hex state and PKCE verifier", req.State, len(req.Verifier))
+	if len(req.State) != 64 || req.Verifier != "" {
+		t.Fatalf("state %q / verifier %q: want 64-hex state and empty verifier in token-source mode", req.State, req.Verifier)
 	}
 	tok := larksyncwire.Token{AccessToken: "acc-new", RefreshToken: "ref-new", ExpiresAt: w.now().Add(time.Hour),
 		OpenID: "ou_owner", TenantKey: "t1", Name: "Owner", Scopes: append(larksyncwire.ScopesFor(larksyncwire.TierDocs), CalendarScope)}
@@ -388,8 +388,9 @@ func TestExtensionTokenEndToEndBrowserCalendarGrant(t *testing.T) {
 			}
 			q := u.Query()
 			if u.Path != "/open-apis/authen/v1/authorize" || q.Get("client_id") != "cli_primary" || q.Get("redirect_uri") != testRedirect ||
-				q.Get("code_challenge_method") != "S256" || !slices.Equal(strings.Fields(q.Get("scope")), append(slices.Clone(fine), scopeOffline)) {
-				t.Fatalf("unexpected authorize link: %q", link)
+				len(q.Get("state")) != 64 || q.Has("code_challenge") || q.Has("code_challenge_method") ||
+				!slices.Equal(strings.Fields(q.Get("scope")), append(slices.Clone(fine), scopeOffline)) {
+				t.Fatalf("unexpected authorize link (token-source mode must omit PKCE): %q", link)
 			}
 			if err := w.svc.callback(t.Context(), q.Get("state"), "code-from-feishu"); err != nil {
 				t.Fatalf("callback: %v", err)
@@ -400,9 +401,8 @@ func TestExtensionTokenEndToEndBrowserCalendarGrant(t *testing.T) {
 			if len(grants) != 1 {
 				t.Fatalf("extension called %d times, want 1", len(grants))
 			}
-			sum := sha256.Sum256([]byte(grants[0].CodeVerifier))
-			if grants[0].RedirectURI != testRedirect || base64.RawURLEncoding.EncodeToString(sum[:]) != q.Get("code_challenge") {
-				t.Fatalf("extension exchange redirect/verifier mismatch")
+			if grants[0].RedirectURI != testRedirect || grants[0].CodeVerifier != "" {
+				t.Fatalf("extension exchange = (redirect=%q, verifier=%q), want redirect %q and empty verifier", grants[0].RedirectURI, grants[0].CodeVerifier, testRedirect)
 			}
 			for _, scope := range fine {
 				if tok, ok, err := w.svc.OwnerToken(t.Context(), "ou_owner", scope, ""); !ok || err != nil || tok != "u-access" {
@@ -517,12 +517,189 @@ func (h *failNthSealHost) SealSecret(plain string) (string, error) {
 // slot that callback would treat as a daily-sync authorization.
 func TestBrowserGrantSealFailureDoesNotFallBackToSync(t *testing.T) {
 	w := newTokenSourceWorld(t)
-	w.svc.host = &failNthSealHost{Host: w.host, n: 2} // #1 seals PKCE verifier; #2 seals authURL
+	w.svc.host = &failNthSealHost{Host: w.host, n: 1} // token-source mode has empty verifier (seal("") is a no-op), so #1 seals authURL
 	link, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, [][]string{{CalendarScope}})
 	if err == nil || link != "" {
 		t.Fatalf("AskOwnerInBrowser on link seal failure = %q, %v; want error", link, err)
 	}
 	if p := primaryPending(t, w); p != nil {
 		t.Fatalf("pending slot was written on link seal failure (would fall back to sync auth): %+v", p)
+	}
+}
+
+// Token-source sync authorization omits PKCE on both ends (no code_challenge/method in authorize URL, empty
+// CodeVerifier in extension UserToken exchange), while App Secret mode keeps S256 PKCE end-to-end on v2.
+func TestBrowserAuthorizationPKCEByMode(t *testing.T) {
+	t.Run("token-source-sync-omits-pkce", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/open-apis/application/v7/applications/cli_primary/config":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0})
+			case "/open-apis/application/v7/applications/cli_primary/publish":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{}})
+			case "/open-apis/authen/v1/user_info":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{
+					"open_id": "ou_owner", "union_id": "on_owner", "tenant_key": "t1", "name": "Owner"}})
+			default:
+				http.NotFound(rw, r)
+			}
+		}))
+		defer srv.Close()
+
+		w := newServiceWorld(t)
+		ext := &fakeExtTokenSource{scope: strings.Join(larksyncwire.ScopesFor(larksyncwire.TierDocs), " ")}
+		w.host.primaryApp = larksyncwire.App{AppID: "cli_primary", Domain: "feishu", Tokens: ext}
+		w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
+
+		ans, err := w.svc.authorize(t.Context(), larksyncwire.PrimaryBot, testRedirect, "")
+		if err != nil || ans.URL == "" {
+			t.Fatalf("authorize = %+v, %v", ans, err)
+		}
+		u, err := url.Parse(ans.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		if len(q.Get("state")) != 64 || q.Has("code_challenge") || q.Has("code_challenge_method") {
+			t.Fatalf("token-source sync URL = %q, want 64-hex state and no PKCE", ans.URL)
+		}
+		if p := primaryPending(t, w); p == nil || p.AuthVerifierEnc != "" {
+			t.Fatalf("pending = %+v, want empty AuthVerifierEnc", p)
+		}
+		if err := w.svc.callback(t.Context(), q.Get("state"), "code-from-feishu"); err != nil {
+			t.Fatalf("callback: %v", err)
+		}
+		ext.mu.Lock()
+		grants := slices.Clone(ext.grants)
+		ext.mu.Unlock()
+		if len(grants) != 1 || grants[0].CodeVerifier != "" || grants[0].RedirectURI != testRedirect {
+			t.Fatalf("extension grants = %+v, want single exchange with empty CodeVerifier", grants)
+		}
+	})
+
+	t.Run("app-secret-keeps-s256-pkce-on-v2", func(t *testing.T) {
+		var tokenMu sync.Mutex
+		var tokenBody map[string]string
+		srv := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			switch r.URL.Path {
+			case "/open-apis/auth/v3/tenant_access_token/internal":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "tenant_access_token": "t-tok", "expire": 7200})
+			case "/open-apis/application/v7/applications/cli_primary/config":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0})
+			case "/open-apis/application/v7/applications/cli_primary/publish":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{}})
+			case "/open-apis/authen/v2/oauth/token":
+				var body map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				tokenMu.Lock()
+				tokenBody = body
+				tokenMu.Unlock()
+				_ = json.NewEncoder(rw).Encode(map[string]any{
+					"code": 0, "access_token": "u-acc", "expires_in": 7200,
+					"refresh_token": "u-ref", "refresh_token_expires_in": 86400 * 30,
+					"scope": "offline_access",
+				})
+			case "/open-apis/authen/v1/user_info":
+				_ = json.NewEncoder(rw).Encode(map[string]any{"code": 0, "data": map[string]any{
+					"open_id": "ou_owner", "union_id": "on_owner", "tenant_key": "t1", "name": "Owner"}})
+			default:
+				http.NotFound(rw, r)
+			}
+		}))
+		defer srv.Close()
+
+		w := newServiceWorld(t)
+		w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
+		ans, err := w.svc.authorize(t.Context(), larksyncwire.PrimaryBot, testRedirect, "")
+		if err != nil || ans.URL == "" {
+			t.Fatalf("authorize = %+v, %v", ans, err)
+		}
+		u, err := url.Parse(ans.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		q := u.Query()
+		if len(q.Get("state")) != 64 || q.Get("code_challenge_method") != "S256" || q.Get("code_challenge") == "" {
+			t.Fatalf("app-secret URL = %q, want S256 PKCE", ans.URL)
+		}
+		if err := w.svc.callback(t.Context(), q.Get("state"), "code-v2"); err != nil {
+			t.Fatalf("callback: %v", err)
+		}
+		tokenMu.Lock()
+		gotBody := tokenBody
+		tokenMu.Unlock()
+		sum := sha256.Sum256([]byte(gotBody["code_verifier"]))
+		if gotBody["code_verifier"] == "" || base64.RawURLEncoding.EncodeToString(sum[:]) != q.Get("code_challenge") {
+			t.Fatalf("v2 token exchange code_verifier mismatch: body=%v challenge=%q", gotBody, q.Get("code_challenge"))
+		}
+	})
+}
+
+// Upgrade transition: a pending browser grant persisted by an older build carries a sealed PKCE verifier and a link
+// with code_challenge. In token-source mode OwnerAskLink ignores it and the next AskOwnerInBrowser tap issues a fresh
+// PKCE-free link instead of reusing the old one.
+func TestBrowserGrantDoesNotReuseOldPKCEPendingInTokenSourceMode(t *testing.T) {
+	w := newTokenSourceWorld(t)
+	oldLink := "https://accounts.feishu.cn/open-apis/authen/v1/authorize?client_id=cli_primary&code_challenge=old&code_challenge_method=S256&state=old"
+	sealedLink, err := w.host.SealSecret(oldLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedVerifier, err := w.host.SealSecret("old-pkce-verifier-from-previous-build")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.putPending(t.Context(), syncBinding{
+		Key: pendingKey(larksyncwire.PrimaryBot), BotID: larksyncwire.PrimaryBot,
+		AuthMode: modeBrowser, AuthState: strings.Repeat("b", 64), AuthVerifierEnc: sealedVerifier,
+		AuthRedirect: testRedirect, AuthLinkEnc: sealedLink, AuthOwner: "ou_owner",
+		AuthScopes: []string{CalendarScope, scopeOffline}, AuthExpiresAt: w.now().Add(authFor),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); ok {
+		t.Fatalf("OwnerAskLink reused old-build PKCE pending link: %q", got)
+	}
+	freshLink, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	if err != nil || freshLink == "" || freshLink == oldLink {
+		t.Fatalf("AskOwnerInBrowser = %q, %v; want fresh link distinct from %q", freshLink, err, oldLink)
+	}
+	if req := lastAuthReq(t, w); req.Verifier != "" {
+		t.Fatalf("fresh ask verifier = %q, want empty", req.Verifier)
+	}
+	if p := primaryPending(t, w); p == nil || p.AuthVerifierEnc != "" {
+		t.Fatalf("pending after fresh ask = %+v, want empty AuthVerifierEnc", p)
+	}
+	if got, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); !ok || got != freshLink {
+		t.Fatalf("OwnerAskLink after fresh ask = %q %v, want %q", got, ok, freshLink)
+	}
+}
+
+// A failed code exchange drops the pending record immediately so a retry starts fresh instead of reusing a dead link.
+func TestBrowserGrantFailedExchangeClearsPending(t *testing.T) {
+	w := newTokenSourceWorld(t)
+	link1, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	if err != nil || link1 == "" {
+		t.Fatalf("AskOwnerInBrowser = %q, %v", link1, err)
+	}
+	req1 := lastAuthReq(t, w)
+	if err := w.svc.callback(t.Context(), req1.State, "bad-code-20049"); !errors.Is(err, errExchange) {
+		t.Fatalf("callback with rejected code = %v, want errExchange", err)
+	}
+	if p := primaryPending(t, w); p != nil {
+		t.Fatalf("pending record survived failed exchange: %+v", p)
+	}
+	if got, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); ok {
+		t.Fatalf("OwnerAskLink still returned dead link %q after failed exchange", got)
+	}
+	if err := w.svc.callback(t.Context(), req1.State, "bad-code-20049"); !errors.Is(err, errState) {
+		t.Fatalf("replayed state after failed exchange = %v, want errState", err)
+	}
+	link2, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	if err != nil || link2 == "" || link2 == link1 {
+		t.Fatalf("retry AskOwnerInBrowser = %q, %v; want fresh link distinct from %q", link2, err, link1)
 	}
 }

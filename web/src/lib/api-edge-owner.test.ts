@@ -2,8 +2,9 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("./edge-auth", async (original) => ({ ...(await original<typeof import("./edge-auth")>()), reloadForSignIn: vi.fn() }));
-import { api, apiBlob, credentialOwner, getToken, handleUnauthorized, setPairedToken, setToken } from "./api";
-import { reloadForSignIn } from "./edge-auth";
+import { api, apiBlob, ApiError, credentialOwner, errorText, getToken, handleUnauthorized, isEdgeAuthError, setPairedToken, setToken } from "./api";
+import { EDGE_AUTH_ERROR_CODE, reloadForSignIn } from "./edge-auth";
+import { t } from "../i18n";
 
 let answer: (response: Response) => void;
 beforeEach(() => {
@@ -71,5 +72,40 @@ it("does not treat the visualization route's own HTML answer as an edge intercep
   const blob = await optedIn;
   expect(blob.type).toBe("text/html;charset=utf-8");
   expect(blob.size).toBe("<div>chart</div>".length);
+  expect(reloadForSignIn).not.toHaveBeenCalled();
+});
+
+it.each([
+  { label: "302 redirect", response: () => new Response(null, { status: 302 }) },
+  { label: "511 network auth required", response: () => new Response("<html>sign in</html>", { status: 511, headers: { "Content-Type": "text/html" } }) },
+])("throws a dedicated edge-auth ApiError with code and localized message on $label", async ({ response }) => {
+  vi.mocked(reloadForSignIn).mockReturnValueOnce(true);
+  const pending = api("/sessions/hub/c1/messages", { method: "POST", json: { text: "hello" }, token: getToken(), timeout: 0 })
+    .catch((error: unknown) => error);
+  answer(response());
+  const err = await pending;
+  expect(err).toBeInstanceOf(ApiError);
+  expect(isEdgeAuthError(err)).toBe(true);
+  expect((err as ApiError).code).toBe(EDGE_AUTH_ERROR_CODE);
+  expect((err as ApiError).body.reloading).toBe(true);
+  expect((err as ApiError).message).toBe(t("lib-api.edge_auth_expired"));
+  expect((err as ApiError).message).not.toBe(t("lib-api.hub_no_response"));
+  expect(errorText(err)).toBe(t("lib-api.edge_auth_expired"));
+  expect(reloadForSignIn).toHaveBeenCalledOnce();
+});
+
+it("does not misclassify an interrupted 403 body stream as edge sign-in interception", async () => {
+  const broken = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"code":')); },
+    pull(controller) { controller.error(new TypeError("connection lost")); },
+  }), { status: 403 });
+  const pending = api("/sessions/hub/c1/messages", { method: "POST", json: { text: "hello" }, token: getToken(), timeout: 0 })
+    .catch((error: unknown) => error);
+  answer(broken);
+  const err = await pending;
+  expect(err).toBeInstanceOf(ApiError);
+  expect(isEdgeAuthError(err)).toBe(false);
+  expect((err as ApiError).status).toBe(403);
+  expect((err as ApiError).bodyReadFailed).toBe(true);
   expect(reloadForSignIn).not.toHaveBeenCalled();
 });

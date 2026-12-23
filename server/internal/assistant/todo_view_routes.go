@@ -80,10 +80,10 @@ func (s *Service) collectTodoReadRows(ctx context.Context, briefs, resultReports
 	if err != nil {
 		return nil, err
 	}
-	return s.hydrateTodoReadRows(ctx, list, briefs, resultReports, ids, loc)
+	return s.hydrateTodoReadRows(ctx, list, briefs, resultReports, true, ids, loc)
 }
 
-func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, briefs, resultReports bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
+func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, briefs, resultReports, lifecycle bool, ids map[string]bool, loc *time.Location) ([]listedTodo, error) {
 	asks := s.todoAsksInZone(ctx, loc, ids) // once the todos are let go: it reads them itself
 	observeTodoListInput(ctx, asks, func(ctx context.Context) map[string]todoAsk {
 		return s.todoAsksInZone(ctx, loc, ids)
@@ -96,7 +96,7 @@ func (s *Service) hydrateTodoReadRows(ctx context.Context, list []listedTodo, br
 	if err := s.listDecisionReviews(ctx, list); err != nil {
 		return nil, err
 	}
-	if reader, ok := s.store().(overviewdigest.LifecycleReader); ok {
+	if reader, ok := s.store().(overviewdigest.LifecycleReader); lifecycle && ok {
 		sinks := make(map[string]overviewdigest.LifecycleSink, len(list))
 		for i := range list {
 			sinks[list[i].ID] = &list[i].TodoLifecycle

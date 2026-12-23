@@ -17,7 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
+	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/visiblewrite"
@@ -194,7 +197,7 @@ func TestDocBriefAudienceRegisterAndTimeout(t *testing.T) {
 	src.set(prov)
 	sh := newStubHost(t)
 	host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeEnforce}
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	engReq := NewDocBriefRequest(
 		"m", "s", visiblewrite.PurposeProposalReview, outboundcompose.DocOpNew, bodyWithSymbols,
@@ -254,7 +257,7 @@ func TestHandleDocBriefPrepareHTTPContract(t *testing.T) {
 			return prov.Prepare(ctx, req)
 		},
 	})
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	var registeredPattern string
 	var handler http.HandlerFunc
@@ -296,7 +299,7 @@ func TestHandleDocBriefPrepareHTTPContract(t *testing.T) {
 	if recOff.Code != http.StatusOK {
 		t.Fatalf("mode=off status=%d body=%s", recOff.Code, recOff.Body.String())
 	}
-	var respOff docBriefHTTPResponse
+	var respOff assistantwire.OutboundDocBriefResponse
 	if err := json.Unmarshal(recOff.Body.Bytes(), &respOff); err != nil {
 		t.Fatal(err)
 	}
@@ -315,7 +318,7 @@ func TestHandleDocBriefPrepareHTTPContract(t *testing.T) {
 	if recShadow.Code != http.StatusOK {
 		t.Fatalf("mode=shadow status=%d body=%s", recShadow.Code, recShadow.Body.String())
 	}
-	var respShadow docBriefHTTPResponse
+	var respShadow assistantwire.OutboundDocBriefResponse
 	if err := json.Unmarshal(recShadow.Body.Bytes(), &respShadow); err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +334,7 @@ func TestHandleDocBriefPrepareHTTPContract(t *testing.T) {
 	if recEnf.Code != http.StatusOK {
 		t.Fatalf("mode=enforce status=%d body=%s", recEnf.Code, recEnf.Body.String())
 	}
-	var respEnf docBriefHTTPResponse
+	var respEnf assistantwire.OutboundDocBriefResponse
 	if err := json.Unmarshal(recEnf.Body.Bytes(), &respEnf); err != nil {
 		t.Fatal(err)
 	}
@@ -410,7 +413,7 @@ func TestHandleDocBriefPrepareHTTPContract(t *testing.T) {
 	if recRich.Code != http.StatusOK {
 		t.Fatalf("rich valid input status=%d body=%s", recRich.Code, recRich.Body.String())
 	}
-	var respRich docBriefHTTPResponse
+	var respRich assistantwire.OutboundDocBriefResponse
 	if err := json.Unmarshal(recRich.Body.Bytes(), &respRich); err != nil || respRich.FinalDoc != richBody {
 		t.Fatalf("rich body altered or decode err=%v got=%q", err, respRich.FinalDoc)
 	}
@@ -450,3 +453,321 @@ func (p *hookFuncProvider) Prepare(ctx context.Context, req outboundhookwire.Pre
 	return p.fn(ctx, req)
 }
 func (p *hookFuncProvider) Observe(context.Context, outboundhookwire.ObserveEvent) error { return nil }
+
+func TestHandleDocBriefPrepareControlledDocIntentConflictAndReadbackHTTP(t *testing.T) {
+	sh := newStubHost(t)
+	host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeEnforce}
+
+	var calls atomic.Int32
+	completer := &funcCompleter{fn: func(_ context.Context, _ outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		calls.Add(1)
+		return outboundcompose.NewCompletionResponse(
+			`{"text":"## Rollout Plan\n\nLatency stays within 10~20ms across canary shards. See https://docs.example.com/plan.","pre_send_warnings":["Verify owner sign-off before 100%."]}`,
+			false, "doc-core-v1", 80, 32,
+		), nil
+	}}
+	comp := New(host, WithCompleter(completer))
+
+	var handler http.HandlerFunc
+	RegisterDocBriefRoute(func(_ string, fn http.HandlerFunc) { handler = fn }, func() *Component { return comp })
+
+	doPost := func(payload []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(payload))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+
+	// 1. Explicit intent with empty raw_body succeeds, applies PrepareMarkdown (~ -> –), returns action_id & warnings.
+	reqBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+		Title:        "Canary Rollout",
+		DocKey:       "https://team.feishu.cn/docx/doxcnCtrl1",
+		BaseRevision: "rev-1",
+		Intent: &assistantwire.OutboundDocIntent{
+			Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+			RequestedAction:  "Confirm rollout window.",
+			DisclosableFacts: []string{"Latency stays within 10~20ms across canary shards."},
+			Refs:             []assistantwire.OutboundDocIntentRef{{ID: "DOC-1", Title: "Plan", URL: "https://docs.example.com/plan"}},
+		},
+	})
+	rec1 := doPost(reqBody)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("explicit intent status=%d body=%s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 assistantwire.OutboundDocBriefResponse
+	if err := json.Unmarshal(rec1.Body.Bytes(), &resp1); err != nil {
+		t.Fatal(err)
+	}
+	if !resp1.Applied || !resp1.ActionID.Valid() || !strings.Contains(resp1.FinalDoc, "10–20ms") ||
+		strings.Contains(resp1.FinalDoc, "10~20ms") || len(resp1.PreSendWarnings) != 1 || calls.Load() != 1 {
+		t.Fatalf("unexpected phase-1 response: %+v calls=%d", resp1, calls.Load())
+	}
+
+	// 2. Phase-2 readback reusing action_id makes 0 extra LLM calls and returns ReadbackVerdict.
+	rbBody, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+		Title:          "Canary Rollout",
+		RawBody:        resp1.FinalDoc,
+		ActionID:       resp1.ActionID,
+		WrittenContent: "<doc><h2>Rollout Plan</h2><p>Latency stays within 10–20ms across canary shards. See https://docs.example.com/plan.</p></doc>",
+		ReadbackFormat: assistantwire.DocReadbackFormatXML,
+	})
+	rec2 := doPost(rbBody)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("phase-2 readback status=%d body=%s", rec2.Code, rec2.Body.String())
+	}
+	var resp2 assistantwire.OutboundDocBriefResponse
+	if err := json.Unmarshal(rec2.Body.Bytes(), &resp2); err != nil {
+		t.Fatal(err)
+	}
+	if calls.Load() != 1 || resp2.ReadbackVerdict == nil || resp2.ReadbackVerdict.Status != assistantwire.DocReadbackStatusPassed || !resp2.ReadbackVerdict.OK {
+		t.Fatalf("phase-2 readback mismatch: calls=%d verdict=%+v", calls.Load(), resp2.ReadbackVerdict)
+	}
+
+	// 3. Revision conflicts return 409 doc_brief_revision_conflict with 0 LLM calls and no echo.
+	for _, conflictReq := range []assistantwire.OutboundDocBriefRequest{
+		{RawBody: "body", BaseRevision: "rev-1", CurrentRevision: "rev-2", Ask: "SENTINEL_CONFLICT_ECHO"},
+		{RawBody: "body", Operation: "partial_edit", CurrentRevision: "rev-2"},
+	} {
+		rawC, _ := json.Marshal(conflictReq)
+		recC := doPost(rawC)
+		if recC.Code != http.StatusConflict {
+			t.Fatalf("conflict status=%d, want 409 body=%s", recC.Code, recC.Body.String())
+		}
+		if !strings.Contains(recC.Body.String(), assistantwire.CodeDocBriefRevisionConflict) {
+			t.Fatalf("missing conflict code in body: %s", recC.Body.String())
+		}
+		if strings.Contains(recC.Body.String(), "SENTINEL_CONFLICT_ECHO") {
+			t.Fatalf("409 response echoed raw input: %s", recC.Body.String())
+		}
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("revision conflicts must burn 0 LLM calls, got calls=%d", calls.Load())
+	}
+
+	// 4. Invalid new fields return 400 without echoing input.
+	tooManyEmptyRefs := make([]assistantwire.OutboundDocIntentRef, outboundvoice.MaxIntentRefs+1)
+	badReqs := []assistantwire.OutboundDocBriefRequest{
+		{RawBody: "ok", ReadbackFormat: "html"},
+		{RawBody: "ok", ActionID: connectorwire.OutboundEventID("forged_id")},
+		{RawBody: "ok", ActionID: connectorwire.OutboundEventID(" " + string(resp1.ActionID))},
+		{RawBody: "ok", BaseRevision: strings.Repeat("r", docBriefHTTPMaxRevisionBytes+1)},
+		{RawBody: "ok", BaseRevision: "rev\n1"},
+		{RawBody: "ok", BaseRevision: " rev-1"},
+		{RawBody: "ok", BaseRevision: "rev 1"},
+		{RawBody: "ok", CurrentRevision: "rev/1"},
+		{RawBody: "ok", WrittenContent: "bad\x00content"},
+		{RawBody: "ok", WrittenContent: "   \n\t  "},
+		{Intent: &assistantwire.OutboundDocIntent{Purpose: "bogus", DisclosableFacts: []string{"fact"}}},
+		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform, DisclosableFacts: []string{"fact"}, Refs: tooManyEmptyRefs}},
+		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform, DisclosableFacts: []string{"fact"}, Refs: []assistantwire.OutboundDocIntentRef{{URL: " https://docs.example.com/a"}}}},
+		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform, DisclosableFacts: []string{"fact"}, Refs: []assistantwire.OutboundDocIntentRef{{URL: "javascript:alert(1)"}}}},
+		{Intent: &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeInform}}, // empty raw_body and no facts/requested_action
+	}
+	for i, bad := range badReqs {
+		rawB, _ := json.Marshal(bad)
+		recB := doPost(rawB)
+		if recB.Code != http.StatusBadRequest {
+			t.Fatalf("bad case %d status=%d, want 400 body=%s", i, recB.Code, recB.Body.String())
+		}
+	}
+}
+
+func TestDocBriefPass1ReviewHardeningHTTPAndLedger(t *testing.T) {
+	sh := newStubHost(t)
+	host := &docBriefStubHost{stubHost: sh, docBriefMode: outboundcompose.ModeEnforce}
+
+	var calls atomic.Int32
+	var lastPrompt string
+	var mu sync.Mutex
+	completer := &funcCompleter{fn: func(_ context.Context, req outboundcompose.CompletionRequest) (outboundcompose.CompletionResponse, error) {
+		calls.Add(1)
+		mu.Lock()
+		lastPrompt = req.UserPrompt()
+		mu.Unlock()
+		return outboundcompose.NewCompletionResponse(
+			`{"text":"## Review Summary\n\nFull draft body with key metrics 10~20ms and ref https://docs.example.com/spec."}`,
+			false, "doc-v1", 80, 30,
+		), nil
+	}}
+	comp := New(host, WithCompleter(completer))
+
+	var handler http.HandlerFunc
+	RegisterDocBriefRoute(func(_ string, fn http.HandlerFunc) { handler = fn }, func() *Component { return comp })
+	doPost := func(reqBody assistantwire.OutboundDocBriefRequest) *httptest.ResponseRecorder {
+		raw, _ := json.Marshal(reqBody)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(raw))
+		rec := httptest.NewRecorder()
+		handler(rec, req)
+		return rec
+	}
+
+	// 1. Foreign-channel IM uncovered_bypass action_id MUST be rejected (400) on compose, conflict,
+	//    and readback, leaving the IM ActionReceipt completely untouched!
+	imBypassID := comp.ActionLedger().RecordUncoveredBypass("", "im", "bash_cli", outboundreceipt.AudienceExternalHuman, "", "")
+	for _, tc := range []assistantwire.OutboundDocBriefRequest{
+		{RawBody: "body", ActionID: connectorwire.OutboundEventID(imBypassID)},
+		{RawBody: "body", ActionID: connectorwire.OutboundEventID(imBypassID), BaseRevision: "r1", CurrentRevision: "r2"},
+		{RawBody: "body", ActionID: connectorwire.OutboundEventID(imBypassID), WrittenContent: "body"},
+	} {
+		rec := doPost(tc)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("foreign IM action_id must return 400, got %d body=%s", rec.Code, rec.Body.String())
+		}
+		if rIM, ok := comp.ActionLedger().Get(imBypassID); !ok || rIM.PlatformOutcome() != outboundreceipt.PlatformUncoveredBypass || rIM.Channel() != "im" {
+			t.Fatalf("foreign IM receipt was corrupted: ok=%v plat=%s ch=%q", ok, rIM.PlatformOutcome(), rIM.Channel())
+		}
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("foreign-channel rejections must burn 0 LLM calls, got %d", calls.Load())
+	}
+
+	// 2. Reusing an already-accounted doc action_id for fresh compose on HTTP MUST return 400 with 0 LLM calls.
+	recFirst := doPost(assistantwire.OutboundDocBriefRequest{
+		RawBody: "seed",
+		Intent: &assistantwire.OutboundDocIntent{
+			Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+			DisclosableFacts: []string{"Full draft body with key metrics 10~20ms."},
+			Refs:             []assistantwire.OutboundDocIntentRef{{ID: "SPEC-1", Title: "Spec", URL: "https://docs.example.com/spec"}},
+		},
+	})
+	if recFirst.Code != http.StatusOK {
+		t.Fatalf("seed compose status=%d body=%s", recFirst.Code, recFirst.Body.String())
+	}
+	var respFirst assistantwire.OutboundDocBriefResponse
+	_ = json.Unmarshal(recFirst.Body.Bytes(), &respFirst)
+	callsAfterSeed := calls.Load()
+
+	recReuse := doPost(assistantwire.OutboundDocBriefRequest{
+		ActionID: respFirst.ActionID,
+		Intent: &assistantwire.OutboundDocIntent{
+			Purpose:          assistantwire.OutboundDocIntentPurposeReview,
+			DisclosableFacts: []string{"Second compose attempt."},
+		},
+	})
+	if recReuse.Code != http.StatusBadRequest || calls.Load() != callsAfterSeed {
+		t.Fatalf("reusing doc action_id for fresh compose: status=%d callsDelta=%d, want 400 and 0", recReuse.Code, calls.Load()-callsAfterSeed)
+	}
+
+	// 3. Unknown / evicted action_id on Phase-2 pure readback runs deterministic VerifyReadback with
+	//    0 LLM calls and 0 new ActionLedger insertions.
+	evictedID := connectorwire.OutboundEventID("obe_eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee")
+	recEvicted := doPost(assistantwire.OutboundDocBriefRequest{
+		RawBody:        "## Section\nBody text https://docs.example.com/spec",
+		ActionID:       evictedID,
+		WrittenContent: "## Section\nBody text https://docs.example.com/spec",
+		ReadbackFormat: assistantwire.DocReadbackFormatMarkdown,
+	})
+	if recEvicted.Code != http.StatusOK || calls.Load() != callsAfterSeed {
+		t.Fatalf("evicted Phase-2 readback: status=%d callsDelta=%d body=%s", recEvicted.Code, calls.Load()-callsAfterSeed, recEvicted.Body.String())
+	}
+	var respEvicted assistantwire.OutboundDocBriefResponse
+	_ = json.Unmarshal(recEvicted.Body.Bytes(), &respEvicted)
+	if respEvicted.ReadbackVerdict == nil || !respEvicted.ReadbackVerdict.OK {
+		t.Fatalf("evicted Phase-2 readback verdict = %+v, want OK", respEvicted.ReadbackVerdict)
+	}
+	if _, inserted := comp.ActionLedger().Get(string(evictedID)); inserted {
+		t.Fatal("evicted Phase-2 readback must NOT insert a fake entry into ActionLedger")
+	}
+
+	// 4. Refs-only partial intent + top-level ask + raw_body preserves raw_body on BOTH composed
+	//    and degraded paths, and metadata-only intent applies intent.purpose cleanly.
+	rawDraft := adaptProposalBody + "\nUnique marker: FULL_RAW_BODY_PRESERVED.\n"
+	recPartial := doPost(assistantwire.OutboundDocBriefRequest{
+		Title:   "Migration Proposal",
+		RawBody: rawDraft,
+		Ask:     "Please approve rollout by Friday.",
+		Intent: &assistantwire.OutboundDocIntent{
+			Refs: []assistantwire.OutboundDocIntentRef{{ID: "SPEC-1", Title: "Spec", URL: "https://docs.example.com/spec"}},
+		},
+	})
+	if recPartial.Code != http.StatusOK {
+		t.Fatalf("refs-only partial intent status=%d body=%s", recPartial.Code, recPartial.Body.String())
+	}
+	mu.Lock()
+	gotPrompt := lastPrompt
+	mu.Unlock()
+	if !strings.Contains(gotPrompt, "FULL_RAW_BODY_PRESERVED") {
+		t.Fatalf("refs-only partial intent wiped raw_body from CoreCompose prompt: %s", gotPrompt)
+	}
+	// Verify degraded path (nil completer) also preserves raw_body.
+	compDegrade := New(host)
+	var degradeHandler http.HandlerFunc
+	RegisterDocBriefRoute(func(_ string, fn http.HandlerFunc) { degradeHandler = fn }, func() *Component { return compDegrade })
+	rawPartialJSON, _ := json.Marshal(assistantwire.OutboundDocBriefRequest{
+		Title:   "Migration Proposal",
+		RawBody: rawDraft,
+		Ask:     "Please approve rollout by Friday.",
+		Intent: &assistantwire.OutboundDocIntent{
+			Refs: []assistantwire.OutboundDocIntentRef{{ID: "SPEC-1", Title: "Spec", URL: "https://docs.example.com/spec"}},
+		},
+	})
+	recDeg := httptest.NewRecorder()
+	degradeHandler(recDeg, httptest.NewRequest(http.MethodPost, "/api/v1/assistant/outbound/doc-brief", bytes.NewReader(rawPartialJSON)))
+	var respDeg assistantwire.OutboundDocBriefResponse
+	_ = json.Unmarshal(recDeg.Body.Bytes(), &respDeg)
+	if !strings.Contains(respDeg.FinalDoc, "FULL_RAW_BODY_PRESERVED") {
+		t.Fatalf("refs-only partial intent degraded path wiped raw_body: %q", respDeg.FinalDoc)
+	}
+
+	// Metadata-only intent {"purpose":"review"} applies review purpose when top-level purpose omitted.
+	metaReq, ok := buildDocBriefRequestFromHTTP(assistantwire.OutboundDocBriefRequest{
+		RawBody: "Some body text",
+		Intent:  &assistantwire.OutboundDocIntent{Purpose: assistantwire.OutboundDocIntentPurposeReview},
+	})
+	if !ok || metaReq.Purpose() != visiblewrite.PurposeReview {
+		t.Fatalf("metadata-only intent purpose = (%v, %s), want (true, review)", ok, metaReq.Purpose())
+	}
+
+	// 5. 36-byte UUID and colon revisions ("v1:42") round-trip through DocWriteLedger without false 409.
+	for _, rev := range []string{"550e8400-e29b-41d4-a716-446655440000", "v1:42"} {
+		docKey := "https://team.feishu.cn/docx/doxcnRev_" + strings.ReplaceAll(rev, ":", "_")
+		comp.DocWriteLedger().Record(docKey, time.Now(), rev, visiblewrite.ProvenanceAgent, "doc_brief", "", visiblewrite.PrivacyExternalShared)
+		lRec, found := comp.DocWriteLedger().Lookup(docKey, "", visiblewrite.PrivacyExternalShared)
+		if !found || lRec.Revision() != rev {
+			t.Fatalf("DocWriteLedger truncated/mangled revision %q -> %q", rev, lRec.Revision())
+		}
+		recOK := doPost(assistantwire.OutboundDocBriefRequest{
+			RawBody:      "ok body",
+			DocKey:       docKey,
+			BaseRevision: rev,
+		})
+		if recOK.Code == http.StatusConflict {
+			t.Fatalf("matching revision %q falsely triggered 409 Conflict", rev)
+		}
+	}
+
+	// 6. Readback status=error (e.g. unsupported format on direct Go call) MUST skip RecordPlatformOutcome.
+	errRes := comp.PrepareControlledDoc(context.Background(), NewDocBriefRequest(
+		"m1", "s1", visiblewrite.PurposeReview, outboundcompose.DocOpNew, "local doc",
+		WithDocBriefActionID(string(respFirst.ActionID)),
+		WithDocBriefWrittenContent("remote doc", "html"),
+	))
+	if errRes.ReadbackVerdict() == nil || errRes.ReadbackVerdict().Status != assistantwire.DocReadbackStatusError {
+		t.Fatalf("expected DocReadbackStatusError, got %+v", errRes.ReadbackVerdict())
+	}
+	if rFirst, _ := comp.ActionLedger().Get(string(respFirst.ActionID)); rFirst.PlatformOutcome() != outboundreceipt.PlatformNone {
+		t.Fatalf("readback error must not stamp PlatformSent, got %s", rFirst.PlatformOutcome())
+	}
+
+	// 7. Sanitized doc API paths with placeholder "_" fall back to DocRef in DocWriteLedger,
+	//    while "_" itself in DocRef is rejected.
+	for _, tc := range []struct {
+		raw     string
+		lookup  string
+		wantRec bool
+	}{
+		{`{"command":"lark-cli","method":"POST","path":"/open-apis/docx/v1/documents/_/blocks/_/children","doc_ref":"doxcnSan1"}`, "feishu:docx/doxcnSan1", true},
+		{`{"command":"lark-cli","method":"PATCH","path":"/open-apis/doc/v2/_/batch_update","doc_ref":"doccnSan2"}`, "feishu:docs/doccnSan2", true},
+		{`{"command":"lark-cli","method":"POST","path":"/open-apis/docx/v1/documents/_/blocks/_/children","doc_ref":"_"}`, "", false},
+	} {
+		got := comp.RecordNodeDocWrite(json.RawMessage(tc.raw))
+		if got != tc.wantRec {
+			t.Fatalf("RecordNodeDocWrite(%s) = %v, want %v", tc.raw, got, tc.wantRec)
+		}
+		if tc.wantRec {
+			if _, ok := comp.DocWriteLedger().Lookup(tc.lookup, "", visiblewrite.PrivacyExternalShared); !ok {
+				t.Fatalf("expected %s in DocWriteLedger after sanitized path record", tc.lookup)
+			}
+		}
+	}
+}

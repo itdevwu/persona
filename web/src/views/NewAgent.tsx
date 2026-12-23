@@ -1905,7 +1905,7 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
               {machineChips.map((m) => {
                 const pressed = m.isAutoChoice ? autoMachine : (showAutoChoice ? (!autoMachine && mid === m.id) : mid === m.id);
                 const dotClass = m.isAutoChoice
-                  ? (dispatchData?.hub_fallback ? "bg-orange" : "bg-accent")
+                  ? "bg-accent"
                   : !m.online
                     ? "bg-ink-3"
                     : m.eligible === false
@@ -1952,17 +1952,13 @@ function AgentForm({ open, onClose, preset }: NewAgentProps) {
                 )}
                 {dispatchState.status === "ready" && dispatchData && showAutoChoice && autoMachine && (
                   <>
-                    <Pill tone={dispatchData.hub_fallback ? "orange" : "accent"} size="sm">
+                    <Pill tone="accent" size="sm">
                       {t("newagent.machine_auto")}
                     </Pill>
-                    <span className={cx("min-w-0 flex-1 leading-snug [overflow-wrap:anywhere]", dispatchData.hub_fallback ? "text-orange" : "text-ink-2")}>
-                      {dispatchData.hub_fallback
-                        ? (activeAutoSummary
-                            ? t("newagent.machine_rec_hub_fallback_detail", { name: autoTargetName, summary: activeAutoSummary })
-                            : t("newagent.machine_rec_hub_fallback", { name: autoTargetName }))
-                        : (activeAutoSummary
-                            ? t("newagent.machine_rec_auto_detail", { name: autoTargetName, summary: activeAutoSummary })
-                            : t("newagent.machine_rec_auto_bare", { name: autoTargetName }))}
+                    <span className="min-w-0 flex-1 leading-snug text-ink-2 [overflow-wrap:anywhere]">
+                      {activeAutoSummary
+                        ? t("newagent.machine_rec_auto_detail", { name: autoTargetName, summary: activeAutoSummary })
+                        : t("newagent.machine_rec_auto_bare", { name: autoTargetName })}
                     </span>
                   </>
                 )}

@@ -71,7 +71,7 @@ func (n *Node) agyCacheWarmEnvironment(ctx context.Context, h *runtimeConn, id, 
 	b.mu.Unlock()
 	var p assistantCacheProxy
 	fresh := false
-	if entry != nil && !entry.proxy.Tripped() && entry.launcher == launcher && entry.stamp == n.executionFingerprint(launcher, modelExecution{}) && entry.execution.Model == e.Model && entry.execution.Effort == e.Effort && entry.execution.Fingerprint == e.Fingerprint && entry.execution.IsMain == e.IsMain && entry.execution.Interactive == e.Interactive && entry.execution.SupervisionInstructions == e.SupervisionInstructions && entry.execution.Origin == e.Origin && (!e.StyleResolved || entry.execution.StyleInstructions == e.StyleInstructions) {
+	if entry != nil && !entry.proxy.Tripped() && entry.launcher == launcher && entry.stamp == n.executionFingerprint(launcher, modelExecution{}) && entry.execution.Model == e.Model && entry.execution.Effort == e.Effort && entry.execution.Fingerprint == e.Fingerprint && entry.execution.IsMain == e.IsMain && entry.execution.Interactive == e.Interactive && entry.execution.SupervisionInstructions == e.SupervisionInstructions && entry.execution.Origin == e.Origin && entry.execution.SessionProfile == e.SessionProfile && (!e.StyleResolved || entry.execution.StyleInstructions == e.StyleInstructions) && (!e.SystemPromptResolved || entry.execution.SystemPrompt == e.SystemPrompt) {
 		p = entry.proxy
 	} else {
 		proxy, _, _ := n.startCacheWarmWith(id, launcher, "", "", "", c, e, excluded)

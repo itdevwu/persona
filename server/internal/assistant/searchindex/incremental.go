@@ -503,32 +503,38 @@ func (s *Component) saveVerifyState(k searchKey, state *verifyState) bool {
 	s.search.mu.Lock()
 	s.search.init()
 	limit := s.search.verifyByteLimit()
+	// Remove any existing checkpoint before mutating state: on the resume path, state can be the
+	// same pointer already stored in verify[k], so overwriting state.bytes first would cause
+	// deleteVerifyLocked to subtract the new estimate instead of the previously accounted bytes.
+	s.search.deleteVerifyLocked(k)
 	s.search.mu.Unlock()
 
-	hadState := state != nil
-	if state != nil {
-		state.releaseRawPage()
-		state.bytes = state.estimatedBytes()
-		if state.bytes > limit {
-			if !state.dropRowBuffersToCursor() {
-				state = nil
-			} else {
-				state.bytes = state.estimatedBytes()
-				if state.bytes > limit {
-					state = nil
-				}
-			}
-		} else {
-			state.compactBuffers()
+	if state == nil {
+		return true
+	}
+	state.releaseRawPage()
+	newBytes := state.estimatedBytes()
+	if newBytes > limit {
+		if !state.dropRowBuffersToCursor() {
+			return false
 		}
+		newBytes = state.estimatedBytes()
+		if newBytes > limit {
+			return false
+		}
+	} else {
+		state.compactBuffers()
 	}
 
 	s.search.mu.Lock()
 	defer s.search.mu.Unlock()
+	s.search.init()
+	limit = s.search.verifyByteLimit()
 	s.search.deleteVerifyLocked(k)
-	if state == nil {
-		return !hadState
+	if newBytes > limit {
+		return false
 	}
+	state.bytes = newBytes
 	s.search.verifyTouchSeq++
 	state.lastUsed = s.search.verifyTouchSeq
 	s.search.verify[k] = state
@@ -540,6 +546,10 @@ func (s *Component) saveVerifyState(k searchKey, state *verifyState) bool {
 		for ck, cs := range s.search.verify {
 			if ck == k && len(s.search.verify) > 1 {
 				continue
+			}
+			if cs == nil {
+				victim, found = ck, true
+				break
 			}
 			if !found || cs.lastUsed < oldest {
 				victim, oldest, found = ck, cs.lastUsed, true
@@ -584,9 +594,11 @@ func (s *Component) reconcileHistory(ctx context.Context, st indexStore, c proto
 	k := searchKey{c.MachineID, c.SessionID}
 	s.search.mu.Lock()
 	state := s.search.verify[k]
-	if state != nil && (state.oldHistory != cur.history || state.oldSeq != cur.afterSeq || state.newHistory != trigger.History) {
+	if state != nil {
 		s.search.deleteVerifyLocked(k)
-		state = nil
+		if state.oldHistory != cur.history || state.oldSeq != cur.afterSeq || state.newHistory != trigger.History {
+			state = nil
+		}
 	}
 	s.search.mu.Unlock()
 	return s.verifyPrefix(ctx, st, c.MachineID, c.SessionID, cur, trigger, state, staging)

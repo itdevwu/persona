@@ -29,6 +29,9 @@ peer that registers; a new drain clears the slot and a successful send clears it
 flat micro-package count has a ceiling, so new reusable node helpers go into an existing owning kit. Do not "fix"
 this by adding another retry state machine: one replay slot is the whole mechanism.
 
+Peer registration can start replay on another goroutine immediately. Install the peer hooks, including
+`BufferNotify`, before publishing the peer so a replay can use an active handover hold.
+
 ## Retry policy must respect the confirmation window
 
 For an update id, a fast abandoned **closed connection** is cheap and gets one retry once a serving peer exists

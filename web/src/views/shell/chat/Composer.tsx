@@ -31,7 +31,7 @@ import { focusTaken } from "../../../lib/dock-focus";
 import { useComposition } from "../../../lib/ime";
 import { COMPACT_COMPOSER, COMPOSER_LINES, lineCount, offersExpand } from "../../chat/composer-grow";
 import type { FollowUpDeliveryMode, FollowUpOverride } from "../../chat/follow-up-delivery";
-import type { Outgoing } from "../../../lib/composer-outgoing";
+import { markComposerDraftRecovery, wasEdgeAuthRejected, type Outgoing } from "../../../lib/composer-outgoing";
 import { FollowUpModeToggle, type FollowUpModeToggleProps } from "../../chat/FollowUpModeToggle";
 import { INPUT_MAX } from "../../chat/dock";
 import { ComposerStagedArea } from "../../chat/ComposerStagedArea";
@@ -57,9 +57,9 @@ import {
   type Attachment,
 } from "../../../lib/composer-images";
 import { hasImageDraft } from "../../../lib/composer-images-index";
-import { addComposerPasted, getComposerPasted, moveComposerPasted, removeComposerPasted, takeComposerPasted, useComposerPasted } from "../../../lib/composer-pasted";
+import { addComposerPasted, getComposerPasted, getComposerPastedKeys, moveComposerPasted, removeComposerPasted, takeComposerPasted, useComposerPasted, type PastedBlock } from "../../../lib/composer-pasted";
 import { activateComposer, addContext, getContexts, moveContexts, newContext, registerComposer, removeContext, useContexts, withContexts, type ContextRef, type ComposerHandle } from "../../../lib/links";
-import { addQuote, getQuotes, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
+import { addQuote, getQuotes, hasDraftListener, linkTextKeepsDraft, moveQuotes, onDraftEvent, onStoredDraftChange, parseQuotes, removeQuote, replaceNeedsConfirm, restoreQuotes, sendDraft, setQuotes, splitQuotes, storeDraft, storedPageDraft, useQuotes, withQuoteBlock, type CommentImagePicker, type DraftEvent } from "../../../lib/drafts";
 import { mentionAt, type MentionToken } from "../../../lib/mentions";
 import { skillContext, skillDraft, splitSkillDraft } from "../../../lib/skill-mentions";
 import { contextXML } from "../../../lib/context-xml";
@@ -556,14 +556,35 @@ function ComposerBody({
     return () => clearTimeout(timer);
   }, [draftKey, autoFocus, editingPrompt]);
 
+  // What is typed goes into the conversation's stored draft 250 ms after the last key; one still waiting is written at
+  // once when the box goes away or moves to another conversation, and when the page is hidden (closed, reloaded,
+  // backgrounded or the screen locked — mobile WebViews often skip pagehide there), so the last words typed before
+  // switching are not lost (#4591).
+  const unsaved = useRef<{ key: string; text: string; current: () => boolean } | null>(null);
+  const pastedFlushed = useRef<Map<string, { hiddenOnly: boolean; typed: string }>>(new Map());
+  const saveDraft = useCallback(() => {
+    const u = unsaved.current;
+    if (!u) return;
+    unsaved.current = null;
+    if (u.current()) {
+      pastedFlushed.current.delete(u.key);
+      storeDraft(u.key, u.text);
+      if (persistedDraft.current?.key === u.key) persistedDraft.current = { key: u.key, text: u.text };
+    }
+  }, []);
+
   // "Quote" / "Edit" / a queued message pulled back / an edited picture, from the chat (lib/drafts.ts)
   const draftNow = useRef(doc);
   draftNow.current = doc;
-  const recoverUnsent = (value: InlineDocument) => {
+  const recoverUnsent = (value: InlineDocument, extraRefs: readonly ContextRef[] = []) => {
     awaitingSync.current = null;
     const shown = draftNow.current;
     const previous = history.previousDraft(shown);
     const kept = previous === undefined ? shown : restoreSkills(previous);
+    extraRefs.forEach((r) => addContext(draftKey, r));
+    const next = joinDrafts(value, kept);
+    draftNow.current = next;
+    unsaved.current = { key: draftKey, text: skillDraft(getContexts(draftKey), writeInlineDraft(next)), current: canWriteDraft };
     setDraft((cur) => joinDrafts(value, cur === shown ? kept : cur));
   };
   useEffect(() => {
@@ -574,8 +595,8 @@ function ComposerBody({
       // a send from an earlier box of this conversation failed: its words come back even while sending is off
       if (e.type === "unsent") {
         const split = splitSkillDraft(e.text);
-        recoverUnsent(readInlineDraft(split.text));
-        split.skills.forEach((r) => addContext(draftKey, r));
+        recoverUnsent(readInlineDraft(split.text), split.skills);
+        if (!getComposerPasted(draftKey).length) saveDraft();
         return;
       }
       // a link's prefilled text (lib/link-text.ts) is only words in the box, so it lands while sending is off too: an
@@ -682,20 +703,40 @@ function ComposerBody({
     return () => { lastReplace++; unsubscribe(); };
   }, [draftKey, canWriteDraft, editingPrompt]);
 
-  // What is typed goes into the conversation's stored draft 250 ms after the last key; one still waiting is written at
-  // once when the box goes away or moves to another conversation, and when the page is hidden (closed, reloaded,
-  // backgrounded or the screen locked — mobile WebViews often skip pagehide there), so the last words typed before
-  // switching are not lost (#4591).
-  const unsaved = useRef<{ key: string; text: string; current: () => boolean } | null>(null);
-  const saveDraft = useCallback(() => {
-    const u = unsaved.current;
-    if (!u) return;
-    unsaved.current = null;
-    if (u.current()) {
-      storeDraft(u.key, u.text);
-      if (persistedDraft.current?.key === u.key) persistedDraft.current = { key: u.key, text: u.text };
+  const foldPastedIntoDraft = (base: string, blocks: readonly PastedBlock[]): string => {
+    const split = splitSkillDraft(base);
+    const body = readInlineDraft(split.text);
+    const hasBody = editorText(body).trim().length > 0;
+    return skillDraft(
+      split.skills,
+      writeInlineDraft(joinInline([blocks.map((b) => b.text).join("\n\n")], hasBody ? ["\n\n"] : [], hasBody ? body : [])),
+    );
+  };
+  const flushForHide = useCallback((hiddenOnly: boolean) => {
+    const pasted = editingPrompt || recallRef.current ? [] : getComposerPasted(draftKey);
+    if (!pasted.length) {
+      saveDraft();
+    } else if (canWriteDraft()) {
+      const u = unsaved.current;
+      unsaved.current = null;
+      const base = u && u.key === draftKey ? u.text : storedTextRef.current;
+      const merged = foldPastedIntoDraft(base, pasted);
+      storeDraft(draftKey, merged);
+      if (persistedDraft.current?.key === draftKey) persistedDraft.current = { key: draftKey, text: merged };
+      pastedFlushed.current.set(draftKey, { hiddenOnly, typed: base });
     }
-  }, []);
+    if (!hiddenOnly && canWriteDraft()) {
+      for (const otherKey of getComposerPastedKeys()) {
+        if (otherKey === draftKey || hasDraftListener(otherKey)) continue;
+        const blocks = getComposerPasted(otherKey);
+        if (!blocks.length) continue;
+        const prior = pastedFlushed.current.get(otherKey);
+        const base = prior ? prior.typed : storedPageDraft(otherKey);
+        storeDraft(otherKey, foldPastedIntoDraft(base, blocks));
+        pastedFlushed.current.set(otherKey, { hiddenOnly: false, typed: base });
+      }
+    }
+  }, [draftKey, editingPrompt, canWriteDraft, saveDraft]);
   // The render that moves the box to another conversation still holds the old words: they are not that one's draft
   // (the box reads its own next, and this runs again if it differs).
   const savedFor = useRef(draftKey);
@@ -721,19 +762,42 @@ function ComposerBody({
     return () => clearTimeout(t);
   }, [doc, draftKey, saveDraft, storedText, recall, canWriteDraft, editingPrompt]);
   useLayoutEffect(() => {
-    // visibilitychange to hidden reaches mobile WebViews that never fire pagehide; saveDraft is a no-op without unsaved words
+    // visibilitychange to hidden reaches mobile WebViews that never fire pagehide; saveDraft is a no-op without unsaved words.
+    // Collapsed pasted blocks live only in memory, so pagehide / hidden folds them into the stored draft to survive reload
+    // (e.g. edge sign-in expiry), while returning visible or switching conversations after a hidden event restores typed-only
+    // storage so in-memory blocks are not duplicated.
+    const flushOnPageHide = () => flushForHide(false);
     const flushOnHidden = () => {
-      if (document.visibilityState === "hidden") saveDraft();
+      if (document.visibilityState === "hidden") flushForHide(true);
+      else if (canWriteDraft() && pastedFlushed.current.size) {
+        const flushed = new Map(pastedFlushed.current);
+        pastedFlushed.current.clear();
+        for (const [key, entry] of flushed) {
+          if (!getComposerPasted(key).length) continue;
+          const next = key === draftKey ? (unsaved.current?.key === draftKey ? unsaved.current.text : storedTextRef.current) : entry.typed;
+          storeDraft(key, next);
+          if (persistedDraft.current?.key === key) persistedDraft.current = { key, text: next };
+        }
+      }
     };
-    addEventListener("pagehide", saveDraft);
+    addEventListener("pagehide", flushOnPageHide);
     document.addEventListener("visibilitychange", flushOnHidden);
     return () => {
-      removeEventListener("pagehide", saveDraft);
+      removeEventListener("pagehide", flushOnPageHide);
       document.removeEventListener("visibilitychange", flushOnHidden);
+      const entry = pastedFlushed.current.get(draftKey);
+      if (entry?.hiddenOnly && getComposerPasted(draftKey).length && canWriteDraft()) {
+        pastedFlushed.current.delete(draftKey);
+        const next = unsaved.current?.key === draftKey ? unsaved.current.text : storedTextRef.current;
+        unsaved.current = null;
+        storeDraft(draftKey, next);
+        if (persistedDraft.current?.key === draftKey) persistedDraft.current = { key: draftKey, text: next };
+        return;
+      }
       // only this conversation's: on a switch the box still holds the old words under the new key for one render
       if (unsaved.current?.key === draftKey) saveDraft();
     };
-  }, [draftKey, saveDraft]);
+  }, [draftKey, canWriteDraft, saveDraft, flushForHide]);
   useEffect(() => {
     if (editingPrompt) return;
     return onStoredDraftChange(draftKey, (next) => {
@@ -1285,18 +1349,20 @@ function ComposerBody({
       ? (deliveryMode === "queue" ? "immediate" : deliveryMode === "immediate" ? "queue" : undefined)
       : undefined;
     const bypassQueue = !followUpOverride && now && queues && Boolean(onSendNow);
-    const ok = await onSend({ text: wire, images,
+    const payload = markComposerDraftRecovery({ text: wire, images,
       ...(commentImages.length || q.some((quote) => quote.comment?.image) ? { restoreCommentDraft: true } : {}),
       ...(followUpOverride ? { followUpOverride } : {}),
       ...(bypassQueue ? { sendNow: true } : {}),
-      ...(quoteReply ? { quoteReply: true } : {}) }).catch((error) => {
+      ...(quoteReply ? { quoteReply: true } : {}) });
+    const ok = await onSend(payload).catch((error) => {
       settleImages(false);
       settlePasted(false);
       throw error;
     });
     const current = canWriteDraft();
+    const edgeAuthFoldUnmountedPasted = !ok && current && !alive() && sentPasted.length > 0 && wasEdgeAuthRejected(payload);
     settleImages(!ok && current);
-    settlePasted(!ok && current);
+    settlePasted(!ok && current && !edgeAuthFoldUnmountedPasted);
     if (!current) return;
     if (ok && bypassQueue) await onSendNow?.();
     if (ok) {
@@ -1306,12 +1372,14 @@ function ComposerBody({
       // box, or the stored one).
       if (alive()) {
         awaitingSync.current = null;
-        recoverUnsent(value);
+        recoverUnsent(value, refs);
+        if (sentPasted.length && wasEdgeAuthRejected(payload)) flushForHide(true);
+        else if (!sentPasted.length) saveDraft();
       } else {
-        const unsent = skillDraft(refs, writeInlineDraft(value));
+        const unsent = skillDraft(refs, writeInlineDraft(edgeAuthFoldUnmountedPasted ? fullDoc : value));
         if (unsent) sendDraft(draftKey, { type: "unsent", text: unsent });
+        refs.forEach((r) => addContext(draftKey, r));
       }
-      refs.forEach((r) => addContext(draftKey, r));
       // the files back above this conversation's box: they are on the machine, ready to go again; ones over the
       // tile limit stay in the draft as tags rather than disappearing
       const overflow = restoreFiles(draftKey, sentFiles);

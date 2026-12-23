@@ -26,7 +26,7 @@
 #   leader_memory.go, memory_extension_source.go) and leaderRulebooksSection (direct_leader_test.go).
 # - context.go, leader_memory.go, memory_extension_source.go and direct_leader_test.go, which the rewrite edits, come
 #   back from the commit before the move.
-# - rulebooks_wire.go: the adapter's DirectionProject answers whether the direction is open, and the opening comment
+# - the original rulebooks root shell: the adapter's DirectionProject answers whether the direction is open, and the opening comment
 #   names the section. The forwarders rulebookEntries, rulebookActive and RenderRulebook go: the moved file was their
 #   only caller outside one root test, rulebook_materialize_test.go, which calls rulebooks.Render itself now.
 #

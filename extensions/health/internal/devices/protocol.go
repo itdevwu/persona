@@ -35,6 +35,7 @@ var (
 	ErrDeviceNotFound    = errors.New("health devices: selected phone is no longer paired")
 	ErrDeviceMismatch    = errors.New("health devices: request names a different selected phone")
 	ErrUnsupported       = errors.New("health devices: protocol version unsupported")
+	ErrCursorExpired     = errors.New("health devices: query cursor expired")
 	ErrInvalidQuery      = errors.New("health devices: invalid query")
 	ErrInvalidWrite      = errors.New("health devices: invalid write request")
 	ErrWriteDenied       = errors.New("health devices: write access denied")
@@ -136,6 +137,12 @@ type Device struct {
 	ProtocolVersions []int         `json:"protocol_versions,omitempty"`
 	Types            []TypeSupport `json:"types,omitempty"`
 	SnapshotAt       time.Time     `json:"snapshot_at"`
+
+	// relayNegotiated is set only by the real relay transport. A discovered channel without origin_binding v1 can
+	// therefore never become ready merely because its metadata claims protocol version 1.
+	originChecked    bool
+	originNegotiated bool
+	reported         Availability
 }
 
 // SupportsProtocol reports whether the phone and extension share v1.
@@ -157,6 +164,14 @@ func (d Device) Availability() Availability {
 	}
 	if !d.Online {
 		return AvailabilityOffline
+	}
+	if (d.originChecked && !d.originNegotiated) || d.reported == AvailabilityUnsupported {
+		return AvailabilityUnsupported
+	}
+	if d.reported != "" && d.reported != AvailabilityReady {
+		// The phone's explicit capability/read state is more precise than inferring "permission required" from an
+		// unknown permission alone (for example locked HealthKit reports availability "unavailable").
+		return d.reported
 	}
 	if d.Permission != PermissionGranted {
 		return AvailabilityPermissionRequired
@@ -208,6 +223,13 @@ type Query struct {
 	End      time.Time  `json:"end"`
 	Limit    int        `json:"limit,omitempty"`
 	Cursor   string     `json:"cursor,omitempty"`
+
+	// The first normalization records which bounds the caller actually supplied. A relay cursor continuation
+	// omits an unspecified bound instead of sending a fresh default: the phone binds its cursor to the first
+	// page's fixed window and rejects a different synthetic value.
+	windowResolved bool
+	startSpecified bool
+	endSpecified   bool
 }
 
 // SummaryQuery names an aggregate read.
@@ -238,6 +260,11 @@ func validRoutingValue(value string, max int) bool {
 // It never clamps an excessive limit silently: a caller asking for more than
 // the protocol maximum made an invalid request.
 func normalizeQuery(q Query, now time.Time) (Query, error) {
+	if !q.windowResolved {
+		q.startSpecified = !q.Start.IsZero()
+		q.endSpecified = !q.End.IsZero()
+		q.windowResolved = true
+	}
 	if q.DeviceID != "" && !validRoutingValue(q.DeviceID, 128) {
 		return q, ErrInvalidQuery
 	}
@@ -269,7 +296,11 @@ func normalizeQuery(q Query, now time.Time) (Query, error) {
 		q.End = now
 	}
 	if !q.End.After(q.Start) || q.End.Sub(q.Start) > MaxQueryRange {
-		return q, ErrInvalidQuery
+		// On a cursor continuation the phone owns the fixed first-page window. If either bound was omitted, the
+		// other may be older than a fresh default end; only a fully specified replacement window is validated here.
+		if q.Cursor == "" || (q.startSpecified && q.endSpecified) {
+			return q, ErrInvalidQuery
+		}
 	}
 	return q, nil
 }

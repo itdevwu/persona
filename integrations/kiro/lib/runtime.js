@@ -10,7 +10,7 @@ import { assistantMcpServers, hasCommandField, isAssistantCwd, isMemoryWrite, is
 import { effortsFor, listModels, listNativeSessions } from './catalog.js'
 import { identities, nativeID, personaID, stateHome } from './identity.js'
 import { addItem, applyUpdate, creditNotice, flush, insertCreditNotices, isUserText, reconcileReplay, restoreFailures, toolInput, toolName, transcript } from './items.js'
-import { failClosed, policyAgentCurrent, policyDigest, readDefaultAgent, removePolicyAgent, sweepPolicyAgents, touchPolicyAgent, writePolicyAgent } from './policy.js'
+import { failClosed, policyAgentCurrent, policyAgentExists, policyDigest, readDefaultAgent, removePolicyAgent, sweepPolicyAgents, touchPolicyAgent, writePolicyAgent } from './policy.js'
 import { usageReport } from './usage.js'
 
 const RUNTIME = 'kiro'
@@ -364,6 +364,9 @@ export function createKiroRuntime({
       mode: 'default', effort: '', available: new Set(), wantedModel: '',
       assistant: false, memoryDir: '', pendingPermissions: 0,
       policyText: '', policyHash: '', policyName: '', policyFailed: false, policyCleared: false,
+      // Whether policyHash is known to describe the session. A session rediscovered by scan() after a
+      // restart starts unknown: its policy agent and saved agent may still be on disk.
+      policyKnown: false,
     }
   }
 
@@ -520,8 +523,15 @@ export function createKiroRuntime({
     let target = acp.agent
     if (!target) {
       if (!s.policyCleared) return
-      try { target = readDefaultAgent({ env, cwd: s.cwd }).source } catch { target = '' }
-      if (!target || target === current) {
+      // Without the user's default agent the session would stay on Kiro's built-in one and lose its
+      // tool restrictions, so an unreadable default fails the load (and the prompt) closed.
+      try {
+        target = readDefaultAgent({ env, cwd: s.cwd }).source
+      } catch (error) {
+        log(`Kiro could not read the default agent to clear a supervision policy: ${error?.message || String(error)}`)
+        throw error instanceof RpcError ? error : failClosed('Kiro could not read the default agent to clear the supervision policy')
+      }
+      if (target === current) {
         s.policyCleared = false
         return
       }
@@ -561,8 +571,13 @@ export function createKiroRuntime({
     if (typeof policy !== 'string') return Promise.reject(failClosed('The supervision policy must be a string'))
     const run = async () => {
       const hash = policyDigest(policy)
-      if (hash === s.policyHash && !s.policyFailed) {
+      // A clear is a no-op only when the conversation is known to have no policy. After a companion
+      // restart the in-memory state is empty while the session's policy agent (and the agent Kiro
+      // saved for the session) may still be there, so a clear then removes it whatever memory says.
+      const stale = !policy && !s.policyKnown && Boolean(s.raw) && policyAgentExists({ env, rawId: s.raw })
+      if (hash === s.policyHash && !s.policyFailed && !stale) {
         if (hash) touchPolicyAgent({ env, rawId: s.raw })
+        s.policyKnown = true
         return
       }
       while (s.loading || s.modeChange) await (s.loading || s.modeChange).catch(() => {})
@@ -579,12 +594,14 @@ export function createKiroRuntime({
           s.policyName = name
         } else {
           if (!removePolicyAgent({ env, rawId: s.raw })) throw failClosed('Kiro could not remove the supervision policy agent')
-          if (s.policyHash) s.policyCleared = true
+          // Kiro may still have the session saved on the removed agent; move it back on the next load.
+          if (s.policyHash || stale) s.policyCleared = true
           s.policyText = ''
           s.policyHash = ''
           s.policyName = ''
         }
         s.policyFailed = false
+        s.policyKnown = true
       } catch (error) {
         // Nothing runs on a policy that may be half applied until one is applied in full.
         s.policyFailed = true
@@ -592,7 +609,8 @@ export function createKiroRuntime({
         throw error
       }
       const acp = s.acp
-      if (acp && acp.policyHash !== s.policyHash) await retireWorker(s, acp)
+      // A worker that may have loaded the session on a cleared policy agent is replaced as well.
+      if (acp && (acp.policyHash !== s.policyHash || s.policyCleared)) await retireWorker(s, acp)
     }
     const next = (s.policyChange ?? Promise.resolve()).catch(() => {}).then(run)
     s.policyChange = next
@@ -929,6 +947,8 @@ export function createKiroRuntime({
     // Bind handlers when session/new gives us the worker's native session ID.
     const s = state('', cwd, { updatedAt: now() })
     s.assistant = assistant
+    // A conversation created here has no policy until one is applied.
+    s.policyKnown = true
     s.id = personaId
     const requestedModel = typeof params.model === 'string' && params.model ? params.model : ''
     // Without a requested model Kiro starts on its own default, which the launcher

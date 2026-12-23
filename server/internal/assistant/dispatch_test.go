@@ -506,7 +506,7 @@ func TestDispatchStartEnforcesCallerCapabilityCeiling(t *testing.T) {
 }
 
 func TestDispatchStartMachineAutoFilters(t *testing.T) {
-	for _, kind := range []string{"ok", "hub", "dedicated", "launcher", "constraints"} {
+	for _, kind := range []string{"ok", "hub", "require_hub_non_hub", "dedicated", "launcher", "constraints"} {
 		t.Run(kind, func(t *testing.T) {
 			s, f, _ := newDispatchService(t, true)
 			d := &resourceDevs{fleetDevs: newFleetDevs(), machines: map[string]*proto.Machine{},
@@ -527,6 +527,9 @@ func TestDispatchStartMachineAutoFilters(t *testing.T) {
 				f.hello.Assistant.MachineID = "box"
 			}
 			args := `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer"}`
+			if kind == "require_hub_non_hub" {
+				args = `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer","placement_constraints":{"require_hub":true}}`
+			}
 			if kind == "launcher" {
 				args = `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer","launcher":"missing-launcher"}`
 			}
@@ -534,9 +537,9 @@ func TestDispatchStartMachineAutoFilters(t *testing.T) {
 				args = `{"machine":"auto","cwd":"/code/app","prompt":"choose a computer","placement_constraints":{"os":"darwin"}}`
 			}
 			r := dispatchCall(s, "mac", "caller-0001", "dispatch_start", args)
-			if kind == "ok" {
+			if kind == "ok" || kind == "hub" {
 				if r.IsError || len(f.starts) != 1 {
-					t.Fatalf("auto dispatch failed: %q starts=%v", resultText(r), f.starts)
+					t.Fatalf("%s auto dispatch failed: %q starts=%v", kind, resultText(r), f.starts)
 				}
 				return
 			}

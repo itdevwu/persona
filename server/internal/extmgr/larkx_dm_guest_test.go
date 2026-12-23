@@ -3,9 +3,13 @@ package extmgr
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
@@ -110,5 +114,73 @@ func TestLarkxDMGuestBusyIsRetriedNotDropped(t *testing.T) {
 	}
 	if n := len(w.a.got(assistantwire.MethodLarkxDMGuest)); n != 2 {
 		t.Fatalf("accepted id handed over again: %d", n)
+	}
+}
+
+// A deterministic plain Go error returned by an in-process assistant handler must not trigger a
+// 20-second retry storm spawning duplicate orphan guest sessions or be masked as errAssistantOffline.
+func TestLarkxDMGuestDeterministicErrorDoesNotRetryStorm(t *testing.T) {
+	w := larkxDMTestWorld(t, "auto")
+	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
+	var calls atomic.Int32
+	w.a.on(assistantwire.MethodLarkxDMGuest, func(json.RawMessage) (any, error) {
+		calls.Add(1)
+		return nil, errors.New("guest session id changed")
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err := w.h.receiveLarkxDM(ctx, larkxDMTestMessage("om_det_err", "u_guest", "agent"))
+	if err == nil || !strings.Contains(err.Error(), "guest session id changed") {
+		t.Fatalf("err = %v, want deterministic error preserved", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("larkx.guest attempts = %d, want 1 (must not retry deterministic failure)", got)
+	}
+}
+
+// An in-flight timeout on larkx.guest must not blind-retry because the node may already have started
+// a guest session; only undelivered errors (offline/not-sent/try_again) may retry within budget.
+func TestLarkxDMGuestTimeoutDoesNotBlindRetry(t *testing.T) {
+	h := newTestManager(t)
+	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
+	var calls atomic.Int32
+	h.opts.Assistant = func(ctx context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		calls.Add(1)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+
+	err := h.callAssistantWaitingCtx(context.Background(), assistantwire.MethodLarkxDMGuest,
+		assistantwire.LarkxDMGuestTurn{RequestID: "om_timeout"}, nil,
+		time.Now().Add(400*time.Millisecond), 50*time.Millisecond)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want context.DeadlineExceeded", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("larkx.guest attempts = %d, want 1 (must not blind-retry in-doubt start)", got)
+	}
+}
+
+// Undelivered errors (assistant offline / try_again / not-sent) still retry for larkx.guest within deadline.
+func TestLarkxDMGuestRetriesUndeliveredErrors(t *testing.T) {
+	h := newTestManager(t)
+	withAssistantWaits(t, 10*time.Millisecond, 10*time.Millisecond)
+	var calls atomic.Int32
+	h.opts.Assistant = func(_ context.Context, _ string, _ json.RawMessage) (json.RawMessage, error) {
+		if calls.Add(1) == 1 {
+			return nil, &rpc.Error{Code: assistantwire.CodeTryAgain, Message: "starting"}
+		}
+		return json.RawMessage(`{}`), nil
+	}
+
+	err := h.callAssistantWaitingCtx(context.Background(), assistantwire.MethodLarkxDMGuest,
+		assistantwire.LarkxDMGuestTurn{RequestID: "om_retry_ok"}, nil,
+		time.Now().Add(400*time.Millisecond), 100*time.Millisecond)
+	if err != nil {
+		t.Fatalf("err = %v, want nil after try_again retry", err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("larkx.guest attempts = %d, want 2", got)
 	}
 }

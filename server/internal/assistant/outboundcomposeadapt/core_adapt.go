@@ -3,7 +3,9 @@ package outboundcomposeadapt
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
+	"github.com/nwverse/persona/server/internal/outboundhookwire"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
 
@@ -599,5 +603,172 @@ func freezeCoreResult(pendingID, eventID string, env visiblewrite.Envelope, res 
 		canonicalPayloadHash:   visiblewrite.CanonicalPayloadHash(frozenEnv),
 		outcome:                oc,
 		hookGuardCodes:         res.GuardCodes(),
+	}
+}
+
+type nodeWriteBypassAuditParams struct {
+	Command          string               `json:"command"`
+	Method           string               `json:"method"`
+	Path             string               `json:"path"`
+	LetThrough       proto.LarkLetThrough `json:"let_through"`
+	OutboundActionID string               `json:"outbound_action_id"`
+}
+
+// RecordNodeWriteBypassAudit inspects an observe-only Bash CLI write report and exposes direct
+// CLI bypasses into ActionLedger's universal denominator without persisting any raw prose or disk
+// ledger files. When rawParams carries a valid outbound_action_id whose existing ActionReceipt is
+// covered by Core's primitive for the matching channel family, it settles PlatformSent (if pending)
+// and returns (false, matchedActionID). Otherwise it records an uncovered_bypass receipt and
+// returns (true, bypassActionID).
+func (c *Component) RecordNodeWriteBypassAudit(rawParams json.RawMessage) (recorded bool, actionID string) {
+	if c == nil || c.actionLedger == nil || len(rawParams) == 0 {
+		return false, ""
+	}
+	var p nodeWriteBypassAuditParams
+	if err := json.Unmarshal(rawParams, &p); err != nil {
+		return false, ""
+	}
+	if p.LetThrough.Kind != proto.LarkThroughObserve {
+		return false, ""
+	}
+	method := strings.ToUpper(strings.TrimSpace(p.Method))
+	if method != http.MethodPost && method != http.MethodPut && method != http.MethodPatch {
+		return false, ""
+	}
+	channel, ok := classifyNodeObserveBypassChannel(p.Command, method, p.Path)
+	if !ok {
+		return false, ""
+	}
+	if aid := outboundvoice.NormalizeOutboundEventID(p.OutboundActionID); aid != "" {
+		if c.actionLedger.ClaimCLIObserve(aid, channel == "doc", func(recCh string) bool {
+			return actionReceiptChannelMatches(recCh, channel)
+		}) {
+			return false, aid
+		}
+	}
+	bypassID := c.actionLedger.RecordUncoveredBypass("", channel, "bash_cli", outboundreceipt.AudienceExternalHuman, "", "")
+	return true, bypassID
+}
+
+func classifyNodeObserveBypassChannel(command, method, rawPath string) (string, bool) {
+	if len(rawPath) > 512 {
+		return "", false
+	}
+	beforeQuery, _, _ := strings.Cut(rawPath, "?")
+	if strings.ContainsAny(beforeQuery, " \t") {
+		return "", false
+	}
+	segs, safe := parseSafeDocRouteSegments(rawPath)
+	if !safe || len(segs) == 0 {
+		return "", false
+	}
+	first := strings.ToLower(segs[0])
+	switch first {
+	case "open-apis":
+		if len(segs) < 3 || !isSafeObserveVersionSegment(segs[2]) {
+			return "", false
+		}
+		second := strings.ToLower(segs[1])
+		switch second {
+		case "docx", "doc":
+			if isNodeDocCommentPath(segs) {
+				return "", false
+			}
+			if len(segs) >= 6 && strings.EqualFold(segs[3], "documents") &&
+				strings.EqualFold(segs[4], "blocks") && strings.EqualFold(segs[5], "convert") {
+				return "", false
+			}
+			if len(segs) >= 4 {
+				switch strings.ToLower(segs[3]) {
+				case "convert", "share", "search", "export", "permissions", "download":
+					return "", false
+				}
+			}
+			return "doc", true
+		case "im":
+			if !strings.EqualFold(strings.TrimSpace(command), "lark-cli") || len(segs) < 4 || !strings.EqualFold(segs[3], "messages") {
+				return "", false
+			}
+			for _, seg := range segs[4:] {
+				if strings.EqualFold(seg, "reactions") || strings.EqualFold(seg, "read_users") {
+					return "", false
+				}
+			}
+			if len(segs) == 4 {
+				return "im", true
+			}
+			if len(segs) == 5 && (method == http.MethodPut || method == http.MethodPatch) && segs[4] == "_" {
+				return "im", true
+			}
+			if len(segs) == 6 && segs[4] == "_" && (strings.EqualFold(segs[5], "reply") || strings.EqualFold(segs[5], "replies")) {
+				return "im", true
+			}
+		}
+	case "docs", "docx":
+		if !isLarkOrFeishuCommand(command) || len(segs) < 2 || isNodeDocCommentPath(segs) {
+			return "", false
+		}
+		if strings.EqualFold(segs[1], "+create") || strings.EqualFold(segs[1], "+update") ||
+			strings.EqualFold(segs[1], "+block-replace") || strings.EqualFold(segs[1], "+block_replace") ||
+			strings.EqualFold(segs[1], "create") || (!isLarkDocReservedSegment(segs[1]) && cleanDocToken(segs[1]) != "") {
+			return "doc", true
+		}
+	case "documents":
+		if isNodeDocCommentPath(segs) {
+			return "", false
+		}
+		if len(segs) >= 2 {
+			switch strings.ToLower(segs[1]) {
+			case "export", "permissions", "download":
+				return "", false
+			}
+		}
+		return "doc", true
+	case "im":
+		if !strings.EqualFold(strings.TrimSpace(command), "lark-cli") {
+			return "", false
+		}
+		if len(segs) == 2 && (strings.EqualFold(segs[1], "+messages-send") ||
+			strings.EqualFold(segs[1], "+messages-reply") ||
+			strings.EqualFold(segs[1], "+messages-edit")) {
+			return "im", true
+		}
+		if len(segs) == 3 && strings.EqualFold(segs[1], "messages") &&
+			(strings.EqualFold(segs[2], "create") ||
+				strings.EqualFold(segs[2], "patch") ||
+				strings.EqualFold(segs[2], "forward")) {
+			return "im", true
+		}
+	}
+	return "", false
+}
+
+func isSafeObserveVersionSegment(seg string) bool {
+	if len(seg) < 2 || len(seg) > 8 || (seg[0] != 'v' && seg[0] != 'V') {
+		return false
+	}
+	for i := 1; i < len(seg); i++ {
+		if seg[i] < '0' || seg[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func actionReceiptChannelMatches(recChannel, observeChannel string) bool {
+	rec := strings.ToLower(strings.TrimSpace(recChannel))
+	if rec == "" {
+		return false
+	}
+	switch observeChannel {
+	case "doc":
+		return rec == "doc" || HookChannel(rec) == outboundhookwire.ChannelDocument
+	case "im":
+		if rec == "doc" || HookChannel(rec) == outboundhookwire.ChannelDocument {
+			return false
+		}
+		return rec == "im" || strings.Contains(rec, "lark") || strings.Contains(rec, "feishu")
+	default:
+		return false
 	}
 }

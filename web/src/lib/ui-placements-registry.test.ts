@@ -45,6 +45,7 @@ import { usagePopoverPlacementBinding } from "../views/usage-popover-placements"
 import { projectsSpacesActionsPlacementBinding } from "../views/spaces/spaces-actions-placements";
 import { tasksBoardToolbarPlacementBinding } from "../views/tasks/tasks-board-toolbar-placements";
 import { tasksDetailToolbarPlacementBinding } from "../views/tasks/tasks-detail-toolbar-placements";
+import { tasksDirectionOkrPlacementBinding } from "../views/tasks/tasks-direction-okr-placements";
 import { terminalActionsPlacementBinding } from "../views/terminal/terminal-actions-placements";
 import { workspaceBoardPlacementBinding } from "../views/workspace-board/workspace-board-placements";
 import { worktreeActionsPlacementBinding } from "../views/worktree-actions-placements";
@@ -164,6 +165,7 @@ const boundHosts: Readonly<Record<string, { region: string; entries: Readonly<Re
   "core/tasks.board-toolbar:web/src/views/assistant/TaskWorkspaceControls.tsx": tasksBoardToolbarPlacementBinding,
   "core/tasks.board-toolbar:web/src/views/tasks/TasksBasicPage.tsx": tasksBoardToolbarPlacementBinding,
   "core/tasks.board-toolbar:web/src/views/tasks/TasksViewSwitcher.tsx": tasksBoardToolbarPlacementBinding,
+  "core/tasks.direction-okr:web/src/modules/task-workspace/direction-okr/DirectionOkrSlot.tsx": tasksDirectionOkrPlacementBinding,
   "core/tasks.detail-toolbar:web/src/core/TasksSlots.tsx": tasksDetailToolbarPlacementBinding,
   "core/tasks.detail-toolbar:web/src/views/assistant/Handoff.tsx": tasksDetailToolbarPlacementBinding,
   "core/tasks.detail-toolbar:web/src/views/assistant/TaskDeliverables.tsx": tasksDetailToolbarPlacementBinding,

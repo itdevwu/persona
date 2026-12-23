@@ -123,18 +123,18 @@ describe("NewAgent automatic machine recommendation (for_dispatch=1)", () => {
     expect(recBar.textContent).toContain("28 GiB free RAM, 0 active");
   });
 
-  it("explains hub_fallback honestly and handles no-match / 503 retry / 401, 403, and 404 silent degradation", async () => {
-    let mode: "fallback" | "none" | "error" | "unauthorized" | "forbidden" | "notfound" = "fallback";
+  it("renders hub auto-selection as an ordinary recommendation and handles no-match / 503 retry / 401, 403, and 404 silent degradation", async () => {
+    let mode: "hub" | "none" | "error" | "unauthorized" | "forbidden" | "notfound" = "hub";
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/assistant/machine-resources?for_dispatch=1")) {
-        if (mode === "fallback") {
+        if (mode === "hub") {
           return json({
             complete: true,
             excluded_count: 0,
             machines: [],
             auto_machine_id: "m1",
-            hub_fallback: true,
+            hub_fallback: false,
             recommendations: [
               { machine_id: "m1", name: "First", eligible: true, rank: 1, is_hub: true, summary: "14 GiB free RAM" },
             ],
@@ -160,10 +160,10 @@ describe("NewAgent automatic machine recommendation (for_dispatch=1)", () => {
       return json({});
     }));
 
-    await act(async () => root.render(<NewAgent open key="fallback" onClose={() => {}} />));
+    await act(async () => root.render(<NewAgent open key="hub" onClose={() => {}} />));
     await flush();
     expect(host.querySelector('[data-testid="new-agent-machine-recommendation"]')?.textContent)
-      .toContain(t("newagent.machine_rec_hub_fallback_detail", { name: "First", summary: "14 GiB free RAM" }));
+      .toContain(t("newagent.machine_rec_auto_detail", { name: "First", summary: "14 GiB free RAM" }));
 
     mode = "none";
     await act(async () => root.render(<NewAgent open key="none" onClose={() => {}} />));
@@ -178,7 +178,7 @@ describe("NewAgent automatic machine recommendation (for_dispatch=1)", () => {
     await flush();
     const recBar = host.querySelector<HTMLElement>('[data-testid="new-agent-machine-recommendation"]')!;
     expect(recBar.textContent).toContain(t("newagent.machine_rec_unavailable"));
-    mode = "fallback";
+    mode = "hub";
     const retryBtn = [...recBar.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent?.trim() === t("newagent.retry"))!;
     await act(async () => retryBtn.click());
     await flush();

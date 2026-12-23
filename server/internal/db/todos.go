@@ -94,7 +94,8 @@ type TodoRow struct {
 	// edit (updated_at stays). Nil when never. Only RestoreTodo writes it.
 	RestoredAt *time.Time `json:"restored_at"`
 	// SomedayUntil is when a to-do the owner put off to Someday comes back (#10226), SomedayNoDate for Someday with no
-	// date; nil while it is not put off. SetTodoSomeday writes it; reopening (TodoEdit.Apply) and RetryTodo clear it.
+	// date; nil while it is not put off. SetTodoSomeday writes it; reopening (TodoEdit.Apply), RetryTodo and a started
+	// plan that takes the to-do over (TakeTodoRun) clear it.
 	SomedayUntil *time.Time `json:"someday_until"`
 	// Responsible is an external responsible party that is not a Persona-started agent (#12712): a long-running
 	// external session or a person, with optional machine_id / session_id hints; nil while none is set.

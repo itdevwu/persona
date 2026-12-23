@@ -48,7 +48,8 @@ func readModuleSwitchFor(ctx context.Context, st Store, mods []modapi.Module, lo
 	return settings.StartupSwitch(ctx, st, func(ctx context.Context) (bool, error) {
 		var profile Settings
 		_, err := st.Setting(ctx, settingsKey, &profile)
-		return profile.hasTaskWorkspaceSettings(), err
+		on, _ := profile.hasTaskWorkspaceSettings()
+		return on, err
 	}, logf).Off(mods)
 }
 
