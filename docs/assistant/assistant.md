@@ -4034,12 +4034,12 @@ earlier summary, the turns fit the 24 KiB whole, and they take at most a quarter
 when that is known (a token is at least one byte, so bytes are compared). Otherwise it makes one call to the
 knowledge-processing model within `logicalSummaryTimeout` (60 seconds). Both read the same turns, from
 `logicalhistory.HandoffPage`: it leaves out a turn that holds a private space's one-time borrow, and the handoff is
-marked partial then. Only the main conversation borrows. When its page begins inside an owner's turn, older pages are
-read back to that turn's start (at most four of 500 items, 2 seconds). If that does not reach it and the page has no
-other message of the owner's, the stored history is searched once per switch (2 seconds) for the newest borrow. The page
-is carried when there is none, or when the owner has written after it. It is left out whole when a borrow may still be
-under way, and also when the stored history has a hole, can't be read or does not answer in time; the log says which.
-What looks like a credential in a tool's input or output is masked (`transcript.MaskSecrets`) before anything is clipped; what the owner
+marked partial then. Only the main conversation borrows. When its page begins
+inside an owner's turn, older pages are read back to that turn's start (at most four of 500 items). When that does not
+reach it, the stored history is searched for the newest borrow before the page. The turn is carried when there is none,
+or when the owner has written after it. It is left out when a borrow may still be under way, and also when the stored
+history has a hole the turn may reach back to, can't be read or does not answer in time; the log says which. All pages
+of one switch share 2 seconds for reading back and 2 for the search. What looks like a credential in a tool's input or output is masked (`transcript.MaskSecrets`) before anything is clipped; what the owner
 and the assistant said is not masked. A masked value reads `[REDACTED]`, and the new engine is told where to ask for it.
 
 Everything taken from the conversation has its place in the block's form, so text a tool printed cannot pass for a

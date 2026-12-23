@@ -292,6 +292,9 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 		if text == "" || handoffError(item.Role, text) {
 			return prompts.HandoffTurn{}, false, cut
 		}
+		if item.FullSize != 0 { // the node sent only the start of it
+			text, cut = text+"…", true
+		}
 		return prompts.HandoffTurn{Role: HandoffRole(item), Text: text}, true, cut
 	case proto.KindToolUse:
 		name := strings.TrimSpace(item.ToolName)

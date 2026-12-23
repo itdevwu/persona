@@ -306,6 +306,9 @@ type turnPageHost struct {
 	unreadable int // the source cannot be read before this
 	store      *storedTurns
 	log        *[]string
+	aside      bool          // not the main conversation
+	partial    bool          // an older page has a hole
+	slow       time.Duration // how long an older page takes
 }
 
 func (h turnPageHost) Store() platform.Store {
@@ -321,13 +324,13 @@ func (h turnPageHost) Logf(format string, args ...any) {
 	}
 }
 
-func (turnPageHost) IsMain(context.Context, string, string) bool { return true }
+func (h turnPageHost) IsMain(context.Context, string, string) bool { return !h.aside }
 
 func (turnPageHost) Handoff(_ string, recent []prompts.HandoffTurn, partial bool) (json.RawMessage, error) {
 	return json.Marshal(map[string]any{"recent": recent, "partial": partial})
 }
 
-func (h turnPageHost) HistoryAnswer(_ context.Context, _, _ string, raw json.RawMessage) (json.RawMessage, bool, error) {
+func (h turnPageHost) HistoryAnswer(ctx context.Context, _, _ string, raw json.RawMessage) (json.RawMessage, bool, error) {
 	var p struct {
 		Turns  int `json:"turns"`
 		Limit  int `json:"limit"`
@@ -343,6 +346,13 @@ func (h turnPageHost) HistoryAnswer(_ context.Context, _, _ string, raw json.Raw
 	if end < h.unreadable {
 		return nil, true, errors.New("the source is away")
 	}
+	if p.Before > 0 && h.slow > 0 {
+		select {
+		case <-ctx.Done():
+			return nil, true, ctx.Err()
+		case <-time.After(h.slow):
+		}
+	}
 	start, turns := end, 0
 	for start > 0 && (p.Turns > 0 && turns < p.Turns || p.Turns == 0 && end-start < p.Limit) {
 		start--
@@ -354,7 +364,7 @@ func (h turnPageHost) HistoryAnswer(_ context.Context, _, _ string, raw json.Raw
 	if more {
 		from = h.items[start].Seq
 	}
-	out, err := json.Marshal(durablehistory.Page{History: "h1", FromSeq: &from, ToSeq: &to, HasMore: &more, Items: h.items[start:end]})
+	out, err := json.Marshal(durablehistory.Page{History: "h1", FromSeq: &from, ToSeq: &to, HasMore: &more, Partial: h.partial && p.Before > 0, Items: h.items[start:end]})
 	return out, true, err
 }
 
@@ -398,12 +408,24 @@ func TestAHandoffLeavesOutABorrowedTurn(t *testing.T) {
 			conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "logical:h1",
 				Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: "claude", SourceHistory: "h1", State: "active"}}}
 			component, st := New(turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: items, unreadable: tc.unreadable}, nil), &narrowLogicalStore{conv: conv}
-			raw, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{"mark_relayed":true}`))
+			raw, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{"for_switch":true}`))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if !strings.Contains(string(raw), `"partial":true`) {
 				t.Errorf("the recent turns do not say that something was left out: %.200s", raw)
+			}
+			// A new main conversation takes a partial handoff as one to wait for: with turns left, it is not one.
+			for _, words := range []string{"", "What does <system-reminder> do?"} {
+				all := slices.Clone(items)
+				if words != "" {
+					all[len(all)-1].Text = words
+				}
+				raw, err := New(turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: all, unreadable: tc.unreadable}, nil).
+					Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{}`))
+				if err != nil || strings.Contains(string(raw), `"partial":true`) != strings.Contains(string(raw), `"recent":null`) {
+					t.Errorf("without for_switch: %.200s, %v", raw, err)
+				}
 			}
 			got := map[string]string{"recent turns": string(raw)}
 			page, err := component.HandoffPage(t.Context(), st, conv, durablehistory.Params{Limit: 500, LazyImages: true})
@@ -455,7 +477,16 @@ func TestAHandoffPageKeepsALongFirstTurn(t *testing.T) {
 	if err != nil || page.BorrowSkipped || len(page.Items) != 802 || page.Items[0].Text != "a report" {
 		t.Fatalf("%d items, skipped=%v, %v", len(page.Items), page.BorrowSkipped, err)
 	}
-	for params, role := range map[string]string{`{"mark_relayed":true}`: "relayed", `{}`: "user"} { // the main handoff's words know no third role
+	cut := slices.Clone(items)
+	cut[len(cut)-1].Text = "What does <system-reminder> do? Never touch the archive table."
+	for params, want := range map[string]string{`{"for_switch":true}`: `"partial":true`, `{}`: `"partial":false`} { // words lost at a tag
+		raw, err := New(turnPageHost{fakeHost: fakeHost{platformtest.NewBase(t)}, items: cut}, nil).
+			Call(t.Context(), &narrowLogicalStore{conv: conv}, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(params))
+		if err != nil || !strings.Contains(string(raw), want) {
+			t.Fatalf("%s: want %s: %.200s, %v", params, want, raw, err)
+		}
+	}
+	for params, role := range map[string]string{`{"for_switch":true}`: "relayed", `{}`: "user"} { // the main handoff's words know no third role
 		raw, err := component.Call(t.Context(), &narrowLogicalStore{conv: conv}, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(params))
 		if want := `{"role":"` + role + `","text":"a report"}`; err != nil || !strings.Contains(string(raw), want) {
 			t.Fatalf("%s: no %s in the recent turns, %v", params, want, err)

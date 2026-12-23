@@ -1720,7 +1720,7 @@ func (h *mainHandoff) setPreviousSession(a logwire.Segment, target string, sourc
 
 func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.LogicalSwitchStore, c *db.LogicalConversation, p logicalSwitchRequest, timing *segmentrotate.Timing) (mainHandoff, error) {
 	var h mainHandoff
-	ctx, target, carry := logicalhistory.WithOneBorrowSearch(ctx), p.MachineID, p.Carry
+	ctx, target, carry := logicalhistory.WithBorrowBudget(ctx), p.MachineID, p.Carry
 	readSource := func(a logwire.Segment, referenceOnly bool) string {
 		var source mainHandoff
 		if err := s.logicalHistory().ReadHandoffSource(ctx, a, target, referenceOnly, &source); err != nil {
@@ -1736,7 +1736,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		h.SummarySource = proto.HandoffSummaryNone
 		return h, nil
 	}
-	raw, err := s.logicalHistory().Call(ctx, st, c, DeviceAssistantHandoff, json.RawMessage(`{"mark_relayed":true}`))
+	raw, err := s.logicalHistory().Call(ctx, st, c, DeviceAssistantHandoff, json.RawMessage(`{"for_switch":true}`))
 	if err != nil {
 		// When the active source machine is offline and Postgres has no covered page yet,
 		// degrade to a partial handoff carrying any persisted summary instead of blocking failover.
@@ -1802,7 +1802,6 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	}
 	whole := !page.Partial && (page.HasMore == nil || !*page.HasMore)
 	history := segmentrotate.NewHistory(page.Items, whole, page.BorrowSkipped, previousSummary)
-	appendTrailingToolTurns(&h, history)
 	if h.FromLauncher == "" || h.FromModel == "" {
 		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
 	}
@@ -1817,6 +1816,8 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	h.Summary, h.SummarySource, h.SummaryFallback, h.Partial = draft.Summary, source, fallback, draft.Partial
 	if source == proto.HandoffSummaryTranscript {
 		h.Recent = nil // it is the end of the transcript
+	} else {
+		appendTrailingToolTurns(&h, history)
 	}
 	if fallback != "" {
 		s.logf("assistant: conversation handoff for %s/%s continues without a new summary: %s", c.MachineID, short(c.SessionID), fallback)

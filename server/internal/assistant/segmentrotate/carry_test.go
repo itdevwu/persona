@@ -130,6 +130,11 @@ func TestAnIncompleteHistoryIsSummarized(t *testing.T) {
 	if got := carry(t, incomplete, "", 0); got.source != proto.HandoffSummaryTranscript || !got.draft.Partial {
 		t.Fatalf("a tool output stored in part is not marked: %+v", got)
 	}
+	cut := shortConversation()
+	cut[4].FullSize = 32125 // the node sent only the start of the owner's message
+	if got := carry(t, cut, "", 0); !got.draft.Partial || !strings.Contains(got.draft.Summary, `Keep the totals in euros.…"}`) {
+		t.Fatalf("a message cut by the node is not marked: %+v", got)
+	}
 	image := append(shortConversation(), proto.Item{Seq: 6, Role: "user", Kind: proto.KindImage})
 	if got := carry(t, image, "", 0); got.source != proto.HandoffSummaryTranscript || !got.draft.Partial {
 		t.Fatalf("an image that is not carried is not marked: %+v", got)
@@ -360,6 +365,25 @@ func TestAToolInputKeepsItsFieldOrder(t *testing.T) {
 	}
 }
 
+// The strings of an input share one bound, whatever its shape, and the result does not depend on a map's order.
+func TestABigToolInputIsMaskedOnlyAsFarAsItIsKept(t *testing.T) {
+	const token = "ghp_fakefakefakefakefakefakefakefakefake"
+	todos := `{"todos":[` + strings.TrimSuffix(strings.Repeat(`{"content":"a step of the plan `+token+`","status":"pending","activeForm":"doing it"},`, 400), ",") + `]}`
+	first := maskedInput(json.RawMessage(todos))
+	if len(first) > 3*maskInputBytes || strings.Contains(first, "ghp_") || !strings.HasPrefix(first, `{"todos":[{"activeForm":"doing it","content":"a step of the plan [REDACTED]`) {
+		t.Fatalf("%d bytes: %.300s", len(first), first)
+	}
+	for range 5 {
+		if again := maskedInput(json.RawMessage(todos)); again != first {
+			t.Fatal("the same input is carried differently")
+		}
+	}
+	many := maskedInput(json.RawMessage(`{"path":"/srv/app"` + strings.Repeat(`,"note":"`+strings.Repeat("words ", 40)+`"`, 200) + `}`))
+	if len(many) > 3*maskInputBytes || !strings.HasPrefix(many, `{"path":"/srv/app"`) || !strings.HasSuffix(many, "…}") {
+		t.Fatalf("%d bytes: %s", len(many), many)
+	}
+}
+
 // The new engine is told what the mark means, and only when there is one.
 func TestAMaskedValueIsExplained(t *testing.T) {
 	const words = "look it up in the previous session"
@@ -374,6 +398,15 @@ func TestAMaskedValueIsExplained(t *testing.T) {
 	}
 	if got := RenderSegment(prompts.SegmentHandoff{Language: "en", Summary: "api_key=[REDACTED]"}); strings.Contains(got, words) || !strings.Contains(got, "ask the user") {
 		t.Errorf("with no previous session to read: %s", got)
+	}
+}
+
+func TestTrailingToolsSayWhenHistoryWasLeftOut(t *testing.T) {
+	if _, partial := NewHistory(nil, false, true, "").TrailingTools(); !partial {
+		t.Fatal("a tail with a turn left out is not marked")
+	}
+	if tail, partial := NewHistory(shortConversation()[:3], false, false, "").TrailingTools(); partial || len(tail) != 2 {
+		t.Fatalf("%+v partial=%v", tail, partial)
 	}
 }
 

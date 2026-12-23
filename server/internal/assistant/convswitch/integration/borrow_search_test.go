@@ -150,7 +150,11 @@ func TestASwitchGoesOnWhenTheBorrowSearchHangs(t *testing.T) {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	t.Logf("the first message went after %s with %d searches", time.Since(began).Round(time.Millisecond), store.searches.Load())
+	took := time.Since(began)
+	t.Logf("the first message went after %s with %d searches", took.Round(time.Millisecond), store.searches.Load())
+	if took > 15*time.Second {
+		t.Errorf("a hanging search held the first message for %s", took)
+	}
 	time.Sleep(1500 * time.Millisecond) // a second delivery would come with the next sweep
 	hub.mu.Lock()
 	defer hub.mu.Unlock()
@@ -158,7 +162,7 @@ func TestASwitchGoesOnWhenTheBorrowSearchHangs(t *testing.T) {
 	if len(hub.sent) != 1 || hub.sent[0]["session_id"] != "target" || !strings.HasSuffix(text, "the first message") {
 		t.Fatalf("sent %d messages: %+v", len(hub.sent), hub.sent)
 	}
-	if store.searches.Load() != 1 || strings.Contains(text, "made-up") || strings.Count(text, "<"+"persona-context") != 1 {
+	if store.searches.Load() == 0 || strings.Contains(text, "made-up") || strings.Count(text, "<"+"persona-context") != 1 {
 		t.Fatalf("%d searches; the first message carries: %s", store.searches.Load(), text)
 	}
 	c, err := d.LogicalConversation(ctx, "server", "chat")

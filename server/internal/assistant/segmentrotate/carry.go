@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,7 +24,9 @@ const (
 	carryWindowShare = 4
 	// maskHeadBytes is how much of a tool's output is masked before it is clipped, so that a credential cut at the clip
 	// is still seen whole. Masking takes about 0.6 ms a KiB.
-	maskHeadBytes = 8 << 10
+	maskHeadBytes = 4 << 10
+	// maskInputBytes is the same for the strings of a tool's input, of which less is kept.
+	maskInputBytes = 2 << 10
 )
 
 // History is what a switch knows of its source conversation.
@@ -40,9 +43,10 @@ func NewHistory(items []proto.Item, whole, skipped bool, previous string) Histor
 	return History{items: items, whole: whole, skipped: skipped, previous: previous}
 }
 
-// TrailingTools is TrailingCompletedToolTurns of the history.
+// TrailingTools is TrailingCompletedToolTurns of the history; partial also when some of the history was left out.
 func (s History) TrailingTools() ([]prompts.HandoffTurn, bool) {
-	return TrailingCompletedToolTurns(s.items)
+	tail, partial := TrailingCompletedToolTurns(s.items)
+	return tail, partial || s.skipped
 }
 
 const credentialMark = "[REDACTED" // transcript's marks: a value's, and a private key's
@@ -68,14 +72,17 @@ func maskText(s string) string {
 	return masked
 }
 
-// maskHead is s without terminal colors, or of a long s its head. It ends where no credential can be under way, so that
-// one the cut would split is left out whole.
-func maskHead(s string) (head string, cut bool) {
+// maskHead is s without terminal colors, or of a long s its first limit bytes. It ends where no credential can be under
+// way, so that one the cut would split is left out whole.
+func maskHead(s string, limit int) (head string, cut bool) {
+	if len(s) > 4*limit { // no more than this much can matter, colors included
+		s, cut = s[:4*limit], true
+	}
 	s = transcript.StripANSI(s)
-	if len(s) <= maskHeadBytes {
+	if len(s) <= limit && !cut {
 		return s, false
 	}
-	s = s[:maskHeadBytes]
+	s = s[:min(len(s), limit)]
 	end := strings.LastIndexFunc(s, func(r rune) bool {
 		return r <= ' ' || r > '~' || strings.ContainsRune("\"'`,;(){}[]<>|", r)
 	})
@@ -84,7 +91,7 @@ func maskHead(s string) (head string, cut bool) {
 
 // maskedClip is s clipped to keep bytes, what looks like a credential masked first.
 func maskedClip(s string, keep int) string {
-	head, cut := maskHead(s)
+	head, cut := maskHead(s, maskHeadBytes)
 	head = maskText(head)
 	if cut {
 		head += "…"
@@ -92,10 +99,11 @@ func maskedClip(s string, keep int) string {
 	return ClipUTF8Bytes(head, keep)
 }
 
-// maskedInput is a tool's JSON input with what looks like a credential masked in its decoded strings, its fields in
-// their own order: the ones that say where come first. Input that is not JSON is left out.
+// maskedInput is the start of a tool's JSON input with what looks like a credential masked in its decoded strings, its
+// fields in their own order: the ones that say where come first. Input that is not JSON is left out.
 func maskedInput(raw json.RawMessage) string {
 	const left = "…"
+	room := maskInputBytes // for the strings of all fields together
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	if !bytes.HasPrefix(bytes.TrimSpace(raw), []byte("{")) {
@@ -103,28 +111,31 @@ func maskedInput(raw json.RawMessage) string {
 		if dec.Decode(&v) != nil {
 			return left
 		}
-		return maskedJSON(v, left)
+		return maskedJSON(v, &room, left)
 	}
 	if _, err := dec.Token(); err != nil {
 		return left
 	}
 	var fields []string
 	for dec.More() {
+		if room <= 0 {
+			return "{" + strings.Join(append(fields, left), ",") + "}"
+		}
 		key, err := dec.Token()
 		name, ok := key.(string)
 		var v any
 		if err != nil || !ok || dec.Decode(&v) != nil {
 			return left
 		}
-		field := maskedJSON(map[string]any{name: v}, "{"+left+"}")
+		field := maskedJSON(map[string]any{name: v}, &room, "{"+left+"}")
 		fields = append(fields, field[1:len(field)-1])
 	}
 	return "{" + strings.Join(fields, ",") + "}"
 }
 
 // maskedJSON is v as JSON with its strings and its fields named like a credential masked, left when it can't be checked.
-func maskedJSON(v any, left string) string {
-	short, err := json.Marshal(maskedStrings(v))
+func maskedJSON(v any, room *int, left string) string {
+	short, err := json.Marshal(maskedStrings(v, room))
 	if err != nil {
 		return left
 	}
@@ -135,18 +146,31 @@ func maskedJSON(v any, left string) string {
 	return clean
 }
 
-// maskedStrings is a decoded JSON value with its strings masked, long ones cut first.
-func maskedStrings(v any) any {
+// maskedStrings is a decoded JSON value with its strings masked. They share room bytes: the last to fit is cut, and
+// what comes after it is left out.
+func maskedStrings(v any, room *int) any {
+	if *room <= 0 {
+		return "…"
+	}
 	switch t := v.(type) {
 	case string:
-		return maskedClip(t, maskHeadBytes)
+		head, cut := maskHead(t, *room)
+		*room -= len(t)
+		head = maskText(head)
+		if cut {
+			head += "…"
+		}
+		return head
 	case []any:
 		for i := range t {
-			t[i] = maskedStrings(t[i])
+			if *room <= 0 {
+				return append(t[:i], "…")
+			}
+			t[i] = maskedStrings(t[i], room)
 		}
 	case map[string]any:
-		for k := range t {
-			t[k] = maskedStrings(t[k])
+		for _, k := range slices.Sorted(maps.Keys(t)) {
+			t[k] = maskedStrings(t[k], room)
 		}
 	}
 	return v

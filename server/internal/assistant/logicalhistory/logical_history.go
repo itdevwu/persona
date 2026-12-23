@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -219,7 +218,9 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 		if err != nil {
 			return nil, err
 		}
-		partial, summary := page.Partial || page.BorrowSkipped, ""
+		// Only a switch tells the new engine what is missing. The other callers take a partial handoff as one to wait
+		// for, so there it says that too only when nothing of the page is left.
+		partial, summary := page.Partial || page.BorrowSkipped && (p.ForSwitch || len(page.Items) == 0), ""
 		var recent []prompts.HandoffTurn
 		if hs, ok := s.host.Store().(durablehistory.PageStore); ok {
 			segs := HistorySegments(c, false)
@@ -249,12 +250,12 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 				continue
 			}
 			text, cut := transcript.StripInjectedCut(it.Text)
-			partial = partial || cut
+			partial = partial || cut && p.ForSwitch
 			if text == "" {
 				continue
 			}
 			role := it.Role
-			if p.MarkRelayed {
+			if p.ForSwitch {
 				role = segmentrotate.HandoffRole(it)
 			}
 			recent = append(recent, prompts.HandoffTurn{Role: role, Text: textfmt.Clip(text, 800)})
@@ -353,8 +354,8 @@ func (s *Component) Page(ctx context.Context, st ports.LogicalConversationStore,
 }
 
 // HandoffPage is a page of the conversation as another engine may be given it: with agy's own wrapping of the owner's
-// messages removed, and without a turn that holds a private space's one-time borrow (BorrowSkipped then). Everything a
-// handoff carries is read through it.
+// messages removed, and without a turn that holds a private space's one-time borrow (BorrowSkipped then). The turns a
+// handoff carries are read through it.
 func (s *Component) HandoffPage(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params) (durablehistory.Page, error) {
 	page, err := s.page(ctx, st, c, p, true)
 	if err != nil {
@@ -491,7 +492,6 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 				params["turn_raw_limit"] = transcript.BackgroundRawScanLimit
 			}
 		}
-		agyHandoff := handoff && (proto.AssistantEngineKind(seg.Engine) == "agy" || seg.Engine == "antigravity")
 		segCtx := logicalSegmentContext(ctx, seg, p.Strict)
 		stopSegments := false
 		var pager histguard.BackwardPager
@@ -563,8 +563,8 @@ func (s *Component) page(ctx context.Context, st ports.LogicalConversationStore,
 				if seg.State == "retired" {
 					projected.RetiredSegment = true
 				}
-				if agyHandoff && projected.Kind == proto.KindText && projected.Role == "user" {
-					projected.Text = compat.CleanAgyHandoffUserText(projected.Text)
+				if handoff {
+					projected = handoffItem(seg, projected)
 				}
 				page.Items = append(page.Items, projected)
 			}

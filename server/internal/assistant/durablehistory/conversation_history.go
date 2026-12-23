@@ -237,7 +237,7 @@ type Params struct {
 	Limit              int    `json:"limit"`
 	Turns              int    `json:"turns"`
 	LazyImages         bool   `json:"lazy_images"`
-	MarkRelayed        bool   `json:"mark_relayed"`    // assistant.handoff: messages the owner did not write have the role "relayed" (segmentrotate.HandoffRole)
+	ForSwitch          bool   `json:"for_switch"`      // assistant.handoff for an engine switch: messages the owner did not write have the role "relayed" (segmentrotate.HandoffRole), and anything left out marks it partial
 	SkipBackground     bool   `json:"skip_background"` // assistant.handoff: leave the background rounds out of the recent messages (prompts.BackgroundRounds)
 	FoldWork           bool   `json:"fold_work"`
 	FoldBackground     bool   `json:"fold_background"`
