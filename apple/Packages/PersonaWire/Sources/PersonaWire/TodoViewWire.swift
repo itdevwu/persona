@@ -602,6 +602,35 @@ public nonisolated struct OwnerAskOption: Codable, Hashable, Sendable {
     }
 }
 
+/// One validated external http(s) link attached to an owner ask.
+public nonisolated struct OwnerAskLink: Codable, Hashable, Sendable {
+    /// Human-readable label for the link.
+    public var label: String
+    /// Validated http(s) URL.
+    public var url: String
+    /// Optional link kind (preview, recording, report, dashboard, diff).
+    public var kind: String?
+
+    public init(label: String = "", url: String = "", kind: String? = nil) {
+        self.label = label
+        self.url = url
+        self.kind = kind
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case label
+        case url
+        case kind
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.label = (try? c.decodeIfPresent(String.self, forKey: .label)) ?? ""
+        self.url = (try? c.decodeIfPresent(String.self, forKey: .url)) ?? ""
+        self.kind = try? c.decodeIfPresent(String.self, forKey: .kind)
+    }
+}
+
 /// One ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs' (home run),
 /// with how risky answering it is and what a push about it may offer on the lock screen. Its state (answered, held
 /// for Undo) comes with answering in place.
@@ -630,6 +659,10 @@ public nonisolated struct OwnerAsk: Codable, Hashable, Sendable {
     public var chosen: String?
     /// A decision's options, the recommended one first; absent when the ask has none.
     public var options: [OwnerAskOption]?
+    /// Validated external http(s) link for this ask, excluding self to-do links; absent when none.
+    public var link: String?
+    /// Validated external http(s) links for this ask; absent when none.
+    public var links: [OwnerAskLink]?
     /// It can wait for the briefing: listed under Can wait, not counted. Written only when true.
     public var canWait: Bool?
     /// When Persona takes the recommendation unless the owner answers first; absent when it never does.
@@ -643,7 +676,7 @@ public nonisolated struct OwnerAsk: Codable, Hashable, Sendable {
     /// hub holds no card for the run (its kind is then question).
     public var interaction: InteractionID?
 
-    public init(id: String = "", kind: String = "", home: String = "", round: String? = nil, text: String? = nil, run: TodoRunRef? = nil, recommend: String? = nil, delivery: String? = nil, chosen: String? = nil, options: [OwnerAskOption]? = nil, canWait: Bool? = nil, defaultAt: String? = nil, risk: String? = nil, lockscreen: String? = nil, interaction: InteractionID? = nil) {
+    public init(id: String = "", kind: String = "", home: String = "", round: String? = nil, text: String? = nil, run: TodoRunRef? = nil, recommend: String? = nil, delivery: String? = nil, chosen: String? = nil, options: [OwnerAskOption]? = nil, link: String? = nil, links: [OwnerAskLink]? = nil, canWait: Bool? = nil, defaultAt: String? = nil, risk: String? = nil, lockscreen: String? = nil, interaction: InteractionID? = nil) {
         self.id = id
         self.kind = kind
         self.home = home
@@ -654,6 +687,8 @@ public nonisolated struct OwnerAsk: Codable, Hashable, Sendable {
         self.delivery = delivery
         self.chosen = chosen
         self.options = options
+        self.link = link
+        self.links = links
         self.canWait = canWait
         self.defaultAt = defaultAt
         self.risk = risk
@@ -672,6 +707,8 @@ public nonisolated struct OwnerAsk: Codable, Hashable, Sendable {
         case delivery
         case chosen
         case options
+        case link
+        case links
         case canWait = "can_wait"
         case defaultAt = "default_at"
         case risk
@@ -691,6 +728,8 @@ public nonisolated struct OwnerAsk: Codable, Hashable, Sendable {
         self.delivery = try? c.decodeIfPresent(String.self, forKey: .delivery)
         self.chosen = try? c.decodeIfPresent(String.self, forKey: .chosen)
         self.options = try? c.decodeIfPresent([OwnerAskOption].self, forKey: .options)
+        self.link = try? c.decodeIfPresent(String.self, forKey: .link)
+        self.links = try? c.decodeIfPresent([OwnerAskLink].self, forKey: .links)
         self.canWait = try? c.decodeIfPresent(Bool.self, forKey: .canWait)
         self.defaultAt = try? c.decodeIfPresent(String.self, forKey: .defaultAt)
         self.risk = try? c.decodeIfPresent(String.self, forKey: .risk)
@@ -1362,8 +1401,10 @@ public nonisolated struct TodoDecidePush: Codable, Hashable, Sendable {
     /// cut the alert under 500 characters when the push would not fit otherwise, never the category, lockscreen or
     /// ask.
     public var options: [String]?
+    /// Validated external http(s) link for the decision, excluding self to-do links; absent when none or redacted.
+    public var link: String?
 
-    public init(id: TodoID = TodoID(""), askedAt: String = "", recommend: String = "", manager: String? = nil, ask: String? = nil, lockscreen: String? = nil, options: [String]? = nil) {
+    public init(id: TodoID = TodoID(""), askedAt: String = "", recommend: String = "", manager: String? = nil, ask: String? = nil, lockscreen: String? = nil, options: [String]? = nil, link: String? = nil) {
         self.id = id
         self.askedAt = askedAt
         self.recommend = recommend
@@ -1371,6 +1412,7 @@ public nonisolated struct TodoDecidePush: Codable, Hashable, Sendable {
         self.ask = ask
         self.lockscreen = lockscreen
         self.options = options
+        self.link = link
     }
 
     enum CodingKeys: String, CodingKey {
@@ -1381,6 +1423,7 @@ public nonisolated struct TodoDecidePush: Codable, Hashable, Sendable {
         case ask
         case lockscreen
         case options
+        case link
     }
 
     public init(from decoder: Decoder) throws {
@@ -1392,6 +1435,7 @@ public nonisolated struct TodoDecidePush: Codable, Hashable, Sendable {
         self.ask = try? c.decodeIfPresent(String.self, forKey: .ask)
         self.lockscreen = try? c.decodeIfPresent(String.self, forKey: .lockscreen)
         self.options = try? c.decodeIfPresent([String].self, forKey: .options)
+        self.link = try? c.decodeIfPresent(String.self, forKey: .link)
     }
 }
 

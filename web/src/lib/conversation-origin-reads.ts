@@ -255,3 +255,8 @@ export function unlistedConversations(
       !listed.has(key(machine, s.session_id));
   }).map((s) => s.session_id);
 }
+
+export function isContinuation(s: Pick<Session, "continued_from" | "title">): boolean {
+  // Older hubs only identify these chats by their generated titles.
+  return Boolean(s.continued_from) || /^(接上旧主对话|旧主对话(?:\s*·|$))/.test(s.title?.trim() ?? ""); // i18n-ignore
+}

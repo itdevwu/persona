@@ -64,6 +64,32 @@ import UIKit
         #expect(TodoCardLinks(links: [.init(label: "  ", url: "https://example.com/path")]).targets.first?.label == "example.com")
     }
 
+    @Test func askCardResolvesOwnerAskLinksWithSafeSchemeValidationAndLegacyFallback() throws {
+        let todo = try JSON.decoder.decode(TodoItem.self, from: Data(
+            #"{"id":"todo_oauth","title":"Authorize account","ask":{"asked_at":"2026-12-23T10:00:00Z","link":"https://example.com/oauth/bind"}}"#.utf8))
+        // Direct OwnerAsk link/links take precedence and filter unsafe schemes.
+        let direct = OwnerAsk(
+            id: "todo:decision@2026-12-23T10:00:00Z", kind: OwnerAskKind.decision, home: OwnerAskHome.todo,
+            link: "https://example.com/oauth/direct",
+            links: [OwnerAskLink(label: "Authorize", url: "https://example.com/oauth/start"),
+                    OwnerAskLink(label: "Bad", url: "javascript:alert(1)")])
+        let directTargets = AskCard.linkTargets(direct, todo: todo)
+        #expect(directTargets.map(\.label) == ["Authorize"])
+        #expect(directTargets.map { $0.url.absoluteString } == ["https://example.com/oauth/start"])
+
+        // Older hubs omitting OwnerAsk.link fall back to todo.ask.link for the to-do's own ask.
+        let legacyAsk = OwnerAsk(id: "todo:decision@2026-12-23T10:00:00Z", kind: OwnerAskKind.decision, home: OwnerAskHome.todo)
+        #expect(AskCard.linkTargets(legacyAsk, todo: todo).map { $0.url.absoluteString } == ["https://example.com/oauth/bind"])
+
+        // A lifted step ask never borrows the parent to-do's own link.
+        let stepAsk = OwnerAsk(id: "step:child_1/todo:decision@2026-12-23T10:00:00Z", kind: OwnerAskKind.decision, home: OwnerAskHome.todo)
+        #expect(AskCard.linkTargets(stepAsk, todo: todo).isEmpty)
+
+        // Unsafe scheme on OwnerAsk.link is dropped.
+        let unsafeAsk = OwnerAsk(id: "todo:decision@2026-12-23T10:00:00Z", kind: OwnerAskKind.decision, home: OwnerAskHome.todo, link: "javascript:alert(1)")
+        #expect(AskCard.linkTargets(unsafeAsk, todo: todo).isEmpty)
+    }
+
     #if canImport(UIKit)
     @Test func renderingKeepsEveryLinkAsASeparateRowInBothAppearances() {
         func height(_ links: [TodoCardLink], _ scheme: ColorScheme) -> CGFloat {

@@ -95,11 +95,12 @@ class SwipeActionsRevealTest {
             }
             rule.waitForIdle()
 
-            // Gentle leftward swipe (~35% of row width): settles open revealing the button, does not fire onTrigger.
+            // Gentle leftward swipe (~35% of row width), moved slowly enough to reveal rather than trigger the
+            // decisive high-speed full-swipe flick (#33698). Settles open revealing the button, does not fire onTrigger.
             rule.onNodeWithTag("swipe_box").performTouchInput {
                 val y = centerY
                 down(Offset(width * 0.80f, y))
-                repeat(6) { moveBy(Offset(-width * 0.35f / 6f, 0f), delayMillis = 16) }
+                repeat(6) { moveBy(Offset(-width * 0.35f / 6f, 0f), delayMillis = 100) }
                 up()
             }
             rule.waitForIdle()
@@ -168,7 +169,7 @@ class SwipeActionsRevealTest {
         rule.onNodeWithTag("swipe_box").performTouchInput {
             val y = centerY
             down(Offset(width * 0.82f, y))
-            repeat(6) { moveBy(Offset(-width * 0.36f / 6f, 0f), delayMillis = 16) }
+            repeat(6) { moveBy(Offset(-width * 0.36f / 6f, 0f), delayMillis = 100) }
             up()
         }
         rule.waitForIdle()
@@ -197,7 +198,7 @@ class SwipeActionsRevealTest {
         rule.onNodeWithTag("swipe_box").performTouchInput {
             val y = centerY
             down(Offset(width * 0.82f, y))
-            repeat(6) { moveBy(Offset(-width * 0.36f / 6f, 0f), delayMillis = 16) }
+            repeat(6) { moveBy(Offset(-width * 0.36f / 6f, 0f), delayMillis = 100) }
             up()
         }
         rule.waitForIdle()

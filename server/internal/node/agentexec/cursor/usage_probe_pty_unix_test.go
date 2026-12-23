@@ -78,6 +78,7 @@ func TestCursorUsagePTYInput(t *testing.T) {
 	}{
 		{mode: "chunked-login", out: "Press any key to ", err: errCursorUsageAuthPrompt},
 		{mode: "partial-login", out: "Press any key to log in...", err: errCursorUsageAuthPrompt},
+		{mode: "short-partial-login", out: "Press any key to log in...", err: errCursorUsageAuthPrompt},
 		{mode: "banner", out: "Cursor Agent", err: errCursorUsageReadyTimeout},
 		{mode: "login-after-usage", input: "/usage", out: "Press any key to log in...", err: errCursorUsageAuthPrompt},
 		{mode: "enterprise", input: "/usage\r\x1b\x03\x03", out: "Esc to close"},
@@ -242,6 +243,10 @@ func runFakeCursorUsagePTY(mode string) error {
 		fmt.Print("→ \x1b[7mP\x1b[0mlan, search, build anything\nPress any ke")
 		time.Sleep(150 * time.Millisecond) // sleep-ok: fake PTY subprocess splits the login prompt across probe ticks
 		fmt.Println("y to log in...")
+	} else if mode == "short-partial-login" {
+		fmt.Print("→ \x1b[7mP\x1b[0mlan, search, build anything\nPr")
+		time.Sleep(500 * time.Millisecond) // sleep-ok: withhold the rest past the 200 ms composer settle period
+		fmt.Println("ess any key to log in...")
 	} else if mode != "banner" {
 		fmt.Println("Press any key to log in...")
 	}

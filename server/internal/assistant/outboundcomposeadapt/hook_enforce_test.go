@@ -46,6 +46,7 @@ func newHookCaptureComp(t *testing.T, src *hookShadowSource, opts ...ComponentOp
 	all := []ComponentOption{
 		WithClock(func() time.Time { return time.Date(2026, 12, 18, 10, 0, 0, 0, time.UTC) }),
 		WithHookProviders(src),
+		WithLegacyHookFallbackForTest(),
 	}
 	all = append(all, opts...)
 	comp := New(host, all...)

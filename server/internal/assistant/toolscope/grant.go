@@ -97,14 +97,14 @@ func (a Access) Grant(ctx context.Context, machine, session string, assistant bo
 	if err != nil {
 		return nil, invalid
 	}
-	offers := a.provider.ReadOffers(ctx)
+	offers, allowed := a.provider.ReadOffers(ctx), a.allowed(ctx, machine, session)
 	for _, t := range visible {
 		name := t.Name
 		offer, ok := offers[name]
 		if !ok || g.Bindings[name] != "" || !matches(req.Sources, offer.Source) || len(req.Tools) > 0 && !slices.Contains(req.Tools, name) {
 			continue
 		}
-		if parent != nil && parent.Bindings[name] != offer.Source || !a.allowed(ctx, machine, session, offer.Source) {
+		if parent != nil && parent.Bindings[name] != offer.Source || !allowed(offer.Source) {
 			continue
 		}
 		g.Bindings[name] = offer.Source
@@ -140,9 +140,14 @@ func (a Access) Hints(ctx context.Context, machine, session string, tools []prot
 	if a.provider == nil {
 		return nil
 	}
+	listed := make(map[string]bool, len(tools))
+	for _, t := range tools {
+		listed[t.Name] = true
+	}
 	var out []string
+	allowed := a.allowed(ctx, machine, session)
 	for name, offer := range a.provider.ReadOffers(ctx) {
-		if v.Allows(name) && a.allowed(ctx, machine, session, offer.Source) && !slices.ContainsFunc(tools, func(t proto.Tool) bool { return t.Name == name }) {
+		if !listed[name] && v.Allows(name) && allowed(offer.Source) {
 			out = append(out, assistantwire.ReadHint(name))
 		}
 	}

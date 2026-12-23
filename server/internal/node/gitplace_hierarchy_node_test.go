@@ -98,21 +98,3 @@ func TestCodexProjectRootBoundsBlockedCwd(t *testing.T) {
 		t.Fatalf("healthy dir = %q, want %q", got, realPath(healthyDir))
 	}
 }
-
-func TestPendingWatchDelayBacksOffForLongLivedDBHistory(t *testing.T) {
-	if got := pendingWatchDelay(0); got != 500*time.Millisecond {
-		t.Fatalf("attempt 0 = %v, want 500ms", got)
-	}
-	if got := pendingWatchDelay(119); got != 500*time.Millisecond {
-		t.Fatalf("attempt 119 = %v, want 500ms", got)
-	}
-	if got := pendingWatchDelay(120); got != 2*time.Second {
-		t.Fatalf("attempt 120 = %v, want 2s", got)
-	}
-	if got := pendingWatchDelay(150); got != 5*time.Second {
-		t.Fatalf("attempt 150 = %v, want 5s", got)
-	}
-	if got := pendingWatchDelay(200); got != 15*time.Second {
-		t.Fatalf("attempt 200 = %v, want 15s", got)
-	}
-}

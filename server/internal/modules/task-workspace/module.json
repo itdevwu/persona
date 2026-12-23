@@ -10,6 +10,7 @@
   "hot_reload": true,
   "feature": "module.task-workspace",
   "settings": ["assistant.progress_away_hours", "assistant.owner_words_triage_enabled", "assistant.owner_words_triage_every_minutes"],
+  "record_collections": ["okr_state", "okr_observations", "okr_evidence", "okr_rollups"],
   "hub_routes": [
     "GET /api/v1/modules/task-workspace/board",
     "GET /api/v1/modules/task-workspace/history",
@@ -21,6 +22,17 @@
     "PUT /api/v1/modules/task-workspace/directions/{id}/name",
     "PUT /api/v1/modules/task-workspace/directions/{id}/notes",
     "POST /api/v1/modules/task-workspace/directions/{id}/end",
+    "GET /api/v1/modules/task-workspace/okr/directions/{id}",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles",
+    "PUT /api/v1/modules/task-workspace/okr/directions/{id}/controls",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/observations",
+    "GET /api/v1/modules/task-workspace/okr/directions/{id}/history",
+    "GET /api/v1/modules/task-workspace/okr/directions/{id}/guidance",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/proposals",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/proposals/{proposal_id}/decide",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/cycles/{cycle_id}/rollover",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/guidance/unmute",
+    "POST /api/v1/modules/task-workspace/okr/directions/{id}/guidance",
     "GET /api/v1/modules/task-workspace/workspace-profiles",
     "PUT /api/v1/modules/task-workspace/workspace-profiles",
     "GET /api/v1/modules/task-workspace/attention-prefs",
@@ -64,6 +76,13 @@
     "workspace_progress_done",
     "workspace_sorting_items",
     "workspace_sorting_apply",
-    "workspace_sorting_done"
+    "workspace_sorting_done",
+    "workspace_okr_get",
+    "workspace_okr_cycle_save",
+    "workspace_okr_observation_record",
+    "workspace_okr_controls_set",
+    "workspace_okr_guidance_propose",
+    "workspace_okr_proposal_decide",
+    "workspace_okr_cycle_rollover"
   ]
 }

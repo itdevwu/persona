@@ -136,6 +136,7 @@
 /web/src/lib/model-inheritance-wire.ts @chyroc @szupzj18
 /web/src/lib/model-profiles.ts @chyroc @szupzj18
 /web/src/lib/session-actions.ts @chyroc @szupzj18
+/web/src/lib/session-groups-held.ts @chyroc @szupzj18
 /web/src/lib/session-groups.ts @chyroc @szupzj18
 /web/src/lib/session-history.ts @chyroc @szupzj18
 /web/src/lib/session-list.ts @chyroc @szupzj18

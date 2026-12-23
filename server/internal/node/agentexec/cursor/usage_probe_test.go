@@ -19,8 +19,62 @@ Previous billing period $18.50
 Esc to close
 `
 
+func TestCollectCLIUsageOptOut(t *testing.T) {
+	t.Setenv("PERSONA_CURSOR_HOME", t.TempDir())
+	origBin, origAbout, origPTY := cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun
+	t.Cleanup(func() { cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun = origBin, origAbout, origPTY })
+	for _, tc := range []struct {
+		name      string
+		providers []string
+		value     string
+		file      bool
+	}{
+		{name: "provider", providers: []string{"cursor"}},
+		{name: "mixed case provider", providers: []string{"Cursor"}},
+		{name: "environment", value: "0"},
+		{name: "environment false", value: " FALSE "},
+		{name: "environment no", value: "no"},
+		{name: "environment off", value: "Off"},
+		{name: "sentinel", file: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("PERSONA_CURSOR_USAGE", tc.value)
+			dir := t.TempDir()
+			if tc.file {
+				if err := os.WriteFile(filepath.Join(dir, "cursor-usage.off"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := NewUsageProbeEnv("", dir, tc.providers, nil, func(string) bool {
+				t.Error("opted-out probe checked the Cursor data directory")
+				return true
+			}, nil)
+			cursorUsageFindBin = func() string {
+				t.Error("opted-out probe looked up cursor-agent")
+				return "cursor-agent"
+			}
+			cursorUsageAboutRun = func(context.Context, string, []string) ([]byte, error) {
+				t.Error("opted-out probe ran about")
+				return []byte(`{"subscriptionTier":"Pro"}`), nil
+			}
+			cursorUsagePTYRun = func(context.Context, string, []string) ([]byte, error) {
+				t.Error("opted-out probe ran the PTY")
+				return nil, nil
+			}
+			for _, manual := range []bool{false, true} {
+				found := map[string]proto.UsageNodeAccount{}
+				prev := UsageProbe{at: time.Now().Add(-time.Hour), seen: true}
+				if got, ran := CollectCLIUsage(t.Context(), env, prev, found, manual); ran || got != prev || len(found) != 0 {
+					t.Fatalf("manual=%v: got probe %+v, ran=%v, accounts=%v", manual, got, ran, found)
+				}
+			}
+		})
+	}
+}
+
 func TestCollectCLIUsageWindowlessOutcomes(t *testing.T) {
 	t.Setenv("PERSONA_CURSOR_HOME", t.TempDir())
+	t.Setenv("PERSONA_CURSOR_USAGE", "")
 	origBin, origAbout, origPTY, origNow := cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun, cursorUsageNow
 	t.Cleanup(func() {
 		cursorUsageFindBin, cursorUsageAboutRun, cursorUsagePTYRun, cursorUsageNow = origBin, origAbout, origPTY, origNow
@@ -91,6 +145,7 @@ func TestCollectCLIUsageWindowlessOutcomes(t *testing.T) {
 
 func TestCollectCLIUsageDebounceBackoffAndManual(t *testing.T) {
 	t.Setenv("PERSONA_CURSOR_HOME", "")
+	t.Setenv("PERSONA_CURSOR_USAGE", "")
 	home := t.TempDir()
 	cursorDir := filepath.Join(home, ".cursor")
 	if err := os.MkdirAll(cursorDir, 0o700); err != nil {
@@ -216,6 +271,7 @@ func TestCollectCLIUsageDebounceBackoffAndManual(t *testing.T) {
 }
 
 func TestCollectCLIUsageHonorsPersonaCursorHomeAndNestedActivity(t *testing.T) {
+	t.Setenv("PERSONA_CURSOR_USAGE", "")
 	homeWithoutCursor := t.TempDir()
 	customCursorHome := filepath.Join(t.TempDir(), "custom-cursor")
 	if err := os.MkdirAll(customCursorHome, 0o700); err != nil {

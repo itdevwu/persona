@@ -712,7 +712,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	}
 	// A Just me turn's card, the node's or the manager's own (ask_user, a confirmation): pushed without its content,
 	// never to Lark or a channel (meeting_justme.go).
-	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	ix.Private = ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID)
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
 	if ix.CreatedAt.IsZero() && prepared != nil {
 		ix.CreatedAt = time.Now().UTC()

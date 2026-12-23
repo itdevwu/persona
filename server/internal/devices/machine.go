@@ -68,7 +68,8 @@ type MachineConfig struct {
 	// ClaudeGlobalHooks: the node puts report-only hooks into its default claude config directory (hub/config.go).
 	ClaudeGlobalHooks bool `json:"claude_global_hooks,omitempty"`
 	// UsageWindows false: the node does not read the agents' subscription rate-limit windows (hub/config.go, #2432).
-	UsageWindows *bool `json:"usage_windows,omitempty"`
+	UsageWindows                  *bool    `json:"usage_windows,omitempty"`
+	UsageWindowsDisabledProviders []string `json:"usage_windows_disabled_providers,omitempty"`
 	// ExtraPath are directories in front of the node's PATH (hub/config.go, #10127).
 	ExtraPath []string `json:"extra_path,omitempty"`
 }
@@ -1329,7 +1330,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 		if full == nil {
 			if ask {
 				m.d.logf("[%s] a sessions.patch did not apply to the last list: asking the node for its whole list", m.cfg.ID)
-				m.queueNote(nodeproto.EventSessionsResync, json.RawMessage(`{}`))
+				m.requestWholeList(true)
 			}
 			return
 		}
@@ -1368,7 +1369,7 @@ func (m *Machine) onEvent(event string, params json.RawMessage) {
 			m.listBase.forget()
 		} else {
 			if incomplete {
-				m.listBase.forget()
+				m.listBase.lost() // the node writes whole lists until a complete one: no request is outstanding
 			} else {
 				m.listBase.take(list, raws, patched)
 			}

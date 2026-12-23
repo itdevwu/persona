@@ -149,6 +149,50 @@ func TestToolLoopConsecutiveWindowAndDiffReset(t *testing.T) {
 	}
 }
 
+func TestZeroProgressWorkerOutput(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		items []proto.Item
+	}{
+		{"analysis", []proto.Item{{Role: "assistant", Kind: proto.KindText, Text: "The audit found two stale entries left by interrupted imports."}}},
+		{"report", []proto.Item{
+			toolUseItem("report", "mcp__persona__report_to_supervisor", `{"kind":"progress","text":"Reviewed all imports"}`),
+			{Kind: proto.KindToolResult, ToolUseID: "report", Outcome: &proto.ToolOutcome{Status: proto.OutcomeOK}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tr := softfail.New(softfail.WithMode(softfail.ModeObserve))
+			observe := func(items ...proto.Item) softfail.Result {
+				return tr.Observe(softfail.NewTurnObservation("m", "worker", softfail.RoleWorker, false, items, "", "", ""))
+			}
+			for i := range softfail.ZeroProgressThreshold {
+				res := observe(
+					proto.Item{Role: "user", Kind: proto.KindText, Text: "Continue"},
+					proto.Item{Role: "assistant", Kind: proto.KindText, Text: "  "},
+					proto.Item{Role: "assistant", Kind: proto.KindText, Text: "Checking", Narration: true},
+					proto.Item{Role: "assistant", Kind: proto.KindText, Text: "(no content)"},
+					toolUseItem("failed", "report_to_supervisor", fmt.Sprintf(`{"kind":"progress","text":"Step %d"}`, i)),
+					proto.Item{Kind: proto.KindToolResult, ToolUseID: "failed", IsError: true},
+				)
+				if i == softfail.ZeroProgressThreshold-1 && res.Signal() != softfail.SignalZeroProgress {
+					t.Fatalf("failed reports must not count as output: %+v", res)
+				}
+			}
+			if res := observe(tc.items...); res.Triggered() {
+				t.Fatalf("output did not clear the active signal: %+v", res)
+			}
+			for range softfail.ZeroProgressThreshold - 1 {
+				if res := observe(); res.Triggered() {
+					t.Fatalf("output did not reset the streak: %+v", res)
+				}
+			}
+			if res := observe(tc.items...); res.Triggered() {
+				t.Fatalf("output counted as an idle turn: %+v", res)
+			}
+		})
+	}
+}
+
 func TestZeroProgressAndStrictExemptions(t *testing.T) {
 	now := time.Date(2026, 12, 20, 4, 0, 0, 0, time.UTC)
 	tr := softfail.New(softfail.WithMode(softfail.ModeObserve), softfail.WithClock(func() time.Time { return now }))

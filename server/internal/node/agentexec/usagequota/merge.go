@@ -4,12 +4,55 @@
 package usagequota
 
 import (
+	"encoding/json"
+	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// DecodeDisabledProviders reports whether the field was present. Null leaves the list nil and [] clears it.
+func DecodeDisabledProviders(raw json.RawMessage) ([]string, bool, error) {
+	if len(raw) == 0 {
+		return nil, false, nil
+	}
+	var rawItems []*string
+	if err := json.Unmarshal(raw, &rawItems); err != nil {
+		return nil, true, err
+	}
+	if rawItems == nil {
+		return nil, true, nil
+	}
+	providers := make([]string, len(rawItems))
+	for i, item := range rawItems {
+		if item == nil {
+			return nil, true, errors.New("usage_windows_disabled_providers entries must be strings")
+		}
+		providers[i] = *item
+	}
+	return providers, true, nil
+}
+
+// UsageConfigReadyWithoutValues reports whether a full handover or an explicit null provider field
+// confirms usage configuration when neither usage setting carries a value.
+func UsageConfigReadyWithoutValues(hasUsageWindows, hasDisabledProviders, hasMachineID, providersFieldPresent bool) bool {
+	return !hasUsageWindows && !hasDisabledProviders && (hasMachineID || providersFieldPresent)
+}
+
+// NormalizeProviderNames returns a sorted set of non-empty provider names.
+func NormalizeProviderNames(providers []string) []string {
+	out := make([]string, 0, len(providers))
+	for _, provider := range providers {
+		if provider = strings.ToLower(strings.TrimSpace(provider)); provider != "" {
+			out = append(out, provider)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
 
 // MergeUsage lays this poll over the kept samples. An old rollout does not displace a newer
 // verified Codex snapshot during a failed refresh. A quiet source keeps its last sample for MaxAge.

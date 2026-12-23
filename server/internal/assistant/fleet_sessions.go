@@ -113,11 +113,11 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			// A first list or an offline-to-working transition can be a reconnect to the same turn. Only a known stopped turn proves a new one and resets its persisted loop state.
 			newTurn := prev == proto.StatusDone || prev == proto.StatusIdle || prev == proto.StatusInterrupted
 			s.deliveryFollowupTurnStarted(sess.SessionID, newTurn)
-			s.justMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
+			s.meetingHooks().JustMeStarted(machine, sess.SessionID, newTurn, sess.WokeByTask) // meeting_justme.go
 			if prev != proto.StatusBlocked && !wasWorking {
 				s.autonomyEngine().NoteExternalDataTurnListed(s.canonical(machine), sess.SessionID, newTurn) // a meeting's batch's too (autonomy/taint)
 			}
-			if s.meetingTurnStarted(machine, sess.SessionID, newTurn) {
+			if s.meetingHooks().TurnStarted(machine, sess.SessionID, newTurn) {
 				break // a meeting's batch: a side exchange, neither the turn tracker's nor a task's or the Agents' (meeting_turns.go)
 			}
 			s.takeTaskAnswerRetry(machine, sess.SessionID)
@@ -140,7 +140,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			unsure = append(unsure, sess) // reconnectedTurnEnd, once the list is kept
 		case wasWorking && fleetstate.TurnEnded(&sess):
 			// After its finished push is decided against the mark; held while its background work runs.
-			defer s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+			defer s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 			s.clearDeliveryFollowupTurn(sess.SessionID)
 			s.turnEndSeen(machine, sess, now)
 			s.noteAgentSendReplyObserved(machine, sess, now)
@@ -180,7 +180,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			}
 			// Stopped with no end seen (a restart, an interrupt, a card): a meeting turn there is over (meeting_turns.go).
 			s.clearDeliveryFollowupTurn(sess.SessionID)
-			s.meetingTurnStopped(machine, sess.SessionID, sess, prev == "")
+			s.meetingHooks().TurnStopped(machine, sess.SessionID, sess, prev == "")
 			if sess.Status == proto.StatusInterrupted || sess.Status == proto.StatusOffline {
 				s.clearAutopullQuietTurn(machine, sess.SessionID)
 				s.clearAutopullReplenishTurn(machine, sess.SessionID)
@@ -189,7 +189,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 				s.inOrder(func() { s.availability().AvailStopped(machine, id, now) }) // its round is over (availability/availability.go)
 			}
 		}
-		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingTurnNow(machine, sess.SessionID) {
+		if sess.Status == proto.StatusWorking && backgroundRunning(sess) && !s.meetingHooks().TurnNow(machine, sess.SessionID) {
 			s.turnsBook().SawBackground(key, now)
 		}
 	}
@@ -241,8 +241,8 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		s.inOrder(func() { s.a2aRecipientIdle(context.Background(), ref) })
 	}
 	s.sessionsChanged(machine)
-	s.searchIndex().Wake() // the chat search index reads what changed (searchindex)
-	s.historyWake()
+	s.searchIndex().ObserveSessions(machine, list) // the chat search index reads what changed (searchindex)
+	s.durableHistory().ObserveSessions(machine, list)
 	// Messages from other conversations, for those no longer running; the todos' links and herdr marks (newest list only).
 	s.fleet.q.lists.Put(machine, DeviceSessions{MachineID: machine, Sessions: list, Connected: connected}, s.inOrder, func(d DeviceSessions) { s.SessionsChanged(context.Background(), d) })
 }
@@ -257,7 +257,7 @@ func (s *Service) turnEndSeen(machine string, sess proto.Session, now time.Time)
 	b.mu.Unlock()
 	ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 	s.autonomyEngine().ClearExternalDataTurnOnTurnEnded(s.canonical(ref.MachineID), ref.SessionID)
-	if s.meetingTurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
+	if s.meetingHooks().TurnEnded(machine, sess.SessionID) { // no finished push, and the other turns' stay as they were
 		s.inOrder(func() { go s.turnEnded(context.Background(), ref, true) })
 		return
 	}
@@ -298,7 +298,7 @@ func (s *Service) reconnectedTurnEnd(machine string, sess proto.Session, observe
 	}
 	s.turnEndSeen(machine, sess, time.Now())
 	s.noteAgentSendReplyObserved(machine, sess, observedAt)
-	s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+	s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 }
 
 // reconnectedTaskEnd aggregates all unsure reconnect stops for one open task, todo, on one machine connection batch so
@@ -322,7 +322,7 @@ func (s *Service) reconnectedTaskEnd(machine, todo string, conn time.Time, group
 	s.turnEndSeen(machine, rep, time.Now())
 	for _, sess := range group {
 		s.noteAgentSendReplyObserved(machine, sess, observedAt)
-		s.justMeEnded(machine, sess.SessionID, backgroundRunning(sess))
+		s.meetingHooks().JustMeEnded(machine, sess.SessionID, backgroundRunning(sess))
 	}
 }
 

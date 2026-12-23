@@ -33,6 +33,35 @@ describe("main conversation direct-user waiting", () => {
     expect(directUserWaiting([row])).toEqual([{ ...row, asks: [question] }]);
   });
 
+  it.each<Partial<Todo>>([
+    { view: { phase: "needs_you", section: "needs_you", reason: "agent_asks", rank: 0 } },
+    { phase: "pending_review" },
+  ])("keeps a quiet explicit delivery and only its direct or escalated Agent cards (%j)", (projection) => {
+    const permission = card("routine-permission", "permission");
+    const plan = card("routine-plan", "plan");
+    const question = card("direct-question", "question");
+    const escalated = card("escalated-permission", "permission", { delegate: { reason: "Owner approval required" } });
+    const held = card("supervisor-held", "question", { delegating: true });
+    const row = task("quiet-gate", "needs_you", [permission, plan, question, escalated, held], {
+      ...projection, quiet: true,
+      supervision: { supervisor: "main", state: "user_check" },
+      delivery: { state: "pr", unblock: "user" },
+    });
+    expect(directUserWaiting([row])).toEqual([{ ...row, asks: [question, escalated] }]);
+    expect(directUserWaiting([{ ...row, asks: [permission, plan] }])).toEqual([{ ...row, asks: [] }]);
+  });
+
+  it("releases a briefing hold when the complete legacy projection puts the decision in Needs you", () => {
+    const view: TodoSummary = { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 };
+    const row = task("briefing-release", "follow_up", [], {
+      quiet: true, view,
+      ask: { outcome: "decide", verdict: "Choose the release", asked_at: at, for_briefing: true },
+    });
+    expect(directUserWaiting([row])).toEqual([row]);
+    const unreadable = { ...row, todo: { ...row.todo, view: { ...view, phase: "future_phase" as TodoSummary["phase"] } } };
+    expect(directUserWaiting([unreadable])).toEqual([]);
+  });
+
   it("keeps current direct questions and user-only authorization, not Agent permissions or terminal dialogs", () => {
     expect(directUserInteraction(card("question", "question"))).toBe(true);
     expect(directUserInteraction(card("form", "elicitation"))).toBe(true);
@@ -82,6 +111,22 @@ describe("main conversation direct-user waiting", () => {
       supervision: { state: "needs_user", supervisor: "persona", reviews: [{ at, verdict: "needs_user" }] },
     });
     expect(directUserWaiting([row]).map((item) => item.key)).toEqual(["task:delivery"]);
+  });
+
+  it("keeps an explicit decision when an unreadable projection leaves the task not started", () => {
+    const ask = { verdict: "Choose a rollout", outcome: "decide" as const, asked_at: at };
+    const view = { phase: "working", section: "working", reason: "agent_running", rank: 0 } as const;
+    const known = task("working", "not_started", [], { ask, phase: "working" });
+    const unknownPhase = task("phase", "not_started", [], { ask, phase: "future_phase" as Todo["phase"] });
+    const unknownReason = task("reason", "not_started", [], {
+      ask, view: { ...view, reason: "future_reason" as NonNullable<Todo["view"]>["reason"] },
+    });
+    const unknownSection = task("section", "not_started", [], {
+      ask, view: { ...view, section: "future_section" as NonNullable<Todo["view"]>["section"] },
+    });
+    expect(directUserWaiting([known, unknownPhase, unknownReason, unknownSection]).map((item) => item.key)).toEqual([
+      "task:phase", "task:reason", "task:section",
+    ]);
   });
 
   it("keeps a plan waiting for Start, excludes failed work, generic supervisor states, deferred and superseded decisions", () => {

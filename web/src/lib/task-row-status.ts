@@ -21,7 +21,7 @@ const MARK: Record<AgentRowKey, AgentState> = {
  *  (needs you, working, done not seen, waiting, interrupted, a usage limit, never started), then its lead session's own
  *  state for a task whose status is the to-do's (finished, follow up, parked): stopped when it is gone, idle when it is
  *  there and quiet. `todo` false: no to-do yet (a plan card), so nothing has started; `starting`: its start is in flight
- *  (startInFlight), so a to-do nobody dispatched reads Not started (#7594). */
+ *  (lib/start-retry beingStarted), so a to-do nobody dispatched reads Not started (#7594). */
 export function agentRowKey(o: { live: boolean; status: string; lead?: Session; todo: boolean; starting: boolean }): AgentRowKey {
   if (o.status === "queued") return "queued";
   // stopped before it was done: background work still listed for it does not make the row turn again

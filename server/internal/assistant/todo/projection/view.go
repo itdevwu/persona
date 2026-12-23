@@ -2,6 +2,7 @@ package projection
 
 import (
 	"cmp"
+	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -526,11 +527,56 @@ func (r *reading) ownAsk() (assistantwire.OwnerAsk, *Ask) {
 	round := listed(a.AskedAt)
 	out := assistantwire.OwnerAsk{ID: DecisionAskID(a.AskedAt), Kind: assistantwire.OwnerAskKindDecision,
 		Home: assistantwire.OwnerAskHomeTodo, Round: round, Text: a.Question, Recommend: a.Recommend,
-		Options: a.Options, CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
+		Options: a.Options, Link: validOwnerAskURL(a.Link), Links: validOwnerAskLinks(a.Links),
+		CanWait: r.canWaitAsk(a), Delivery: a.Delivery, Chosen: a.Chosen}
 	if a.Default == defaultTaken && a.Deadline != nil {
 		out.DefaultAt = utc(*a.Deadline)
 	}
 	return withRisk(out, a.Risk), a
+}
+
+// validOwnerAskURL keeps only valid http(s) URLs without whitespace, control characters, or embedded credentials.
+func validOwnerAskURL(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	for _, r := range u {
+		if r <= 0x20 || r == 0x7f || r == '<' || r == '>' {
+			return ""
+		}
+	}
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" || parsed.User != nil {
+		return ""
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return u
+	default:
+		return ""
+	}
+}
+
+// validOwnerAskLinks keeps only valid http(s) links, deduplicated by URL.
+func validOwnerAskLinks(links []proto.TodoCardLink) []assistantwire.OwnerAskLink {
+	if len(links) == 0 {
+		return nil
+	}
+	out := make([]assistantwire.OwnerAskLink, 0, len(links))
+	seen := make(map[string]bool, len(links))
+	for _, lk := range links {
+		u := validOwnerAskURL(lk.URL)
+		if u == "" || seen[u] {
+			continue
+		}
+		seen[u] = true
+		out = append(out, assistantwire.OwnerAskLink{Label: lk.Label, URL: u, Kind: string(lk.Kind)})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // canWaitDecision: a decision that can wait for the briefing.

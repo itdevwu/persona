@@ -153,6 +153,7 @@
     <string name="settings_hub_ops_backup_purpose_agy_proxy">Node 本地的 Antigravity 桥接端点信息。</string>
     <string name="settings_hub_ops_backup_purpose_agy_hooks_opt_out">不安装 Antigravity 钩子的本地偏好标记。</string>
     <string name="settings_hub_ops_backup_purpose_cursor_hooks_opt_out">不安装 Cursor CLI 钩子的本地偏好标记。</string>
+    <string name="settings_hub_ops_backup_purpose_cursor_usage_opt_out">跳过 Cursor CLI 额度探测的本地偏好标记。</string>
     <string name="settings_hub_ops_backup_purpose_traex_runtime">Node 本地 TraeX 运行时所属的文件。</string>
     <string name="settings_hub_ops_backup_purpose_mail_downloads">下载到 Node 的邮件附件，需要时可重新拉取。</string>
     <string name="settings_hub_ops_backup_purpose_browser_downloads">浏览器工具下载到本地 Node 的文件。</string>

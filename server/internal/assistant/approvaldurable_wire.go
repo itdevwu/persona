@@ -156,6 +156,7 @@ func (s *Service) executeDurableMessageSend(ctx context.Context, d approvalops.D
 }
 
 func (s *Service) discardDurableMessageSend(ctx context.Context, d approvalops.Durable, status string) {
+	s.outboundComposers().RecordCardDiscarded(approvaldurable.DurableMessageSendEventID(d), status)
 	approvaldurable.DiscardDurableMessageSend(messageSendPortFor(s), ctx, d, status)
 }
 
@@ -531,7 +532,9 @@ func (p clarifyPort) UserSpoke(ctx context.Context, machine, session string) {
 	p.s.UserSpoke(ctx, SessionRef{MachineID: machine, SessionID: session})
 }
 
-func (p clarifyPort) JustMeSent(machine, session string) { p.s.justMeSent(machine, session) }
+func (p clarifyPort) JustMeSent(machine, session string) {
+	p.s.meetingHooks().JustMeSent(machine, session)
+}
 
 func (p clarifyPort) PausePreparedLocked(card approvaldurable.ClarifyCard) bool {
 	return clarifyFlow.PauseLocked(p, card, clarificationPauseBudget)
@@ -1040,7 +1043,7 @@ func (s *Service) publishDetachedPreparedCard(ctx context.Context, ix proto.Inte
 	defer releaseAdmission()
 	ix = screencard.CleanTitle(s.ownCard(ctx, ix))
 	ix.CanClarify, ix.NoHandBack = true, true
-	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	ix.Private = ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID)
 	ix.CreatedAt = fixedCreatedAt
 	deadline := time.Now().Add(approvalWaitingWindow).UTC()
 	ix.ExpiresAt = deadline

@@ -1,4 +1,4 @@
-"""mock_hub.py's MOCK_WEB_PUSH answers as the hub does (docs/protocol/protocol.md "Web Push", server/internal/hub/webpush_routes.go):
+"""mock_hub.py's MOCK_WEB_PUSH answers as the hub does (docs/protocol/protocol.md "Web Push", server/internal/hub/push/webpush_routes.go):
 the key, a subscription and its status, the refusals, Send Test, and an older hub without it. Run:
 python3 -m unittest scripts/mock/test_web_push_mock.py (or from scripts/mock)."""
 import json

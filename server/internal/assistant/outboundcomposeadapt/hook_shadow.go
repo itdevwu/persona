@@ -22,6 +22,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
@@ -160,17 +161,18 @@ func (c *Component) RecordNodeDocWriteWithHook(ctx context.Context, params json.
 	c.RecordNodeDocWrite(params)
 }
 
-// ShadowInboxReplyWithHook runs the neutral provider prepare shadow. The legacy
-// Core Composer shadow comparison was removed with the IM engine, so the
-// dispatcher fan-out is the only shadow path.
-func (c *Component) ShadowInboxReplyWithHook(ctx context.Context, _ outboundcompose.Mode, snap InboxShadowSnapshot) {
+// ShadowInboxReplyWithHook runs the neutral provider prepare shadow strictly in ModeShadow.
+// ModeOff and ModeEnforce perform zero shadow hook invocations.
+func (c *Component) ShadowInboxReplyWithHook(ctx context.Context, mode outboundcompose.Mode, snap InboxShadowSnapshot) {
+	if mode != outboundcompose.ModeShadow {
+		return
+	}
 	c.HookPrepareInbox(ctx, snap)
 }
 
-// ShadowMessageSendWithHook runs the neutral provider prepare shadow unless the
-// draft needs privacy review, then the legacy message-send shadow only in
-// ModeShadow. privacyBlocked already combines owner review and the rules/model
-// privacy gate, matching the legacy call's eligibility input.
+// ShadowMessageSendWithHook records a ModeOff skip without invoking any provider/LLM, skips
+// shadow completely in ModeEnforce (avoiding double invocation), and runs the shadow prepare
+// fan-out strictly in ModeShadow for eligible external-human targets.
 func (c *Component) ShadowMessageSendWithHook(
 	ctx context.Context, mode outboundcompose.Mode,
 	machine, session, actionID, channel, target, accountScope, chatTitle, draft, ask, purpose string,
@@ -182,6 +184,29 @@ func (c *Component) ShadowMessageSendWithHook(
 ) bool {
 	effOrigin := normalizeOriginOrMain(origin)
 	effID := ResolveMessageSendIdentity(identity, prepOptions, defaultSender)
+	owner := ""
+	if len(ownerName) > 0 {
+		owner = ownerName[0]
+	}
+	if mode == outboundcompose.ModeOff {
+		if c != nil && c.actionLedger != nil && eventID != "" {
+			aud := c.classifyMessageSendAudience(channel, target, chatTitle, owner, prepOptions, defaultSender)
+			c.actionLedger.UpdateEligibility(eventID, channel, effOrigin.String(), aud, false, outboundreceipt.EligibilitySkippedModeOff)
+		}
+		c.RecordFunnelEvent(NewFunnelEvent(
+			FunnelCheckerCompose, FunnelStageSkipped,
+			WithFunnelEventID(eventID),
+			WithFunnelReason(FunnelReasonModeOff),
+			WithFunnelChannel(channel),
+			WithFunnelOrigin(effOrigin.String()),
+			WithFunnelIdentity(effID),
+			WithFunnelMode(FunnelModeOff),
+		))
+		return false
+	}
+	if mode != outboundcompose.ModeShadow {
+		return false
+	}
 	if privacyBlocked {
 		c.RecordFunnelEvent(NewFunnelEvent(
 			FunnelCheckerOutboundHook, FunnelStageSkipped,
@@ -197,27 +222,18 @@ func (c *Component) ShadowMessageSendWithHook(
 			c.hookMessageSendCoreScope(channel, target, chatTitle, ownerName, prepOptions, defaultSender),
 			effOrigin, eventID, effID)
 	}
-	if mode == outboundcompose.ModeOff {
-		c.RecordFunnelEvent(NewFunnelEvent(
-			FunnelCheckerCompose, FunnelStageSkipped,
-			WithFunnelEventID(eventID),
-			WithFunnelReason(FunnelReasonModeOff),
-			WithFunnelChannel(channel),
-			WithFunnelOrigin(effOrigin.String()),
-			WithFunnelIdentity(effID),
-			WithFunnelMode(FunnelModeOff),
-		))
-		return false
-	}
-	if mode != outboundcompose.ModeShadow {
-		return false
-	}
-	owner := ""
-	if len(ownerName) > 0 {
-		owner = ownerName[0]
-	}
 	ok, _, skipReason := c.messageSendComposeEligibility(identity, protoOpts, prepOptions, defaultSender, privacyBlocked, channel, target, chatTitle, owner)
+	aud := c.classifyMessageSendAudience(channel, target, chatTitle, owner, prepOptions, defaultSender)
 	if !ok {
+		if c != nil && c.actionLedger != nil && eventID != "" {
+			elig := outboundreceipt.EligibilitySkippedOther
+			if skipReason == FunnelReasonSelfChat {
+				elig = outboundreceipt.EligibilitySkippedSelfChat
+			} else if skipReason == FunnelReasonBotIdentity {
+				elig = outboundreceipt.EligibilitySkippedBotChat
+			}
+			c.actionLedger.UpdateEligibility(eventID, channel, effOrigin.String(), aud, false, elig)
+		}
 		c.RecordFunnelEvent(NewFunnelEvent(
 			FunnelCheckerCompose, FunnelStageSkipped,
 			WithFunnelEventID(eventID),
@@ -229,6 +245,9 @@ func (c *Component) ShadowMessageSendWithHook(
 		))
 		return false
 	}
+	if c != nil && c.actionLedger != nil && eventID != "" {
+		c.actionLedger.UpdateEligibility(eventID, channel, effOrigin.String(), aud, false, outboundreceipt.EligibilityEligible)
+	}
 	c.RecordFunnelEvent(NewFunnelEvent(
 		FunnelCheckerCompose, FunnelStageEligible,
 		WithFunnelEventID(eventID),
@@ -237,8 +256,6 @@ func (c *Component) ShadowMessageSendWithHook(
 		WithFunnelIdentity(effID),
 		WithFunnelMode(FunnelModeShadow),
 	))
-	// The dispatcher prepare fan-out above is the only shadow run; the legacy
-	// Core Composer shadow comparison no longer exists.
 	return true
 }
 

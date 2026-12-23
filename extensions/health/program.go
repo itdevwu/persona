@@ -142,7 +142,6 @@ func (svc *service) initialize(_ context.Context, init *ext.Init, hub *ext.Hub) 
 			store := intake.NewRecordStore(hub)
 			current, err := intake.New(intake.Options{
 				Store: store, Clock: svc.clock, Location: location, Locale: locale,
-				InstallationID: installationRef,
 			})
 			if err != nil {
 				return nil, err
@@ -198,7 +197,7 @@ func (svc *service) initialize(_ context.Context, init *ext.Init, hub *ext.Hub) 
 		} else {
 			current, err := devices.New(devices.Options{
 				Store: devices.NewRecordStore(hub), Clock: svc.clock, Locale: locale,
-				InstallationID: installationRef,
+				InstallationID: installationRef, Transport: devices.NewRelayTransport(hub),
 			})
 			if err != nil {
 				return nil, err

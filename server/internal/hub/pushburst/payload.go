@@ -283,6 +283,9 @@ func DecidePayloadIn(owner, machineID, machine, sessionID, title, text string, t
 	if owner != "" {
 		td["manager"] = owner
 	}
+	if link := textfmt.ValidWebURL(todo.Link); link != "" {
+		td["link"] = link
+	}
 	aps := map[string]any{
 		"alert":              map[string]any{"title": title, "subtitle": machine, "body": text},
 		"sound":              "default",

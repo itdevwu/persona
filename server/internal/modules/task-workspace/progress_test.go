@@ -30,6 +30,9 @@ func TestTaskWorkspaceRunsTheProgressConversation(t *testing.T) {
 	}
 	var names []string
 	for _, tool := range h.tools {
+		if strings.HasPrefix(tool.Name, "workspace_okr_") {
+			continue // The OKR tools are registered independently of the progress port.
+		}
 		names = append(names, tool.Name)
 		if !slices.Contains(info.MCPTools, tool.Name) {
 			t.Errorf("tool %s is not in the manifest", tool.Name)
@@ -51,7 +54,7 @@ func TestTaskWorkspaceRunsTheProgressConversation(t *testing.T) {
 
 	call := func(name, args string) string {
 		t.Helper()
-		i := slices.Index(names, name)
+		i := slices.IndexFunc(h.tools, func(tool modapi.MCPTool) bool { return tool.Name == name })
 		res, err := h.tools[i].Run(t.Context(), modapi.ToolCall{Machine: "mac-hub", Session: "progress-1", Args: modapi.ToolArgs(args)})
 		if err != nil {
 			t.Fatal(err)

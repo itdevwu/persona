@@ -19,6 +19,7 @@ import { Button, IconButton, Loading, toast } from "../../ui/atoms";
 import { AcceptRow } from "./Brief";
 import { BriefingMark } from "./BriefingMark";
 import { DecisionRow } from "./DecisionRow";
+import { EvidenceLinks } from "./EvidenceLink";
 import { ExpiredQuestion } from "./ExpiredQuestion";
 import WaitingTaskRow from "./WaitingTaskRow";
 import { FailedTaskRow } from "./FailedTaskRow";
@@ -174,6 +175,11 @@ export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCo
     {ask ? <><AcceptRow stacked hideTitle={hideTitle} admission={admission} onBusyChange={setBusy} blocked={busy} manager={todo.manager} visualAsk={ask} secondary={(buttons || collapse) && <span data-decision-actions className="contents">{buttons}{collapse}</span>} row={askRow(todo, ask)} />{ask.for_briefing && <BriefingMark />}</> : <>
       <div className="flex min-w-0 items-center gap-2 text-sm"><button type="button" onClick={open} className="min-w-0 flex-1 truncate text-left font-medium hover:underline">{todo.title}</button><span className="shrink-0 text-xs text-ink-2">{t("assistant-tasks.review_needs_user")}</span></div>
       {(review?.reason || review?.note) && <p data-decision-legacy className="whitespace-pre-wrap text-sm select-text [overflow-wrap:anywhere]">{review.reason || review.note}</p>}
+      {(review?.link || review?.links?.length) && (
+        <div data-decision-links className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <EvidenceLinks ask={{ link: review.link, links: review.links }} todoId={todo.id} chip="surface" />
+        </div>
+      )}
       {review?.recommend && <p className="text-xs text-ink-2">{t("assistant-brief.recommend", { option: review.recommend })}</p>}
       {review?.options?.length ? <ul className="text-xs text-ink-2">{review.options.map((option) => <li key={option.label}>{option.label}{option.leads_to ? t("assistant-decisionrow.leads_to", { leads: option.leads_to }) : ""}</li>)}</ul> : null}
       <p className="text-xs text-ink-2">{t("assistant-decisionrow.missing_options")}</p>
@@ -210,7 +216,7 @@ export type NeedsYouPartProps =
   /** A task's open acceptance ask in the tray. */
   | { accept: Todo; ask: TodoAsk; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string } }
   /** A task's decision, acceptance ask, personal verification, or other waiting state in the tray. */
-  | { task: Todo; status: TodoStatus; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string }; onOpenChat?: () => void; aside?: boolean }
+  | { task: Todo; status: TodoStatus; delivery?: Todo; rowKey?: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string }; onOpenChat?: () => void; aside?: boolean }
   /** A task whose Agent did not start, in the tray (#10365). */
   | { failed: Todo; rowKey: string; hideTitle?: boolean; countsOpenAttr: { "data-counts-open"?: string } }
   /** The suggested rule of a plan card or a passed-up question, under it. */
@@ -252,7 +258,7 @@ export default function NeedsYouParts(props: NeedsYouPartProps) {
       </div>
     );
     if (props.status === "failed") return <FailedTaskRow todo={task} rowKey={rowKey ?? `task:${task.id}`} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
-    return <WaitingTaskRow todo={task} status={props.status} rowKey={rowKey} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
+    return <WaitingTaskRow todo={props.delivery ?? task} status={props.delivery ? "needs_you" : props.status} rowKey={rowKey} countsOpenAttr={countsOpenAttr} hideTitle={hideTitle} />;
   }
   if ("failed" in props) return <FailedTaskRow todo={props.failed} rowKey={props.rowKey} countsOpenAttr={props.countsOpenAttr} hideTitle={props.hideTitle} />;
   return <RuleSuggestionLine of={props.rule} />;

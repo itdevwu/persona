@@ -1,7 +1,7 @@
 import type { TodoWait, TodoWaitContact } from "./todo-wait-wire";
 import { timeMs } from "./times";
 import type { Parked } from "./supervision";
-import { sentWaitContact, waitSource, waitStart } from "./task-wait";
+import { fromCoreSummary, sentWaitContact, waitSource, waitStart } from "./task-wait";
 import { openAsk, type PRFacts, type Todo } from "./todos";
 
 export interface TaskWait {
@@ -12,7 +12,8 @@ export interface TaskWait {
   contact?: TodoWaitContact;
   wakeAt?: number;
   /** Whether a missing contact is worth saying. An external event or a date never carries one (park_evidence.go refuses
-   *  it), so saying none was recorded tells the owner nothing; a legacy park or an implicit PR wait could have had one. */
+   *  it), so saying none was recorded tells the owner nothing; a legacy park or an implicit PR wait could have had one.
+   *  The task list's short wait (fromCoreSummary) carries none either way, so nothing is said there. */
   contactExpected: boolean;
   wake?: string;
   reason?: string;
@@ -40,7 +41,7 @@ export function taskWait(todo: Todo, now: number, merges: readonly PRFacts[] = [
       kind: wait.kind, target: wait.waiting_on, reason: wait.reason, wake: wait.wake_condition,
       wakeAt: timeMs(wait.wake_at) || undefined, since: timeMs(wait.since) || undefined, sinceRequest: true,
       until, overdue: (until !== undefined && until <= now) || contactDue, canRemind: contactDue,
-      contact: wait.contact, contactExpected: wait.kind === "person_reply" || wait.kind === "merge_review",
+      contact: wait.contact, contactExpected: (wait.kind === "person_reply" || wait.kind === "merge_review") && !fromCoreSummary(todo),
       sources: source ? [source] : [],
       handoff: wait.handoff_todo_id ? { todo_id: wait.handoff_todo_id, title: wait.waiting_on ?? "", check: wait.wake_condition ?? "" } : undefined,
     };

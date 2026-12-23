@@ -1,3 +1,4 @@
+import type { TodoCardLink } from "./card-links-wire";
 import type { TodoWaitWatch, TodoWaitWatchObservation } from "./todo-wait-wire";
 import type { CriterionArtifact } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
@@ -93,6 +94,8 @@ export interface TaskReview {
   checks?: ReviewCheck[];
   note?: string;
   reason?: string;
+  link?: string;
+  links?: TodoCardLink[];
   recommend?: string;
   options?: { label: string; leads_to?: string }[];
   until?: string;

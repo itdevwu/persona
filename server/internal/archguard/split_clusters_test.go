@@ -382,10 +382,11 @@ var movedClusters = []struct {
 	// Logical history (#7891): a logical conversation's history read across its segments, its navigation reads (the
 	// user-input previews and the window of items), and the branches a rewind or an edit leaves. Stage 2 (LOGICAL-1,
 	// #34788) converged the devices/index state, the clear receipt, the authority/node dispatch, the node events, the
-	// undelivered projection, the physical delivery and the held lease into the same component. logicalhistory_wire.go
-	// and logicalhistory_write_wire.go are the root's side (the Host/WritePort adapter and the forwarders the files of
-	// #19908's lane and the conversation topics still read it by) and match none of these prefixes; logical_switch.go and
-	// logical_calls.go stay in the root for the later LOGICAL-2 cut and match none of the exact moved basenames.
+	// undelivered projection, the physical delivery and the held lease into the same component. kernel/assembly supplies
+	// the Host/WritePort adapter and registers the two read routes through kernel/seam; logical_calls.go keeps lazy
+	// construction and the forwarders the files of #19908's lane and the conversation topics still read it by, and matches
+	// none of these prefixes; logical_switch.go stays in the root for the later LOGICAL-2 cut and matches none of the
+	// exact moved basenames.
 	{"assistant", "assistant/logicalhistory", []string{"logical_history", "logical_navigation",
 		"conversation_branches", "logical_devices.go", "logical_clear.go", "logical_authority.go",
 		"logical_events.go", "logical_undelivered.go", "logical_delivery.go", "logical_lease.go"}, nil},
@@ -428,9 +429,9 @@ var movedClusters = []struct {
 	{"assistant", "assistant/undelivered", []string{"undelivered.go"}, nil},
 	// The notifications log (#7891): the durable log of notify_user's and the scheduled tasks' pushes, the scheduled
 	// runs merged into it, the owner's handled state, the hub's late delivery failures and the two routes.
-	// notifylog_wire.go (the book's lock and records, the entry the root's writers fill, the Host) and the delivery
-	// follow-ups, owner quotes and snapshot read that share the book match no prefix; the root's integration tests
-	// keep their files' names.
+	// push_delivery_followup.go keeps the book's lock and records, the entry the root's writers fill and lazy construction;
+	// kernel/assembly supplies the Host and registers the routes through kernel/seam. The delivery follow-ups, owner
+	// quotes and snapshot read that share the book match no prefix; the root's integration tests keep their files' names.
 	{"assistant", "assistant/notifylog", []string{"notifications_log"}, nil},
 	// A conversation feed's pages and what an extension's token is shown of it (#7891): the window, the cursor and the
 	// open cards of a read, and the scope of the conversations, a feed, its items, plans, digests and task cards.
@@ -635,10 +636,10 @@ var movedClusters = []struct {
 	{"assistant", "assistant/task/recovery", []string{"todo_recovery"}, nil},
 	// The notify decision gate (#7891): which notify_user and phone_notify calls may ring the phone, under push
 	// grading too, the internal schedule callers, phone_notify's gate arguments and its held answer; then the hub's
-	// low-distraction switch and a track's push_cap. notifygate_wire.go (the Host, the owner quotes' bookkeeping on the
-	// notifications book, and the forwarders fleet_tools.go and tools.go call), push_quiet.go and track_attention.go
-	// (the switch's type and the forwarders under their old names) match no prefix; the root's integration tests keep
-	// their file's name.
+	// low-distraction switch and a track's push_cap. kernel/assembly supplies the Host; push_quiet.go keeps construction,
+	// the forwarders fleet_tools.go and tools.go call and the switch's type, while push_delivery_followup.go keeps the
+	// owner quotes' bookkeeping on the notifications book; track_attention.go (the forwarders under their old names)
+	// matches no prefix. The root's integration tests keep their file's name.
 	{"assistant", "assistant/notifygate", []string{"notify_decision_gate"}, nil},
 	// The information tagging (#7891): a conversation's categories, the tagging of each turn after it ends and of a text
 	// on its way out, with the answers kept and the wait a send settles. kernel/assembly supplies the Host; info_use.go

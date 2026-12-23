@@ -2,6 +2,7 @@ package devices
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -103,7 +104,7 @@ func (m *Machine) shouldLogCall(method, result, code string, took time.Duration,
 		m.offlineSkipped++
 		return false, 0
 	case callError:
-		if code == "" || devicewire.IsSessionStart(method) {
+		if code == "" || devicewire.IsSessionStart(method) || method == "task.workspace.prepare" {
 			return true, 0
 		}
 		m.callLogMu.Lock()
@@ -124,17 +125,156 @@ func (m *Machine) shouldLogCall(method, result, code string, took time.Duration,
 	return true, 0
 }
 
+type workspaceCallOutcome struct {
+	outcomeCode string
+	stage       string
+	todoID      string
+	opID        string
+	workspaceID string
+}
+
+func extractWorkspaceCallOutcome(method string, params, out any) workspaceCallOutcome {
+	if !strings.HasPrefix(method, "task.workspace.") && method != devicewire.MethodStartBackendSession {
+		return workspaceCallOutcome{}
+	}
+	rawOut := marshalCallJSON(out)
+	if len(rawOut) == 0 {
+		return workspaceCallOutcome{}
+	}
+	var resp struct {
+		WorkspaceID string `json:"workspace_id"`
+		OperationID string `json:"operation_id"`
+		Plan        struct {
+			Source struct {
+				TodoID string `json:"todo_id"`
+			} `json:"source"`
+		} `json:"plan"`
+		Error *struct {
+			Code  string `json:"code"`
+			Stage string `json:"stage"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(rawOut, &resp) != nil || resp.Error == nil || resp.Error.Code == "" {
+		return workspaceCallOutcome{}
+	}
+	codeToken := safeLogToken(resp.Error.Code, 80)
+	if codeToken == "" {
+		codeToken = "error"
+	}
+	outcome := workspaceCallOutcome{
+		outcomeCode: "task_workspace_" + codeToken,
+		stage:       safeLogToken(resp.Error.Stage, 48),
+		todoID:      safeLogToken(resp.Plan.Source.TodoID, 96),
+		opID:        safeLogToken(resp.OperationID, 96),
+		workspaceID: safeLogToken(resp.WorkspaceID, 96),
+	}
+	if outcome.todoID == "" || outcome.opID == "" || outcome.workspaceID == "" {
+		fillWorkspaceCallCorrelation(method, params, &outcome)
+	}
+	return outcome
+}
+
+func fillWorkspaceCallCorrelation(method string, params any, out *workspaceCallOutcome) {
+	rawParams := marshalCallJSON(params)
+	if len(rawParams) == 0 {
+		return
+	}
+	if method == devicewire.MethodStartBackendSession {
+		var envelope struct {
+			BackendWorkspace json.RawMessage `json:"backend_workspace"`
+		}
+		if json.Unmarshal(rawParams, &envelope) != nil || len(envelope.BackendWorkspace) == 0 {
+			return
+		}
+		rawParams = envelope.BackendWorkspace
+	}
+	var req struct {
+		WorkspaceID string `json:"workspace_id"`
+		OperationID string `json:"operation_id"`
+		Plan        struct {
+			Source struct {
+				TodoID string `json:"todo_id"`
+			} `json:"source"`
+		} `json:"plan"`
+	}
+	if json.Unmarshal(rawParams, &req) != nil {
+		return
+	}
+	if out.todoID == "" {
+		out.todoID = safeLogToken(req.Plan.Source.TodoID, 96)
+	}
+	if out.opID == "" {
+		out.opID = safeLogToken(req.OperationID, 96)
+	}
+	if out.workspaceID == "" {
+		out.workspaceID = safeLogToken(req.WorkspaceID, 96)
+	}
+}
+
+func marshalCallJSON(v any) []byte {
+	switch x := v.(type) {
+	case nil:
+		return nil
+	case *json.RawMessage:
+		if x == nil {
+			return nil
+		}
+		return *x
+	case json.RawMessage:
+		return x
+	case []byte:
+		return x
+	default:
+		b, err := json.Marshal(x)
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+}
+
+func safeLogToken(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if s == "" || len(s) > maxLen {
+		return ""
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '_' || c == '-' || c == '.' || c == ':'
+		if !ok {
+			return ""
+		}
+	}
+	return s
+}
+
 // logCall writes one line for a finished call: key=value fields, the error last and quoted.
 //
 //	[m1] rpc call method=session.start result=closed took=1m2.3s via=ssh sent=true tries=1 err="rpc: connection closed"
 func (m *Machine) logCall(method string, err error, took time.Duration, tries int) {
+	m.logCallWithPayload(method, nil, nil, err, took, tries)
+}
+
+func (m *Machine) logCallWithPayload(method string, params, out any, err error, took time.Duration, tries int) {
 	result := callResult(err)
 	var re *rpc.Error
 	var code string
 	if errors.As(err, &re) {
 		code = re.Code
 	}
-	ok, suppressed := m.shouldLogCall(method, result, code, took, time.Now())
+	var outcome workspaceCallOutcome
+	if err == nil {
+		outcome = extractWorkspaceCallOutcome(method, params, out)
+		if outcome.outcomeCode != "" {
+			result = callError
+		}
+	}
+	throttleCode := code
+	if throttleCode == "" {
+		throttleCode = outcome.outcomeCode
+	}
+	ok, suppressed := m.shouldLogCall(method, result, throttleCode, took, time.Now())
 	if !ok {
 		return
 	}
@@ -159,6 +299,21 @@ func (m *Machine) logCall(method string, err error, took time.Duration, tries in
 	}
 	if code != "" {
 		fmt.Fprintf(&b, " code=%s", code)
+	}
+	if outcome.outcomeCode != "" {
+		fmt.Fprintf(&b, " outcome_code=%s", outcome.outcomeCode)
+		if outcome.stage != "" {
+			fmt.Fprintf(&b, " stage=%s", outcome.stage)
+		}
+		if outcome.todoID != "" {
+			fmt.Fprintf(&b, " todo=%s", outcome.todoID)
+		}
+		if outcome.opID != "" {
+			fmt.Fprintf(&b, " op=%s", outcome.opID)
+		}
+		if outcome.workspaceID != "" {
+			fmt.Fprintf(&b, " workspace=%s", outcome.workspaceID)
+		}
 	}
 	if result == callError && suppressed > 0 {
 		fmt.Fprintf(&b, " repeats_not_logged=%d", suppressed)

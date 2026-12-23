@@ -5,7 +5,8 @@ import { initI18n } from "../../i18n";
 import { pastHub, setToken } from "../../lib/api";
 import { reset, getSession, upsertSession } from "../../lib/store";
 import type { Session } from "../../lib/types";
-import { applyModes } from "./SessionDialogs";
+// The write logic itself (session-mode-writes.ts); SessionDialogs.mode-load.test.tsx covers its lazy wrapper.
+import { applyModes } from "./session-mode-writes";
 
 const toast = vi.hoisted(() => vi.fn());
 vi.mock("../../ui/atoms", async (load) => ({ ...await load<typeof import("../../ui/atoms")>(), toast }));

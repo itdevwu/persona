@@ -4,23 +4,44 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"net/http"
+
+	"github.com/nwverse/persona/server/internal/kb"
 )
 
-// recordingUploadFields is only the small part of the upload body the ownership classifier reads. Unknown fields and
-// the remaining payload are never interpreted here; the selected writer keeps its existing validation and response.
-// The two presence decoders distinguish an absent field from an explicit null without retaining raw JSON.
-type recordingUploadFields struct {
-	Space            recordingUploadSpace    `json:"space"`
-	AttendingSession recordingUploadPresence `json:"attending_session"`
-	Private          recordingUploadPresence `json:"private"`
+// UploadOwner is the destination of one recording PUT. The values are untyped constants so this application seam does
+// not add a new named primitive to the architecture inventory.
+const (
+	UploadKB = iota + 1
+	UploadSpace
+)
+
+const maxRecordingUploadBody = 16 << 20
+
+// uploadClassificationError carries a stable HTTP failure without exposing KB paths or storage errors.
+type uploadClassificationFailure struct {
+	Status int
+	Code   string
 }
 
-// recordingUploadPresence records a present non-null value even when its shape is not the legacy string or boolean.
-type recordingUploadPresence struct{ nonNull bool }
+func (e *uploadClassificationFailure) Error() string { return e.Code }
 
-func (p *recordingUploadPresence) UnmarshalJSON(data []byte) error {
-	p.nonNull = !bytes.Equal(bytes.TrimSpace(data), []byte("null"))
-	return nil
+var ErrRecordingOwnershipUnavailable = errors.New("recording ownership authority is unavailable")
+
+// NewUploadClassificationError constructs a bounded, stable upload failure for the Manager transport boundary.
+func NewUploadClassificationError(status int, code string) error {
+	return uploadClassificationError(status, code)
+}
+
+func uploadClassificationError(status int, code string) error {
+	return &uploadClassificationFailure{Status: status, Code: code}
+}
+
+// recordingUploadFields is only the small part of the upload body the ownership classifier reads. attending_session
+// and private are deliberately not ownership switches: the selected KB writer handles them.
+type recordingUploadFields struct {
+	Space recordingUploadSpace `json:"space"`
 }
 
 // recordingUploadSpace records the values that send an upload to the track writer: a non-empty string or any shape
@@ -42,35 +63,95 @@ func (s *recordingUploadSpace) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// ClassifyRecordingUpload reports whether PUT /recordings/{id} must stay on the legacy Core/space writer. The rules
-// are deliberately bounded:
-//
-//   - an existing track row (including its tombstone) always wins, even when this upload omits space;
-//   - a new id naming a space goes to the track writer, whose own KB-hold check returns the established conflict;
-//   - attending_session/private (including malformed shapes the legacy decoder treats leniently) keep the old path;
-//   - malformed JSON is left to the legacy handler's established 400/KB-unavailable order.
-//
-// Everything else may go to the selected recording writer. The Manager holds the per-id gate across both paths so two
-// simultaneous first uploads cannot create a track and a KB recording for the same id.
-func (p *Ports) ClassifyUpload(ctx context.Context, id string, body []byte) bool {
-	if p == nil || p.c5c2 == nil {
-		return true // no authoritative ownership read: preserve the legacy path
+type UploadOwnershipAuthority interface {
+	SpaceRecordingForUpload(ctx context.Context, rawID string) (bool, error)
+	RecordingUploadDeleted(ctx context.Context, rawID string) (bool, error)
+}
+
+// WithSpaceOwnership installs the Manager's authoritative Space-row read. The closure returns database errors rather
+// than collapsing them to "not Space", so upload classification can fail closed.
+func (p *Ports) WithSpaceOwnership(read func(context.Context, string) (bool, error)) *Ports {
+	p.spaceOwnership = read
+	return p
+}
+
+func (p *Ports) SpaceRecordingForUpload(ctx context.Context, rawID string) (bool, error) {
+	if p == nil || p.spaceOwnership == nil {
+		return false, errors.New("Space ownership authority is unavailable")
 	}
-	a, ok := p.c5c2.(interface {
-		InSpaceRecording(ctx context.Context, rawID string) bool
-	})
+	return p.spaceOwnership(ctx, rawID)
+}
+
+func (p *Ports) RecordingUploadDeleted(ctx context.Context, rawID string) (bool, error) {
+	if p == nil || p.knowledge == nil {
+		return false, errors.New("KB tombstone authority is unavailable")
+	}
+	id, ok := kb.RecordingID(rawID)
 	if !ok {
-		return true
+		return false, kb.ErrBadRecording
 	}
-	if a.InSpaceRecording(ctx, id) {
-		return true
+	e, err := p.knowledge.Get(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, deleted := e.RecordingSyncStates()
+	for _, gone := range deleted {
+		if string(gone) == string(id) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// ClassifyUpload determines ownership before either writer sees the first commit. Existing Space rows (including
+// tombstones) and explicit Space uploads stay on Core's Space path. Ordinary KB, private and attending-session uploads
+// go to the selected writer. Invalid ids/JSON, oversized bodies and unreadable authoritative state fail explicitly;
+// none silently falls back to legacy.
+func (p *Ports) ClassifyUpload(ctx context.Context, id string, body []byte) (int, error) {
+	if len(body) > maxRecordingUploadBody {
+		return 0, uploadClassificationError(http.StatusRequestEntityTooLarge, "recording_upload_too_large")
+	}
+	canonical, ok := kb.RecordingID(id)
+	if !ok {
+		return 0, uploadClassificationError(http.StatusBadRequest, "bad_recording_id")
+	}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return 0, uploadClassificationError(http.StatusBadRequest, "bad_recording_upload")
 	}
 	var fields recordingUploadFields
-	if err := json.Unmarshal(body, &fields); err != nil {
-		return true
+	if err := json.Unmarshal(trimmed, &fields); err != nil {
+		return 0, uploadClassificationError(http.StatusBadRequest, "bad_recording_upload")
 	}
-	if fields.Space.legacy || fields.AttendingSession.nonNull || fields.Private.nonNull {
-		return true
+	if p == nil || p.c5c2 == nil {
+		return 0, uploadClassificationError(http.StatusServiceUnavailable, "recording_ownership_unavailable")
 	}
-	return false
+	authority, ok := p.c5c2.(UploadOwnershipAuthority)
+	if !ok {
+		return 0, uploadClassificationError(http.StatusServiceUnavailable, "recording_ownership_unavailable")
+	}
+	deleted, err := authority.RecordingUploadDeleted(ctx, string(canonical))
+	if err != nil {
+		return 0, uploadClassificationError(http.StatusServiceUnavailable, "recording_ownership_unavailable")
+	}
+	if deleted {
+		return 0, uploadClassificationError(http.StatusGone, "recording_deleted")
+	}
+	inSpace, err := authority.SpaceRecordingForUpload(ctx, string(canonical))
+	if err != nil {
+		return 0, uploadClassificationError(http.StatusServiceUnavailable, "recording_ownership_unavailable")
+	}
+	if inSpace || fields.Space.legacy {
+		return UploadSpace, nil
+	}
+	return UploadKB, nil
+}
+
+// UploadClassificationStatus exposes the stable HTTP mapping at the composition boundary.
+func UploadClassificationStatus(err error) (status int, code string, ok bool) {
+	var target *uploadClassificationFailure
+	if !errors.As(err, &target) {
+		return 0, "", false
+	}
+	return target.Status, target.Code, true
 }

@@ -12,7 +12,13 @@ import {
   type PublicPlacementPatchResult,
   type PublicPlacements,
 } from "../../lib/ui-placements-client";
-import { MAX_UI_PLACEMENT_OPERATIONS, type UIPlacementEdit } from "../../lib/ui-placements-edits";
+import {
+  chunkPlacementOperations,
+  MAX_UI_PLACEMENT_OPERATIONS,
+  type UIPlacementEdit,
+} from "../../lib/ui-placements-edits";
+export { chunkPlacementOperations } from "../../lib/ui-placements-edits";
+import { effectiveUIPlacements } from "../../lib/ui-placements-effective";
 import { scopeLayers, type UIPlacementFormFactor } from "../../lib/ui-placements-projection";
 import {
   UIPLACEMENT_INDENT_ANCHORS,
@@ -22,6 +28,7 @@ import {
   uIPlacementScope,
   type UIPlacementIndent,
   type UIPlacementIndentChoices,
+  type UIPlacementID,
   type UIPlacementRegionID,
   type UIPlacementRevision,
   type UIPlacementScope,
@@ -47,7 +54,7 @@ import {
   type LayoutHistoryTimelineClass,
   type LayoutHistoryTimelineState,
 } from "./interface-layout-history";
-import { entryChoicesAt } from "./interface-layout-model";
+import { applyOptimisticPlacementEdits, entryChoicesAt } from "./interface-layout-model";
 
 export const LAYOUT_TRANSFER_SCHEMA = "persona.ui-layout.v1" as const;
 export const LAYOUT_TRANSFER_VERSION = 1 as const;
@@ -189,6 +196,12 @@ export interface LayoutImportPlan {
   overviewTarget?: OverviewEntry[];
   skipped: LayoutImportSkippedItem[];
   hasAnyChanges: boolean;
+  /** Rebuild a later scope against the snapshot returned after its ancestor patches. */
+  replanScope?: (
+    sourceScope: UIPlacementScope,
+    targetScope: UIPlacementScope,
+    snapshot: PublicPlacements,
+  ) => LayoutImportScopePlan;
 }
 
 export type LayoutImportSourceStatus = "succeeded" | "partial" | "failed" | "conflict" | "skipped";
@@ -543,7 +556,15 @@ function parseSingleRegion(item: unknown): LayoutHistoryRegionState | null {
   }
 
   if (item.limit !== undefined) {
-    if (typeof item.limit !== "number" || !Number.isInteger(item.limit) || item.limit < 0) return null;
+    // The server stores this as an int32 (`math.MaxInt32` in the placement value parser).
+    if (
+      typeof item.limit !== "number" ||
+      !Number.isInteger(item.limit) ||
+      item.limit < 0 ||
+      item.limit > 2147483647
+    ) {
+      return null;
+    }
     region.limit = item.limit;
   }
 
@@ -865,8 +886,8 @@ function prepareTargetRegionsAndSkipped(
 } {
   const skipped: LayoutImportSkippedItem[] = [];
   const filteredByRegion = new Map<string, LayoutHistoryRegionState>();
-  const skippedSlotKeys = new Set<string>();
-  const skippedEntryVariantKeys = new Set<string>();
+  const currentOverrides = extractScopeOverrides(snapshot.layout.overrides, targetScope);
+  const currentByRegion = new Map(currentOverrides.map((region) => [region.region_id, region]));
 
   for (const region of sourceRegions) {
     if (region.region_id === COMPOSER_SAVED_PROMPTS_REGION) {
@@ -886,9 +907,12 @@ function prepareTargetRegionsAndSkipped(
     }
 
     const choices = entryChoicesAt(snapshot, regionId, targetScope);
+    const currentRegion = currentByRegion.get(region.region_id);
+    const currentEntries = new Map((currentRegion?.entries ?? []).map((entry) => [entry.id, entry]));
     const cleanEntries: LayoutHistoryEntryOverride[] = [];
 
     for (const entry of region.entries ?? []) {
+      const currentEntry = currentEntries.get(entry.id);
       const hosts = activeEntries.get(entry.id);
       const available = Boolean(hosts && matchesHost(targetScope, hosts) && (!isEntryAvailable || isEntryAvailable(entry.id)));
       if (!available) {
@@ -898,6 +922,8 @@ function prepareTargetRegionsAndSkipped(
           regionId: region.region_id,
           entryId: entry.id,
         });
+        // This entry is only skipped, not reset: carry its current leaves into the desired state.
+        if (currentEntry) cleanEntries.push({ ...currentEntry });
         continue;
       }
 
@@ -913,6 +939,7 @@ function prepareTargetRegionsAndSkipped(
             entryId: entry.id,
             detail: `visibility:${entry.visibility}`,
           });
+          if (currentEntry?.visibility !== undefined) nextEntry.visibility = currentEntry.visibility;
         } else {
           nextEntry.visibility = entry.visibility;
         }
@@ -920,7 +947,6 @@ function prepareTargetRegionsAndSkipped(
 
       if (typeof entry.slot === "string") {
         if (!entryChoice?.slots?.includes(entry.slot as never)) {
-          skippedSlotKeys.add(`${region.region_id}:${entry.id}`);
           skipped.push({
             scope: targetScope,
             reason: "unsupported_option",
@@ -928,6 +954,7 @@ function prepareTargetRegionsAndSkipped(
             entryId: entry.id,
             detail: `slot:${entry.slot}`,
           });
+          if (currentEntry?.slot !== undefined) nextEntry.slot = currentEntry.slot;
         } else {
           nextEntry.slot = entry.slot;
         }
@@ -935,7 +962,6 @@ function prepareTargetRegionsAndSkipped(
 
       if (typeof entry.entry_variant === "string") {
         if (!entryChoice?.variants?.includes(entry.entry_variant as never)) {
-          skippedEntryVariantKeys.add(`${region.region_id}:${entry.id}`);
           skipped.push({
             scope: targetScope,
             reason: "unsupported_option",
@@ -943,6 +969,7 @@ function prepareTargetRegionsAndSkipped(
             entryId: entry.id,
             detail: `entry_variant:${entry.entry_variant}`,
           });
+          if (currentEntry?.entry_variant !== undefined) nextEntry.entry_variant = currentEntry.entry_variant;
         } else {
           nextEntry.entry_variant = entry.entry_variant;
         }
@@ -953,6 +980,7 @@ function prepareTargetRegionsAndSkipped(
       }
     }
 
+    const hadImportedOrder = (region.order?.length ?? 0) > 0;
     const cleanOrder: string[] = [];
     for (const entryId of region.order ?? []) {
       const hosts = activeEntries.get(entryId);
@@ -981,6 +1009,8 @@ function prepareTargetRegionsAndSkipped(
           regionId: region.region_id,
           detail: `variant:${region.variant}`,
         });
+        // Preserve the current variant instead of treating the skipped import as a reset.
+        cleanVariant = currentRegion?.variant;
       } else {
         cleanVariant = region.variant;
       }
@@ -995,6 +1025,7 @@ function prepareTargetRegionsAndSkipped(
           regionId: region.region_id,
           detail: "indent",
         });
+        cleanIndent = currentRegion?.indent ? { ...currentRegion.indent } : undefined;
       } else {
         cleanIndent = { ...region.indent };
       }
@@ -1002,7 +1033,12 @@ function prepareTargetRegionsAndSkipped(
 
     const nextRegion: LayoutHistoryRegionState = { region_id: region.region_id };
     if (cleanEntries.length) nextRegion.entries = cleanEntries;
-    if (cleanOrder.length) nextRegion.order = cleanOrder;
+    if (cleanOrder.length) {
+      nextRegion.order = cleanOrder;
+    } else if (hadImportedOrder && currentRegion?.order?.length) {
+      // Every ordered entry was skipped: keep the current order rather than clearing it.
+      nextRegion.order = [...currentRegion.order];
+    }
     if (region.limit !== undefined) nextRegion.limit = region.limit;
     if (cleanVariant !== undefined) nextRegion.variant = cleanVariant;
     if (cleanIndent) nextRegion.indent = cleanIndent;
@@ -1011,7 +1047,6 @@ function prepareTargetRegionsAndSkipped(
 
   // Hydrate explicit `slot: null` / `entry_variant: null` clears for any currently overridden slot/entry_variant
   // not specified in the imported target, so `buildRollbackOps` cleanly returns them to inherited defaults.
-  const currentOverrides = extractScopeOverrides(snapshot.layout.overrides, targetScope);
   for (const curRegion of currentOverrides) {
     if (curRegion.region_id === COMPOSER_SAVED_PROMPTS_REGION) continue;
     if (allowedRegionIds && !allowedRegionIds.has(curRegion.region_id)) continue;
@@ -1024,11 +1059,9 @@ function prepareTargetRegionsAndSkipped(
       const choice = choices.get(curEntry.id);
       if (!choice) continue;
       const existing = targetByEntry.get(curEntry.id) ?? { id: curEntry.id };
-      const leafKey = `${curRegion.region_id}:${curEntry.id}`;
       if (
         curEntry.slot &&
         existing.slot === undefined &&
-        !skippedSlotKeys.has(leafKey) &&
         choice.slots?.includes(curEntry.slot as never)
       ) {
         existing.slot = null;
@@ -1037,7 +1070,6 @@ function prepareTargetRegionsAndSkipped(
       if (
         curEntry.entry_variant &&
         existing.entry_variant === undefined &&
-        !skippedEntryVariantKeys.has(leafKey) &&
         choice.variants?.includes(curEntry.entry_variant as never)
       ) {
         existing.entry_variant = null;
@@ -1103,46 +1135,102 @@ function inspectTimelineSkipped(
   return skipped;
 }
 
-/**
- * Split operations for a single scope into sequential batches of at most `maxPerBatch` (default 64) ops,
- * keeping `[clear_override(indent), set_indent]` pairs together in the same batch when possible.
- */
-export function chunkPlacementOperations(
-  ops: readonly UIPlacementEdit[],
-  maxPerBatch: number = MAX_UI_PLACEMENT_OPERATIONS,
-): UIPlacementEdit[][] {
-  if (!ops.length) return [];
-  const limit = Math.max(1, maxPerBatch);
-  if (ops.length <= limit) return [[...ops]];
-
-  const batches: UIPlacementEdit[][] = [];
-  let current: UIPlacementEdit[] = [];
-  for (let i = 0; i < ops.length; i++) {
-    const op = ops[i]!;
-    const next = ops[i + 1];
-    const isIndentPairStart =
-      op.op === "clear_override" &&
-      op.leaf === "indent" &&
-      next?.op === "set_indent" &&
-      next.target.region_id === op.target.region_id;
-
-    if (isIndentPairStart && current.length === limit - 1 && limit >= 2) {
-      batches.push(current);
-      current = [];
-    }
-    current.push(op);
-    if (current.length >= limit) {
-      batches.push(current);
-      current = [];
-    }
-  }
-  if (current.length) batches.push(current);
-  return batches;
-}
-
 function regionIdOfOp(op: UIPlacementEdit): string | null {
   if ("target" in op) return op.target.region_id;
   return null;
+}
+
+function importScopeDepth(scope: UIPlacementScope): number {
+  if (scope === "global") return 0;
+  if (scope === "compact" || scope === "regular") return 1;
+  return 2;
+}
+
+/** Parent scopes must be written before the form-factor and client scopes that inherit them. */
+function compareImportScopes(left: UIPlacementScope, right: UIPlacementScope): number {
+  return importScopeDepth(left) - importScopeDepth(right) || compareCodeUnits(left, right);
+}
+
+interface PlanSingleScopeOptions {
+  sourceScope: UIPlacementScope;
+  targetScope: UIPlacementScope;
+  sourceData: LayoutTransferScopeData;
+  publicSnapshot: PublicPlacements | undefined;
+  allowedRegionIds?: ReadonlySet<string>;
+  isEntryAvailable?: (entryId: string) => boolean;
+}
+
+/** Plan one source→target scope against a specific Hub snapshot. */
+export function planSingleScopeImport({
+  sourceScope,
+  targetScope,
+  sourceData,
+  publicSnapshot,
+  allowedRegionIds,
+  isEntryAvailable,
+}: PlanSingleScopeOptions): LayoutImportScopePlan {
+  if (!publicSnapshot || publicSnapshot.layout.owner.kind !== "hub_public") {
+    const skipped: LayoutImportSkippedItem[] = sourceData.regions.map((region) => ({
+      scope: targetScope,
+      reason: region.region_id === COMPOSER_SAVED_PROMPTS_REGION ? "private_region" : "unavailable_region",
+      regionId: region.region_id,
+    }));
+    if (sourceData.timeline) skipped.push({ scope: targetScope, reason: "timeline_unavailable" });
+    return {
+      sourceScope,
+      targetScope,
+      operations: [],
+      batches: [],
+      changedRegionIds: [],
+      regionOpCount: 0,
+      timelineOpCount: 0,
+      skipped,
+    };
+  }
+
+  const { targetRegions, skipped: regionSkipped } = prepareTargetRegionsAndSkipped(
+    publicSnapshot,
+    targetScope,
+    sourceData.regions,
+    allowedRegionIds,
+    isEntryAvailable,
+  );
+  const timelineSkipped = inspectTimelineSkipped(publicSnapshot, targetScope, sourceData.timeline);
+  const skipped = [...regionSkipped, ...timelineSkipped];
+
+  // Exclude private saved prompts from allowed regions even if caller did not pass an allowlist.
+  const regionOps = buildRollbackOps(
+    publicSnapshot,
+    targetScope,
+    targetRegions,
+    allowedRegionIds,
+    { adoptOrderParticipants: true },
+  ).filter((op) => !("target" in op) || op.target.region_id !== COMPOSER_SAVED_PROMPTS_REGION);
+  const timelineOps = buildTimelineRollbackOps(publicSnapshot, targetScope, sourceData.timeline);
+  const operations = [...regionOps, ...timelineOps];
+  const batches = chunkPlacementOperations(operations, MAX_UI_PLACEMENT_OPERATIONS);
+
+  const changedRegions = new Set<string>();
+  for (const op of regionOps) {
+    const rid = regionIdOfOp(op);
+    if (rid) changedRegions.add(rid);
+    else if (op.op === "adopt_recommendation") {
+      for (const conf of op.confirmed) changedRegions.add(conf.target.region_id);
+    }
+  }
+
+  const changedRegionIds = [...changedRegions].sort(compareCodeUnits);
+  const regionOpCount = operations.filter((op) => !TIMELINE_OPS.has(op.op)).length;
+  return {
+    sourceScope,
+    targetScope,
+    operations,
+    batches,
+    changedRegionIds,
+    regionOpCount,
+    timelineOpCount: operations.length - regionOpCount,
+    skipped,
+  };
 }
 
 /**
@@ -1169,10 +1257,11 @@ export function planLayoutImport(opts: PlanLayoutImportOptions): LayoutImportPla
       pairs.push({ sourceScope: mapping.sourceScope, targetScope: currentScope });
     }
   } else {
-    for (const scopeKey of Object.keys(doc.scopes).sort(compareCodeUnits)) {
+    for (const scopeKey of Object.keys(doc.scopes)) {
       const scope = uIPlacementScope(scopeKey);
       pairs.push({ sourceScope: scope, targetScope: scope });
     }
+    pairs.sort((left, right) => compareImportScopes(left.targetScope, right.targetScope));
   }
 
   const scopePlans: LayoutImportScopePlan[] = [];
@@ -1188,83 +1277,25 @@ export function planLayoutImport(opts: PlanLayoutImportOptions): LayoutImportPla
     const sourceData = doc.scopes[sourceScope];
     if (!sourceData) continue;
 
-    if (!publicSnapshot || publicSnapshot.layout.owner.kind !== "hub_public") {
-      const scopeSkipped: LayoutImportSkippedItem[] = sourceData.regions.map((r) => ({
-        scope: targetScope,
-        reason: r.region_id === COMPOSER_SAVED_PROMPTS_REGION ? "private_region" : "unavailable_region",
-        regionId: r.region_id,
-      }));
-      if (sourceData.timeline) {
-        scopeSkipped.push({ scope: targetScope, reason: "timeline_unavailable" });
-      }
-      allSkipped.push(...scopeSkipped);
-      scopePlans.push({
-        sourceScope,
-        targetScope,
-        operations: [],
-        batches: [],
-        changedRegionIds: [],
-        regionOpCount: 0,
-        timelineOpCount: 0,
-        skipped: scopeSkipped,
-      });
-      continue;
-    }
-
-    const { targetRegions, skipped: regionSkipped } = prepareTargetRegionsAndSkipped(
-      publicSnapshot,
-      targetScope,
-      sourceData.regions,
-      allowedRegionIds,
-      isEntryAvailable,
-    );
-    const timelineSkipped = inspectTimelineSkipped(publicSnapshot, targetScope, sourceData.timeline);
-    const scopeSkipped = [...regionSkipped, ...timelineSkipped];
-
-    // Exclude private saved prompts from allowed regions even if caller did not pass an allowlist.
-    const regionOps = buildRollbackOps(
-      publicSnapshot,
-      targetScope,
-      targetRegions,
-      allowedRegionIds,
-    ).filter((op) => !("target" in op) || op.target.region_id !== COMPOSER_SAVED_PROMPTS_REGION);
-    const timelineOps = buildTimelineRollbackOps(publicSnapshot, targetScope, sourceData.timeline);
-    const operations = [...regionOps, ...timelineOps];
-    const batches = chunkPlacementOperations(operations, MAX_UI_PLACEMENT_OPERATIONS);
-
-    const changedRegions = new Set<string>();
-    for (const op of regionOps) {
-      const rid = regionIdOfOp(op);
-      if (rid) changedRegions.add(rid);
-      else if (op.op === "adopt_recommendation") {
-        for (const conf of op.confirmed) changedRegions.add(conf.target.region_id);
-      }
-    }
-
-    const changedRegionIds = [...changedRegions].sort(compareCodeUnits);
-    const scopeRegionOpCount = operations.filter((op) => !TIMELINE_OPS.has(op.op)).length;
-    const scopeTimelineOpCount = operations.length - scopeRegionOpCount;
-
-    if (operations.length > 0) {
-      changedScopeCount++;
-      changedRegionCount += changedRegionIds.length;
-      regionOpCount += scopeRegionOpCount;
-      timelineOpCount += scopeTimelineOpCount;
-      totalOperations += operations.length;
-      totalBatches += batches.length;
-    }
-    allSkipped.push(...scopeSkipped);
-
-    scopePlans.push({
+    const scopePlan = planSingleScopeImport({
       sourceScope,
       targetScope,
-      operations,
-      batches,
-      changedRegionIds,
-      regionOpCount: scopeRegionOpCount,
-      timelineOpCount: scopeTimelineOpCount,
-      skipped: scopeSkipped,
+      sourceData,
+      publicSnapshot,
+      allowedRegionIds,
+      isEntryAvailable,
     });
+
+    if (scopePlan.operations.length > 0) {
+      changedScopeCount++;
+      changedRegionCount += scopePlan.changedRegionIds.length;
+      regionOpCount += scopePlan.regionOpCount;
+      timelineOpCount += scopePlan.timelineOpCount;
+      totalOperations += scopePlan.operations.length;
+      totalBatches += scopePlan.batches.length;
+    }
+    allSkipped.push(...scopePlan.skipped);
+    scopePlans.push(scopePlan);
   }
 
   const sidebarIncluded = Boolean(includeSidebarPrefs && doc.sidebar_prefs !== undefined);
@@ -1298,6 +1329,15 @@ export function planLayoutImport(opts: PlanLayoutImportOptions): LayoutImportPla
     overviewTarget,
     skipped: allSkipped,
     hasAnyChanges: totalOperations > 0 || sidebarWillChange || overviewWillChange,
+    replanScope: (sourceScope, targetScope, snapshot) =>
+      planSingleScopeImport({
+        sourceScope,
+        targetScope,
+        sourceData: doc.scopes[sourceScope]!,
+        publicSnapshot: snapshot,
+        allowedRegionIds,
+        isEntryAvailable,
+      }),
   };
 }
 
@@ -1345,8 +1385,56 @@ function rebindBatchToBase(batch: readonly UIPlacementEdit[], base: PublicPlacem
 }
 
 /**
+ * Rebuild just enough of a completed scope's post-PATCH state to plan its descendants when the
+ * canonical GET snapshot has not arrived yet. The existing optimistic reducer applies adoptions and
+ * leaves; move_before only updates the preview, so materialize the resulting order in the override sheet.
+ */
+function advanceSnapshotAfterScope(
+  base: PublicPlacements,
+  scope: UIPlacementScope,
+  operations: readonly UIPlacementEdit[],
+): PublicPlacements {
+  const optimistic = applyOptimisticPlacementEdits(base, scope, operations, scope);
+  const movesByRegion = new Map<string, { id: UIPlacementID; beforeId: UIPlacementID }[]>();
+  for (const op of operations) {
+    if (op.op !== "move_before" || !op.target.id) continue;
+    const regionId = op.target.region_id;
+    const moves = movesByRegion.get(regionId) ?? [];
+    moves.push({ id: op.target.id, beforeId: op.before_id });
+    movesByRegion.set(regionId, moves);
+  }
+
+  if (movesByRegion.size > 0) {
+    const projected = effectiveUIPlacements({ ...optimistic, effective: undefined }, scope);
+    for (const [regionId, moves] of movesByRegion) {
+      const order = [
+        ...(projected.find((bucket) => bucket.region_id === regionId)?.entries?.map((entry) => entry.id) ?? []),
+      ];
+      for (const move of moves) {
+        const index = order.indexOf(move.id);
+        if (index >= 0) order.splice(index, 1);
+        const anchor = order.indexOf(move.beforeId);
+        if (anchor >= 0) order.splice(anchor, 0, move.id);
+        else order.push(move.id);
+      }
+      let bucket = optimistic.layout.overrides.find(
+        (candidate) => candidate.scope === scope && candidate.region_id === regionId,
+      );
+      if (!bucket) {
+        bucket = { scope, region_id: uIPlacementRegionID(regionId) };
+        optimistic.layout.overrides.push(bucket);
+      }
+      bucket.order = order;
+    }
+  }
+
+  return { ...optimistic, effective: undefined, effective_timeline: undefined };
+}
+
+/**
  * Execute a planned layout import:
- * 1. Writes `"before_restore"` history snapshots for every affected target scope before modifying anything.
+ * 1. Writes `"before_restore"` history snapshots for every affected target scope before modifying it.
+ *    These capture overrides and local preferences; restoring them does not unadopt baseline entries.
  * 2. Submits public placement batches serially per target scope (<= 64 ops/batch), threading each returned revision.
  * 3. Applies sidebar and overview preferences via their dedicated stores.
  * 4. Reports real per-source outcomes honestly without fabricating cross-source atomicity.
@@ -1370,14 +1458,18 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
     revisionSyncTimeoutMs = 400,
   } = opts;
 
-  const scopesWithPublicOps = plan.scopes.filter((s) => s.batches.length > 0);
-  const affectedHistoryScopes = new Set<UIPlacementScope>(scopesWithPublicOps.map((s) => s.targetScope));
+  const initialScopesWithOps = plan.scopes.filter((scopePlan) => scopePlan.batches.length > 0);
+  const affectedHistoryScopes = new Set<UIPlacementScope>(initialScopesWithOps.map((scopePlan) => scopePlan.targetScope));
   if (plan.sidebarWillChange || plan.overviewWillChange) {
     affectedHistoryScopes.add(currentScope);
   }
 
-  // 1. Capture reversible "before_restore" snapshot in Layout History before any write.
-  for (const scope of affectedHistoryScopes) {
+  // Capture each affected scope's pre-import overrides before its first write. A child scope that only
+  // needs writes after an ancestor patch is still captured from the original snapshot at that point.
+  const capturedHistoryScopes = new Set<UIPlacementScope>();
+  const captureBeforeRestore = (scope: UIPlacementScope) => {
+    if (capturedHistoryScopes.has(scope)) return;
+    capturedHistoryScopes.add(scope);
     const prePayload = captureLayoutHistoryPayload({
       publicSnapshot,
       privateSnapshot,
@@ -1387,29 +1479,77 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
       overviewPrefs: currentOverviewPrefs,
     });
     historyStore.captureBeforeAction(scope, prePayload, "before_restore");
-  }
+  };
+  for (const scope of affectedHistoryScopes) captureBeforeRestore(scope);
 
   // 2. Public placements — serial per scope, <= 64 ops per batch using latest returned revision.
   const publicOutcome: LayoutImportPublicOutcome = {
-    status: scopesWithPublicOps.length > 0 ? "succeeded" : "skipped",
+    status: initialScopesWithOps.length > 0 ? "succeeded" : "skipped",
     appliedScopes: [],
     appliedOps: 0,
     totalOps: plan.totalOperations,
     batchesSent: 0,
   };
 
-  if (scopesWithPublicOps.length > 0) {
+  if (initialScopesWithOps.length > 0) {
     if (!publicSnapshot) {
       publicOutcome.status = "failed";
-      publicOutcome.failedScope = scopesWithPublicOps[0]!.targetScope;
+      publicOutcome.failedScope = initialScopesWithOps[0]!.targetScope;
       publicOutcome.reason = "not_ready";
     } else {
+      // Multi-scope plans are already sorted parent → child; visit empty scopes too because an ancestor
+      // reorder can make a child order write necessary even when its preview initially had no diff.
+      const executionScopes = plan.replanScope && plan.scopes.length > 1 ? plan.scopes : initialScopesWithOps;
       let currentBase: PublicPlacements = publicSnapshot;
+      // `effective` also marks a negotiated ?view= connection for patchPublicUIPlacements. Simulated
+      // snapshots drop the stale buckets so replanning projects them from layout; keep the view marker
+      // separately and attach it only to the base handed to PATCH, never to the planning projection.
+      const viewEffective = publicSnapshot.effective;
+      let baseIsCanonicalLayout = true;
+      let lastCompletedScope: {
+        scope: UIPlacementScope;
+        operations: readonly UIPlacementEdit[];
+        base: PublicPlacements;
+      } | undefined;
       let aborted = false;
 
-      for (const scopePlan of scopesWithPublicOps) {
+      for (const plannedScope of executionScopes) {
         if (aborted) break;
+
+        let scopePlan = plannedScope;
+        if (publicOutcome.batchesSent > 0 && plan.replanScope) {
+          if (!baseIsCanonicalLayout) {
+            const synced = await waitForPublicRevision(
+              currentBase.layout.revision,
+              getLatestPublicSnapshot,
+              subscribePublic,
+              revisionSyncTimeoutMs,
+            );
+            if (synced?.layout.revision === currentBase.layout.revision) {
+              currentBase = synced;
+            } else if (lastCompletedScope) {
+              const simulated = advanceSnapshotAfterScope(
+                lastCompletedScope.base,
+                lastCompletedScope.scope,
+                lastCompletedScope.operations,
+              );
+              currentBase = {
+                ...simulated,
+                layout: { ...simulated.layout, revision: currentBase.layout.revision },
+              };
+            }
+            baseIsCanonicalLayout = true;
+          }
+          const replanned = plan.replanScope(plannedScope.sourceScope, plannedScope.targetScope, currentBase);
+          publicOutcome.totalOps += replanned.operations.length - plannedScope.operations.length;
+          scopePlan = replanned;
+        }
+        if (scopePlan.batches.length === 0) continue;
+
+        captureBeforeRestore(scopePlan.targetScope);
+        const scopeStartingBase = currentBase;
         let scopeCompleted = true;
+        let scopeBatchesSent = 0;
 
         for (let batchIdx = 0; batchIdx < scopePlan.batches.length; batchIdx++) {
           const rawBatch = scopePlan.batches[batchIdx]!;
@@ -1427,10 +1567,13 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
           }
 
           const batch = rebindBatchToBase(rawBatch, currentBase);
+          const patchBase = currentBase.effective === undefined && viewEffective !== undefined
+            ? { ...currentBase, effective: viewEffective }
+            : currentBase;
           let result: PublicPlacementPatchResult;
           try {
             result = await patchPublic({
-              base: currentBase,
+              base: patchBase,
               formFactor,
               scope: scopePlan.targetScope,
               operations: batch,
@@ -1447,14 +1590,18 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
           if (result.status === "saved") {
             publicOutcome.batchesSent += 1;
             publicOutcome.appliedOps += batch.length;
+            scopeBatchesSent += 1;
             const latest = getLatestPublicSnapshot();
-            currentBase =
-              latest?.layout.revision === result.revision
-                ? latest
-                : {
-                    ...currentBase,
-                    layout: { ...currentBase.layout, revision: result.revision },
-                  };
+            if (latest?.layout.revision === result.revision) {
+              currentBase = latest;
+              baseIsCanonicalLayout = true;
+            } else {
+              currentBase = {
+                ...currentBase,
+                layout: { ...currentBase.layout, revision: result.revision },
+              };
+              baseIsCanonicalLayout = false;
+            }
           } else {
             scopeCompleted = false;
             aborted = true;
@@ -1469,8 +1616,13 @@ export async function executeLayoutImport(opts: ExecuteLayoutImportOptions): Pro
           }
         }
 
-        if (scopeCompleted) {
+        if (scopeCompleted && scopeBatchesSent > 0) {
           publicOutcome.appliedScopes.push(scopePlan.targetScope);
+          lastCompletedScope = {
+            scope: scopePlan.targetScope,
+            operations: scopePlan.operations,
+            base: scopeStartingBase,
+          };
         }
       }
     }

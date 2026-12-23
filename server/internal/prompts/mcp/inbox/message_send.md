@@ -1,4 +1,4 @@
-IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. {{template "shared/visible_write_entities" .}} {{template "shared/visible_write_im" .}}{{template "shared/mcp_language" .}}
+IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role+ID), plain words. Optional `intent`: `disclosable_facts`=positive facts only (no negations/pitfalls; keep scope-cuts/triggers, distinct names/tables); `decision_evidence` optional, non-duplicative, no fake causality; omit `requested_action` for pure inform; drop unused shorthand & bare IDs not in `refs` (exec/doc); group `@mention` once; as-of dates (not "local records"); never upgrade in-progress to approved/done.{{template "shared/mcp_language" .}}
 
 ```json
 {
@@ -18,8 +18,9 @@ IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. {{template "shared/v
     "prior_thread_ref": { "type": "string", "maxLength": 200 },
     "allow_long": { "type": "boolean" },
     "allow_truncated_url": { "type": "boolean" },
-    "purpose": { "type": "string", "enum": ["inform", "ask", "review", "signoff"] },
-    "verbatim": { "type": "boolean" }
+    "purpose": { "type": "string", "enum": ["inform", "ask", "review", "signoff", "handoff"] },
+    "verbatim": { "type": "boolean" },
+    "intent": { "type": "object", "description": "{purpose,requested_action,disclosable_facts,refs[{id,title,url,missing_url_reason}],decision_evidence,audience_hint}" }
   },
   "required": ["channel", "target", "text", "idempotency_key"],
   "additionalProperties": false

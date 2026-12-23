@@ -1,5 +1,19 @@
 # Lessons: hub / node and networking
 
+## A write to a long-closed to-do must name it (#39374)
+
+The superseded cutoffs (`server/internal/assistant/fleetstate/cutoff_index.go`) are kept between changes of the to-do
+book. After a change they read again only the to-dos that are open, closed within seven days, or named by a write since.
+What an older closed to-do adds is kept until a write names it.
+
+- Moving the book's generation is enough for a change the cutoffs do not read, such as a title or a stage.
+- A write that changes a to-do's Agent links, or closes, reopens, adds or removes it, goes through `indexTodoLocked`,
+  `touched(id)` or `unlockMutated(id)` with the book locked. Without ids, the next read walks the whole book once: that
+  is safe, and it is the old cost.
+- Leaving old to-dos out of the walk without keeping what they add is wrong. An old session's stale wait would then ask
+  for the owner again.
+- `TestCutoffsFollowWritersOfALongClosedTodo` runs the writers against a whole walk. Add a new writer there.
+
 ## Metered totals and confirmed attribution need separate checkpoints (#38369)
 
 A provenance lookup failure is missing evidence, not proof of an unknown or manual owner. Advancing persisted

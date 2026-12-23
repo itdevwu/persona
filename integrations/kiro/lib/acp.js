@@ -18,8 +18,11 @@ export function launch(bin, args) {
 // are rediscovered after a restart.
 export const ACP_ARGS = Object.freeze(['acp', '--agent-engine', 'v2'])
 
-export function acpArgs(effort) {
-  return effort ? [...ACP_ARGS, '--effort', effort] : ACP_ARGS
+// `--agent` picks the agent (ACP mode) a session starts or loads on; Kiro reads agent configs once
+// per process, so a supervised conversation's worker is started on its own policy agent.
+export function acpArgs(effort, agent) {
+  if (!effort && !agent) return ACP_ARGS
+  return [...ACP_ARGS, ...(agent ? ['--agent', agent] : []), ...(effort ? ['--effort', effort] : [])]
 }
 
 export class KiroAcp {

@@ -89,7 +89,7 @@ func (s *Service) memoryDreams() *memorydream.Component {
 		HoldDeletes:      s.conversationGuard.HoldRead,
 		InboxConfigFresh: s.inboxConfigFresh,
 		IsAssistantRow:   s.isAssistantRow,
-		JustMeNow:        s.justMeNow,
+		JustMeNow:        s.meetingHooks().JustMeNow,
 		KBWriteAllowed:   s.memoryDreamStyleKBWriteAllowed,
 		Knowledge:        func() *knowledge.Component { return s.knowledge },
 		LogicalIndex: func() (map[[2]string]*db.LogicalConversation, error) {

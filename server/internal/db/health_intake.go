@@ -83,11 +83,19 @@ func (d *DB) HealthIntakeRange(ctx context.Context, from, until time.Time) ([]He
 // HealthIntakeChanges lists the latest state of each changed row after a cursor, including tombstones.
 // An add followed by an undo before reading is returned as one tombstone, at its newer sequence.
 func (d *DB) HealthIntakeChanges(ctx context.Context, after int64, limit int) ([]HealthIntakeRow, error) {
-	return d.healthIntakeRows(ctx, `SELECT `+healthIntakeColumns+` FROM health_intake WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
+	return healthIntakeChanges(ctx, d.pool, after, limit)
+}
+
+func healthIntakeChanges(ctx context.Context, q rowQuerier, after int64, limit int) ([]HealthIntakeRow, error) {
+	return healthIntakeRows(ctx, q, `SELECT `+healthIntakeColumns+` FROM health_intake WHERE seq > $1 ORDER BY seq LIMIT $2`, after, limit)
 }
 
 func (d *DB) healthIntakeRows(ctx context.Context, query string, args ...any) ([]HealthIntakeRow, error) {
-	rows, err := d.pool.Query(ctx, query, args...)
+	return healthIntakeRows(ctx, d.pool, query, args...)
+}
+
+func healthIntakeRows(ctx context.Context, q rowQuerier, query string, args ...any) ([]HealthIntakeRow, error) {
+	rows, err := q.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

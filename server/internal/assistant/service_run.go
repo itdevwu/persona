@@ -78,7 +78,8 @@ func (s *Service) Run(ctx context.Context) {
 	go s.historyLoop(ctx)         // durable assistant history, on by default
 	go s.machineHandoffsLoop(ctx)
 	go s.interactiveTurnsLoop(ctx) // accepted app starts and Inbox handoffs
-	if s.healthOn() {
+	go s.keptMessages().Loop(ctx)  // the owner's messages that could not go in (assistant/undelivered)
+	if s.legacyHealthOn() {
 		go s.healthTell().Loop(ctx)
 	}
 	go s.schedule().FailureNoticeLoop(ctx) // retrying scheduled failure/recovery notices (schedule_failure_notices.go)

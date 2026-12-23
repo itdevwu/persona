@@ -114,7 +114,7 @@ func (s *Service) mainKBEntityStyleLines(ctx context.Context, machine, session, 
 	if s == nil || ctx.Err() != nil {
 		return nil
 	}
-	if s.justMeNow(machine, session) || s.sessionSpacePolicyBlocked(ctx, machine, session) || s.outwardReader(ctx, machine, session) {
+	if s.meetingHooks().JustMeNow(machine, session) || s.sessionSpacePolicyBlocked(ctx, machine, session) || s.outwardReader(ctx, machine, session) {
 		return nil
 	}
 	lookupCtx, cancel := context.WithTimeout(ctx, memoryMainKBStyleTimeLimit)
@@ -346,7 +346,7 @@ func (s *Service) checkDreamStyleOriginBlocked(
 			return false
 		}
 		seenMachines[mid] = true
-		if s.justMeNow(mid, session) {
+		if s.meetingHooks().JustMeNow(mid, session) {
 			return true
 		}
 		if c, ok := s.session(ctx, mid, session); ok {

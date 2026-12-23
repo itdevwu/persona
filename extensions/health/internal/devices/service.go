@@ -264,6 +264,20 @@ func (d *Devices) prepareRead(ctx context.Context, q Query) (Query, Device, erro
 		if state := device.Availability(); !state.Ready() {
 			return Query{}, Device{}, &UnavailableError{DeviceID: target, Availability: state}
 		}
+		if len(normalized.Types) > 0 && len(device.Types) > 0 {
+			for _, requested := range normalized.Types {
+				supported := false
+				for _, capability := range device.Types {
+					if capability.Type == requested && capability.Read {
+						supported = true
+						break
+					}
+				}
+				if !supported {
+					return Query{}, Device{}, &UnavailableError{DeviceID: target, Availability: AvailabilityPermissionRequired}
+				}
+			}
+		}
 		normalized.DeviceID = target
 		return normalized, device, nil
 	}
@@ -281,7 +295,12 @@ func finishPage[T any](page Page[T], q Query, now time.Time) Page[T] {
 	page.Version = ProtocolVersion
 	page.DeviceID = q.DeviceID
 	page.Availability = AvailabilityReady
-	page.Start, page.End = q.Start, q.End
+	if page.Start.IsZero() {
+		page.Start = q.Start
+	}
+	if page.End.IsZero() {
+		page.End = q.End
+	}
 	if page.SnapshotAt.IsZero() {
 		page.SnapshotAt = now
 	}

@@ -17,10 +17,6 @@ import (
 
 var usageWindowsMaxAge = orchestrator.MaxAge
 
-func validUsageSampleTime(sample, now time.Time) bool {
-	return orchestrator.SampleValid(sample, now)
-}
-
 func (n *Node) usageWindowsStore() *orchestrator.Store {
 	st := orchestrator.NewStore(n.dir)
 	// Keep the historical mkdir-then-atomic-write sequence and root writer.

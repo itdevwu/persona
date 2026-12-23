@@ -190,6 +190,25 @@
         }
       }
     },
+    "OwnerAskLink": {
+      "description": "One validated external http(s) link attached to an owner ask.",
+      "type": "object",
+      "required": ["label", "url"],
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "Human-readable label for the link."
+        },
+        "url": {
+          "type": "string",
+          "description": "Validated http(s) URL."
+        },
+        "kind": {
+          "type": "string",
+          "description": "Optional link kind (preview, recording, report, dashboard, diff)."
+        }
+      }
+    },
     "OwnerAsk": {
       "description": "One ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs' (home run), with how risky answering it is and what a push about it may offer on the lock screen. Its state (answered, held for Undo) comes with answering in place.",
       "type": "object",
@@ -233,6 +252,15 @@
           "maxItems": 4,
           "items": {"$ref": "#/$defs/OwnerAskOption"},
           "description": "A decision's options, the recommended one first; absent when the ask has none."
+        },
+        "link": {
+          "type": "string",
+          "description": "Validated external http(s) link for this ask, excluding self to-do links; absent when none."
+        },
+        "links": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/OwnerAskLink"},
+          "description": "Validated external http(s) links for this ask; absent when none."
         },
         "can_wait": {
           "type": "boolean",
@@ -638,6 +666,10 @@
           "maxItems": 4,
           "items": {"type": "string"},
           "description": "The decision's option labels, whole, the recommended first; only with lockscreen answer, and with aps.mutable-content so the app's notification service extension can offer them. The hub drops both rather than cut the alert under 500 characters when the push would not fit otherwise, never the category, lockscreen or ask."
+        },
+        "link": {
+          "type": "string",
+          "description": "Validated external http(s) link for the decision, excluding self to-do links; absent when none or redacted."
         }
       }
     },

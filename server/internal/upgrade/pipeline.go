@@ -47,6 +47,10 @@ func (r Registry) CheckStartup(policy db.CompatibilityPolicy, release HubPolicy,
 	if !ledger.Fresh() && target != startupTarget(live, from) {
 		return db.ErrMigrationPrerequisite
 	}
+	if policy.Track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(ledger.Receipts(policy.Track)) {
+		policy = db.HealthAuthorityCompatibility(policy)
+		return checkWriteWindow(policy, live, ledger.ClassifyAt)
+	}
 	if target-live > 1 {
 		_, err := r.ResolveMigrationRange(policy, from, ledger)
 		return err
@@ -68,6 +72,12 @@ func (r Registry) checkCandidateStartup(policy db.CompatibilityPolicy, from, tar
 	receipts := make([]db.MigrationReceipt, len(ledger.Receipts))
 	for i, receipt := range ledger.Receipts {
 		receipts[i] = db.MigrationReceipt{Track: policy.Track, Generation: receipt.Generation, UnitID: receipt.Unit}
+	}
+	if policy.Track == db.ManagerMigrationTrack() && db.HealthAuthorityClaimedReceipts(receipts) {
+		// Health CLAIMED is an owner-confirmed terminal transition, not a pending installer unit. Check ordinary
+		// milestones and the exact known receipt set, but do not require a registered generation-2->3 upgrade step.
+		policy = db.HealthAuthorityCompatibility(policy)
+		return checkWriteWindow(policy, live, ledger.ClassifyAt)
 	}
 	_, err := r.resolveMigrationRange(policy, from, live, ledger.Fresh, receipts, ledger.ClassifyAt)
 	return err

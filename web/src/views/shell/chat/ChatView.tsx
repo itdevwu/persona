@@ -825,6 +825,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const shownManager = useShownManager();
   const skillManager = useStore((s) => session?.manager ?? assistantManager ?? s.machines.find((m) => m.id === mid)?.manager) ?? shownManager;
   const collaborationRoles = collaborationRolesEnabled(assistantInfo, skillManager);
+  const taskFeed = useFeed((s) => (assistant ? (s.feeds[sid] ?? NO_FEED) : NO_FEED));
+  const decisionPlans = useFeed((s) => assistant ? s.plans : undefined);
+  const decisionSlots = useFeed((s) => assistant ? s.taskCards[sid] : undefined);
+  const routedDecisions = useStoreRows((s) => assistant && decisionPlans && s.interactions.length ? taskDecisionCards({
+    conversation: sid, conversationMachine: mid, main: s.assistant?.main, manager: skillManager, todos: s.todos, interactions: s.interactions,
+    lookup: taskSessionLookup(s), feed: taskFeed, plans: decisionPlans, cards: decisionSlots, includeHandoffs: true,
+  }) : []);
+  // A worker can still be folded under this conversation after its task moved to another supervisor.
+  const handedOff = useMemo(() => new Set(routedDecisions.filter((card) => card.handedOff).map((card) => card.interaction)), [routedDecisions]);
+  const allTaskDecisions = useMemo(() => routedDecisions.filter((card) => !card.handedOff), [routedDecisions]);
   // its own requests and those of the child sessions folded under it (#5120, including cross-machine children via
   // folded_under_machine_id): a child's are answered here, in the order they came, each saying which child asks; a
   // side session's chat (#7944) takes the cards of the rows that belong to it; main chat also surfaces user-facing cards
@@ -833,7 +843,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     (ix.machine_id === mid && (ix.session_id === sid || ix.folded_side === sid)) ||
     ((ix.folded_under_machine_id || ix.machine_id) === mid && ix.folded_under === sid) ||
     (isMain && !embedded && isBackgroundSupervisorInteraction(assistantInfo, ix, skillManager));
-  const interactions = useStore((s) => s.interactions.filter(ownCard));
+  const interactions = useStore((s) => s.interactions.filter(ownCard).filter((ix) => !handedOff.has(ix)));
   const answered = useStore((s) => Object.values(s.answered).filter((a) => ownCard(a.ix)));
   const delegated = useStore((s) => Object.values(s.delegated).filter((d) => ownCard(d.ix)));
   // the list as pushed: its updated_at and rev are what tell the page it fell behind (useTranscript)
@@ -981,7 +991,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const blockedRef = useRef<ReadinessGate["blocked"]>(undefined);
   const deliveryModeRef = useRef<FollowUpDeliveryMode>("send");
   const followUpOptionsRef = useRef<FollowUpDeliveryOptions>({
-    assistant: false, interject: false, backgroundEnded: false, heldBackground: false, cardWaits: false,
+    assistant: false, interject: undefined, backgroundEnded: false, heldBackground: false, cardWaits: false,
   });
   const [pending, setPending] = useState<Pending[]>(() => {
     const launch = Object.values(getState().launches).find((l) => l.phase === "ready" && l.machineId === mid && l.session?.session_id === sid);
@@ -3004,7 +3014,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     return send({ text: "/compact", images: [] });
   }, [send, sid]);
   // The assistant's tasks (docs/assistant/unified-entry.md): the conversation's feed, and the main one's "Today" card.
-  const taskFeed = useFeed((s) => (assistant ? (s.feeds[sid] ?? NO_FEED) : NO_FEED));
   const earlierFeed = useFeed((s) => live.beforeClear ? s.beforeClearFeeds[sid] ?? NO_FEED : NO_FEED);
   useEffect(() => {
     if (!assistant || !live.beforeClear) return;
@@ -3083,6 +3092,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     };
   }, [mid, sid, stopDone]);
   const interrupt = useCallback(async () => {
+    // An offline hub cannot take a stop. The composer's Stop and Esc hide already; this same gate stays inside the
+    // callback so a caller that outlived the connection (a ⋯ menu opened while online, a row kept from the last working
+    // state) never posts an interrupt to a hub that cannot receive it.
+    if (getState().conn === "offline") return;
     const current = getSession(mid, sid);
     if (stopInFlight.current || !current || !canInterruptAgentRow(current, true)) return;
     const seq = ++stopSeq.current;
@@ -3611,12 +3624,34 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const [autoFreshSection, setAutoFreshSection] = useState<AutoFreshSection>();
   const section = autoFreshSection?.scope === sectionScope ? autoFreshSection : undefined;
   const oldestSectionSeq = live.firstRead && !live.replacing ? (tr.hasMore ? firstLiveSeq : 0) : Infinity;
-  const [expandedSession, setExpandedSession] = useState<string>();
+  const [sessionFoldChoice, setSessionFoldChoice] = useState<{ key: string; mode: "expanded" | "collapsed" }>();
+  const uncoveredBoundaryRef = useRef<{ key: string; uncovered: boolean } | null>(null);
   const pendingCollapseScrollRef = useRef(false);
-  const foldKey = section?.manual && section.manual.afterSeq > 0 && oldestSectionSeq <= section.manual.afterSeq + 1
-    ? JSON.stringify([sectionScope, section.manual.ordinal]) : undefined;
-  const collapsed = Boolean(foldKey && foldKey !== expandedSession);
+  const activeBoundaryKey = section?.manual && section.manual.afterSeq > 0
+    ? JSON.stringify([sectionScope, section.manual.ordinal])
+    : undefined;
+  const settledOldestSeq = live.firstRead && !live.replacing && Number.isFinite(oldestSectionSeq)
+    ? oldestSectionSeq
+    : undefined;
+  const boundaryCovered = Boolean(
+    activeBoundaryKey && settledOldestSeq !== undefined && settledOldestSeq <= section!.manual!.afterSeq + 1,
+  );
+  const foldKey = boundaryCovered ? activeBoundaryKey : undefined;
+  // Distinguish initial landing (boundary already within the first loaded page -> collapse by default) from a long
+  // active segment whose boundary only enters the loaded range after the reader scrolls up to load earlier history
+  // (keep expanded automatically so newly paged history does not snap shut mid-scroll).
+  if (!activeBoundaryKey) {
+    uncoveredBoundaryRef.current = null;
+  } else if (settledOldestSeq !== undefined && uncoveredBoundaryRef.current?.key !== activeBoundaryKey) {
+    uncoveredBoundaryRef.current = { key: activeBoundaryKey, uncovered: !boundaryCovered };
+  }
+  const autoExpandedOnScroll = Boolean(
+    foldKey && uncoveredBoundaryRef.current?.key === foldKey && uncoveredBoundaryRef.current.uncovered,
+  );
+  const foldChoice = foldKey && sessionFoldChoice?.key === foldKey ? sessionFoldChoice.mode : undefined;
+  const collapsed = Boolean(foldKey && (foldChoice ? foldChoice === "collapsed" : !autoExpandedOnScroll));
   const earlierExpanded = Boolean(foldKey && !collapsed);
+  const earlierSegmentCount = section?.manual ? section.boundaries.indexOf(section.manual) + 1 : 0;
   const manualBoundaryRowKey = section?.manualBoundaryKey;
   const collapse = useCallback(() => {
     stopGlide();
@@ -3625,8 +3660,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     semanticAnchor.current = null;
     clearKeptPlace();
     pendingCollapseScrollRef.current = true;
-    setExpandedSession(undefined); // the pill goes with the section: its sync (a layout effect) hides it before paint
-  }, [stopGlide, clearKeptPlace]);
+    // the pill goes with the section: its sync (a layout effect) hides it before paint
+    setSessionFoldChoice(foldKey ? { key: foldKey, mode: "collapsed" } : undefined);
+  }, [stopGlide, clearKeptPlace, foldKey]);
   const assistantLines = useMemo(() => {
     if (!assistant || holdUnanchoredFeed) return NO_DISPLAY_LINES;
     const rows = displayLines(lines, quiet.timelineFeed, feedFrom);
@@ -4445,6 +4481,16 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     Boolean(assistant) && groupedAssistantLines.length === 0 &&
     quiet.activity.length > 0 && !tr.streaming && shownPending.length === 0 && visibleOutbox.length === 0;
 
+  // Right after opening a fresh segment, folding earlier history leaves only the divider line before turn 1.
+  // Show a calm inline status notice explaining the segment mode and reassuring the user that earlier messages stay above.
+  const hasActiveSegmentContent = groupedAssistantLines.some((row) => row.kind !== "auto_section" && row.kind !== "day");
+  const showFreshSessionEmptyNotice = Boolean(
+    assistant && section?.manual && !section.pending && collapsed && !hasActiveSegmentContent &&
+    !tr.loading && !live.replacing && !tr.error && !starting && !embedded && !viewingHistory &&
+    !reCtl?.tailRow && !tr.streaming && shownPending.length === 0 && visibleOutbox.length === 0 &&
+    keptUndelivered.length === 0 && !outgoing && !pendingReply,
+  );
+
   const readEarlierAfterPaint = useEffectEvent(() => {
     const deferred = firstPagePaint.current === "deferred";
     firstPagePaint.current = undefined;
@@ -4877,12 +4923,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   }, [interactions, elsewhere, embedded, isMain, assistantInfo, skillManager, mid, sid]);
   // A card belongs to the visible child pane, To Decide, or the stack. A task request must not appear in two places.
   const turnSplit = useMemo(() => (assistant ? splitTurnAsks(docked, mid, sid) : { turn: [], rest: docked }), [assistant, docked, mid, sid]);
-  const decisionPlans = useFeed((s) => assistant ? s.plans : undefined);
-  const decisionSlots = useFeed((s) => assistant ? s.taskCards[sid] : undefined);
-  const allTaskDecisions = useStoreRows((s) => assistant && decisionPlans && s.interactions.length ? taskDecisionCards({
-    conversation: sid, conversationMachine: mid, main: s.assistant?.main, manager: skillManager, todos: s.todos, interactions: s.interactions,
-    lookup: taskSessionLookup(s), feed: taskFeed, plans: decisionPlans, cards: decisionSlots,
-  }) : []);
   const taskDecisions = useMemo(() => allTaskDecisions.filter(({ interaction }) => !elsewhere(interaction)), [allTaskDecisions, elsewhere]);
   // Use the capsule row's existing height so Jump to Bottom cannot cover the last line or resize the viewport.
   const jumpByDecision = !jumpInDock && !takeover && !picker && !composerLockedByHistory && (turnSplit.turn.length > 0 || taskDecisions.length > 0);
@@ -4966,7 +5006,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       permissionMode: mainSetup.permission_mode,
     } : undefined);
   const followUpOptions: FollowUpDeliveryOptions = {
-    assistant: isAssistantMode, interject, backgroundEnded: !foreground, heldBackground: waitsForBackground, cardWaits,
+    assistant: isAssistantMode, interject: interjectAvailable ? interject : undefined,
+    backgroundEnded: !foreground, heldBackground: waitsForBackground, cardWaits,
     next: nextOptions, claudeVersion,
   };
   const deliveryMode = followUpDeliveryMode(session, followUpOptions);
@@ -5412,9 +5453,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             {sectionScope && <Suspense fallback={null}>
               <AutoFreshSegmentNotice mid={mid} sid={sid} manager={skillManager} scope={sectionScope} history={live.history}
                 tailSeq={tr.items.at(-1)?.seq ?? 0} onSection={setAutoFreshSection}
+                earlierCount={earlierSegmentCount}
                 expanded={foldKey ? !collapsed : undefined}
                 onToggleExpanded={() => {
-                  if (collapsed) setExpandedSession(foldKey);
+                  if (collapsed && foldKey) setSessionFoldChoice({ key: foldKey, mode: "expanded" });
                   else collapse();
                 }}
                 onCollapse={collapse}
@@ -5479,7 +5521,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
                 )}
               />
             )}
-            {!tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && !displayItems.some((it) => !it.withdrawn) && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
+            {!showFreshSessionEmptyNotice && !tr.loading && !tr.error && !starting && !embedded && !viewingHistory && !reCtl?.tailRow && !displayItems.some((it) => !it.withdrawn) && !tr.streaming && shownPending.length === 0 && outbox.length === 0 && (!assistant || feed.length === 0) && (
               <LazyChatEmptyState
                 assistant={assistant}
                 personaName={persona.name}
@@ -5632,6 +5674,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
             </ChatContext.Provider>
             </LatestMessageTime.Provider>
             </LiveClockContext.Provider>
+            {showFreshSessionEmptyNotice && section?.renderEmptyNotice(section, Boolean(isDirectionLeader))}
             {/* what is on its way, and failed messages with nothing sent after them, in the order they were written */}
             {!detached && !viewingHistory && [...shownPending.map((p) => ({ at: p.at, el: (
               <div key={p.id} className="flex flex-col gap-3">
@@ -6365,7 +6408,10 @@ export const Header = memo(function Header({
     groupPlacement && groupPlacement.visibility !== "hidden" ? menu.anchor : null,
     menu.close,
   );
-  const allowed = session ? sessionMenuActions(session) : [];
+  // An offline hub cannot take a stop: the ⋯ Interrupt row hides with the composer's Stop, so a row kept from the last
+  // working state never offers an action that would post to an unreachable hub (ChatView interrupt gates it again).
+  const connOffline = useStore((s) => s.conn === "offline");
+  const allowed = (session ? sessionMenuActions(session) : []).filter((action) => !(connOffline && action === "stop"));
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../../lib/attach-live").then((m) => m.attachLive(session));
   const manualRead = useManualRead();

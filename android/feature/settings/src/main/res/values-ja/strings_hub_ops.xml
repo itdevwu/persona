@@ -153,6 +153,7 @@
     <string name="settings_hub_ops_backup_purpose_agy_proxy">ノードローカルの Antigravity ブリッジ接続先情報です。</string>
     <string name="settings_hub_ops_backup_purpose_agy_hooks_opt_out">Antigravity フックをインストールしないローカル設定です。</string>
     <string name="settings_hub_ops_backup_purpose_cursor_hooks_opt_out">Cursor CLI フックをインストールしないローカル設定です。</string>
+    <string name="settings_hub_ops_backup_purpose_cursor_usage_opt_out">Cursor CLIの利用枠チェックをスキップするローカル設定です。</string>
     <string name="settings_hub_ops_backup_purpose_traex_runtime">ノードのローカル TraeX ランタイムが所有するファイルです。</string>
     <string name="settings_hub_ops_backup_purpose_mail_downloads">ノードへダウンロードされたメール添付ファイルは再取得できます。</string>
     <string name="settings_hub_ops_backup_purpose_browser_downloads">ブラウザーツールでノードへダウンロードされたファイルです。</string>

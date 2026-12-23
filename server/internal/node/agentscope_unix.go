@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"sync"
 	"time"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // probeAgentScope looks once whether Agent scopes can be made here (agentscope.go): Linux, a reachable systemd user
@@ -36,5 +38,5 @@ func systemdVersionOf() int {
 	if err != nil {
 		return 0
 	}
-	return parseSystemdVersion(string(out))
+	return nodekit.ParseSystemdVersion(string(out))
 }

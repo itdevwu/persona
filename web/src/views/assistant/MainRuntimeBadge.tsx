@@ -157,7 +157,7 @@ export function RuntimeStatusPill({ summary, inline }: { summary: string; inline
         type="button"
         data-main-runtime
         className={inline
-          ? "inline-flex min-w-0 max-w-full items-center rounded-full bg-field px-2 py-0.5 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline focus-visible:outline-accent @max-[460px]:px-1.5"
+          ? "touch-hit inline-flex min-w-0 max-w-full items-center rounded-full bg-field px-2 py-0.5 text-label font-medium text-ink-2 transition-colors hover:bg-hover hover:text-ink focus-visible:outline focus-visible:outline-accent @max-[460px]:px-1.5"
           : "min-w-0 max-w-full rounded-control px-2 py-1 text-xs text-ink-2 hover:bg-hover focus-visible:outline focus-visible:outline-accent"}
         aria-label={summary}
         aria-expanded={expanded}

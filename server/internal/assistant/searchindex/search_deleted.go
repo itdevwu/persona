@@ -23,7 +23,7 @@ func (c *Component) dropSearchIndex(ctx context.Context, st searchStore, machine
 	c.search.mu.Lock()
 	delete(c.search.cursors, k)
 	delete(c.search.prefix, k)
-	delete(c.search.verify, k)
+	c.search.deleteVerifyLocked(k)
 	delete(c.search.readRev, k)
 	delete(c.search.missingRev, k)
 	delete(c.search.readAt, k)

@@ -191,3 +191,110 @@ func TestNewSegmentReplayAfterActivation(t *testing.T) {
 		t.Fatalf("replayed rotation changed the conversation: %+v, %v", c, err)
 	}
 }
+
+func TestNewSegmentReplacesIdleActiveSegment(t *testing.T) {
+	ctx := t.Context()
+	store, _, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+	hub := newHandoffTestHub()
+	hub.sessions[[2]string{"server", "chat"}] = proto.Session{
+		MachineID: "server", SessionID: "chat", Assistant: true, Agent: "codex", Launcher: "codex", Status: proto.StatusIdle,
+	}
+	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}})
+	post := func(body string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations/chat/new-segment", strings.NewReader(body)))
+		return w
+	}
+	getSegments := func() (int, struct {
+		Epoch  int64 `json:"epoch"`
+		Switch *struct {
+			OperationID string `json:"operation_id"`
+			Phase       string `json:"phase"`
+			Replaceable *bool  `json:"replaceable"`
+			Carry       string `json:"carry"`
+		} `json:"switch"`
+	}) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/assistant/conversations/chat/segments?machine_id=server", nil))
+		var out struct {
+			Epoch  int64 `json:"epoch"`
+			Switch *struct {
+				OperationID string `json:"operation_id"`
+				Phase       string `json:"phase"`
+				Replaceable *bool  `json:"replaceable"`
+				Carry       string `json:"carry"`
+			} `json:"switch"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("decode segments (%d %s): %v", w.Code, w.Body, err)
+		}
+		return w.Code, out
+	}
+
+	// Start and activate a zero-turn "none" fresh segment (epoch 1 -> 2).
+	if w := post(`{"operation_id":"rotate-1","expected_epoch":1,"machine_id":"server","carry":"none"}`); w.Code != http.StatusOK {
+		t.Fatalf("initial rotate: %d %s", w.Code, w.Body)
+	}
+	op1, err := store.ConversationSwitch(ctx, "server", "chat", "rotate-1")
+	if err != nil || op1 == nil {
+		t.Fatalf("op1: %+v %v", op1, err)
+	}
+	req1 := decodeSwitchReq(t, *op1)
+	seg2 := logwire.Segment{ID: "second", MachineID: "server", SessionID: "target-2", Engine: "codex", Launcher: req1.Launcher, PermissionMode: "default"}
+	if err := store.PrepareConversationSegment(ctx, "server", "chat", "rotate-1", seg2, db.SegmentRoute{Runtime: req1.Runtime, Channel: req1.Channel}, 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ActivateConversationSegment(ctx, "server", "chat", "rotate-1", 1); err != nil {
+		t.Fatal(err)
+	}
+
+	code, view := getSegments()
+	if code != http.StatusOK || view.Epoch != 2 || view.Switch == nil ||
+		view.Switch.OperationID != "rotate-1" || view.Switch.Phase != "active" ||
+		view.Switch.Replaceable == nil || !*view.Switch.Replaceable || view.Switch.Carry != "none" {
+		t.Fatalf("expected replaceable active 'none' switch at epoch 2, got %d %+v", code, view)
+	}
+
+	// Change carry mode on the idle zero-turn active segment via ReplaceIdleOperation.
+	w := post(`{"operation_id":"rotate-2","expected_epoch":2,"machine_id":"server","carry":"reference"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("expected idle active replacement to succeed, got %d %s", w.Code, w.Body)
+	}
+	got1, err := store.ConversationSwitch(ctx, "server", "chat", "rotate-1")
+	if err != nil || got1 == nil || got1.Phase != "accepted" {
+		t.Fatalf("expected rotate-1 to settle as accepted, got %+v %v", got1, err)
+	}
+	got2, err := store.ConversationSwitch(ctx, "server", "chat", "rotate-2")
+	if err != nil || got2 == nil || got2.Phase != "preparing" {
+		t.Fatalf("expected rotate-2 preparing, got %+v %v", got2, err)
+	}
+	if req2 := decodeSwitchReq(t, *got2); req2.Carry != assistantwire.SegmentCarryReference {
+		t.Fatalf("expected rotate-2 carry reference, got %q", req2.Carry)
+	}
+
+	// Activate segment 3, then mark it dispatched: GET /segments must report replaceable=false and POST must refuse.
+	req2 := decodeSwitchReq(t, *got2)
+	seg3 := logwire.Segment{ID: "third", MachineID: "server", SessionID: "target-3", Engine: "codex", Launcher: req2.Launcher, PermissionMode: "default"}
+	if err := store.PrepareConversationSegment(ctx, "server", "chat", "rotate-2", seg3, db.SegmentRoute{Runtime: req2.Runtime, Channel: req2.Channel}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ActivateConversationSegment(ctx, "server", "chat", "rotate-2", 2); err != nil {
+		t.Fatal(err)
+	}
+	code, view = getSegments()
+	if code != http.StatusOK || view.Epoch != 3 || view.Switch == nil ||
+		view.Switch.Replaceable == nil || !*view.Switch.Replaceable || view.Switch.Carry != "reference" {
+		t.Fatalf("expected replaceable active 'reference' switch at epoch 3, got %d %+v", code, view)
+	}
+	if err := store.MarkConversationSegmentDispatched(ctx, "server", "chat", "third"); err != nil {
+		t.Fatal(err)
+	}
+	code, view = getSegments()
+	if code != http.StatusOK || view.Switch == nil || view.Switch.Replaceable == nil || *view.Switch.Replaceable {
+		t.Fatalf("expected dispatched active switch to report replaceable=false, got %d %+v", code, view)
+	}
+	if w := post(`{"operation_id":"rotate-3","expected_epoch":3,"machine_id":"server","carry":"none"}`); w.Code < 400 || !strings.Contains(w.Body.String(), assistantwire.CodeConversationBusy) {
+		t.Fatalf("expected dispatched active switch to refuse replacement as busy, got %d %s", w.Code, w.Body)
+	}
+}

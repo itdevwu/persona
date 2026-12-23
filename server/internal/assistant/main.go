@@ -496,8 +496,8 @@ func run(ctx context.Context, build update.Build, o runOptions) error {
 		Lang:         func() i18n.Lang { return svc.lang(context.Background()) },
 		Timezone:     svc.userTZ,
 		OnSendFact:   svc.approvalDurable().NotifySentRow,
-		DRQuarantine: bh.drQuarantined,
-		Pages:        pages, LegacyUIPlaces: legacyUIPlacementFeed, PublicURL: func() string { return svc.hello(context.Background()).PublicURL }}, bh, svc)
+		DRQuarantine: bh.drQuarantined, RestartManager: stopForRestart,
+		Pages: pages, LegacyUIPlaces: legacyUIPlacementFeed, PublicURL: func() string { return svc.hello(context.Background()).PublicURL }}, bh, svc)
 	bh.opts.Extensions = ext.SocketRelay(extmgr.Options{DialRelay: dialRelay, AssistantSocket: svc.ServeSocket, Logf: logf})
 	if ext != nil {
 		svc.SetExtensions(ext)

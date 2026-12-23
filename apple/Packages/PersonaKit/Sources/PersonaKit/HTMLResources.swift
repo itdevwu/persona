@@ -77,9 +77,10 @@ public nonisolated enum HTMLResources {
         }
     }
 
-    /// The page with its files beside it read in; `dir` is the page's folder on the machine. `scope`: only the files it
-    /// allows are read (scripts and network both on); nil reads any file beside the page, as with either switch off.
-    public static func inline(_ html: String, dir: String, scope: HTMLReadScope? = nil, fetch: @escaping Fetch) async -> Result {
+    /// The page with its files beside it read in; `dir` is the page's folder on the machine, and when it is nil or no
+    /// computer's absolute path nothing beside the page is read. `scope`: only the files it allows are read (scripts
+    /// and network both on); nil reads any file beside the page, as with either switch off.
+    public static func inline(_ html: String, dir: String?, scope: HTMLReadScope? = nil, fetch: @escaping Fetch) async -> Result {
         let reader = Reader(fetch: fetch, scope: scope)
         let dir = HTMLReadScope.normalize(dir) // as its computer writes it; nil: nothing beside the page is read
         var out = html

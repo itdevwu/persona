@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
@@ -127,6 +128,68 @@ func TestComputeDefaultItemsLegacyRule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := ComputeDefaultItems(tc.settings, tc.entries, tc.pend); !equalIDs(got, tc.want) {
 				t.Fatalf("got %v want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestLegacyInvalidSettingsFallBackToDefaults(t *testing.T) {
+	now := time.Date(2026, 12, 20, 1, 0, 0, 0, time.UTC)
+	entries, err := json.Marshal([]LegacyEntry{{
+		ID: "11111111-1111-5111-8111-111111111111", Kind: "water",
+		Amount: json.RawMessage(`250.0`), At: now, CreatedAt: now, Seq: 7,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name     string
+		settings string
+		last     bool
+	}{
+		// The frozen envelope itself contains an unfinished settings value.
+		{"syntax error", `{"water":`, false},
+		{"syntax error as last member", `{"water":`, true},
+		// The setting was stored as a JSON string whose contents are not JSON.
+		{"encoded malformed JSON", `"{\"water\":"`, false},
+		{"wrong field type", `{"water":{"goal_ml":"2200"}}`, false},
+		{"wrong shape", `[]`, false},
+		{"semantic validation", `{"water":{"goal_ml":100}}`, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Items follows settings so the recovery path must not discard the
+			// rest of the frozen Intake domain, except in the explicit
+			// last-member variant.
+			var raw []byte
+			if tc.last {
+				raw = []byte(fmt.Sprintf(`{"entries":%s,"settings":%s}`, entries, tc.settings))
+			} else {
+				raw = []byte(fmt.Sprintf(
+					`{"entries":%s,"settings":%s,"items":{"items":["water"],"revision":1}}`,
+					entries, tc.settings))
+			}
+			result, err := ConvertLegacy(raw)
+			if err != nil {
+				t.Fatalf("invalid health.intake setting aborted migration: %v", err)
+			}
+			if result.Counts[recordCollectionEntries] != 1 {
+				t.Fatalf("entries migrated = %d, want 1", result.Counts[recordCollectionEntries])
+			}
+			byKey := opsByKey(result.Ops)
+			settings := decodeRecord[Settings](t, byKey[recordStateSettings])
+			if settings != DefaultSettings() {
+				t.Fatalf("settings = %+v, want defaults %+v", settings, DefaultSettings())
+			}
+			if !tc.last {
+				if _, ok := byKey[recordStateItems]; !ok {
+					t.Fatal("health.items was not migrated after invalid settings")
+				}
+			}
+			marker := decodeRecord[legacyDefaultsDTO](t, byKey[legacyDefaultsKey])
+			want := []ItemID{ItemWater, ItemProtein, ItemActivity, ItemTrends}
+			if !equalIDs(marker.Items, want) {
+				t.Fatalf("default items = %v, want %v", marker.Items, want)
 			}
 		})
 	}

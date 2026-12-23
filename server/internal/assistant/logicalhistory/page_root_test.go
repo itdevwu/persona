@@ -17,7 +17,38 @@ import (
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
+
+func TestFullItemRetiredSegmentNotFound(t *testing.T) {
+	conv := &db.LogicalConversation{Segments: []logwire.Segment{
+		{ID: "two", Ordinal: 2, State: "retired", SessionID: "old", SourceHistory: "h2", FrozenEnd: new(5)},
+		{ID: "three", Ordinal: 3, State: "active", SessionID: "current"},
+	}}
+	base := platformtest.NewBase(t)
+	base.SetStore(&struct {
+		*platformtest.MemStore
+		inputStore
+	}{base.MemStore(), inputStore{conv: conv}})
+	f := newFakeHub()
+	c := New(pageHost{fakeHost{base}, f}, nil)
+	f.answerNode(DeviceSessionItems, func(_ string, _ json.RawMessage) (any, error) {
+		return durablehistory.Page{History: "h2"}, nil
+	})
+	f.answerNode("session.item", func(_ string, raw json.RawMessage) (any, error) {
+		var p durablehistory.Params
+		if json.Unmarshal(raw, &p) != nil || p.SessionID != "old" || p.ItemID != "5#media0" {
+			t.Fatalf("unexpected item lookup: %s", raw)
+		}
+		return nil, &rpc.Error{Code: proto.CodeNotFound, Message: "item not found"}
+	})
+	for _, method := range []string{"session.item", "session.image"} {
+		raw, err := c.FullItem(t.Context(), conv, method, durablehistory.Params{ItemID: "segment:two:5#media0"})
+		if raw != nil || rpcCode(err) != proto.CodeNotFound {
+			t.Fatalf("%s returned %s, %v", method, raw, err)
+		}
+	}
+}
 
 func TestLogicalHistoryPageForwardCatchUpAndFromSeqContract(t *testing.T) {
 	f := newFakeHub().withMachine()

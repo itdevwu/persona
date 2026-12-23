@@ -69,6 +69,8 @@
   "decision_title": "判断：{task}",
   "verdict_recommend": "おすすめ：{option}",
   "verdict_link": "**根拠**：{link}",
+  "decision_push_link": "リンク：{url}",
+  "decision_push_link_labeled": "{label}：{url}",
   "verdict_ack": "了解",
   "verdict_acked": "了解しました",
   "verdict_take": "おすすめで進める",

@@ -51,6 +51,7 @@ import { CriterionLine } from "../assistant/CriterionLine";
 import { TaskGlanceCard } from "../assistant/TaskGlance";
 import RolePipelineUpgradeDialog from "../assistant/RolePipelineUpgradeDialog";
 import { FindingDropScope } from "../assistant/FindingDropScope";
+import { EvidenceLinks } from "../assistant/EvidenceLink";
 import { ExecutionPermission, primaryExecutionOption, useExecutionChoice } from "../assistant/ExecutionPermission";
 import { DecisionLaterNotice, useDecisionLater } from "../../features/tasks/DecisionLater";
 import { Button, cx, Dialog, IconButton, Loading, Menu, Pill, toast, useMenu, useNow } from "../../ui/atoms";
@@ -2467,6 +2468,11 @@ export function TaskDetailView({
                 {visibleAsk && (
                   <>
                     <p className="text-sm font-medium text-ink [overflow-wrap:anywhere]">{visibleAsk.verdict}</p>
+                    {(visibleAsk.link || visibleAsk.links?.length) && (
+                      <div data-task-ask-links className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                        <EvidenceLinks ask={visibleAsk} todoId={task.id} verification={!visibleAsk.outcome} chip="surface" />
+                      </div>
+                    )}
 
                     {kept ? (
                       <div data-ask-kept className="flex flex-col gap-2">

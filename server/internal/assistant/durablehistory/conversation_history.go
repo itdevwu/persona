@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
 	"github.com/nwverse/persona/server/internal/assistant/devicelist"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/reqbody"
@@ -64,6 +65,7 @@ type conversationHistoryBook struct {
 	mu               sync.Mutex
 	now              func() time.Time
 	wake             chan struct{}
+	wakeDiff         conversationhistory.SessionWakeTracker
 	changes, checked map[searchKey]uint64
 	probed           map[searchKey]time.Time
 	retry            map[searchKey]historyRetry
@@ -1490,6 +1492,62 @@ func (c *Component) Wake() {
 	}
 }
 
+func historyWakeCandidate(c proto.Session) bool {
+	return c.SessionID != "" && !c.IsDeleted() && c.PaneID == ""
+}
+
+// ObserveSessions wakes the history loop only when machine's listed conversations changed in membership,
+// revision, tail update time, archive/assistant/offline/logical state, or a turn ended.
+func (c *Component) ObserveSessions(machine string, list []proto.Session) bool {
+	if !c.history.wakeDiff.Observe(machine, list, historyWakeCandidate) {
+		return false
+	}
+	c.Wake()
+	return true
+}
+
+// ForgetMachine drops a formally removed machine's wake-diff snapshot.
+func (c *Component) ForgetMachine(machine string) {
+	c.history.wakeDiff.Forget(machine)
+}
+
+// pruneRemovedWakeMachines drops wake-diff snapshots for machines absent from a complete hub device
+// inventory (devices, their physical aliases, and others), retaining snapshots for ordinary offline
+// machines and whenever the inventory is incomplete or unavailable.
+func (s *Component) pruneRemovedWakeMachines(ctx context.Context) {
+	if !s.history.wakeDiff.HasMachines() {
+		return
+	}
+	callCtx, cancel := context.WithTimeout(ctx, historyDurableReadTimeout)
+	defer cancel()
+	var res struct {
+		Devices  []assistantwire.Device `json:"devices"`
+		Complete bool                   `json:"complete"`
+		Others   []string               `json:"others"`
+	}
+	if err := s.host.Call(callCtx, assistantwire.DeviceAll, assistantwire.DeviceDevicesList, map[string]any{}, &res); err != nil || !res.Complete {
+		return
+	}
+	known := make(map[string]bool, len(res.Devices)+len(res.Others))
+	for _, d := range res.Devices {
+		if d.ID == "" {
+			continue
+		}
+		known[d.ID] = true
+		for _, alias := range s.host.PhysicalAliases(d.ID) {
+			if alias != "" {
+				known[alias] = true
+			}
+		}
+	}
+	for _, id := range res.Others {
+		if id != "" {
+			known[id] = true
+		}
+	}
+	s.history.wakeDiff.RetainMachines(func(machine string) bool { return known[machine] })
+}
+
 // Wakes is the channel Wake signals; nil before the first Wake.
 func (c *Component) Wakes() <-chan struct{} {
 	c.history.mu.Lock()
@@ -1530,6 +1588,9 @@ func (c *Component) Signal(machine, event string, raw json.RawMessage) {
 	default:
 		return
 	}
+	if len(keys) == 0 {
+		return
+	}
 	expanded := make([]searchKey, 0, len(keys))
 	for _, k := range keys {
 		for _, alias := range c.host.PhysicalAliases(k.machine) {
@@ -1558,6 +1619,7 @@ func (s *Component) Sweep(ctx context.Context, st PageStore) {
 	}
 	shadowed := s.host.Shadows(ctx)
 	quiet := quietBudget{reads: quietReadsPerSweep, checks: quietChecksPerSweep}
+	s.pruneRemovedWakeMachines(ctx)
 	for _, machine := range s.host.DeviceList(ctx) {
 		if !machine.Online && !machine.Reachable {
 			continue

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	sdkmail "github.com/nwverse/persona/sdk/go/mailwire"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/buswire"
@@ -183,6 +184,7 @@ type hubExtension struct {
 	// recordingCaptureToken is the current run's shared credential injected only into trusted declared recording API
 	// requests after the caller's Authorization header has been removed. Generic page traffic never receives it.
 	recordingCaptureToken atomic.Pointer[string]
+	recordingRunID        atomic.Pointer[string]
 
 	pending bool         // made before the plugins start (newExtensions): startExtensions runs it
 	proc    *host.Proc   // nil while it does not run (disabled, needs setup, incompatible, nothing to run)
@@ -236,6 +238,7 @@ func (p *hubExtension) stopGeneration(gen uint64) bool {
 	}
 	p.closeIdle()
 	p.recordingCaptureToken.Store(nil)
+	p.recordingRunID.Store(nil)
 	return true
 }
 
@@ -718,6 +721,8 @@ func (h *Manager) attachExtensions(ctx context.Context) {
 		// Without every extension read, the computers' Agents would lose the skills of those that were not: none are
 		// sent until the manager starts again (agent_skills.go).
 		ps.agentSkillsState.hold()
+	} else {
+		h.prepareRecordingCandidateTrial(ctx, reg)
 	}
 	h.fixMachineSettings(ctx, reg) // machine names typed into settings become ids (extension_machines.go)
 	ps.mu.Lock()
@@ -1121,9 +1126,30 @@ func (ps *extensions) reconcileRuntime(ctx context.Context, id string, rollbackF
 	return ps.applyRuntime(ctx, id, rollbackFrom)
 }
 
-// recordingRuntimeEnabled applies the temporary C5b writer seal even when the stored row says enabled.
+// recordingRuntimeEnabled applies the default legacy seal even when the stored row says enabled.
 func recordingRuntimeEnabled(id string, storedEnabled bool) bool {
-	return storedEnabled && id != recordingExtensionID
+	return recordingRuntimeEnabledFor(id, storedEnabled, false)
+}
+
+func recordingRuntimeEnabledFor(id string, storedEnabled, candidateSelected bool) bool {
+	if id == recordingExtensionID && !candidateSelected {
+		return false
+	}
+	return storedEnabled
+}
+
+func (h *Manager) recordingCandidateSelected() bool {
+	if h == nil || h.opts.RecordingRuntime == nil {
+		return false
+	}
+	runtime := h.opts.RecordingRuntime
+	return runtime.Enabled() && runtime.SelectionError() == nil && runtime.Selected() == meetingbook.WriterCandidate
+}
+
+// recordingRoutesControlled includes a failed candidate selection. In that state no legacy Layer was constructed, so
+// a missing candidate announcement must produce an explicit unavailable response rather than a native 404/fallback.
+func (h *Manager) recordingRoutesControlled() bool {
+	return h != nil && h.opts.RecordingRuntime != nil && h.opts.RecordingRuntime.RoutesControlled()
 }
 
 func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom *extension.Extension) (*extension.Extension, *hubExtension) {
@@ -1197,7 +1223,8 @@ func (ps *extensions) applyRuntime(ctx context.Context, id string, rollbackFrom 
 	}
 	// Defense in depth for an enabled recording row or a registry restored before KeepOff: C5b supplies host
 	// transports but does not cut recording traffic over to the candidate. Other extensions keep their stored state.
-	p.Record.Enabled = recordingRuntimeEnabled(id, p.Record.Enabled)
+	candidateSelected := ps.h != nil && ps.h.recordingCandidateSelected()
+	p.Record.Enabled = recordingRuntimeEnabledFor(id, p.Record.Enabled, candidateSelected)
 	hp := &hubExtension{id: id, kind: p.Manifest.Kind(), stats: ps.stats.of(id), recordUpdatedAt: p.Record.UpdatedAt, settingsEpoch: &epoch}
 	hp.webBundleActions.most = 8
 	hp.webBundleActions.window = webBundleActionWindow
@@ -1371,8 +1398,14 @@ func (hp *hubExtension) setProxy(id string) {
 			r.Out.URL.RawQuery = q.Encode()
 			r.Out.Header.Del("Authorization")
 			if id == recordingExtensionID && trustedRecordingProxyRequest(r.In) {
-				if token := hp.recordingCaptureToken.Load(); token != nil && *token != "" {
-					r.Out.Header.Set("Authorization", "Bearer "+*token)
+				if run, ok := recordingProxyRunFrom(r.In); ok {
+					r.Out.Header.Set("Authorization", "Bearer "+run.token)
+				} else if hp.recordingRunID.Load() == nil {
+					// Older embedder/tests without C5d run binding retain the direct per-process credential. A C5d run
+					// admitted without its pinned context gets no credential rather than the newest token.
+					if token := hp.recordingCaptureToken.Load(); token != nil && *token != "" {
+						r.Out.Header.Set("Authorization", "Bearer "+*token)
+					}
 				}
 			}
 			r.Out.Host = "plugin"
@@ -1437,6 +1470,13 @@ func selfExecutable() string {
 		return self
 	}
 	return "personad"
+}
+
+func (ps *extensions) builtinExecutable() string {
+	if ps != nil && ps.h != nil && ps.h.opts.BuiltinExecutable != "" {
+		return ps.h.opts.BuiltinExecutable
+	}
+	return selfExecutable()
 }
 
 // spec is how the host runs p; it also makes p's connectors (hp.conns) and its HTTP socket (hp.socket).
@@ -1541,7 +1581,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 				if len(c.Args) > 0 && builtinext.ProgramOff(ps.modules(), c.Args[0]) {
 					return s, errModuleProgramOff(c.Args[0])
 				}
-				command = selfExecutable()
+				command = ps.builtinExecutable()
 			}
 			s.Command, s.Args, s.Dir = command, c.Args, expandHome(c.Dir)
 			s.Env = append(slices.Clone(hubEnv), "PERSONA_PLUGIN_ID="+c.ID, "PERSONA_PLUGIN_SOCKET="+hp.socket)
@@ -1599,7 +1639,7 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 				if len(rt.Args) > 0 && builtinext.ProgramOff(ps.modules(), rt.Args[0]) {
 					return s, errModuleProgramOff(rt.Args[0])
 				}
-				s.Command = selfExecutable()
+				s.Command = ps.builtinExecutable()
 			} else {
 				s.Command = filepath.Join(p.Dir, filepath.FromSlash(cmd))
 			}
@@ -1785,6 +1825,9 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		case "hub.context":
 			return ps.h.runtimeInfo(), nil
 		case "notify.compat":
+			if !ps.h.healthFormalCallAllowed(ctx, p, true) {
+				return nil, &rpc.Error{Code: extension.CodePermissionDenied, Message: "Health provider is not active"}
+			}
 			return ps.notifyCompat(ctx, p, hubToken.current(), params)
 		case assistantwire.MethodAppointmentsAvailability, assistantwire.MethodAppointmentsBook,
 			assistantwire.MethodAppointmentsCancel, assistantwire.MethodAppointmentsFinish,

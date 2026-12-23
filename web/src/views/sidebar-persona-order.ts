@@ -8,7 +8,7 @@ import { conversationPinsOrthogonal, matchesDisplayedPinnedConversation, resolve
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { conversationGroups, groupConversations, withPendingTags, type ConversationTagGroup, type GroupPreview } from "../lib/conversation-groups";
 import { autoOrigin, recentConversations, type TaskChatFallback } from "../lib/conversation-origin-reads";
-import { isContinuation } from "../lib/conversation-origins";
+import { isContinuation } from "../lib/conversation-origin-reads";
 import { firstAndCurrent } from "../lib/persona-nav";
 import { directionExternal } from "../lib/direction-names";
 import type { DirectionFiledSession, DirectionTree } from "../lib/direction-tree";

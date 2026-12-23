@@ -487,6 +487,25 @@ data class OwnerAskOption(
 )
 
 /**
+ * One validated external http(s) link attached to an owner ask.
+ */
+@Serializable
+data class OwnerAskLink(
+    /**
+     * Human-readable label for the link.
+     */
+    val label: String = "",
+    /**
+     * Validated http(s) URL.
+     */
+    val url: String = "",
+    /**
+     * Optional link kind (preview, recording, report, dashboard, diff).
+     */
+    val kind: String? = null,
+)
+
+/**
  * One ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs' (home run),
  * with how risky answering it is and what a push about it may offer on the lock screen. Its state (answered, held for
  * Undo) comes with answering in place.
@@ -533,6 +552,14 @@ data class OwnerAsk(
      * A decision's options, the recommended one first; absent when the ask has none.
      */
     val options: List<OwnerAskOption>? = null,
+    /**
+     * Validated external http(s) link for this ask, excluding self to-do links; absent when none.
+     */
+    val link: String? = null,
+    /**
+     * Validated external http(s) links for this ask; absent when none.
+     */
+    val links: List<OwnerAskLink>? = null,
     /**
      * It can wait for the briefing: listed under Can wait, not counted. Written only when true.
      */
@@ -1086,6 +1113,10 @@ data class TodoDecidePush(
      * ask.
      */
     val options: List<String>? = null,
+    /**
+     * Validated external http(s) link for the decision, excluding self to-do links; absent when none or redacted.
+     */
+    val link: String? = null,
 )
 
 /**

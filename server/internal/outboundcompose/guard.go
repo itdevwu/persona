@@ -6,7 +6,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
@@ -60,9 +59,20 @@ func hasDisallowedInvisibleOrControl(draft, candidate string) bool {
 
 func validateSlotAndLinkRetention(prep visiblewrite.PreparedWrite, format visiblewrite.ContentFormat, candidate, rendered string) []visiblewrite.Diagnostic {
 	draft := prep.NormalizedDraft()
+	renderedURLKeys := make(map[string]struct{})
+	for _, u := range visiblewrite.ExtractHTTPURLs(rendered) {
+		if k := visiblewrite.NormalizeURLKey(u); k != "" {
+			renderedURLKeys[k] = struct{}{}
+		}
+	}
 	containsURL := func(rawURL string) bool {
 		if strings.Contains(rendered, rawURL) {
 			return true
+		}
+		if k := visiblewrite.NormalizeURLKey(rawURL); k != "" {
+			if _, ok := renderedURLKeys[k]; ok {
+				return true
+			}
 		}
 		if format == visiblewrite.FormatHTML || format == visiblewrite.FormatXMLFragment {
 			return strings.Contains(rendered, html.EscapeString(rawURL))
@@ -85,15 +95,18 @@ func validateSlotAndLinkRetention(prep visiblewrite.PreparedWrite, format visibl
 		}
 		if slot.Kind() == visiblewrite.SlotMention && draftCount == 0 && candCount == 0 {
 			rawMention := strings.TrimSpace(slot.MentionRef().RawToken())
+			litMention := strings.TrimSpace(slot.Literal())
 			atDisplay := ""
 			if name := strings.TrimSpace(slot.MentionRef().DisplayName()); name != "" {
 				atDisplay = "@" + name
 			}
 			inDraft := (rawMention != "" && strings.Contains(draft, rawMention)) ||
-				(atDisplay != "" && strings.Contains(draft, atDisplay))
+				(atDisplay != "" && strings.Contains(draft, atDisplay)) ||
+				(litMention != "" && strings.Contains(draft, litMention))
 			if inDraft {
 				inRendered := (rawMention != "" && strings.Contains(rendered, rawMention)) ||
-					(atDisplay != "" && strings.Contains(rendered, atDisplay))
+					(atDisplay != "" && strings.Contains(rendered, atDisplay)) ||
+					(litMention != "" && strings.Contains(rendered, litMention))
 				if !inRendered {
 					diags = append(diags, visiblewrite.NewDiagnostic(visiblewrite.DiagUnresolvedReference, slot.ID(), "authorized mention dropped from composed output"))
 					continue
@@ -114,31 +127,17 @@ func validateSlotAndLinkRetention(prep visiblewrite.PreparedWrite, format visibl
 }
 
 func extractDraftHTTPURLs(s string) []string {
-	var urls []string
-	seen := make(map[string]struct{})
-	n := len(s)
-	for i := 0; i < n; {
-		if (i == 0 || !isASCIILetter(s[i-1])) &&
-			((n-i >= 8 && strings.EqualFold(s[i:i+8], "https://")) ||
-				(n-i >= 7 && strings.EqualFold(s[i:i+7], "http://"))) {
-			start := i
-			for i < n {
-				r, size := utf8.DecodeRuneInString(s[i:])
-				if isURLTerminatorRune(r) {
-					break
-				}
-				i += size
-			}
-			u := strings.TrimRight(s[start:i], ".,;:!?)")
-			if u != "" {
-				if _, dup := seen[u]; !dup {
-					seen[u] = struct{}{}
-					urls = append(urls, u)
-				}
-			}
-			continue
+	rawURLs := visiblewrite.ExtractHTTPURLs(s)
+	if len(rawURLs) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(rawURLs))
+	urls := make([]string, 0, len(rawURLs))
+	for _, u := range rawURLs {
+		if _, dup := seen[u]; !dup {
+			seen[u] = struct{}{}
+			urls = append(urls, u)
 		}
-		i++
 	}
 	return urls
 }
@@ -193,18 +192,6 @@ func safeLinkLabel(rawURL string) string {
 	return SanitizeSnippetText(host+"/"+tail, 64)
 }
 
-func isURLTerminatorRune(r rune) bool {
-	if unicode.IsSpace(r) {
-		return true
-	}
-	switch r {
-	case '<', '>', '"', '\'', '(', ')', '[', ']', '{', '}', '`', ',', ';',
-		'。', '，', '、', '；', '：', '！', '？', '（', '）', '【', '】', '《', '》', '「', '」':
-		return true
-	}
-	return false
-}
-
 func closedGuardCodes(diags []visiblewrite.Diagnostic) []string {
 	if len(diags) == 0 {
 		return nil
@@ -224,4 +211,78 @@ func closedGuardCodes(diags []visiblewrite.Diagnostic) []string {
 	}
 	slices.Sort(out)
 	return out
+}
+
+func cloneIntentEnvelope(env visiblewrite.Envelope, draft, ask string, links []string) visiblewrite.Envelope {
+	opts := []visiblewrite.EnvelopeOption{
+		visiblewrite.WithActionID(env.ActionID()), visiblewrite.WithRevision(env.Revision()),
+		visiblewrite.WithRendererVersion(env.RendererVersion()), visiblewrite.WithChannel(env.Channel()),
+		visiblewrite.WithOrigin(env.Origin()), visiblewrite.WithPrivacyScope(env.Scope()),
+		visiblewrite.WithAudienceRegister(env.AudienceRegister()), visiblewrite.WithTarget(env.Target()),
+		visiblewrite.WithAsk(ask), visiblewrite.WithContextRefs(env.ContextRefs()),
+		visiblewrite.WithAllowedContextSnippets(env.AllowedContextSnippets()),
+		visiblewrite.WithEnvelopeEntityRefs(env.Refs()), visiblewrite.WithMentions(env.Mentions()),
+		visiblewrite.WithLinks(links), visiblewrite.WithAttachments(env.Attachments()),
+		visiblewrite.WithChanges(env.Changes()), visiblewrite.WithEnvelopeHandlePrefixes(env.HandlePrefixes()),
+		visiblewrite.WithEnvelopeAutolinks(env.Autolinks()), visiblewrite.WithEnvelopeHumanRefs(env.HumanRefs()),
+	}
+	if intent, ok := env.Intent(); ok {
+		opts = append(opts, visiblewrite.WithIntent(intent))
+	}
+	if handoff, ok := env.Handoff(); ok {
+		opts = append(opts, visiblewrite.WithEnvelopeHandoff(handoff))
+	}
+	return visiblewrite.NewEnvelope(env.Policy(), draft, opts...)
+}
+
+func prependMissingMentions(body string, mentions []visiblewrite.MentionRef, format visiblewrite.ContentFormat) string {
+	var missing []string
+	for _, m := range mentions {
+		if !m.Valid() {
+			continue
+		}
+		rendered := visiblewrite.RenderMentionRef(m, format)
+		rawTok := strings.TrimSpace(m.RawToken())
+		atName := ""
+		if name := strings.TrimSpace(m.DisplayName()); name != "" {
+			atName = "@" + name
+		}
+		if (rendered != "" && strings.Contains(body, rendered)) ||
+			(rawTok != "" && strings.Contains(body, rawTok)) ||
+			(atName != "" && strings.Contains(body, atName)) {
+			continue
+		}
+		if rendered != "" {
+			missing = append(missing, rendered)
+		}
+	}
+	if len(missing) == 0 {
+		return body
+	}
+	return strings.TrimSpace(strings.Join(missing, " ") + " " + body)
+}
+
+func sanitizeCoreWarnings(raw []string, maxCount, maxRunes int) []string {
+	var warnings []string
+	for _, w := range raw {
+		if len(warnings) >= maxCount {
+			break
+		}
+		clean := strings.Join(strings.Fields(strings.Map(func(r rune) rune {
+			if r == '\n' || r == '\r' || r == '\t' {
+				return ' '
+			}
+			if unicode.Is(unicode.Cf, r) || unicode.IsControl(r) {
+				return -1
+			}
+			return r
+		}, normalizeLF(w))), " ")
+		if len([]rune(clean)) > maxRunes {
+			clean = string([]rune(clean)[:maxRunes-1]) + "…"
+		}
+		if clean != "" && !slices.Contains(warnings, clean) {
+			warnings = append(warnings, clean)
+		}
+	}
+	return warnings
 }

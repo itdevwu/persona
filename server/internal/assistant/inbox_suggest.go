@@ -312,6 +312,7 @@ func (s *Service) suggestFromWithLink(ctx context.Context, sessionID string, in 
 	}
 	var inboxComposed outboundcomposeadapt.FrozenPublishResult
 	inboxComposeApplied := false
+	defer func() { s.outboundComposers().RecordFrozenRenderAborted(&inboxComposed) }()
 	if composeMode == outboundcompose.ModeEnforce && in.Kind == SuggestReply && !in.Handback && len(in.Changes) == 0 && it.open() {
 		legacySeq := 0
 		if legacySuggestion(it) != nil {
@@ -848,6 +849,7 @@ suggestionKept:
 	if w.undone {
 		return id, nil, from, titleIgnored, cwdFallback, linkRes, errInboxNotPersisted
 	}
+	s.outboundComposers().RecordFrozenRendered(&inboxComposed, in.Text)
 	if shadowSnap.Valid() {
 		s.shadowComposeInboxReply(ctx, shadowSnap)
 	}

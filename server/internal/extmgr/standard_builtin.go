@@ -107,9 +107,9 @@ func (h *Manager) addStandardBuiltin(reg *extension.Registry, desc builtinext.St
 	if err != nil {
 		return err
 	}
-	if manifest.ID == recordingExtensionID {
-		// Keep the owner's stored enabled row intact for the later explicit cutover, but never let this C5b build
-		// restore and start the candidate from it.
+	if manifest.ID == recordingExtensionID && !h.recordingCandidateSelected() {
+		// Keep the owner's stored enabled row intact for the explicit cutover, but never start the candidate from it
+		// while legacy is the selected writer.
 		reg.KeepOff(recordingExtensionID, errRecordingCandidateOff)
 	}
 	if !desc.DisableBuiltinHandoff {

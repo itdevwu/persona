@@ -434,30 +434,38 @@ func (d *DB) readArchive(ctx context.Context, fn func(tx pgx.Tx, high int64) err
 // only of types when some are named. Next is the last row's seq while more follow, else the high water, so rows of
 // other types are passed over.
 func (d *DB) HealthArchiveChanges(ctx context.Context, after assistantwire.HealthArchiveSeq, limit int, types []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error) {
+	var out assistantwire.HealthArchiveChanges
+	err := d.readArchive(ctx, func(tx pgx.Tx, high int64) error {
+		var err error
+		out, err = healthArchiveChanges(ctx, tx, high, after, limit, types)
+		return err
+	})
+	return out, err
+}
+
+func healthArchiveChanges(ctx context.Context, q rowQuerier, high int64, after assistantwire.HealthArchiveSeq,
+	limit int, types []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error) {
 	out := assistantwire.HealthArchiveChanges{Changes: []assistantwire.HealthArchiveSample{}}
 	names := make([]string, len(types))
 	for i, t := range types {
 		names[i] = string(t)
 	}
-	err := d.readArchive(ctx, func(tx pgx.Tx, high int64) error {
-		rows, err := tx.Query(ctx, `SELECT `+healthArchiveColumns+` WHERE s.seq > $1 AND s.seq <= $2
-			AND (cardinality($3::text[]) = 0 OR s.type = ANY($3::text[])) ORDER BY s.seq LIMIT $4`, int64(after), high, names, limit+1)
-		if err != nil {
-			return err
-		}
-		page, err := scanHealthArchiveRows(rows)
-		if err != nil {
-			return err
-		}
-		next := max(int64(after), high)
-		if len(page) > limit {
-			page, out.HasMore = page[:limit], true
-			next = int64(page[limit-1].Seq)
-		}
-		out.Changes, out.Next, out.HighWater = page, strconv.FormatInt(next, 10), strconv.FormatInt(high, 10)
-		return nil
-	})
-	return out, err
+	rows, err := q.Query(ctx, `SELECT `+healthArchiveColumns+` WHERE s.seq > $1 AND s.seq <= $2
+		AND (cardinality($3::text[]) = 0 OR s.type = ANY($3::text[])) ORDER BY s.seq LIMIT $4`, int64(after), high, names, limit+1)
+	if err != nil {
+		return out, err
+	}
+	page, err := scanHealthArchiveRows(rows)
+	if err != nil {
+		return out, err
+	}
+	next := max(int64(after), high)
+	if len(page) > limit {
+		page, out.HasMore = page[:limit], true
+		next = int64(page[limit-1].Seq)
+	}
+	out.Changes, out.Next, out.HighWater = page, strconv.FormatInt(next, 10), strconv.FormatInt(high, 10)
+	return out, nil
 }
 
 // HealthArchiveSamples is a page of one type's stored samples by start, then uuid (keyset), live ones only unless

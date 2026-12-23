@@ -63,6 +63,24 @@ struct AskCard: View {
 
     // MARK: A blocked round
 
+    /// Validated http(s) link targets attached to this ask, falling back to the to-do's own ask on older hubs
+    /// that omit `OwnerAsk.link`/`OwnerAsk.links`.
+    nonisolated static func linkTargets(_ ask: OwnerAsk, todo: TodoItem) -> [TodoCardLinkTarget] {
+        let links: [TodoCardLink]? = if let own = ask.links, !own.isEmpty {
+            own.map { TodoCardLink(label: $0.label, url: $0.url, kind: $0.kind.map(TodoCardLinkKind.init(rawValue:))) }
+        } else if ask.home == OwnerAskHome.todo, ask.step == nil {
+            todo.ask?.links
+        } else {
+            nil
+        }
+        let legacy: String? = if let own = ask.link, !own.isEmpty { own }
+            else if ask.home == OwnerAskHome.todo, ask.step == nil { todo.ask?.link }
+            else { nil }
+        return TodoCardLinkTarget.targets(links: links, legacy: legacy)
+    }
+
+    private var linkTargets: [TodoCardLinkTarget] { Self.linkTargets(ask, todo: todo) }
+
     /// A blocked round (#25490): the answer it kept, recorded and not delivered, and the one thing it takes, that answer
     /// again (#25534); Don't handle hands it to the supervisor instead.
     private func kept(_ option: String) -> some View {
@@ -71,6 +89,9 @@ struct AskCard: View {
                 Text(title)
                     .font(Theme.Font.bodyStrong)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+            if !linkTargets.isEmpty {
+                TodoCardLinks(targets: linkTargets)
             }
             Text("Recorded “\(option)”, but it didn't reach the Agent [To-dos Answers]")
                 .font(Theme.Font.caption)
@@ -140,6 +161,9 @@ struct AskCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+            }
+            if !linkTargets.isEmpty {
+                TodoCardLinks(targets: linkTargets)
             }
             if let list = ask.options {
                 let offerIndices = list.indices.filter { list[$0].executionPermission != nil }

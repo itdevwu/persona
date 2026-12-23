@@ -5517,6 +5517,139 @@
           "seen": true
         }
       }
+    },
+    {
+      "name": "decision_with_links",
+      "description": "A needs_user decision carries validated http(s) link and links onto OwnerAsk while filtering unsafe schemes.",
+      "source": [
+        "docs/design/proposals/todos-redesign.md 6.3 row 3"
+      ],
+      "input": {
+        "now": "2026-11-10T12:00:00Z",
+        "todo": {
+          "id": "todo_oauth",
+          "title": "Authorize external connector",
+          "notes": "",
+          "done_at": null,
+          "created_at": "2026-11-10T08:00:00Z",
+          "updated_at": "2026-11-10T09:00:00Z",
+          "origin": "conv_main",
+          "spaces": [],
+          "agents": [],
+          "quiet": false,
+          "supervision": {
+            "supervisor": "conv_main",
+            "done_when": [
+              "Account is authorized"
+            ],
+            "criteria": [],
+            "state": "needs_user",
+            "round": 0,
+            "reviews": [
+              {
+                "at": "2026-11-10T09:00:00Z",
+                "verdict": "needs_user",
+                "reason": "Open the authorization page and confirm when ready.",
+                "recommend": "Authorized, continue",
+                "options": [
+                  {
+                    "label": "Authorized, continue",
+                    "leads_to": "Resume the setup after sign-in"
+                  },
+                  {
+                    "label": "Cancel",
+                    "leads_to": "Stop without authorizing"
+                  }
+                ]
+              }
+            ],
+            "updated_at": "2026-11-10T09:00:00Z"
+          },
+          "ask": {
+            "outcome": "decide",
+            "verdict": "Needs your decision",
+            "recommend": "Authorized, continue",
+            "asked_at": "2026-11-10T09:00:00Z",
+            "risk": "safe",
+            "question": "Open the authorization page and confirm when ready.",
+            "why_owner": "only_owner_knows",
+            "link": "https://example.com/oauth/bind",
+            "links": [
+              {
+                "label": "Authorize",
+                "url": "https://example.com/oauth/bind",
+                "kind": "preview"
+              },
+              {
+                "label": "Unsafe",
+                "url": "javascript:alert(1)"
+              }
+            ],
+            "options": [
+              {
+                "label": "Authorized, continue",
+                "leads_to": "Resume the setup after sign-in"
+              },
+              {
+                "label": "Cancel",
+                "leads_to": "Stop without authorizing"
+              }
+            ],
+            "responses": [
+              "decide_yourself",
+              "not_what_i_asked",
+              "explain_first"
+            ]
+          }
+        },
+        "sessions": []
+      },
+      "expected": {
+        "view": {
+          "phase": "needs_you",
+          "section": "needs_you",
+          "reason": "owner_decides",
+          "line": {
+            "key": "decision",
+            "args": {
+              "text": "Open the authorization page and confirm when ready.",
+              "recommend": "Authorized, continue"
+            }
+          },
+          "since": "2026-11-10T09:00:00Z",
+          "rank": 0,
+          "asks": [
+            {
+              "id": "todo:decision@2026-11-10T09:00:00Z",
+              "kind": "decision",
+              "home": "todo",
+              "round": "2026-11-10T09:00:00Z",
+              "text": "Open the authorization page and confirm when ready.",
+              "recommend": "Authorized, continue",
+              "options": [
+                {
+                  "label": "Authorized, continue",
+                  "leads_to": "Resume the setup after sign-in"
+                },
+                {
+                  "label": "Cancel",
+                  "leads_to": "Stop without authorizing"
+                }
+              ],
+              "link": "https://example.com/oauth/bind",
+              "links": [
+                {
+                  "label": "Authorize",
+                  "url": "https://example.com/oauth/bind",
+                  "kind": "preview"
+                }
+              ],
+              "risk": "safe",
+              "lockscreen": "answer"
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/autocompact"
-	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
 	"github.com/nwverse/persona/server/internal/assistant/maincompact"
 	"github.com/nwverse/persona/server/internal/assistant/matter/truth"
 	"github.com/nwverse/persona/server/internal/db"
@@ -51,7 +50,7 @@ func (h *autoCompactHost) HasNonPreemptibleQueuedRelay(id string) bool {
 }
 func (h *autoCompactHost) QueuedFor(id string) int { return h.s.queuedFor(id) }
 func (h *autoCompactHost) MeetingTurnNow(machine, session string) bool {
-	return h.s.meetingTurnNow(machine, session)
+	return h.s.meetingHooks().TurnNow(machine, session)
 }
 func (h *autoCompactHost) PendingQuestions() []proto.Interaction    { return h.s.pendingQuestions() }
 func (h *autoCompactHost) FleetOn() bool                            { return h.s.fleetOn() }
@@ -201,11 +200,7 @@ func (h *autoCompactHost) AuditWaits(ctx context.Context, machine, sid, summary 
 }
 
 func (h *autoCompactHost) AuditConversation(ctx context.Context, machine, sid string) (*db.LogicalConversation, error) {
-	st, ok := h.s.store().(logicalhistory.LogicalConversationStore)
-	if !ok {
-		return nil, db.ErrConversationDeleted
-	}
-	return h.s.physicalLogicalConversation(ctx, st, machine, sid)
+	return (durableHistoryHost{s: h.s}).LogicalConversation(ctx, machine, sid)
 }
 func (h *autoCompactHost) AuditRead(ctx context.Context, machine, method string, params, out any) error {
 	return h.s.physicalHistoryCall(withLiveHistoryRead(ctx), machine, method, params, out)

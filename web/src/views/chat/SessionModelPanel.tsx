@@ -21,7 +21,8 @@ import { ultracodeOffered } from "../../lib/ultracode";
 import { toast } from "../../ui/atoms";
 import { ModelPanel } from "../../ui/model-panel/ModelPanel";
 import { EngineSwitchDialog } from "./EngineSwitchDialog";
-import { setServiceTier, useModeSet } from "./SessionDialogs";
+import { useModeSet } from "./SessionDialogs";
+import { setServiceTier } from "./session-mode-writes";
 import { UltracodeSwitchRow } from "./UltracodeControls";
 
 /** The panel for an Agent's chat: its computer's launchers as providers, picks applied through POST …/modes one at a

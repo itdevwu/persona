@@ -70,11 +70,15 @@ func (s *Component) NodeEvent(machine, event string, raw json.RawMessage) bool {
 		if err != nil {
 			return false
 		}
+		hasPendingLogical := false
 		roots := map[string]bool{machine: true}
 		for _, c := range rows {
 			for _, seg := range c.Segments {
 				if s.w.PhysicalSameMachine(seg.MachineID, machine) {
 					roots[c.MachineID] = true
+					if c.Switch != nil || seg.ClosePending {
+						hasPendingLogical = true
+					}
 				}
 			}
 		}
@@ -86,13 +90,17 @@ func (s *Component) NodeEvent(machine, event string, raw json.RawMessage) bool {
 				return list, known
 			}
 		}
+		delivered := false
 		for root := range roots {
 			if list, known := sessions(root); known {
+				delivered = true
 				s.settleReplyMarks(root, list)
 				s.w.SetSessions(root, list)
 			}
 		}
-		s.w.HistoryWake()
+		if hasPendingLogical || !delivered {
+			s.w.HistoryWake()
+		}
 		return false
 	}
 	if event == "sessions.revs" {

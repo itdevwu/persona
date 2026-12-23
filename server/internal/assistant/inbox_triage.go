@@ -567,9 +567,10 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 		text = strings.TrimSpace(text)
 		hit := inboxcontext.QuotesAny(text, neverQuote)
 		if hit == "" {
+			defer func() { s.outboundComposers().RecordFrozenRenderAborted(authorization.compose) }()
 			if composeMode == outboundcompose.ModeEnforce {
 				if res, ran := s.enforceComposeInboxReply(cctx, composeSnapBase.WithDraft(text)); ran {
-					if res.PendingActionID() != "" {
+					if res.PendingActionID() != "" || res.EventID() != "" {
 						authorization.compose = &res
 					}
 					if res.Composed() && strings.TrimSpace(res.FinalText()) != "" && res.FinalText() != text && inboxcontext.QuotesAny(res.FinalText(), neverQuote) == "" {
@@ -626,7 +627,11 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 					authorization.textPolicy = snap
 				}
 			}
-			return s.finishOnDemandDraft(cctx, id, text, authorization, publishedVersion)
+			out, fErr := s.finishOnDemandDraft(cctx, id, text, authorization, publishedVersion)
+			if fErr == nil {
+				s.outboundComposers().RecordFrozenRendered(authorization.compose, out)
+			}
+			return out, fErr
 		}
 		if d.Rewrite {
 			s.logf("inbox: draft for %s withheld: the rewrite still repeats a sentence an extension marked never to quote", id)

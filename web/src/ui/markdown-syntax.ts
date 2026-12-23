@@ -130,6 +130,49 @@ const URL_TEXT = /<https?:\/\/[^\s<>]*>|(^|[^\x21-\x7e]|[\s(])(https?:\/\/[\x21-
 const HELD = /\uE000(\d+)\uE001/g;
 // Stands in for code and held URLs when looking for table rows and their math.
 const MASK = "\uE002";
+// LaTeX commands or math operators that distinguish compact inline display math (e.g. \[E=mc^2\], \[\pi\]) from
+// CommonMark escaped-bracket labels like \[WIP\] or \[1\].
+const DISPLAY_MATH_TOKEN = /[\\=+\-*/^_<>|{}()%~!&]/;
+
+// O(n) single-pass scan for Markdown link/image labels (`[...](...)`, `[...][...]`, `[...]:`) within a non-code
+// segment, skipping backslash escapes so `\[...\]` inside a link label never prematurely closes it (#39750).
+function findLinkLabelRanges(s: string): [number, number][] {
+  const stack: number[] = [];
+  const raw: [number, number][] = [];
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === "\\") {
+      i++;
+      continue;
+    }
+    if (ch === "\n") {
+      let j = i + 1;
+      while (j < s.length && (s[j] === " " || s[j] === "\t")) j++;
+      if (s[j] === "\n") stack.length = 0;
+      continue;
+    }
+    if (ch === "[") {
+      stack.push(i);
+      continue;
+    }
+    if (ch === "]" && stack.length > 0) {
+      const open = stack.pop()!;
+      const next = s[i + 1];
+      if (next === "(" || next === "[" || (next === ":" && PREFIX.test(s.slice(s.lastIndexOf("\n", open - 1) + 1, open)))) {
+        raw.push([open, i]);
+      }
+    }
+  }
+  if (raw.length <= 1) return raw;
+  raw.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const merged: [number, number][] = [raw[0]];
+  for (let k = 1; k < raw.length; k++) {
+    const prev = merged[merged.length - 1];
+    if (raw[k][0] <= prev[1]) prev[1] = Math.max(prev[1], raw[k][1]);
+    else merged.push(raw[k]);
+  }
+  return merged;
+}
 
 // remark-math only knows $…$ / $$…$$, and CommonMark turns \( \) \[ \] into plain brackets, so the LaTeX
 // delimiters models often use are rewritten to dollars first. remark-math renders $$…$$ on one line as inline
@@ -144,13 +187,14 @@ export function normalizeMath(md: string): string {
       const h = held[+n];
       return masked && h.url ? MASK.repeat(h.s.length) : restore(h.s, masked);
     });
-  splitCode(md).forEach((part, i) => {
+  splitCode(md).forEach((part, i, parts) => {
     if (i % 2) {
       done += part;
       mask += part.replace(/[^\n]/g, MASK);
       return;
     }
     const midLine = done !== "" && !done.endsWith("\n");
+    const hasCodeAfterOnLine = i + 1 < parts.length && !parts[i + 1].startsWith("\n");
     part = part
       .replace(URL_TEXT, (m, pre: string | undefined, url: string | undefined) => {
         if (url === undefined) return m.includes("$") ? hold(m, true) : m;
@@ -161,11 +205,26 @@ export function normalizeMath(md: string): string {
         /^((?:[ \t]*>)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?)\$\$([^$\n]+)\$\$[ \t]*$/gm, // quote markers as in QUOTES
         (m, pre: string, tex: string, off: number) =>
           off === 0 && midLine ? m : `${pre}$$\n${continuation(pre)}${tex.trim()}\n${continuation(pre)}$$`,
-      )
+      );
+    const linkLabels = part.includes("\\[") ? findLinkLabelRanges(part) : [];
+    let labelIdx = 0;
+    part = part
       .replace(/(?<!\\)\\\[([\s\S]+?)\\\]/g, (m, tex: string, off: number, all: string) => {
+        const end = off + m.length;
+        while (labelIdx < linkLabels.length && linkLabels[labelIdx][1] < off) labelIdx++;
+        if (labelIdx < linkLabels.length && off > linkLabels[labelIdx][0] && end <= linkLabels[labelIdx][1]) {
+          return m;
+        }
         const before = done + all.slice(0, off);
         const line = before.slice(before.lastIndexOf("\n") + 1);
         const pre = PREFIX.exec(line)![0];
+        const hasBefore = line.length > pre.length;
+        const afterLineEnd = all.indexOf("\n", end);
+        const tailText = afterLineEnd < 0 ? all.slice(end) : all.slice(end, afterLineEnd);
+        const hasAfter = tailText.trim().length > 0 || (afterLineEnd < 0 && hasCodeAfterOnLine);
+        if (!tex.includes("\n") && (hasBefore || hasAfter) && !/^\s|\s$/.test(tex) && !DISPLAY_MATH_TOKEN.test(tex)) {
+          return m;
+        }
         const c = continuation(pre);
         // Lines after the first carry the quote / list prefix already: each output line gets it exactly once.
         const depth = (pre.match(/>/g) ?? []).length;
@@ -176,7 +235,7 @@ export function normalizeMath(md: string): string {
           .join(`\n${c}`);
         if (!body) return m;
         const head = pre.length === line.length ? "" : `\n${c}`;
-        const next = all[off + m.length];
+        const next = all[end];
         const tail = next === undefined || next === "\n" ? "" : `\n${c}`;
         return hold(`${head}$$\n${c}${body}\n${c}$$${tail}`);
       })

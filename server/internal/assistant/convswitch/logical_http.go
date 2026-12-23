@@ -17,6 +17,24 @@ import (
 // SegmentsKey controls admission of new switches. Existing segments keep routing.
 const SegmentsKey = "assistant.segments"
 
+// ActiveOperationView summarizes an open switch for GET /segments. When phase is "active",
+// replaceable reports whether IdleSwitchTarget permits replacing the idle segment before first input,
+// and carry reports the active fresh-segment carry mode when present.
+func ActiveOperationView(sw *db.ConversationSwitch, replaceable bool) map[string]any {
+	if sw == nil {
+		return nil
+	}
+	out := map[string]any{"operation_id": sw.OperationID, "phase": sw.Phase, "error": sw.Error}
+	if sw.Phase == "active" {
+		out["replaceable"] = replaceable
+	}
+	var req LogicalSwitchRequest
+	if json.Unmarshal(sw.Request, &req) == nil && req.Carry.Valid() {
+		out["carry"] = string(req.Carry)
+	}
+	return out
+}
+
 // SegmentsEnabled reports whether this manager accepts new segment switches.
 func (c *Component) SegmentsEnabled(ctx context.Context) bool {
 	if c.host.Store() == nil {

@@ -215,6 +215,9 @@ func (h *Manager) ExternalDataTool(name string) bool {
 // held and woken (Hold + Wait) before the call; the call itself is bounded by mcpToolCallTimeout. Errors are mapped
 // to model-facing text with the tool name, as connector errors are; nothing here retries.
 func (h *Manager) callMCPTool(ctx context.Context, by asker, t offeredTool, args json.RawMessage, assistant bool) proto.ToolResult {
+	if !h.healthFormalCallAllowed(ctx, t.ext, false) {
+		return proto.TextResult(string(t.item.ID)+": the Health provider is not active for this installation", true)
+	}
 	res := h.extensions.get(t.ext.Record.ID).invokeMCPTool(ctx, by, t, args, assistant)
 	if !res.IsError {
 		observeMCPToolWrite(string(t.ext.Record.ID), string(t.item.ID), t.item, t.item.Access != wire.MCPToolAccessRead, args, h.logf)

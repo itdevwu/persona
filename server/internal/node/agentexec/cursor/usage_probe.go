@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,9 +50,11 @@ type UsageProbe struct {
 	status     usagequota.CursorUsagePanelStatus
 }
 
-// UsageProbeEnv bundles the minimal node-owned callbacks needed by CollectCLIUsage.
+// UsageProbeEnv holds the node settings and callbacks needed by CollectCLIUsage.
 type UsageProbeEnv struct {
 	home               string
+	nodeDir            string
+	disabledProviders  []string
 	baseEnv            func() []string
 	dirReadable        func(dir string) bool
 	runtimeActiveSince func(since time.Time) bool
@@ -59,17 +62,38 @@ type UsageProbeEnv struct {
 
 // NewUsageProbeEnv constructs a UsageProbeEnv from narrow node callbacks.
 func NewUsageProbeEnv(
-	home string,
+	home, nodeDir string,
+	disabledProviders []string,
 	baseEnv func() []string,
 	dirReadable func(dir string) bool,
 	runtimeActiveSince func(since time.Time) bool,
 ) UsageProbeEnv {
 	return UsageProbeEnv{
 		home:               home,
+		nodeDir:            nodeDir,
+		disabledProviders:  disabledProviders,
 		baseEnv:            baseEnv,
 		dirReadable:        dirReadable,
 		runtimeActiveSince: runtimeActiveSince,
 	}
+}
+
+// UsageProbeDisabled reports whether this computer opted out of Cursor CLI quota probes.
+func UsageProbeDisabled(nodeDir string, disabledProviders []string) bool {
+	if slices.ContainsFunc(disabledProviders, func(provider string) bool {
+		return strings.ToLower(strings.TrimSpace(provider)) == "cursor"
+	}) {
+		return true
+	}
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PERSONA_CURSOR_USAGE"))) {
+	case "0", "false", "no", "off":
+		return true
+	}
+	if nodeDir == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(nodeDir, "cursor-usage.off"))
+	return err == nil
 }
 
 var (
@@ -286,7 +310,7 @@ func CollectCLIUsage(
 	found map[string]proto.UsageNodeAccount,
 	manual bool,
 ) (UsageProbe, bool) {
-	if ctx.Err() != nil {
+	if ctx.Err() != nil || UsageProbeDisabled(env.nodeDir, env.disabledProviders) {
 		return prev, false
 	}
 	root, ok := cursorConfigPresent(env)

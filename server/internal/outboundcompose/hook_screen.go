@@ -48,11 +48,27 @@ func (s HookScreen) GuardCodes() []string {
 // Group Review. The caller fails open to s.BaselineText() on any rejection.
 func ScreenHookCandidate(env visiblewrite.Envelope, pack ContextPack, candidate HookCandidate) HookScreen {
 	prep := visiblewrite.PrepareEnvelope(env)
-	baseline := prep.BaselineBody()
 	pack = pack.bindForTarget(env.Scope(), env.Target().AccountScope())
-	register := effectiveAudienceRegister(env, pack)
-	groupReviewReq := GroupReviewRequired(env, pack)
+	return screenCandidate(
+		env, prep, pack,
+		prep.NormalizedDraft(), prep.BaselineBody(),
+		nil, effectiveAudienceRegister(env, pack),
+		pack.ColdStart() || GroupReviewRequired(env, pack),
+		candidate.text,
+	)
+}
 
+func screenCandidate(
+	env visiblewrite.Envelope,
+	prep visiblewrite.PreparedWrite,
+	pack ContextPack,
+	sourceText, lengthAnchor string,
+	extraSnippets []string,
+	register visiblewrite.AudienceRegister,
+	coldStart bool,
+	rawCandidate string,
+) HookScreen {
+	baseline := prep.BaselineBody()
 	baselineScreen := func(code string, diags []visiblewrite.Diagnostic) HookScreen {
 		return HookScreen{
 			adopted:      false,
@@ -63,59 +79,44 @@ func ScreenHookCandidate(env visiblewrite.Envelope, pack ContextPack, candidate 
 		}
 	}
 
-	candidateText := strings.TrimSpace(normalizeLF(candidate.text))
+	candidateText := strings.TrimSpace(normalizeLF(rawCandidate))
 	if candidateText == "" {
 		return baselineScreen("empty_candidate", nil)
 	}
-
-	// Reject newly wrapped fenced code blocks not present in draft.
-	if !containsFencedCodeBlock(prep.NormalizedDraft()) && containsFencedCodeBlock(candidateText) {
+	if !containsFencedCodeBlock(sourceText) && containsFencedCodeBlock(candidateText) {
 		diags := []visiblewrite.Diagnostic{visiblewrite.NewDiagnostic(visiblewrite.DiagRawNativeTag, "fence", "unexpected fenced code block in composed output")}
 		return baselineScreen(firstRejectCode(diags, "unexpected_code_fence"), diags)
 	}
-
-	// Reject newly introduced invisible BiDi/zero-width format runes or C0 controls.
-	if hasDisallowedInvisibleOrControl(prep.NormalizedDraft(), candidateText) {
+	if hasDisallowedInvisibleOrControl(sourceText, candidateText) {
 		diags := []visiblewrite.Diagnostic{visiblewrite.NewDiagnostic(visiblewrite.DiagInvisibleControlChars, "output", "disallowed invisible or control rune in composed output")}
 		return baselineScreen(firstRejectCode(diags, "invisible_control_chars"), diags)
 	}
-
-	// Deterministic Integrity Guard (visiblewrite): slots, raw <at>, audience runs, URLs/@mentions.
+	snippets := pack.AllowedSnippetTexts()
+	if len(extraSnippets) > 0 {
+		snippets = append(snippets, extraSnippets...)
+	}
 	val := visiblewrite.ValidateComposedOutput(
 		prep.SlotTable(),
-		prep.NormalizedDraft(),
+		sourceText,
 		candidateText,
 		register,
-		pack.AllowedSnippetTexts(),
+		snippets,
 		env.Policy().Format(),
 	)
 	if !val.Valid() {
 		diags := val.Diagnostics()
 		return baselineScreen(firstRejectCode(diags, "visiblewrite_guard_failed"), diags)
 	}
-
-	// Single-pass slot expansion before post-expansion retention and length checks.
 	rendered, renderVal := visiblewrite.RenderSlots(prep.SlotTable(), env.Policy().Format(), candidateText)
 	if !renderVal.Valid() {
 		diags := renderVal.Diagnostics()
 		return baselineScreen(firstRejectCode(diags, "slot_render_failed"), diags)
 	}
-
-	// Prevent silent mention/link drops, abnormal slot repetition, dropped draft URLs.
 	if retentionDiags := validateSlotAndLinkRetention(prep, env.Policy().Format(), candidateText, rendered); len(retentionDiags) > 0 {
 		return baselineScreen(firstRejectCode(retentionDiags, "slot_retention_failed"), retentionDiags)
 	}
-
-	// Post-expansion length budget with the same cold-start / group-review allowance.
-	if visiblewrite.ExceedsLengthBudget(prep.BaselineBody(), rendered, pack.ColdStart() || groupReviewReq) {
+	if visiblewrite.ExceedsLengthBudget(lengthAnchor, rendered, coldStart) {
 		return baselineScreen("length_budget_exceeded", nil)
 	}
-
-	return HookScreen{
-		adopted:      true,
-		rejectCode:   "",
-		text:         rendered,
-		baselineText: baseline,
-		guardCodes:   nil,
-	}
+	return HookScreen{adopted: true, text: rendered, baselineText: baseline}
 }

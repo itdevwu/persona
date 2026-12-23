@@ -18,20 +18,6 @@ func withAgentScopeSupport(t *testing.T, ok bool, version int) {
 	t.Cleanup(func() { agentScopeSupport = old })
 }
 
-func TestParseSystemdVersion(t *testing.T) {
-	for in, want := range map[string]int{
-		"systemd 255 (255.4-1ubuntu8)\n+PAM +AUDIT": 255,
-		"systemd 239 (239-74.el8)":                  239,
-		"systemd abc":                               0,
-		"":                                          0,
-		"not systemd 255":                           0,
-	} {
-		if got := parseSystemdVersion(in); got != want {
-			t.Errorf("parseSystemdVersion(%q) = %d, want %d", in, got, want)
-		}
-	}
-}
-
 func TestAgentScopeUnitName(t *testing.T) {
 	a := agentScopeUnit("0b7d-session.id/x", "1")
 	b := agentScopeUnit("0b7d-session.id/x", "2")

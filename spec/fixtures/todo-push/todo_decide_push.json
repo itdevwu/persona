@@ -242,6 +242,80 @@
           "lockscreen": "answer"
         }
       }
+    },
+    {
+      "name": "safe_decision_with_link",
+      "description": "A decision with a validated http(s) link forwards that link in the push payload's todo object.",
+      "source": [
+        "docs/assistant/todos.md \"Waiting for the owner\""
+      ],
+      "input": {
+        "owner": "assistant",
+        "todo": {
+          "id": "todo_oauth",
+          "asked_at": "2026-11-10T09:00:00Z",
+          "recommend": "Authorized, continue",
+          "options": [
+            "Authorized, continue",
+            "Cancel"
+          ],
+          "responses": [
+            "decide_yourself",
+            "not_what_i_asked",
+            "explain_first"
+          ],
+          "ask": "todo:decision@2026-11-10T09:00:00Z",
+          "lockscreen": "answer",
+          "link": "https://example.com/oauth/bind"
+        }
+      },
+      "expected": {
+        "category": "TODO_DECIDE",
+        "mutable_content": true,
+        "todo": {
+          "id": "todo_oauth",
+          "asked_at": "2026-11-10T09:00:00Z",
+          "recommend": "Authorized, continue",
+          "manager": "assistant",
+          "ask": "todo:decision@2026-11-10T09:00:00Z",
+          "lockscreen": "answer",
+          "options": [
+            "Authorized, continue",
+            "Cancel"
+          ],
+          "link": "https://example.com/oauth/bind"
+        }
+      }
+    },
+    {
+      "name": "unsafe_link_omitted",
+      "description": "A non-http(s) link is stripped before writing the push payload.",
+      "source": [
+        "docs/assistant/todos.md \"Waiting for the owner\""
+      ],
+      "input": {
+        "owner": "assistant",
+        "todo": {
+          "id": "todo_oauth",
+          "asked_at": "2026-11-10T09:00:00Z",
+          "recommend": "Authorized, continue",
+          "ask": "todo:decision@2026-11-10T09:00:00Z",
+          "lockscreen": "open_only",
+          "link": "javascript:alert(1)"
+        }
+      },
+      "expected": {
+        "category": "TODO_DECIDE_OPEN",
+        "mutable_content": false,
+        "todo": {
+          "id": "todo_oauth",
+          "asked_at": "2026-11-10T09:00:00Z",
+          "recommend": "Authorized, continue",
+          "manager": "assistant",
+          "ask": "todo:decision@2026-11-10T09:00:00Z",
+          "lockscreen": "open_only"
+        }
+      }
     }
   ]
 }

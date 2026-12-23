@@ -136,6 +136,7 @@ describe("the main chat's runtime line", () => {
     expect(status?.tagName).toBe("SPAN");
     const btn = line() as HTMLButtonElement | null;
     expect(btn).not.toBeNull();
+    expect(btn?.classList.contains("touch-hit")).toBe(true);
     expect(status?.contains(btn)).toBe(true);
     expect(document.querySelector("[data-main-runtime-tooltip]")).toBeNull();
 

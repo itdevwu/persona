@@ -427,6 +427,7 @@ const (
 	intentPurposeAsk
 	intentPurposeReview
 	intentPurposeSignoff
+	intentPurposeHandoff
 	intentPurposeProposalReview
 )
 
@@ -438,6 +439,7 @@ var (
 	PurposeAsk            = IntentPurpose{value: intentPurposeAsk}
 	PurposeReview         = IntentPurpose{value: intentPurposeReview}
 	PurposeSignoff        = IntentPurpose{value: intentPurposeSignoff}
+	PurposeHandoff        = IntentPurpose{value: intentPurposeHandoff}
 	PurposeProposalReview = IntentPurpose{value: intentPurposeProposalReview}
 )
 
@@ -446,11 +448,12 @@ var intentPurposeNames = [...]string{
 	intentPurposeAsk:            "ask",
 	intentPurposeReview:         "review",
 	intentPurposeSignoff:        "signoff",
+	intentPurposeHandoff:        "handoff",
 	intentPurposeProposalReview: "proposal_review",
 }
 
 func AllIntentPurposes() []IntentPurpose {
-	return []IntentPurpose{PurposeInform, PurposeAsk, PurposeReview, PurposeSignoff, PurposeProposalReview}
+	return []IntentPurpose{PurposeInform, PurposeAsk, PurposeReview, PurposeSignoff, PurposeHandoff, PurposeProposalReview}
 }
 
 func ParseIntentPurpose(raw string) (IntentPurpose, bool) {

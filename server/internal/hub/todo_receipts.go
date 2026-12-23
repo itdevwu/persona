@@ -12,7 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
-	"github.com/nwverse/persona/server/internal/hub/todocreate"
+	"github.com/nwverse/persona/server/internal/hub/todoids"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -41,7 +41,7 @@ const (
 	todoCreateOp = "todo_create"
 )
 
-// todoCreateImagesKey marks a create that really carries images, as decided by todocreate.Check.
+// todoCreateImagesKey marks a create that really carries images, as decided by todoids.CheckCreate.
 type todoCreateImagesKey struct{}
 
 // todoReceiptRoutes are the relayed to-do routes with a receipt, and the receipt's kind.
@@ -115,7 +115,7 @@ func (h *Hub) withTodoReceipt(kind string, next http.HandlerFunc) http.HandlerFu
 	})
 	return func(w http.ResponseWriter, r *http.Request) {
 		if kind == todoCreateOp && r.Pattern != assistantwire.RouteTaskCreate {
-			withImages, ok := todocreate.Check(w, r, busHTTPLimit)
+			withImages, ok := todoids.CheckCreate(w, r, busHTTPLimit)
 			if !ok {
 				return
 			}

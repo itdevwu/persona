@@ -441,9 +441,12 @@ func LegacyCommandID(clientMsgID string) CommandID {
 	return CommandID("legacyact_" + hex.EncodeToString(sum[:16]))
 }
 
+// legacyReceiptCommandID scopes an original client message to its draft. The
+// old module stored and compared settlement facts per draft and did not
+// require client_msg_id to be globally unique.
 func legacyReceiptCommandID(draftID, clientMsgID string) CommandID {
 	if clientMsgID != "" {
-		return LegacyCommandID(clientMsgID)
+		return LegacyCommandID("draft\x00" + draftID + "\x00" + clientMsgID)
 	}
 	return CommandID("legacy-" + draftID)
 }

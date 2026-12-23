@@ -1,6 +1,6 @@
 {
   "name": "message_send",
-  "description": "IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.",
+  "description": "IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role+ID), plain words. Optional `intent`: `disclosable_facts`=positive facts only (no negations/pitfalls; keep scope-cuts/triggers, distinct names/tables); `decision_evidence` optional, non-duplicative, no fake causality; omit `requested_action` for pure inform; drop unused shorthand \u0026 bare IDs not in `refs` (exec/doc); group `@mention` once; as-of dates (not \"local records\"); never upgrade in-progress to approved/done.",
   "input_schema": {
     "type": "object",
     "properties": {
@@ -73,11 +73,16 @@
           "inform",
           "ask",
           "review",
-          "signoff"
+          "signoff",
+          "handoff"
         ]
       },
       "verbatim": {
         "type": "boolean"
+      },
+      "intent": {
+        "type": "object",
+        "description": "{purpose,requested_action,disclosable_facts,refs[{id,title,url,missing_url_reason}],decision_evidence,audience_hint}"
       }
     },
     "required": [

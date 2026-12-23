@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -132,7 +133,7 @@ func (n *Node) tuiStartModes(id, mode string, execution modelExecution) (string,
 	if execution.UseEffort {
 		effort = execution.Effort
 	}
-	return cmpMode(mode), effort
+	return nodekit.ComparableMode(mode), effort
 }
 
 // tuiFellBack records that p's bridge runs claude -p because its interactive Claude Code did not start: in the log, in

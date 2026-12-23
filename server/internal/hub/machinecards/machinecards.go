@@ -1,5 +1,5 @@
 // Package machinecards shapes the lists of computers the apps render (GET /api/v1/machines and its pushes, and the
-// admin page's).
+// admin page's), classifies their connection errors and makes the id of a computer the hub adds.
 //
 //persona:layer library
 package machinecards

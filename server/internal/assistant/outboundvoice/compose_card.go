@@ -25,7 +25,7 @@ const (
 )
 
 // ValidateMessageSendPurpose validates the optional purpose field on message_send
-// (inform, ask, review, signoff) without accepting arbitrary strings.
+// (inform, ask, review, signoff, handoff) without accepting arbitrary strings.
 func ValidateMessageSendPurpose(raw string) (visiblewrite.IntentPurpose, error) {
 	if !utf8.ValidString(raw) || strings.ContainsRune(raw, 0) {
 		return visiblewrite.IntentPurpose{}, errors.New("purpose must be valid UTF-8")
@@ -36,7 +36,7 @@ func ValidateMessageSendPurpose(raw string) (visiblewrite.IntentPurpose, error) 
 	}
 	p, ok := visiblewrite.ParseIntentPurpose(trimmed)
 	if !ok || p == visiblewrite.PurposeProposalReview {
-		return visiblewrite.IntentPurpose{}, fmt.Errorf("invalid purpose %q: must be one of inform, ask, review, signoff", trimmed)
+		return visiblewrite.IntentPurpose{}, fmt.Errorf("invalid purpose %q: must be one of inform, ask, review, signoff, handoff", trimmed)
 	}
 	return p, nil
 }
@@ -432,9 +432,22 @@ func ApplyFrozenMessageSendText(
 	composed bool,
 	finalText string,
 ) (string, outboundtext.Message, bool) {
-	if composed && finalText != prepared.EditableText {
+	return ApplyFrozenOrDegradedMessageSendText(prepared, mentions, origText, composed, false, finalText)
+}
+
+// ApplyFrozenOrDegradedMessageSendText applies a composed rewrite, or an explicit-intent plain
+// degraded draft when composition fell back without adopting a candidate (composedApplied stays
+// false for degraded drafts).
+func ApplyFrozenOrDegradedMessageSendText(
+	prepared outboundtext.Message,
+	mentions []outboundtext.Mention,
+	origText string,
+	composed, degradedExplicitIntent bool,
+	finalText string,
+) (string, outboundtext.Message, bool) {
+	if (composed || degradedExplicitIntent) && strings.TrimSpace(finalText) != "" && finalText != prepared.EditableText {
 		if updatedPrep, wire, ok := ApplyComposedMessageSendText(prepared, mentions, finalText); ok {
-			return wire, updatedPrep, true
+			return wire, updatedPrep, composed
 		}
 	}
 	return origText, prepared, false

@@ -34,6 +34,7 @@ type Ports struct {
 	target         func(ctx context.Context) (ref, choice string, err error)
 	transcribers   Transcriptions
 	audioAdmission func() (release func(), ok bool)
+	spaceOwnership func(ctx context.Context, rawID string) (bool, error)
 	// c5c2 is the optional *assistant.Service adapter for the seven private host methods. It is kept as any so the
 	// base Ports constructor used by older embedders does not gain a dependency on the root package.
 	c5c2 any

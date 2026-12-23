@@ -33,6 +33,7 @@ func TestMCPLegacyBytes(t *testing.T) {
 	newTools = append(newTools, workspaceOrchestrationTools...)
 	newTools = append(newTools, workspaceGovernanceTools...)
 	newTools = append(newTools, workspaceProgressTools...)
+	newTools = append(newTools, workspaceOKRTools...)
 	newTools = append(newTools, "resource_lane", "resource_lane_control")
 	newTools = append(newTools, "expand_event", "agent_communication", "inbox_reconcile", "inbox_list", "inbox_get", "wait_until")
 	newTools = append(newTools, "extension_discover", "propose_external_actions")
@@ -170,6 +171,15 @@ func TestMCPMeetingBookingGoldens(t *testing.T) {
 
 func TestMCPWorkspaceProgressGoldens(t *testing.T) {
 	checkMCPLanguageGolden(t, "testdata/mcp_workspace_progress.json", workspaceProgressTools...)
+}
+
+var workspaceOKRTools = []string{
+	"workspace_okr_get", "workspace_okr_cycle_save", "workspace_okr_observation_record", "workspace_okr_controls_set",
+	"workspace_okr_guidance_propose", "workspace_okr_proposal_decide", "workspace_okr_cycle_rollover",
+}
+
+func TestMCPWorkspaceOKRGoldens(t *testing.T) {
+	checkMCPLanguageGolden(t, "testdata/mcp_workspace_okr.json", workspaceOKRTools...)
 }
 
 func checkMCPLanguageGolden(t *testing.T, path string, names ...string) {

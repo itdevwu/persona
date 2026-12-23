@@ -2005,7 +2005,9 @@ test('runtime pages and pushes lazy tool media, keeping Read metadata and turn p
   await assert.rejects(node.peer.call('session.image', params), { code: 'not_found' })
   writeFileSync(screenshot, PNG)
   assert.deepEqual(await node.peer.call('session.image', params), { mime: 'image/png', data: PNG.toString('base64') })
-  await assert.rejects(node.peer.call('session.image', { ...params, item_id: recent.items[0].id.replace(/#0$/, '#media0') }), { code: 'not_found' })
+  const missing = { ...params, item_id: recent.items[0].id.replace(/#0$/, '#media0') }
+  await assert.rejects(node.peer.call('session.item', missing), { code: 'not_found' })
+  await assert.rejects(node.peer.call('session.image', missing), { code: 'not_found' })
 })
 
 test('live synthetic steps record real wall-clock timestamps instead of turn.startedIso', { timeout: 20_000 }, async (t) => {

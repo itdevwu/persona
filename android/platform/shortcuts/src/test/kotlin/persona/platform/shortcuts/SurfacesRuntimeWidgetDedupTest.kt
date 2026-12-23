@@ -3,12 +3,18 @@ package persona.platform.shortcuts
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -16,11 +22,12 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.annotation.Config
-import org.robolectric.util.ReflectionHelpers
 import persona.core.contracts.FleetState
 import persona.core.contracts.Interaction
 import persona.core.contracts.Machine
@@ -111,8 +118,92 @@ class SurfacesRuntimeWidgetDedupTest {
         )
 
         fun close() {
+            runtime.stop()
             runtimeScope.cancel()
-            ReflectionHelpers.getField<CoroutineScope>(feed, "scope").cancel()
+        }
+    }
+
+    @Test
+    fun stopCancelsCollectionAndWarmupAndAllowsRestart() = runTest {
+        val calls = mutableListOf<String>()
+        val hooks = WidgetRefreshHooks(
+            saveMainChatSnapshot = { _, _, _, _ -> calls.add("save") },
+            clearMainChatSnapshots = { calls.add("clear") },
+            refreshMainChat = { calls.add("main chat") },
+            refreshPersona = { calls.add("persona") },
+            refreshAskPersona = { calls.add("ask persona") },
+            refreshTile = { calls.add("tile") },
+        )
+        val harness = Harness(context, pairingScope, backgroundScope, initialPaired = false, hooks = hooks)
+        val redrawTime = SurfacesRuntime.REDRAW_DEBOUNCE_MILLIS + 1
+        fun assertInitialRedraw() {
+            assertEquals(2, calls.count { it == "clear" })
+            assertEquals(1, calls.count { it == "main chat" })
+            assertEquals(1, calls.count { it == "persona" })
+            assertEquals(1, calls.count { it == "tile" })
+            assertEquals(5, calls.size)
+        }
+        try {
+            harness.runtime.start()
+            advanceTimeBy(redrawTime)
+            assertInitialRedraw()
+
+            harness.pairedFlow.value = true
+            runCurrent()
+            harness.runtime.stop()
+            calls.clear()
+            advanceTimeBy(redrawTime)
+            assertNull(harness.runtime.mainChatLivePairing.value)
+
+            harness.pairedFlow.value = false
+            advanceTimeBy(redrawTime)
+            assertTrue(calls.isEmpty())
+            assertTrue(backgroundScope.isActive)
+
+            harness.runtime.start()
+            advanceTimeBy(redrawTime)
+            assertInitialRedraw()
+            calls.clear()
+            harness.pairedFlow.value = true
+            advanceTimeBy(redrawTime)
+            assertEquals(1, calls.count { it == "ask persona" })
+        } finally {
+            harness.runtime.stop()
+        }
+    }
+
+    @Test
+    fun stopAndAwaitWaitsForAnInFlightConfiguredWidgetRefresh() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val stopping = CountDownLatch(1)
+        val executor = Executors.newSingleThreadExecutor()
+        val hooks = WidgetRefreshHooks(
+            resolveWidgetProviderClass = { _, _ -> MainChatWidgetReceiver::class.java.name },
+            updateMainChatWidget = { _, _ ->
+                entered.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            },
+        )
+        val harness = Harness(context, pairingScope, CoroutineScope(SupervisorJob() + Dispatchers.Default), hooks = hooks)
+        try {
+            val refresh = harness.runtime.refreshConfiguredWidget(1)
+            assertTrue(entered.await(5, TimeUnit.SECONDS))
+            val stopped = executor.submit {
+                stopping.countDown()
+                harness.runtime.stopAndAwait()
+            }
+            assertTrue(stopping.await(5, TimeUnit.SECONDS))
+            assertThrows(TimeoutException::class.java) { stopped.get(200, TimeUnit.MILLISECONDS) }
+            assertTrue(refresh.isCancelled)
+
+            release.countDown()
+            stopped.get(5, TimeUnit.SECONDS)
+            assertTrue(refresh.isCompleted)
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+            harness.close()
         }
     }
 

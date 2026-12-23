@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/outboundreceipt"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
@@ -306,7 +307,11 @@ func (c *Component) MessageSendEnforceEligible(
 ) bool {
 	effID := ResolveMessageSendIdentity(identity, prepOptions, defaultSender)
 	originStr := normalizeOriginOrMain(origin).String()
-	skip := func(reason string) bool {
+	aud := c.classifyMessageSendAudience(channel, target, chatTitle, ownerName, prepOptions, defaultSender)
+	skip := func(reason string, elig outboundreceipt.EligibilityOutcome) bool {
+		if c != nil && c.actionLedger != nil && eventID != "" {
+			c.actionLedger.UpdateEligibility(eventID, channel, originStr, aud, false, elig)
+		}
 		c.RecordFunnelEvent(NewFunnelEvent(
 			FunnelCheckerCompose, FunnelStageSkipped,
 			WithFunnelEventID(eventID),
@@ -319,14 +324,23 @@ func (c *Component) MessageSendEnforceEligible(
 		return false
 	}
 	if needsPrivacyReview || shadowPrivacyBlocked {
-		return skip(FunnelReasonPrivacyBlocked)
+		return skip(FunnelReasonPrivacyBlocked, outboundreceipt.EligibilitySkippedOther)
 	}
 	if autoSendEligible {
-		return skip(FunnelReasonBotIdentity)
+		return skip(FunnelReasonBotIdentity, outboundreceipt.EligibilitySkippedOther)
 	}
 	ok, _, skipReason := c.messageSendComposeEligibility(identity, protoOpts, prepOptions, defaultSender, false, channel, target, chatTitle, ownerName)
 	if !ok {
-		return skip(skipReason)
+		elig := outboundreceipt.EligibilitySkippedOther
+		if skipReason == FunnelReasonSelfChat {
+			elig = outboundreceipt.EligibilitySkippedSelfChat
+		} else if skipReason == FunnelReasonBotIdentity {
+			elig = outboundreceipt.EligibilitySkippedBotChat
+		}
+		return skip(skipReason, elig)
+	}
+	if c != nil && c.actionLedger != nil && eventID != "" {
+		c.actionLedger.UpdateEligibility(eventID, channel, originStr, aud, true, outboundreceipt.EligibilityEligible)
 	}
 	c.RecordFunnelEvent(NewFunnelEvent(
 		FunnelCheckerCompose, FunnelStageEligible,
@@ -359,7 +373,28 @@ func (c *Component) RecordComposeSkipped(req AsyncPublishRequest, reason string)
 // CheckAsyncEligibility evaluates outboundcompose.CheckEligibility for req and emits a
 // compose/skipped funnel event when the envelope is ineligible (e.g. verbatim or empty draft).
 func (c *Component) CheckAsyncEligibility(req AsyncPublishRequest) bool {
+	if req.verbatim || req.userEdited {
+		if c != nil && c.actionLedger != nil && req.eventID != "" {
+			elig := outboundreceipt.EligibilitySkippedOther
+			if req.verbatim {
+				elig = outboundreceipt.EligibilitySkippedVerbatim
+			}
+			c.actionLedger.UpdateEligibility(req.eventID, req.envelope.Channel().String(), req.envelope.Origin().String(), outboundreceipt.AudienceExternalHuman, false, elig)
+		}
+		reason := FunnelReasonOwnerAuthored
+		if req.verbatim {
+			reason = FunnelReasonUnknown
+		}
+		c.RecordComposeSkipped(req, reason)
+		return false
+	}
+	if req.intent != nil && req.intent.UsesExplicitIntent() {
+		return true
+	}
 	if ok, reason := outboundcompose.CheckEligibility(req.envelope, req.verbatim, req.userEdited); !ok {
+		if c != nil && c.actionLedger != nil && req.eventID != "" {
+			c.actionLedger.UpdateEligibility(req.eventID, req.envelope.Channel().String(), req.envelope.Origin().String(), outboundreceipt.AudienceExternalHuman, false, outboundreceipt.EligibilitySkippedOther)
+		}
 		c.RecordComposeSkipped(req, mapEligibilitySkipReason(reason))
 		return false
 	}

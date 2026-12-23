@@ -17,7 +17,11 @@ import (
 // in commit order. The exercise name and workout window are read with the set so a page or export does not need the
 // module's catalog routes.
 func (d *DB) HealthStrengthHistory(ctx context.Context, after int64, limit int) ([]assistantwire.HealthStrengthHistoryRow, error) {
-	rows, err := d.pool.Query(ctx, `SELECT s.id::text, s.exercise_id::text, coalesce(e.name, ''), s.weight::double precision,
+	return healthStrengthHistory(ctx, d.pool, after, limit)
+}
+
+func healthStrengthHistory(ctx context.Context, q rowQuerier, after int64, limit int) ([]assistantwire.HealthStrengthHistoryRow, error) {
+	rows, err := q.Query(ctx, `SELECT s.id::text, s.exercise_id::text, coalesce(e.name, ''), s.weight::double precision,
 		s.reps, s.warmup, s.at, s.workout_id::text, s.draft_id::text, s.seq, s.created_at, s.deleted_at,
 		w.start_at, w.end_at
 		FROM health_strength_sets s

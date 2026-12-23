@@ -228,20 +228,21 @@ func TestRunShadowDraftFailClosedScopeTelemetryModeAndParity(t *testing.T) {
 		t.Fatalf("verified internal larkcli got %s/%s, want im/internal_workspace", ch, sc)
 	}
 
-	// 2. MessageSendShadowEligible skips privacy-review, bot identity, and BotDM.
+	// 2. MessageSendShadowEligible skips privacy-review and self-chat, while external-human
+	//    routing is orthogonal to sender identity (bot vs user) and BotDM option presence.
 	userOpt := []proto.SenderOption{{Key: "lark:user", Identity: "user"}}
 	botOpt := []proto.SenderOption{{Key: "larkcli:bot", Identity: "bot"}}
 	groupPrep := []assistantwire.InboxOutboundOption{{Key: "lark:user", Connector: "lark", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup}}
-	botDMPrep := []assistantwire.InboxOutboundOption{{Key: "lark:user", Connector: "lark", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeBotDM}}
+	botDMPrep := []assistantwire.InboxOutboundOption{{Key: "larkcli:bot", Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeBotDM, ResolvedName: "Peer"}}
 
 	if ok, _ := MessageSendShadowEligible("user", userOpt, groupPrep, "lark:user", true); ok {
 		t.Fatal("needsPrivacyReview must skip shadow")
 	}
-	if ok, _ := MessageSendShadowEligible("bot", botOpt, nil, "larkcli:bot", false); ok {
-		t.Fatal("bot identity must skip shadow")
+	if ok, internalWS := MessageSendShadowEligible("bot", botOpt, nil, "larkcli:bot", false); !ok || internalWS {
+		t.Fatalf("external-human target with bot default sender must be eligible and fail closed to external: got ok=%v internalWS=%v", ok, internalWS)
 	}
-	if ok, _ := MessageSendShadowEligible("user", userOpt, botDMPrep, "lark:user", false); ok {
-		t.Fatal("BotDM must skip shadow")
+	if ok, internalWS := MessageSendShadowEligible("bot", botOpt, botDMPrep, "larkcli:bot", false); !ok || internalWS {
+		t.Fatalf("external-human 1:1 DM with BotDM option must be eligible and fail closed to external: got ok=%v internalWS=%v", ok, internalWS)
 	}
 	if ok, internalWS := MessageSendShadowEligible("user", userOpt, groupPrep, "lark:user", false); !ok || internalWS {
 		t.Fatalf("verified Lark user group send must fail closed to external (internalWS=false): got ok=%v internalWS=%v, want true/false", ok, internalWS)
@@ -291,7 +292,7 @@ func TestRunAsyncDetachedModeOffShadowAndHookPanicDeadlineBounds(t *testing.T) {
 	panicSrc.set(&hookFuncProvider{id: "panic-provider", fn: func(context.Context, outboundhookwire.PrepareRequest) (outboundhookwire.PrepareResult, error) {
 		panic("unexpected provider panic")
 	}})
-	panicComp := New(host, WithHookProviders(panicSrc))
+	panicComp := New(host, WithHookProviders(panicSrc), WithLegacyHookFallbackForTest())
 	chPanic := make(chan FrozenPublishResult, 1)
 	panicComp.RunAsyncDetached(NewAsyncPublishRequest("act-mode-panic", env, ctxReq, WithAsyncMode(outboundcompose.ModeEnforce)), func(_ context.Context, res FrozenPublishResult) {
 		chPanic <- res

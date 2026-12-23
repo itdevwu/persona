@@ -37,6 +37,27 @@ Kiro stores one writer per session; keep one companion per Kiro installation.
 
 ## Session behavior
 
+- **Assistant supervision (`caps.supervision_policy`).** Kiro's ACP has no system-prompt field, but it reads
+  agent configs (its ACP modes) once when a process starts. A conversation that receives nonempty
+  `supervision_instructions` gets its own agent `~/.kiro/agents/persona-sup-<native session id>.json`: a full copy
+  of Kiro's `chat.defaultAgent` (looked up in the worker's `.kiro/agents` first, then globally; Kiro's built-in
+  default when none is set), with `name` changed and the policy appended to `prompt` after
+  `# Persona supervision policy`. Tool settings such as `toolsSettings.shell.allowedCommands` are kept. A
+  configured default agent that cannot be read, or one written in Markdown, fails the conversation closed rather
+  than running it with fewer restrictions. The file is written atomically beside a `persona-sup-<id>.meta` digest
+  record. The conversation's dedicated worker starts with `--agent persona-sup-<id>` (next to `--effort`); a new
+  supervised conversation is created on the default agent first, because the native ID exists only after
+  `session/new`, and is then loaded on its policy agent. Kiro restores a session's saved agent on `session/load`
+  whatever `--agent` says, so a conversation that already ran on another agent is moved with `session/set_mode`
+  (the policy agent is among the worker's modes because its file existed when the process started; Kiro
+  remembers the move). A prompt runs only once `currentModeId` is the policy agent or `set_mode` to it succeeded.
+  A different policy on an idle conversation rewrites the file, stops the worker and
+  loads the session in a new one (history stays); while a turn runs it is refused with `busy`; `""` deletes the
+  file and moves the conversation back to the default agent (Kiro would otherwise fall back to its built-in
+  default). Any failure answers `assistant_supervision_runtime` without sending the
+  message. The policy is never put into a message or into `~/.persona/assistant`. Kiro has no session close, so
+  policy agents no live conversation uses are removed after 7 days without use (checked at start and hourly).
+  Verified with `kiro-cli` 3.14.0: a 48 KB policy applies in full and is still followed after `/compact`.
 - Start and send text in an existing workspace, follow streamed output and inspect tool calls and results.
 - Reopen saved conversations. Kiro has no ACP session listing, so the companion discovers history with
   `kiro-cli chat --list-sessions --all-cwds --format json` and loads a transcript through `session/load`.

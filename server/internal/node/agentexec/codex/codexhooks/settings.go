@@ -60,6 +60,13 @@ func EditSettings(path string, create bool, edit func(top *JSONObject) (bool, er
 	if len(orig) == 0 || bytes.HasSuffix(orig, []byte("\n")) {
 		out.WriteByte('\n')
 	}
+	// An edit callback can report a change after normalising a value without changing
+	// the document that will actually be written. Avoid a backup and atomic rename in
+	// that case too: readers watch the file's identity and replacement is a change even
+	// when its bytes are identical.
+	if bytes.Equal(out.Bytes(), orig) {
+		return false, nil
+	}
 	mode := os.FileMode(0o600)
 	if st, err := os.Stat(path); err == nil {
 		mode = st.Mode().Perm()

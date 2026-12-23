@@ -213,6 +213,54 @@ func TestTellKeepsTheSentenceBeforeAnyDelivery(t *testing.T) {
 	}
 }
 
+type drainTellStore struct {
+	*tellStore
+	err              error
+	begins, dones    int
+	doneBeforeResult bool
+}
+
+func (st *drainTellStore) BeginHealthOperation(ctx context.Context) (context.Context, func(), error) {
+	st.begins++
+	if st.err != nil {
+		return ctx, func() {}, st.err
+	}
+	return ctx, func() { st.dones++ }, nil
+}
+
+func (st *drainTellStore) SetHealthTellResult(ctx context.Context, id, status, machine, session, errText string, tried bool) (bool, error) {
+	st.doneBeforeResult = st.dones > 0
+	return st.tellStore.SetHealthTellResult(ctx, id, status, machine, session, errText, tried)
+}
+
+func TestTellDrainsExternalSendBeforeFinishingOperation(t *testing.T) {
+	t.Run("closed stops before send", func(t *testing.T) {
+		c, h, base := newFake(t)
+		ctx := t.Context()
+		r, _, _ := base.InsertHealthTell(ctx, db.HealthTell{ID: "tell_drain_closed", ClientID: "client-drain-closed", Text: "ran"})
+		st := &drainTellStore{tellStore: base, err: db.ErrHealthAuthorityClosed}
+		h.SetStore(st)
+		c.healthTellRound(ctx, st)
+		if st.begins != 1 || len(h.sent)+len(h.starts) != 0 || st.only(t).Status != assistantwire.HealthTellReceived {
+			t.Fatalf("begins=%d sent=%v starts=%v row=%+v", st.begins, h.sent, h.starts, r)
+		}
+	})
+	t.Run("done follows result write", func(t *testing.T) {
+		c, h, base := newFake(t)
+		ctx := t.Context()
+		base.InsertHealthTell(ctx, db.HealthTell{ID: "tell_drain_done", ClientID: "client-drain-done", Text: "ran"})
+		st := &drainTellStore{tellStore: base}
+		h.SetStore(st)
+		c.healthTellRound(ctx, st)
+		if st.begins != 1 || st.dones != 1 || st.doneBeforeResult {
+			t.Fatalf("begins=%d dones=%d doneBeforeResult=%v", st.begins, st.dones, st.doneBeforeResult)
+		}
+		if got := st.only(t); got.Status != assistantwire.HealthTellDelivered {
+			t.Fatalf("status = %q", got.Status)
+		}
+	})
+}
+
 func TestTellContinuesTheDaysTrainingChat(t *testing.T) {
 	c, h, st := newFake(t)
 	ctx := t.Context()

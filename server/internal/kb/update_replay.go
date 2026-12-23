@@ -141,21 +141,35 @@ func withoutReplayLogMarker(line string) string {
 	return line[:index] + line[len(content):]
 }
 
-func keyedProjectLogRecord(source, line, opID string) string {
-	return fmt.Sprintf(" · %s · %s%s%s -->", oneLine(source), oneLine(line), replayLogMarker, opIDReceiptSum(opID))
+// Pending operations may already have written the old body before an upgrade.
+// Match either exact record during replay and merge recovery, but only write current.
+type projectLogRecord struct {
+	current, legacy string
 }
 
-func hasKeyedProjectLog(raw []byte, record string) bool {
-	tail := []byte(record)
+func keyedProjectLogRecord(source, line, opID string) projectLogRecord {
+	prefix := logSep + oneLine(source) + logSep
+	suffix := replayLogMarker + opIDReceiptSum(opID) + " -->"
+	return projectLogRecord{
+		current: prefix + sanitizeLogBody(source, line) + suffix,
+		legacy:  prefix + oneLine(line) + suffix,
+	}
+}
+
+func hasKeyedProjectLog(raw []byte, record projectLogRecord) bool {
 	for line := range bytes.SplitSeq(raw, []byte{'\n'}) {
-		if len(line) > 18 && bytes.HasPrefix(line, []byte("- ")) && bytes.Equal(bytes.TrimSuffix(line[18:], []byte{'\r'}), tail) {
+		if len(line) <= 18 || !bytes.HasPrefix(line, []byte("- ")) {
+			continue
+		}
+		tail := bytes.TrimSuffix(line[18:], []byte{'\r'})
+		if string(tail) == record.current || string(tail) == record.legacy {
 			return true
 		}
 	}
 	return false
 }
 
-func appendKeyedProjectLog(path, header, timestamp, record string) (bool, error) {
+func appendKeyedProjectLog(path, header, timestamp string, record projectLogRecord) (bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return false, err
@@ -168,7 +182,7 @@ func appendKeyedProjectLog(path, header, timestamp, record string) (bool, error)
 	} else if raw[len(raw)-1] != '\n' {
 		raw = append(raw, '\n')
 	}
-	raw = append(raw, "- "+timestamp+record+"\n"...)
+	raw = append(raw, "- "+timestamp+record.current+"\n"...)
 	return true, archiveWrite(path, raw)
 }
 
@@ -387,14 +401,14 @@ func (s *Store) pendingAppendTarget(update UserUpdate) (*replayProjectTarget, er
 	return from, nil
 }
 
-func (s *Store) hasReplayLine(slug, record string) (bool, error) {
+func (s *Store) hasReplayLine(slug string, record projectLogRecord) (bool, error) {
 	s.lockArchive()
 	defer s.unlockArchive()
 	raw, _, err := readRegularFileStrict(s.path(KindProject, slug, "log.md"))
 	return hasKeyedProjectLog(raw, record), err
 }
 
-func (s *Store) protectReplayCopy(slug, record string, cats []string) (err error) {
+func (s *Store) protectReplayCopy(slug string, record projectLogRecord, cats []string) (err error) {
 	found, err := s.hasReplayLine(slug, record)
 	if err != nil || !found {
 		return err

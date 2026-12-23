@@ -409,7 +409,7 @@ func TestShadowMessageSendWithHookClassifiesScopeFromCallContext(t *testing.T) {
 			c := &Component{}
 			WithHookProviders(source)(c)
 
-			c.ShadowMessageSendWithHook(context.Background(), outboundcompose.ModeOff,
+			c.ShadowMessageSendWithHook(context.Background(), outboundcompose.ModeShadow,
 				"machine", "session", "act-1",
 				tc.channel, tc.target, "acct", tc.chatTitle, "draft body", "ask", "inform",
 				"user", nil, nil, "", false, nil, "", false, visiblewrite.OriginMain, "", tc.ownerName)
@@ -543,16 +543,35 @@ func TestComponentHookOptionAndPrivacyGate(t *testing.T) {
 		t.Fatalf("privacy-blocked draft must not call providers, calls=%d", pn)
 	}
 
-	// Unblocked draft in ModeOff runs the neutral prepare but not the legacy shadow.
+	// ModeOff and ModeEnforce make zero shadow hook calls (no double invocation).
 	if ran := c.ShadowMessageSendWithHook(
 		context.Background(), outboundcompose.ModeOff,
 		"mac", "sess", "act", "lark", "target", "scope", "chat", "draft body", "ask", "",
 		"", nil, nil, "", false, mentions, "", false, visiblewrite.OriginMain, "",
 	); ran {
-		t.Fatal("ModeOff must not run the legacy shadow pipeline")
+		t.Fatal("ModeOff must not run shadow")
+	}
+	if ran := c.ShadowMessageSendWithHook(
+		context.Background(), outboundcompose.ModeEnforce,
+		"mac", "sess", "act", "lark", "target", "scope", "chat", "draft body", "ask", "",
+		"", nil, nil, "", false, mentions, "", false, visiblewrite.OriginMain, "",
+	); ran {
+		t.Fatal("ModeEnforce must not run shadow")
+	}
+	if pn, _ := provider.counts(); pn != 0 {
+		t.Fatalf("ModeOff/ModeEnforce must make 0 shadow provider calls, calls=%d", pn)
+	}
+
+	// Unblocked draft in ModeShadow runs the neutral prepare once.
+	if ran := c.ShadowMessageSendWithHook(
+		context.Background(), outboundcompose.ModeShadow,
+		"mac", "sess", "act", "lark", "target", "scope", "chat", "draft body", "ask", "",
+		"", nil, nil, "", false, mentions, "", false, visiblewrite.OriginMain, "",
+	); !ran {
+		t.Fatal("ModeShadow must run shadow pipeline")
 	}
 	if pn, _ := provider.counts(); pn != 1 {
-		t.Fatalf("unblocked draft should call providers once, calls=%d", pn)
+		t.Fatalf("ModeShadow unblocked draft should call providers once, calls=%d", pn)
 	}
 	if snap := c.HookShadowCounters(); snap.PrepareCalls != 1 {
 		t.Fatalf("component counters = %+v", snap)
@@ -565,15 +584,18 @@ func TestComponentHookOptionAndPrivacyGate(t *testing.T) {
 		t.Fatalf("ModeOff doc write must still observe, counters=%+v", snap)
 	}
 
-	// The inbox combined delegate runs the hook for a valid snapshot regardless
-	// of mode, and skips the legacy shadow outside ModeShadow.
+	// The inbox combined delegate runs shadow strictly in ModeShadow (0 calls in ModeOff).
 	snap := InboxShadowSnapshot{
 		valid: true, source: "email", draft: "inbox draft", ask: "reply",
 		mentions: []connectorwire.InboxMention{{ID: "u1", Name: "N"}},
 	}
 	c.ShadowInboxReplyWithHook(context.Background(), outboundcompose.ModeOff, snap)
+	if snapOff := c.HookShadowCounters(); snapOff.PrepareCalls != 1 {
+		t.Fatalf("ModeOff inbox shadow must make 0 calls, counters=%+v", snapOff)
+	}
+	c.ShadowInboxReplyWithHook(context.Background(), outboundcompose.ModeShadow, snap)
 	if snap2 := c.HookShadowCounters(); snap2.PrepareCalls != 2 {
-		t.Fatalf("inbox prepare should add one call, counters=%+v", snap2)
+		t.Fatalf("ModeShadow inbox prepare should add one call, counters=%+v", snap2)
 	}
 }
 

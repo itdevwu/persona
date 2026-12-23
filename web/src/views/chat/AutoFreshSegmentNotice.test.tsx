@@ -6,6 +6,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { t } from "../../i18n";
 import { FRESH_SESSION_EVENT, type FreshSessionChange } from "../../lib/compaction";
 import { ApiError } from "../../lib/api";
+import { clock } from "../../lib/format";
 import type { ItemsEvent } from "../../lib/store";
 import type { DisplayLine, FeedItem } from "../../lib/feed";
 import type { ChatLine } from "../../lib/turns";
@@ -79,8 +80,8 @@ it("keeps manual and automatic dividers in order, including an empty session and
       if (line.kind === "auto_section") div.innerHTML = renderToStaticMarkup(line.divider);
       return div.querySelector('[role="separator"]')?.textContent;
     });
-  const fresh = t("assistant-assistantchat.segment_fresh");
-  expect(labels(0)).toEqual([t("assistant-assistantchat.segment_continued"),
+  const fresh = t("assistant-assistantchat.segment_fresh", { number: 4 });
+  expect(labels(0)).toEqual([t("assistant-assistantchat.segment_continued", { number: 2 }),
     t("assistant-assistantchat.fresh_section_notice", { number: 3 }), fresh]);
   expect(inserted(0).map((line) => (line.kind === "auto_section" ? line.sectionKind : undefined))).toEqual([
     "reference",
@@ -274,9 +275,9 @@ it("shows the collapse hint on the top notice only when expanded and attaches th
     });
     const separators = [...host.querySelectorAll('[role="separator"]')];
     expect(separators.map((el) => el.textContent)).toEqual([
-      t("assistant-assistantchat.segment_continued"),
+      t("assistant-assistantchat.segment_continued", { number: 2 }),
       t("assistant-assistantchat.fresh_section_notice", { number: 3 }),
-      t("assistant-assistantchat.segment_fresh"),
+      t("assistant-assistantchat.segment_fresh", { number: 4 }),
     ]);
     const collapseButtons = host.querySelectorAll<HTMLButtonElement>("[data-collapse-earlier-divider]");
     expect(collapseButtons).toHaveLength(1);
@@ -308,17 +309,142 @@ it("shows the collapse hint on the top notice only when expanded and attaches th
     await act(async () => {
       root.render(
         <AutoFreshSegmentNotice mid="demo" sid="main" manager="personal" scope="main" tailSeq={30}
-          onSection={() => {}} expanded={true} onToggleExpanded={onToggle} />,
+          onSection={() => {}} earlierCount={3} expanded={true} onToggleExpanded={onToggle} />,
       );
     });
     const expandedBtn = host.querySelector<HTMLButtonElement>("[data-earlier-sessions-toggle]")!;
     expect(expandedBtn.getAttribute("aria-expanded")).toBe("true");
-    expect(expandedBtn.textContent).toContain(t("assistant-assistantchat.segment_earlier"));
+    expect(expandedBtn.textContent).toContain(t("assistant-assistantchat.segment_earlier_count", { count: 3 }));
     expect(expandedBtn.textContent).toContain(t("assistant-assistantchat.segment_collapse"));
   } finally {
     act(() => root.unmount());
     host.remove();
   }
+});
+
+it("clears the optimistic local boundary without requiring reference_carry and never renders duplicate dividers", async () => {
+  read.mockResolvedValueOnce({ enabled: true, reference_carry: false, epoch: 2, fresh_sessions: [] });
+  await watch();
+
+  const dispatchChange = (phase: FreshSessionChange["phase"], carry: FreshSessionChange["carry"] = "none") => {
+    window.dispatchEvent(new CustomEvent<FreshSessionChange>(FRESH_SESSION_EVENT, {
+      detail: { mid: "demo", sid: "main", manager: "personal", operation: "op-1", epoch: 2, carry, phase },
+    }));
+  };
+
+  dispatchChange("starting", "none");
+  expect(result?.boundaries).toHaveLength(1);
+  expect(result?.pending).toBe(true);
+
+  // Server confirms with reference_carry=false and epoch advanced -> local clears cleanly (no duplicate divider).
+  read.mockResolvedValueOnce({
+    enabled: true,
+    reference_carry: false,
+    epoch: 3,
+    fresh_sessions: [{ ordinal: 3, after_seq: 10, kind: "none" }],
+  });
+  dispatchChange("ready", "none");
+  await Promise.resolve();
+  expect(result?.pending).toBe(false);
+  expect(result?.boundaries).toHaveLength(1);
+  expect(result?.boundaries[0]).toMatchObject({ ordinal: 3, afterSeq: 10, kind: "none" });
+  expect(result!.insertDivider([], 0, result!)).toHaveLength(1);
+
+  // Even when epoch has not yet incremented past local.change.epoch, a confirmed boundary with the same ordinal
+  // clears local and prevents duplicate dividers.
+  dispatchChange("starting", "summary");
+  read.mockResolvedValueOnce({
+    enabled: true,
+    reference_carry: false,
+    epoch: 2,
+    fresh_sessions: [{ ordinal: 3, after_seq: 10, kind: "summary" }],
+  });
+  dispatchChange("ready", "summary");
+  await Promise.resolve();
+  expect(result?.boundaries).toHaveLength(1);
+  expect(result!.insertDivider([], 0, result!)).toHaveLength(1);
+});
+
+it("formats valid startedAt timestamps on dividers and omits invalid or zero timestamps", async () => {
+  const iso = "2026-12-21T10:00:15Z";
+  read.mockResolvedValueOnce({
+    enabled: true,
+    epoch: 5,
+    fresh_sessions: [
+      { ordinal: 2, after_seq: 10, kind: "reference", started_at: iso },
+      { ordinal: 3, after_seq: 20, kind: "auto", started_at: iso },
+      { ordinal: 4, after_seq: 30, kind: "none", started_at: "0001-01-01T00:00:00Z" },
+      { ordinal: 5, after_seq: 40, kind: "none" },
+    ],
+  });
+  await watch();
+  const formattedTime = clock(iso);
+  expect(formattedTime).not.toBe("");
+
+  const labels = result!.insertDivider([], 0, result!).map((line) => {
+    const div = document.createElement("div");
+    if (line.kind === "auto_section") div.innerHTML = renderToStaticMarkup(line.divider);
+    return div.querySelector('[role="separator"]')?.textContent;
+  });
+  expect(labels).toEqual([
+    `${t("assistant-assistantchat.segment_continued", { number: 2 })} · ${formattedTime}`,
+    `${t("assistant-assistantchat.fresh_section_notice", { number: 3 })} · ${formattedTime}`,
+    t("assistant-assistantchat.segment_fresh", { number: 4 }),
+    t("assistant-assistantchat.segment_fresh", { number: 5 }),
+  ]);
+});
+
+it("aligns the fold anchor to a later automatic rollover after a manual segment while leaving auto-only chats unfolded", async () => {
+  read.mockResolvedValueOnce({
+    enabled: true,
+    epoch: 3,
+    fresh_sessions: [
+      { ordinal: 2, after_seq: 12, kind: "reference" },
+      { ordinal: 3, after_seq: 30, kind: "auto" },
+    ],
+  });
+  await watch();
+
+  expect(result?.manual).toMatchObject({ ordinal: 3, afterSeq: 30, kind: "auto" });
+  expect(result?.manualBoundaryKey).toBe("fresh-section:3");
+
+  const a = foldRow("fold-a", 10, 11);
+  const b = foldRow("fold-b", 20, 22);
+  const c = foldRow("fold-c", 35, 36);
+  // Collapsed mode hides everything before the latest active boundary (ordinal 3, afterSeq 30).
+  const collapsed = result!.insertDivider([a, b, c], 0, result!, true);
+  expect(rowIds(collapsed)).toEqual(["divider", "fold-c"]);
+  expect(collapsed[0]!.kind === "auto_section" ? collapsed[0]!.id : "").toBe("fresh-section:3");
+
+  // Expanded mode attaches the inline collapse button only to the active fold boundary (ordinal 3).
+  const onCollapse = vi.fn();
+  const expanded = result!.insertDivider([a, b, c], 0, result!, false, onCollapse);
+  const html = expanded
+    .filter((row) => row.kind === "auto_section")
+    .map((row) => renderToStaticMarkup(row.divider));
+  expect(html[0]).not.toContain("data-collapse-earlier-divider");
+  expect(html[1]).toContain("data-collapse-earlier-divider");
+  expect(html[1]).toContain('data-manual-boundary="true"');
+});
+
+it("renders mode-specific zero-turn empty fresh-session guidance and omits it while pending", async () => {
+  read.mockResolvedValueOnce({
+    enabled: true,
+    epoch: 3,
+    fresh_sessions: [{ ordinal: 3, after_seq: 12, kind: "none" }],
+  });
+  await watch();
+
+  const freshHtml = renderToStaticMarkup(result!.renderEmptyNotice(result!, true)!);
+  expect(freshHtml).toContain("data-fresh-session-empty-notice");
+  expect(freshHtml).toContain(t("assistant-assistantchat.segment_empty_fresh_title"));
+  expect(freshHtml).toContain(t("assistant-assistantchat.segment_empty_direction_body"));
+  expect(freshHtml).toContain(t("assistant-assistantchat.segment_empty_prompt"));
+
+  const standardHtml = renderToStaticMarkup(result!.renderEmptyNotice(result!, false)!);
+  expect(standardHtml).toContain(t("assistant-assistantchat.segment_empty_body"));
+
+  expect(result!.renderEmptyNotice({ ...result!, pending: true }, true)).toBeNull();
 });
 
 it("shows the floating collapse pill only when browsing expanded earlier history in both static and virtualized lists", () => {

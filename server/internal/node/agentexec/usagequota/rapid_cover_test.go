@@ -1,7 +1,9 @@
 package usagequota_test
 
 import (
+	"encoding/json"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -11,6 +13,69 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 	"pgregory.net/rapid"
 )
+
+func TestRapidUsageConfigWaitAndOptOuts(t *testing.T) {
+	rapid.Check(t, func(t *rapid.T) {
+		awaitingConfig, wantAwaitingConfig := true, true
+		var disabledProviders, wantDisabledProviders []string
+		steps := rapid.IntRange(1, 20).Draw(t, "steps")
+		for step := 0; step < steps; step++ {
+			hasUsageWindows := rapid.Bool().Draw(t, "hasUsageWindows")
+			hasMachineID := rapid.Bool().Draw(t, "hasMachineID")
+			providersFieldPresent := rapid.Bool().Draw(t, "providersFieldPresent")
+			hasDisabledProviders := providersFieldPresent && rapid.Bool().Draw(t, "hasDisabledProviders")
+
+			var rawProviders json.RawMessage
+			switch {
+			case hasDisabledProviders:
+				names := make([]string, rapid.IntRange(0, 8).Draw(t, "providerCount"))
+				for i := range names {
+					names[i] = rapid.String().Draw(t, "disabledProvider")
+				}
+				data, err := json.Marshal(names)
+				if err != nil {
+					t.Fatalf("marshal providers: %v", err)
+				}
+				rawProviders = data
+				wantDisabledProviders = usagequota.NormalizeProviderNames(names)
+			case providersFieldPresent:
+				rawProviders = json.RawMessage("null")
+			}
+
+			providers, present, err := usagequota.DecodeDisabledProviders(rawProviders)
+			if err != nil {
+				t.Fatalf("step %d: decode providers %q: %v", step, rawProviders, err)
+			}
+			if present != providersFieldPresent || (providers != nil) != hasDisabledProviders {
+				t.Fatalf("step %d: decoded providers %q as %#v (present %v)", step, rawProviders, providers, present)
+			}
+			readyWithoutValues := usagequota.UsageConfigReadyWithoutValues(hasUsageWindows, providers != nil, hasMachineID, present)
+			if readyWithoutValues && (hasUsageWindows || hasDisabledProviders) {
+				t.Fatalf("step %d: fallback gate accepted a configured usage value", step)
+			}
+			if providers != nil {
+				disabledProviders = usagequota.NormalizeProviderNames(providers)
+			}
+			clearsWait := hasUsageWindows || providers != nil || readyWithoutValues
+			wantClearsWait := hasMachineID || hasUsageWindows || providersFieldPresent
+			if clearsWait != wantClearsWait {
+				t.Fatalf("step %d: clears wait = %v, want %v (machine ID %v, usage setting %v, providers %q)",
+					step, clearsWait, wantClearsWait, hasMachineID, hasUsageWindows, rawProviders)
+			}
+			if clearsWait {
+				awaitingConfig = false
+			}
+			wantAwaitingConfig = wantAwaitingConfig && !wantClearsWait
+			if awaitingConfig != wantAwaitingConfig {
+				t.Fatalf("step %d: awaiting config = %v, want %v", step, awaitingConfig, wantAwaitingConfig)
+			}
+			if !slices.Equal(disabledProviders, wantDisabledProviders) || (disabledProviders == nil) != (wantDisabledProviders == nil) {
+				t.Fatalf("step %d: disabled providers = %#v, want %#v after update with %q",
+					step, disabledProviders, wantDisabledProviders, rawProviders)
+			}
+		}
+	})
+}
 
 // TestRapidClampPercentBoundary pins the percentage clamp at its boundaries: every draw lands in
 // [0,100], negatives and NaN collapse to zero and values over 100 collapse to 100.

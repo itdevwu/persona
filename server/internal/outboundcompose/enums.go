@@ -410,3 +410,55 @@ func (o DocOperation) MarshalJSON() ([]byte, error) {
 func (o *DocOperation) UnmarshalJSON(data []byte) error {
 	return unmarshalClosedEnum("DocOperation", data, ParseDocOperation, o)
 }
+
+// --- AudienceKind ---
+
+const (
+	audienceInvalid uint8 = iota
+	audienceIMDM
+	audienceIMGroup
+	audienceDoc
+)
+
+// AudienceKind classifies the target communication surface for OutboundIntent.
+type AudienceKind struct{ value uint8 }
+
+var (
+	AudienceIMDM    = AudienceKind{value: audienceIMDM}
+	AudienceIMGroup = AudienceKind{value: audienceIMGroup}
+	AudienceDoc     = AudienceKind{value: audienceDoc}
+)
+
+var audienceKindNames = [...]string{
+	audienceIMDM:    "im_dm",
+	audienceIMGroup: "im_group",
+	audienceDoc:     "doc",
+}
+
+func AllAudienceKinds() []AudienceKind {
+	return []AudienceKind{AudienceIMDM, AudienceIMGroup, AudienceDoc}
+}
+
+func ParseAudienceKind(raw string) (AudienceKind, bool) {
+	norm := asciiLower(strings.TrimSpace(raw))
+	for i := audienceIMDM; i <= audienceDoc; i++ {
+		if audienceKindNames[i] == norm {
+			return AudienceKind{value: i}, true
+		}
+	}
+	return AudienceKind{}, false
+}
+
+func (k AudienceKind) Valid() bool { return k.value >= audienceIMDM && k.value <= audienceDoc }
+func (k AudienceKind) String() string {
+	if !k.Valid() {
+		return ""
+	}
+	return audienceKindNames[k.value]
+}
+func (k AudienceKind) MarshalJSON() ([]byte, error) {
+	return marshalClosedEnum("AudienceKind", k.Valid(), k.String())
+}
+func (k *AudienceKind) UnmarshalJSON(data []byte) error {
+	return unmarshalClosedEnum("AudienceKind", data, ParseAudienceKind, k)
+}

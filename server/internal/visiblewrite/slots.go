@@ -1322,6 +1322,12 @@ func isSlotTokenID(s string) bool {
 	return true
 }
 
+// ExtractHTTPURLs extracts http:// and https:// URL tokens using balanced-parenthesis scanning
+// (preserving query commas/semicolons and balanced parentheses such as Wikipedia URLs).
+func ExtractHTTPURLs(s string) []string {
+	return extractHTTPURLs(s)
+}
+
 func extractHTTPURLs(s string) []string {
 	var out []string
 	i := 0
@@ -1379,6 +1385,15 @@ func scanURLTokenEnd(s string, start int) int {
 		i += size
 	}
 	return i
+}
+
+// NormalizeURLKey canonicalizes a safe http(s) URL (lowercased scheme/host, stripped trailing slash)
+// and returns "" if raw fails IsSafeHTTPURL (including userinfo, control chars, or non-http schemes).
+func NormalizeURLKey(raw string) string {
+	if !IsSafeHTTPURL(raw) {
+		return ""
+	}
+	return normalizeURLKey(raw)
 }
 
 // normalizeURLKey canonicalizes an http(s) URL key by lowercasing scheme and host (RFC 3986) while

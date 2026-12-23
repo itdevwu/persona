@@ -3,8 +3,8 @@ package persona.feature.assistant
 import android.content.res.Resources
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import persona.core.contracts.Session
@@ -35,41 +35,29 @@ internal class AssistantConversationMutations(
             operationFeedback(error).text.resolve(resources), style = FeedbackStyle.Error))
     }
 
-    fun archive(session: Session, archivedWords: String, hide: () -> Unit, restore: () -> Unit) {
-        val api = management ?: return
-        hide()
-        haptics(Haptic.Tap)
-        scope.launch {
-            var finishArchive: suspend (Boolean) -> Unit = {}
-            val wrote = try {
-                finishArchive = repository.beginConversationArchive(session.key, archived = true)
-                api.archiveConversation(session.key)
-                finishArchive(true)
-                if (feedback?.notice(archivedWords, FeedbackStyle.Success) != true)
-                    toast.show(FeedbackNotice(archivedWords, style = FeedbackStyle.Success))
-                true
-            } catch (cancelled: CancellationException) {
-                withContext(NonCancellable) { finishArchive(false) }
-                restore()
-                throw cancelled
-            } catch (error: Exception) {
-                finishArchive(false)
-                restore()
-                failed(error)
-                false
-            }
-            if (wrote) {
-                assistantAttempt { repository.refresh() }
-                if (repository.assistant.value.conversations.none { it.key == session.key && !it.archived }) {
-                    restore()
-                } else {
-                    repository.assistant.first { snap ->
-                        snap.conversations.none { it.key == session.key && !it.archived }
-                    }
-                    restore()
-                }
-            }
-        }
+    // One archive/undo state machine for both the page root and the standalone sidebar (#33698).
+    private val archiveCoordinator = ConversationArchiveCoordinator(
+        scope = scope,
+        repository = repository,
+        management = management,
+        haptics = haptics,
+        feedback = feedback,
+        toast = toast,
+        presentError = { error -> failed(error) },
+        // The page scope can be a multi-thread IO scope; all mask/navigation/toast callbacks must stay on the main
+        // thread even though the write state machine runs on that scope (#33698 third-round P0).
+        uiContext = Dispatchers.Main.immediate,
+    )
+
+    fun archive(
+        session: Session,
+        archivedWords: String,
+        undoWords: String,
+        interaction: ConversationArchiveCoordinator.Interaction,
+    ) {
+        // No hub management (demo / unavailable): keep the old silent no-op instead of showing an Undo notice.
+        management ?: return
+        archiveCoordinator.archive(session.key, archivedWords, undoWords, interaction)
     }
 
     private fun notifySuccess(message: String) {

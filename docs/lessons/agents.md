@@ -1,5 +1,11 @@
 # Lessons: Claude Code, Codex, and herdr
 
+## A partial Cursor login line can follow a ready composer (#39457)
+
+Cursor can leave its composer text in the PTY output before drawing a login prompt. A quiet period can end after
+only `Pr` has arrived. Treat a partial login prompt on the last visible line as pending before sending `/usage`,
+and cover the pause in a PTY fixture that records every byte. The composer shortcut `Ctrl+P` is a separate readiness case.
+
 ## An agy prompt can finish before its checkpoint reaches disk (#38891)
 
 An export index can advance during the next prompt even if that prompt produced nothing. Use the

@@ -528,6 +528,8 @@ type NotifyTodo struct {
 	// with answer, and sends an older manager's push, which has neither, as before.
 	Ask        string `json:"ask,omitempty"`
 	Lockscreen string `json:"lockscreen,omitempty"`
+	// Link is a validated external http(s) link for the decision, excluding self to-do links; omitted when none or redacted.
+	Link string `json:"link,omitempty"`
 }
 
 // NotifyPush is the kind of the assistant's pushes.

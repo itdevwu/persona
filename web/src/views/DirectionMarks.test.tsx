@@ -27,7 +27,7 @@ describe("DirectionStateText", () => {
   it("renders waiting tasks in calm neutral ink across zh-Hans, en, and ja without orange Working styling", async () => {
     const cases = [
       { locale: "zh-Hans" as const, pr: "等 PR 合并", reviewMerge: "等评审合并", external: "等外部进展", prereq: "等前置结果", generic: "待唤醒", working: "进行中" },
-      { locale: "en" as const, pr: "Waiting for PR merge", reviewMerge: "Waiting for review or merge", external: "Waiting on external update", prereq: "Waiting on", generic: "Waiting", working: "Working" },
+      { locale: "en" as const, pr: "Waiting for PR merge", reviewMerge: "Waiting for review or merge", external: "Waiting on external update", prereq: "Waiting on a prerequisite", generic: "Waiting", working: "Working" },
       { locale: "ja" as const, pr: "PR のマージ待ち", reviewMerge: "レビュー・マージ待ち", external: "外部の進展待ち", prereq: "結果待ち", generic: "待機中", working: "作業中" },
     ];
     for (const tc of cases) {

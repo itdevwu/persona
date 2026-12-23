@@ -157,8 +157,9 @@ class NoHomePageShotsTest {
     }
 
     /**
-     * Archive and End act through the real row menus and state holders. Archive leaves Trip plan on screen; End replaces it
-     * with Main chat. Every style, light and dark, with the sheet and page composited into the same PNG.
+     * Archive acts through the real row menus and state holders. Archiving the open Trip plan with only Main left moves
+     * the pane to Main; the list stays open and the Undo toast is drawn. End replaces Trip plan with Main chat. Every
+     * style, light and dark, with the sheet, toast and page composited into the same PNG.
      */
     @Test
     @Config(qualifiers = "en-w400dp-h1200dp-xhdpi")
@@ -208,15 +209,17 @@ class NoHomePageShotsTest {
             rule.onAllNodesWithContentDescription("Chat actions").assertCountEquals(0)
             rule.onNodeWithText("Archived (1)").assertExists()
             rule.onNodeWithText("Archived").assertExists()
-            rule.onAllNodesWithText("Trip plan").assertCountEquals(1)
-            rule.onNodeWithText("Plan a weekend in the mountains").assertExists()
-            rule.onNodeWithText("Here is a two-day plan with a cabin near the trailhead.").assertExists()
+            rule.onNodeWithText("Undo").assertExists()
+            // The archived chat was the active one and had no next sibling, so the pane moved to Main.
+            rule.onAllNodesWithText("Trip plan").assertCountEquals(0)
+            rule.onNodeWithText("What's on my calendar today?").assertExists()
+            rule.onNodeWithText("Two meetings: design review at 10:00 and a 1:1 at 15:30.").assertExists()
             val name = "${s.name.lowercase()}-${if (d) "dark" else "light"}"
             capture("archive-end-$name-1-archive-list")
             back()
-            rule.onAllNodesWithText("Trip plan").assertCountEquals(1)
-            rule.onNodeWithText("Plan a weekend in the mountains").assertExists()
-            capture("archive-end-$name-2-archive-chat")
+            rule.onAllNodesWithText("Trip plan").assertCountEquals(0)
+            rule.onNodeWithText("What's on my calendar today?").assertExists()
+            capture("archive-end-$name-2-archive-main")
 
             reset()
             openList()

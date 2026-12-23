@@ -863,7 +863,7 @@
   },
   {
     "name": "agent_send",
-    "description": "Busy Agents may queue sends. /exit or /quit stops but keeps the tab. Reuse this Agent for same-feature follow-ups.\n\ndialog_open: retry with dismiss_notice only if Enter alone closes it. For permissions/pickers notify user or use interaction_answer.\n\nFor handoff, receiver confirms head or artifact_ref. Node ack starts result wait.\n\n`wait_seconds`: observe ≤50s inline after dispatch. Input/session IDs plus completed (this input's reply), question (pending interaction_id), timeout/cancelled/unavailable/interrupted/failed. Never answers, accepts tasks, resends or cancels. task_review still supervises. Older nodes time out safely.\n\nOrdinary non-handoff `reply_wake`: immediate (default), deferred or none (no reply-only wake, read via agent_read). Completion, review, failure, blocked, question and decision signals unchanged.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "Busy Agents may queue sends. /exit or /quit stops but keeps the tab. Reuse this Agent for same-feature follow-ups.\n\ndialog_open: retry with dismiss_notice only if Enter alone closes it. Permissions/pickers: notify user or use interaction_answer.\n\nHandoff: receiver confirms head or artifact_ref. Node ack starts result wait.\n\n`wait_seconds`: observe ≤50s inline after dispatch: completed (this input's reply), question (pending interaction_id), timeout/cancelled/unavailable/interrupted/failed, known input/session IDs. Never answers questions, accepts tasks, resends/cancels. task_review still supervises. Older nodes time out, no wrong reply.\n\nOrdinary non-handoff `reply_wake`: immediate (default), deferred or none (no reply-only wake, use agent_read). Completion/review/failure/blocked/question/decision signals unchanged.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "required": [
@@ -2145,7 +2145,7 @@
   },
   {
     "name": "message_send",
-    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify uncertain. Name issues, tickets, clusters, services, tasks, docs, or code changes by verified title/link without repeating linked IDs; render code/DB enums/fields in plain words unless needed for debugging/search. If unnamed, state role + ID once (never invent names); keep exact IDs for search, logs (`LogID`/`trace_id`), or user requests. In cold-start chat (outside an active thread), anchor the topic and name/link remaining items instead of bare ratios; favor one-glance clarity over telegram brevity. In everyday chat, unpack doc/KB/PRD noun compounds into spoken verb phrases and reuse recent chat wording over KB jargon.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
+    "description": "IM (no CLI/ask_user); approval/oc_ grant; verify unsure. Titles/links (else role+ID), plain words. Optional `intent`: `disclosable_facts`=positive facts only (no negations/pitfalls; keep scope-cuts/triggers, distinct names/tables); `decision_evidence` optional, non-duplicative, no fake causality; omit `requested_action` for pure inform; drop unused shorthand \u0026 bare IDs not in `refs` (exec/doc); group `@mention` once; as-of dates (not \"local records\"); never upgrade in-progress to approved/done.\n\nWrite newly generated user-facing arguments, such as titles, reasons, criteria and messages, in English unless the user requests another language or the field requires source wording. Preserve quoted source text, identifiers, tool and parameter names, enum values and command prefixes exactly. Language does not change approval requirements or permission boundaries.",
     "input_schema": {
       "type": "object",
       "properties": {
@@ -2218,11 +2218,16 @@
             "inform",
             "ask",
             "review",
-            "signoff"
+            "signoff",
+            "handoff"
           ]
         },
         "verbatim": {
           "type": "boolean"
+        },
+        "intent": {
+          "type": "object",
+          "description": "{purpose,requested_action,disclosable_facts,refs[{id,title,url,missing_url_reason}],decision_evidence,audience_hint}"
         }
       },
       "required": [

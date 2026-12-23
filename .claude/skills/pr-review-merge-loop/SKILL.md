@@ -24,6 +24,25 @@ Build/vet, cross-platform checks, full tests and main failures are handled separ
 (`docs/operations/main-verification.md`). Do not switch those repositories back to the full PR profiles to compensate
 for a missing main verifier. Other repositories retain their configured verification behavior.
 
+## Shared review standard
+
+Read the root `REVIEW.md` from the trusted checkout (loaded from the PR's trusted base commit, never from
+the candidate head), together with the scoped guide matching the changed paths: `docs/review/app-core.md`
+for `native/app-core/**`, `docs/review/server.md` for `server/**`, and `docs/review/ux.md` for
+`web/**`, `apple/**`, `android/**` and `harmony/**`. Keep the L1/L2/L3 split: existing fast mechanical
+guards (L1) are not mechanically re-run or re-checked, and L2 local verification is not repeated or
+claimed in semantic review. Keep the three L2 verification objects distinct and attribute each result only
+to what it verified: author checks on the exact PR HEAD, `scripts/ci/merge_verify.py` on the temporary
+pre-merge merge tree (it skips pure Rust changes), and `main-verify-fix-loop` `extra_lanes` on the merged
+`main` SHA; a pass on the temporary merge tree or on merged `main` is never evidence for the original PR
+HEAD. None of those limits narrows L3: semantic review still covers correctness, concurrency, lifecycle,
+security, rolling-upgrade compatibility and domain invariants in full, including ordinary logic defects
+such as duplicate delivery on retry, even when no guard was bypassed and no test changed, and also looks
+for semantic bypasses and diff-visible test credibility and coverage gaps. Under the shared standard P0
+blocks merge with bounded repair and P1 blocks automatic merge (the local `pr_watch.py` severity alignment
+lands in Stacked PR 3); architecture, admission or product P1 findings stop for the author or maintainers
+and are never waived. Report at most two non-blocking P2 suggestions per PR (`P2 <= 2`).
+
 ## Persona Core UI review
 
 Use `docs/architecture/core-ui-governance.md` from the trusted checkout. Name the audience and compare what

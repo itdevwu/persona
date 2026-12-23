@@ -383,6 +383,10 @@ struct TodoCardLinks: View {
     @State private var opened: LinkTarget?
     let targets: [TodoCardLinkTarget]
 
+    init(targets: [TodoCardLinkTarget]) {
+        self.targets = targets
+    }
+
     init(links: [TodoCardLink]?, legacy: String? = nil) {
         targets = TodoCardLinkTarget.targets(links: links, legacy: legacy)
     }

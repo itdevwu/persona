@@ -30,7 +30,7 @@ func (s *Service) autoFresh() *autofresh.Component {
 		IsStopping:      s.isStopping,
 		LogicalHistory:  s.logicalHistory,
 		MainAutoCompact: &s.mainAutoCompact,
-		MeetingTurnNow:  s.meetingTurnNow,
+		MeetingTurnNow:  s.meetingHooks().TurnNow,
 		Models:          s.models,
 		Policy:          s.autoFreshSegmentPolicy,
 		QueuedFor:       s.queuedFor,

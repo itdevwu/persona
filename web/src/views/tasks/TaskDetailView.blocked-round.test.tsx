@@ -90,6 +90,27 @@ it("shows every scoped finding before answering from task detail", async () => {
   expect(posts).toEqual([]);
 });
 
+it("renders clickable http(s) links on the task detail ask card", async () => {
+  await render({
+    outcome: "decide", verdict: "Open OAuth page and continue?", asked_at: asked,
+    link: "https://example.com/oauth/bind",
+    options: [{ label: "Authorized, continue", leads_to: "" }, { label: "Cancel", leads_to: "" }],
+  });
+  const anchor = card().querySelector<HTMLAnchorElement>('a[data-decision-link="external"]');
+  expect(anchor).not.toBeNull();
+  expect(anchor?.getAttribute("href")).toBe("https://example.com/oauth/bind");
+  expect(anchor?.getAttribute("target")).toBe("_blank");
+});
+
+it("omits unsafe link schemes on the task detail ask card", async () => {
+  await render({
+    outcome: "decide", verdict: "Unsafe scheme?", asked_at: asked,
+    link: "javascript:alert(1)",
+    options: [{ label: "Continue", leads_to: "" }],
+  });
+  expect(card().querySelector("a[data-decision-link]")).toBeNull();
+});
+
 it("sends the execution permission shown on a pending task with the specific ask answer", async () => {
   await render({
     outcome: "decide", verdict: "Begin fixes?", asked_at: asked,

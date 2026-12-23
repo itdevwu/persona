@@ -16,6 +16,20 @@ const (
 	answeredItemsMax = 20
 )
 
+// ShouldAppendFeed reports whether a settled card interaction warrants appending a timeline feedAnswered row.
+// Routine assistant auto-approvals of single permission prompts stay recorded on the interaction ledger and
+// metrics without flooding the conversation timeline.
+func ShouldAppendFeed(ix proto.Interaction, r proto.Resolution, status string) bool {
+	if status == "failed" {
+		return false
+	}
+	if r.AnsweredBy == proto.AnsweredByAssistant && ix.Kind == proto.IxPermission &&
+		r.Allow != nil && *r.Allow && !r.Cancel && !r.Dismiss {
+		return false
+	}
+	return true
+}
+
 // FeedBody is the record of card ix, which the user dealt with as r says, in l (the language the user had when they
 // answered): the summary line, every question with its answer, and, when the assistant answered for the user, by
 // whom and why. The root's answered.go appends it to the conversation of the card's task.

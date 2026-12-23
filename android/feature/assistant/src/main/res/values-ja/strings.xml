@@ -39,6 +39,7 @@
     <string name="assistant_clear_context_failed">コンテキストをクリアできませんでした：%1$s</string>
     <string name="assistant_archive">アーカイブ</string>
     <string name="assistant_archived">アーカイブ済み</string>
+    <string name="assistant_archive_undo">元に戻す</string>
     <string name="assistant_copy_session_id">セッションIDをコピー</string>
     <string name="assistant_new_main_title">新しいメインチャットを開始しますか？</string>
     <string name="assistant_new_main_text">現在のメインチャットは「旧メインチャット・%1$sまで」としてアーカイブされ、後から見つけられます。次に送るメッセージから新しいメインチャットが始まります。</string>

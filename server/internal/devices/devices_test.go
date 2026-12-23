@@ -376,9 +376,13 @@ func TestASlowNodeHoldsUpOnlyItsOwnEvents(t *testing.T) {
 	t.Cleanup(func() { noteStall = old })
 	d := newTestDevices(t)
 	slow, fast := &testNode{stall: make(chan struct{})}, &testNode{}
-	connectedMachine(t, d, "slow", slow)
-	connectedMachine(t, d, "fast", fast)
-	t.Cleanup(func() { close(slow.stall) })
+	slowMachine := connectedMachine(t, d, "slow", slow)
+	fastMachine := connectedMachine(t, d, "fast", fast)
+	t.Cleanup(func() {
+		close(slow.stall)
+		waitNotesStopped(t, slowMachine)
+		waitNotesStopped(t, fastMachine)
+	})
 	note := func(machine, text string) {
 		t.Helper()
 		raw, _ := json.Marshal(devicewire.NodeEvent{MachineID: machine, Event: "terminal.input", Params: json.RawMessage(`{"text":"` + text + `"}`)})

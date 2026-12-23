@@ -69,6 +69,8 @@
   "decision_title": "拍板：{task}",
   "verdict_recommend": "推荐：{option}",
   "verdict_link": "**证据**：{link}",
+  "decision_push_link": "链接：{url}",
+  "decision_push_link_labeled": "{label}：{url}",
   "verdict_ack": "知道了",
   "verdict_acked": "知道了，已收下",
   "verdict_take": "按推荐来",

@@ -351,6 +351,12 @@ func TestAgyUnlinkedLogicalSwitchQueuesOnlyShortReason(t *testing.T) {
 	candidate.SetHiddenByDirectory(true)
 	f.setSessions("box", pane, candidate)
 	c := activatePair(t, st)
+	// The manager reads a switched conversation's public id through its device layer, which answers with the active
+	// segment's row under that id (logicalhistory.logicalDevices.logicalRow). This test's Service has none: list that
+	// row's agent and launcher, which the relay's engine check reads (#39606).
+	f.setSessions("server",
+		proto.Session{SessionID: "side-chat", Assistant: true, Agent: "codex", Launcher: "codex", Rev: 100},
+		proto.Session{SessionID: "target-chat", Assistant: true, Agent: "codex", Launcher: "codex", Rev: 100})
 	queued, err := st.ClaimConversationInput(ctx, machine, root, c.Epoch)
 	if err != nil || queued == nil {
 		t.Fatalf("claim queued public input: %+v, %v", queued, err)

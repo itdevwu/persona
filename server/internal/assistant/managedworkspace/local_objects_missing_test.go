@@ -133,7 +133,8 @@ func TestPrepareForAdmissionPreservesLocalObjectsMissingDiagnosticsAndGuidance(t
 		}
 	})
 
-	_, err := c.PrepareForAdmission(t.Context(), todoID, opID, machine, wsRoot, false)
+	ctx := WithPlanCorrelation(t.Context(), "plan_batch_1", 2)
+	_, err := c.PrepareForAdmission(ctx, todoID, opID, machine, wsRoot, false)
 	if err == nil {
 		t.Fatal("expected PrepareForAdmission to return local_objects_missing problem")
 	}
@@ -155,6 +156,24 @@ func TestPrepareForAdmissionPreservesLocalObjectsMissingDiagnosticsAndGuidance(t
 		if !strings.Contains(full, want) {
 			t.Errorf("admission error missing %q: %s", want, full)
 		}
+	}
+
+	// Verify the prepare path logged the structured outcome code and task/plan correlation keys.
+	var foundStructuredLog bool
+	for _, line := range base.Logs() {
+		if strings.Contains(line, "outcome_code=task_workspace_local_objects_missing") &&
+			strings.Contains(line, "stage=worktree") &&
+			strings.Contains(line, "todo="+todoID) &&
+			strings.Contains(line, "plan=plan_batch_1") &&
+			strings.Contains(line, "slot=2") &&
+			strings.Contains(line, "op="+opID) &&
+			strings.Contains(line, "machine="+machine) {
+			foundStructuredLog = true
+			break
+		}
+	}
+	if !foundStructuredLog {
+		t.Fatalf("expected structured workspace prepare failure log, got %q", base.Logs())
 	}
 
 	// Verify both main/leader and worker supervisor digests keep the full diagnostic and copyable hint.

@@ -3,6 +3,7 @@
 package approvaldurable
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -19,8 +20,139 @@ import (
 	"github.com/nwverse/persona/server/internal/connector"
 	"github.com/nwverse/persona/server/internal/connectorwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/visiblewrite"
 )
+
+type messageSendIntentRef struct {
+	Ref              string `json:"id,omitempty"`
+	Title            string `json:"title,omitempty"`
+	URL              string `json:"url,omitempty"`
+	MissingURLReason string `json:"missing_url_reason,omitempty"`
+}
+
+// MessageSendIntentRef is one structured reference inside an optional message_send intent.
+type MessageSendIntentRef = messageSendIntentRef
+
+type messageSendIntent struct {
+	Purpose          string                 `json:"purpose,omitempty"`
+	RequestedAction  string                 `json:"requested_action,omitempty"`
+	DisclosableFacts []string               `json:"disclosable_facts,omitempty"`
+	Refs             []messageSendIntentRef `json:"refs,omitempty"`
+	DecisionEvidence string                 `json:"decision_evidence,omitempty"`
+	AudienceHint     string                 `json:"audience_hint,omitempty"`
+}
+
+// MessageSendIntent is the optional first-class structured intent on message_send.
+type MessageSendIntent = messageSendIntent
+
+// ValidateAndNormalizeMessageSendIntent validates an optional message_send intent payload and
+// converts it into a normalized OutboundIntent along with normalized purpose/ask/facts.
+// When in.Purpose or in.RequestedAction is omitted, fallbackPurpose and fallbackAsk are inherited.
+func ValidateAndNormalizeMessageSendIntent(in *MessageSendIntent, fallbackPurpose visiblewrite.IntentPurpose, fallbackAsk string) (
+	intent outboundcompose.OutboundIntent,
+	purpose visiblewrite.IntentPurpose,
+	reqAction string,
+	facts []string,
+	err error,
+) {
+	if in == nil {
+		return outboundcompose.OutboundIntent{}, visiblewrite.IntentPurpose{}, "", nil, nil
+	}
+	if len(in.Refs) > outboundvoice.MaxIntentRefs {
+		return outboundcompose.OutboundIntent{}, visiblewrite.IntentPurpose{}, "", nil, fmt.Errorf("intent.refs allows at most %d items", outboundvoice.MaxIntentRefs)
+	}
+	rawRefs := make([]outboundcompose.IntentRef, 0, len(in.Refs))
+	for _, r := range in.Refs {
+		validatedRef, refErr := outboundvoice.ValidateRawIntentRef(r.Ref, r.Title, r.URL, r.MissingURLReason)
+		if refErr != nil {
+			return outboundcompose.OutboundIntent{}, visiblewrite.IntentPurpose{}, "", nil, refErr
+		}
+		if validatedRef.Valid() {
+			rawRefs = append(rawRefs, validatedRef)
+		}
+	}
+	p, normAct, normFacts, normRefs, normEv, normCue, vErr := outboundvoice.ValidateAndNormalizeMessageSendIntent(
+		in.Purpose, in.RequestedAction, in.DisclosableFacts, rawRefs, in.DecisionEvidence, in.AudienceHint,
+	)
+	if vErr != nil {
+		return outboundcompose.OutboundIntent{}, visiblewrite.IntentPurpose{}, "", nil, vErr
+	}
+	if len(normFacts) == 0 && normAct == "" && len(normRefs) == 0 {
+		return outboundcompose.OutboundIntent{}, p, "", nil, nil
+	}
+	effPurpose := p
+	if !effPurpose.Valid() && fallbackPurpose.Valid() {
+		effPurpose = fallbackPurpose
+	}
+	effAction := normAct
+	if len(normFacts) > 0 || normAct != "" {
+		effAction = cmp.Or(normAct, fallbackAsk)
+	}
+	// Pass zero AudienceRegister so RecipientProfile.RegisterExplicit() is false and ContextPack's
+	// RegisterExecutive is never overwritten by a synthetic default.
+	rec := outboundcompose.NewRecipientProfile(outboundcompose.AudienceIMDM, true, 0, visiblewrite.AudienceRegister{}, visiblewrite.PrivacyExternalShared, normCue)
+	df := make([]outboundcompose.DisclosableFact, 0, len(normFacts))
+	for _, f := range normFacts {
+		df = append(df, outboundcompose.NewDisclosableFact(f, visiblewrite.EpistemicObserved, "caller_intent"))
+	}
+	opts := []outboundcompose.OutboundIntentOption{
+		outboundcompose.WithRequestedAction(effAction),
+		outboundcompose.WithDisclosableFacts(df),
+		outboundcompose.WithIntentRefs(normRefs),
+		outboundcompose.WithDecisionEvidence(normEv),
+	}
+	return outboundcompose.NewOutboundIntent(rec, effPurpose, opts...), p, normAct, normFacts, nil
+}
+
+// DurableMessageSendEventID extracts the frozen outbound_event_id from a durable message_send descriptor.
+func DurableMessageSendEventID(d approvalops.Durable) string {
+	var meta MessageSendDurableMeta
+	if json.Unmarshal(d.Meta(), &meta) != nil {
+		return ""
+	}
+	return meta.EventID
+}
+
+// DecodeAndPrepareMessageSendInput decodes strict message_send JSON, validates brief/purpose/intent
+// fields, and prepares wire/editable text and mentions in one call.
+func DecodeAndPrepareMessageSendInput(raw json.RawMessage) (
+	in MessageSendInput,
+	purpose visiblewrite.IntentPurpose,
+	msgIntent outboundcompose.OutboundIntent,
+	lintSource string,
+	prepared outboundtext.Message,
+	plainBotGroup, standingBotGroup bool,
+	err error,
+) {
+	if err = outboundvoice.DecodeStrictJSON(raw, &in, "message_send arguments must contain a single JSON object"); err != nil {
+		return
+	}
+	var normMsgType, normSingleAsk, normPriorRef string
+	var normFacts []string
+	normMsgType, normSingleAsk, normFacts, normPriorRef, purpose, lintSource, prepared, plainBotGroup, standingBotGroup, err = outboundvoice.PrepareMessageSendValidated(
+		in.Channel, in.Target, in.Text, in.Key, in.ReplyTo, in.ReplyInThread, in.SourceAccount,
+		in.MsgType, in.SingleAsk, in.SourceFacts, in.PriorThreadRef, in.Purpose, in.Mentions,
+	)
+	if err != nil {
+		return
+	}
+	var intentPurpose visiblewrite.IntentPurpose
+	var intentAsk string
+	var intentFacts []string
+	if msgIntent, intentPurpose, intentAsk, intentFacts, err = ValidateAndNormalizeMessageSendIntent(in.Intent, purpose, normSingleAsk); err != nil {
+		return
+	}
+	if !purpose.Valid() && intentPurpose.Valid() {
+		purpose = intentPurpose
+	}
+	in.MsgType, in.SingleAsk, in.SourceFacts, in.PriorThreadRef = normMsgType, cmp.Or(normSingleAsk, intentAsk), normFacts, normPriorRef
+	if len(in.SourceFacts) == 0 && len(intentFacts) > 0 {
+		in.SourceFacts, lintSource = intentFacts, outboundvoice.BuildLintSource(intentFacts)
+	}
+	return
+}
 
 // MessageSendInput is one approved outward message_send's canonical arguments.
 type messageSendInput struct {
@@ -40,6 +172,7 @@ type messageSendInput struct {
 	AllowTruncatedURL bool                   `json:"allow_truncated_url,omitempty"`
 	Purpose           string                 `json:"purpose,omitempty"`
 	Verbatim          bool                   `json:"verbatim,omitempty"`
+	Intent            *messageSendIntent     `json:"intent,omitempty"`
 }
 
 // MessageSendInput names the root's message_send arguments while the live card
@@ -86,7 +219,7 @@ type outboundApprovalState struct {
 	ID, Kind, Surface, Scenario, Identity, Machine, Session, Thread, EditedFrom, SelectedSender, Decision, Todo, ReplyTo, Recipient, Draft string
 	AccountScope, RendererVersion, DraftPayloadHash, ApprovedPayloadHash, SentPayloadHash, EventID, ResolvedTarget, InboxItemID            string
 	UnresolvedEntityCount, SuggestionVersion                                                                                               int
-	ReplyInThread, LegacyNoPayloadHash                                                                                                     bool
+	ReplyInThread, LegacyNoPayloadHash, IdentitySwitched                                                                                   bool
 	TargetKind                                                                                                                             connectorwire.TargetKind
 	OriginKind                                                                                                                             connectorwire.SentOriginKind
 	VoiceTier                                                                                                                              connectorwire.VoiceTier
@@ -289,6 +422,7 @@ func (f messageSendFlow) Apply(p MessageSendPort,
 		}
 		sendApproval := a
 		sendApproval.Identity, sendApproval.SelectedSender = string(chosen.Identity), string(chosen.Key)
+		sendApproval.IdentitySwitched = meta.DefaultSender != "" && chosen.Key != meta.DefaultSender
 		sendApproval.ReplyTo, sendApproval.ReplyInThread = sendReplyTo, sendReplyInThread
 		sendApproval.AccountScope, sendApproval.DraftPayloadHash = in.SourceAccount, meta.DraftPayloadHash
 		sendApproval.UnresolvedEntityCount, sendApproval.LegacyNoPayloadHash = meta.UnresolvedEntityCount, legacyNoHash

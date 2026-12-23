@@ -205,3 +205,62 @@ func TestAuditAlternatingClaimsAndLegacyKey(t *testing.T) {
 		t.Fatal(keys)
 	}
 }
+
+type idleProbe struct {
+	aliasProbe
+	physical fakeHost
+}
+
+func (h *idleProbe) AuditRead(ctx context.Context, device, method string, params, out any) error {
+	return h.physical.Call(ctx, device, method, params, out)
+}
+
+func TestIdleCompactionAfterLogicalRotation(t *testing.T) {
+	t.Run("retired history", func(t *testing.T) { checkIdleRotation(t, false) })
+	t.Run("retired history and cached context", func(t *testing.T) { checkIdleRotation(t, true) })
+}
+
+func checkIdleRotation(t *testing.T, cached bool) {
+	f := newFixture(t)
+	row := overThreshold("main")
+	row.ContextTokens = 0
+	row.SetOutputTokens(1000)
+	f.setSession(row)
+	ref := maincompact.NewRef(box, "main")
+	c := f.c
+	f.h.items = []proto.Item{{Seq: 17119, Kind: proto.KindNotice, Compact: &proto.Compact{}}}
+	c.TurnSettled(t.Context(), box, "main")
+	if st, _ := f.book.StateSnapshot(ref); st.BaselineSeq() != 17119 {
+		t.Fatal("missing old compaction boundary")
+	}
+	if cached {
+		c.ObserveSessions(t.Context(), box, []string{"main"}, []proto.Session{overThreshold("main")})
+	}
+
+	// The logical page still includes the retired segment. The active segment is empty.
+	large := proto.Item{Seq: 17120, Kind: proto.KindText, Text: strings.Repeat("x", maincompact.FallbackBytes)}
+	f.h.items = append(f.h.items, large)
+	h := &idleProbe{aliasProbe: aliasProbe{&probeHost{fakeHost: f.h}}}
+	c = New(h, f.book)
+	row.SetOutputTokens(0)
+	row.Rev++
+	f.setSession(row)
+	f.h.devices = nil
+	c.TurnSettled(t.Context(), box, "main")
+	if len(f.h.devices) != 0 || len(h.physical.devices) != 1 ||
+		h.physical.devices[0].device != "physical" || h.physical.devices[0].params.(map[string]any)["session_id"] != "active" {
+		t.Fatalf("expected only a physical probe, got logical %+v, physical %+v", f.h.devices, h.physical.devices)
+	}
+	if st, _ := f.book.StateSnapshot(ref); st.BaselineSeq() != 0 || st.BaselineOutputTokens() != 0 || st.LastTokens() != 0 {
+		t.Fatalf("inherited old segment load: %+v", st)
+	}
+
+	large.Seq = 1
+	h.physical.items = []proto.Item{large}
+	row.Rev++
+	f.setSession(row)
+	c.TurnSettled(t.Context(), box, "main")
+	if len(f.h.devices) != 1 || f.h.devices[0].method != assistantwire.DeviceAssistantCompact || f.h.devices[0].device != box {
+		t.Fatalf("expected compaction through the logical root, got %+v", f.h.devices)
+	}
+}

@@ -17,6 +17,7 @@ vi.hoisted(() => {
 
 const captured = vi.hoisted(() => ({
   modern: false,
+  hasMore: false,
   items: undefined as { id: string; seq: number; role: "user" | "assistant"; kind: "text"; text: string }[] | undefined,
   onSend: undefined as ((out: Outgoing) => Promise<boolean>) | undefined,
   session: {
@@ -45,7 +46,7 @@ vi.mock("./useTranscript", () => ({
     loading: false,
     firstRead: true,
     error: "",
-    hasMore: false,
+    hasMore: captured.hasMore,
     streaming: "",
     history: "before",
     reload: vi.fn(),
@@ -107,6 +108,7 @@ describe("ChatView direction clear error banner", () => {
   beforeEach(() => {
     forgetSharedConversationStates(); // each test answers /segments its own way; a read shared from the last one would answer instead
     captured.modern = false;
+    captured.hasMore = false;
     captured.items = undefined;
     captured.session.session_id = "dir-1";
     captured.onSend = undefined;
@@ -173,14 +175,17 @@ describe("ChatView direction clear error banner", () => {
     expect(scroll.textContent).toContain(t("assistant-assistantchat.segment_starting"));
     await act(async () => activate());
     await flush();
-    expect(scroll.textContent).toContain(t("assistant-assistantchat.segment_continued"));
+    expect(scroll.textContent).toContain(t("assistant-assistantchat.segment_continued", { number: 3 }));
+    expect(scroll.querySelector("[data-fresh-session-empty-notice]")).not.toBeNull();
     const fold = scroll.querySelector<HTMLButtonElement>("button[aria-expanded=false]")!;
     expect(fold.textContent).toContain(t("assistant-assistantchat.segment_earlier"));
     await act(async () => fold.click());
     expect(scroll.textContent).toContain("I found two places.");
-    expect(scroll.querySelector('[role="separator"]')?.textContent).toBe(t("assistant-assistantchat.segment_continued"));
+    expect(scroll.querySelector("[data-fresh-session-empty-notice]")).toBeNull();
+    expect(scroll.querySelector('[role="separator"]')?.textContent).toBe(t("assistant-assistantchat.segment_continued", { number: 3 }));
     await act(async () => fold.click());
     expect(scroll.textContent).not.toContain("Plan a visit.");
+    expect(scroll.querySelector("[data-fresh-session-empty-notice]")).not.toBeNull();
   });
 
   it("renders a visible dismissible error alert with the server Chinese message on 409 and non-409 failures", async () => {
@@ -331,7 +336,7 @@ describe("ChatView direction clear error banner", () => {
 
     expect(topToggle.getAttribute("aria-expanded")).toBe("true");
     expect(topToggle.textContent).toContain(t("assistant-assistantchat.segment_collapse"));
-    expect(scroller.querySelector('[role="separator"]')?.textContent).toBe(t("assistant-assistantchat.segment_fresh"));
+    expect(scroller.querySelector('[role="separator"]')?.textContent).toBe(t("assistant-assistantchat.segment_fresh", { number: 3 }));
 
     const dividerCollapse = scroller.querySelector<HTMLButtonElement>("[data-collapse-earlier-divider]")!;
     expect(dividerCollapse).not.toBeNull();
@@ -498,5 +503,115 @@ describe("ChatView direction clear error banner", () => {
     expect(scroller.scrollTop).toBe(0);
     expect(host.querySelector("[data-collapse-earlier-pill]")).toBeNull();
     expect(scroller.querySelector<HTMLButtonElement>("[data-earlier-sessions-toggle]")?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps earlier history expanded when upward pagination crosses a segment boundary in a multi-page active segment", async () => {
+    captured.modern = true;
+    captured.hasMore = true;
+    // Initial page starts at seq 40, strictly past boundary after_seq=20 -> boundary is uncovered on landing.
+    captured.items = [
+      { id: "new-u1", seq: 40, role: "user", kind: "text", text: "Current segment page-1 question." },
+      { id: "new-a1", seq: 41, role: "assistant", kind: "text", text: "Current segment page-1 reply." },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/segments?")) {
+        return Response.json({
+          enabled: true,
+          reference_carry: true,
+          direction_clear: true,
+          epoch: 4,
+          fresh_sessions: [
+            { ordinal: 2, after_seq: 10, kind: "reference" },
+            { ordinal: 3, after_seq: 20, kind: "none" },
+          ],
+        });
+      }
+      return Response.json({});
+    }));
+
+    await act(async () => { root.render(<ChatView mid="hub" sid="dir-1" assistant />); });
+    await flush();
+
+    const scroller = host.querySelector<HTMLDivElement>("[data-chat-scroll]")!;
+    // Boundary not yet loaded -> no earlier-sessions toggle and active segment messages visible.
+    expect(scroller.querySelector("[data-earlier-sessions-toggle]")).toBeNull();
+    expect(scroller.textContent).toContain("Current segment page-1 reply.");
+
+    // User scrolls up and loads an older page that crosses after_seq=20.
+    captured.hasMore = false;
+    captured.items = [
+      { id: "old-u1", seq: 15, role: "user", kind: "text", text: "Earlier segment message crossed on scroll." },
+      { id: "old-a1", seq: 16, role: "assistant", kind: "text", text: "Earlier segment reply crossed on scroll." },
+      ...captured.items,
+    ];
+    await act(async () => { root.render(<ChatView mid="hub" sid="dir-1" assistant />); });
+    await flush();
+
+    // History stays expanded instead of snapping shut mid-scroll, and top toggle shows prior segment count + Hide.
+    expect(scroller.textContent).toContain("Earlier segment reply crossed on scroll.");
+    expect(scroller.textContent).toContain("Current segment page-1 reply.");
+    const topToggle = scroller.querySelector<HTMLButtonElement>("[data-earlier-sessions-toggle]")!;
+    expect(topToggle).not.toBeNull();
+    expect(topToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(topToggle.textContent).toContain(t("assistant-assistantchat.segment_earlier_count", { count: 2 }));
+    expect(topToggle.textContent).toContain(t("assistant-assistantchat.segment_collapse"));
+    expect(scroller.querySelector("[data-collapse-earlier-divider]")).not.toBeNull();
+
+    // Reader can still collapse manually on demand and re-expand afterwards.
+    await act(async () => { topToggle.click(); });
+    await flush();
+    expect(topToggle.getAttribute("aria-expanded")).toBe("false");
+    expect(scroller.textContent).not.toContain("Earlier segment reply crossed on scroll.");
+    expect(scroller.textContent).toContain("Current segment page-1 reply.");
+
+    await act(async () => { topToggle.click(); });
+    await flush();
+    expect(topToggle.getAttribute("aria-expanded")).toBe("true");
+    expect(scroller.textContent).toContain("Earlier segment reply crossed on scroll.");
+  });
+
+  it("shows the zero-turn fresh-session guidance card when folded and hides it once turn 1 arrives", async () => {
+    captured.modern = true;
+    captured.items = [
+      { id: "old-u1", seq: 1, role: "user", kind: "text", text: "Old topic." },
+      { id: "old-a1", seq: 2, role: "assistant", kind: "text", text: "Old answer." },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/segments?")) {
+        return Response.json({
+          enabled: true,
+          reference_carry: true,
+          direction_clear: true,
+          epoch: 4,
+          fresh_sessions: [
+            { ordinal: 2, after_seq: 1, kind: "reference" },
+            { ordinal: 3, after_seq: 2, kind: "none" },
+          ],
+        });
+      }
+      return Response.json({});
+    }));
+
+    await act(async () => { root.render(<ChatView mid="hub" sid="dir-1" assistant />); });
+    await flush();
+
+    const scroller = host.querySelector<HTMLDivElement>("[data-chat-scroll]")!;
+    const card = scroller.querySelector("[data-fresh-session-empty-notice]");
+    expect(card).not.toBeNull();
+    expect(card?.textContent).toContain(t("assistant-assistantchat.segment_empty_fresh_title"));
+    expect(card?.textContent).toContain(t("assistant-assistantchat.segment_empty_direction_body"));
+    expect(card?.textContent).toContain(t("assistant-assistantchat.segment_empty_prompt"));
+    expect(scroller.querySelector("[data-earlier-sessions-toggle]")?.textContent)
+      .toContain(t("assistant-assistantchat.segment_earlier_count", { count: 2 }));
+
+    // Once turn 1 lands in the new segment, the empty-state card disappears.
+    captured.items = [
+      ...captured.items,
+      { id: "new-u1", seq: 3, role: "user", kind: "text", text: "First turn in fresh session." },
+    ];
+    await act(async () => { root.render(<ChatView mid="hub" sid="dir-1" assistant />); });
+    await flush();
+    expect(scroller.querySelector("[data-fresh-session-empty-notice]")).toBeNull();
+    expect(scroller.textContent).toContain("First turn in fresh session.");
   });
 });

@@ -69,6 +69,8 @@
   "decision_title": "Decide: {task}",
   "verdict_recommend": "Recommended: {option}",
   "verdict_link": "**Evidence**: {link}",
+  "decision_push_link": "Link: {url}",
+  "decision_push_link_labeled": "{label}: {url}",
   "verdict_ack": "Got it",
   "verdict_acked": "Got it: marked as seen",
   "verdict_take": "Take the recommendation",

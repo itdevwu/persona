@@ -6,7 +6,7 @@ import { currentHeaders, noteItemManager, sameManager, MANAGER_HEADER } from "./
 import { acceptanceStands, decisionDismissed, linkedParkInteraction, linkedParkOwnerAsk, parkInteractionID, reviewState, type Supervision } from "./supervision";
 import type { LineageStep, TaskBrief } from "./brief";
 import type { TodoPrimaryWait, TodoWait } from "./todo-wait-wire";
-import type { TodoSummary, TodoStillRunning } from "./todo-view-wire";
+import { TODO_LIST_SECTIONS, TODO_PHASES, TODO_REASONS, type TodoSummary, type TodoStillRunning } from "./todo-view-wire";
 import type {
   RepoGate as TodoRepoGate,
   TodoActiveBlocker,
@@ -329,6 +329,8 @@ export interface Todo {
   repo_gate?: TodoRepoGate;
   /** Active persistent blocker edges blocking this to-do, populated only when todos_v2 === true (#16135, #16138). */
   active_blockers?: TodoActiveBlocker[];
+  /** Every task a Core row's wait names, where `wait` keeps the first (lib/todo-domain-wire.ts). Never on the wire. */
+  waits_for?: readonly { id: string }[];
   /** Read-only direct child progress summary on parent goals, populated only when todos_v2 === true (#16432). */
   child_summary?: TodoChildSummary;
 }
@@ -468,11 +470,17 @@ export function openAsk(todo: Pick<Todo, "ask">): TodoAsk | undefined {
   return a && a.verdict && a.asked_at ? a : undefined;
 }
 
-/** A decision held for the next briefing (`ask.for_briefing`): listed in To-dos and the briefing, not a conversation Needs you row. The hub's view is authoritative once present: `owner_decides` means the hold ended (for example at the Can wait SLA). */
+/** A legacy view may contain enum values from a newer manager. */
+export function readableTodoView(view: TodoSummary | undefined): TodoSummary | undefined {
+  if (view && TODO_PHASES.includes(view.phase) && TODO_LIST_SECTIONS.includes(view.section) && TODO_REASONS.includes(view.reason)) return view;
+}
+
+/** A decision held for the next briefing. A readable Needs you view can release it after the Can wait SLA. */
 export function heldForBriefing(todo: Todo): boolean {
   const ask = openAsk(todo);
   if (todo.done_at || isCancelled(todo) || ask?.outcome !== "decide" || ask.for_briefing !== true) return false;
-  return todo.view?.reason !== "owner_decides";
+  const view = readableTodoView(todo.view);
+  return view?.section !== "needs_you" || view.reason !== "owner_decides";
 }
 
 /** The current Pass round of a task its supervisor explicitly asked the owner to verify. */

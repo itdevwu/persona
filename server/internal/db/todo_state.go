@@ -386,7 +386,19 @@ func (d *DB) ReadTodoRun(ctx context.Context, id string) (TodoRun, error) {
 }
 
 // QueueTodoRun starts an execution round or picks up the existing queue for that round.
-func (d *DB) QueueTodoRun(ctx context.Context, id string, restart bool, expected *TodoRun) (run TodoRun, err error) {
+func (d *DB) QueueTodoRun(ctx context.Context, id string, restart bool, expected *TodoRun) (TodoRun, error) {
+	_, run, err := d.queueTodoRun(ctx, id, restart, expected, false)
+	return run, err
+}
+
+// TakeTodoRun is QueueTodoRun for a to-do that a started plan has just taken over. The same write takes it out of
+// Someday, as a Retry does (RetryTodo): starting the plan is being on it again, whether its Agent starts at once or has
+// to wait (#39648). A later start of the same task goes through QueueTodoRun, so a to-do put off after that stays so.
+func (d *DB) TakeTodoRun(ctx context.Context, id string, restart bool, expected *TodoRun) (*TodoRow, TodoRun, error) {
+	return d.queueTodoRun(ctx, id, restart, expected, true)
+}
+
+func (d *DB) queueTodoRun(ctx context.Context, id string, restart bool, expected *TodoRun, take bool) (row *TodoRow, run TodoRun, err error) {
 	err = d.Transaction(ctx, func(tx pgx.Tx) error {
 		cur, edit, err := lockTodoStateEdit(ctx, tx, id, d.todoState)
 		if err != nil {
@@ -398,21 +410,31 @@ func (d *DB) QueueTodoRun(ctx context.Context, id string, restart bool, expected
 		if edit.completed() || cur.StartError != "" {
 			return ErrTodoCompleted
 		}
-		run = edit.run()
-		if edit.record.ExecutionState == "queued" {
+		row, run = cur, edit.run()
+		var change TodoStateRecord
+		if edit.record.ExecutionState != "queued" {
+			if edit.record.ExecutionState != "idle" && !restart {
+				return ErrTodoStateConflict
+			}
+			change.ExecutionState = "queued"
+		}
+		legacy, putOff := edit.row.Legacy, take && cur.SomedayUntil != nil
+		if putOff {
+			cur.SomedayUntil, legacy.SomedayUntil = nil, nil
+			if edit.record.Lifecycle == "someday" {
+				change.Lifecycle = "open"
+			}
+		}
+		if change.ExecutionState == "" && !putOff {
 			return nil
 		}
-		if edit.record.ExecutionState != "idle" && !restart {
-			return ErrTodoStateConflict
-		}
-		if err := edit.write(ctx, tx, TodoStateRecord{ExecutionState: "queued"}, edit.record.AskID,
-			TodoStateProjection{Todo: edit.row.Legacy}); err != nil {
+		if err := edit.write(ctx, tx, change, edit.record.AskID, TodoStateProjection{Todo: legacy}); err != nil {
 			return err
 		}
 		run = edit.run()
 		return nil
 	})
-	return run, err
+	return row, run, err
 }
 
 // linkTodoRunTx records dispatch in the same transaction as its Agent membership.

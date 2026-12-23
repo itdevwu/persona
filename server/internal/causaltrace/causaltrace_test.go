@@ -395,3 +395,39 @@ func TestBusCountersBoundedSaturatedAndConcurrent(t *testing.T) {
 		}
 	}
 }
+
+func TestRingRetentionUnderConcurrentTraffic(t *testing.T) {
+	r := causaltrace.NewRing(4)
+	start := time.Now().UTC()
+	const id = "4bf92f3577b34da6a3ce929d0e0e4736"
+	record := func(i int, duration int64, status causaltrace.SpanStatus) {
+		r.Record(causaltrace.NewSpan(id, fmt.Sprintf("%016x", i), "", "lin_retention", nil, causaltrace.ProcessHub, "hub", "http", "get", start.Add(time.Duration(i)*time.Millisecond), duration, status, "", nil))
+	}
+	record(2, 5000, causaltrace.StatusOK)
+	record(1, 1, causaltrace.StatusError)
+	var wg sync.WaitGroup
+	for n := range 4 {
+		wg.Go(func() {
+			for i := range 2048 {
+				record(3+n*2048+i, 4999, causaltrace.StatusOK)
+				if i%128 == 0 {
+					r.Query(id, 1)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	got, cut, earliest, lost := r.QueryWithCoverage(id, 10)
+	if cut || len(got) != 6 || got[0].Status() != causaltrace.StatusError || got[1].DurationMS() != 5000 || earliest == nil || !earliest.Equal(start.Add(time.Millisecond)) || lost != 8188 {
+		t.Fatalf("matches=%d cut=%v earliest=%v lost=%d", len(got), cut, earliest, lost)
+	}
+	if got, cut := r.Query("lin_retention", 2); !cut || len(got) != 2 || got[1].DurationMS() != 5000 {
+		t.Fatal("expected both retained spans before the limit")
+	}
+	for i := range 516 {
+		record(i+10000, 5000, causaltrace.StatusError)
+	}
+	if _, _, earliest, lost := r.QueryWithCoverage("missing", 1); earliest == nil || !earliest.Equal(start.Add(10*time.Second)) || lost != 8194 {
+		t.Fatalf("after sample wrap: earliest=%v lost=%d", earliest, lost)
+	}
+}

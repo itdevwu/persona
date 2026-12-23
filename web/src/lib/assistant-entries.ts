@@ -5,8 +5,8 @@ import { cardDismissed, cardFiled, cardSent, hasDeferredPlanTasks, startFailure,
 import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
-import { finishedAt, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
-import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForBriefing, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import { finishedAt, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, supersededFailedStarts, triage } from "./todo-triage";
+import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldForBriefing, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
 import { sameManager } from "./manager-choice";
@@ -22,7 +22,7 @@ import type { Interaction, Session } from "./types";
  * however long it has waited. A task is one row whatever its agents: they are not listed on their own. In the main
  * conversation an Agent that belongs to no task (opened by hand) is a row of its own.
  */
-type NeedsYouTask = { kind: "task"; key: string; todo: Todo; status: TodoStatus; asks: Interaction[]; countsOpen: boolean; steps?: NeedsYouTask[] };
+type NeedsYouTask = { kind: "task"; key: string; todo: Todo; status: TodoStatus; asks: Interaction[]; countsOpen: boolean; steps?: NeedsYouTask[]; decisionDeferred?: boolean; approvalElsewhere?: boolean };
 
 type RankedTask = { item: NeedsYouTask; rank: number; at: string };
 
@@ -112,8 +112,11 @@ const WAITS_ON_YOU: ReadonlySet<TodoStatus> = new Set(["needs_you", "interrupted
 
 /** A wrapper for carried steps has no request of its own just because its view includes theirs. */
 export function hasOwnWait(item: NeedsYouTask): boolean {
-  return item.asks.length > 0 || taskAwaitsDecision(item.todo) || heldDelivery(item.todo)?.unblock === "user" ||
-    WAITS_ON_YOU.has(item.status) || (!item.steps && item.todo.view?.reason === "owner_decides");
+  if (item.asks.length) return true;
+  if (item.approvalElsewhere) return false;
+  if (ownerDeliveryApproval(item.todo)) return true;
+  return !heldForBriefing(item.todo) && (taskAwaitsDecision(item.todo) || WAITS_ON_YOU.has(item.status) ||
+    (!item.steps && item.todo.view?.reason === "owner_decides"));
 }
 
 const sessionKey = (mid: string, sid: string) => `${mid}/${sid}`;
@@ -229,6 +232,33 @@ export function decisionLaterKey(todo: Todo): string {
   return `decision:${todo.manager || ""}:${todo.id}:${decisionRound(todo)}`;
 }
 
+/** A supervisor (`ask_escalate`) or the assistant (`agents.delegate`) explicitly passed this card to the owner with
+ *  context (`server/internal/assistant/ask_route.go` `ringAsks`). */
+function hasEscalationContext(ix: Interaction): boolean {
+  return Boolean(ix.delegate && Object.values(ix.delegate).some((v) => typeof v === "string" && v.trim()));
+}
+
+/** Current cards only its user can answer, or explicitly escalated to them (`ask_escalate`, non-delegating with
+ *  `delegate` context). Unescalated Agent plan/permission approvals and terminal dialogs, and cards still held by a
+ *  supervisor (`delegating`), stay out. */
+export function directUserInteraction(ix: Interaction): boolean {
+  return needsAnswer(ix) && !ix.delegating && (
+    // An unattributed, non-mirror card has no asking session and is owned by the person at the hub.
+    (!ix.session_id && !ix.mirror_of) ||
+    ix.kind === "question" ||
+    ix.kind === "elicitation" ||
+    (ix.kind === "permission" && (
+      ix.owner_proposal === true ||
+      ix.detachable === true ||
+      Boolean(ix.decision_class?.trim()) ||
+      ix.outward_write === true ||
+      ix.secret === true ||
+      Boolean(ix.fields?.length)
+    )) ||
+    hasEscalationContext(ix)
+  );
+}
+
 /** A request's task home is shared by Needs you and the decision pager. */
 export function taskRequestRouting(todos: readonly Todo[], interactions: readonly Interaction[], lookup: SessionLookup, conversation: string, conversationMachine?: string) {
   const activeAgents = (todo: Todo) => (todo.done_at ? [] : (todo.agents ?? []).filter((a) => !a.released_at));
@@ -255,6 +285,8 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
     return tied && ids?.includes(tied) ? tied : ids?.[0];
   };
   const asksOf = new Map<string, Interaction[]>();
+  const tasksById = new Map(todos.map((todo) => [todo.id, todo]));
+  const formerFolds = new Set<string>();
   const conversationKey = conversationMachine ? sessionKey(conversationMachine, conversation) : undefined;
   for (const ix of [...interactions].sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id))) {
     // Child requests follow their parent Agent. A task Agent's own request can fold directly under
@@ -262,7 +294,18 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
     const home = homeKey(ix);
     const origin = sessionKey(ix.machine_id, ix.session_id);
     const foldedUnderConversation = conversationKey !== undefined && home === conversationKey && origin !== conversationKey;
-    const key = foldedUnderConversation && !listing.has(home) && listing.has(origin) ? origin : home;
+    const taskId = ix.folded_under && !listing.has(home) && homeOf(ix.machine_id, ix.session_id);
+    const task = taskId ? tasksById.get(taskId) : undefined;
+    // A handback can leave the worker folded under a former supervisor other than the task's origin.
+    // Only an active binding can move an ordinary card. Independent requests keep their own fold.
+    const supervisor = task && sameManager(task.manager, ix.manager) && !ix.delegating && !directUserInteraction(ix) &&
+      ix.folded_as !== "side" && !ix.folded_side &&
+      task.agents?.some((a) => !a.released_at && a.machine_id === ix.machine_id && a.session_id === ix.session_id)
+      ? quietOwnerRequestSupervisor(task) : undefined;
+    const here = foldedUnderConversation || (supervisor && !conversationKey && ix.folded_under === conversation && origin !== home);
+    if (task && supervisor && supervisor !== conversation && here) formerFolds.add(task.id);
+    const toSupervisor = supervisor === conversation && ix.folded_under !== conversation;
+    const key = (here || toSupervisor) && !listing.has(home) && listing.has(origin) ? origin : home;
     asksOf.set(key, [...(asksOf.get(key) ?? []), ix]);
   }
   function requestsFor(sourceTodo: Todo) {
@@ -279,7 +322,7 @@ export function taskRequestRouting(todos: readonly Todo[], interactions: readonl
       [...ownAsks, linked].sort((a, b) => byTime(a.created_at, b.created_at) || a.id.localeCompare(b.id)) : ownAsks;
     return { todo, active, own, linked, routed, ownAsks, asks };
   }
-  return { asksOf, requestsFor };
+  return { asksOf, requestsFor, formerFold: (todo: Todo) => formerFolds.has(todo.id) };
 }
 
 /** The open ancestor of `todo` (through `part_of`, cycle-safe) filed under Parked (`parkedIds`), if any. A closed
@@ -304,12 +347,27 @@ function runsLive(todo: Todo, status: TodoStatus, lookup: SessionLookup): boolea
   return !isClosedTodo(todo) && (status === "working" || status === "waiting" || Boolean(taskBackgroundWork(todo, lookup)));
 }
 
-/** A visible parent carries its waiting steps even when they were dispatched from another conversation. */
-export function visibleWaitingParent(step: Todo, slotIds: ReadonlySet<string | undefined>, byTodo: ReadonlyMap<string, Todo>, open: ReturnType<typeof openByView>): string | undefined {
-  const id = step.part_of;
-  if (!id || id === step.id || !slotIds.has(id) || step.view?.section !== "needs_you" || step.id.startsWith("todo_od_")) return;
-  const parent = byTodo.get(id);
-  if (parent?.view?.steps && hubNeedsYou(parent, open)) return id;
+/** The tray renders one level of steps. Attach each request to its highest visible open carrier, even across
+ *  conversations, so an intermediate step never hides a grandchild's approval. */
+function visibleWaitingParent(step: Todo, slotIds: ReadonlySet<string | undefined>, byTodo: ReadonlyMap<string, Todo>, open: ReturnType<typeof openByView>, canCarry: (parent: Todo) => boolean): string | undefined {
+  if (!step.part_of || step.id.startsWith("todo_od_") || isClosedForHistory(step)) return;
+  const projected = hubNeedsYouSection(step);
+  const waits = projected !== false && (taskAwaitsDecision(step) || (projected === true && !!step.view));
+  if (!waits && !ownerDeliveryApproval(step)) return;
+  const seen = new Set([step.id]);
+  let root: string | undefined;
+  let id: string | undefined = step.part_of;
+  while (id && open(id)) {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const parent = byTodo.get(id);
+    if (!parent) break;
+    const carries = (!parent.view || parent.view.steps) && hubNeedsYou(parent, open);
+    if (slotIds.has(id) && canCarry(parent) && (carries || ownerDeliveryApproval(parent))) root = id;
+    if (id.startsWith("todo_od_")) break;
+    id = parent.part_of;
+  }
+  return root;
 }
 
 /** The to-dos a conversation's own records name: its plans' tasks, the hub's task cards for it and its feed's task
@@ -335,7 +393,8 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     ? Object.fromEntries(Object.entries(input.plans).filter(([, plan]) => owns(plan.manager)))
     : input.plans;
   const now = input.now ?? Date.now();
-  const lookup = withInteractionLookup(input.lookup ?? makeSessionLookup(sessions), interactions);
+  const liveLookup = input.lookup ?? makeSessionLookup(sessions);
+  const lookup = withInteractionLookup(liveLookup, interactions);
   const conversationMachine = input.conversationMachine ?? sessions.find((session) => session.session_id === conversation)?.machine_id;
   const isMain = !!main && main === conversation;
   const byTodo = new Map(todos.map((todo) => [todo.id, todo]));
@@ -359,8 +418,10 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
   const carried = new Map<string, RankedTask[]>();
   const stepRows = new Map<string, RankedTask[]>();
   const slotIds = new Set(slots.map((card) => card.todo_id));
+  const canCarry = (todo: Todo) => !ownerRequestElsewhere(todo, conversation, isMain) &&
+    (!heldForBriefing(todo) || ownerDeliveryApproval(todo));
   for (const step of todos) {
-    const parentId = visibleWaitingParent(step, slotIds, byTodo, openOf);
+    const parentId = visibleWaitingParent(step, slotIds, byTodo, openOf, canCarry);
     if (!parentId) continue;
     const rows = stepRows.get(parentId) ?? [];
     stepRows.set(parentId, rows);
@@ -369,7 +430,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       slots.push({ id: `task:${step.id}`, todo_id: step.id, at: step.created_at, updated_at: step.updated_at, state: "not_started" });
     }
   }
-  const { asksOf, requestsFor } = taskRequestRouting(slots.flatMap((card) => {
+  const { asksOf, requestsFor, formerFold } = taskRequestRouting(slots.flatMap((card) => {
     const todo = card.todo_id ? byTodo.get(card.todo_id) : undefined;
     return todo ? [todo] : [];
   }), interactions, lookup, conversation, conversationMachine);
@@ -377,17 +438,21 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const sourceTodo = card.todo_id ? byTodo.get(card.todo_id) : undefined;
     // a plan task with no to-do yet is its plan's row (below); a to-do the hub no longer sends is finished
     if (!sourceTodo) continue;
-    const { todo, active, own, linked, routed, ownAsks, asks } = requestsFor(sourceTodo);
+    const { todo, active, own, linked, routed, ownAsks, asks: routedAsks } = requestsFor(sourceTodo);
     // what the task waits on the user for is its own Agents' (an Agent another task holds asks there)
     let status = own.length < active.length ? withNeeds(entryStatus(todo, lookup, plans), todoStatus({ ...todo, agents: own }, lookup)) : entryStatus(todo, lookup, plans);
     if (status === "not_started" && !todo.done_at) {
       const rolled = activeSubtaskStatus(todo.id, todos, lookup);
       if (rolled) status = rolled;
     }
-    // A decision held for the briefing stays in To-dos and the briefing; a live Agent card or running
-    // Agent still keeps its conversation entry (the held decision's own pending row is dropped below).
-    const briefingHeld = heldForBriefing(todo) && asks.length === 0 && heldDelivery(todo)?.unblock !== "user";
-    if (briefingHeld && !runsLive(todo, status, lookup)) {
+    // Live direct cards and progress keep their place when an owner's request moves or waits for the briefing.
+    // Main also lists reviews that have no answerable ask or Agent card.
+    const mainReviewOnly = isMain && !routedAsks.length && !openAsk(todo) && !ownerDeliveryApproval(todo);
+    const approvalElsewhere = formerFold(todo) || (!mainReviewOnly && ownerRequestElsewhere(todo, conversation, isMain));
+    const deliveryApproval = !approvalElsewhere && ownerDeliveryApproval(todo);
+    const briefingHeld = heldForBriefing(todo);
+    const asks = approvalElsewhere || briefingHeld ? routedAsks.filter(directUserInteraction) : routedAsks;
+    if (briefingHeld && !asks.length && !deliveryApproval && !runsLive(todo, status, lookup)) {
       for (const agent of active) folded.add(sessionKey(agent.machine_id, agent.session_id));
       if (linked) folded.add(sessionKey(linked.machine_id, linked.session_id));
       continue;
@@ -412,8 +477,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       ? bucket === "open" && !supervised
       : !todo.done_at && WAITS_ON_YOU.has(status) && !supervisedInterrupted && !held;
     const decision = taskAwaitsDecision(todo) && !briefingHeld;
-    const deliveryApproval = heldDelivery(todo)?.unblock === "user";
-    const userCheck = !todo.done_at && reviewState(todo) === "user_check";
+    const userCheck = !approvalElsewhere && !briefingHeld && !todo.done_at && reviewState(todo) === "user_check";
     // The global badge skips quiet tasks. Explicit reviews can still ask the owner in the conversation tray. A quiet
     // user_check the hub itself still lists as needs_you (reason verify) is un-quieted here so that authoritative view
     // is honored — this also covers an older hub during rolling upgrade. With #15680's projection the hub instead sends
@@ -424,30 +488,39 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const ownsHere = isMain || supervisesHere || (!supervisedElsewhere && (todo.origin === conversation || todo.effective_direction_id === conversation || todo.direction_id === conversation));
     const ownerActionDeferred = Boolean(activeDecisionLater(todo) || input.deferred?.[decisionLaterKey(todo)] || decisionDismissed(todo));
     const hubNeedsYouHere = hubNeedsYouSection(todo) === true;
-    const quietDeliveryDecision = Boolean(hubNeedsYouHere && deliveryApproval);
-    const quietOwnerDecision = quietDeliveryDecision || (!ownerActionDeferred && (
+    const quietOwnerDecision = !ownerActionDeferred && (
       reviewState(todo) === "user_check" ||
       openSupervisorNeedsUser(todo) ||
       (hubNeedsYouHere && (decision || todo.view?.reason === "owner_decides"))
-    ));
+    );
     const quietOwnerAskHere = Boolean(todo.quiet && ownsHere && quietOwnerDecision);
     // The hub's view decides when there is one, so this tray, the To-dos badge and the hub's needs_you agree.
     const hub = !briefingHeld && hubNeedsYou(quietOwnerAskHere ? { ...todo, quiet: false } : todo, (id) => carried.has(todo.id) && openOf(id));
-    const item: NeedsYouTask = { kind: "task", key, todo, status, asks, countsOpen };
+    const item: NeedsYouTask = { kind: "task", key, todo, status, asks, countsOpen,
+      ...(approvalElsewhere && { approvalElsewhere: true }),
+      ...(ownerActionDeferred && { decisionDeferred: true }) };
     // Only the review decision is hidden; a live Agent question still has its home.
     // A user_check round follows the same Later/Dismiss rules as a decision. Its parent may still carry live
     // confirmation steps, so hiding the verification must not hide those independently actionable steps.
     const later = Boolean(activeDecisionLater(todo) || input.deferred?.[decisionLaterKey(todo)]);
     const hiddenDecision = !deliveryApproval && status !== "needs_you" && (decision || userCheck) &&
       (decisionDismissed(todo) || later);
-    const parentSteps = carried.get(todo.id);
+    const parentSteps = !approvalElsewhere && carried.get(todo.id);
     if (parentSteps) {
       // The hub can project an owner decision before the detailed ask reaches the client.
-      if (asks.length || (!hiddenDecision && (waits || decision || deliveryApproval || userCheck || todo.view?.reason === "owner_decides"))) {
+      if (asks.length || (!hiddenDecision && (waits || decision || deliveryApproval || userCheck ||
+        (!briefingHeld && hubNeedsYouHere && todo.view?.reason === "owner_decides")))) {
         parentSteps.push({ item, rank: todoRank(todo, status), at: card.at });
       }
-    } else if (asks.length && !isClosedForHistory(todo)) asking.push(item);
-    else if (hub ?? (waits || decision || deliveryApproval)) {
+    } else if (asks.length && !isClosedForHistory(todo)) {
+      asking.push(item);
+      if (approvalElsewhere) {
+        const liveStatus = entryStatus(todo, liveLookup, plans);
+        if (runsLive(todo, liveStatus, liveLookup)) {
+          open.push({ item: { kind: "task", key, card, todo, status: liveStatus, activity: taskBackgroundWork(todo, liveLookup), countsOpen }, rank: todoRank(todo, liveStatus), at: card.at });
+        }
+      }
+    } else if (!approvalElsewhere && (deliveryApproval || (hub ?? (waits || decision)))) {
       if (!hiddenDecision) deciding.push({ item, rank: todoRank(todo, status), at: card.at });
     }
     // Completed tasks awaiting optional owner verification (`user_check`) sit in their own calm To verify entry rather

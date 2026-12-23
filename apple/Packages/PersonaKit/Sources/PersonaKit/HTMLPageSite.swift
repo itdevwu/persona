@@ -20,6 +20,12 @@ public nonisolated enum HTMLPageSite {
         "mp3", "wav", "ogg", "oga", "m4a", "aac", "mp4", "m4v", "webm", "mov",
     ]
 
+    /// The folder a page's address answers for: the page's folder as its computer writes it, or nil when the page's
+    /// path is refused (`HTMLReadScope.normalize`), and then the page gets no address and nothing beside it is read.
+    public static func folder(ofPage page: String) -> String? {
+        HTMLReadScope.pageFolder(page, home: nil)
+    }
+
     /// The page's address: its absolute path on the computer, percent-encoded.
     public static func address(of path: String) -> URL? {
         var c = URLComponents()
@@ -43,6 +49,8 @@ public nonisolated enum HTMLPageSite {
     /// `scope` (scripts and network both on): the file must also be one it reads, the same check as the files read in
     /// first (`HTMLReadScope.reads`), so a page in `/` or the home folder gets nothing from a subfolder either way.
     public static func file(for url: URL, folder: String, scope: HTMLReadScope? = nil) -> String? {
+        // A folder that is not a computer's absolute path (empty, relative, refused) holds nothing: never every path.
+        guard let folder = HTMLReadScope.normalize(folder) else { return nil }
         guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host,
               let encoded = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return nil }
         var parts: [String] = []

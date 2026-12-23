@@ -1375,8 +1375,8 @@ func TestOwnerAskUserRefusesMissingDecisionBrief(t *testing.T) {
 func TestBareAskUserStillRefusedDuringPrivateJustMeTurn(t *testing.T) {
 	needsRecordingModule(t)
 	s := newTestService(t, newFakeHub())
-	s.justMeSent("server", "s-priv")
-	s.justMeStarted("server", "s-priv", true, false)
+	s.meetingHooks().JustMeSent("server", "s-priv")
+	s.meetingHooks().JustMeStarted("server", "s-priv", true, false)
 	raw := []byte(`{"questions":[{"question":"Pick option?","options":[{"label":"A"},{"label":"B"}]}]}`)
 	_, err := s.toolAskUser(context.Background(), "server", "s-priv", raw)
 	if err == nil || !strings.Contains(err.Error(), "private (Just me)") {

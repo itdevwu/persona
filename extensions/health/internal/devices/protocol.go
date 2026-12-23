@@ -35,6 +35,7 @@ var (
 	ErrDeviceNotFound    = errors.New("health devices: selected phone is no longer paired")
 	ErrDeviceMismatch    = errors.New("health devices: request names a different selected phone")
 	ErrUnsupported       = errors.New("health devices: protocol version unsupported")
+	ErrCursorExpired     = errors.New("health devices: query cursor expired")
 	ErrInvalidQuery      = errors.New("health devices: invalid query")
 	ErrInvalidWrite      = errors.New("health devices: invalid write request")
 	ErrWriteDenied       = errors.New("health devices: write access denied")
@@ -136,6 +137,12 @@ type Device struct {
 	ProtocolVersions []int         `json:"protocol_versions,omitempty"`
 	Types            []TypeSupport `json:"types,omitempty"`
 	SnapshotAt       time.Time     `json:"snapshot_at"`
+
+	// relayNegotiated is set only by the real relay transport. A discovered channel without origin_binding v1 can
+	// therefore never become ready merely because its metadata claims protocol version 1.
+	originChecked    bool
+	originNegotiated bool
+	reported         Availability
 }
 
 // SupportsProtocol reports whether the phone and extension share v1.
@@ -158,11 +165,17 @@ func (d Device) Availability() Availability {
 	if !d.Online {
 		return AvailabilityOffline
 	}
+	if (d.originChecked && !d.originNegotiated) || d.reported == AvailabilityUnsupported {
+		return AvailabilityUnsupported
+	}
 	if d.Permission != PermissionGranted {
 		return AvailabilityPermissionRequired
 	}
 	if !d.SupportsProtocol() {
 		return AvailabilityUnsupported
+	}
+	if d.reported != "" && d.reported != AvailabilityReady {
+		return d.reported
 	}
 	return AvailabilityReady
 }

@@ -397,6 +397,25 @@ func (d *DB) ExtensionStorageRead(ctx context.Context, scope extension.StorageSc
 	return result, nil
 }
 
+// ExtensionStorageSpaceID returns the stable active space id for one exact installation generation. It is host
+// metadata for ownership checks, not an extension capability. A missing active space reports false; database errors
+// remain errors so a claimed provider fails closed instead of guessing a space.
+func (d *DB) ExtensionStorageSpaceID(ctx context.Context, plugin string, installedAt time.Time) (string, bool, error) {
+	if plugin == "" || installedAt.IsZero() {
+		return "", false, extension.ErrStorageDenied
+	}
+	var id string
+	err := d.pool.QueryRow(ctx, `SELECT id FROM extension_storage_spaces
+		WHERE plugin=$1 AND installed_at=$2 AND NOT retained`, plugin, installedAt).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return id, id != "", nil
+}
+
 // ExtensionStorageCheckScope verifies the active installation, grants and bound runtime
 // without reading or detoasting the stored JSONB state document.
 func (d *DB) ExtensionStorageCheckScope(ctx context.Context, scope extension.StorageScope) error {

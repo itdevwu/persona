@@ -19,6 +19,24 @@ type fakeHistoryStore struct {
 	strength []assistantwire.HealthStrengthHistoryRow
 	samples  []assistantwire.HealthArchiveSample
 	fail     bool
+	openErr  error
+	opens    int
+	closes   int
+}
+
+type fakeHistorySource struct{ *fakeHistoryStore }
+
+func (f *fakeHistorySource) Close() error {
+	f.closes++
+	return nil
+}
+
+func (f *fakeHistoryStore) OpenHealthRecordHistory(ctx context.Context) (assistantwire.HealthHistorySource, error) {
+	f.opens++
+	if f.openErr != nil {
+		return nil, f.openErr
+	}
+	return &fakeHistorySource{fakeHistoryStore: f}, nil
 }
 
 func (f *fakeHistoryStore) HealthIntakeChanges(_ context.Context, after int64, limit int) ([]assistantwire.HealthIntakeRow, error) {
@@ -244,5 +262,40 @@ func TestHistoryRejectsBadQueriesAndMissingStore(t *testing.T) {
 	failing := historyMux(&fakeHistoryStore{fail: true})
 	if w := historyRequest(failing, http.MethodGet, "/api/v1/assistant/health/history/intake/export", "full"); w.Code != http.StatusServiceUnavailable {
 		t.Fatalf("first export failure = %d, want 503: %s", w.Code, w.Body)
+	}
+}
+
+func TestHistoryAuthorityFailureAndSingleSourcePerExport(t *testing.T) {
+	unavailable := &fakeHistoryStore{openErr: errors.New("authority is unavailable")}
+	mux := historyMux(unavailable)
+	for _, path := range []string{
+		"/api/v1/assistant/health/history/intake",
+		"/api/v1/assistant/health/history/strength/export",
+		"/api/v1/assistant/health/history/samples",
+	} {
+		if w := historyRequest(mux, http.MethodGet, path, "full"); w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s with unverifiable authority = %d, want 503: %s", path, w.Code, w.Body)
+		}
+	}
+	if unavailable.opens != 3 {
+		t.Fatalf("authority open attempts = %d, want 3", unavailable.opens)
+	}
+
+	st := &fakeHistoryStore{}
+	for i := int64(1); i <= 5; i++ {
+		st.intake = append(st.intake, assistantwire.HealthIntakeRow{ID: fmt.Sprintf("id-%d", i), Seq: i})
+	}
+	mux = historyMux(st)
+	if w := historyRequest(mux, http.MethodGet, "/api/v1/assistant/health/history/intake/export?limit=2", "full"); w.Code != http.StatusOK {
+		t.Fatalf("export: %d %s", w.Code, w.Body)
+	}
+	if st.opens != 1 || st.closes != 1 {
+		t.Fatalf("export opened %d and closed %d sources, want exactly one each", st.opens, st.closes)
+	}
+	if w := historyRequest(mux, http.MethodGet, "/api/v1/assistant/health/history/intake?limit=2", "full"); w.Code != http.StatusOK {
+		t.Fatalf("page: %d %s", w.Code, w.Body)
+	}
+	if st.opens != 2 || st.closes != 2 {
+		t.Fatalf("page did not independently open/close one source: opens=%d closes=%d", st.opens, st.closes)
 	}
 }

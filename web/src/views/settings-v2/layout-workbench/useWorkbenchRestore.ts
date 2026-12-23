@@ -71,6 +71,15 @@ function plannedSourcesOf(plan: LayoutRollbackPlan): LayoutRollbackSource[] {
   return out;
 }
 
+/** Drop the public operations already committed by a failed multi-batch rollback attempt. */
+function withoutCommittedPublicPrefix(
+  plan: LayoutRollbackPlan,
+  committedPublicOps: number | undefined,
+): LayoutRollbackPlan {
+  if (!committedPublicOps) return plan;
+  return { ...plan, public: plan.public.slice(committedPublicOps) };
+}
+
 export function useWorkbenchRestore(
   layout: WorkbenchLayout,
   persistence: WorkbenchPersistence,
@@ -202,7 +211,7 @@ export function useWorkbenchRestore(
     async (
       source: LayoutRollbackSource,
       plan: LayoutRollbackPlan,
-    ): Promise<{ outcome: SourceRollbackOutcome; error?: string }> => {
+    ): Promise<{ outcome: SourceRollbackOutcome; error?: string; committedPublicOps?: number }> => {
       if (source === "public") {
         if (!publicWritable) {
           const msg = t(
@@ -212,8 +221,14 @@ export function useWorkbenchRestore(
           );
           return { outcome: "failed", error: msg };
         }
-        const result = await runPlacementPatch(plan.public, { skipHistory: true, skipUndo: true });
-        if (!result) return { outcome: "failed", error: t("settings-ui-layout.save_failed_reverted") };
+        let committedPublicOps = 0;
+        const result = await runPlacementPatch(plan.public, {
+          skipHistory: true,
+          skipUndo: true,
+          onBatchCommitted: (count) => { committedPublicOps = count; },
+        });
+        const progress = { committedPublicOps };
+        if (!result) return { outcome: "failed", error: t("settings-ui-layout.save_failed_reverted"), ...progress };
         if (result.status === "saved") return { outcome: "succeeded" };
         if (result.status === "conflict") {
           return {
@@ -223,6 +238,7 @@ export function useWorkbenchRestore(
                 ? "settings-ui-layout.save_failed_reverted"
                 : "settings-ui-layout.conflict_refreshed",
             ),
+            ...progress,
           };
         }
         return {
@@ -232,6 +248,7 @@ export function useWorkbenchRestore(
               ? "settings-ui-layout.readonly_offline_short"
               : "settings-ui-layout.readonly_unsupported_short",
           ),
+          ...progress,
         };
       }
 
@@ -365,12 +382,18 @@ export function useWorkbenchRestore(
 
         const outcomes: Partial<Record<LayoutRollbackSource, SourceRollbackOutcome>> = {};
         const errors: Partial<Record<LayoutRollbackSource, string>> = {};
+        let reportPlan = plan;
 
         // Execute each independent storage source separately without pretending cross-source atomicity.
         for (const source of plannedSources) {
-          const { outcome, error } = await executeSingleSource(source, plan);
+          const { outcome, error, committedPublicOps } = await executeSingleSource(source, plan);
           outcomes[source] = outcome;
           if (error) errors[source] = error;
+          if (source === "public") {
+            reportPlan = outcome === "succeeded"
+              ? { ...reportPlan, public: [] }
+              : withoutCommittedPublicPrefix(reportPlan, committedPublicOps);
+          }
         }
 
         const allSucceeded = plannedSources.every((src) => outcomes[src] === "succeeded");
@@ -382,7 +405,7 @@ export function useWorkbenchRestore(
           setRollbackReport({
             entryId: entry.id,
             scope: effectiveScope,
-            plan,
+            plan: reportPlan,
             plannedSources,
             outcomes,
             errors,
@@ -414,11 +437,19 @@ export function useWorkbenchRestore(
 
       setRetryingSource(source);
       try {
-        const { outcome, error } = await executeSingleSource(source, retryPlan);
+        const { outcome, error, committedPublicOps } = await executeSingleSource(source, retryPlan);
         const nextOutcomes = { ...rollbackReport.outcomes, [source]: outcome };
         const nextErrors = { ...rollbackReport.errors };
         if (error) nextErrors[source] = error;
         else delete nextErrors[source];
+        const nextPlan = source === "public"
+          ? {
+              ...rollbackReport.plan,
+              public: outcome === "succeeded"
+                ? []
+                : withoutCommittedPublicPrefix(retryPlan, committedPublicOps).public,
+            }
+          : rollbackReport.plan;
 
         const allSucceeded = rollbackReport.plannedSources.every((src) => nextOutcomes[src] === "succeeded");
         if (allSucceeded) {
@@ -427,6 +458,7 @@ export function useWorkbenchRestore(
         } else {
           setRollbackReport({
             ...rollbackReport,
+            plan: nextPlan,
             outcomes: nextOutcomes,
             errors: nextErrors,
           });

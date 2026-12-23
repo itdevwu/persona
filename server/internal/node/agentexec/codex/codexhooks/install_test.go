@@ -1,14 +1,62 @@
-package codexhooks_test
+package codexhooks
 
 import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexhooks"
+	"time"
 )
+
+func TestRollbackCleanupRecognizesCompatibleLauncher(t *testing.T) {
+	command := `exec '/home/u/.persona/bin/codex-hook/personad' codex-hook --persona-home '/home/u/.persona'`
+	raw, err := MarshalPlain(Handler{Command: command, Type: "command"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	words := shellWords(command)
+	if len(words) < 2 || words[0] != "exec" || !Binary(words[1]) {
+		t.Fatalf("N-1 would not recognize %v", words)
+	}
+	groups := []json.RawMessage{json.RawMessage(`{"hooks":[` + string(raw) + `]}`)}
+	kept := slices.DeleteFunc([]json.RawMessage{raw}, func(h json.RawMessage) bool {
+		var hook struct{ Command string }
+		if json.Unmarshal(h, &hook) != nil {
+			return false
+		}
+		w := shellWords(hook.Command)
+		if len(w) > 0 && w[0] == "exec" {
+			w = w[1:]
+		}
+		return len(w) >= 2 && Binary(w[0]) && w[1] == Command
+	})
+	if len(kept) != 0 {
+		t.Fatalf("N-1 rollback would retain the launcher: %s", kept)
+	}
+	clean := ReplaceHookGroups(groups, json.RawMessage(`{"hooks":[]}`))
+	if len(clean) != 1 {
+		t.Fatalf("replacement groups = %d, want one canonical group", len(clean))
+	}
+}
+
+func TestIsPersonaHookRecognizesStableLauncher(t *testing.T) {
+	for _, command := range []string{
+		`exec '/home/u/.persona/bin/persona-codex-hook' codex-hook --persona-home '/home/u/.persona'`,
+		`"C:\Users\用户\.persona\bin\persona-codex-hook.cmd" codex-hook --persona-home "C:\Users\用户\.persona"`,
+	} {
+		raw, err := json.Marshal(struct {
+			Command string `json:"command"`
+		}{Command: command})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !IsPersonaHook(raw) {
+			t.Errorf("Persona launcher was not recognized: %s", command)
+		}
+	}
+}
 
 func TestCodexHookInstallKeepsUserHooks(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "hooks.json")
@@ -24,12 +72,25 @@ func TestCodexHookInstallKeepsUserHooks(t *testing.T) {
 	if err := os.WriteFile(path, []byte(original), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	const command = `exec '/new directory/bin/persona-node' codex-hook`
-	if changed, err := codexhooks.InstallHooks(path, command); err != nil || !changed {
+	const command = `exec '/new directory/bin/persona-codex-hook' codex-hook`
+	if changed, err := InstallHooks(path, command); err != nil || !changed {
 		t.Fatalf("initial install = %v, %v", changed, err)
 	}
-	if changed, err := codexhooks.InstallHooks(path, command); err != nil || changed {
+	before, _ := os.Stat(path)
+	old := time.Unix(1_700_000_000, 0)
+	if err := os.Chtimes(path, old, old); err != nil {
+		t.Fatal(err)
+	}
+	bodyBefore, _ := os.ReadFile(path)
+	backupsBefore, _ := filepath.Glob(path + ".persona-bak-*")
+	if changed, err := InstallHooks(path, command); err != nil || changed {
 		t.Fatalf("repeat install = %v, %v", changed, err)
+	}
+	after, _ := os.Stat(path)
+	bodyAfter, _ := os.ReadFile(path)
+	backupsAfter, _ := filepath.Glob(path + ".persona-bak-*")
+	if !os.SameFile(before, after) || !after.ModTime().Equal(old) || string(bodyBefore) != string(bodyAfter) || len(backupsAfter) != len(backupsBefore) {
+		t.Fatalf("identical install rewrote hooks.json: same=%v mtime=%v backups=%d->%d", os.SameFile(before, after), after.ModTime(), len(backupsBefore), len(backupsAfter))
 	}
 	var file struct {
 		Future json.RawMessage
@@ -47,8 +108,8 @@ func TestCodexHookInstallKeepsUserHooks(t *testing.T) {
 		t.Fatal(err)
 	}
 	perm := file.Hooks["PermissionRequest"]
-	if !codexhooks.SameGroups([]json.RawMessage{file.Future}, []json.RawMessage{json.RawMessage(`{"n":9007199254740993}`)}) ||
-		len(perm) != 1 || !perm[0].Future || perm[0].Matcher != "Bash" || !codexhooks.SameGroups(perm[0].Hooks, []json.RawMessage{json.RawMessage(user)}) {
+	if !SameGroups([]json.RawMessage{file.Future}, []json.RawMessage{json.RawMessage(`{"n":9007199254740993}`)}) ||
+		len(perm) != 1 || !perm[0].Future || perm[0].Matcher != "Bash" || !SameGroups(perm[0].Hooks, []json.RawMessage{json.RawMessage(user)}) {
 		t.Fatalf("user configuration changed: %s", body)
 	}
 	if _, exists := file.Hooks["SessionEnd"]; exists {
@@ -56,13 +117,13 @@ func TestCodexHookInstallKeepsUserHooks(t *testing.T) {
 	}
 	for event, groups := range file.Hooks {
 		timeout := 5
-		if event == codexhooks.EventInterrupt {
+		if event == EventInterrupt {
 			timeout = 3
 		}
 		managed := 0
 		for _, group := range groups {
 			for _, raw := range group.Hooks {
-				if !codexhooks.IsPersonaHook(raw) {
+				if !IsPersonaHook(raw) {
 					continue
 				}
 				managed++

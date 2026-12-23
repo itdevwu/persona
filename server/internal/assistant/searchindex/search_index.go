@@ -66,25 +66,29 @@ type searchPage struct {
 }
 
 type searchIndex struct {
-	mu            sync.Mutex
-	loaded        bool
-	reset         int64 // the resets' count its cursors are from (db.SearchReset)
-	rebuild       bool  // building into the staged generation while the live generation keeps serving searches
-	rebuildGen    string
-	cursors       map[searchKey]searchCursor
-	prefix        map[searchKey]string               // each conversation's rolling prefix hash through its indexed rows
-	verify        map[searchKey]*verifyState         // resumable prefix verification checkpoints across yields
-	readRev       map[searchKey]int64                // each conversation's searchVersion when it was last read through
-	missingRev    map[searchKey]int64                // each conversation's searchVersion when its transcript was found missing
-	readAt        map[searchKey]time.Time            // when it was last read
-	retry         map[searchKey]time.Time            // a failed read waits until then
-	refusal       map[searchKey]searchRefusal        // no timed retries for deterministic refusals
-	gone          map[searchKey]time.Time            // since when it has been missing from the list
-	book          conversationhistory.Book[struct{}] // the manager's own past the live list's week (#25046)
-	wake          chan struct{}
-	foreground    int       // interactive history reads in flight; background indexing yields while > 0
-	pressureUntil time.Time // background indexing yields until then after a saturated/timed-out write
-	pressureCheck func(context.Context) bool
+	mu             sync.Mutex
+	loaded         bool
+	reset          int64 // the resets' count its cursors are from (db.SearchReset)
+	rebuild        bool  // building into the staged generation while the live generation keeps serving searches
+	rebuildGen     string
+	cursors        map[searchKey]searchCursor
+	prefix         map[searchKey]string               // each conversation's rolling prefix hash through its indexed rows
+	verify         map[searchKey]*verifyState         // resumable prefix verification checkpoints across yields
+	verifyBytes    int64                              // estimated heap bytes currently retained across verify checkpoints
+	verifyTouchSeq uint64                             // monotonic touch order for evicting verify checkpoints under cap
+	verifyMaxBytes int64                              // optional test override for the global verifyState byte cap
+	readRev        map[searchKey]int64                // each conversation's searchVersion when it was last read through
+	missingRev     map[searchKey]int64                // each conversation's searchVersion when its transcript was found missing
+	readAt         map[searchKey]time.Time            // when it was last read
+	retry          map[searchKey]time.Time            // a failed read waits until then
+	refusal        map[searchKey]searchRefusal        // no timed retries for deterministic refusals
+	gone           map[searchKey]time.Time            // since when it has been missing from the list
+	book           conversationhistory.Book[struct{}] // the manager's own past the live list's week (#25046)
+	wakeDiff       conversationhistory.SessionWakeTracker
+	wake           chan struct{}
+	foreground     int       // interactive history reads in flight; background indexing yields while > 0
+	pressureUntil  time.Time // background indexing yields until then after a saturated/timed-out write
+	pressureCheck  func(context.Context) bool
 	// Pacing overrides for tests; zero uses the package defaults (load.go).
 	pagePace, backfillPace, rebuildPace, sweepBudgetOverride, readBudgetOverride time.Duration
 
@@ -156,6 +160,37 @@ func (c *Component) Wake() {
 	select {
 	case wake <- struct{}{}:
 	default:
+	}
+}
+
+func searchWakeCandidate(c proto.Session) bool {
+	return c.SessionID != "" && !c.IsDeleted() && !c.IsAssistantSubagent() && (c.Assistant || c.PaneID == "")
+}
+
+// ObserveSessions wakes the index sweep only when machine's listed conversations changed in membership,
+// revision, tail update time, archive/assistant/offline/logical state, or a turn ended.
+func (c *Component) ObserveSessions(machine string, list []proto.Session) bool {
+	if !c.search.wakeDiff.Observe(machine, list, searchWakeCandidate) {
+		return false
+	}
+	c.Wake()
+	return true
+}
+
+// ForgetMachine drops a formally removed machine's wake-diff snapshot.
+func (c *Component) ForgetMachine(machine string) {
+	c.search.wakeDiff.Forget(machine)
+}
+
+// pruneRemovedWakeMachines drops wake-diff snapshots for machines absent from a complete hub device
+// inventory (devices and others), retaining snapshots for ordinary offline machines and whenever the
+// inventory is incomplete or unavailable.
+func (s *Component) pruneRemovedWakeMachines(ctx context.Context) {
+	if !s.search.wakeDiff.HasMachines() {
+		return
+	}
+	if removed := s.removedMachineLookup(ctx); removed != nil {
+		s.search.wakeDiff.RetainMachines(func(machine string) bool { return !removed(machine) })
 	}
 }
 
@@ -290,7 +325,8 @@ func (c *Component) searchLoadLegacy(ctx context.Context, st searchStore, reset 
 	defer c.search.mu.Unlock()
 	c.search.cursors, c.search.readRev, c.search.readAt, c.search.retry, c.search.refusal, c.search.gone = nil, nil, nil, nil, nil, nil
 	c.search.init()
-	c.search.prefix, c.search.verify, c.search.rebuild, c.search.rebuildGen = map[searchKey]string{}, map[searchKey]*verifyState{}, false, ""
+	c.search.prefix, c.search.rebuild, c.search.rebuildGen = map[searchKey]string{}, false, ""
+	c.search.clearVerifyLocked()
 	for _, r := range rows {
 		if c.host.ConversationAvailable(ctx, r.MachineID, r.SessionID) != nil {
 			continue
@@ -345,6 +381,7 @@ func (s *Component) searchSweep(ctx context.Context) time.Duration {
 		return searchRetryAfter
 	}
 	defer s.saveRefusals(ctx)
+	s.pruneRemovedWakeMachines(ctx)
 	staging := s.staging()
 	list, _ := s.Conversations(ctx)
 	var owners conversationhistory.LogicalLookup

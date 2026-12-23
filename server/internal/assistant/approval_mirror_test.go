@@ -780,8 +780,8 @@ func TestJustMeCodexApprovalHasNoMainOrDirectChatCopy(t *testing.T) {
 	needsRecordingModule(t) // a path of the recording module's
 	needsLarkLayer(t)
 	ft := newMirrorFleetTest(t)
-	ft.s.justMeSent("mac", "side")
-	ft.s.justMeStarted("mac", "side", true, false)
+	ft.s.meetingHooks().JustMeSent("mac", "side")
+	ft.s.meetingHooks().JustMeStarted("mac", "side", true, false)
 	ft.f.answerApp(AppFeishu, FeishuStatusGet, func(json.RawMessage) (any, error) {
 		return FeishuStatus{Ready: true, Enabled: true, Owner: "ou_a", PairedAt: time.Unix(100, 0),
 			Features: FeishuFeatures{Main: true, Cards: true, AllCards: false}}, nil

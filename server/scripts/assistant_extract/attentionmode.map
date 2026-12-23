@@ -12,7 +12,7 @@
 # s.handle into Host methods, reads the role with requestrole.Full and the body with reqbody, makes the Service's
 # attention field the component's state and exports what the rest of the package calls. Then the hand edits, which
 # the move's commit lists:
-# - agent_control.go, notifygate_wire.go, profile.go, push_quiet.go, service.go and service_run.go come back from the
+# - agent_control.go, the original notify-gate shell, profile.go, push_quiet.go, service.go and service_run.go come back from the
 #   commit before the move (git checkout): they keep calling attentionDefersQuestion, attentionNow, attentionProfile,
 #   attentionRoutes and attentionLoop, which become one-line forwarders in the root's new attention.go, and service.go
 #   keeps its attention field of type attentionClock, now an alias of the component's Clock, so its aligned block is
@@ -48,7 +48,7 @@
 # What stays in the root, and why: attention.go, the side described above, which keeps the file's name, so the text
 # that names it (agent_control.go, push_quiet.go, service.go, service_run.go, docs/architecture/overview.md) stays
 # valid; and the route tests in attention_test.go (above). The debt: the forwarders, until agent_control.go (the to-do
-# cluster's, #19908), profile.go, push_quiet.go, notifygate_wire.go, service.go and service_run.go call the component
+# cluster's, #19908), profile.go, push_quiet.go, the original notify-gate shell, service.go and service_run.go call the component
 # themselves.
 
 # The routes: platform.Routes, which the Host embeds.

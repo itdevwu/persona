@@ -77,12 +77,54 @@ internal data class SwipeColors(val fill: Color, val content: Color, val tinted:
 /** The contrast iOS holds white on its tints to (decision 2 of #4194: white on the accent, 3.5:1). */
 private const val WhiteOnTintFloor = 3.5
 
-private const val FullSwipeFraction = 0.58f
+/**
+ * Fraction of the row width a deliberate drag must cross to fire the full swipe (#33698): lowered from 0.58 so a firm
+ * swipe archives without traveling almost the whole row. The floor `reveal + minTouch * 0.25` still keeps a short row
+ * or a wide touch target from firing on a tiny drag.
+ */
+internal const val FullSwipeFraction = 0.48f
 private const val MaxRevealFraction = 0.45f
 private const val RevealOpenFraction = 0.40f
 private const val CollapseKeepFraction = 0.65f
-private const val FlickTouchWidthsPerSecond = 6.25f
+internal const val FlickTouchWidthsPerSecond = 6.25f
 private const val MinFlickDistanceTouchFraction = 0.35f
+
+/**
+ * Extra velocity multiplier for a decisive high-speed flick from a closed row (#33698). A fast flick only has to reach
+ * the revealed button width; slow drags keep using the reveal/collapse thresholds so they stay safe.
+ */
+internal const val FullSwipeFlickVelocityMultiplier = 1.45f
+
+/**
+ * A decisive flick from a closed row: the gesture started at rest ([startedSide] is [SwipeSide.None]), it travelled at
+ * least the reveal width, and its opening velocity clears [flickVelocityPxPerSecond] times
+ * [FullSwipeFlickVelocityMultiplier]. Pure so the threshold and the velocity gate are unit-tested without a clock.
+ */
+internal fun isDecisiveFullSwipeFlick(
+    startedSide: SwipeSide,
+    side: SwipeSide,
+    distancePx: Float,
+    revealOffsetPx: Float,
+    openingVelocityPxPerSecond: Float,
+    flickVelocityPxPerSecond: Float,
+): Boolean = startedSide == SwipeSide.None &&
+    side != SwipeSide.None &&
+    distancePx >= revealOffsetPx &&
+    openingVelocityPxPerSecond >= flickVelocityPxPerSecond * FullSwipeFlickVelocityMultiplier
+
+/**
+ * The release distance that fires a full swipe: 48% of the row width, but never less than the revealed action plus a
+ * quarter touch target, so a short row or a wide touch target cannot fire on a tiny drag (#33698). Pure so the bound is
+ * unit-tested without layout.
+ */
+internal fun fullSwipeThresholdFor(
+    rowWidthPx: Int,
+    revealOffsetPx: Float,
+    minTouchPx: Float,
+): Float {
+    val byWidth = if (rowWidthPx > 0) rowWidthPx * FullSwipeFraction else revealOffsetPx + minTouchPx
+    return max(byWidth, revealOffsetPx + minTouchPx * 0.25f)
+}
 
 internal enum class SwipeSide { None, Start, End }
 
@@ -143,8 +185,7 @@ private class SwipeRuntime {
 
     fun fullSwipeThresholdPx(side: SwipeSide, minTouchPx: Float, gapInsetPx: Float): Float {
         val reveal = revealOffsetPx(side, minTouchPx, gapInsetPx)
-        val byWidth = if (rowWidthPx > 0) rowWidthPx * FullSwipeFraction else reveal + minTouchPx
-        return max(byWidth, reveal + minTouchPx * 0.25f)
+        return fullSwipeThresholdFor(rowWidthPx, reveal, minTouchPx)
     }
 }
 
@@ -437,7 +478,25 @@ private suspend fun PointerInputScope.trackHorizontalSwipe(
                         }
                         val distance = abs(finalOffset)
                         val fullThreshold = runtime.fullSwipeThresholdPx(side, minTouchPx, gapInsetPx)
+                        val revealOffset = if (side == SwipeSide.None) 0f
+                            else runtime.revealOffsetPx(side, minTouchPx, gapInsetPx)
+                        val openingSign = if (side == SwipeSide.Start) 1f else -1f
+                        val openingVelocity = vx * openingSign
+                        val decisiveFlick = runtime.rowWidthPx > 0 &&
+                            isDecisiveFullSwipeFlick(
+                                startedSide = startedSide,
+                                side = side,
+                                distancePx = distance,
+                                revealOffsetPx = revealOffset,
+                                openingVelocityPxPerSecond = openingVelocity,
+                                flickVelocityPxPerSecond = flickVelocity,
+                            )
                         if (side != SwipeSide.None && runtime.rowWidthPx > 0 && distance >= fullThreshold) {
+                            onFullSwipe(side, finalOffset)
+                        } else if (decisiveFlick) {
+                            // A fast, decisive flick reaches the action in one step even when it did not cross the
+                            // wider full-swipe threshold; give the same tap haptic as the threshold crossing.
+                            onArmFullSwipe()
                             onFullSwipe(side, finalOffset)
                         } else if (side == SwipeSide.None) {
                             runtime.settledSide = SwipeSide.None
@@ -447,9 +506,6 @@ private suspend fun PointerInputScope.trackHorizontalSwipe(
                                 runtime.anim.animateTo(0f, specOf())
                             }
                         } else {
-                            val revealOffset = runtime.revealOffsetPx(side, minTouchPx, gapInsetPx)
-                            val openingSign = if (side == SwipeSide.Start) 1f else -1f
-                            val openingVelocity = vx * openingSign
                             val shouldStayOpen = if (startedSide == side) {
                                 openingVelocity > -flickVelocity * 0.5f && distance >= revealOffset * CollapseKeepFraction
                             } else {

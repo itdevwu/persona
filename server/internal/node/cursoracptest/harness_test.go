@@ -56,13 +56,15 @@ type testNotify struct {
 }
 
 type standaloneOpts struct {
-	home          string
-	dir           string
-	stateSessions map[string]any
-	onInteraction func(proto.Interaction) proto.Resolution
-	isAssistant   func(sessionID string) bool
-	cursorHistory bool
-	cursorACP     *bool
+	home              string
+	dir               string
+	stateSessions     map[string]any
+	onInteraction     func(proto.Interaction) proto.Resolution
+	isAssistant       func(sessionID string) bool
+	cursorHistory     bool
+	cursorACP         *bool
+	claudeDirsBlocked []string
+	beforeConfigure   func(*standaloneHarness)
 }
 
 type standaloneHarness struct {
@@ -269,16 +271,21 @@ func startStandaloneCursorNode(t *testing.T, opts standaloneOpts) *standaloneHar
 	waitUntil(t, 5*time.Second, "node RPC ready", func() bool {
 		return h.call("node.info", struct{}{}, nil) == nil
 	})
+	if opts.beforeConfigure != nil {
+		opts.beforeConfigure(h)
+	}
 	cursorACP := true
 	if opts.cursorACP != nil {
 		cursorACP = *opts.cursorACP
 	}
 	h.mustCall("node.configure", map[string]any{
-		"machine_id":        "server",
-		"herdr_autostart":   false,
-		"herdr_autoinstall": false,
-		"cursor_acp":        cursorACP,
-		"cursor_history":    opts.cursorHistory,
+		"machine_id":                       "server",
+		"herdr_autostart":                  false,
+		"herdr_autoinstall":                false,
+		"cursor_acp":                       cursorACP,
+		"cursor_history":                   opts.cursorHistory,
+		"claude_dirs_blocked":              opts.claudeDirsBlocked,
+		"usage_windows_disabled_providers": []string{},
 	}, nil)
 	h.mustCall("engine.use", map[string]any{"hosts": []string{}}, nil)
 	select {

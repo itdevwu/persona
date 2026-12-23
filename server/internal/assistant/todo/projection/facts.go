@@ -168,6 +168,8 @@ type Ask struct {
 	Risk        string                         `json:"risk,omitempty"`
 	Question    string                         `json:"question,omitempty"`
 	Options     []assistantwire.OwnerAskOption `json:"options,omitempty"`
+	Link        string                         `json:"link,omitempty"`
+	Links       []proto.TodoCardLink           `json:"links,omitempty"`
 	Deadline    *time.Time                     `json:"deadline,omitempty"`
 	Default     string                         `json:"default,omitempty"`
 	ForBriefing bool                           `json:"for_briefing,omitempty"`

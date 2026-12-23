@@ -358,6 +358,12 @@ The sections that are a manager's (whose assistant it is, `ai`, `agents`, `inbox
 - `machines[].usage_windows` (optional, on by default): false stops this computer's node from collecting Codex and Claude subscription usage. Omitted means refresh every
   5 minutes via Codex app-server or local files, without giving Persona access to login credentials (`docs/server/usage-windows.md`).
   The node must also be this version; manual hub.json edits require a hub restart and take effect on reconnect.
+- `machines[].usage_windows_disabled_providers` takes a list of provider names. Use `["cursor"]` to opt out of the Cursor CLI probe.
+  It stops Cursor CLI usage probes for this computer on scheduled and manual refreshes. Usage from other sources continues.
+  If the owning manager uses `machines.own`, set this in the machine's entry in its [`manager.json`](../assistant/managers.md#configuration).
+  Restart the hub after editing `hub.json`, or the owning manager after editing `manager.json`. The list takes effect on reconnect.
+  Removing the key clears the list on the next connection.
+  See [Subscription usage windows](../server/usage-windows.md#collection-and-merging) for node-local switches.
 - `machines[].launchers` (optional): add launchers the node cannot list on this computer (e.g. shell wrapper functions), or override `agent_type`, `base_url`, `model` for same-name launchers the node reports (omitted fields stay unchanged),
   e.g. `[{"name":"example_wrapper","agent_type":"codex"}]`: the wrapper actually runs Codex (`agent_type` is `claude` / `codex` / `traex` or a runtime's agent; `docs/protocol/protocol.md`, `docs/assistant/model-config.md`).
 - `machines[].launcher_recovery` (optional, advanced): controls how an Assistant conversation recovers when its resolved launcher is missing from one discovery snapshot, for example

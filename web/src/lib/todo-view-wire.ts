@@ -235,6 +235,18 @@ export interface OwnerAskOption {
 }
 
 /**
+ * One validated external http(s) link attached to an owner ask.
+ */
+export interface OwnerAskLink {
+  /** Human-readable label for the link. */
+  label: string;
+  /** Validated http(s) URL. */
+  url: string;
+  /** Optional link kind (preview, recording, report, dashboard, diff). */
+  kind?: string;
+}
+
+/**
  * One ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs' (home run),
  * with how risky answering it is and what a push about it may offer on the lock screen. Its state (answered, held for
  * Undo) comes with answering in place.
@@ -270,6 +282,10 @@ export interface OwnerAsk {
   chosen?: string;
   /** A decision's options, the recommended one first; absent when the ask has none. */
   options?: OwnerAskOption[];
+  /** Validated external http(s) link for this ask, excluding self to-do links; absent when none. */
+  link?: string;
+  /** Validated external http(s) links for this ask; absent when none. */
+  links?: OwnerAskLink[];
   /** It can wait for the briefing: listed under Can wait, not counted. Written only when true. */
   can_wait?: boolean;
   /** When Persona takes the recommendation unless the owner answers first; absent when it never does. */
@@ -649,6 +665,8 @@ export interface TodoDecidePush {
    * cut the alert under 500 characters when the push would not fit otherwise, never the category, lockscreen or ask.
    */
   options?: string[];
+  /** Validated external http(s) link for the decision, excluding self to-do links; absent when none or redacted. */
+  link?: string;
 }
 
 /**

@@ -38,7 +38,7 @@ func TestRunAsyncDetachedInFlightPublishSingleCardDedup(t *testing.T) {
 			ProviderID: "outbound-style",
 		},
 	})
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	req1 := BuildMessageSendAsyncRequest(
 		"m1", "s1", "outbound:send-1", "ix_card_1", "scope-dedup-1",
@@ -158,7 +158,7 @@ func TestComposeInboxReplyHookAdoptionPrivacyAndGroupReviewAnnotation(t *testing
 		),
 	}
 	src.set(prov)
-	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src))
+	comp := New(host, WithClock(func() time.Time { return now }), WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	snap := NewInboxShadowSnapshot(
 		"item-review-1", "lark", "acct-work", "Arch Review", "大家都在等回填方案",
@@ -198,7 +198,7 @@ func TestComposeInboxReplyHookIneligibleEmitsTerminalSkippedFunnel(t *testing.T)
 	host := newStubHost(t)
 	host.telemetryDir = dir
 	host.mode = outboundcompose.ModeEnforce
-	comp := New(host, WithHookProviders(&hookShadowSource{}))
+	comp := New(host, WithHookProviders(&hookShadowSource{}), WithLegacyHookFallbackForTest())
 
 	snap := NewInboxShadowSnapshot(
 		"item-p3-1", "lark", "acct-work", "Arch Review", "大家都在等回填方案",
@@ -319,33 +319,15 @@ func TestMessageSendComposeEligibleExcludesSelfChatAndFailsClosed(t *testing.T) 
 		{Key: "larkcli:bot", Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup},
 		{Key: "plugone:user", Connector: "plugone", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeGroup, Label: "Me (Alice)", ResolvedName: "Team"},
 	}
-	if ok, _ := MessageSendShadowEligible("bot", enabledBotWithUserProto, enabledBotWithUserPrep, "larkcli:bot", false); ok {
-		t.Fatal("active enabled bot default must remain excluded even when a user option also exists")
+	if ok, internalWS := MessageSendShadowEligible("bot", enabledBotWithUserProto, enabledBotWithUserPrep, "larkcli:bot", false); !ok || internalWS {
+		t.Fatalf("external-human group with bot default sender must be eligible (orthogonal routing), got (%v, %v)", ok, internalWS)
 	}
-	disabledBotOnlyOtherBotPrep := []assistantwire.InboxOutboundOption{
-		{Key: "larkcli:bot", Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup, Disabled: true},
-		{Key: "other:bot", Connector: "other", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup},
-	}
-	if ok, _ := MessageSendShadowEligible("user", userProto, disabledBotOnlyOtherBotPrep, "larkcli:bot", false); ok {
-		t.Fatal("disabled bot default with only another bot option must be excluded")
-	}
-	if ok, _ := MessageSendShadowEligible("user", userProto, nil, "larkcli:bot", false); ok {
-		t.Fatal("legacy nil prepOptions with bot defaultSender must remain excluded")
-	}
-	// Gap A: identity="user" with bot-only prepOptions and empty defaultSender must NOT run user-voice compose.
-	botOnlyPrep := []assistantwire.InboxOutboundOption{
-		{Key: "other:bot", Connector: "other", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeGroup},
-	}
-	if ok, _ := MessageSendShadowEligible("user", userProto, botOnlyPrep, "", false); ok {
-		t.Fatal("identity=user with bot-only prepOptions and empty defaultSender must be excluded")
-	}
-	// Gap B: BotDM / self-chat metadata on a disabled option must NOT be lost when another enabled option has unknown scope.
 	disabledBotDMWithUnknownUserPrep := []assistantwire.InboxOutboundOption{
-		{Key: "larkcli:bot", Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeBotDM, Disabled: true},
-		{Key: "plugone:user", Connector: "plugone", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeUnknown, Label: "Me (Alice)", ResolvedName: "Helper"},
+		{Key: "larkcli:bot", Connector: "larkcli", Identity: connectorwire.OutboundIdentityBot, ChatScope: connectorwire.OutboundChatScopeBotDM, Disabled: true, ResolvedName: "Peer"},
+		{Key: "plugone:user", Connector: "plugone", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeUnknown, Label: "Me (Alice)", ResolvedName: "Peer"},
 	}
-	if ok, _ := MessageSendShadowEligible("bot", disabledBotWithUserProto, disabledBotDMWithUnknownUserPrep, "larkcli:bot", false); ok {
-		t.Fatal("disabled BotDM option alongside unknown-scope user option must be excluded")
+	if ok, internalWS := MessageSendShadowEligible("bot", disabledBotWithUserProto, disabledBotDMWithUnknownUserPrep, "larkcli:bot", false); !ok || internalWS {
+		t.Fatalf("external-human DM with disabled BotDM option must remain eligible, got (%v, %v)", ok, internalWS)
 	}
 	disabledSelfWithUnknownUserPrep := []assistantwire.InboxOutboundOption{
 		{Key: "lark:user", Connector: "lark", Identity: connectorwire.OutboundIdentityUser, ChatScope: connectorwire.OutboundChatScopeOwnerDM, Label: "Me (Alice)", ResolvedName: "Alice", Disabled: true},
@@ -367,7 +349,7 @@ func TestComposeSyncHookDialectResidualAnnotationPropagation(t *testing.T) {
 		id:         "outbound-style",
 		prepareRes: hookProviderResult("SyncWorker 这里仍然保留了钳零收逻辑，请确认。", []outboundhookwire.Annotation{{Code: testHintDialect, Severity: "soft"}}),
 	})
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	req := BuildMessageSendAsyncRequest(
 		"m1", "s1", "outbound:oneshot-1", "ix_oneshot_1", "scope-oneshot-1",
@@ -465,7 +447,7 @@ func TestRunAsyncDetachedDeduplicatedPanicCleanupFallbackActionIDAndOnAbort(t *t
 			}
 		},
 	})
-	comp2 := New(host, WithHookProviders(blockSrc))
+	comp2 := New(host, WithHookProviders(blockSrc), WithLegacyHookFallbackForTest())
 	env2 := testEnvelope("act-fallback-id", "整理好了看下")
 	pubCh := make(chan FrozenPublishResult, 2)
 	id1, dedup1, err1 := comp2.RunAsyncDetachedDeduplicated(

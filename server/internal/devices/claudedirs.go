@@ -147,6 +147,17 @@ func (m *Machine) extraPath() []string {
 // windows unless it says false (#2432).
 func (m *Machine) usageWindows() bool { return m.cfg.UsageWindows == nil || *m.cfg.UsageWindows }
 
+// Send [] when unset so reconnecting clears a removed opt-out.
+func (m *Machine) usageWindowsDisabledProviders() []string {
+	out := make([]string, 0, len(m.cfg.UsageWindowsDisabledProviders))
+	for _, provider := range m.cfg.UsageWindowsDisabledProviders {
+		if provider = strings.ToLower(strings.TrimSpace(provider)); provider != "" {
+			out = append(out, provider)
+		}
+	}
+	return uniqueSorted(out)
+}
+
 // configureNode hands the node its config directories, whether it lists botmux's sessions and whether its Claude starts
 // stream their replies (live_replies.go), before the first session list. Older nodes do not know node.configure; they keep looking in ~/.claude only.
 // hub carries the feature and settings snapshot from devices.connected and the owning manager's configuration.
@@ -158,8 +169,9 @@ func (m *Machine) configureNode(ctx context.Context, peer *rpc.Peer, hub *device
 		"herdr_sessions_blocked": m.blockedHerdrSessionsParam(bgCtx), "codex_dirs_blocked": m.blockedCodexDirsParam(bgCtx),
 		"botmux": m.botmux(bgCtx), "claude_start_dir": m.cfg.ClaudeStartDir,
 		"herdr_autostart": m.herdrAutostart(bgCtx), "herdr_autoinstall": m.cfg.HerdrAutoinstall, "claude_global_hooks": m.cfg.ClaudeGlobalHooks,
-		"usage_windows": m.usageWindows(), "claude_live_replies": m.liveReplies(bgCtx),
-		"live_replies": m.liveRepliesByEngine(bgCtx), "extra_path": m.extraPath()}
+		"usage_windows": m.usageWindows(), "usage_windows_disabled_providers": m.usageWindowsDisabledProviders(),
+		"claude_live_replies": m.liveReplies(bgCtx),
+		"live_replies":        m.liveRepliesByEngine(bgCtx), "extra_path": m.extraPath()}
 	if own {
 		params["manager_id"] = m.d.opts.ManagerID
 	}

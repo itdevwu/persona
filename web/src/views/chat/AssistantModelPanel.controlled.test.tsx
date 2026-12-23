@@ -99,8 +99,9 @@ vi.mock("../../lib/conversation-switch", async (importOriginal) => ({
   prepareConversationSwitch: (...args: unknown[]) => mocks.prepareConversationSwitch(...args),
   submitConversationSwitch: (...args: unknown[]) => mocks.submitConversationSwitch(...args),
 }));
-vi.mock("./SessionDialogs", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./SessionDialogs")>()),
+// The panel takes the mode writes from their own module (session-mode-writes.ts, loaded with the panel).
+vi.mock("./session-mode-writes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./session-mode-writes")>()),
   setServiceTier: (...args: unknown[]) => mocks.setServiceTier(...args),
 }));
 
@@ -420,8 +421,15 @@ describe("AssistantModelPanel with controlled props", () => {
       model: "gpt-fast",
       effort: "high",
     };
+    const refreshedRequest: ConversationSwitchRequest = {
+      ...request,
+      operation_id: "op-fresh-2",
+      expected_epoch: 8,
+    };
     const onLoadSwitchState = vi.fn().mockResolvedValue({ enabled: true, epoch: 7, supervision_required: true });
-    const onPrepareSwitch = vi.fn().mockResolvedValue(request);
+    const onPrepareSwitch = vi.fn()
+      .mockResolvedValueOnce(request)
+      .mockResolvedValueOnce(refreshedRequest);
     const onSubmitSwitch = vi.fn()
       .mockRejectedValueOnce(new Error("network drop"))
       .mockRejectedValueOnce(new ApiError(409, "epoch mismatch", { delivered: "none", error: "epoch mismatch" }))
@@ -500,23 +508,25 @@ describe("AssistantModelPanel with controlled props", () => {
     expect(["Close", "关闭", "閉じる"]).toContain(footerFirst.textContent?.trim());
     expect(dialogButton(t("common.close"))).toBe(footerFirst);
 
-    // Second confirm reuses exact request without calling onPrepareSwitch again; delivered:"none" restores Cancel
+    // Second confirm reuses exact request without calling onPrepareSwitch again; delivered:"none" restores Cancel and clears cached request
     await act(async () => {
       dialogButton(t("chat-modelpanel.switch_confirm")).click();
     });
     await flush();
     expect(onPrepareSwitch).toHaveBeenCalledTimes(1);
     expect(onSubmitSwitch).toHaveBeenCalledTimes(2);
+    expect(onSubmitSwitch).toHaveBeenLastCalledWith(session, request);
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("epoch mismatch");
     expect(dialogButton(t("common.cancel"))).toBeDefined();
 
-    // Third confirm succeeds: notifies, tolerates sync throw in refresh, and closes
+    // Third confirm calls onPrepareSwitch again to fetch the latest epoch and succeeds: notifies, tolerates sync throw in refresh, and closes
     await act(async () => {
       dialogButton(t("chat-modelpanel.switch_confirm")).click();
     });
     await flush();
-    expect(onPrepareSwitch).toHaveBeenCalledTimes(1);
+    expect(onPrepareSwitch).toHaveBeenCalledTimes(2);
     expect(onSubmitSwitch).toHaveBeenCalledTimes(3);
+    expect(onSubmitSwitch).toHaveBeenLastCalledWith(session, refreshedRequest);
     expect(onNotice).toHaveBeenCalledWith(t("chat-modelpanel.switch_requested"), undefined);
     expect(onRefreshAssistant).toHaveBeenCalledTimes(1);
     expect(onClose).toHaveBeenCalledTimes(1);

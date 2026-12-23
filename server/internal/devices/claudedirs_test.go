@@ -87,6 +87,35 @@ func connectDirsNode(t *testing.T, m *Machine) *dirsNode {
 	return f
 }
 
+func TestConfigureNodeUsageWindowsDisabledProviders(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  string
+		want string
+	}{
+		{"configured", `{"id":"m1","usage_windows_disabled_providers":[" Cursor ","cursor"," "," FUTURE "]}`, `["cursor","future"]`},
+		{"unset", `{"id":"m1"}`, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var cfg MachineConfig
+			if err := json.Unmarshal([]byte(tc.cfg), &cfg); err != nil {
+				t.Fatal(err)
+			}
+			m := newMachine(newTestDevices(t), cfg)
+			f := connectDirsNode(t, m)
+			if err := m.configureNode(t.Context(), m.peer, nil, true); err != nil {
+				t.Fatal(err)
+			}
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			last := f.configure[len(f.configure)-1]
+			if got := string(last["usage_windows_disabled_providers"]); got != tc.want {
+				t.Fatalf("node.configure usage_windows_disabled_providers = %q, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // dirsStore keeps settings and drops the interactions persona_settings records.
 type dirsStore struct{ *settingsStore }
 

@@ -5,6 +5,7 @@ package usagequota
 
 import (
 	"encoding/json"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,9 +42,23 @@ var (
 	cursorComposerRE = lazyre.New(`(?i)\bplan,\s+search,\s+build\s+anything\b`)
 	cursorOSCESCRE   = lazyre.New(`\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	cursorSGRRE      = lazyre.New(`\x1b\[[0-9;:?]*m`)
-	cursorCSIPosRE   = lazyre.New(`\x1b\[(?:\d+(?:;\d+)*[Hf]|\d*E)`)
+	cursorCSIPosRE   = lazyre.New(`\x1b\[(?:\d*(?:;\d*)*[Hf]|\d*E)`)
 	cursorCSIESCRE   = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 )
+
+// WithoutCursorCLIUsage removes probe samples without modifying the original accounts.
+func WithoutCursorCLIUsage(accounts map[string]proto.UsageNodeAccount) map[string]proto.UsageNodeAccount {
+	for source := range accounts {
+		if strings.HasPrefix(source, CursorUsagePrefix) {
+			filtered := maps.Clone(accounts)
+			maps.DeleteFunc(filtered, func(key string, _ proto.UsageNodeAccount) bool {
+				return strings.HasPrefix(key, CursorUsagePrefix)
+			})
+			return filtered
+		}
+	}
+	return accounts
+}
 
 // CursorUsagePanelStatus describes the outcome of interpreting Cursor's usage output.
 type CursorUsagePanelStatus struct {
@@ -90,12 +105,16 @@ func (a CursorAbout) CLIVersion() string { return a.cliVersion }
 // CleanCursorTerminalOutput strips ANSI/OSC escape sequences and non-printable control characters
 // while preserving line breaks so parsers see deterministic text.
 func CleanCursorTerminalOutput(raw []byte) string {
+	return cleanCursorTerminalOutput(raw, " ")
+}
+
+func cleanCursorTerminalOutput(raw []byte, positionSeparator string) string {
 	s := string(raw)
 	s = cursorOSCESCRE.ReplaceAllString(s, " ")
 	// SGR can style a single character inside a word, such as the cursor on the composer's first letter.
 	s = cursorSGRRE.ReplaceAllString(s, "")
 	// Keep text separated when Ink TUI positions the cursor instead of emitting newlines.
-	s = cursorCSIPosRE.ReplaceAllString(s, " ")
+	s = cursorCSIPosRE.ReplaceAllString(s, positionSeparator)
 	s = cursorCSIESCRE.ReplaceAllString(s, " ")
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = strings.ReplaceAll(s, "\r", "\n")
@@ -120,11 +139,19 @@ func HasCursorAuthPromptOutput(raw []byte) bool {
 
 // HasCursorInteractiveReadyOutput reports whether Cursor has drawn its interactive composer.
 func HasCursorInteractiveReadyOutput(raw []byte) bool {
-	cleaned := CleanCursorTerminalOutput(raw)
+	cleaned := cleanCursorTerminalOutput(raw, "\n")
 	return cursorComposerRE.MatchString(cleaned) && !hasCursorAuthPrompt(cleaned) && !hasCursorLoginPromptPrefix(cleaned)
 }
 
 func hasCursorLoginPromptPrefix(cleaned string) bool {
+	const prompt = "press any key"
+	const borders = " \t│┃|"
+	tail := strings.TrimRight(cleaned, borders+"\n")
+	lastLine := strings.TrimLeft(tail[strings.LastIndexByte(tail, '\n')+1:], borders)
+	if lastLine != "" && strings.HasPrefix(prompt, strings.ToLower(lastLine)) {
+		return true
+	}
+
 	// "press any key" contains only one 'p', so its unfinished prefix can only start at the last one.
 	text := strings.ToLower(strings.Join(strings.Fields(cleaned), " "))
 	start := strings.LastIndexByte(text, 'p')
@@ -132,7 +159,7 @@ func hasCursorLoginPromptPrefix(cleaned string) bool {
 		return false
 	}
 	suffix := text[start:]
-	if len(suffix) < len("press") || !strings.HasPrefix("press any key", suffix) {
+	if len(suffix) < len("press") || !strings.HasPrefix(prompt, suffix) {
 		return false
 	}
 	previous, _ := utf8.DecodeLastRuneInString(text[:start])

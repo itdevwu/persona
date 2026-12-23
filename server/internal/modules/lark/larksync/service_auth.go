@@ -98,7 +98,11 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 	var missingScopes bool
 	if scopedGrant {
 		tier = ""
-		grant := s.planOwnerGrant(ctx, &st, app, owner, sets, st.binding(ownerAskKey), st.binding(pendingKey(botID)))
+		bp := st.binding(pendingKey(botID))
+		if app.Tokens != nil && bp != nil && bp.AuthVerifierEnc != "" {
+			bp = nil
+		}
+		grant := s.planOwnerGrant(ctx, &st, app, owner, sets, st.binding(ownerAskKey), bp)
 		if !grant.replaceCoarse {
 			if link, ok := s.OwnerAskLink(ctx, owner, sets); ok {
 				return authorizeAnswer{URL: link}, nil
@@ -218,6 +222,11 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 		}
 	}
 	verifier, state := newVerifier()
+	if app.Tokens != nil {
+		// Token-source extensions exchange authorization codes at Feishu's v3 token endpoint, which currently
+		// rejects valid S256 PKCE with 20049; omit PKCE on both ends while keeping single-use state and owner checks.
+		verifier = ""
+	}
 	sealed, err := s.seal(verifier)
 	if err != nil {
 		return authorizeAnswer{}, err
@@ -354,6 +363,7 @@ func (s *Service) callbackWithPurpose(ctx context.Context, state, code string) (
 	}
 	tok, err := ua.Exchange(ctx, app, code, p.AuthRedirect, verifier)
 	if err != nil {
+		s.dropBinding(ctx, p.Key)
 		s.host.Logf("lark sync: %s: exchange: %v", p.BotID, err)
 		return "", errExchange
 	}

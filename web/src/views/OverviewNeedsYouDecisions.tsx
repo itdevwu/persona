@@ -21,6 +21,7 @@ import { Icon } from "../ui/icons";
 import { RecommendedTag } from "../ui/RecommendedTag";
 import { StatusMark } from "../ui/StatusMark";
 import { DecisionVisualEvidence } from "./assistant/DecisionVisualEvidence";
+import { EvidenceLinks } from "./assistant/EvidenceLink";
 
 function requiresDetailReview(todo: Todo): boolean {
   const ask = openAsk(todo);
@@ -135,6 +136,15 @@ function OverviewDecisionRow({ todo, interactions, recheck = false }: { todo: To
           </span>
         )}
       </a>
+      {ask && (ask.link || ask.links?.length) ? (
+        <div data-overview-decision-links className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 pl-10.5">
+          <EvidenceLinks ask={ask} todoId={todo.id} chip="field" />
+        </div>
+      ) : !ask && (review?.link || review?.links?.length) ? (
+        <div data-overview-decision-links className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 px-3 pb-2 pl-10.5">
+          <EvidenceLinks ask={{ link: review.link, links: review.links }} todoId={todo.id} chip="field" />
+        </div>
+      ) : null}
       {ask && hasVisualEvidence(ask) ? <div className="px-3 pb-2.5"><DecisionVisualEvidence key={ask.asked_at} ask={ask} todo={todo} /></div> : null}
       {runQuestion && evidenceCards}
       <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pl-10.5">

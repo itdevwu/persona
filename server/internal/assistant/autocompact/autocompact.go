@@ -17,7 +17,9 @@ import (
 
 // bookHost is maincompact's Host over the component: what the book asks while it tries a compaction.
 type bookHost struct {
-	c *Component
+	c        *Component
+	physical auditHost
+	source   maincompact.Ref
 }
 
 var _ maincompact.Host = bookHost{}
@@ -31,6 +33,10 @@ func (h bookHost) SessionIdle(ref maincompact.Ref, sess proto.Session, policy ma
 }
 
 func (h bookHost) ProbeItems(ctx context.Context, ref maincompact.Ref, limit int) ([]proto.Item, error) {
+	// Logical history spans retired segments. Measure only the runtime that would compact.
+	if h.physical != nil {
+		return probeItems(ctx, h.source, limit, h.physical.AuditRead)
+	}
 	return probeItems(ctx, ref, limit, h.c.host.Call)
 }
 
@@ -152,7 +158,19 @@ func (c *Component) tryMainAutoCompact(ctx context.Context, machine, sid string,
 	if role != "main" {
 		policy = policy.WithTag(role)
 	}
-	return c.book.TryCompact(ctx, bookHost{c: c}, maincompact.NewRef(machine, sid), policy, ignoreQueuedRelays)
+	ref := maincompact.NewRef(machine, sid)
+	host := bookHost{c: c}
+	if h, ok := c.host.(auditHost); ok {
+		source, epoch, ok := auditSource(ctx, h, ref)
+		if !ok {
+			return false, false
+		}
+		ctx = maincompact.WithSegmentEpoch(ctx, epoch)
+		if epoch > 0 {
+			host.source, host.physical = source, h
+		}
+	}
+	return c.book.TryCompact(ctx, host, ref, policy, ignoreQueuedRelays)
 }
 
 func (c *Component) mainAutoCompactSessionIdle(machine string, sess proto.Session, policy maincompact.Policy, ignoreQueuedRelays bool) bool {

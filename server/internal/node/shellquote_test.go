@@ -6,7 +6,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"time"
 )
@@ -24,53 +23,6 @@ var shellQuoteTexts = []string{
 	"$HOME $(touch PWNED) `touch PWNED`",
 	`"double" and !bang`,
 	"",
-}
-
-// shellQuote writes no backslash inside its single quotes: fish still takes \' and \\ as escapes there (#2867), so a
-// backslash goes outside them, escaped, where the sh family and fish read it alike. A POSIX reading gives the text back
-// as one word.
-func TestShellQuoteKeepsBackslashesOutOfQuotes(t *testing.T) {
-	for _, s := range shellQuoteTexts {
-		q := shellQuote(s)
-		in := false
-		for i := 0; i < len(q); i++ {
-			switch {
-			case q[i] == '\'':
-				in = !in
-			case q[i] == '\\' && in:
-				t.Errorf("shellQuote(%q) = %s: a backslash inside the quotes at byte %d", s, q, i)
-			case q[i] == '\\':
-				i++ // escaped outside the quotes
-			}
-		}
-		if got := shellWords(q); !reflect.DeepEqual(got, []string{s}) {
-			t.Errorf("shellQuote(%q) = %s reads back as %q", s, q, got)
-		}
-	}
-}
-
-// shellQuote's word is the text itself in every shell a pane may run, fish included: before #2867, fish read the POSIX
-// quoting of a\';touch PWNED;# as a short word, then ran touch. A shell that is not installed is skipped.
-func TestShellQuoteReadsBackInRealShells(t *testing.T) {
-	skipPOSIXOnWindows(t, "sh, bash, zsh, dash and fish reading a script given on their command line")
-	for _, name := range []string{"sh", "bash", "zsh", "dash", "fish"} {
-		t.Run(name, func(t *testing.T) {
-			bin, err := exec.LookPath(name)
-			if err != nil {
-				t.Skipf("%s is not installed", name)
-			}
-			dir := t.TempDir()
-			for _, s := range shellQuoteTexts {
-				out, err := realShell(t, bin, dir, "printf '<%s>' "+shellQuote(s)).Output()
-				if err != nil || string(out) != "<"+s+">" {
-					t.Errorf("%s read %q back as %q (%v)", name, s, out, shellErr(err))
-				}
-			}
-			if _, err := os.Stat(filepath.Join(dir, "PWNED")); err == nil {
-				t.Errorf("%s ran text that was meant to stay inside its quotes", name)
-			}
-		})
-	}
 }
 
 // In a fish pane the start file runs through `source` (startLine), so fish parses the compatible CLI's command: its

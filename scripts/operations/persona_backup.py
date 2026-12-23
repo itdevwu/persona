@@ -115,6 +115,7 @@ CLASSIFICATION: dict[str, object] = {
     "todo_bindings": KEEP,
     "agy_hooks_opt_out": KEEP,
     "cursor_hooks_opt_out": KEEP,
+    "cursor_usage_opt_out": KEEP,
     "phone_screen": KEEP,
     "node_daemons": KEEP,
     "managed_agents": KEEP,

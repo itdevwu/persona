@@ -33,7 +33,7 @@ func (s *Service) syncCodexInteractions(machine string, params json.RawMessage) 
 				ix = commandInputCard(lang, ix)
 			}
 			ix.DecisionClass, ix.ReadOnlyCommand = permissionClass(ix), readOnlyCommand(ix)
-			ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+			ix.Private = ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID)
 			ix = s.resolveInteractionSessionTitle(context.Background(), ix)
 			if intent, at, found := s.recordedApprovalMirrorIntent(context.Background(), ix); found {
 				ix.MirrorMain, ix.CreatedAt = intent, at

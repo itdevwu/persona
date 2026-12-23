@@ -69,7 +69,7 @@ func (s *Service) WriteMinutes(ctx context.Context, max int) (int, error) {
 		if n >= max || ctx.Err() != nil {
 			break
 		}
-		if _, err := s.runMinutes(ctx, d.id, false); err != nil {
+		if _, err := s.runMinutes(ctx, d.id, quietMinutes(d.m)); err != nil {
 			switch {
 			case isModelOutage(err):
 				// Paused/unreachable model: leave the queue and stop the round.

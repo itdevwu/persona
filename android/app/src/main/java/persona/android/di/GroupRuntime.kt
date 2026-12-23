@@ -159,6 +159,8 @@ class GroupRuntime internal constructor(
             access = listener::access,
             connectOnCreation = false,
         )
+        // The connection owns its dispatcher scope, so cancelling the app must close it explicitly.
+        job.invokeOnCompletion { connection.close() }
         live = connection
         connection.setForeground(foreground)
         transport = HttpMessageTransport(storage, connection, scope, onSessionStarted = { previous, session ->

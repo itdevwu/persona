@@ -37,6 +37,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexask"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/focusbox"
 	"github.com/nwverse/persona/server/internal/node/agentexec/cursor"
+	"github.com/nwverse/persona/server/internal/node/agentexec/usagequota"
 	"github.com/nwverse/persona/server/internal/node/assistantrecovery"
 	"github.com/nwverse/persona/server/internal/node/clipshare"
 	"github.com/nwverse/persona/server/internal/node/codexqueue"
@@ -879,6 +880,9 @@ func (n *Node) Serve(ctx context.Context, r io.Reader, w io.Writer, local *local
 	n.sessionConfigReady = make(chan struct{})
 	n.assistantConfigReady = make(chan struct{})
 	n.sessionListingPending.Store(true)
+	n.usageWin.mu.Lock()
+	n.usageWin.awaitingConfig = true
+	n.usageWin.mu.Unlock()
 	n.mu.Lock()
 	n.gateClosedSince, n.gateDropLogAt, n.gateDropCount, n.gateLoggedDrop = time.Now(), time.Time{}, 0, false
 	n.mu.Unlock()
@@ -2235,6 +2239,8 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			// UsageWindows: read the agents' subscription rate-limit windows (hub.json machines[].usage_windows,
 			// usagewindows.go, #2432); nil (an older hub) leaves it as it is.
 			UsageWindows *bool `json:"usage_windows"`
+			// An empty provider list clears the opt-outs. RawMessage distinguishes omission from explicit null.
+			UsageWindowsDisabledProviders json.RawMessage `json:"usage_windows_disabled_providers"`
 			// AgentFilters: the extensions' filters of sessions left out (agentfilters.go); nil (an older hub, a call
 			// that says nothing of them) leaves them as they are.
 			AgentFilters *[]proto.AgentFilter `json:"agent_filters"`
@@ -2284,6 +2290,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if err := json.Unmarshal(params, &c); err != nil {
 			return nil, err
 		}
+		disabledProviders, providersPresent, err := usagequota.DecodeDisabledProviders(c.UsageWindowsDisabledProviders)
+		if err != nil {
+			return nil, err
+		}
+		usageConfigWithoutValues := usagequota.UsageConfigReadyWithoutValues(c.UsageWindows != nil, disabledProviders != nil, c.MachineID != "", providersPresent)
 		var managerID *string
 		if len(c.ManagerID) > 0 {
 			if err := json.Unmarshal(c.ManagerID, &managerID); err != nil {
@@ -2331,7 +2342,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		}
 		if c.ClaudeDirs != nil || ((c.HubFeatures == nil || c.MachineID != "") &&
 			c.Keep == nil && c.AgyIdleCompaction == nil && c.PendingInteractionSessions == nil &&
-			c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil &&
+			c.BotmuxOwnerUnionID == nil && c.ManagerFeatures == nil && c.CodexDirsBlocked == nil && !providersPresent &&
 			c.CursorHistory == nil && c.CursorACP == nil && c.CursorDefaultPermissionMode == nil && len(c.LegacyCursorAssistant) == 0) { // partial updates leave the directories
 			n.setKnownClaudeDirsWithExplicit(c.ClaudeDirs, c.ClaudeConfigDirs)
 		}
@@ -2378,8 +2389,18 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		if c.ClaudeGlobalHooks != nil {
 			n.applyGlobalHooks(*c.ClaudeGlobalHooks)
 		}
-		if c.UsageWindows != nil {
-			n.setUsageWindows(*c.UsageWindows)
+		if c.UsageWindows != nil && !*c.UsageWindows { // stop collection before changing provider opt-outs
+			n.setUsageWindows(false)
+		}
+		if disabledProviders != nil {
+			n.setUsageWindowsDisabledProviders(disabledProviders)
+		} else if usageConfigWithoutValues {
+			n.usageWin.mu.Lock()
+			n.usageWin.awaitingConfig = false
+			n.usageWin.mu.Unlock()
+		}
+		if c.UsageWindows != nil && *c.UsageWindows {
+			n.setUsageWindows(true)
 		}
 		if c.AgentFilters != nil {
 			n.setAgentFilters(*c.AgentFilters)

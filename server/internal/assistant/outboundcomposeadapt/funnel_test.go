@@ -16,6 +16,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connectorwire"
+	"github.com/nwverse/persona/server/internal/kb"
 	"github.com/nwverse/persona/server/internal/outboundcompose"
 	"github.com/nwverse/persona/server/internal/outboundhookwire"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -204,7 +205,7 @@ func TestComposeOutcomeAndFunnelEventIDCorrelationAndHookPaths(t *testing.T) {
 	host := newStubHost(t)
 	host.telemetryDir = dir
 	src := &hookShadowSource{}
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	// 1. No provider in enforce -> skipped/no_provider for outbound_hook and compose, plus correlated ComposeOutcome.
 	eidSkip := outboundvoice.NewOutboundEventID()
@@ -300,22 +301,33 @@ func TestFunnelShadowInboxFastPathsAndRejections(t *testing.T) {
 	dir := t.TempDir()
 	host := newStubHost(t)
 	host.telemetryDir = dir
+	st, err := kb.NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = st.PutChat(&kb.Chat{ID: kb.ChatID("im", "ch_bot_only"), Source: "im", SourceID: "ch_bot_only", Kind: "bot", Name: "Bot", Created: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)})
+	host.kbEng = &kb.Engine{Store: st}
 	src := &hookShadowSource{}
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 
 	userOpt := []proto.SenderOption{{Key: "ext:user", Identity: "user"}}
 	botOpt := []proto.SenderOption{{Key: "ext:bot", Identity: "bot"}}
 
-	// Privacy blocked + mode_off in ShadowMessageSendWithHook.
-	eidPriv := outboundvoice.NewOutboundEventID()
+	// ModeOff skip (0 hook calls) and Privacy blocked skip in ModeShadow.
+	eidOff := outboundvoice.NewOutboundEventID()
 	comp.ShadowMessageSendWithHook(context.Background(), outboundcompose.ModeOff,
 		"m1", "s1", "a1", "im", "ch_1", "", "Room", "Draft body", "", "inform",
+		"user", userOpt, nil, "ext:user", false, nil, "", false, visiblewrite.OriginMain, eidOff)
+
+	eidPriv := outboundvoice.NewOutboundEventID()
+	comp.ShadowMessageSendWithHook(context.Background(), outboundcompose.ModeShadow,
+		"m1", "s1", "a1p", "im", "ch_1", "", "Room", "Draft body", "", "inform",
 		"user", userOpt, nil, "ext:user", true, nil, "", false, visiblewrite.OriginMain, eidPriv)
 
-	// Bot identity skip in shadow mode.
+	// Pure KB bot chat skip in shadow mode.
 	eidBot := outboundvoice.NewOutboundEventID()
 	comp.ShadowMessageSendWithHook(context.Background(), outboundcompose.ModeShadow,
-		"m1", "s1", "a2", "im", "ch_1", "", "Room", "Draft body", "", "inform",
+		"m1", "s1", "a2", "im", "ch_bot_only", "", "Bot", "Draft body", "", "inform",
 		"bot", botOpt, nil, "ext:bot", false, nil, "", false, visiblewrite.OriginLeader, eidBot)
 
 	// Self-chat skip in shadow mode.
@@ -390,7 +402,7 @@ func TestFunnelShadowInboxFastPathsAndRejections(t *testing.T) {
 	}
 	for _, want := range [][4]string{
 		{eidPriv, FunnelCheckerOutboundHook, FunnelStageSkipped, FunnelReasonPrivacyBlocked},
-		{eidPriv, FunnelCheckerCompose, FunnelStageSkipped, FunnelReasonModeOff},
+		{eidOff, FunnelCheckerCompose, FunnelStageSkipped, FunnelReasonModeOff},
 		{eidBot, FunnelCheckerCompose, FunnelStageSkipped, FunnelReasonBotIdentity},
 		{eidSelf, FunnelCheckerCompose, FunnelStageSkipped, FunnelReasonSelfChat},
 		{eidInboxEmpty, FunnelCheckerCompose, FunnelStageSkipped, FunnelReasonEmptyCandidate},
@@ -472,7 +484,7 @@ func TestFunnelHookTimeoutBudgetAndNilDispatcher(t *testing.T) {
 	host.telemetryDir = dir
 	src := &hookShadowSource{}
 	src.set(funnelBlockingHookProvider{id: "slow"})
-	comp := New(host, WithHookProviders(src))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest())
 	comp.hook.prepareBudget = 20 * time.Millisecond
 	comp.hook.enforceBudget = 20 * time.Millisecond
 
@@ -605,7 +617,7 @@ func TestFunnelHookGuardCodesZeroPIIAndFindingCount(t *testing.T) {
 	logs := &hookShadowLogCapture{}
 	host := newStubHost(t)
 	src := &hookShadowSource{}
-	comp := New(host, WithHookProviders(src), WithTelemetrySink(NewLogAndFileSink(dir, logs.logf)))
+	comp := New(host, WithHookProviders(src), WithLegacyHookFallbackForTest(), WithTelemetrySink(NewLogAndFileSink(dir, logs.logf)))
 
 	draft := "Please review the rollout checklist."
 	untrusted := []string{

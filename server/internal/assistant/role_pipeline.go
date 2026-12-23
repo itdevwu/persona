@@ -453,7 +453,7 @@ func (s *Service) releaseRoleStageAgent(ctx context.Context, todoID string, expe
 	if s.todos.activeBySession[key] == todoID {
 		delete(s.todos.activeBySession, key)
 	}
-	s.todos.unlockMutated()
+	s.todos.unlockMutated(todoID)
 	s.todos.writing.Unlock()
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)
@@ -680,73 +680,45 @@ func (h rolePipelineManagerHost) Confirmed(ctx context.Context, todoID string, s
 }
 
 // autonomousPlanStagePermission recovers bypassPermissions for writable role-stage dispatches
-// when an autonomous TaskPlan was already started in full/bypass mode without an interactive
-// confirmation card and a prior non-readonly stage or agent custody proves bypass execution.
+// when a TaskPlan opted into bypassPermissions OR inherited global full access without
+// any workspace/acceptEdits/deferred restriction and prior writer custody ran with bypass.
 func (s *Service) autonomousPlanStagePermission(ctx context.Context, t Todo) (string, string) {
-	if t.PlanID == "" {
+	emitAgents := func(fn func(string, string)) {
+		for _, a := range t.Agents {
+			fn(a.MachineID, a.SessionID)
+		}
+	}
+	host := rolePipelineManagerHost{s}
+	var p *TaskPlan
+	var task PlanTask
+	var hasTask bool
+	if t.PlanID != "" {
+		loaded, err := s.loadPlan(ctx, t.PlanID)
+		if err != nil || loaded == nil || loaded.State != planStarted ||
+			!rolepipeline.SamePlanOwner(loaded.Conversation, t.Origin, supervisorOf(t)) {
+			return "", ""
+		}
+		p = loaded
+		idx := rolepipeline.MatchPlanTaskIndex(t.ID, len(p.Tasks), func(i int) (string, string, bool) {
+			return p.Tasks[i].TodoID, p.Tasks[i].ReservedTodoID, p.Tasks[i].Skipped
+		})
+		if idx >= 0 {
+			task, hasTask = p.Tasks[idx], true
+		}
+	}
+	explicitBypass := hasTask && rolepipeline.CanGrantAutonomousBypass(task.Permission, task.Readonly, task.PermissionDeferred, task.Capability)
+	if explicitBypass && rolepipeline.HasBypassWriterCustody(ctx, host, t.ID, emitAgents) {
+		return proto.ModeBypass, "full"
+	}
+	if hasTask && rolepipeline.PlanTaskRestrictsWritePermission(task.Readonly, task.PermissionDeferred, task.Permission, task.Capability) {
 		return "", ""
 	}
-	p, err := s.loadPlan(ctx, t.PlanID)
-	if err != nil || p == nil || p.State != planStarted {
-		return "", ""
+	ceiling, _ := s.callerCapabilityCeiling(ctx, s.conversationMachine(ctx, t.Origin, ""), t.Origin, true)
+	if ceiling == "full" && !rolepipeline.HasRestrictedWriterCustody(ctx, host, t.ID, emitAgents) &&
+		rolepipeline.HasBypassWriterCustody(ctx, host, t.ID, emitAgents) {
+		return proto.ModeBypass, "full"
 	}
-	sameOwner := p.Conversation == t.Origin &&
-		(t.Supervision == nil || t.Supervision.Supervisor == "" || t.Supervision.Supervisor == p.Conversation)
-	if !sameOwner {
-		return "", ""
-	}
-	task, ok := matchAutonomousPlanTask(p.Tasks, t.ID)
-	if !ok || task.Permission != proto.ModeBypass || task.Readonly || task.PermissionDeferred ||
-		dispatchcap.ReadonlyIntent(task.Readonly, task.Permission, task.Capability) {
-		return "", ""
-	}
-	if !s.hasBypassWriterCustody(ctx, t) {
-		return "", ""
-	}
-	return proto.ModeBypass, "full"
-}
-
-func matchAutonomousPlanTask(tasks []PlanTask, todoID string) (PlanTask, bool) {
-	for _, pt := range tasks {
-		if pt.TodoID == todoID {
-			return pt, true
-		}
-	}
-	for _, pt := range tasks {
-		if pt.TodoID == "" && pt.ReservedTodoID == todoID {
-			return pt, true
-		}
-	}
-	if len(tasks) == 1 && tasks[0].TodoID == "" && !tasks[0].Skipped {
-		return tasks[0], true
-	}
-	return PlanTask{}, false
-}
-
-func (s *Service) hasBypassWriterCustody(ctx context.Context, t Todo) bool {
-	isBypassCustody := func(machine, session string) bool {
-		if machine == "" || session == "" {
-			return false
-		}
-		r, ok := s.resolvedLaunchFor(ctx, machine, session)
-		if !ok {
-			return false
-		}
-		return r.Capability == "full" && r.LegacyMode == proto.ModeBypass && (r.Todo == "" || r.Todo == t.ID)
-	}
-	if rp, err := s.loadRolePipeline(ctx, t.ID); err == nil && rp != nil {
-		for _, ss := range rp.StageSessions {
-			if !ss.ReadOnly && isBypassCustody(string(ss.MachineID), string(ss.SessionID)) {
-				return true
-			}
-		}
-	}
-	for _, a := range t.Agents {
-		if isBypassCustody(a.MachineID, a.SessionID) {
-			return true
-		}
-	}
-	return false
+	return "", ""
 }
 func (h rolePipelineManagerHost) NonGit(ctx context.Context, todoID string, worker any) bool {
 	if confirmed, ok := worker.(*PlanTask); ok && confirmed != nil {

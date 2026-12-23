@@ -23,11 +23,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -40,16 +42,19 @@ object Notify {
     internal val visibleSession = MutableStateFlow<SessionKey?>(null)
     @Volatile private var lastViewedSession: SessionKey? = null
     internal val foreground = MutableStateFlow(false)
+    private var installedApplication: Application? = null
+    private var installedRuntime: NotificationRuntime? = null
 
     /** Call once from Application.onCreate; Hilt access is deferred until application setup finishes. */
-    fun install(application: Application, events: Flow<ServerEvent>) {
+    fun install(application: Application, events: Flow<ServerEvent>): () -> Unit {
         this.events = events
-        application.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+        synchronized(this) { installedApplication = application }
+        val callbacks = object : Application.ActivityLifecycleCallbacks {
             private val resumed = mutableSetOf<Activity>()
             override fun onActivityResumed(activity: Activity) {
                 resumed += activity
                 foreground.value = true
-                dependencies(application).runtime().onForeground()
+                runtime(application).onForeground()
             }
             override fun onActivityPaused(activity: Activity) {
                 resumed -= activity
@@ -60,8 +65,23 @@ object Notify {
             override fun onActivityStopped(activity: Activity) = Unit
             override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
             override fun onActivityDestroyed(activity: Activity) { resumed -= activity }
-        })
-        Handler(Looper.getMainLooper()).post { dependencies(application).runtime().start() }
+        }
+        application.registerActivityLifecycleCallbacks(callbacks)
+        val handler = Handler(Looper.getMainLooper())
+        val start = Runnable { runtime(application).start() }
+        handler.post(start)
+        return {
+            handler.removeCallbacks(start)
+            application.unregisterActivityLifecycleCallbacks(callbacks)
+            val runtime = synchronized(this) {
+                if (installedApplication !== application) null
+                else installedRuntime.also {
+                    installedRuntime = null
+                    installedApplication = null
+                }
+            }
+            runtime?.stop()
+        }
     }
 
     /** Set while a conversation is visible, and clear when leaving it. */
@@ -72,19 +92,24 @@ object Notify {
 
     fun disconnect(context: Context) {
         lastViewedSession = null
-        dependencies(context).runtime().disconnect()
+        runtime(context).disconnect()
     }
 
-    fun resume(context: Context) = dependencies(context).runtime().resume()
+    fun resume(context: Context) = runtime(context).resume()
 
-    fun userInteraction(context: Context) = dependencies(context).runtime().onUserInteraction()
+    fun userInteraction(context: Context) = runtime(context).onUserInteraction()
 
     fun requireCapsuleConnection(context: Context, required: Boolean, userAction: Boolean = false) =
-        dependencies(context).runtime().requireCapsuleConnection(required, userAction)
+        runtime(context).requireCapsuleConnection(required, userAction)
 
-    fun capsuleVisible(context: Context, visible: Boolean) = dependencies(context).runtime().capsuleVisible(visible)
+    fun capsuleVisible(context: Context, visible: Boolean) = runtime(context).capsuleVisible(visible)
 
     val viewedSession get() = visibleSession.value ?: lastViewedSession
+
+    @Synchronized private fun runtime(context: Context): NotificationRuntime {
+        if (context.applicationContext !== installedApplication) return dependencies(context).runtime()
+        return installedRuntime ?: dependencies(context).runtime().also { installedRuntime = it }
+    }
 
     internal fun dependencies(context: Context): NotifyDependencies =
         EntryPointAccessors.fromApplication(context.applicationContext, NotifyDependencies::class.java)
@@ -119,7 +144,7 @@ class NotificationRuntime @Inject constructor(
     private var started = false
 
     fun start() {
-        if (started) return
+        if (started || !scope.isActive) return
         started = true
         journal.capture()
         fleet.start()
@@ -160,6 +185,11 @@ class NotificationRuntime @Inject constructor(
                 }
             }
         }
+    }
+
+    internal fun stop() {
+        scope.cancel()
+        notifier.stop()
     }
 
     fun disconnect() {

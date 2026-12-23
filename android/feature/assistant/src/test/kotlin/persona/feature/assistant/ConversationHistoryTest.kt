@@ -104,6 +104,10 @@ class ConversationHistoryTest {
                     notices += message to style
                     return true
                 }
+                override fun notice(message: String, action: persona.core.designsystem.FeedbackAction, style: FeedbackStyle): Boolean {
+                    notices += message to style
+                    return true
+                }
             }) {
                 AssistantScreen(navigator, hub, hub, startConversation = { error("Unexpected creation") },
                     requestedSession = main.key, management = hub, composerService = null,

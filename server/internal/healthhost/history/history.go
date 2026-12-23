@@ -3,6 +3,7 @@ package history
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -19,17 +20,7 @@ const (
 	maxSampleTypes   = 200
 )
 
-type intakeStore interface {
-	HealthIntakeChanges(context.Context, int64, int) ([]assistantwire.HealthIntakeRow, error)
-}
-
-type strengthStore interface {
-	HealthStrengthHistory(context.Context, int64, int) ([]assistantwire.HealthStrengthHistoryRow, error)
-}
-
-type sampleStore interface {
-	HealthArchiveChanges(context.Context, assistantwire.HealthArchiveSeq, int, []assistantwire.HealthArchiveSampleType) (assistantwire.HealthArchiveChanges, error)
-}
+var errNoHistorySource = errors.New("health history store is unavailable")
 
 type feedQuery struct {
 	after int64
@@ -53,8 +44,8 @@ type pageBody[T any] struct {
 	HighWater string `json:"high_water,omitempty"`
 }
 
-// Routes mounts the host-owned history entry. store returns the manager's current store (nil without a database);
-// each dataset asserts only its own narrow read interface, so a missing store affects only that dataset.
+// Routes mounts the host-owned history entry. store returns the manager's current store; each request opens one
+// authority-fixed Source and reuses it for every page of a response or NDJSON export.
 func Routes(handle func(string, http.HandlerFunc), store func() any) {
 	h := &handler{store: store}
 	handle(assistantwire.RouteHealthHistoryIntake, h.intake(false))
@@ -69,11 +60,15 @@ type handler struct {
 	store func() any
 }
 
-func (h *handler) current() any {
+func (h *handler) source(ctx context.Context) (Source, error) {
 	if h.store == nil {
-		return nil
+		return nil, errNoHistorySource
 	}
-	return h.store()
+	opener, ok := h.store().(sourceOpener)
+	if !ok {
+		return nil, errNoHistorySource
+	}
+	return opener.OpenHealthRecordHistory(ctx)
 }
 
 func (h *handler) intake(export bool) http.HandlerFunc {
@@ -87,11 +82,12 @@ func (h *handler) intake(export bool) http.HandlerFunc {
 			invalidQuery(w, false)
 			return
 		}
-		st, ok := h.current().(intakeStore)
-		if !ok {
+		st, err := h.source(r.Context())
+		if err != nil {
 			unavailable(w, false)
 			return
 		}
+		defer func() { _ = st.Close() }()
 		fetch := func(ctx context.Context, after int64, limit int) (feedPage[assistantwire.HealthIntakeRow], error) {
 			rows, err := st.HealthIntakeChanges(ctx, after, limit+1)
 			if err != nil {
@@ -118,11 +114,12 @@ func (h *handler) strength(export bool) http.HandlerFunc {
 			invalidQuery(w, false)
 			return
 		}
-		st, ok := h.current().(strengthStore)
-		if !ok {
+		st, err := h.source(r.Context())
+		if err != nil {
 			unavailable(w, false)
 			return
 		}
+		defer func() { _ = st.Close() }()
 		fetch := func(ctx context.Context, after int64, limit int) (feedPage[assistantwire.HealthStrengthHistoryRow], error) {
 			rows, err := st.HealthStrengthHistory(ctx, after, limit+1)
 			if err != nil {
@@ -149,11 +146,12 @@ func (h *handler) samples(export bool) http.HandlerFunc {
 			invalidQuery(w, true)
 			return
 		}
-		st, ok := h.current().(sampleStore)
-		if !ok {
+		st, err := h.source(r.Context())
+		if err != nil {
 			unavailable(w, true)
 			return
 		}
+		defer func() { _ = st.Close() }()
 		fetch := func(ctx context.Context, after int64, limit int) (feedPage[assistantwire.HealthArchiveSample], error) {
 			page, err := st.HealthArchiveChanges(ctx, assistantwire.HealthArchiveSeq(after), limit, q.types)
 			if err != nil {

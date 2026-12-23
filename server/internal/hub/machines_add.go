@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/hub/machineid"
+	"github.com/nwverse/persona/server/internal/hub/machinecards"
 	"github.com/nwverse/persona/server/internal/hub/pushburst"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -360,7 +360,7 @@ func (h *Hub) computerForScoped(ctx context.Context, machine string, add *machin
 		if name == "" {
 			return "", false, refuseAdd(http.StatusBadRequest, "invalid_name", i18n.Err("hub-pairing.name_required"))
 		}
-		base := machineid.Slug(name, osName)
+		base := machinecards.Slug(name, osName)
 		for n := 1; ; n++ {
 			id = base
 			if n > 1 {

@@ -170,7 +170,8 @@ describe("its menu (#5584, #5324)", () => {
     const key = (k: string) => act(() => void window.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true })));
     key("ArrowDown");
     await act(async () => void window.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-    expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), { method: "POST", timeout: 95_000, json: { permission_mode: "default" } });
+    // the write starts once its code is in (session-mode-writes.ts, asked for when the menu opened)
+    await vi.waitFor(() => expect(api).toHaveBeenCalledWith(expect.stringContaining("/modes"), { method: "POST", timeout: 95_000, json: { permission_mode: "default" } }));
     expect(document.querySelector('[role="menu"]')).toBeNull();
   });
 });

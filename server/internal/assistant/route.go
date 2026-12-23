@@ -794,7 +794,7 @@ func (h directionHandoffHost) TransferSupervision(ctx context.Context, oldID, ne
 					if m := s.todos.todos[cur.ID]; m != nil {
 						m.Origin = newID
 					}
-					s.todos.unlockMutated()
+					s.todos.unlockMutated(cur.ID)
 					s.todosChanged(ctx)
 				}
 				moved = true

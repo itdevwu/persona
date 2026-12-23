@@ -820,6 +820,9 @@ func TestDistBudget(t *testing.T) {
 	// `integrations/antigravity/lib/{map,runtime}.js` (#37345) added 1,489 B packed and #37937
 	// (`integrations/opencode/lib/models.js`) added 107 B; main measures 561,062 B at 95fb910e9a.
 	// Raise the ceiling to the exact measured size (#37912).
+	// Kiro's supervision policy channel (`caps.supervision_policy`: per-session policy agents in
+	// `integrations/kiro/lib/policy.js`, with `acp.js` and `runtime.js`) adds 3,738 B packed
+	// (553,298 B at a20eca250d -> 557,036 B, measured with Go 1.27.5), under the unchanged 561,062 B ceiling.
 	const budget = 561_062
 	_, out := generateIntegrations(t)
 	entries, err := os.ReadDir(out)

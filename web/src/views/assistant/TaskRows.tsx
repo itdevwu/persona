@@ -10,12 +10,13 @@ import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNod
 import { t } from "../../i18n";
 import { sanitizeOneLine, type QueuedRunningTask, type RowSteps } from "../../lib/assistant-overview";
 import { taskMeter, taskSubtaskMeter, type TaskCardMetadata, type TaskMeter } from "../../lib/task-cards";
+import { answerableDecisionAsk, hubNeedsYouSection, ownerDeliveryApproval } from "../../lib/todo-triage";
 import { agentRowKey, agentRowLabel, agentRowMark, agentRowStopped, agentRowTone, todoChipLabel, todoChipState } from "../../lib/task-row-status";
 import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
-import { field, hasDeferredPlanTasks, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
+import { field, hasDeferredPlanTasks, startFailure, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
+import { acceptedAtRest, askOptions, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
 import { sayStillRunning } from "../../lib/still-running";
 import { ApiError, errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -29,7 +30,7 @@ import type { Interaction, Session } from "../../lib/types";
 import { Button, cx, Menu, Pill, toast, useNow } from "../../ui/atoms";
 import { StatusMark } from "../../ui/StatusMark";
 import { Icon } from "../../ui/icons";
-import { acceptanceStands, latestReview, reviewState } from "../../lib/supervision";
+import { latestReview, reviewState } from "../../lib/supervision";
 import { checkCount, parkedLine, progressLine } from "../../lib/supervision-more";
 import { isLegacyCodexRouteNotice } from "../../lib/compatibility";
 import { sameManager, useShownManager } from "../../lib/manager-choice";
@@ -45,7 +46,7 @@ import { waitSummary } from "../../lib/state-label-more";
 import { statusWord, todoLook, waitOf } from "../../lib/todo-wait-reason";
 import { TaskResultStatus } from "./TaskResultStatus";
 import { DOCK_CAPSULE, MessageCard, NeedsYouPart, PlanCard, progressOf, statusOf, TaskMark, taskAsk, taskInteraction, useTaskNow, useTodo, type TaskNow } from "./Tasks";
-import { taskPlacementWait } from "../../lib/start-retry";
+import { beingStarted, taskPlacementWait } from "../../lib/start-retry";
 import { VerifyDrawerLayout } from "./VerifyDrawerLayout";
 import { RowStepsBody } from "./RowSteps";
 import { ROW_END_HIDDEN, TaskRowFrame } from "./TaskRowFrame";
@@ -209,8 +210,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
   const prNumber = pr ? /\/(\d+)\/?$/.exec(pr)?.[1] : undefined;
   const cardPlan = card.plan_id ? plans[card.plan_id] : undefined;
   const toStart = !todo && !!cardPlan && (cardPlan.state === "open" || hasDeferredPlanTasks(cardPlan));
-  // Starting only while an Agent is being started for it; an accepted concern still waits for its report, not a start.
-  const starting = !todo || (!(todo.kind === "concern" && acceptanceStands(todo)) && startInFlight(todo, plans));
+  // Starting only while an Agent is being started for it, by the rule the task panel and the task lists read too.
+  const starting = !todo || beingStarted(todo, plans);
   const liveWork = !finished && state !== "cancelled" ? activity : undefined;
   const liveLine = backgroundWorkLine(liveWork);
   const agentActive = !finished && state !== "cancelled" && task?.active;
@@ -344,8 +345,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
     />
   );
   const waitInfo = todo && (todo.wait != null || todo.result_report) ? (
-    <div className="px-3 pb-2.5">
-      {todo.result_report && <div className="pl-7"><TaskResultStatus todo={todo} /></div>}
+    <div className="pr-3 pb-2.5 pl-10">
+      {todo.result_report && <TaskResultStatus todo={todo} />}
       {!reporting && (todo.wait != null || todo.supervision?.state === "parked") && <Suspense fallback={null}><TaskWaitInfo todo={todo} /></Suspense>}
     </div>
   ) : null;
@@ -412,16 +413,18 @@ export function waitsLabel(todo: Todo, status: TodoStatus, wait?: WaitReason): s
  *  (#24888): its supervisor's word first, then a parked review, else what it waits on or its own status, in the tone
  *  the trays' rows use. The trays' own rows say what their Agent is doing instead, which they read from its session.
  *  With the `plans` the page has, a task whose Agent is being started says so as those rows do, and its mark turns
- *  (`starting`, for TaskMark); one held by a wait is not at its start yet (#39596). */
+ *  (`starting`, for TaskMark; #39596). */
 export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLookup, plans?: Record<string, TaskPlan>): { label: string; tone: string; starting?: boolean } {
-  const supervisor = todoSupervisorLabel(todo, status, lookup);
-  const parked = todo.wait == null && reviewState(todo) === "parked";
-  const wait = waitOf(todo, status, lookup);
-  if (plans && status === "not_started" && !parked && todo.wait == null && !(todo.kind === "concern" && acceptanceStands(todo)) && startInFlight(todo, plans)) {
+  return taskNowLook(todo, { status, wait: waitOf(todo, status, lookup), supervisorLabel: todoSupervisorLabel(todo, status, lookup) }, plans);
+}
+
+/** taskStateLook from what useTaskNow read, for a view of one task: it draws again only when that task changes. */
+export function taskNowLook(todo: Todo, { status, wait, supervisorLabel }: Pick<TaskNow, "status" | "wait" | "supervisorLabel">, plans?: Record<string, TaskPlan>): { label: string; tone: string; starting?: boolean } {
+  if (plans && status === "not_started" && beingStarted(todo, plans)) {
     return { label: agentRowLabel("starting"), tone: agentRowTone("starting"), starting: true };
   }
-  return supervisor || parked
-    ? { label: supervisor ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
+  return supervisorLabel || todo.wait == null && reviewState(todo) === "parked"
+    ? { label: supervisorLabel ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
     : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
 }
 
@@ -432,7 +435,8 @@ export function isDecision(todo: Todo): boolean {
 
 
 /** An additional way to the task or Agent page at the end of an opened Needs you row. */
-export function OpenEntry({ title, onOpen }: { title: string; onOpen: () => void }) {
+export function OpenEntry({ title, onOpen, hidden = false }: { title: string; onOpen: () => void; hidden?: boolean }) {
+  if (hidden) return null;
   return (
     <div className="flex justify-end px-1 pt-1">
       <button type="button" data-needs-open-entry onClick={onOpen} title={t("assistant-brief.open_row", { title })} className="inline-flex min-h-8 items-center text-xs font-semibold text-accent hover:underline [@media(pointer:coarse)]:min-h-10">
@@ -513,12 +517,21 @@ export function openWaitingSession(session: Session): void {
   } else openAgent(session.machine_id, session.session_id);
 }
 
-export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenChat, tray = false }: { item: NeedsYouItem; nested?: boolean; calmVerify?: boolean; onOpenChat?: () => void; /** Drawn by the Needs you tray: a decision offers Later and Don't handle only there (#24222). */ tray?: boolean }) {
+export function NeedsYouBody({ item, nested = false, step = false, calmVerify = false, onOpenChat, tray = false }: { item: NeedsYouItem; nested?: boolean; /** A step whose title is not the expanded row's heading. */ step?: boolean; calmVerify?: boolean; onOpenChat?: () => void; /** Drawn by the Needs you tray: a decision offers Later and Don't handle only there (#24222). */ tray?: boolean }) {
   const rpgIcons = useRpgRoleIcons();
   const rowKey = nested ? undefined : item.key;
   if (item.kind === "plan") return <div><PlanCard plan={item.plan} /><OpenEntry title={t("assistant-tasks.needs_group_another")} onOpen={() => navigate(conversationPage(item.plan.conversation, undefined, item.plan.manager))} /></div>;
   if (item.kind === "message") return <MessageCard item={item.item} />;
   const taskOpenAttr = item.kind === "task" && !nested ? { "data-counts-open": item.countsOpen ? "true" : "false" } : {};
+  const delivery = item.kind === "task" && !item.approvalElsewhere && ownerDeliveryApproval(item.todo);
+  const decisionAsk = item.kind === "task" && !item.approvalElsewhere && (delivery || hubNeedsYouSection(item.todo) !== false)
+    ? answerableDecisionAsk(item.todo, item.decisionDeferred)
+    : undefined;
+  const hasTaskAction = delivery || Boolean(decisionAsk);
+  const hasOptions = decisionAsk && !decisionAsk.questions?.length && askOptions(decisionAsk).length > 0;
+  // Decision and delivery bodies open the task themselves. Option buttons need their own task heading or link.
+  const actionOpensTask = decisionAsk ? !hasOptions || step : delivery;
+  let agentCards: ReactNode = null;
   if (item.asks.length) {
     const title = item.kind === "agent"
       ? waitingSessionTitle(item.session)
@@ -529,11 +542,12 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
       if (item.kind === "agent") openWaitingSession(item.session);
       else if (item.kind === "task") openTask(item.todo.id);
     };
-    return <div data-needs-row={rowKey} {...taskOpenAttr}>
+    agentCards = <div data-needs-row={hasTaskAction ? undefined : rowKey} {...taskOpenAttr}>
       {!nested && (item.kind !== "card" && <button type="button" onClick={open} className="block max-w-full truncate px-1 text-left text-sm font-semibold hover:underline">{title}</button>)}
       {item.asks.map((ix) => <InteractionCard key={ix.id} ix={ix} />)}
-      {nested && item.kind === "task" && <OpenEntry title={title} onOpen={open} />}
+      {nested && item.kind === "task" && <OpenEntry title={title} onOpen={open} hidden={actionOpensTask} />}
     </div>;
+    if (!hasTaskAction) return agentCards;
   }
   // Sessionless cards always carry one ask and return through the shared asks branch above.
   if (item.kind === "card") return null;
@@ -553,8 +567,12 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
       <span className="min-w-0 flex-1 truncate">{waitingSessionTitle(session)}</span><span className="shrink-0 text-xs text-ink-2">{stateName("needs_you")}</span>
     </button>;
   }
-  const { todo, status } = item;
-  const verifying = reviewState(todo) === "user_check";
+  const status = delivery ? "needs_you" : item.status;
+  // Select the current decision or the delivery action in the same slot as other task requests.
+  const todo = delivery
+    ? { ...item.todo, ask: decisionAsk, supervision: undefined }
+    : item.todo;
+  const verifying = reviewState(todo) === "user_check" && !(item.asks.length && decisionAsk);
   const listedAsk = openAsk(todo);
   // #16002's open Pass round carries no outcome yet; #15680's acceptance round is the outcome:"done" ask. Both render
   // the same Accept/Pass row, while an unrelated ask must not stand in for the verification round.
@@ -573,9 +591,11 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
   // Both structured decisions and older review-only decisions have the same deferral controls.
   if (isDecision(todo))
     return (
-      <Suspense fallback={<div data-needs-row={rowKey} {...taskOpenAttr} className="truncate rounded-control bg-field px-3 py-2.5 text-label text-ink-2">{todo.title}</div>}>
-        <NeedsYouPart key={todo.id + (todo.supervision?.reviews?.at(-1)?.at || todo.decision_review?.review_at || ask?.asked_at)} rowKey={rowKey} hideTitle={nested} decision={todo} onOpenChat={onOpenChat} aside={tray} />
-      </Suspense>
+      <>{agentCards}
+        <Suspense fallback={<div data-needs-row={rowKey} {...taskOpenAttr} className="truncate rounded-control bg-field px-3 py-2.5 text-label text-ink-2">{todo.title}</div>}>
+          <NeedsYouPart key={todo.id + (item.todo.supervision?.reviews?.at(-1)?.at || todo.decision_review?.review_at || ask?.asked_at)} rowKey={rowKey} hideTitle={nested && !(step && hasOptions)} decision={item.todo} onOpenChat={onOpenChat} aside={tray} />
+        </Suspense>
+      </>
     );
   if (ask)
     return (
@@ -587,13 +607,15 @@ export function NeedsYouBody({ item, nested = false, calmVerify = false, onOpenC
   if (status === "failed")
     return (
       <Suspense fallback={<div data-needs-row={item.key} {...taskOpenAttr} className="truncate rounded-control bg-danger-wash px-3 py-2 text-sm">{todo.title}</div>}>
-        <NeedsYouPart rowKey={item.key} failed={todo} hideTitle={nested} countsOpenAttr={taskOpenAttr} />
+        <NeedsYouPart rowKey={item.key} failed={todo} hideTitle={nested && !step} countsOpenAttr={taskOpenAttr} />
       </Suspense>
     );
   return (
-    <Suspense fallback={<div data-needs-row={rowKey} {...taskOpenAttr} className={cx("truncate rounded-control px-3 py-2 text-sm", item.status === "failed" ? "bg-danger-wash" : "bg-field")}>{item.todo.title}</div>}>
-      <NeedsYouPart task={item.todo} status={item.status} rowKey={rowKey} hideTitle={nested} countsOpenAttr={taskOpenAttr} onOpenChat={onOpenChat} aside={tray} />
-    </Suspense>
+    <>{agentCards}
+      <Suspense fallback={<div data-needs-row={rowKey} {...taskOpenAttr} className={cx("truncate rounded-control px-3 py-2 text-sm", item.status === "failed" ? "bg-danger-wash" : "bg-field")}>{item.todo.title}</div>}>
+        <NeedsYouPart task={todo} status={status} delivery={delivery ? item.todo : undefined} rowKey={rowKey} hideTitle={nested && !(step && status === "interrupted")} countsOpenAttr={taskOpenAttr} onOpenChat={onOpenChat} aside={tray} />
+      </Suspense>
+    </>
   );
 }
 
@@ -662,7 +684,7 @@ function dockTasksIn(s: State, conversation: string, plans: Record<string, TaskP
     .filter((t) => t.origin === conversation && (!manager || sameManager(t.manager, manager)))
     .map((t) => ({ t, st: statusOf(t, lookup, plans) }))
     // a to-do nobody dispatched is not going on (#7552)
-    .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || startInFlight(x.t, plans)))
+    .filter((x) => DOCK_RANK[x.st] !== undefined && (x.st !== "not_started" || beingStarted(x.t, plans)))
     .sort((a, b) => DOCK_RANK[a.st]! - DOCK_RANK[b.st]! || byTime(b.t.created_at, a.t.created_at))
     .map(({ t: todo, st }) => {
       const lead = mostUrgentAgent(todo, lookup)?.session;

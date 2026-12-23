@@ -1,7 +1,6 @@
 package traytell
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -11,18 +10,11 @@ import (
 	"github.com/nwverse/persona/server/internal/wireids"
 )
 
-// benchRow is one list row as GET /api/v1/todos writes it: the fields the tray reads and some it skips.
-type benchRow struct {
-	assistantwire.TrayTodo
-	Notes string         `json:"notes"`
-	View  map[string]any `json:"view"`
-}
-
-// benchList is n list rows, nearly all finished long ago, each naming a plan of its own, with the plans' JSON as the
-// manager's loader answers it: the scale of #34657 (about 90 open and 5,200 closed to-dos).
-func benchList(n int, round int) ([]byte, []byte) {
+// benchList is n typed tray rows, nearly all finished long ago, each naming a plan of its own, with typed plans:
+// the scale of #34657 (about 90 open and 5,200 closed to-dos).
+func benchList(n int, round int) ([]assistantwire.TrayTodo, map[string]assistantwire.TrayPlan) {
 	base := time.Date(2026, 10, 1, 9, 0, 0, 0, time.UTC)
-	rows := make([]benchRow, n)
+	rows := make([]assistantwire.TrayTodo, n)
 	plans := make(map[string]assistantwire.TrayPlan, n)
 	for i := range rows {
 		id, plan := wireids.TodoID(fmt.Sprintf("todo_%06d", i)), fmt.Sprintf("plan_%06d", i)
@@ -38,14 +30,11 @@ func benchList(n int, round int) ([]byte, []byte) {
 		if i == 0 {
 			row.Title = fmt.Sprintf("fix the login crash, round %d", round)
 		}
-		rows[i] = benchRow{TrayTodo: row, Notes: "the login page crashes in landscape",
-			View: map[string]any{"phase": "done", "section": "done", "line": map[string]any{"text": "merged and covered by a UI test"}}}
+		rows[i] = row
 		plans[plan] = assistantwire.TrayPlan{ID: assistantwire.TrayPlanID(plan), Conversation: row.Origin, State: "started", CreatedAt: at,
 			Tasks: []assistantwire.TrayPlanTask{{TodoID: id}, {}}}
 	}
-	rawRows, _ := json.Marshal(rows)
-	rawPlans, _ := json.Marshal(plans)
-	return rawRows, rawPlans
+	return rows, plans
 }
 
 // BenchmarkRoundNewList: a live round under a new to-do list generation, which reads the list rows and the plans
@@ -54,15 +43,15 @@ func BenchmarkRoundNewList(b *testing.B) {
 	for _, n := range []int{1000, 5000} {
 		for _, change := range []string{"same", "one"} {
 			b.Run(fmt.Sprintf("todos=%d/%s", n, change), func(b *testing.B) {
-				lists := [2][]byte{}
+				lists := [2][]assistantwire.TrayTodo{}
 				lists[0], _ = benchList(n, 0)
 				lists[1], _ = benchList(n, 1)
 				_, plans := benchList(n, 0)
 				in := assistantwire.TrayInput{Main: "chat_0", Now: time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)}
 				var tl Teller
 				gen := uint64(1)
-				load := func([]string) []byte { return plans }
-				tl.Round(gen, func() []byte { return lists[0] }, load, in, nil, time.UTC)
+				load := func([]string) map[string]assistantwire.TrayPlan { return plans }
+				tl.Round(gen, func() []assistantwire.TrayTodo { return lists[0] }, load, in, nil, time.UTC)
 				b.ReportAllocs()
 				for i := 0; b.Loop(); i++ {
 					gen++
@@ -70,7 +59,7 @@ func BenchmarkRoundNewList(b *testing.B) {
 					if change == "one" {
 						rows = lists[i%2]
 					}
-					tl.Round(gen, func() []byte { return rows }, load, in, nil, time.UTC)
+					tl.Round(gen, func() []assistantwire.TrayTodo { return rows }, load, in, nil, time.UTC)
 				}
 			})
 		}
@@ -254,7 +243,7 @@ func buildBenchFixture(tb testing.TB, now time.Time) (
 func BenchmarkTellerRound5244(b *testing.B) {
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
 	todos, sessions, interactions := buildBenchFixture(b, now)
-	rows := trayRowsJSON(b, todos)
+	rows := trayRowsSlice(todos)
 	in := assistantwire.TrayInput{
 		Main:                 "main-chat",
 		BackgroundSupervisor: "bg-sup",

@@ -276,7 +276,7 @@ func (h *tp1Host) LogicalConversationSpace(ctx context.Context, c *db.LogicalCon
 	return best, found
 }
 
-// LogicalHistoryPage is the root's logicalHistoryPage (logicalhistory_wire.go): a page cut by the logical history
+// LogicalHistoryPage is the root's logicalHistoryPage (logical_calls.go): a page cut by the logical history
 // component, over the host's node.
 func (h *tp1Host) LogicalHistoryPage(ctx context.Context, st LogicalStore, c *db.LogicalConversation, p durablehistory.Params) (durablehistory.Page, error) {
 	return h.history.Page(ctx, st, c, p)

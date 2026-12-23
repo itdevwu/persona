@@ -90,6 +90,8 @@ class CapsuleRuntime @Inject constructor(
         mutablePresentation.value?.source?.fullScreen(false)
     }
     private var started = false
+    private var stopped = false
+    private var permissionWatcher: AppOpsManager? = null
     private val permissionChanged = AppOpsManager.OnOpChangedListener { _, packageName ->
         if (packageName == app.packageName) app.scope.launch(Dispatchers.Main.immediate) { refreshPermission() }
     }
@@ -114,13 +116,14 @@ class CapsuleRuntime @Inject constructor(
         host?.refreshPermission()
     }
     fun start() {
-        if (started) return
+        if (started || stopped) return
         started = true
         // Some systems switch the keeper off when the app updates itself; the update broadcast can come late or not
         // at all, so starting checks too.
         CapsuleKeeper.recover(app)
-        app.getSystemService(AppOpsManager::class.java).startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
-            app.packageName, permissionChanged)
+        val manager = app.getSystemService(AppOpsManager::class.java)
+        manager.startWatchingMode(AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, app.packageName, permissionChanged)
+        permissionWatcher = manager
         if (preferences.mode.value == CapsuleMode.Off || !permission.value) CapsuleNoticeMemory.clearPending(app)
         Notify.requireCapsuleConnection(
             app,
@@ -193,6 +196,21 @@ class CapsuleRuntime @Inject constructor(
             }
         }
     }
+
+    internal fun stop() {
+        if (stopped) return
+        stopped = true
+        val watcher = permissionWatcher
+        permissionWatcher = null
+        try {
+            watcher?.stopWatchingMode(permissionChanged)
+        } catch (_: IllegalArgumentException) {
+            // The watcher was already unregistered.
+        } finally {
+            preferences.close()
+        }
+    }
+
     private fun launchApp(uri: Uri) {
         mutableFullScreen.value = false
         mutablePresentation.value?.source?.fullScreen(false)

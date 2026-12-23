@@ -359,6 +359,16 @@ type OwnerAskOption struct {
 	ExecutionPermission *TodoExecutionPermission `json:"execution_permission,omitempty"`
 }
 
+// OwnerAskLink: one validated external http(s) link attached to an owner ask.
+type OwnerAskLink struct {
+	// Human-readable label for the link.
+	Label string `json:"label"`
+	// Validated http(s) URL.
+	URL string `json:"url"`
+	// Optional link kind (preview, recording, report, dashboard, diff).
+	Kind string `json:"kind,omitempty"`
+}
+
 // OwnerAsk: one ask that holds the to-do in Needs you or Can wait: the to-do's own (home todo) or one of its runs'
 // (home run), with how risky answering it is and what a push about it may offer on the lock screen. Its state
 // (answered, held for Undo) comes with answering in place.
@@ -387,6 +397,10 @@ type OwnerAsk struct {
 	Chosen string `json:"chosen,omitempty"`
 	// A decision's options, the recommended one first; absent when the ask has none.
 	Options []OwnerAskOption `json:"options,omitempty"`
+	// Validated external http(s) link for this ask, excluding self to-do links; absent when none.
+	Link string `json:"link,omitempty"`
+	// Validated external http(s) links for this ask; absent when none.
+	Links []OwnerAskLink `json:"links,omitempty"`
 	// It can wait for the briefing: listed under Can wait, not counted. Written only when true.
 	CanWait bool `json:"can_wait,omitempty"`
 	// When Persona takes the recommendation unless the owner answers first; absent when it never does.
@@ -765,6 +779,8 @@ type TodoDecidePush struct {
 	// aps.mutable-content so the app's notification service extension can offer them. The hub drops both rather than cut
 	// the alert under 500 characters when the push would not fit otherwise, never the category, lockscreen or ask.
 	Options []string `json:"options,omitempty"`
+	// Validated external http(s) link for the decision, excluding self to-do links; absent when none or redacted.
+	Link string `json:"link,omitempty"`
 }
 
 // TodoAskOutcome: what came of an answer to one of a to-do's asks (TodoAskAnswered): answered, the answer was taken
@@ -907,6 +923,7 @@ var todoViewDefs = map[string]func() any{
 	"TodoRunRef":              func() any { return new(TodoRunRef) },
 	"TodoExecutionPermission": func() any { return new(TodoExecutionPermission) },
 	"OwnerAskOption":          func() any { return new(OwnerAskOption) },
+	"OwnerAskLink":            func() any { return new(OwnerAskLink) },
 	"OwnerAsk":                func() any { return new(OwnerAsk) },
 	"TodoSummary":             func() any { return new(TodoSummary) },
 	"TodoPlace":               func() any { return new(TodoPlace) },

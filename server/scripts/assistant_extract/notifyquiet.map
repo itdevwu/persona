@@ -11,9 +11,9 @@
 # methods, and exports what the rest of the package uses. Then the hand edits, which the move's commit lists:
 # - acceptance_ask.go, acceptance_loop.go, ask_route.go, direction_progress.go, fleet_push.go, leader_reports.go,
 #   reports.go, service.go, supervise_queue.go and todo_v2_attention_gate.go come back from the commit before the
-#   move, and so does notifygate_wire.go, which is then edited by hand (below). The Service gains no field: the tool's
+#   move, and so does the original notify-gate shell, which is then edited by hand (below). The Service gains no field: the tool's
 #   zznotifyquiet field goes, and service.go's pushQuiet keeps its type name quietSwitch, now an alias of the
-#   component's Quiet. The generated zznotifyquiet_wire.go is dropped: its adapter folds into notifygate_wire.go's.
+#   component's Quiet. The generated zznotifyquiet_wire.go is dropped: its adapter folds into the original notify-gate shell's.
 # - notifygate/push_quiet.go: the tool's quietSwitch is the component's Quiet, which New takes (the root hands &s.pushQuiet), so
 #   QuietModeOn reads c.quiet. quietHoldsAsk and askKind go back to the root (below). The opening comment names the
 #   root's names it cites as the root's.
@@ -32,7 +32,7 @@
 #   askKind, which stay beside their only caller, acceptance_ask.go. track_attention.go, the root's, keeps its name
 #   (fleet_push.go, service.go and tools.go cite it): it holds cappedLevel and cardPush (trackdispatch's rules, which
 #   todo_v2_attention_gate.go and fleet_push.go call) and the forwarders capTrackPush and anyTrackCapped.
-# - notifygate_wire.go: notifyGate hands New the Service's pushQuiet; the adapter loses AnyTrackCapped, CappedLevel
+# - the original notify-gate shell: notifyGate hands New the Service's pushQuiet; the adapter loses AnyTrackCapped, CappedLevel
 #   and TrackPushCap and answers Tracks (as trackRow, tracks_api.go, whose doc names the gate) and ConversationSpace.
 # - The tests: notifygate's fake Host answers the registry's tracks and a conversation's space, and records the
 #   spaces it was asked for; new tests cover the switch, its override and the cap. The root's testkit_inbox_test.go

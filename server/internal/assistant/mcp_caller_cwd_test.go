@@ -174,6 +174,19 @@ func TestSpaceCallerCwdIsBoundToNodeCaller(t *testing.T) {
 	}
 }
 
+// The caller's own lookup finds the sessions and spaces session.get does; the hub deleted "gone".
+func TestCallerSpaceSessionAgreesWithSessionGet(t *testing.T) {
+	s, _, _ := spaceMDService(t)
+	s.FleetEvent(t.Context(), assistantwire.EventDeletedSessions, json.RawMessage(`{"deleted":{"sessions":[{"machine_id":"server","session_id":"gone","deleted_at":"2099-01-01T00:00:00Z"}]}}`))
+	for id, cwd := range map[string]string{"health": "/home/me/.persona/health", "track": "/home/me/.persona/tracks/qa-plain/notes", "main": "/home/me/.persona/assistant", "agent": "/code/app", "gone": "/code/app", "none": ""} {
+		s.devs.(spaceDevs).setSessions("server", []proto.Session{{SessionID: strings.TrimPrefix(id, "none"), Cwd: cwd, Status: proto.StatusIdle}})
+		row, ok := s.callerSpaceSession(t.Context(), "server", id)
+		if want, found := s.session(t.Context(), "server", id); ok != found || found == (id == "gone" || id == "none") || row.Assistant != want.Assistant || row.Space != want.Space || row.Cwd != want.Cwd || row.MachineID != want.MachineID {
+			t.Errorf("%s in %q: %+v (%v), session.get %+v (%v)", id, cwd, row, ok, want, found)
+		}
+	}
+}
+
 // A request which now has process evidence must not reuse the earlier ordinary
 // list, even when its session identity and task-link cursor have not changed.
 func TestSpaceToolsWatchRechecksCallerDirectory(t *testing.T) {

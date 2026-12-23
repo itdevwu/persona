@@ -35,6 +35,7 @@ import {
   planLayoutImport,
   serializeLayoutExportDocument,
   summarizeLayoutExportDocument,
+  type LayoutTransferDocument,
 } from "./interface-layout-transfer";
 
 const WEB_REGULAR = uIPlacementScope("web:regular");
@@ -414,6 +415,25 @@ describe("interface-layout-transfer: fail-closed parsing", () => {
     ).toMatchObject({ ok: false, code: "invalid_overview_prefs" });
   });
 
+  it("rejects limits above the server's int32 maximum during parsing", () => {
+    const documentWithLimit = (limit: number) => JSON.stringify({
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: 1,
+      source_scope: "web:regular",
+      scopes: {
+        "web:regular": {
+          regions: [{ region_id: HEADER_REGION, limit }],
+        },
+      },
+    });
+
+    expect(parseLayoutTransferJson(documentWithLimit(2147483647)).ok).toBe(true);
+    expect(parseLayoutTransferJson(documentWithLimit(2147483648))).toMatchObject({
+      ok: false,
+      code: "invalid_regions",
+    });
+  });
+
   it("round-trips valid export JSON cleanly", () => {
     const snapshot = makePublicSnapshot({
       overrides: [
@@ -602,6 +622,142 @@ describe("interface-layout-transfer: planning, scope mapping & capability filter
     expect(plan.hasAnyChanges).toBe(false);
     expect(plan.skipped).toEqual([{ scope: WEB_REGULAR, reason: "timeline_unavailable" }]);
   });
+
+  it("preserves current overrides for skipped entries, options, and an all-unavailable order", () => {
+    const snapshot = makePublicSnapshot({
+      overrides: [
+        {
+          scope: WEB_REGULAR,
+          region_id: HEADER_REGION,
+          entries: [{ id: VOICE_ID, visibility: "hidden" }],
+          order: [TASKS_ID, FILES_ID],
+          variant: uIPlacementVariantID("compact"),
+        },
+        {
+          scope: WEB_REGULAR,
+          region_id: COMPOSER_REGION,
+          entries: [{
+            id: ATTACH_ID,
+            visibility: "more",
+            slot: uIPlacementSlotID("bottom-bar"),
+            variant: uIPlacementEntryVariantID("icon"),
+          }],
+        },
+        {
+          scope: WEB_REGULAR,
+          region_id: SIDEBAR_REGION,
+          indent: { heading_units: 2, row_units: 1, anchor: "dot" },
+        },
+      ],
+    });
+
+    const doc: LayoutTransferDocument = {
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: LAYOUT_TRANSFER_VERSION,
+      exported_at: "2026-12-23T00:00:00.000Z",
+      source_scope: WEB_REGULAR,
+      scopes: {
+        [WEB_REGULAR]: {
+          regions: [
+            {
+              region_id: HEADER_REGION,
+              // VOICE is disabled by isEntryAvailable; the variant is not offered; the order's only
+              // participant is unavailable. All three must preserve the current target state.
+              entries: [{ id: VOICE_ID, visibility: "pinned" }],
+              order: [VOICE_ID],
+              variant: "nonexistent-variant",
+            },
+            {
+              region_id: COMPOSER_REGION,
+              entries: [{
+                id: ATTACH_ID,
+                visibility: "hidden",
+                slot: "unsupported-slot",
+                entry_variant: "unsupported-variant",
+              }],
+            },
+            {
+              region_id: SIDEBAR_REGION,
+              indent: { heading_units: 12 },
+            },
+          ],
+        },
+      },
+    };
+
+    const plan = planLayoutImport({
+      document: doc,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      mapping: { mode: "to_current", sourceScope: WEB_REGULAR },
+      isEntryAvailable: (id) => id !== VOICE_ID,
+    });
+
+    expect(plan.skipped.map((item) => item.detail ?? item.reason)).toEqual(
+      expect.arrayContaining([
+        "unavailable_entry",
+        "variant:nonexistent-variant",
+        "visibility:hidden",
+        "slot:unsupported-slot",
+        "entry_variant:unsupported-variant",
+        "indent",
+      ]),
+    );
+    // Every imported leaf was skipped, so the desired state equals the current state and no
+    // clear_override (or any other write) may be emitted.
+    expect(plan.scopes[0]!.operations).toEqual([]);
+    expect(plan.hasAnyChanges).toBe(false);
+  });
+
+  it("adopts recommended but unadopted order participants before writing their order", () => {
+    const snapshot = makePublicSnapshot();
+    // Keep VOICE in the recommendation catalog but remove its adopted layout binding.
+    snapshot.layout.baseline = snapshot.layout.baseline.map((bucket) =>
+      bucket.region_id === HEADER_REGION
+        ? { ...bucket, entries: bucket.entries?.filter((entry) => entry.id !== VOICE_ID) }
+        : bucket,
+    );
+    delete snapshot.effective;
+
+    const doc: LayoutTransferDocument = {
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: LAYOUT_TRANSFER_VERSION,
+      exported_at: "2026-12-23T00:00:00.000Z",
+      source_scope: WEB_REGULAR,
+      scopes: {
+        [WEB_REGULAR]: {
+          regions: [{
+            region_id: HEADER_REGION,
+            order: [VOICE_ID, TASKS_ID, "module/retired/button"],
+          }],
+        },
+      },
+    };
+
+    const plan = planLayoutImport({
+      document: doc,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      mapping: { mode: "to_current", sourceScope: WEB_REGULAR },
+    });
+
+    const ops = plan.scopes[0]!.operations;
+    expect(ops[0]).toMatchObject({
+      op: "adopt_recommendation",
+      confirmed: [{ target: { region_id: HEADER_REGION, id: VOICE_ID }, leaf: "binding" }],
+    });
+    expect(ops).toContainEqual({
+      op: "move_before",
+      target: { region_id: HEADER_REGION, id: VOICE_ID },
+      before_id: TASKS_ID,
+    });
+    expect(plan.skipped).toContainEqual({
+      scope: WEB_REGULAR,
+      reason: "unavailable_entry",
+      regionId: HEADER_REGION,
+      entryId: "module/retired/button",
+    });
+  });
 });
 
 describe("interface-layout-transfer: batch chunking, before_restore history & execution", () => {
@@ -750,6 +906,151 @@ describe("interface-layout-transfer: batch chunking, before_restore history & ex
       { section: "tokens" },
       { section: "computers", hidden: true },
     ]);
+  });
+
+  it("replans a child scope after an ancestor reorder so its imported order is not lost", async () => {
+    const snapshot = makePublicSnapshot({ revision: "rev-1" });
+    delete snapshot.effective;
+
+    const doc: LayoutTransferDocument = {
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: LAYOUT_TRANSFER_VERSION,
+      exported_at: "2026-12-23T00:00:00.000Z",
+      source_scope: GLOBAL_SCOPE,
+      scopes: {
+        [WEB_REGULAR]: {
+          // Equals the pre-import effective order, so the preview emits no child write.
+          regions: [{ region_id: HEADER_REGION, order: [TASKS_ID, FILES_ID, VOICE_ID] }],
+        },
+        [GLOBAL_SCOPE]: {
+          regions: [{ region_id: HEADER_REGION, order: [VOICE_ID, FILES_ID, TASKS_ID] }],
+        },
+      },
+    };
+
+    const plan = planLayoutImport({
+      document: doc,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      mapping: { mode: "original" },
+    });
+
+    expect(plan.scopes.map((scope) => scope.targetScope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(plan.scopes[0]!.operations.length).toBeGreaterThan(0);
+    expect(plan.scopes[1]!.operations).toEqual([]);
+
+    const historyStore = createLayoutHistoryStore({ storage: null });
+    const patchCalls: { scope: UIPlacementScope | undefined; operations: readonly UIPlacementEdit[] }[] = [];
+    const patchPublic = vi.fn(async (args): Promise<PublicPlacementPatchResult> => {
+      patchCalls.push({ scope: args.scope, operations: args.operations });
+      return {
+        status: "saved",
+        revision: uIPlacementRevision(args.scope === GLOBAL_SCOPE ? "rev-2" : "rev-3"),
+      };
+    });
+
+    const result = await executeLayoutImport({
+      plan,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      formFactor: "regular",
+      currentSidebarPrefs: { order: [], shown: [], hidden: [] },
+      currentOverviewPrefs: [],
+      historyStore,
+      patchPublic,
+      getLatestPublicSnapshot: () => undefined,
+      subscribePublic: () => () => {},
+      restoreSidebar: () => {},
+      saveOverviewFn: () => {},
+      revisionSyncTimeoutMs: 0,
+    });
+
+    expect(result.allSucceeded).toBe(true);
+    expect(patchCalls.map((call) => call.scope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(patchCalls[1]!.operations.some((op) => op.op === "move_before")).toBe(true);
+    expect(result.public.appliedScopes).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(result.public.appliedOps).toBe(result.public.totalOps);
+    expect(result.public.appliedOps).toBeGreaterThan(2);
+    // The child gained its own order override, so it also got a restorable before_restore snapshot.
+    expect(historyStore.getEntries(WEB_REGULAR)[0]?.reason).toBe("before_restore");
+  });
+
+  it("keeps the negotiated view marker on PATCH bases when revision sync times out", async () => {
+    const snapshot = makePublicSnapshot({ revision: "rev-1" });
+    // A negotiated ?view= response carries effective buckets for every scope used by the planner.
+    snapshot.effective = [
+      ...(snapshot.effective ?? []),
+      ...projectUIPlacements(snapshot.layout, snapshot.recommendation, GLOBAL_SCOPE),
+    ];
+
+    const doc: LayoutTransferDocument = {
+      schema: LAYOUT_TRANSFER_SCHEMA,
+      version: LAYOUT_TRANSFER_VERSION,
+      exported_at: "2026-12-23T00:00:00.000Z",
+      source_scope: GLOBAL_SCOPE,
+      scopes: {
+        [WEB_REGULAR]: {
+          // Equals the pre-import effective order, so only the ancestor reorder makes this write necessary.
+          regions: [{ region_id: HEADER_REGION, order: [TASKS_ID, FILES_ID, VOICE_ID] }],
+        },
+        [GLOBAL_SCOPE]: {
+          regions: [{ region_id: HEADER_REGION, order: [VOICE_ID, FILES_ID, TASKS_ID] }],
+        },
+      },
+    };
+
+    const plan = planLayoutImport({
+      document: doc,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      mapping: { mode: "original" },
+    });
+    expect(plan.scopes.map((scope) => scope.targetScope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(plan.scopes[1]!.operations).toEqual([]);
+
+    const historyStore = createLayoutHistoryStore({ storage: null });
+    const patchCalls: {
+      scope: UIPlacementScope | undefined;
+      hasEffective: boolean;
+      operations: readonly UIPlacementEdit[];
+    }[] = [];
+    const patchPublic = vi.fn(async (args): Promise<PublicPlacementPatchResult> => {
+      patchCalls.push({
+        scope: args.scope as UIPlacementScope | undefined,
+        hasEffective: args.base?.effective !== undefined,
+        operations: args.operations,
+      });
+      // Mirrors patchPublicUIPlacements(): effective is the negotiated ?view= marker.
+      if (args.base?.effective === undefined) return { status: "read_only", reason: "owner_changed" };
+      return {
+        status: "saved",
+        revision: uIPlacementRevision(args.scope === GLOBAL_SCOPE ? "rev-2" : "rev-3"),
+      };
+    });
+
+    const result = await executeLayoutImport({
+      plan,
+      publicSnapshot: snapshot,
+      currentScope: WEB_REGULAR,
+      formFactor: "regular",
+      currentSidebarPrefs: { order: [], shown: [], hidden: [] },
+      currentOverviewPrefs: [],
+      historyStore,
+      patchPublic,
+      getLatestPublicSnapshot: () => undefined,
+      subscribePublic: () => () => {},
+      restoreSidebar: () => {},
+      saveOverviewFn: () => {},
+      revisionSyncTimeoutMs: 10,
+    });
+
+    expect(result.allSucceeded).toBe(true);
+    expect(result.public.status).toBe("succeeded");
+    expect(result.public.appliedScopes).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(patchCalls.map((call) => call.scope)).toEqual([GLOBAL_SCOPE, WEB_REGULAR]);
+    expect(patchCalls.map((call) => call.hasEffective)).toEqual([true, true]);
+    // The child plan was rebuilt from the simulated layout, not the stale effective buckets.
+    expect(patchCalls[1]!.operations.some((op) => op.op === "move_before")).toBe(true);
   });
 
   it("reports partial failure honestly without faking cross-source atomicity", async () => {

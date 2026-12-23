@@ -308,7 +308,7 @@ func (s *Service) internalAgentSendSafe(ctx context.Context, machine, self strin
 	if !known || !liveAssistant(source, s.id) {
 		return proto.Session{}, false
 	}
-	if _, guest, err := s.guestOf(ctx, home, self); err != nil || guest || s.justMeNow(home, self) {
+	if _, guest, err := s.guestOf(ctx, home, self); err != nil || guest || s.meetingHooks().JustMeNow(home, self) {
 		return proto.Session{}, false
 	}
 	targetID := s.canonical(target.ID)
@@ -328,7 +328,7 @@ func (s *Service) internalAgentSendSafe(ctx context.Context, machine, self strin
 	if liveTarget.SourceKind == proto.SourceRuntime && !liveTarget.StartedByPersona {
 		return proto.Session{}, false
 	}
-	if _, guest, err := s.guestOf(ctx, targetID, liveTarget.SessionID); err != nil || guest || s.justMeNow(targetID, liveTarget.SessionID) {
+	if _, guest, err := s.guestOf(ctx, targetID, liveTarget.SessionID); err != nil || guest || s.meetingHooks().JustMeNow(targetID, liveTarget.SessionID) {
 		return proto.Session{}, false
 	}
 	sourceSpace := runSpace(source)
@@ -415,7 +415,7 @@ func (s *Service) custodyBoundaryInside(ctx context.Context, callerMachine, self
 		home = s.canonical(cfg.MachineID)
 	}
 	if home != "" {
-		if s.outwardReader(ctx, home, self) || s.justMeNow(home, self) {
+		if s.outwardReader(ctx, home, self) || s.meetingHooks().JustMeNow(home, self) {
 			return false
 		}
 		if _, guest, err := s.guestOf(ctx, home, self); err != nil || guest {
@@ -439,7 +439,7 @@ func (s *Service) custodyBoundaryInside(ctx context.Context, callerMachine, self
 			return false
 		}
 	}
-	if _, guest, err := s.guestOf(ctx, targetID, targetSession); err != nil || guest || s.justMeNow(targetID, targetSession) {
+	if _, guest, err := s.guestOf(ctx, targetID, targetSession); err != nil || guest || s.meetingHooks().JustMeNow(targetID, targetSession) {
 		return false
 	}
 	liveTarget, ok := s.session(ctx, targetID, targetSession)

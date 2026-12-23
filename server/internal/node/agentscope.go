@@ -95,17 +95,3 @@ func agentScopeLines(unit string, shells ...string) string {
 		" /proc/$$/cgroup 2>/dev/null; do command sleep 0.05 2>/dev/null || break; __persona_scope_try=$((__persona_scope_try+1)); done; unset __persona_scope_try"
 	return call + " && { " + wait + "; }\n"
 }
-
-// parseSystemdVersion reads the version from `systemctl --version` ("systemd 255 (255.4-1ubuntu8)"); 0 when unknown.
-func parseSystemdVersion(out string) int {
-	line, _, _ := strings.Cut(out, "\n")
-	f := strings.Fields(line)
-	if len(f) < 2 || f[0] != "systemd" {
-		return 0
-	}
-	v, err := strconv.Atoi(f[1])
-	if err != nil {
-		return 0
-	}
-	return v
-}

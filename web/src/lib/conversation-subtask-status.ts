@@ -5,18 +5,20 @@
 // Dispatched tasks entering startup surface immediately as `starting` (hollow orange ring + count),
 // while parked, externally waiting, queued, shelved, finished, or untouched manual to-dos stay quiet.
 import { t } from "../i18n";
-import { entryStatus, isInternalPrerequisiteHandoff, taskAwaitsDecision, taskRequestRouting, unmetPrerequisiteIds } from "./assistant-entries";
+import { decisionLaterKey, directUserInteraction, entryStatus, isInternalPrerequisiteHandoff, taskAwaitsDecision, taskRequestRouting, unmetPrerequisiteIds } from "./assistant-entries";
 import type { ConversationTray } from "./conversation-tray-wire";
 import type { LeaderCounts } from "./direction-names";
 import { agentRef, hasConversationHomes, leaderDirections, secretaryDirection, taskAgents, type Direction, type DirectionAgent, type DirectionTask, type DirectionTree } from "./direction-tree";
 import { hasDeferredPlanTasks, startFailure, startInFlight, type TaskPlan } from "./feed";
-import { foldedState } from "./child-sessions";
+import { foldedState, requestHome } from "./child-sessions";
+import { homeKey } from "./folded-rows";
 import { needsAnswer } from "./format";
 import { sameManager } from "./manager-choice";
+import type { AnsweredCard } from "./store";
 import { decisionDismissed, reviewState } from "./supervision";
-import { hubNeedsYou, openByView, supersededFailedStarts, todoBucket } from "./todo-triage";
-import { activeDecisionLater, activeSubtaskStatus, heldDelivery, isCancelled, isSupersededFailedStart, makeSessionLookup, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
-import type { Interaction, Session } from "./types";
+import { hubNeedsYou, hubNeedsYouSection, openByView, ownerDeliveryApproval, ownerRequestElsewhere, quietOwnerRequestSupervisor, supersededFailedStarts, todoBucket } from "./todo-triage";
+import { activeDecisionLater, activeSubtaskStatus, heldForBriefing, isCancelled, isSupersededFailedStart, makeSessionLookup, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
+import type { AgentState, Interaction, Session } from "./types";
 
 export type ConversationSubtaskPhase = "needs_you" | "running" | "starting" | "idle";
 export type ActiveSubtaskPhase = Exclude<ConversationSubtaskPhase, "idle">;
@@ -41,8 +43,18 @@ export interface ConversationSubtaskStatus {
   activeCount: number;
   /** Completed tasks awaiting optional owner verification (`user_check`), kept calm and separate. */
   userCheck: number;
+  /** The tree's verification count includes these tasks with a distinct delivery approval. */
+  deliveryChecks?: number;
   /** Active subtask breakdown ordered by priority (needs_you -> running -> starting) for hover/focus details. */
   items: readonly ConversationSubtaskItem[];
+}
+
+export function treeDeliveryChecks(tasks: readonly DirectionTask[], todos: ReadonlyMap<string, Todo>): number {
+  return tasks.filter((task) => {
+    if (task.state !== "review") return false;
+    const todo = todos.get(task.id);
+    return todo && reviewState(todo) === "user_check" && ownerDeliveryApproval(todo);
+  }).length;
 }
 
 export interface ConversationSubtaskInput {
@@ -56,6 +68,7 @@ export interface ConversationSubtaskInput {
   trays?: Record<string, ConversationTray>;
   deferred?: Record<string, unknown>;
   lookup?: SessionLookup;
+  settledTreeAgents?: ReadonlySet<DirectionAgent>;
   /** Non-main conversation IDs eligible to own sidebar rows in the current assistant scope. */
   knownConversationIds?: ReadonlySet<string>;
   mainId?: string;
@@ -122,6 +135,127 @@ function isClosedTodo(todo: Todo): boolean {
   return Boolean(todo.done_at) || todo.view?.section === "done" || todo.view?.phase === "done" || isCancelled(todo);
 }
 
+/** A named tree row can already represent its Agent's request, independently of the task's Core phase. */
+export function treeTaskAgentRequest(
+  task: DirectionTask | undefined,
+  directAgents: ReadonlySet<string>,
+  settledTreeAgents?: ReadonlySet<DirectionAgent>,
+  foldedElsewhere?: ReadonlySet<string>,
+): "live" | "recorded" | "superseded" | undefined {
+  if (task?.state !== "needs_you") return undefined;
+  const agents = taskAgents(task);
+  if (agents.some((agent) => directAgents.has(agentRef(agent)))) return "live";
+  const recorded = agents.filter((agent) => agent.state === "needs_you");
+  if (!recorded.length) return undefined;
+  return recorded.some((agent) => !settledTreeAgents?.has(agent) && !foldedElsewhere?.has(agentRef(agent))) ? "recorded" : "superseded";
+}
+
+function treeCardAgent(ix: Interaction, conversation: string): string {
+  // When a worker's card folds directly into this conversation, its task can carry it here.
+  return requestHome(ix) === conversation ? agentRef(ix) : homeKey(ix);
+}
+
+interface ObservedAgentWait {
+  phase: AgentState | undefined;
+  seenCards: readonly Interaction[];
+  settled: boolean;
+}
+
+/** A live session's transition can settle a recorded wait. A tree read clearing it ends that occurrence. */
+export function createDirectionAgentWaitObserver() {
+  let previous = new Map<string, ObservedAgentWait>();
+  let settled: ReadonlySet<DirectionAgent> = new Set();
+  return (tree: DirectionTree | null | undefined, lookup: SessionLookup, answered: Readonly<Record<string, AnsweredCard>> = {}) => {
+    const current = new Map<string, ObservedAgentWait>();
+    const nextSettled = new Set<DirectionAgent>();
+    for (const node of [...(tree?.directions ?? []), ...(tree?.conversations ?? [])]) {
+      for (const task of node.tasks ?? []) {
+        if (task.state !== "needs_you") continue;
+        for (const agent of taskAgents(task)) {
+          if (agent.state !== "needs_you") continue;
+          const ref = agentRef(agent);
+          const key = JSON.stringify([node.id, task.id, ref]);
+          const prior = previous.get(key);
+          const live = lookup(agent.machine_id, agent.session_id);
+          const state = live && foldedState(live);
+          const phase = state && state !== "unknown" ? state : prior?.phase;
+          const cards = lookup.pendingCards?.(agent.machine_id, agent.session_id)
+            ?.filter((ix) => directUserInteraction(ix) && !ix.mirror_of && treeCardAgent(ix, node.id) === ref) ?? [];
+          const seenCards = prior?.seenCards ?? [];
+          const newCards = cards.filter((ix) => !seenCards.some((old) => old.id === ix.id && old.created_at === ix.created_at));
+          const answeredCard = seenCards.some((ix) => {
+            const answer = answered[ix.id];
+            return answer && !answer.handedBack && answer.ix.created_at === ix.created_at && agentRef(answer.ix) === agentRef(ix);
+          });
+          const started = newCards.length > 0 || (phase === "needs_you" && prior?.phase !== "needs_you");
+          const stopped = prior?.phase === "needs_you" && phase !== "needs_you";
+          const isSettled = !cards.length && !started && Boolean(answeredCard || stopped || prior?.settled);
+          // endInteraction removes the pending card before it sets the answer for that same occurrence.
+          current.set(key, { phase, seenCards: isSettled ? [] : [...seenCards, ...newCards], settled: isSettled });
+          if (isSettled) nextSettled.add(agent);
+        }
+      }
+    }
+    // A failed or unsupported read has no row-level evidence. A successful empty tree does.
+    if (tree !== null) previous = current;
+    if (settled.size !== nextSettled.size || [...nextSettled].some((agent) => !settled.has(agent))) settled = nextSettled;
+    return settled;
+  };
+}
+
+/** A parent can inherit Needs you from a step (projection.withSteps). Hide only that inherited request,
+ *  never a parent's own ask, or a rollup whose open steps have not all arrived. */
+export function suppressedStepRollups(todos: Iterable<Todo>, lookup?: SessionLookup) {
+  const steps = new Map<string, Todo[]>();
+  for (const todo of todos) {
+    const parent = todo.part_of;
+    if (!parent || parent === todo.id || todo.id.startsWith("todo_od_") || isClosedTodo(todo)) continue;
+    const children = steps.get(parent) ?? [];
+    children.push(todo);
+    steps.set(parent, children);
+  }
+  const ownRequest = (todo: Todo): boolean => Boolean((todo.view?.line && !todo.view.line.args?.step) ||
+    todo.view?.asks?.some((ask) => !ask.id.startsWith("step:")) || (!todo.view && todo.needs) ||
+    todo.ask_pending || taskAwaitsDecision(todo) || ownerDeliveryApproval(todo) ||
+    reviewState(todo) === "user_check" || WAITS_ON_YOU.has(todoStatus(todo, lookup)));
+
+  // Undefined means an open branch contributes no request; false means an uncovered or uncertain request.
+  function coversSteps(todo: Todo, covered: (step: Todo) => boolean, path: Set<string>): boolean | undefined {
+    const view = todo.view;
+    const children = steps.get(todo.id) ?? [];
+    if (path.has(todo.id)) return false;
+    // The tree can roll up steps while Core describes the parent itself. Keep requests if known open steps are missing.
+    if (view ? children.length !== (view.steps ? view.steps.total - view.steps.done : 0) :
+      todo.child_summary && children.length !== todo.child_summary.open) return false;
+    const projected = new Set<string>();
+    for (const ask of view?.asks ?? []) {
+      if (!ask.id.startsWith("step:")) continue;
+      const step = children.find((child) => ask.id.startsWith(`step:${child.id}/`));
+      if (!step) return false;
+      projected.add(step.id);
+    }
+    path.add(todo.id);
+    let hasRequest = false;
+    for (const child of children) {
+      const descendants = coversSteps(child, covered, path);
+      const phase = hubNeedsYouSection(child);
+      const waits = phase !== false || projected.has(child.id) || taskAwaitsDecision(child) || ownerDeliveryApproval(child);
+      const own = waits && (phase === undefined || ownRequest(child) || descendants !== true);
+      if (descendants === false || (own && !covered(child))) return false;
+      hasRequest ||= own || descendants === true;
+    }
+    path.delete(todo.id);
+    return hasRequest || undefined;
+  }
+
+  return (todo: Todo, covered: (step: Todo) => boolean, treeTask?: DirectionTask): boolean => {
+    // An idle Core parent can carry a request only in the direction tree. Anonymous counts have no such evidence.
+    const treeOnly = !todo.view && todo.phase === "idle" && todo.idle?.reason === "not_started" &&
+      treeTask?.state === "needs_you" && treeTask.id === todo.id;
+    return (treeOnly || hubNeedsYouSection(todo) === true) && !ownRequest(todo) && coversSteps(todo, covered, new Set()) === true;
+  };
+}
+
 function resolveTodoConversationOwner(
   todo: Todo,
   knownIds: ReadonlySet<string>,
@@ -184,6 +318,7 @@ function rootOfActiveTask(id: string, activeIds: ReadonlySet<string>, todosById:
     }
     path.push(parent);
     if (activeIds.has(parent)) root = parent;
+    if (parent.startsWith("todo_od_")) break;
     parent = todosById.get(parent)?.part_of?.trim();
   }
   return root;
@@ -194,6 +329,7 @@ function classifyTask(
   nodeRunning: boolean,
   nodeHasAnyWorkingAgent: boolean,
   ctx: {
+    conversation: string;
     todos: readonly Todo[];
     todosById: ReadonlyMap<string, Todo>;
     openOf: (id: string) => boolean;
@@ -201,6 +337,8 @@ function classifyTask(
     lookup: SessionLookup;
     plans: Record<string, TaskPlan>;
     deferred: Record<string, unknown>;
+    suppressedRollup: boolean;
+    treeAgentRequest: ReturnType<typeof treeTaskAgentRequest>;
     requestsFor: ReturnType<typeof taskRequestRouting>["requestsFor"];
     now: number;
   },
@@ -232,27 +370,35 @@ function classifyTask(
     }
 
     const review = reviewState(todo);
-    const later = Boolean(activeDecisionLater(todo) || deferred[`decision:${todo.manager || ""}:${todo.id}:${todo.supervision?.reviews?.at(-1)?.at || todo.decision_review?.review_at || todo.ask?.asked_at || ""}`]);
-    const userCheck = review === "user_check" && !later && !decisionDismissed(todo);
+    const later = Boolean(activeDecisionLater(todo) || deferred[decisionLaterKey(todo)]);
+    const approvalElsewhere = ownerRequestElsewhere(todo, ctx.conversation);
+    const briefingHeld = heldForBriefing(todo);
+    const ownerRequestHere = !approvalElsewhere && !briefingHeld;
+    const userCheck = ownerRequestHere && review === "user_check" && !later && !decisionDismissed(todo);
     const held = routed.length > 0 && ownAsks.length === 0;
     const supervisedInterrupted = status === "interrupted" && supervised;
     const waits = status === "failed"
       ? bucket === "open" && !supervised
       : WAITS_ON_YOU.has(status) && !supervisedInterrupted && !held;
     const decision = taskAwaitsDecision(todo);
-    const deliveryApproval = heldDelivery(todo)?.unblock === "user";
+    const deliveryApproval = !approvalElsewhere && ownerDeliveryApproval(todo);
     const hiddenDecision = !deliveryApproval && status !== "needs_you" && (decision || userCheck) &&
       (decisionDismissed(todo) || later);
     const hubNeeds = hubNeedsYou(todo, openOf);
+    const quietOwnerDecision = decision && quietOwnerRequestSupervisor(todo) === ctx.conversation && hubNeedsYouSection(todo) === true;
 
     // 1. Needs user attention (highest priority).
-    if (asks.length > 0) {
+    const treeOnlyAgentRequest = (ctx.treeAgentRequest === "live" || (ctx.treeAgentRequest === "recorded" && ownerRequestHere)) && !todo.view &&
+      todo.phase === "idle" && todo.idle?.reason === "not_started";
+    if (treeOnlyAgentRequest || asks.some((ask) => ownerRequestHere || directUserInteraction(ask))) {
       return { phase: "needs_you", userCheck: false };
     }
-    if (!hiddenDecision && (hubNeeds === true || (hubNeeds === undefined && (waits || decision || deliveryApproval)))) {
+    if (deliveryApproval || (ownerRequestHere && !ctx.suppressedRollup && !hiddenDecision &&
+      (hubNeeds === true || quietOwnerDecision || (hubNeeds === undefined && (waits || decision))))) {
       return { phase: "needs_you", userCheck: false };
     }
-    if (treeTask?.state === "needs_you" && !hiddenDecision && hubNeeds !== false) {
+    if (ownerRequestHere && !ctx.suppressedRollup && treeTask?.state === "needs_you" && ctx.treeAgentRequest !== "superseded" &&
+      !hiddenDecision && hubNeeds !== false) {
       // Respect hub tree's needs_you unless live agent requests were already answered locally.
       const hadOnlyAnsweredAgent = active.length > 0 && !decision && !deliveryApproval && !waits && status !== "needs_you";
       if (!hadOnlyAnsweredAgent) {
@@ -334,7 +480,7 @@ function classifyTask(
 
   // Tree-only task (when store.todos does not carry this todo).
   if (!treeTask) return { phase: null, userCheck: false };
-  if (treeTask.state === "needs_you") return { phase: "needs_you", userCheck: false };
+  if (treeTask.state === "needs_you" && ctx.treeAgentRequest !== "superseded") return { phase: "needs_you", userCheck: false };
   if (hasLiveWorkingAgent(undefined, treeTask, lookup)) return { phase: "running", userCheck: false };
   if (hasLiveStartingAgent(undefined, treeTask, lookup)) {
     return { phase: "starting", userCheck: false, detail: t("assistant-tasks.starting_agent") };
@@ -378,8 +524,10 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     ? Object.fromEntries(Object.entries(rawPlans).filter(([, plan]) => owns(plan.manager)))
     : rawPlans;
   const lookup = withInteractionLookup(input.lookup ?? makeSessionLookup([...sessions]), interactions);
+  const directAsks = interactions.filter(directUserInteraction);
 
   const todosById = new Map(todos.map((td) => [td.id, td]));
+  const suppressedRollup = suppressedStepRollups(todos, lookup);
   const openOf = openByView(todos);
   const superseded = supersededFailedStarts(todos, now);
 
@@ -444,6 +592,11 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
   }
 
   for (const todo of todos) {
+    // The direction tree may still place work under the origin after supervision moves.
+    const supervisor = quietOwnerRequestSupervisor(todo);
+    if (supervisor && eligibleIds.has(supervisor)) {
+      pushCandidate(supervisor, { id: todo.id, title: todo.title || "", todo });
+    }
     if (treeTaskOwner.has(todo.id) || secretaryTaskIds.has(todo.id)) continue;
     const owner = resolveTodoConversationOwner(todo, eligibleIds, mainId, backgroundSupervisor);
     if (!owner) continue;
@@ -481,6 +634,14 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     const candidates = tasksByConv.get(convId) ?? [];
     const convTodos = candidates.flatMap((c) => (c.todo ? [c.todo] : []));
     const { requestsFor } = taskRequestRouting(convTodos, interactions, lookup, convId);
+    const directAgents = new Set<string>();
+    const foldedElsewhere = new Set<string>();
+    for (const ix of directAsks) {
+      const ref = agentRef(ix);
+      const home = treeCardAgent(ix, convId);
+      directAgents.add(home);
+      if (home !== ref) foldedElsewhere.add(ref);
+    }
 
     const nodeHasAnyWorkingAgent = Boolean(
       node?.tasks?.some((tk) => hasWorkingTreeAgent(tk.agents)) ||
@@ -494,10 +655,15 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     const nodeRunning = Boolean(node?.running && !allTreeTasksResolvedInTodos) || hasLiveNodeSessionWorking;
 
     const classified: ClassifiedTask[] = [];
+    const requestHidden = (todo: Todo) => ownerRequestElsewhere(todo, convId) || (heldForBriefing(todo) && !ownerDeliveryApproval(todo));
     let userCheckCount = 0;
+    let suppressedTreeNeeds = 0;
 
     for (const cand of candidates) {
+      const treeAgentRequest = treeTaskAgentRequest(cand.treeTask, directAgents, input.settledTreeAgents, foldedElsewhere);
+      const hiddenRollup = !treeAgentRequest && !!cand.todo && suppressedRollup(cand.todo, requestHidden, cand.treeTask);
       const res = classifyTask(cand, nodeRunning, nodeHasAnyWorkingAgent, {
+        conversation: convId,
         todos,
         todosById,
         openOf,
@@ -505,10 +671,14 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
         lookup,
         plans,
         deferred,
+        suppressedRollup: hiddenRollup,
+        treeAgentRequest,
         requestsFor,
         now,
       });
       if (res.userCheck) userCheckCount++;
+      if (res.phase !== "needs_you" && cand.treeTask?.state === "needs_you" &&
+        (treeAgentRequest === "superseded" || hiddenRollup || (cand.todo && requestHidden(cand.todo)))) suppressedTreeNeeds++;
       if (res.phase) {
         classified.push({
           id: cand.id,
@@ -609,16 +779,18 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
     // Reconcile hub aggregate counts when the tree omits task rows (older hubs / compact payloads).
     // Never invent a starting state from bare counts.working when running is false and no tasks/todos confirm startup,
     // because direction_tree counts non-running follow-up tasks under counts.working until they become stuck.
-    if (node && !allTreeTasksResolvedInTodos) {
+    const listedNeeds = node?.tasks?.filter((task) => task.state === "needs_you").length ?? 0;
+    if (node && (!allTreeTasksResolvedInTodos || node.counts.needs_you > listedNeeds)) {
       const standaloneNeeds = (node.sessions ?? []).filter((s) => !taskAgentKeys.has(agentRef(s)) && s.state === "needs_you").length;
-      const hubNeeds = node.counts.needs_you + standaloneNeeds;
+      const hubNeeds = Math.max(0, node.counts.needs_you - suppressedTreeNeeds) + standaloneNeeds;
       if (hubNeeds > needsYou) needsYou = hubNeeds;
       if (!node.tasks?.length && node.running && running === 0 && node.counts.working > 0) {
         running = node.counts.working;
       }
     }
 
-    const userCheck = Math.max(userCheckCount, node?.counts.user_check ?? 0);
+    const deliveryChecks = treeDeliveryChecks(node?.tasks ?? [], todosById);
+    const userCheck = Math.max(userCheckCount, (node?.counts.user_check ?? 0) - deliveryChecks);
 
     // Determine overall phase with strict priority: needs_you > running > starting > idle.
     let phase: ConversationSubtaskPhase = "idle";
@@ -632,10 +804,10 @@ export function computeConversationSubtaskStatuses(input: ConversationSubtaskInp
         ? running + starting
         : 0;
 
-    if (phase === "idle" && userCheck === 0) continue;
+    if (phase === "idle" && userCheck === 0 && !deliveryChecks && !suppressedTreeNeeds) continue;
 
     items.sort((a, b) => PHASE_RANK[a.phase] - PHASE_RANK[b.phase] || a.key.localeCompare(b.key));
-    out.set(convId, { phase, needsYou, running, starting, activeCount, userCheck, items });
+    out.set(convId, { phase, needsYou, running, starting, activeCount, userCheck, items, ...(deliveryChecks > 0 && { deliveryChecks }) });
   }
 
   return out;
@@ -652,7 +824,7 @@ export function mergeLeaderCountsWithSubtasks(
     const running = Boolean(prev?.running || st.running > 0 || st.phase === "running");
     const starting = !running && (st.starting > 0 || st.phase === "starting");
     const needs_you = st.needsYou;
-    const user_check = Math.max(prev?.user_check ?? 0, st.userCheck);
+    const user_check = Math.max((prev?.user_check ?? 0) - (st.deliveryChecks ?? 0), st.userCheck);
     out.set(id, {
       running,
       ...(starting ? { starting: true } : {}),
@@ -674,6 +846,7 @@ export function sameSubtaskStatus(a: ConversationSubtaskStatus | undefined, b: C
     a.starting !== b.starting ||
     a.activeCount !== b.activeCount ||
     a.userCheck !== b.userCheck ||
+    a.deliveryChecks !== b.deliveryChecks ||
     a.items.length !== b.items.length
   ) {
     return false;

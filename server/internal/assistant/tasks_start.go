@@ -620,7 +620,11 @@ func (s *Service) startPlanWithReleaseOptions(ctx context.Context, id string, ed
 			}
 			todo = s.applyPlanTaskDue(ctx, todo, t, time.Now()) // every supervised task has a deadline (plan_due.go)
 		}
-		if err := s.queuePlanTodo(ctx, t); err != nil {
+		queue := s.queuePlanTodo
+		if todo.SomedayUntil != nil {
+			queue = s.takePlanTodo
+		}
+		if err := queue(ctx, t); err != nil {
 			t.Error = err.Error()
 			s.releaseTakenTodo(firstNonEmpty(t.ReuseTodo, t.TodoID))
 			continue
@@ -1372,7 +1376,7 @@ func (s *Service) releaseStoppedAgents(ctx context.Context, id string, stopped [
 		}
 		t.UpdatedAt = now
 	}
-	s.todos.unlockMutated()
+	s.todos.unlockMutated(id)
 	s.todos.writing.Unlock()
 	s.logf("task %s: let go of %d stopped agent(s) for the agent taking it over", id, len(stopped))
 	s.linksChanged(ctx)
@@ -1524,18 +1528,8 @@ func (s *Service) deferBlockedTaskStart(ctx context.Context, t PlanTask, blocked
 	s.replaceTaskQueue(ctx, t, q, policy)
 }
 
-type todoRunStore interface {
-	ReadTodoRun(context.Context, string) (db.TodoRun, error)
-	QueueTodoRun(context.Context, string, bool, *db.TodoRun) (db.TodoRun, error)
-}
-
 func (s *Service) readTodoRun(ctx context.Context, id string) (*db.TodoRun, error) {
-	st, ok := s.store().(todoRunStore)
-	if !ok {
-		return nil, nil
-	}
-	run, err := st.ReadTodoRun(ctx, id)
-	return &run, err
+	return taskapp.ReadTodoRun(ctx, s.store(), id)
 }
 
 func (s *Service) queuePlanTodo(ctx context.Context, t *PlanTask) error {
@@ -1546,16 +1540,21 @@ func (s *Service) queuePlanTodo(ctx context.Context, t *PlanTask) error {
 	return err
 }
 
+// takePlanTodo is queuePlanTodo for a to-do put off to Someday that t's plan, just started, has taken over: it leaves
+// Someday with the same write (db.TakeTodoRun).
+func (s *Service) takePlanTodo(ctx context.Context, t *PlanTask) error {
+	_, err := s.markTodo(ctx, t.TodoID, func(st todoStore) (*db.TodoRow, error) {
+		row, run, err := taskapp.TakeTodoRun(ctx, st, t.TodoID, t.run == nil, t.run)
+		if err == nil {
+			t.run = run
+		}
+		return row, err
+	}, func(r *db.TodoRow) error { r.SomedayUntil = nil; return nil })
+	return err
+}
+
 func (s *Service) queueTodoRun(ctx context.Context, id string, restart bool, expected *db.TodoRun) (*db.TodoRun, error) {
-	st, ok := s.store().(todoRunStore)
-	if !ok {
-		return nil, nil
-	}
-	run, err := st.QueueTodoRun(ctx, id, restart, expected)
-	if err != nil {
-		return nil, err
-	}
-	return &run, nil
+	return taskapp.QueueTodoRun(ctx, s.store(), id, restart, expected)
 }
 
 // runPlanTaskStart is the shared start body; its caller owns the idle reservation through every return path.

@@ -15,7 +15,7 @@ type fakeAuthority struct {
 func (f fakeAuthority) HealthAuthorityState(context.Context) (string, int64, error) {
 	return f.state, f.epoch, f.err
 }
-func (f fakeAuthority) EnableHealthAuthority(context.Context) error      { return nil }
+func (f fakeAuthority) EnableHealthAuthority(context.Context) error       { return nil }
 func (f fakeAuthority) CheckHealthAuthorityStartup(context.Context) error { return nil }
 func (f fakeAuthority) CloseHealthAdmission()                             {}
 

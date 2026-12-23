@@ -93,7 +93,9 @@ block merging. Use the existing trusted verification path and preserve any stric
   preserve required reachability.
 - `scripts/ci/merge_wire_types.py --base <base> --head <head>` and relevant architecture guards, including
   `scripts/ci/merge_assistant_root.py`, Core/Panel no-module-reference checks, and the two-domain contract guard.
-  No new assistant root files/`Service` fields outside explicit verified allowances; no new internal vertical package.
+  Judge assistant root files and `Service` fields by the trusted ratchet's net counts: equal-count component
+  wiring is allowed, while unauthorized net growth, manufactured allowance rows and raised baselines block;
+  no new internal vertical package.
 - The helper's applicable doc, formatting, build/test, and other repository checks; do not replace affected-area
   local verification with a clean mergeability indicator or an empty hosted-check list.
 - Mandatory dedicated runner attestation for automatic Persona merges: the latest exact-head
