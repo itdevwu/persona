@@ -9,7 +9,7 @@
 # Then the hand edits, which the move's commit lists: the component holds no state, so the Service gains no field and
 # feed_wire.go's feedOf(s), a function rather than a Service method so the move adds no method, makes the component
 # on each use; s.zzfeed.X becomes feedOf(s).X, and feed.ExtensionFeed(s, ...) becomes feed.ExtensionFeed(feedOf(s),
-# ...); logicalhistory_wire.go comes back from the commit before the move (its adapter calls the root's
+# ...); the original logical-history shell comes back from the commit before the move (its adapter calls the root's
 # feedHiddenFromExtension); the generated zzfeed_wire.go folds into feed_wire.go, whose adapter
 # answers the narrow Host methods itself (the preparation's root methods feedMachineAllowed, feedTodosHidden,
 # feedSessionTodos, feedLaterTodos, feedRoutineSessions, feedKept and feedTodoOpen go); feed/host.go (the package doc,

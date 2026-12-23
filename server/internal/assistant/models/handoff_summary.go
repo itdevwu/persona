@@ -7,15 +7,13 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
-// handoffSummaryMaxTokens bounds a handoff summary's answer, the model's thinking included.
-const handoffSummaryMaxTokens = 2048
-
-// HandoffSummary asks Information processing's model for a summary of input, a conversation as JSON, in language.
+// HandoffSummary asks Information processing's model, without thinking, for a summary of input, a conversation as JSON,
+// in language. It keeps the default output budget for providers that cannot turn thinking off.
 func (c *Component) HandoffSummary(ctx context.Context, language, input string) (assistantwire.ModelCompleteResult, error) {
 	call, err := CheckModelCall(assistantwire.ModelCompleteParams{System: prompts.RenderSegmentSummary(language),
-		Messages: []assistantwire.ModelMessage{{Role: "user", Content: input}}, MaxTokens: handoffSummaryMaxTokens})
+		Messages: []assistantwire.ModelMessage{{Role: "user", Content: input}}})
 	if err != nil {
 		return assistantwire.ModelCompleteResult{}, err
 	}
-	return c.RunModelCall(ctx, "kb", "conversation handoff", "conversation handoff", call)
+	return c.RunModelCall(ctx, "kb", "conversation handoff", "conversation handoff", call.WithoutThinking())
 }

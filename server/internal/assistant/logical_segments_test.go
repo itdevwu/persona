@@ -1244,7 +1244,7 @@ func TestLogicalProviderScopeUsesTheActualExecutionMachine(t *testing.T) {
 // The zero basis and any basis past the three named ones are no basis: refused before a node is asked.
 func TestLogicalPhysicalCallRefusesAnUnknownBasis(t *testing.T) {
 	for _, basis := range []logicalhistory.PhysicalBasis{0, logicalhistory.PhysicalLeased + 1, 255} {
-		if _, err := (logicalHistoryHost{s: &Service{}}).PhysicalCall(t.Context(), basis, 0, nil, "server", DeviceSessionItems, nil); !errors.Is(err, errNoPhysicalBasis) {
+		if _, err := (&Service{}).logicalHistoryPhysicalCall(t.Context(), basis, 0, nil, "server", DeviceSessionItems, nil); !errors.Is(err, errNoPhysicalBasis) {
 			t.Fatalf("basis %d: %v, want refused", basis, err)
 		}
 	}

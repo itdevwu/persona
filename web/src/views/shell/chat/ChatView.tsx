@@ -991,7 +991,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const blockedRef = useRef<ReadinessGate["blocked"]>(undefined);
   const deliveryModeRef = useRef<FollowUpDeliveryMode>("send");
   const followUpOptionsRef = useRef<FollowUpDeliveryOptions>({
-    assistant: false, interject: false, backgroundEnded: false, heldBackground: false, cardWaits: false,
+    assistant: false, interject: undefined, backgroundEnded: false, heldBackground: false, cardWaits: false,
   });
   const [pending, setPending] = useState<Pending[]>(() => {
     const launch = Object.values(getState().launches).find((l) => l.phase === "ready" && l.machineId === mid && l.session?.session_id === sid);
@@ -4973,7 +4973,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       permissionMode: mainSetup.permission_mode,
     } : undefined);
   const followUpOptions: FollowUpDeliveryOptions = {
-    assistant: isAssistantMode, interject, backgroundEnded: !foreground, heldBackground: waitsForBackground, cardWaits,
+    assistant: isAssistantMode, interject: interjectAvailable ? interject : undefined,
+    backgroundEnded: !foreground, heldBackground: waitsForBackground, cardWaits,
     next: nextOptions, claudeVersion,
   };
   const deliveryMode = followUpDeliveryMode(session, followUpOptions);

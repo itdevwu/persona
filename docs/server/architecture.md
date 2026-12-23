@@ -1702,8 +1702,9 @@ freezes and the rolling-upgrade gates — is recorded in
   `conversation_branches.go` moved with the codemod (`server/scripts/assistant_extract/logicalhistory.map` has the
   replay command; the navigation reads followed later, in their own entry below). Its book (the edit groups a send
   names for a while, and the branches kept in memory without a database) is the component's; the root reaches it
-  through `s.logicalHistory()` (`logicalhistory_wire.go`), which makes it on first use in the `Service`'s own
-  `branches` field, so the move adds no field. Its `Host` names no root type: the hub, the physical devices and the
+  through `s.logicalHistory()` (`logical_calls.go`), which makes it on first use in the `Service`'s own
+  `branches` field, so the move adds no field. `kernel/assembly/logicalhistory.go` supplies its `Host` and
+  `WritePort` adapters, and its two read routes register through `kernel/seam`. Its `Host` names no root type: the hub, the physical devices and the
   logical store come as the `assistant/ports` types, and what it reads of the settings, the task feed and the physical
   calls comes in its own words (whether a conversation is the main one, a read-only physical read, a logical rewind's
   transport, a branch's feed cards presented and the feed kept without a database read as values). The feed's
@@ -1848,8 +1849,8 @@ freezes and the rolling-upgrade gates — is recorded in
   and its two routes. `notifications_log.go` moved by hand, along the names in
   `server/scripts/assistant_extract/notifylog.map`, whose header says why the codemod's rewrite does not fit: the log
   shares the `Service`'s `notifs` book with root code that stays. The book keeps the log's lock and records
-  (`notifylog_wire.go`), and `New` is handed both, because the delivery follow-ups (`push_delivery_followup.go`)
-  and the snapshot's read (`notified_snapshot.go`) take the same lock, the
+  in `push_delivery_followup.go`), and `New` is handed both, because the delivery follow-ups there and the
+  snapshot's read (`notified_snapshot.go`) take the same lock, the
   follow-ups mark records in place, and a test of #19908's lane reads the records; the log's own state (what it read,
   the acknowledged and reopened runs, the early delivery failures and the lock-free view) is the component's, so the
   `Service` gains no field. The root reaches it through `s.notifyLog()`, with its `Host` over `platform.Base` and
@@ -2172,10 +2173,11 @@ freezes and the rolling-upgrade gates — is recorded in
   phone's `phone_notify` schema and the answer a held `phone_notify` gives. `notify_decision_gate.go` moved with the
   codemod (`server/scripts/assistant_extract/notifygate.map` has the replay command and the hand edits). It holds no
   state, so the `Service` gains no field: the root makes it at each use through `s.notifyGate()`
-  (`notifygate_wire.go`, with its `Host` over `platform.Base`). Its `Host` asks in its own words, so no root type is
+  (`push_quiet.go`; `kernel/assembly/notifygate.go` supplies the `Host` over `platform.Base`). Its `Host` asks in
+  its own words, so no root type is
   in its signatures: the task a conversation was opened for rather than the origin book, the main and supervisor
   conversations rather than the settings, and the one book of owner requests that rang (`quotes.go`'s `Quotes`, held by
-  the root's notifications book, `notifylog_wire.go`). A tool about to notify asks a `Reserving` gate: checking a
+  the root's notifications book, `push_delivery_followup.go`). A tool about to notify asks a `Reserving` gate: checking a
   request and holding it is one step, so parallel calls that quote it cannot both ring, and the caller's deferred
   `Release` gives it back unless the notice went out (`Use`).
   `card_layers.go`'s two card sources (its test parses that file by name) and `fleet_push.go`'s `reportLead` are
@@ -2657,7 +2659,8 @@ freezes and the rolling-upgrade gates — is recorded in
   `Clock`, so the `Service` gains no field: the root makes the component at each use on that field through
   `s.attentionMode()`, and every use reads one cache. The root keeps `attention.go` for its side: the alias, the
   accessor, the `Host` adapter, and one-line forwarders that keep `agent_control.go`, `profile.go`,
-  `notifygate_wire.go`, `service.go` and `service_run.go` unchanged; `attentionDefersQuestion` reads the task's origin
+  the notify gate's original root shell, `service.go` and `service_run.go` unchanged; `attentionDefersQuestion`
+  reads the task's origin
   and supervising conversation from the `Todo` and hands the component those two. Its `Host` embeds `platform.Routes`
   and names the store, the log, the profile's report, a conversation's space, the assistant's machine and whether a
   track is known, so `Settings` stays out of it. The root's attention tests run the routes, the profile and

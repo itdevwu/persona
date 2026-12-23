@@ -2,6 +2,7 @@ package assistant
 
 import (
 	"context"
+	"maps"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -46,6 +47,34 @@ func TestCompletedTodoOwnershipDoesNotBecomeActiveWork(t *testing.T) {
 	}
 	if len(report.Quiet) != 1 || report.Quiet[0].SessionID != "history" {
 		t.Fatalf("the existing quiet grace period changed: %+v", report.Quiet)
+	}
+}
+
+// Every writer of a to-do's links or lifecycle shows in the kept cutoffs, also for one closed long ago.
+func TestCutoffsFollowWritersOfALongClosedTodo(t *testing.T) {
+	s, ctx, old := newFleetTestNoStore(t).s, context.Background(), time.Now().Add(-30*24*time.Hour)
+	agents := []TodoAgent{{MachineID: "mac", SessionID: "a"}, {MachineID: "mac", SessionID: "b"}, {MachineID: "mac", SessionID: "c"},
+		{MachineID: "mac", SessionID: "d", Source: "space", Via: spaceKey("mac", "/sp")}}
+	putTodo(s, Todo{ID: "open"})
+	putTodo(s, Todo{ID: "old", DoneAt: &old, Spaces: []TodoSpace{{MachineID: "mac", Space: "/sp"}}, Agents: agents})
+	before := s.supersededCutoffs()
+	for i, write := range []func(){
+		func() { _ = s.linkTodoAgent(ctx, "open", "mac", "a", "", "", "") },
+		func() { _ = s.linkReviewer(ctx, "old", "mac", "r", "", "", "") },
+		func() { _ = s.releaseRoleStageAgent(ctx, "old", agents[1]) },
+		func() { s.rollbackResumeTodo(ctx, "old", "mac", "c") },
+		func() { _, _ = s.linkTodoSpace(ctx, "open", "mac", "/sp") },
+		func() { s.applyTodoRow(ctx, "old", db.TodoRow{ID: "old"}, nil) },
+		func() { s.applyTodoRow(ctx, "old", db.TodoRow{ID: "old", DoneAt: &old}, nil) },
+		func() { _ = s.removeTodo(ctx, "old") },
+	} {
+		write()
+		kept := s.supersededCutoffs()
+		s.todos.touched() // the next read walks the whole book
+		if whole := s.supersededCutoffs(); maps.Equal(before, kept) || !maps.Equal(kept, whole) {
+			t.Errorf("write %d: before %v, kept %v, whole book %v", i, before, kept, whole)
+		}
+		before = kept
 	}
 }
 

@@ -266,7 +266,7 @@ func (s *Service) rollbackResumeTodo(ctx context.Context, todoID, mid, sid strin
 	if key := [2]string{mid, sid}; s.todos.activeBySession[key] == todoID {
 		delete(s.todos.activeBySession, key)
 	}
-	s.todos.unlockMutated()
+	s.todos.unlockMutated(todoID)
 	s.todos.writing.Unlock()
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)

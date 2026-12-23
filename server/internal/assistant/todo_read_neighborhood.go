@@ -28,7 +28,7 @@ func (m todoMembership) remove(key, id string) {
 
 // indexTodoLocked records or removes the indexed facts of a to-do. The book lock is held.
 func (b *todoBook) indexTodoLocked(t *Todo, add bool) {
-	b.gen.Add(1)
+	b.touched(t.ID)
 	index := func(m *todoMembership, key string) {
 		if add {
 			m.add(key, t.ID)

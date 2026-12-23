@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -271,6 +272,37 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 		if ordinaryBlocked != tc.want || hostBlocked != tc.want {
 			t.Fatalf("blocked with card %q and machine %q: ordinary=%v host=%v, want %v", tc.card, tc.machine, ordinaryBlocked, hostBlocked, tc.want)
 		}
+	}
+}
+
+func TestHandoffSummaryDisablesThinking(t *testing.T) {
+	f := newFakeHub()
+	s := newTestService(t, f)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var body struct {
+			Effort    string `json:"reasoning_effort"`
+			MaxTokens int    `json:"max_tokens"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Error(err)
+		}
+		if body.Effort != "none" || body.MaxTokens <= 2048 {
+			t.Errorf("handoff request = %+v, want thinking off and headroom for providers that ignore it", body)
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\ndata: [DONE]\n\n")
+			return
+		}
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"Continue the draft\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	t.Cleanup(srv.Close)
+	f.setHello(func(h *Hello) {
+		cfg := h.Models.AI
+		cfg.API, cfg.BaseURL, cfg.Model, cfg.ReasoningEffort = "chat", srv.URL, "thinking-model", "high"
+		h.Models.KBAI = &cfg
+	})
+	result, err := s.models().HandoffSummary(t.Context(), answerLanguage("en"), "Continue the draft")
+	mustDo(t, err)
+	if result.Text != "Continue the draft" {
+		t.Fatalf("handoff summary = %q, stop reason = %q", result.Text, result.StopReason)
 	}
 }
 

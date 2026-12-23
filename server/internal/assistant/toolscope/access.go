@@ -25,19 +25,37 @@ type ledger interface {
 }
 type directory func(context.Context, string, string, bool, bool) ([]proto.Tool, error)
 
+// boundary resolves what one caller may read from: its space, that space's policy and whether it is a guest. The
+// returned check only compares a source with that answer.
+type boundary func(ctx context.Context, machine, session string) (allows func(source string) bool)
+
 // Access has no cache. A failed ledger read must never fall back to the
 // subagent index, which can outlive a revoked or reassigned task.
+//
+// One operation resolves a caller's boundary at most once, however many sources it checks, and drops the answer when
+// it returns. The answer never reaches another caller or a later operation, so ForCall's verification reads it again.
 type Access struct {
 	provider provider
 	store    ledger
 	list     directory
-	allowed  func(context.Context, string, string, string) bool
+	boundary boundary
 	active   func(context.Context, string, string, string) bool
 }
 
-func New(ext any, store ledger, list directory, allowed, active func(context.Context, string, string, string) bool) Access {
+func New(ext any, store ledger, list directory, boundary boundary, active func(context.Context, string, string, string) bool) Access {
 	p, _ := ext.(provider)
-	return Access{p, store, list, allowed, active}
+	return Access{p, store, list, boundary, active}
+}
+
+// allowed checks sources against machine's session's boundary, resolved at the first source.
+func (a Access) allowed(ctx context.Context, machine, session string) func(source string) bool {
+	var allows func(string) bool
+	return func(source string) bool {
+		if allows == nil {
+			allows = a.boundary(ctx, machine, session)
+		}
+		return allows(source)
+	}
 }
 
 func Bind(r *assistantwire.ResolvedLaunchWire, todo, peer string) {
@@ -89,8 +107,9 @@ func (a Access) live(ctx context.Context, machine, session string, depth int) *a
 			return nil
 		}
 	}
+	allowed := a.allowed(ctx, machine, session)
 	for _, source := range g.Sources {
-		if !a.allowed(ctx, machine, session, source) {
+		if !allowed(source) {
 			return nil
 		}
 	}

@@ -453,7 +453,7 @@ func (s *Service) releaseRoleStageAgent(ctx context.Context, todoID string, expe
 	if s.todos.activeBySession[key] == todoID {
 		delete(s.todos.activeBySession, key)
 	}
-	s.todos.unlockMutated()
+	s.todos.unlockMutated(todoID)
 	s.todos.writing.Unlock()
 	s.linksChanged(ctx)
 	s.todosChanged(ctx)

@@ -1310,7 +1310,9 @@ setting, background capture, network request or runtime logging is added. Omit t
 The primary Assistant screens and model behavior are unchanged.
 
 The token report continues past malformed transcript records. Invalid Claude usage rows are omitted, and unavailable
-Codex counters still appear as unknown. The report covers the records it can read from the selected files.
+Codex counters still appear as unknown. For Codex, fresh input excludes cache reads and any reported cache writes,
+with a minimum of zero. If a rollout omits the write count, the report subtracts reads alone and leaves writes
+and their shares unknown. An invalid write count makes both writes and fresh input unknown.
 
 ```sh
 python3 scripts/diag/assistant_token_report.py --request-breakdown --json scripts/diag/testdata/request_breakdown.jsonl

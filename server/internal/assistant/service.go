@@ -227,8 +227,8 @@ type Service struct {
 	a2aWakes         a2aWakeBook
 	a2aInTurn        inturn.Book[inTurnNote] // reports and chain cards for a conversation's next tool call (a2a_inturn.go)
 	history          durableHistoryRef       // durable conversation history, made on first use (durablehistory_wire.go)
-	notifs           notificationBook
-	branches         logicalHistoryRef // logical history and branches, made on first use (logicalhistory_wire.go)
+	notifs           notificationBook        // the log's lock, records, quotes and delivery follow-ups (push_delivery_followup.go)
+	branches         logicalHistoryRef       // logical history and branches, made on first use (logical_calls.go)
 	// agentDirs keeps each computer's hidden Agent folders (hidden_agent_dirs.go); nil: none.
 	agentDirs AgentDirs
 	// projectReview relays owner input and task events to the configured review session (project_review.go); nil: off.
@@ -705,7 +705,6 @@ func New(o Options) *Service {
 	s.topics().Routes()
 	s.conversationDeleteRoutes()
 	s.logicalSwitchRoutes()
-	s.logicalHistory().Routes()
 	s.machineHandoffRoutes()
 	s.models().ModelPickRoutes()
 	s.models().LastGoodRoutes()  // execution_lastgood.go
@@ -717,8 +716,7 @@ func New(o Options) *Service {
 	s.alwaysRoutes()
 	s.infoAccessRoutes()
 	s.trackRoutes()
-	s.captureRoutes()      // captures/captures.go: quick capture
-	s.notifyLog().Routes() // notifylog/notifications_log.go: unified notification log
+	s.captureRoutes() // captures/captures.go: quick capture
 	s.standingAuthorizationRoutes()
 	s.outboundMessageRoutes()
 	outboundcomposeadapt.RegisterDocBriefRoute(s.handle, s.outboundComposers)
@@ -777,6 +775,8 @@ func New(o Options) *Service {
 	assembly.RegisterConvSwitch(reg, s.convswitch(), s.beginLogicalSwitch)
 	assembly.RegisterAutoFresh(reg, s.autoFresh())
 	assembly.RegisterUndelivered(reg, s.keptMessages())
+	assembly.RegisterNotifyLog(reg, s.notifyLog())
+	assembly.RegisterLogicalHistory(reg, s.logicalHistory())
 	assembly.RegisterOwnerStyle(reg, s.ownerstyle())
 	assembly.RegisterSearchIndex(reg, s.searchIndex())
 	assembly.RegisterUrgentCall(reg, s.urgentcall())

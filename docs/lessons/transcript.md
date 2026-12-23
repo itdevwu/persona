@@ -331,6 +331,9 @@ A view that fetches once per id cannot recover when the store puts the same id b
 
 ## A rollout line is told by its own top-level type (#3159)
 
+- Codex rollouts can include `cache_write_input_tokens` in the last request's usage. Counting those tokens as
+  fresh input inflated the Assistant report. Check the same request against `CodexCounts.Tokens` and distinguish
+  an explicit zero from an omitted count (#39675).
 - Resolve the Codex home once for both diagnostics. Ignoring `CODEX_HOME` counted the wrong profile's versions,
   while joining an empty value with `sessions` counted rollouts under the working directory (#39281).
 - Check every explicit input before scanning transcripts. Silently skipping a missing path made partial token

@@ -1,15 +1,17 @@
 # The logical history component's mappings (internal/assistant/logicalhistory, #7891): a logical conversation's history
 # read across its segments (pages, single items and images, the user-input index, the handoff) and the conversation
 # branches a rewind or an edit leaves (the snapshot before a rewind, the overlay on session.items, the archived items,
-# the branch route). Replay it from server/ on the commit before the move, after the preparation commit that put the
-# root's side in logicalhistory_wire.go (the host lines below name Service methods that exist only there):
+# the branch route). # The later C5 shell removal moved construction and the surviving forwarders to logical_calls.go and the
+# Host/WritePort adapter to kernel/assembly; its two read routes register through kernel/seam.
+Replay it from server/ on the commit before the move, after the preparation commit that put the
+# root's side in the original root shell (the host lines below name Service methods that exist only there):
 #   go run ./scripts/assistant_extract -tests -export-members \
 #     -set logical_history.go,conversation_branches.go \
 #     -state branches -field zzlogicalhistory -to internal/assistant/logicalhistory \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/logicalhistory.map rewrite
 # Then the hand edits, which the move's commit lists: s.zzlogicalhistory.X becomes s.logicalHistory().X
-# (logicalhistory_wire.go makes the component on first use, in the Service's own branches field, so the move adds no
-# field); the generated zzlogicalhistory_wire.go folds into logicalhistory_wire.go, whose adapter answers the narrow
+# (the original root shell makes the component on first use, in the Service's own branches field, so the move adds no
+# field); the generated the generated zz wire file folds into the original root shell, whose adapter answers the narrow
 # Host methods itself (the preparation's root methods historyRefusal, historyMissingTranscript, logicalHandoffJSON,
 # branchIsMain, readOnlyLogicalPhysical, logicalRewindCall, presentBranchFeed, branchCachedFeed and
 # markHistoryDirtyForRewind go) and embeds platform.Routes; service.go names the field's type through the wire file's
@@ -21,7 +23,7 @@
 # platform's fake (logicalhistory/host_test.go); comments that named a root name (two in the moved files, three in
 # histguard/paging.go); and the codemod's rewrites of the files below that keep forwarders are undone.
 #
-# The root forwarders the move keeps in logicalhistory_wire.go, each a follow-up:
+# The root forwarders the move keeps in the original root shell, each a follow-up:
 # - For files #19908's lane owns, which compile unchanged; they go when that lane can name the component:
 #   visibleSegments (supervise_owner_result.go) and physicalHistoryCall (todo_context_snapshot.go).
 # - For the topics component's adapter (topics_wire.go: physicalHistoryCall, logicalHistoryPage, logicalFullItem) and
