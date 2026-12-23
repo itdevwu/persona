@@ -477,12 +477,13 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, onPreviews,
   const previewBase = previewSlot?.kind === "tick" ? previewSlot.tick : undefined;
   const previewBucket = previewSlot?.kind === "bucket" ? previewSlot : undefined;
   // A merged stretch only ever holds ordinary turns (marked, pinned, current and latest turns keep their own marks), so
-  // its card shows the first, the one its dot opens, and the last.
-  const bucketRows = previewBucket ? [...new Set([previewBucket.startIndex, previewBucket.midIndex, previewBucket.endIndex])].map((at) => {
+  // its card shows the first, the one its dot opens, and the last. A scrub keeps its slots while the list may shrink.
+  const bucketRows = previewBucket ? [...new Set([previewBucket.startIndex, previewBucket.midIndex, previewBucket.endIndex])].flatMap((at) => {
+    if (!ticks[at]) return [];
     const read = previewAt?.(at);
     const tick = withInputPreview(ticks[at], read?.excerpt);
     const words = tick.preview || tick.comments?.join(" · ") || "";
-    return { at, tick, read, words, attachments: words ? 0 : tick.attachmentsOnly ?? 0 };
+    return [{ at, tick, read, words, attachments: words ? 0 : tick.attachmentsOnly ?? 0 }];
   }) : [];
   const bucketTarget = previewBucket ? bucketRows.findIndex((row) => row.at === previewBucket.midIndex) : -1;
   const selectedRow = previewBucket && bucketRow?.bucket === previewBucket.id ? bucketRow.row : bucketTarget;
