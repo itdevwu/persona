@@ -79,6 +79,28 @@ struct SettingsV2RegistryTests {
         #expect(Registry.search("  ", for: model).entries.isEmpty)
     }
 
+    @Test func weeklyReviewSearchAndRowsRequireTheCurrentHello() throws {
+        let model = try makeModel()
+        let link = try #require(model.hub)
+        let entry = try #require(SettingsCatalog.entries.first { $0.id == "weekly-review" })
+        func check(_ expected: Bool) {
+            #expect(Registry.entries(in: .general, for: model).contains { $0.id == entry.id } == expected)
+            #expect(Registry.search(entry.title, for: model).entries.contains { $0.id == entry.id } == expected)
+            #expect(SettingsCatalog.search(entry.title, for: model).contains { $0.id == entry.id } == expected)
+            #expect(SettingsCatalog.rows(.advanced, in: .assistant, model).contains { $0.id == entry.id } == expected)
+        }
+        check(false)
+        for flags in [["module.weekly-review"], ["modules", "module.external-review"], ["modules", "module.weekly-review"],
+                      ["modules"], ["modules", "module.external-review", "module.weekly-review"]] {
+            link.received(HubHello(features: flags))
+            check(flags.contains("modules") && flags.contains("module.weekly-review"))
+        }
+        link.live.disconnect()
+        check(false)
+        link.received(HubHello(features: ["modules", "module.weekly-review"]))
+        check(true)
+    }
+
     @Test func modelsSearchAliasesFindOneNativeDestination() throws {
         let model = try makeModel()
         for query in [String(localized: "Models"), "Model Settings", "模型配置"] {

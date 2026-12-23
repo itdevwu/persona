@@ -48,7 +48,7 @@ struct SettingsEntry: Identifiable {
         /// While the hub reports the feature.
         case hubFeature(String)
         /// An opt-in module offered by the current hub hello.
-        case hubModule(String)
+        case hubModule(String, pairedOnly: Bool = false)
         /// While the hub has the extension manager.
         case extensionManager
         /// With a hub paired: not in demo mode.
@@ -80,8 +80,8 @@ struct SettingsEntry: Identifiable {
         switch shown {
         case .always: true
         case .hubFeature(let feature): model.hubFeatures.contains(feature)
-        case .hubModule(let id):
-            HubModules(hello: model.hub?.currentFeatures ?? []).allows(
+        case .hubModule(let id, let pairedOnly):
+            (!pairedOnly || !model.isDemo) && HubModules(hello: model.hub?.currentFeatures ?? []).allows(
                 ModuleDescriptor(id: ModuleID(rawValue: id), hubGated: true, slots: [], requiresLiveHello: true))
         case .extensionManager: model.hubFeatures.hasExtensionFeature("manager")
         case .pairedHub: !model.isDemo

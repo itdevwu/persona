@@ -186,6 +186,7 @@ nonisolated enum WeeklyReviewCallCommand: Equatable, Sendable {
         var last = ""
         while ContinuousClock.now < deadline, !Task.isCancelled, call.phase != .ended {
             try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled, call.canAnswer, call.phase != .ended else { return nil }
             guard let newer = try? await api.items(key, afterSeq: since) else { continue }
             let said = replyText(newer.items)
             if !said.isEmpty, said == last { return String(said.prefix(answerMax)) }

@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Observation
 import os
 import UIKit
 import UserNotifications
@@ -59,7 +60,11 @@ import UserNotifications
     /// open or is too old is reported and ended at once.
     func incoming(_ payload: [AnyHashable: Any], done: @escaping () -> Void) {
         let uuid = UUID()
-        let ring = PushCrypto.notificationInfo(payload).flatMap { UrgentCallRing(info: $0) }
+        // PushKit requires a report even for a stale booking. Use the invalid-ring path:
+        // no title, session, fetch or companion, and settle as soon as the report completes.
+        let ring = PushCrypto.notificationInfo(payload).flatMap { UrgentCallRing(info: $0) }.flatMap { ring in
+            !ring.isReview || AppModel.shared.reviewMeetingCall(in: ring.group) != nil ? ring : nil
+        }
         // "Show Details on Lock Screen" (Settings › Notifications), as the app keeps it for the Live Activity: off (or not
         // read yet), the call and its notification say only that Persona is calling, not what about.
         let details = UserDefaults.standard.bool(forKey: LiveActivityController.detailsKey)
@@ -84,18 +89,41 @@ import UserNotifications
                 calls.settle(uuid, .failed)
                 return
             }
+            guard let current = ringing[uuid], !current.answered else { return }
+            guard admit(current, uuid) else { return }
             await companion(ring, missed: false, details: details)
+            observeRingingReview(uuid)
             try? await Task.sleep(for: Self.ringFor)
             if let r = ringing[uuid], !r.answered { missed(uuid) }
         }
     }
 
+    private func admit(_ r: Ringing, _ uuid: UUID) -> Bool {
+        if r.session.canAnswer { return true }
+        ringing[uuid] = nil
+        removeCompanion(r.ring.id)
+        PersonaCalls.shared.settle(uuid, .remoteEnded)
+        return false
+    }
+
+    private func observeRingingReview(_ uuid: UUID) {
+        guard let r = ringing[uuid], !r.answered else { return }
+        // Some older pushes identify the kind only after prepare() reads the matter.
+        let allowed = withObservationTracking {
+            r.session.canAnswer
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeRingingReview(uuid) }
+        }
+        if !allowed { _ = admit(r, uuid) }
+    }
+
     /// The owner answered (on the call, or by tapping its notification while it rang): `PersonaCalls` on Join.
     func answered(_ uuid: UUID) {
-        guard var r = ringing[uuid], !r.answered else { return }
+        guard var r = ringing[uuid], !r.answered, admit(r, uuid) else { return }
         r.answered = true
         ringing[uuid] = r
         session = r.session
+        r.session.watchReviewGrant()
         removeCompanion(r.ring.id)
         report(r.ring, .answered)
     }
@@ -118,7 +146,7 @@ import UserNotifications
         guard let r = ringing.removeValue(forKey: uuid) else { return }
         PersonaCalls.shared.settle(uuid, .unanswered)
         report(r.ring, .missed)
-        guard !r.ring.isReview else {
+        guard !r.session.isReview else {
             removeCompanion(r.ring.id)
             return
         }
@@ -137,12 +165,14 @@ import UserNotifications
 
     /// The companion notification was tapped: answer the call while it rings, else open its conversation.
     func opened(callID: String, group: String) {
-        if let (uuid, r) = ringing.first(where: { $0.value.ring.id == callID }), !r.answered {
+        if let (uuid, r) = ringing.first(where: { $0.value.ring.id == callID && $0.value.ring.group == group }), !r.answered {
             Task {
+                guard let current = ringing[uuid], !current.answered, admit(current, uuid) else { return }
                 let calls = PersonaCalls.shared
                 if await calls.answer(uuid) { return }
                 // No call to join (the system refused it): the page opens and the call talks all the same, a call to
                 // Persona on hold meanwhile. One the system would not hold stays on, and the conversation opens instead.
+                guard let pending = ringing[uuid], !pending.answered, admit(pending, uuid) else { return }
                 if await calls.answeredHere(uuid) { return }
                 self.openConversation(callID, group: group)
             }
@@ -157,7 +187,9 @@ import UserNotifications
         guard let api = AppModel.shared.api(group) else { return }
         Task {
             guard let info = try? await api.urgentCall(callID), let machine = info.machineID, let conversation = info.conversationID else { return }
-            try? await api.reportUrgentCall(callID, .seen)
+            if info.kind == UrgentCallRing.review, AppModel.shared.reviewMeetingCall(in: group) == nil { return }
+            _ = try? await api.reportUrgentCall(callID, .seen)
+            if info.kind == UrgentCallRing.review, AppModel.shared.reviewMeetingCall(in: group) == nil { return }
             AppModel.shared.open(SessionKey(group: group, machineID: machine, sessionID: conversation))
         }
     }

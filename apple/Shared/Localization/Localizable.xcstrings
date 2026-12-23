@@ -317222,6 +317222,50 @@
         }
       }
     },
+    "External reviews [Integrations Module]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "External reviews"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部レビュー"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外部评审"
+          }
+        }
+      }
+    },
+    "Share a snapshot with reviewers and collect their comments. [Integrations Module]": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Share a snapshot with reviewers and collect their comments."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スナップショットを共有して、レビュアーからコメントを集めます。"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "与评审人分享快照，收集他们的意见。"
+          }
+        }
+      }
+    },
     "Weekly Review [Integrations Module]": {
       "localizations": {
         "en": {

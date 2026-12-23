@@ -141,6 +141,33 @@ struct ModulesTests {
         }
     }
 
+    @Test func weeklyReviewOnlyRunsWithItsOwnLiveGrant() {
+        let descriptor = WeeklyReviewModule().descriptor
+        #expect(descriptor.feature == "module.weekly-review" && descriptor.requiresLiveHello)
+        withDefaults { d in
+            let state = ModuleState(group: "home", defaults: d, isEnabled: { _ in true })
+            let both: Set<String> = ["modules", "module.weekly-review", "module.external-review"]
+            #expect(!state.registry.isActive(descriptor.id))
+            state.heard(both, from: "other", isHub: false, defaults: d)
+            #expect(!state.registry.isActive(descriptor.id))
+            for (flags, on) in [(["modules"], false), (["modules", "module.external-review"], false),
+                                (["modules", "module.weekly-review"], true), (Array(both), true),
+                                ([], false), (Array(both), true), (["module.weekly-review"], false),
+                                (["file_upload"], false), (Array(both), true), (["modules"], false)] {
+                state.heard(Set(flags), from: "home", isHub: true, defaults: d)
+                #expect(state.registry.isActive(descriptor.id) == on)
+                #expect((state.registry.capability((any ReviewMeetingCall).self) != nil) == on)
+                #expect(state.registry.settingsEntry(id: WeeklyReviewModule.page) != nil, "History still has a destination")
+                if !flags.isEmpty && !flags.contains("modules") { #expect(state.registry.isActive("voice")) }
+                if on {
+                    let cold = ModuleState(group: "home", defaults: d, isEnabled: { _ in true })
+                    #expect(!cold.registry.isActive(descriptor.id))
+                    #expect(cold.registry.capability((any ReviewMeetingCall).self) == nil)
+                }
+            }
+        }
+    }
+
     @Test func healthFollowsItsHubFlag() {
         #expect(HealthModule().descriptor.feature == "module.health")
         withDefaults { d in

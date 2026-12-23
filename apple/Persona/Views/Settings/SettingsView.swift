@@ -136,6 +136,9 @@ struct SettingsView: View {
         .themedPage()
         .modifier(SettingsSearchable(text: $search, prompt: String(localized: "Search Settings")))
         .onChange(of: search) { searchResults = SettingsCatalog.search(search, for: model) }
+        .onChange(of: [model.hubFeatures, model.hub?.currentFeatures ?? []]) {
+            if !search.isEmpty { searchResults = SettingsCatalog.search(search, for: model) }
+        }
     }
 
     // MARK: Settings home's rows: the registry's core entries only (#13395, `SettingsRegistryTests`)

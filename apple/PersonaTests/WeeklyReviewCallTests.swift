@@ -84,6 +84,52 @@ struct WeeklyReviewCallTests {
         #expect(voice.said.last == String(localized: "Okay, we'll stop here. The review stays in Settings › Weekly Review. Goodbye."))
     }
 
+    @Test func aDisabledReviewNeverFallsBackToUrgentVoice() async {
+        for fromRing in [true, false] {
+            let voice = Scripted([])
+            var ring = Self.ring
+            if !fromRing { ring.kind = "" }
+            let session = UrgentCallSession(ring: ring, voice: voice, info: Self.matter, reviewCall: { nil }) { _ in }
+            #expect(!session.canAnswer)
+            await Self.run(session)
+            #expect(session.phase == .ended && voice.said.isEmpty && session.lines.isEmpty)
+        }
+    }
+
+    @Observable final class Grant { var active = true }
+
+    @Test func losingTheGrantWhileWaitingForAudioEndsTheCall() async {
+        let grant = Grant()
+        let walker = TestWalker(review: Self.review) { _, _ in nil }
+        let voice = Scripted([])
+        var ends = 0
+        let session = UrgentCallSession(ring: Self.ring, voice: voice, info: Self.matter,
+                                        reviewCall: { grant.active ? walker : nil }) { _ in ends += 1 }
+        session.watchReviewGrant()
+        grant.active = false
+        await Self.waitUntil { session.phase == .ended }
+        session.start()
+        #expect(ends == 1 && voice.said.isEmpty)
+    }
+
+    @Test func losingTheGrantEndsASuspendedWalkOnce() async {
+        let grant = Grant()
+        let walker = TestWalker(review: Self.review) { _, _ in nil }
+        let voice = Held()
+        var ends = 0
+        let session = UrgentCallSession(ring: Self.ring, voice: voice, info: Self.matter,
+                                        reviewCall: { grant.active ? walker : nil }) { _ in ends += 1 }
+        session.start()
+        await Self.waitUntil { voice.said.count == 1 }
+        grant.active = false
+        await Self.waitUntil { session.phase == .ended }
+        #expect(session.phase == .ended && voice.stops > 0)
+        grant.active = true
+        session.start()
+        session.hangUp()
+        #expect(ends == 1 && voice.said.count == 1)
+    }
+
     @Test func aReviewNotReadTalksAsAnUrgentCall() async {
         let voice = Scripted(["挂断"])
         let walker = TestWalker(review: nil) { _, _ in nil }

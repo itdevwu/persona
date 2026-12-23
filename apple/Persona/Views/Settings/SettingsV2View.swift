@@ -91,7 +91,7 @@ struct SettingsV2Home: View {
         .onChange(of: search, initial: true) {
             searchResults = SettingsV2Registry.search(search, for: model)
         }
-        .onChange(of: model.hubFeatures) {
+        .onChange(of: [model.hubFeatures, model.hub?.currentFeatures ?? []]) {
             if !trimmedSearch.isEmpty {
                 searchResults = SettingsV2Registry.search(search, for: model)
             }

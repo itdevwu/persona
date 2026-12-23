@@ -9,9 +9,15 @@ import SwiftUI
 struct WeeklyReviewModule: PersonaModule {
     typealias Host = PersonaHostApp
 
-    let descriptor = ModuleDescriptor(id: "weekly-review", hubGated: true, slots: [.settings, .launchHooks, .deepLinks, .capabilities], keepsHistory: true)
+    let descriptor = ModuleDescriptor(id: "weekly-review", hubGated: true, slots: [.settings, .launchHooks, .deepLinks, .capabilities],
+                                      keepsHistory: true, requiresLiveHello: true)
 
-    static var isActive: Bool { Modules.registry.isActive("weekly-review") }
+    static var isActive: Bool { isActive(in: .shared) }
+
+    static func isActive(in model: AppModel) -> Bool {
+        guard let hub = model.hub, !hub.isDemo else { return false }
+        return Modules.registry.isActive("weekly-review") && Modules.registry.hub == HubModules(hello: hub.currentFeatures)
+    }
 
     /// Built into every build that compiles the module (apple/modules.yml).
     var isAvailable: Bool { true }
@@ -27,7 +33,7 @@ struct WeeklyReviewModule: PersonaModule {
                                                     symbol: Theme.Icon.slides, group: .assistant,
                                                     page: .module(WeeklyReviewModule.page),
                                                     aliases: String(localized: "settings.search.weekly_review"),
-                                                    shown: .pairedHub)) {
+                                                    shown: .hubModule(WeeklyReviewModule.page, pairedOnly: true))) {
             WeeklyReviewSettingsView()
         }
     }

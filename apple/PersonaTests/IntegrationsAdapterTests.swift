@@ -415,7 +415,7 @@ struct IntegrationsAdapterTests {
         #expect(older.capabilitiesCatalogV1 == nil)
     }
 
-    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesAll22Modules() throws {
+    @Test func capabilitiesPresentationFiltersFoldsHandlesUnknownsAndPreservesKnownModules() throws {
         let repoRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // PersonaTests
             .deletingLastPathComponent() // apple
@@ -484,22 +484,40 @@ struct IntegrationsAdapterTests {
         #expect(IntegrationsPresentation.areContributionsInactive(for: offItem) == true)
         #expect(IntegrationsPresentation.areContributionsInactive(for: extItem) == false)
 
-        // All 22 built-in server modules have localized plain-language title and description.
-        let all22 = [
-            "briefing", "cache-monitor", "computer-use", "engines-extra", "execution-pools", "github",
+        // All known built-in server modules have localized plain-language title and description.
+        let knownModules = [
+            "briefing", "cache-monitor", "computer-use", "engines-extra", "execution-pools", "external-review", "github",
             "health", "imessage", "knowledge-history", "lark", "mail", "office",
             "personal-todos", "phone-extra", "recording", "screen-share", "second-opinion",
             "task-workspace", "voice", "volc", "web-publishing", "weekly-review",
         ]
-        for id in all22 {
+        for id in knownModules {
             let copy = try #require(IntegrationsPresentation.builtinModuleCopy(for: id), "Missing copy for \(id)")
             #expect(!copy.title.isEmpty)
             #expect(!copy.description.isEmpty)
         }
     }
 
+    @Test func externalReviewsUseTheirCatalogGroupNotPublishedPages() throws {
+        let category = IntegrationCategoryID("apps")
+        let manager = CapabilityManagerID("assistant")
+        let ref = CapabilityRef(manager: manager, kind: .builtinModule, id: CapabilityResourceID("external-review"))
+        let item = CapabilityCatalogItem(ref: ref, name: "external-review", origin: .builtinModule,
+                                         categories: [category], tier: .advanced, availability: .init(state: .moduleOff))
+        let copy = try #require(IntegrationsPresentation.builtinModuleCopy(for: "external-review"))
+        #expect(IntegrationsPresentation.displayTitle(for: item) == copy.title)
+        #expect(IntegrationsPresentation.displayDescription(for: item) == copy.description)
+        #expect(IntegrationsPresentation.symbol(for: item) == Theme.Icon.reviewChanges)
+        let catalog = CapabilityCatalog(categories: [], items: [item], total: 1)
+        let result = IntegrationsPresentation.filteredCapabilities(from: catalog, source: .builtin, category: category, query: copy.title)
+        #expect(result.primary.map(\.ref) == [ref])
+        #expect(IntegrationsPresentation.owningPage(for: ref, manager: nil) == nil)
+        let web = CapabilityRef(manager: manager, kind: .builtinModule, id: CapabilityResourceID("web-publishing"))
+        #expect(IntegrationsPresentation.owningPage(for: web, manager: nil) == .publishedPages)
+    }
+
     @Test func savedOptInDoesNotChangeRunningContributionsUntilRestart() {
-        for id in ["recording", "health"] {
+        for id in ["recording", "health", "weekly-review", "external-review"] {
             for loaded in [false, true] {
                 let item = CapabilityCatalogItem(
                     ref: CapabilityRef(manager: CapabilityManagerID("assistant"), kind: .builtinModule, id: CapabilityResourceID(id)),

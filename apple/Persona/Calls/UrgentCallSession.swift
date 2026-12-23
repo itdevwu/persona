@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Observation
 import os
 
 /// One answered urgent call (docs/assistant/urgent-call.md "Flow"), one turn at a time: Persona says what happened and
@@ -52,6 +53,7 @@ import os
     @ObservationIgnored private let resolve: @MainActor (Interaction, Resolution) async -> Void
     /// Who walks a review meeting's call: the weekly-review module, when it is active.
     @ObservationIgnored private let reviewCall: @MainActor () -> (any ReviewMeetingCall)?
+    @ObservationIgnored private var watchingGrant = false
     @ObservationIgnored private var run: Task<Void, Never>?
     /// Ends the call when its time is up (`timeUp`).
     @ObservationIgnored private var clock: Task<Void, Never>?
@@ -68,12 +70,12 @@ import os
     /// `card` and `info`: the call's card and matter when they are known already (the tests); else `prepare` reads them.
     init(ring: UrgentCallRing, voice: any UrgentCallSpeech = UrgentCallVoice(), card: Interaction? = nil, info: UrgentCallInfo? = nil,
          resolve: @escaping @MainActor (Interaction, Resolution) async -> Void = { await AppModel.shared.resolve($0, $1) },
-         reviewCall: @escaping @MainActor () -> (any ReviewMeetingCall)? = { AppModel.shared.reviewMeetingCall },
+         reviewCall: (@MainActor () -> (any ReviewMeetingCall)?)? = nil,
          ended: @escaping @MainActor (UrgentCallSession) -> Void) {
         self.ring = ring
         self.voice = voice
         self.info = info
-        self.reviewCall = reviewCall
+        self.reviewCall = reviewCall ?? { AppModel.shared.reviewMeetingCall(in: ring.group) }
         // A card its task's supervisor holds is the supervisor's, not the user's (`Interaction.supervisorHeld`).
         self.card = card.flatMap { $0.answerableHere ? $0 : nil }
         self.resolve = resolve
@@ -82,6 +84,23 @@ import os
 
     /// A weekly review meeting's call (#19127): the ring says so, or the call as the manager answers it.
     var isReview: Bool { ring.isReview || info?.kind == UrgentCallRing.review }
+
+    var canAnswer: Bool { !isReview || reviewCall() != nil }
+
+    /// Stop even while the walker is suspended in audio, on hold or waiting for a reply.
+    func watchReviewGrant() {
+        guard !watchingGrant, phase != .ended else { return }
+        watchingGrant = true
+        let allowed = withObservationTracking {
+            canAnswer
+        } onChange: { [weak self] in
+            Task { @MainActor in
+                self?.watchingGrant = false
+                self?.watchReviewGrant()
+            }
+        }
+        if !allowed { hangUp() }
+    }
 
     /// The call's conversation, once the matter is read.
     var conversation: SessionKey? {
@@ -97,7 +116,7 @@ import os
 
     /// Reads the matter while the phone still rings, so it is there when the owner answers.
     func prepare() async {
-        guard info == nil, let api else { return }
+        guard canAnswer, info == nil, let api else { return }
         do {
             info = try await api.urgentCall(ring.id)
             card = currentCard()
@@ -108,7 +127,9 @@ import os
 
     /// The call's audio is on (the owner answered): the conversation starts.
     func start() {
-        guard run == nil else { return }
+        guard run == nil, phase != .ended else { return }
+        watchReviewGrant()
+        guard phase != .ended, canAnswer else { hangUp(); return }
         answeredAt = .now
         tapOnly = !voice.canHear
         run = Task { await talk() }
@@ -220,13 +241,16 @@ import os
 
     private func talk() async {
         await prepare()
+        guard !Task.isCancelled, phase != .ended else { return }
+        guard canAnswer else { hangUp(); return }
         startClock()
-        // A review meeting's call walks the review; one the module cannot (no module, the review not read) talks on.
+        // A read failure can still fall back to voice, but only while the grant remains live.
         if isReview, let review = info?.review, !review.isEmpty, let walker = reviewCall(), await walker.walk(review, on: self) {
             if !Task.isCancelled { hangUp() }
             return
         }
         guard !Task.isCancelled else { return }
+        guard canAnswer else { hangUp(); return }
         await say(introduction())
         var silences = 0
         for _ in 0..<12 where !Task.isCancelled && phase != .ended {
@@ -327,7 +351,7 @@ import os
     /// Sends the owner's words to the call's conversation, as their message; true once it took them.
     @discardableResult
     func tell(_ text: String) async -> Bool {
-        guard let key = conversation, !text.isEmpty else { return false }
+        guard canAnswer, phase != .ended, !Task.isCancelled, let key = conversation, !text.isEmpty else { return false }
         guard await AppModel.shared.send(key, text: text, haptic: false) else { return false }
         outcome = outcome ?? text
         return true

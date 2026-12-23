@@ -313,7 +313,7 @@ private struct UrgentCallPage: View {
     let session: UrgentCallSession
 
     var body: some View {
-        if session.isReview, let page = AppModel.shared.reviewMeetingCall?.page(session) {
+        if session.isReview, let page = AppModel.shared.reviewMeetingCall(in: session.ring.group)?.page(session) {
             page
         } else {
             UrgentCallView(session: session)
