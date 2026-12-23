@@ -70,6 +70,8 @@ struct SkillPicksTests {
         #expect(ContextRef.noticeTitle(long).count == ContextRef.noticeTitleLimit)
         #expect(ContextRef.noticeTitle(long).hasSuffix("…"))
         #expect(ContextRef.noticeTitle("  短任务  ") == "短任务")
+        // A cut that ends on a space leaves none before the "…".
+        #expect(ContextRef.noticeTitle("Agent task 10: move settings sync to the new store") == "Agent task 10:…")
         #expect(!ContextRef.carriesSkill(ContextRef.message([ContextRef(kind: "context", title: "Note", url: "", text: "Words")], body: "Go")))
     }
 

@@ -260,6 +260,8 @@ final class TaskMentionMenuTests: XCTestCase {
             throw XCTSkip("this mock hub has no skills: start it with MOCK_SKILL_CATALOG=1 as well")
         }
         let app = launch()
+        // A dark launch changes the app's icon: SpringBoard's alert about it sits over Send and would take the tap.
+        acceptIconAlert()
         let field = openList(app)
         // Picks and words stay with the conversation across launches: take them off however this test ends.
         addTeardownBlock { @MainActor [self] in
