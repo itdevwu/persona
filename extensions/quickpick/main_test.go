@@ -546,7 +546,7 @@ func TestProtocolConnectorEventsAndDeclarativeUI(t *testing.T) {
 	if err := h.Call("ui.action", wire.UIParams{
 		Contribution: "quickpick",
 		Locale:       "zh-Hans",
-		Action:       actDefer + pending[0].ID.String(),
+		Action:       actDefer + choiceRef(pending[0]),
 		Values:       map[string]string{"note": "改成下午 4 点"},
 	}, &actRes); err != nil || actRes.View == nil {
 		t.Fatalf("ui.action defer: %+v %v", actRes, err)

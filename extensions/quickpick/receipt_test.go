@@ -73,7 +73,7 @@ func TestChoiceOnlyUIAndHistory(t *testing.T) {
 			if v.Sections[0].Items[1].Text != tr(lang, txRecordOnly) {
 				t.Fatal("missing record-only notice")
 			}
-			result, err := a.actPage(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: locale, Action: actApprove + p.ID.String()}})
+			result, err := a.actPage(t.Context(), &ext.UIRequest{UIParams: wire.UIParams{Locale: locale, Action: actApprove + choiceRef(p)}})
 			if err != nil || result.Toast != tr(lang, txRecorded) {
 				t.Fatalf("approval: %+v %v", result, err)
 			}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -194,13 +195,13 @@ func (a *app) deckSections(lang Lang, pending []Proposal, showEvidence bool) []w
 				{
 					Type:   wire.ComponentButton,
 					Title:  tr(lang, txBtnDefer),
-					Action: &wire.Action{ID: actDefer + top.ID.String(), Submit: true},
+					Action: &wire.Action{ID: actDefer + choiceRef(top), Submit: true},
 				},
 				{
 					Type:   wire.ComponentButton,
 					Title:  tr(lang, txBtnReject),
 					Style:  "destructive",
-					Action: &wire.Action{ID: actReject + top.ID.String()},
+					Action: &wire.Action{ID: actReject + choiceRef(top)},
 				},
 			},
 		},
@@ -231,7 +232,7 @@ func (a *app) approvalButton(lang Lang, p Proposal, prefix string, label textKey
 	if a.executor.runner == nil {
 		label, confirm = txRecord, txRecordConfirm
 	}
-	action := &wire.Action{ID: prefix + p.ID.String()}
+	action := &wire.Action{ID: prefix + choiceRef(p)}
 	if p.RiskLevel == RiskMedium {
 		action.Confirm = tr(lang, confirm)
 	}
@@ -389,53 +390,33 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 		a.proposer.SeedSampleBatch(ctx)
 		toast = tr(lang, txToastSeeded)
 	case strings.HasPrefix(r.Action, actApprove):
-		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actApprove))
+		done, err := a.choose(r.Action, actApprove, DecisionApprove, "", approved)
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-		}
-		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionApprove, did, ""); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+			return nil, err
 		}
 		st.ShowEvidence = false
-		toast = tr(lang, approved)
+		toast = tr(lang, done)
 	case strings.HasPrefix(r.Action, actApproveDefer):
-		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actApproveDefer))
+		done, err := a.choose(r.Action, actApproveDefer, DecisionApprove, "", approved)
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-		}
-		p, err := a.store.Get(id)
-		if err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
-		}
-		did := DecisionID(fmt.Sprintf("ui_defer_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionApprove, did, p.Note); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+			return nil, err
 		}
 		st.Tab = "deck"
-		toast = tr(lang, approved)
+		toast = tr(lang, done)
 	case strings.HasPrefix(r.Action, actReject):
-		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actReject))
+		done, err := a.choose(r.Action, actReject, DecisionReject, "", txToastRejected)
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-		}
-		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionReject, did, ""); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+			return nil, err
 		}
 		st.ShowEvidence = false
-		toast = tr(lang, txToastRejected)
+		toast = tr(lang, done)
 	case strings.HasPrefix(r.Action, actDefer):
-		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actDefer))
+		done, err := a.choose(r.Action, actDefer, DecisionDefer, r.Values["note"], txToastDeferred)
 		if err != nil {
-			return nil, &ext.Error{Code: "invalid", Message: err.Error()}
-		}
-		did := DecisionID(fmt.Sprintf("ui_%s_%d", id, a.now().UnixNano()))
-		if _, err := a.executor.Decide(id, DecisionDefer, did, r.Values["note"]); err != nil {
-			return nil, &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+			return nil, err
 		}
 		st.ShowEvidence = false
-		toast = tr(lang, txToastDeferred)
+		toast = tr(lang, done)
 	case strings.HasPrefix(r.Action, actUndo):
 		id, err := ParseProposalID(strings.TrimPrefix(r.Action, actUndo))
 		if err != nil {
@@ -467,6 +448,45 @@ func (a *app) actPage(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult
 		return nil, err
 	}
 	return &wire.ActionResult{View: v, Toast: toast}, nil
+}
+
+// choiceRef binds a button to the card and to the choice offered when it was drawn.
+func choiceRef(p Proposal) string {
+	return p.ID.String() + ":" + p.NextDecisionID.String()
+}
+
+// choose applies the choice a button was drawn with and returns the message to
+// show. An outdated button changes nothing: the page is redrawn instead.
+func (a *app) choose(action, prefix string, decision Decision, note string, done textKey) (textKey, error) {
+	rawID, rawDecisionID, _ := strings.Cut(strings.TrimPrefix(action, prefix), ":")
+	id, err := ParseProposalID(rawID)
+	if err != nil {
+		return "", &ext.Error{Code: "invalid", Message: err.Error()}
+	}
+	decisionID := DecisionID(rawDecisionID)
+	if !decisionID.issued() {
+		// Drawn by an older version, before buttons carried a key.
+		return txToastStale, nil
+	}
+	if prefix == actApproveDefer {
+		p, err := a.store.Get(id)
+		if err != nil {
+			return "", &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+		}
+		note = p.Note
+	}
+	res, err := a.executor.Decide(id, decision, decisionID, note)
+	switch {
+	case err == nil && res.Proposal.Status == StatusExpired:
+		// The saved approval expired before its undo window closed.
+		return txToastStale, nil
+	case err == nil:
+		return done, nil
+	case errors.Is(err, ErrStaleChoice), errors.Is(err, ErrInvalidTransition), errors.Is(err, ErrExpired):
+		return txToastStale, nil
+	default:
+		return "", &ext.Error{Code: mapErrorCode(err), Message: err.Error()}
+	}
 }
 
 func badgeIfPositive(n int) string {

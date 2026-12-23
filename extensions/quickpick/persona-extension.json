@@ -2,7 +2,7 @@
   "manifest_version": 1,
   "id": "quickpick",
   "name": "Quick Pick",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "icon": "assets/icon.png",
   "description": "Proactive quick-decision deck initiated by Persona with minimal three-way actions (approve with undo window, skip, or defer to chat) and adaptive taste calibration.",
   "publisher": "nwverse",

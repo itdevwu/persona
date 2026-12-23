@@ -105,6 +105,13 @@ func OpenStore(dir string, cfg Config, now func() time.Time) (*Store, error) {
 			default:
 				continue
 			}
+		case StatusPending, StatusDeferred:
+			// Cards saved by an older version have no issued key.
+			if p.NextDecisionID == "" {
+				p.renewChoice()
+				changed = true
+			}
+			continue
 		default:
 			continue
 		}
@@ -250,6 +257,7 @@ func (s *Store) expireLocked(now time.Time) bool {
 		p := &s.proposals[i]
 		if (p.Status == StatusPending || p.Status == StatusUndoWait) && p.ExpiresAt != nil && !p.ExpiresAt.After(now) {
 			p.Status = StatusExpired
+			p.renewChoice()
 			p.UndoUntil = nil
 			p.UpdatedAt = now
 			changed = true
@@ -302,6 +310,7 @@ func (s *Store) AddProposal(in ProposeInput) (Proposal, error) {
 		UpdatedAt:     now,
 		ExpiresAt:     in.ExpiresAt,
 	}
+	p.renewChoice()
 	if p.ExecSpec.Params != nil {
 		p.ExecSpec.Params = append([]ExecParam(nil), p.ExecSpec.Params...)
 	}
@@ -360,6 +369,7 @@ func (s *Store) evictExcessPendingLocked(now time.Time) {
 	})
 	for _, idx := range pendingIdx[s.cfg.MaxPending:] {
 		s.proposals[idx].Status = StatusExpired
+		s.proposals[idx].renewChoice()
 		s.proposals[idx].UpdatedAt = now
 	}
 }
@@ -559,6 +569,10 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 	if p.Status == StatusExpired {
 		return DecideResult{}, ErrExpired
 	}
+	// An issued key from an earlier view of this card must not decide it now.
+	if decisionID.issued() && decisionID != p.NextDecisionID {
+		return DecideResult{}, ErrStaleChoice
+	}
 	// Allow approving a previously deferred card (after follow-up note), or deciding a pending card.
 	if p.Status != StatusPending && !(p.Status == StatusDeferred && decision == DecisionApprove) {
 		return DecideResult{}, fmt.Errorf("%w: cannot apply %s from %s", ErrInvalidTransition, decision, p.Status)
@@ -607,6 +621,7 @@ func (s *Store) ApplyDecision(id ProposalID, decision Decision, decisionID Decis
 		rec.Deferred++
 		p.Status = StatusDeferred
 	}
+	p.renewChoice()
 
 	rec.RecomputeWeight()
 	oldTaste := s.taste[p.Category]
@@ -673,6 +688,7 @@ func (s *Store) Undo(id ProposalID) (Proposal, error) {
 	}
 	rec.RecomputeWeight()
 	p.Status = StatusPending
+	p.renewChoice()
 	p.Decision = ""
 	// Retain the last key privately to refuse a delayed retry after cancellation.
 	p.UndoUntil = nil
@@ -714,6 +730,7 @@ func (s *Store) Requeue(id ProposalID) (Proposal, error) {
 	}
 	before := *p
 	p.Status = StatusPending
+	p.renewChoice()
 	p.Decision = ""
 	// Retain the last key privately to refuse a delayed retry after cancellation.
 	p.UndoUntil = nil

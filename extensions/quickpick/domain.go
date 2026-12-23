@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ var (
 	ErrDeckFull          = errors.New("quickpick deck is full with higher-priority proposals")
 	ErrExpired           = errors.New("proposal has expired")
 	ErrInvalidTransition = errors.New("invalid proposal state transition")
+	ErrStaleChoice       = errors.New("the proposal changed after this choice was offered")
 	ErrAlreadyExecuting  = errors.New("the undo window has closed")
 	ErrValidation        = errors.New("invalid proposal payload")
 )
@@ -42,8 +44,17 @@ func ParseProposalID(raw string) (ProposalID, error) {
 
 func (id ProposalID) String() string { return string(id) }
 
-// DecisionID is a client-supplied idempotency key for a decision.
+// DecisionID is the idempotency key of a decision. The store issues one with
+// each choice it offers. The HTTP API also accepts a caller's own key.
 type DecisionID string
+
+// issuedPrefix is reserved for keys issued by the store. Such a key is valid
+// only for the choice it was issued with.
+const issuedPrefix = "qpd_"
+
+func issueDecisionID() DecisionID { return DecisionID(issuedPrefix + rand.Text()) }
+
+func (id DecisionID) issued() bool { return strings.HasPrefix(string(id), issuedPrefix) }
 
 func ParseDecisionID(raw string) (DecisionID, error) {
 	s := strings.TrimSpace(raw)
@@ -241,14 +252,25 @@ type Proposal struct {
 	Status        ProposalStatus `json:"status"`
 	Decision      Decision       `json:"decision,omitempty"`
 	DecisionID    DecisionID     `json:"decision_id,omitempty"`
-	Note          string         `json:"note,omitempty"`
-	ResultSummary string         `json:"result_summary,omitempty"`
-	ErrorMessage  string         `json:"error_message,omitempty"`
-	CreatedAt     time.Time      `json:"created_at"`
-	UpdatedAt     time.Time      `json:"updated_at"`
-	ExpiresAt     *time.Time     `json:"expires_at,omitempty"`
-	UndoUntil     *time.Time     `json:"undo_until,omitempty"`
-	PriorTaste    *TasteSnapshot `json:"prior_taste,omitempty"`
+	// NextDecisionID identifies the choice currently offered on an open card.
+	NextDecisionID DecisionID     `json:"next_decision_id,omitempty"`
+	Note           string         `json:"note,omitempty"`
+	ResultSummary  string         `json:"result_summary,omitempty"`
+	ErrorMessage   string         `json:"error_message,omitempty"`
+	CreatedAt      time.Time      `json:"created_at"`
+	UpdatedAt      time.Time      `json:"updated_at"`
+	ExpiresAt      *time.Time     `json:"expires_at,omitempty"`
+	UndoUntil      *time.Time     `json:"undo_until,omitempty"`
+	PriorTaste     *TasteSnapshot `json:"prior_taste,omitempty"`
+}
+
+// renewChoice issues a new key when a card opens for a decision and clears it
+// when the card closes. Call it after every change to or from an open status.
+func (p *Proposal) renewChoice() {
+	p.NextDecisionID = ""
+	if p.Status == StatusPending || p.Status == StatusDeferred {
+		p.NextDecisionID = issueDecisionID()
+	}
 }
 
 func (p Proposal) Clone() Proposal {
