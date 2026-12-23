@@ -613,32 +613,88 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 }
 
 func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
-	conv := &db.LogicalConversation{
-		MachineID: "m1",
-		SessionID: "claude-main",
-		Epoch:     1,
-		Segments: []logwire.Segment{{
-			ID: "seg-1", MachineID: "m1", SessionID: "claude-main",
-			State: "active", Engine: "claude", Launcher: "claude",
-		}},
+	runParsed := func(t *testing.T, lines ...string) (sent int, state string) {
+		t.Helper()
+		conv := &db.LogicalConversation{
+			MachineID: "m1",
+			SessionID: "claude-main",
+			Epoch:     1,
+			Segments: []logwire.Segment{{
+				ID: "seg-1", MachineID: "m1", SessionID: "claude-main",
+				State: "active", Engine: "claude", Launcher: "claude",
+			}},
+		}
+		store := newFakeTurnStore(conv)
+		host := &fakeTurnHost{
+			store:     store,
+			execution: proto.AssistantExecution{State: proto.ExecutionStopped},
+		}
+		comp := New(host)
+		const ownerText = "please continue"
+		comp.RecordOwner(context.Background(), "m1", "claude-main", "msg-1", ownerText, nil)
+		items := []proto.Item{{ID: "u1#0", Seq: 1, Role: "user", Kind: proto.KindText, ClientMsgID: "msg-1", Text: ownerText}}
+		var meta transcript.Meta
+		for i, line := range lines {
+			items = append(items, transcript.ParseLine(i+2, []byte(line), &meta)...)
+		}
+		host.items = items
+		comp.RecoverOne(context.Background(), *store.rows["msg-1"])
+		for _, m := range host.sentMethods {
+			if m == assistantwire.DeviceSessionSendOnce {
+				sent++
+			}
+		}
+		return sent, store.rows["msg-1"].State
 	}
-	store := newFakeTurnStore(conv)
-	host := &fakeTurnHost{
-		store:     store,
-		execution: proto.AssistantExecution{State: proto.ExecutionStopped},
+
+	const (
+		fallbackRow   = `{"type":"system","subtype":"model_refusal_fallback","uuid":"r1","parentUuid":"u1","timestamp":"2026-01-01T12:00:01Z","isSidechain":false,"trigger":"refusal","originalModel":"primary-model","fallbackModel":"fallback-model","scope":"session","apiRefusalCategory":"synthetic-policy","apiRefusalExplanation":"Upstream refused the request"}`
+		noFallbackRow = `{"type":"system","subtype":"model_refusal_no_fallback","uuid":"r1","parentUuid":"u1","timestamp":"2026-01-01T12:00:01Z","isSidechain":false,"trigger":"refusal","originalModel":"primary-model","apiRefusalCategory":"synthetic-policy","apiRefusalExplanation":"Upstream refused the request"}`
+		toolUse       = `{"type":"assistant","uuid":"a-t1","timestamp":"2026-01-01T12:00:02Z","isSidechain":false,"message":{"id":"m-t1","model":"fallback-model","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"sample"}}]}}`
+		toolOK        = `{"type":"user","uuid":"tr-t1","timestamp":"2026-01-01T12:00:03Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","is_error":false}]}}`
+		claudeRefusal = `{"type":"assistant","uuid":"a1","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"isApiErrorMessage":true,"message":{"id":"m1","model":"<synthetic>","role":"assistant","stop_reason":"refusal","content":[{"type":"text","text":"API Error: Opus 5.5's safeguards flagged this message"}]}}`
+		claudePolicy  = `{"type":"assistant","uuid":"a2","timestamp":"2026-01-01T12:00:04Z","isSidechain":false,"isApiErrorMessage":true,"message":{"id":"m2","model":"<synthetic>","role":"assistant","stop_reason":"refusal","content":[{"type":"text","text":"API Error: unable to respond to this request, which appears to violate our Usage Policy."}]}}`
+		codexMeta     = `{"timestamp":"2026-01-01T12:00:00Z","type":"session_meta","payload":{"id":"01a19300-7e92-7073-9bb8-d2ad3126f328","cwd":"/work"}}`
+		codexRefusal  = `{"timestamp":"2026-01-01T12:00:02Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t","error":{"message":"The model's safeguards flagged this message","codex_error_info":"other"}}}`
+	)
+	toolErr := func(text string) string {
+		return `{"type":"user","uuid":"tr-e1","timestamp":"2026-01-01T12:00:03Z","isSidechain":false,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"` + text + `","is_error":true}]}}`
 	}
-	comp := New(host)
-	ownerText := "please continue"
-	comp.RecordOwner(context.Background(), "m1", "claude-main", "msg-refused", ownerText, nil)
-	host.items = []proto.Item{
-		{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, ClientMsgID: "msg-refused", Text: ownerText},
-		{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, IsError: true, Text: "API Error: Opus 5.5's safeguards flagged this message"},
+
+	// Refused turns (parsed via real transcript.ParseLine) must not be resumed.
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"claude no-fallback row and refusal reply", []string{noFallbackRow, claudeRefusal}},
+		{"claude text-only safeguards refusal", []string{claudeRefusal}},
+		{"claude tool work followed by refusal", []string{toolUse, toolOK, noFallbackRow, claudeRefusal}},
+		{"claude no-fallback row and policy wording", []string{noFallbackRow, claudePolicy}},
+		{"codex safeguards refusal", []string{codexMeta, codexRefusal}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent, state := runParsed(t, tc.lines...)
+			if sent != 0 || state != db.TurnNeedsManual {
+				t.Fatalf("refused turn resumed or wrong state: sent=%d state=%q, want 0/%q", sent, state, db.TurnNeedsManual)
+			}
+		})
 	}
-	comp.RecoverOne(context.Background(), *store.rows["msg-refused"])
-	if len(host.sentMethods) != 0 {
-		t.Fatalf("turnresume sent continuation after safeguards refusal: %v", host.sentMethods)
-	}
-	if got := store.rows["msg-refused"].State; got != db.TurnNeedsManual {
-		t.Fatalf("refused turn finished as %q, want %q", got, db.TurnNeedsManual)
+
+	// Non-refusal interrupted turns (fallback model already running tools, or failed tool quoting refusal markers) must still resume.
+	for _, tc := range []struct {
+		name  string
+		lines []string
+	}{
+		{"fallback model already called tools before crash", []string{fallbackRow, toolUse, toolOK}},
+		{"failed tool quoting content_filter", []string{toolUse, toolErr("FAIL: want content_filter, got nil")}},
+		{"failed tool quoting safeguards flagged", []string{toolUse, toolErr("grep: safeguards flagged: No such file")}},
+		{"failed tool quoting safety refusal", []string{toolUse, toolErr("exit 1: provider safety refusal case failed")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent, state := runParsed(t, tc.lines...)
+			if sent != 1 {
+				t.Fatalf("interrupted turn was not resumed: sent=%d state=%q, want sent=1", sent, state)
+			}
+		})
 	}
 }

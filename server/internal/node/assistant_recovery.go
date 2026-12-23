@@ -164,7 +164,6 @@ func (n *Node) noteAssistantRecoveryProcess(ctx context.Context, p *assistantPro
 
 // The pure rules are the single source in assistantrecovery; these root aliases keep existing call sites and tests.
 var (
-	assistantSafeguardsRefusal     = assistantrecovery.SafeguardsRefusal
 	assistantModelRouteUnavailable = assistantrecovery.ModelRouteUnavailable
 	assistantRecoverable           = assistantrecovery.Recoverable
 	resolvedAssistantDefault       = assistantrecovery.ResolvedDefault
@@ -467,7 +466,7 @@ func (n *Node) recoverAssistantResultFor(p *assistantProc, expected *assistantTu
 		}()
 		return true
 	}
-	if !ordinary { // a refusal again, its one retry spent: the user's to see
+	if !ordinary { // tool-search retry already spent: the user's to see
 		n.mu.Unlock()
 		return false
 	}

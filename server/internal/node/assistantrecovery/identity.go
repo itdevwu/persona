@@ -20,13 +20,10 @@ func IsTierAlias(m string) bool {
 }
 
 // DeclaredModelID normalizes a model id the way the fallback comparison does: trimmed, lower case and without a
-// trailing context marker such as "[1m]" (the runtime drops it before calling the gateway).
+// trailing "[1m]" context-window marker (the runtime drops it before calling the gateway). Non-window bracketed
+// suffixes such as "[fast]" or "[deep]" stay intact.
 func DeclaredModelID(id string) string {
-	id = strings.ToLower(strings.TrimSpace(id))
-	if i := strings.LastIndexByte(id, '['); i >= 0 && strings.HasSuffix(id, "]") {
-		id = strings.TrimSpace(id[:i])
-	}
-	return id
+	return strings.ToLower(proto.TrimModelWindow(id))
 }
 
 // ProviderEnv builds the effective environment for a managed launcher. The node shell injects its providerEnv so

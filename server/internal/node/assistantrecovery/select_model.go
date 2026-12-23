@@ -131,15 +131,25 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 			}
 		}
 	}
-	declaredCurrent := DeclaredModelID(current)
-	declaredUsed := make(map[string]bool, len(used)+2)
-	if declaredCurrent != "" {
-		declaredUsed[declaredCurrent] = true
+	trimmedCurrent := proto.TrimModelWindow(current)
+	trimmedUsed := make(map[string]bool, len(used)+2)
+	if trimmedCurrent != "" {
+		trimmedUsed[trimmedCurrent] = true
 	}
 	for k, ok := range used {
 		if ok {
-			if d := DeclaredModelID(k); d != "" {
-				declaredUsed[d] = true
+			if d := proto.TrimModelWindow(k); d != "" {
+				trimmedUsed[d] = true
+			}
+		}
+	}
+	for _, m := range list.Models {
+		if m.Resolved == "" {
+			continue
+		}
+		if used[m.ID] || (m.ID != "" && trimmedUsed[proto.TrimModelWindow(m.ID)]) {
+			if d := proto.TrimModelWindow(m.Resolved); d != "" {
+				trimmedUsed[d] = true
 			}
 		}
 	}
@@ -149,9 +159,9 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 			break
 		}
 	}
-	if at < 0 && declaredCurrent != "" {
+	if at < 0 && trimmedCurrent != "" {
 		for i, m := range list.Models {
-			if DeclaredModelID(m.ID) == declaredCurrent || (m.Resolved != "" && DeclaredModelID(m.Resolved) == declaredCurrent) {
+			if proto.TrimModelWindow(m.ID) == trimmedCurrent || (m.Resolved != "" && proto.TrimModelWindow(m.Resolved) == trimmedCurrent) {
 				at = i
 				break
 			}
@@ -159,8 +169,8 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 	}
 	if at >= 0 {
 		if m := list.Models[at]; m.Resolved != "" {
-			if d := DeclaredModelID(m.Resolved); d != "" {
-				declaredUsed[d] = true
+			if d := proto.TrimModelWindow(m.Resolved); d != "" {
+				trimmedUsed[d] = true
 			}
 		}
 	}
@@ -174,11 +184,11 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 	next := ""
 	for _, i := range order {
 		m := list.Models[i]
-		idDeclared := DeclaredModelID(m.ID)
-		resDeclared := DeclaredModelID(m.Resolved)
+		idTrimmed := proto.TrimModelWindow(m.ID)
+		resTrimmed := proto.TrimModelWindow(m.Resolved)
 		if m.Default || m.ID == "" || m.ID == "default" || !proto.ValidModelID(m.ID) || m.ID == current ||
-			used[m.ID] || (idDeclared != "" && declaredUsed[idDeclared]) ||
-			(m.Resolved != "" && (m.Resolved == current || used[m.Resolved] || (resDeclared != "" && declaredUsed[resDeclared]))) ||
+			used[m.ID] || (idTrimmed != "" && trimmedUsed[idTrimmed]) ||
+			(m.Resolved != "" && (m.Resolved == current || used[m.Resolved] || (resTrimmed != "" && trimmedUsed[resTrimmed]))) ||
 			!fit.Holds(m) {
 			continue
 		}

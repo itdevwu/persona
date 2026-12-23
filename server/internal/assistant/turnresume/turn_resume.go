@@ -272,7 +272,7 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		c.manual(ctx, t, "missing checkpoint identity", notifyChannel)
 		return
 	}
-	if turnEndedInSafetyRefusal(pageItems, boundary.OwnerSeq()) {
+	if turnEndedInSafetyRefusal(pageItems, boundary.OwnerSeq(), boundary.LastSeq()) {
 		c.manual(ctx, t, "turn ended with model safety refusal", false)
 		return
 	}
@@ -439,13 +439,33 @@ func (c *Component) manual(ctx context.Context, t db.TurnExecution, reason strin
 	}
 }
 
-func turnEndedInSafetyRefusal(items []proto.Item, ownerSeq int) bool {
-	for _, it := range items {
-		if it.Seq <= ownerSeq {
+// turnEndedInSafetyRefusal reads how the owner's own segment ended: only its last model-facing item counts.
+func turnEndedInSafetyRefusal(items []proto.Item, ownerSeq, lastSeq int) bool {
+	sawCutOffReply := false
+	for i := len(items) - 1; i >= 0 && items[i].Seq > ownerSeq; i-- {
+		it := items[i]
+		switch {
+		case it.Seq > lastSeq:
 			continue
-		}
-		if it.ModelRefusal != nil || ((it.IsError || it.Kind == proto.KindNotice) && safetyrefusal.Text(it.Text)) {
+		case it.ModelRefusal != nil:
+			if sawCutOffReply {
+				return it.ModelRefusal.Subtype == "model_refusal_no_fallback"
+			}
 			return true
+		case it.Kind == proto.KindToolUse || it.Kind == proto.KindToolResult:
+			return false
+		case it.Kind == proto.KindNotice && it.IsError, it.Role == "assistant" && it.Kind == proto.KindText:
+			if sawCutOffReply {
+				return false
+			}
+			if (it.IsError || assistantwire.CutOff(it.Text)) && safetyrefusal.Text(it.Text) {
+				return true
+			}
+			if it.Role == "assistant" && it.Kind == proto.KindText && (it.IsError || assistantwire.CutOff(it.Text)) {
+				sawCutOffReply = true
+				continue
+			}
+			return false
 		}
 	}
 	return false

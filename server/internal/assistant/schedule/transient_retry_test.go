@@ -1137,6 +1137,81 @@ func TestWatchScheduledRunNonRetryableAndAlreadyNotifiedNeverRetry(t *testing.T)
 	}
 }
 
+type stubBriefingFallback struct {
+	fallbacks atomic.Int32
+}
+
+func (b *stubBriefingFallback) Prepare(context.Context, *Task, time.Time, func() bool) bool {
+	return false
+}
+func (b *stubBriefingFallback) InputsQuiet(context.Context, Task, time.Time) bool { return false }
+func (b *stubBriefingFallback) Sent(ScheduleRun, Task)                            {}
+func (b *stubBriefingFallback) Reached(string)                                    {}
+func (b *stubBriefingFallback) NotStarted(context.Context, Task, ScheduleRun, bool) {
+}
+func (b *stubBriefingFallback) Fallback(context.Context, ScheduleRun, Task, assistantwire.Device) {
+	b.fallbacks.Add(1)
+}
+
+func TestWatchScheduledRunRefusedBriefingDoesNotRetryAndKeepsFallback(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		runCtx, cancel := context.WithCancel(context.Background())
+		defer func() { cancel(); synctest.Wait() }()
+		now := time.Now().UTC()
+		sess := proto.Session{
+			MachineID: "mac", SessionID: "chat-1", Assistant: true,
+			Status: proto.StatusWorking, State: proto.StateWorking, UpdatedAt: now,
+		}
+		c, h, base := newTransientHarness(t, "brief", runCtx, sess)
+		c.SetTurnPoll(time.Second)
+		fb := &stubBriefingFallback{}
+		c.briefing = fb
+
+		task := Task{
+			ID: "brief", Title: "Morning briefing", Prompt: "Summarize today", Repeat: RepeatInterval,
+			EveryMinutes: 600, Enabled: true, MachineID: "mac", SessionID: "chat-1", LastRun: now,
+			Facts: true, PreparedBriefing: true,
+		}
+		c.sched.Tasks = []Task{task}
+		run := ScheduleRun{
+			ID: "run_0", Kind: "routine", RefID: task.ID, Title: task.Title,
+			Due: now, At: now, Of: now, Status: RunOK, MachineID: "mac", SessionID: "chat-1",
+		}
+		c.sched.Runs = []ScheduleRun{run}
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			c.WatchScheduledRun(run, task, assistantwire.Device{ID: "mac", Name: "mac", Online: true})
+		}()
+		synctest.Wait()
+		<-time.After(2 * time.Second)
+		synctest.Wait()
+
+		const refusal = "API Error: Sample Model's safeguards flagged this message"
+		h.setItems(proto.Item{ID: "err-1", Role: "assistant", Kind: proto.KindText, Text: refusal})
+		base.SetSessions("mac", proto.Session{
+			MachineID: "mac", SessionID: "chat-1", Assistant: true,
+			Status: proto.StatusDone, State: proto.StateIdle,
+			TurnError: refusal, TurnErrorKind: proto.TurnErrorUser, UpdatedAt: time.Now().UTC(),
+		})
+		<-time.After(RunRetryDelay + time.Minute)
+		synctest.Wait()
+
+		select {
+		case <-done:
+		default:
+			t.Fatal("watcher did not finish after refused briefing")
+		}
+		if got := fb.fallbacks.Load(); got != 1 {
+			t.Fatalf("briefing fixed-content fallback called %d times, want 1", got)
+		}
+		if times, _ := h.sendRecords(); len(times) != 0 {
+			t.Fatalf("refused briefing was resent %d times, want 0", len(times))
+		}
+	})
+}
+
 func TestWatchScheduledRunDoesNotReplayLateNotifiedFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const (
