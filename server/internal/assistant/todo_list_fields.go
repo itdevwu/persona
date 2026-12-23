@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/todolist"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/textfmt"
 )
@@ -195,7 +196,9 @@ func listSupervision(v *Supervision) *todoListSupervision {
 		out.Reviews = append(out.Reviews, listReview(&v.Reviews[last]))
 		if len(v.DoneWhen) == 0 && len(v.Reviews) > len(out.Reviews) {
 			final := &out.Reviews[len(out.Reviews)-1]
-			final.Checks = append(final.Checks, listOmittedChecks(v.Reviews, ownerReview)...)
+			final.Checks = append(final.Checks, todolist.CarryChecks(len(v.Reviews), ownerReview,
+				func(i int) []todoListCheck { return listReview(&v.Reviews[i]).Checks },
+				func(c todoListCheck) string { return c.Criterion })...)
 		}
 	}
 	if p := v.Parked; p != nil {
@@ -216,27 +219,4 @@ func listReview(r *TaskReview) todoListReview {
 		out.Checks[i] = todoListCheck{Criterion: c.Criterion, Met: c.Met}
 	}
 	return out
-}
-
-// Legacy checklists read the last check for each criterion across all reviews (#22450).
-// Carry those results forward when their reviews were left out.
-func listOmittedChecks(reviews []TaskReview, ownerReview int) []todoListCheck {
-	last := len(reviews) - 1
-	seen := make(map[string]bool)
-	var carried []todoListCheck
-	for i := last; i >= 0; i-- {
-		checks := reviews[i].Checks
-		for j := len(checks) - 1; j >= 0; j-- {
-			c := checks[j]
-			if seen[c.Criterion] {
-				continue
-			}
-			seen[c.Criterion] = true
-			if i != last && i != ownerReview {
-				carried = append(carried, todoListCheck{Criterion: c.Criterion, Met: c.Met})
-			}
-		}
-	}
-	slices.Reverse(carried)
-	return carried
 }

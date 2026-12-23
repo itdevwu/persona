@@ -133,6 +133,9 @@ beforeEach(() => {
   transcript.streamEndedThrough = undefined;
   vi.spyOn(feed, "useTranscript").mockReturnValue(transcript as ReturnType<typeof feed.useTranscript>);
   vi.spyOn(store, "getSession").mockImplementation((mid, sid) => captured.sessions[sessionKey(mid, sid)]);
+  // The interrupt callback gates on the live connection state, not on a render's snapshot: read it through the same knob.
+  const realGetState = store.getState;
+  vi.spyOn(store, "getState").mockImplementation(() => ({ ...realGetState(), conn: captured.conn }));
   vi.spyOn(store, "useStore").mockImplementation((select) =>
     select({
       ...store.getState(),
@@ -435,6 +438,89 @@ describe("Background-task recovery and real interrupt contracts (#32423)", () =>
     pressEscape();
     await flush();
     expect(interrupts).toEqual([]);
+  });
+});
+
+describe("Header overflow Interrupt follows the hub's connection (PR #39438 follow-up)", () => {
+  const moreButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("chat-chatview.more_actions")}"]`);
+  const interruptRow = () => [...document.querySelectorAll<HTMLElement>('[role="menu"] [role^="menuitem"]')]
+    .find((row) => row.textContent?.includes(t("chat-chatview.interrupt")));
+  const menuOpen = () => document.querySelector('[role="menu"]') !== null;
+  const openMore = async () => {
+    // A second click on More closes the menu it opened: start from closed so every call really opens it.
+    if (menuOpen()) {
+      await act(async () => { moreButton()!.click(); });
+      await flush();
+      expect(menuOpen()).toBe(false);
+    }
+    const more = moreButton();
+    expect(more, "the header's More button should be reachable").toBeTruthy();
+    await act(async () => { more!.click(); });
+    await flush();
+    await act(async () => { await vi.dynamicImportSettled(); });
+    await flush();
+    expect(menuOpen(), "the header menu should be open").toBe(true);
+    expect(document.querySelectorAll('[role="menu"] [role^="menuitem"]').length).toBeGreaterThan(0);
+  };
+  // An agent row with interrupt, kept at its last working state while the hub goes away.
+  const workingAgent = (): Session => ({
+    machine_id: "hub",
+    session_id: "c1",
+    title: "Agent c1",
+    cwd: "/code",
+    agent: "agy",
+    source_kind: "runtime",
+    status: "working",
+    state: "working",
+    state_since: "2026-12-23T06:35:27Z",
+    capabilities: { send: true, interrupt: true },
+  } as Session);
+
+  it("hides the ⋯ Interrupt row while the hub is offline and shows it again once connected", async () => {
+    const interrupts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/interrupt")) interrupts.push(url);
+      return Response.json({});
+    }));
+    setSession(workingAgent());
+
+    // Online: the row is the one the turn's own Interrupt is.
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    await openMore();
+    expect(interruptRow()).toBeTruthy();
+
+    // The hub drops while the row still reads working: the ⋯ Interrupt row goes with the composer's Stop.
+    captured.conn = "offline";
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    await openMore();
+    expect(interruptRow()).toBeUndefined();
+    expect(interrupts).toEqual([]);
+  });
+
+  it("never posts an interrupt once the hub drops after the menu opened", async () => {
+    const interrupts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith("/interrupt")) interrupts.push(url);
+      return Response.json({});
+    }));
+    setSession(workingAgent());
+
+    await act(async () => root.render(<ChatView mid="hub" sid="c1" />));
+    await flush();
+    await openMore();
+    const row = interruptRow();
+    expect(row).toBeTruthy();
+
+    // The row was drawn while online; the connection drops before the click. The callback's own gate must hold.
+    captured.conn = "offline";
+    await act(async () => { row!.click(); });
+    await flush();
+    expect(interrupts).toEqual([]);
+    expect(toastMock).not.toHaveBeenCalledWith(expect.stringContaining(t("chat-chatview.interrupt_failed", { error: "" })), "error");
   });
 });
 

@@ -1,13 +1,15 @@
 ---
 name: binance
-description: Read the user's Binance account (balances, earn, futures positions, open orders, trades, deposits) and, when the user asks, place or cancel spot, USDⓈ-M or COIN-M orders, simulate a trade in paper mode, or run opted-in USDⓈ-M leverage / same-account USDT transfer actions through Persona approval.
+description: Read the user's Binance account (balances, earn, futures positions, open orders, trades, deposits) and, when the user asks, place or cancel spot, USDⓈ-M or COIN-M orders, manage opted-in USDⓈ-M stop-loss/take-profit protection orders, simulate a trade in paper mode, or run opted-in USDⓈ-M leverage / same-account USDT transfer actions through Persona approval.
 ---
 
 # Binance
 
-Read tools (`binance_overview`, `binance_balances`, `binance_positions`, `binance_open_orders`, `binance_order`, `binance_trades`, `binance_income`, `binance_transfers`, `binance_price`, `binance_limits`, `binance_status`) never change anything.
+Read tools (`binance_overview`, `binance_balances`, `binance_positions`, `binance_open_orders`, `binance_order`, `binance_usdm_protection_orders`, `binance_trades`, `binance_income`, `binance_transfers`, `binance_price`, `binance_limits`, `binance_status`) never change anything.
 
 Live writes (`binance_spot_order`, `binance_spot_cancel`, `binance_usdm_order`, `binance_usdm_cancel`, `binance_coinm_order`, `binance_coinm_cancel`) default to phone confirmation (`confirm_always`). When the user sets `auto_confirm_max_usdt` > 0 and the Hub enables a guarded auto-confirm policy, eligible spot and USDⓈ-M actions can run without a phone card; read `binance_limits` and let the Hub choose the approval path.
+
+When `allow_protection_orders` is enabled, use `binance_usdm_protection_order` for an existing USDⓈ-M position and choose only `STOP_MARKET` or `TAKE_PROFIT_MARKET`. The trigger is always `MARK_PRICE` and `priceProtect` is disabled. One-way mode requires a quantity no larger than the position and sends `reduceOnly`. Hedge mode requires the matching `position_side` and `close_position: true`, which closes that whole side. Use `binance_usdm_protection_orders` to list or query these algo orders and `binance_usdm_protection_cancel` to remove one. A manually closed position can leave a protection order behind. Protection orders do not consume opening-order limits. They follow the same guarded auto-confirm policy when the setting is enabled, the symbol is whitelisted and the fresh mark-price notional is within `auto_confirm_max_usdt`.
 
 When enabled in settings, `binance_usdm_set_leverage` (`allow_leverage_change: true`) sets initial leverage for a whitelisted USDⓈ-M symbol up to `max_leverage`, and `binance_usdt_transfer` (`allow_usdt_transfer: true`) moves USDT between the user's own spot and USDⓈ-M wallets (`MAIN_UMFUTURE` or `UMFUTURE_MAIN`) up to `max_order_usdt`. Call these actions only on request; if an outcome is unknown, ask the owner to verify it at Binance before retrying.
 
@@ -27,5 +29,6 @@ The extension refuses orders outside the whitelist, above the per-order or daily
 ## Never
 
 - There are no withdrawal, external transfer, loan or margin-mode tools. Say so if asked; do not look for another way.
+- Do not use the ordinary `binance_order` or `binance_open_orders` tools for protection orders. Use `binance_usdm_protection_orders` because these orders are served by Binance's algo-order endpoints.
 - Do not post balances, positions or order amounts to group chats.
 - Do not ask the user for API keys or private keys in the conversation; they enter them only in Settings › Extensions › 币安.

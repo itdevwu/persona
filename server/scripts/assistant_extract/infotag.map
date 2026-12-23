@@ -8,12 +8,12 @@
 # It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
 # Then the hand edits, which the move's commit lists:
 # - service.go, start.go, track_kinds.go and memory_assemble_entry.go come back from the commit before the move (git
-#   checkout) and keep the root's names, which infotag_wire.go keeps: normalCategories, the root's own, and the
+#   checkout) and keep the root's names, which the original root shell keeps: normalCategories, the root's own, and the
 #   forwarders infoCategoryStore, infoCategoryStoreTimeout and infoTagTurnSettled. The answers and the waits stay the
 #   Service's fields (infoTags, infoTagWaiting), which the Host hands over (Answers, Waiting), so the Service gains no
 #   field and service.go is not edited.
 # - The root declares a Store (aliases_platform.go), so the component's store interface is CategoryStore.
-# - The generated zzinfotag_wire.go becomes infotag_wire.go: infoTagOf(s), a function that makes the component at each
+# - The generated wire file becomes the original root shell: infoTagOf(s), a function that makes the component at each
 #   use because it holds no state (the Service gains no method), the adapter infoTagHost over platform.Base and
 #   platform.SessionLookup (for DecoratedSession), the three forwarders above and two more with callers
 #   in production, categoryStateIn and infoTagFocus, which the #19908 track tests call too.
@@ -38,11 +38,12 @@
 #   turn's budget of a minute are checked in infotag/host_test.go, on the platform's fake, instead.
 #
 # What stays in the root, and why: the tagging's tests that run it through a whole Service (the fake hub's sessions and
-# transcripts, the models, the track registry, the sends that settle a wait). The debt: the six forwarders (the five
-# in infotag_wire.go and info_use.go's infoTagTurnStart) and the kit, until service.go, memory_assemble_entry.go and
-# the track tests call the component themselves; the comments that still name info_tag.go (service.go, fake_test.go,
-# models/models.go, and modules/recording/fakehub_test.go, which copies fake_test.go's); visual_evidence.go's
-# infoTagTurnText and views/host.go's infoTagFailure. The header of the manager migration
+# transcripts, the models, the track registry, the sends that settle a wait). The later shell removal puts infoTagOf,
+# the turn/category entries and infoTagFocus in info_use.go, and normalCategories and trackFocus in
+# track_registry.go; kernel/assembly/infotag.go supplies the Host, and memory_assemble_entry.go names the component's
+# store types directly. The kit, the comments that still name info_tag.go (service.go, fake_test.go,
+# models/models.go, and modules/recording/fakehub_test.go, which copies fake_test.go's), visual_evidence.go's
+# infoTagTurnText and views/host.go's infoTagFailure remain. The header of the manager migration
 # 20261128153656_assistant_info_categories_check.sql names info_tag.go, tagConversation and keepTurnTags too; it stays
 # as it is, because an applied migration is not edited.
 

@@ -924,11 +924,18 @@ body {
    language and script. 32px is the desktop sidebar row (macOS medium 28 + the web's larger 13px text); fingers get 44
    (touch-hit / min-h-11). */
 :root { --sidebar-row: 32px; --sidebar-row-pad: 4px; --space-indent-unit: 4px; --sidebar-indent: calc(var(--space-indent-unit) * 3); --sidebar-branch-chevron: 9px; --sidebar-branch-gap: --spacing(1.5); }
+/* A greyed menu row that explains itself (ui/atoms.tsx MenuRow): the mark and the name fade, the words under it do not. */
+.menu-why:disabled > :not(.flex-1), .menu-why:disabled > .flex-1 > :first-child { opacity: .4; }
 @utility sidebar-guide { border-color: var(--tree-guide, var(--line)); }
 @utility sidebar-indent { padding-inline-start: var(--sidebar-indent); }
 /* Align branch-scoped footer links inside an expanded direction body with direction and task titles (24px + 20px + 8px = 52px). */
 @utility sidebar-branch-start { padding-inline-start: calc(--spacing(6) + --spacing(5) + --spacing(2)); }
 @utility sidebar-row { min-height: var(--sidebar-row); padding-block: var(--sidebar-row-pad); line-height: 18px; }
+/* A row's room before its mark. In a conversation group the row's box starts later, right of the group's bar, and gives
+   that room back here, so marks and titles stay in line; what folds open under a row keeps its own place. */
+@utility sidebar-row-start { padding-inline-start: calc(--spacing(2) - var(--group-row-inset, 0px)); }
+:is(.sidebar-conversation-children, .sidebar-direction-children) { margin-inline-start: calc(0px - var(--group-row-inset, 0px)); }
+:is(.sidebar-conversation-children, .sidebar-direction-children) > * { --group-row-inset: 0px; }
 [data-conv-variant="compact"] { --sidebar-row: 26px; --sidebar-row-pad: 2px; }
 @media (pointer: coarse) {
   [data-conv-variant="compact"] { --sidebar-row: 44px; --sidebar-row-pad: 2px; }
@@ -973,7 +980,7 @@ body {
 [data-conv-indent] [data-conv-rows] { padding-inline-start: var(--conv-row-indent); }
 [data-conv-indent="dot"] { --conv-row-indent: max(var(--sidebar-indent), calc(var(--space-indent-unit) * var(--conv-row-u, 0))); }
 [data-conv-indent="dot"] [data-conv-leading] { width: auto; margin-inline-start: calc(var(--sidebar-indent) * -1); }
-[data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: var(--sidebar-disclosure); }
+[data-conv-indent="dot"] [data-conv-leading] > :first-child { inline-size: calc(var(--sidebar-disclosure) - var(--group-row-inset, 0px)); }
 [data-conv-indent="dot"] .sidebar-conversation-children { padding-inline-start: var(--sidebar-disclosure); }
 [data-conv-indent="dot"] .sidebar-conversation-children::before { inset-inline-start: calc(8px - var(--sidebar-disclosure) / 2); }
 /* The sidebar's top-level headings (#10637): Pages, Persona chats, Personal Agents and Agents each take a box this tall,
@@ -1155,7 +1162,9 @@ a.path-link { text-decoration-color: transparent; }
 .path-link-glyph { display: inline-block; width: 1em; height: 1em; margin-inline-end: .18em; vertical-align: -.15em; opacity: .85; }
 .prose-j strong { font-weight: 600; }
 
-:root {
+/* Reply highlighting's palettes (src/ui/look.ts REPLY_HIGHLIGHTS). The attribute is on <html> for the page and on each card in
+   Settings, which shows its own palette whatever the page uses. Auto comes first: it is also what an element without one inherits. */
+:root, [data-reply-highlight="auto"] {
   --reply-highlight-strong: #c50e36;
   --reply-highlight-h2: #a84207;
   --reply-highlight-heading: #8a5812;
@@ -1164,7 +1173,7 @@ a.path-link { text-decoration-color: transparent; }
   --reply-highlight-marker: #116e73;
   --reply-highlight-quote: #91497e;
 }
-.dark {
+.dark, .dark [data-reply-highlight="auto"] {
   --reply-highlight-strong: #f38ba8;
   --reply-highlight-h2: #fab387;
   --reply-highlight-heading: #f9e2af;
@@ -1173,13 +1182,78 @@ a.path-link { text-decoration-color: transparent; }
   --reply-highlight-marker: #94e2d5;
   --reply-highlight-quote: #f5c2e7;
 }
-/* Codex's Markdown scope colors, adjusted only where Persona's smaller text needs a higher contrast floor. All bold
+[data-reply-highlight="soft"] {
+  --reply-highlight-strong: #596082;
+  --reply-highlight-h2: #596082;
+  --reply-highlight-heading: #596082;
+  --reply-highlight-code: #476859;
+  --reply-highlight-link: #33658e;
+  --reply-highlight-marker: #446769;
+  --reply-highlight-quote: #695c73;
+}
+:is(.dark, .dark *)[data-reply-highlight="soft"] {
+  --reply-highlight-strong: #c8cfef;
+  --reply-highlight-h2: #c1c9e9;
+  --reply-highlight-heading: #bbc2e2;
+  --reply-highlight-code: #a7cfbc;
+  --reply-highlight-link: #95c3eb;
+  --reply-highlight-marker: #9ac0c1;
+  --reply-highlight-quote: #c5b8cf;
+}
+[data-reply-highlight="warm"] {
+  --reply-highlight-strong: #944f29;
+  --reply-highlight-h2: #905021;
+  --reply-highlight-heading: #8c541f;
+  --reply-highlight-code: #6c6221;
+  --reply-highlight-link: #a93f28;
+  --reply-highlight-marker: #825820;
+  --reply-highlight-quote: #795a4f;
+}
+:is(.dark, .dark *)[data-reply-highlight="warm"] {
+  --reply-highlight-strong: #f4bca0;
+  --reply-highlight-h2: #f1ba96;
+  --reply-highlight-heading: #efbc93;
+  --reply-highlight-code: #d6cc93;
+  --reply-highlight-link: #f59d88;
+  --reply-highlight-marker: #dcb282;
+  --reply-highlight-quote: #d3b7ad;
+}
+[data-reply-highlight="cool"] {
+  --reply-highlight-strong: #5458b2;
+  --reply-highlight-h2: #3d5dab;
+  --reply-highlight-heading: #2c62a3;
+  --reply-highlight-code: #1e6c64;
+  --reply-highlight-link: #016795;
+  --reply-highlight-marker: #246b73;
+  --reply-highlight-quote: #5f5e7e;
+}
+:is(.dark, .dark *)[data-reply-highlight="cool"] {
+  --reply-highlight-strong: #b0b9f8;
+  --reply-highlight-h2: #a6c1f9;
+  --reply-highlight-heading: #a1c7f8;
+  --reply-highlight-code: #8ed8ce;
+  --reply-highlight-link: #81c7f4;
+  --reply-highlight-marker: #86cbd3;
+  --reply-highlight-quote: #b7b7d7;
+}
+/* One hue: the theme color's text ink, which every tone already keeps readable, drawn toward the body ink for the roles that
+   repeat within a paragraph. */
+[data-reply-highlight="accent"] {
+  --reply-highlight-strong: color-mix(in srgb, var(--accent-ink) 70%, var(--ink));
+  --reply-highlight-h2: var(--accent-ink);
+  --reply-highlight-heading: var(--accent-ink);
+  --reply-highlight-code: color-mix(in srgb, var(--accent-ink) 80%, var(--ink));
+  --reply-highlight-link: var(--accent-ink);
+  --reply-highlight-marker: var(--accent-ink);
+  --reply-highlight-quote: var(--ink-2);
+}
+/* Auto is Codex's Markdown scope colors, adjusted only where Persona's smaller text needs a higher contrast floor. All bold
    spans share one color; H1/H2 have their own scopes and H3–H6 use the common heading fallback. Extension content
    themes own their prose. File links, code blocks, cards and work details keep their existing styles. */
 @media (forced-colors: none) {
   :where(
-    :root[data-reply-highlight="auto"]:not([data-extension-theme], :has(> head > style[data-extension-theme-tokens])) [data-chat-scroll],
-    [data-reply-highlight-preview="after"]
+    :root[data-reply-highlight]:not([data-extension-theme], :has(> head > style[data-extension-theme-tokens])) [data-chat-scroll],
+    [data-reply-highlight-preview][data-reply-highlight]
   ) {
     & :is([data-answer]:not(:where([data-work-detail] *)) > .prose-j, [data-reply-preview-prose]) {
       & strong:not(:where(a *, code *, pre *, blockquote *, mark *, [data-assistant-card] *)) { color: var(--reply-highlight-strong); }

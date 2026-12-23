@@ -2,8 +2,7 @@
 // page and its sync cursors, bounded by bytes and entries with a least-recently-used eviction order. Every record is
 // partitioned by the caller's feedCacheScope(), and clearing removes all rows so sign-out, credential changes,
 // conversation deletion and history resets never leave a transcript behind.
-import { FEED_CACHE_MAX_SESSION_BYTES, selectContinuousFeedCachePage, withoutImageBodies, type FeedCache, type FeedItemCleaner } from "./feed-cache";
-import { publicRefusalItem } from "./refusal-public";
+import { cleanCacheItems, FEED_CACHE_MAX_SESSION_BYTES, selectContinuousFeedCachePage, type FeedCache } from "./feed-cache";
 import type { Item } from "./types";
 
 export const FEED_CACHE_IDB_NAME = "persona-feed-cache";
@@ -213,6 +212,18 @@ function estimateBytes(value: unknown, depth = 0): number {
   }
 }
 
+// Kept with each cached item, which is never written to: a chat at work is saved again and again.
+const itemBytes = new WeakMap<Item, number>();
+function recordBytes(record: StoredPage): number {
+  let total = estimateBytes({ ...record, items: [] });
+  for (const item of record.items) {
+    let bytes = itemBytes.get(item);
+    if (bytes === undefined) itemBytes.set(item, bytes = estimateBytes(item, 2));
+    total += 1 + bytes;
+  }
+  return total;
+}
+
 async function evictAfterWrite(store: IDBObjectStore): Promise<void> {
   const entries: { key: IDBValidKey; bytes: number }[] = [];
   const cursorReq = store.index(BY_AGE).openKeyCursor();
@@ -272,14 +283,6 @@ export async function readFeedCachePage(
   return page;
 }
 
-function cleanItems(items: Item[]): Item[] | null {
-  try {
-    return JSON.parse(JSON.stringify(items.map(publicRefusalItem), withoutImageBodies)) as Item[];
-  } catch {
-    return null;
-  }
-}
-
 function pageShapeValid(page: unknown): page is FeedCache {
   if (!object(page) || typeof page.machineID !== "string" || !page.machineID
     || typeof page.sessionID !== "string" || !page.sessionID) return false;
@@ -310,22 +313,22 @@ function recordFor(scope: string, page: FeedCache, lastUsed = 0): StoredPage {
 function preparedRecord(scope: string, page: unknown): { page: FeedCache; record: StoredPage } | null {
   if (typeof scope !== "string" || !scope || !pageShapeValid(page)) return null;
   if (page.items.length <= FEED_CACHE_IDB_MAX_ITEMS) {
-    const items = cleanItems(page.items);
+    const items = cleanCacheItems(page.items);
     if (!items) return null;
     const direct = pageFields({ ...page, items });
     const record = recordFor(scope, direct, stamp());
-    record.bytes = estimateBytes(record);
+    record.bytes = recordBytes(record);
     if (record.bytes <= FEED_CACHE_IDB_MAX_SESSION_BYTES) return { page: direct, record };
   }
   // Over item count or byte budget: trim only from the oldest end and force hasMore: true.
   const clean = selectContinuousFeedCachePage(page, FEED_CACHE_IDB_MAX_ITEMS, (candidate) => {
     const probe = recordFor(scope, candidate);
-    probe.bytes = estimateBytes(probe);
+    probe.bytes = recordBytes(probe);
     return probe.bytes <= FEED_CACHE_IDB_MAX_SESSION_BYTES;
-  }, cleanItems as FeedItemCleaner);
+  }, cleanCacheItems);
   if (!clean) return null;
   const record = recordFor(scope, clean, stamp());
-  record.bytes = estimateBytes(record);
+  record.bytes = recordBytes(record);
   return record.bytes <= FEED_CACHE_IDB_MAX_SESSION_BYTES ? { page: clean, record } : null;
 }
 
@@ -369,7 +372,7 @@ export async function writePreparedFeedCachePage(
 ): Promise<boolean> {
   if (!scope || !current() || !pageShapeValid(page) || page.items.length > FEED_CACHE_IDB_MAX_ITEMS) return false;
   const record = recordFor(scope, page, stamp());
-  record.bytes = estimateBytes(record);
+  record.bytes = recordBytes(record);
   if (record.bytes > FEED_CACHE_IDB_MAX_SESSION_BYTES) return false;
   return writeRecord(record, current);
 }

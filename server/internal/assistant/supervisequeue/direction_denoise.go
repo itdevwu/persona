@@ -169,8 +169,9 @@ func ResolveDirectionScope(recipient, mainConv, bgConv, taskDirectionID string, 
 
 // IsDirectionDenoisable reports whether a signal kind/report is on the strict routine allowlist
 // eligible for cross-task direction denoising. Urgent, immediate, decision, terminal, conflict, and
-// discrete key-news event kinds always return false so real alerts and new event episodes are never
-// folded or suppressed.
+// discrete episode-keyed event kinds (including foreground_stalled, whose digest fingerprint keys
+// each independent stall episode by signal Key) always return false so real alerts and new event
+// episodes are never folded or suppressed.
 func IsDirectionDenoisable(kind, report string, immediate bool) bool {
 	if immediate || IsKeyNewsKind(kind) {
 		return false
@@ -180,7 +181,7 @@ func IsDirectionDenoisable(kind, report string, immediate bool) bool {
 		return report == "progress"
 	case "stalled":
 		return report != "blocked"
-	case "idle", "no_progress", "foreground_stalled":
+	case "idle", "no_progress":
 		return true
 	}
 	return false
@@ -586,11 +587,54 @@ func CollectDirectionSeen[F any](next map[string]F, hashOf, keyOf func(F) string
 	return seen
 }
 
-// ApplyDirectionDenoise runs direction-level routine folding against the deduplication map next,
-// restores per-task entries for cross-batch suppressed signals from previous, records new
-// direction reservations into next, and enforces the deterministic per-direction and global caps
-// on both next and rollback map previous.
-func ApplyDirectionDenoise[E any, S any, F any](
+// DirectionReserveTarget carries the destination conversation for direction-level routine
+// denoising during reservation and captures the failure-retry signal set (surviving signals plus
+// in-batch folded siblings) so transient delivery failures restore folded siblings instead of
+// dropping them.
+type DirectionReserveTarget[S any] struct {
+	to    string
+	retry []S
+}
+
+// NewDirectionReserveTarget constructs a DirectionReserveTarget for conversation to.
+func NewDirectionReserveTarget[S any](to string) DirectionReserveTarget[S] {
+	return DirectionReserveTarget[S]{to: to}
+}
+
+// To returns the destination conversation id.
+func (t *DirectionReserveTarget[S]) To() string {
+	if t == nil {
+		return ""
+	}
+	return t.to
+}
+
+// SetRetry records the failure-retry signal set on t when t is non-nil.
+func (t *DirectionReserveTarget[S]) SetRetry(signals []S) {
+	if t != nil {
+		t.retry = signals
+	}
+}
+
+// RetryOr returns the captured failure-retry signal set when populated, or fallback otherwise.
+func (t *DirectionReserveTarget[S]) RetryOr(fallback []S) []S {
+	if t != nil && len(t.retry) > 0 {
+		return t.retry
+	}
+	return fallback
+}
+
+// FirstOrFallback returns the first non-empty slice from overrides, or fallback when none is given.
+func FirstOrFallback[S any](overrides [][]S, fallback []S) []S {
+	if len(overrides) > 0 && len(overrides[0]) > 0 {
+		return overrides[0]
+	}
+	return fallback
+}
+
+// ApplyDirectionDenoiseFor runs ApplyDirectionDenoise and stores the failure-retry signal set on target.
+func ApplyDirectionDenoiseFor[E any, S any, F any](
+	target *DirectionReserveTarget[S],
 	entries []E,
 	signals []S,
 	outKeys []string,
@@ -603,11 +647,43 @@ func ApplyDirectionDenoise[E any, S any, F any](
 	noticeOf func(E, S) DirectionNotice,
 	annotate func(E, []string) E,
 ) ([]E, []S, DirectionBatchStats) {
+	out, kept, retry, stats := ApplyDirectionDenoise(
+		entries, signals, outKeys, now, window, previous, next,
+		hashOf, keyOf, atOf, makeEntry, noticeOf, annotate,
+	)
+	target.SetRetry(retry)
+	return out, kept, stats
+}
+
+// ApplyDirectionDenoise runs direction-level routine folding against the deduplication map next,
+// restores per-task entries for cross-batch suppressed signals from previous, records new
+// direction reservations into next, and enforces the deterministic per-direction and global caps
+// on both next and rollback map previous.
+//
+// In addition to the surviving rendered (out, kept) slices, it returns retry containing the
+// failure-retry signal set (surviving signals plus in-batch folded siblings in original order,
+// excluding cross-batch suppressed signals) so callers can restore folded siblings if delivery
+// fails while still excluding them from successful-delivery accounting.
+func ApplyDirectionDenoise[E any, S any, F any](
+	entries []E,
+	signals []S,
+	outKeys []string,
+	now time.Time,
+	window time.Duration,
+	previous, next map[string]F,
+	hashOf, keyOf func(F) string,
+	atOf func(F) time.Time,
+	makeEntry func(hash, token string, at time.Time) F,
+	noticeOf func(E, S) DirectionNotice,
+	annotate func(E, []string) E,
+) ([]E, []S, []S, DirectionBatchStats) {
 	CapDirectionFingerprints(next, atOf)
 	CapDirectionFingerprints(previous, atOf)
 	dirSeen := CollectDirectionSeen(next, hashOf, keyOf, atOf)
 	out, kept, updates, suppressed, stats := FoldDirectionBatch(entries, signals, now, window, dirSeen, noticeOf, annotate)
+	suppressedSet := make(map[int]bool, len(suppressed))
 	for _, idx := range suppressed {
+		suppressedSet[idx] = true
 		if idx < len(outKeys) && outKeys[idx] != "" {
 			if prev, existed := previous[outKeys[idx]]; existed {
 				next[outKeys[idx]] = prev
@@ -616,11 +692,24 @@ func ApplyDirectionDenoise[E any, S any, F any](
 			}
 		}
 	}
+	var retry []S
+	if len(kept) > 0 {
+		if len(suppressed) == 0 {
+			retry = slices.Clone(signals)
+		} else {
+			retry = make([]S, 0, len(signals)-len(suppressed))
+			for i, g := range signals {
+				if !suppressedSet[i] {
+					retry = append(retry, g)
+				}
+			}
+		}
+	}
 	for k, u := range updates {
 		next[k] = makeEntry(u.Hash(), u.ReservedKey(), u.At())
 	}
 	CapDirectionFingerprints(next, atOf)
-	return out, kept, stats
+	return out, kept, retry, stats
 }
 
 // AckDirectionFingerprints clears the reservation key on direction-level routine entries matching

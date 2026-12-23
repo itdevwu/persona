@@ -491,11 +491,17 @@ type fakePublisher struct {
 	asked   func(path string) // every request's path, if set (tests that count downloads)
 }
 
+// updateTestMux is a mux with the component-owned update API mounted for the root's HTTP tests.
+func updateTestMux(u *updater) *http.ServeMux {
+	mux := http.NewServeMux()
+	u.routesDeps().RegisterRoutes(mux)
+	return mux
+}
+
 // getUpdate is GET /api/v1/hub/update as the app reads it: the view and the raw fields.
 func getUpdate(t *testing.T, u *updater) (updateView, map[string]any) {
 	t.Helper()
-	api := http.NewServeMux()
-	u.routes(api)
+	api := updateTestMux(u)
 	w := httptest.NewRecorder()
 	api.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/hub/update", nil))
 	if w.Code != http.StatusOK {

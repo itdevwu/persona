@@ -691,6 +691,7 @@ func (s *Service) startOnResult(ctx context.Context, machine string, p StartPara
 	}
 	s.readiness().StartRefused(ctx, machine, used, err) // Claude Code or the launcher missing: the readiness's claude step
 	if err != nil {
+		s.models().NoteAssistantSignInRefusal(ctx, machine, used, params, err)
 		if d, ok := s.device(ctx, machine); ok {
 			err = apierr.OnMachine(err, d.Name) // claude_missing on a sample user's MacBook (docs/assistant/onboarding.md 4.6)
 		}
@@ -804,6 +805,14 @@ func (s *Service) start(ctx context.Context, p StartParams) (proto.Session, erro
 		return s.startMain(ctx, p)
 	}
 	return s.startConversationOn(ctx, p, false)
+}
+
+func (s *Service) beginPageRoutineStart(ctx context.Context, machine string, p StartParams, main bool) string {
+	if p.Origin != OriginTask {
+		return ""
+	}
+	source := s.startModelSource(ctx, p, main)
+	return s.pageRoutine().Begin(ctx, machine, source.Routine, p.OriginRef, p.NewSessionID)
 }
 
 func (s *Service) startConversationOn(ctx context.Context, p StartParams, main bool) (sess proto.Session, err error) {
@@ -2104,7 +2113,7 @@ func (s *Service) sendModel(ctx context.Context, machine, sid string, p map[stri
 }
 
 func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p map[string]any, lang i18n.Lang, supervisor bool) error {
-	if handled, err := s.larkAgentFollowsCurrentModel(ctx, machine, sid, p, lang); handled {
+	if handled, err := s.larkAgentModel().FollowsCurrentModel(ctx, machine, sid, p); handled {
 		return err
 	}
 	// A conversation Switch all models made follow the defaults does too, until a model is picked for it again.
@@ -2247,7 +2256,7 @@ func (s *Service) conversationModelPurpose(ctx context.Context, machine, sid str
 		return models.PurposeSupervise
 	}
 	if s.larkAgentConversation(ctx, machine, sid) &&
-		(!s.larkAgentChannelOrigin(ctx, machine, sid) || s.larkAgentOverrideSaved(ctx)) {
+		(!s.larkAgentChannelOrigin(ctx, machine, sid) || s.larkAgentModel().OverrideSaved(ctx)) {
 		return models.PurposeLarkAgent
 	}
 	return "assistant"

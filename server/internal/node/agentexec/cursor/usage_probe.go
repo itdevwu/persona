@@ -3,6 +3,7 @@ package cursor
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -45,6 +46,7 @@ type UsageProbe struct {
 	hasWindows bool
 	nextReset  time.Time
 	seen       bool
+	status     usagequota.CursorUsagePanelStatus
 }
 
 // UsageProbeEnv bundles the minimal node-owned callbacks needed by CollectCLIUsage.
@@ -71,6 +73,8 @@ func NewUsageProbeEnv(
 }
 
 var (
+	errCursorUsageAuthPrompt = errors.New("cursor CLI requires sign-in")
+
 	// cursorUsageFindBin locates the local cursor-agent binary; swapped in tests.
 	cursorUsageFindBin = defaultFindCursorUsageBin
 
@@ -168,8 +172,9 @@ func defaultRunCursorAbout(ctx context.Context, bin string, env []string) ([]byt
 		err := cmd.Run()
 		return out.Bytes(), err
 	}
-	if out, err := run("about", "--format", "json"); err == nil && len(bytes.TrimSpace(out)) > 0 {
-		return out, nil
+	out, err := run("about", "--format", "json")
+	if (err == nil && len(bytes.TrimSpace(out)) > 0) || usagequota.HasCursorAboutUnauthenticated(out) {
+		return out, err
 	}
 	return run("about")
 }
@@ -299,14 +304,16 @@ func CollectCLIUsage(
 	}
 
 	childEnv := cursorUsageEnv(env.baseEnv)
-	var about usagequota.CursorAbout
-	if aboutRaw, err := cursorUsageAboutRun(ctx, bin, childEnv); err == nil {
-		if parsed, ok := usagequota.ParseCursorAbout(aboutRaw); ok {
-			about = parsed
-		}
-	}
+	aboutRaw, aboutErr := cursorUsageAboutRun(ctx, bin, childEnv)
 	if ctx.Err() != nil {
 		return prev, false
+	}
+	if usagequota.HasCursorAboutUnauthenticated(aboutRaw) {
+		return UsageProbe{at: cursorUsageNow().UTC(), seen: true, status: usagequota.CursorUsagePanelAuthRequired}, true
+	}
+	var about usagequota.CursorAbout
+	if aboutErr == nil {
+		about, _ = usagequota.ParseCursorAbout(aboutRaw)
 	}
 
 	panelRaw, err := cursorUsagePTYRun(ctx, bin, childEnv)
@@ -317,13 +324,17 @@ func CollectCLIUsage(
 	// Record finishedAt after the CLI exits so any file timestamps touched by the probe itself
 	// never look like new user activity on the next polling round.
 	finishedAt := cursorUsageNow().UTC()
-	nextProbe := UsageProbe{at: finishedAt, seen: true}
+	nextProbe := UsageProbe{at: finishedAt, seen: true, status: usagequota.CursorUsagePanelIncomplete}
 	if err != nil {
+		if errors.Is(err, errCursorUsageAuthPrompt) {
+			nextProbe.status = usagequota.CursorUsagePanelAuthRequired
+		}
 		return nextProbe, true
 	}
 
-	acct, ok := usagequota.ParseCursorUsagePanel(panelRaw, about, finishedAt)
-	if !ok || len(acct.Windows) == 0 {
+	acct, status := usagequota.ClassifyCursorUsagePanel(panelRaw, about, finishedAt)
+	nextProbe.status = status
+	if status != usagequota.CursorUsagePanelParsed {
 		return nextProbe, true
 	}
 	acctKey := usagequota.CursorAccountKey(about.Email())

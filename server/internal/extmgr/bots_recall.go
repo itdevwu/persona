@@ -58,7 +58,7 @@ func (b *botHub) queueMessageLocked(ev botcard.MessageEvent) *botQueuedMessage {
 	msg := ev.Message
 	if b.api == nil || b.set.Owner == nil || ev.Sender.SenderType != "user" ||
 		ev.Sender.SenderID.OpenID != b.set.Owner.OpenID ||
-		!botChatAllowed(b.set, msg.ChatID) || msg.ChatType != "p2p" && msg.ThreadID == "" {
+		!botChatAllowed(b.set, msg.ChatID) || msg.ChatType != "p2p" && msg.ThreadID == "" && !mentionsBot(msg.Mentions, b.info.OpenID) {
 		return nil
 	}
 	ref := botMessageReference(b.api, b.set.Owner.OpenID, msg.ChatID, msg.MessageID)

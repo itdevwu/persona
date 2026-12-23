@@ -178,6 +178,7 @@ nonisolated final class ScreenVideoStream: @unchecked Sendable {
     let tiers: ScreenVideoTiers?
     private let onEvent: @Sendable (Event) -> Void
     private let silence: Duration
+    private let opening: Duration
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var heardAt: ContinuousClock.Instant
@@ -196,11 +197,12 @@ nonisolated final class ScreenVideoStream: @unchecked Sendable {
     var receivedBytes: Int { lock.withLock { total } }
 
     init(transport: RFBTransport, start: StartMessage, tiers: ScreenVideoTiers? = nil, silence: Duration = ScreenVideoStream.silence,
-         onEvent: @escaping @Sendable (Event) -> Void) {
+         opening: Duration = ScreenVideoStream.opening, onEvent: @escaping @Sendable (Event) -> Void) {
         self.transport = transport
         self.start = start
         self.tiers = tiers
         self.silence = silence
+        self.opening = opening
         self.onEvent = onEvent
         heardAt = .now
     }
@@ -209,12 +211,20 @@ nonisolated final class ScreenVideoStream: @unchecked Sendable {
         task = Task.detached { [self] in
             var ending = Ending.closed
             do {
-                try await transport.send(Array(ScreenVideoMessage.start(start).framed()))
                 try await withThrowingTaskGroup(of: Void.self) { g in
-                    g.addTask { [self] in try await read() }
+                    g.addTask { [self] in
+                        try await withTaskCancellationHandler {
+                            try Task.checkCancellation()
+                            try await transport.send(Array(ScreenVideoMessage.start(start).framed()))
+                            try await read()
+                        } onCancel: {
+                            // Closing also wakes a transport waiting on its own continuation.
+                            transport.close()
+                        }
+                    }
                     g.addTask { [self] in try await watch() }
+                    defer { g.cancelAll() }
                     try await g.next()
-                    g.cancelAll()
                 }
             } catch let e as Ended {
                 ending = e.why
@@ -302,7 +312,7 @@ nonisolated final class ScreenVideoStream: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(250))
             // Typed, and named apart from the `quiet` property it reads: inferred, the tuple crashed the type checker.
             let (at, any, paused): (ContinuousClock.Instant, Bool, Bool) = lock.withLock { (heardAt, heardAny, quiet) }
-            if !paused, ContinuousClock.now - at > (any ? silence : Self.opening) { throw Ended(why: .silent) }
+            if !paused, ContinuousClock.now - at > (any ? silence : opening) { throw Ended(why: .silent) }
             if !paused { apply(tiers?.tick(at: Self.nowMicros)) } // the tier's 250 ms decision (#6396)
         }
     }

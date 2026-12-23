@@ -43,6 +43,12 @@ const OverviewScene = lazyPage(() =>
 );
 const TasksScene = lazyPage(() => import("./layout-workbench/preview/scenes/TasksScene").then((m) => m.TasksScene));
 const AgentsScene = lazyPage(() => import("./layout-workbench/preview/scenes/AgentsScene").then((m) => m.AgentsScene));
+const NewAgentScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/NewAgentScene").then((m) => m.NewAgentScene),
+);
+const WorkspaceBoardScene = lazyPage(() =>
+  import("./layout-workbench/preview/scenes/WorkspaceBoardScene").then((m) => m.WorkspaceBoardScene),
+);
 const MessagesScene = lazyPage(() =>
   import("./layout-workbench/preview/scenes/MessagesScene").then((m) => m.MessagesScene),
 );
@@ -166,6 +172,14 @@ export function InterfaceLayoutPreview({
     ) : scene === "agents" ? (
       <Suspense fallback={sceneFallback}>
         <AgentsScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "new_agent" ? (
+      <Suspense fallback={sceneFallback}>
+        <NewAgentScene {...sceneCommonProps} />
+      </Suspense>
+    ) : scene === "workspace_board" ? (
+      <Suspense fallback={sceneFallback}>
+        <WorkspaceBoardScene {...sceneCommonProps} />
       </Suspense>
     ) : scene === "messages" ? (
       <Suspense fallback={sceneFallback}>

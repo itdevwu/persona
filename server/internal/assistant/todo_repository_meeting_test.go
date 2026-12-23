@@ -40,7 +40,7 @@ func TestMeetingRepositoryReadsDoNotImportLegacyLinks(t *testing.T) {
 				}
 				// Reconstruct the service so the legacy state comes from durable storage.
 				s, _ := repositoryService(t, database)
-				if _, err := s.meetingTurnSent("box", "attendee", "recording", entry != "agent"); err != nil {
+				if _, err := s.meetingHooks().TurnSent(t.Context(), "box", "attendee", "recording", entry != "agent"); err != nil {
 					t.Fatal(err)
 				}
 				conn, err := pgx.Connect(t.Context(), dsn)
@@ -84,7 +84,7 @@ func TestMeetingRepositoryReadsDoNotImportLegacyLinks(t *testing.T) {
 				if populated && !strings.Contains(res.Content[0].Text, "/pull/6") {
 					t.Fatal("meeting read omitted an existing association", res)
 				}
-				s.meetingTurnUserSpoke("box", "attendee")
+				s.meetingHooks().TurnUserSpoke("box", "attendee")
 				if res := call(); res.IsError || !strings.Contains(res.Content[0].Text, legacy) || snapshot() == before {
 					t.Fatal("ordinary user turn no longer imports legacy links", res)
 				}

@@ -21,8 +21,8 @@ import (
 )
 
 // Host is what the two cards take from the rest of the assistant: the platform's base, and what they ask of the other
-// parts in their own words (docs/server/architecture.md "The assistant root package"). The root's secrets_wire.go
-// implements it.
+// parts in their own words (docs/server/architecture.md "The assistant root package"). The root's
+// secret_handoff.go supplies the narrow ports; kernel/assembly implements the Host.
 type Host interface {
 	platform.Base
 

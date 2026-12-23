@@ -231,6 +231,7 @@ export function startRum(deps: RumDeps): () => void {
     doc,
     now,
     epoch,
+    wall: () => Date.now(),
     takes: () => !ratioKnown || ratio > 0,
     life: deps.life === undefined ? pageLife() : deps.life,
     emit,

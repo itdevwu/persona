@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxreconcile"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/inboxvisibility"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/knowledge"
 	"github.com/nwverse/persona/server/internal/assistant/ownerstyle"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
@@ -24,6 +25,24 @@ import (
 // Visibility boundary bridge to internal/assistant/inboxvisibility and Inbox-side quarantine/reply checks.
 func (s *Service) inboxVisibility() *inboxvisibility.Component {
 	return inboxvisibility.New(inboxVisibilityHost{s, s})
+}
+
+// ownerstyle is the owner's style and tone component, made on first use for a Service a test builds as a literal too.
+// The inbox's target and visibility rules stay here, beside the book they read under the inbox's lock.
+func (s *Service) ownerstyle() *ownerstyle.Component {
+	if c := s.ownerstyleComponent.Load(); c != nil {
+		return c
+	}
+	s.ownerstyleComponent.CompareAndSwap(nil, assembly.NewOwnerStyle(s, s, assembly.OwnerStylePorts{
+		ConversationVisibilityExcluded: s.inboxConversationVisibilityExcluded,
+		InboxConfigFresh:               s.inboxConfigFresh,
+		Knowledge:                      func() *knowledge.Component { return s.knowledge },
+		Models:                         s.models,
+		RepositoryConfig:               func() string { return s.repositoryConfig },
+		VisibilityProviderAllowed:      s.inboxVisibilityProviderAllowed,
+		ToneResolver:                   s.tonecards().Resolve,
+	}))
+	return s.ownerstyleComponent.Load()
 }
 
 type inboxVisibilityHost struct {
@@ -526,7 +545,7 @@ func (s *Service) ownerStyleSessionBlocked(ctx context.Context, hintMachine, sid
 			return false
 		}
 		seenMachine[m] = true
-		return s.justMeNow(m, sid)
+		return s.meetingHooks().JustMeNow(m, sid)
 	}
 	if checkJustMe(hintMachine) || checkJustMe(cfg.MachineID) || checkJustMe(cfg.mainRouteMachine()) || checkJustMe(s.conversationMachine(ctx, sid, "")) {
 		return true
@@ -563,7 +582,7 @@ func (s *Service) ownerStyleTodoBlocked(ctx context.Context, t Todo) bool {
 		return true
 	}
 	for _, ag := range t.Agents {
-		if ag.MachineID != "" && ag.SessionID != "" && s.justMeNow(ag.MachineID, ag.SessionID) {
+		if ag.MachineID != "" && ag.SessionID != "" && s.meetingHooks().JustMeNow(ag.MachineID, ag.SessionID) {
 			return true
 		}
 		if ag.Cwd != "" {

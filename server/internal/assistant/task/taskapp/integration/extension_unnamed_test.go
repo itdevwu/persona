@@ -756,6 +756,78 @@ func TestAnExtensionReadsTheSameUnderAnyTodoItIsNotShown(t *testing.T) {
 	}
 }
 
+// An extension puts an Inbox item under a to-do it is shown and under no other: it is answered the same whether the to-do is kept
+// from it, was deleted or never was, and the item stays where it is. The owner's own devices put it anywhere, as before.
+func TestAnExtensionPutsAnItemOnlyUnderATodoItIsShown(t *testing.T) {
+	ctx := t.Context()
+	store := repositorystore.New(openIsolatedManagerDB(t))
+	mustSeedSetting(t, store.PutSetting(ctx, "assistant", map[string]any{"machine_id": "server", "main": apartChat, "tasks_kernel": true}))
+	raw, err := json.Marshal(assistant.InboxItem{ID: "item", Source: "github", Title: "Look at this", UpdatedAt: time.Now().UTC()})
+	mustSeedSetting(t, err)
+	mustSeedSetting(t, store.PutInboxItem(ctx, "item", raw, time.Now().UTC(), nil))
+	hub := apartHub{&reopenDeadlockHub{settleIntegrationHub: newSettleIntegrationHub(t, "")}, &apartEvents{}}
+	hub.setSessions("server", proto.Session{SessionID: apartChat, MachineID: "server", Assistant: true, Status: proto.StatusIdle, State: proto.StateIdle, Cwd: "/home/u/.persona/assistant"})
+	hub.setSessions("box", proto.Session{SessionID: "private", MachineID: "box", Cwd: identity.HealthDir("/example/home"),
+		Status: proto.StatusIdle, State: proto.StateIdle, Agent: "claude"})
+	svc := apartService(t, hub, store)
+	ids := map[string]string{"never": "todo_00000000000000ff"}
+	for _, name := range []string{"first", "shown", "hidden", "deleted"} {
+		out, err := runToolJSON(t, svc, apartChat, "task_create", map[string]any{"title": "The one that is " + name})
+		if ids[name] = staleTodoIDPattern.FindString(out); err != nil || ids[name] == "" {
+			t.Fatalf("%s: %v %s", name, err, out)
+		}
+	}
+	for _, step := range [][2]string{{http.MethodPut, ids["hidden"] + "/agents/box/private"}, {http.MethodDelete, ids["deleted"]}} {
+		if code, raw := resumeHTTPJSON(t, svc, step[0], "/api/v1/todos/"+step[1], map[string]any{}); code != http.StatusOK {
+			t.Fatalf("%s %s: %d %s", step[0], step[1], code, raw)
+		}
+	}
+	// Each request is the first a manager gets: what it knows of the to-dos is not in memory yet.
+	put := func(role, id string) (int, string) {
+		r := httptest.NewRequest(http.MethodPut, "/api/v1/inbox/item/parent", strings.NewReader(`{"kind":"todo","id":"`+id+`"}`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set(assistant.RoleHeader, role)
+		if role == "extension" {
+			r.Header.Set(assistant.ExtensionHeader, "example")
+		}
+		w := httptest.NewRecorder()
+		apartService(t, hub, store).ServeHTTP(w, r)
+		return w.Code, strings.ReplaceAll(w.Body.String(), id, "<id>")
+	}
+	under := func() string {
+		var item assistant.InboxItem
+		var raw []byte
+		if err := store.DB.QueryRow(ctx, `SELECT data FROM inbox_items WHERE id = 'item'`).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		mustSeedSetting(t, json.Unmarshal(raw, &item))
+		if item.Parent == nil {
+			return ""
+		}
+		return item.Parent.ID
+	}
+	if code, body := put("extension", ids["first"]); code != http.StatusOK || !strings.Contains(body, "<id>") || under() != ids["first"] {
+		t.Fatalf("under a to-do it is shown: %d %s", code, body)
+	}
+	wantCode, want := put("extension", ids["never"])
+	if wantCode != http.StatusNotFound || !strings.Contains(want, `"todo_not_found"`) {
+		t.Errorf("under one that never was: %d %s", wantCode, want)
+	}
+	for _, name := range []string{"hidden", "deleted"} {
+		if code, body := put("extension", ids[name]); code != wantCode || body != want {
+			t.Errorf("under one that is %s:\n got %d %s\nwant %d %s", name, code, body, wantCode, want)
+		}
+	}
+	if at := under(); at != ids["first"] {
+		t.Errorf("a refused request moved the item under %s", at)
+	}
+	for _, name := range []string{"shown", "hidden", "deleted", "never"} {
+		if code, body := put("full", ids[name]); code != http.StatusOK || !strings.Contains(body, "<id>") || under() != ids[name] {
+			t.Errorf("the owner, under one that is %s: %d %s, now under %s", name, code, body, under())
+		}
+	}
+}
+
 // What an extension makes is its own: the reply says which to-do it is, also while no to-do can be judged, and also when it is
 // the first a manager hears of its to-dos.
 func TestAnExtensionIsToldTheTodoItMade(t *testing.T) {

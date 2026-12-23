@@ -131,22 +131,17 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	if at, ok := codexResumes.Load(id); ok && time.Since(at.(time.Time)) < codexResumeHold {
 		return false
 	}
-	n.mu.Lock()
-	_, claiming := n.codexClaims[id]
-	probeList := n.sessionProbeList
-	n.mu.Unlock()
 	share := n.switches()
 	share.mu.Lock()
 	resuming := share.resumes[id] > 0
 	share.mu.Unlock()
-	probe, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
-	if err != nil {
-		if sessionexec.InventoryContains(probeList, id) {
-			return false
-		}
-		return ctx.Err() == nil && archived && !claiming && !resuming
-	}
-	return !claiming && !resuming && !probe.Exists
+	// Check freshness and positive evidence from the same publication.
+	n.mu.Lock()
+	_, claiming := n.codexClaims[id]
+	list, at := n.sessionProbeList, n.sessionProbeAt
+	n.mu.Unlock()
+	return !claiming && !resuming && (archived || sessionexec.FreshProbeInventory(at, time.Now())) &&
+		!sessionexec.InventoryContains(list, id) && ctx.Err() == nil
 }
 
 // knownSession reports whether the node knows session id, including headless, live, registered, and Persona sessions.

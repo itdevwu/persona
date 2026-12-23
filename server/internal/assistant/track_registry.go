@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/infotagcap"
 	"github.com/nwverse/persona/server/internal/assistant/sceneuse"
 	"github.com/nwverse/persona/server/internal/assistant/spacestore"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
@@ -68,6 +69,12 @@ const (
 )
 
 var infoCategories = []string{categoryHealth, categoryFinance, categoryRelationships, categoryEmotion, categoryLegalID}
+
+// normalCategories are cats as the manager keeps them: known ones only, each once, in order. ok is false when one was
+// not a known category (it is left out). The tagging normalizes the same way, on the list its Host hands over.
+func normalCategories(cats []string) (out []string, ok bool) {
+	return infotagcap.Normalize(cats, infoCategories)
+}
 
 // validCategories: every one of cats is a known information category.
 func validCategories(cats []string) bool {
@@ -326,6 +333,12 @@ func (s *Service) trackEntryOf(ctx context.Context, slug string) (trackEntry, bo
 		}
 	}
 	return trackEntry{}, false
+}
+
+// trackFocus is the registered track entry's default categories and effective tag focus.
+func (s *Service) trackFocus(ctx context.Context, space string) ([]string, []string, bool) {
+	e, ok := s.trackEntryOf(ctx, space)
+	return e.DefaultCategories, e.Config.TagFocus, ok
 }
 
 // trackPolicy is the policy of track space, from what its information carries at least: the main space's (none) has

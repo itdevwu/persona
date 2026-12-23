@@ -5,7 +5,7 @@ import { useAssistantIdentity } from "../../../lib/assistant-identity";
 import { useRpgRoleIcons, type RpgRole } from "../../../ui/RpgRoleIcon";
 import { useAssistantTitle, useManagerOffline } from "../../manager-hooks";
 import { SessionDetailNotice } from "../../../ui/SessionDetailNotice";
-import { defaultManager, sameManager, LinkManager, MANAGER_HEADER, useShownManager } from "../../../lib/manager-choice";
+import { defaultManager, sameManager, LinkManager, MANAGER_HEADER, shownManager, useShownManager } from "../../../lib/manager-choice";
 import { ReviewSourceContext } from "../../../ui/review-source-context";
 import { supervisorHeld, userCards } from "../../../lib/supervisor-held";
 import { taskInConversation } from "../../../lib/task-cards";
@@ -216,7 +216,7 @@ import { stoppedClaudeModes } from "../../../lib/model-switch";
 import { permissionsCommand } from "../../../lib/permissions-command";
 import { agentMenuLayout, isSpatialUi, openAgentSpatial } from "../../AgentMenus";
 import { ChatSidebarButton } from "../../ShellSwitch";
-import { appArchiveDeps, archiveAgent, archiveOffers, offerSessionDelete, useArchived } from "../../../lib/agent-archives";
+import { appArchiveDeps, archiveAgent, archiveOffers, archivedNow, offerSessionDelete, useArchived } from "../../../lib/agent-archives";
 import { isUltracodeQueued, lostShown, ultracodeQueueDone } from "../../../lib/ultracode-reads";
 import { ChatActionsContext, liveValue, registerChatActions, type ChatActions } from "../../chat/chat-actions";
 import { preloadQueuePanel, QueueStrip } from "./QueueStrip";
@@ -253,6 +253,7 @@ import { ViewLayer } from "../../session/ViewLayer";
 import { conversationTitle } from "../../assistant/conversations";
 import { useDirectionName } from "../../../lib/direction-names";
 import { canFileSessionToDirection } from "../../../lib/direction-sessions-gate";
+import { canPinConversation, isConversationPinned } from "../../../lib/assistant-conversation-pins";
 import { canHandoffDirection } from "../../../lib/direction-handoff-gate";
 import { CHAT_PLACE_BOTTOM_GAP, chatPlaceIn, dropChatPlace, firstLineInView, handoffFrom, openTask, type HandoffFrom } from "../../../lib/handoff";
 import { mainChatReturnPosition } from "../../../lib/main-chat-return";
@@ -876,7 +877,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const timelinePolicy: TimelineReadPolicy | undefined = timelineEffective && timelineReadPolicyCache
     ? timelineReadPolicyCache(timelineEffective, phoneViewport ? "compact" : "regular", publicPlacements?.layout.owner, publicPlacements?.effective !== undefined)
     : undefined;
-  const adoptedPolicy = foldSurface ? timelinePolicy : undefined;
+  const adoptedPolicy = (foldSurface || (assistant && !fullLog && !detachBackground)) ? timelinePolicy : undefined;
   // Adoption ends the legacy fold_background path, including the first load while the lazy chunk is pending; an
   // all-outside policy stays un-folded too.
   const requestFoldBackground = timelineEffective
@@ -3082,6 +3083,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     };
   }, [mid, sid, stopDone]);
   const interrupt = useCallback(async () => {
+    // An offline hub cannot take a stop. The composer's Stop and Esc hide already; this same gate stays inside the
+    // callback so a caller that outlived the connection (a ⋯ menu opened while online, a row kept from the last working
+    // state) never posts an interrupt to a hub that cannot receive it.
+    if (getState().conn === "offline") return;
     const current = getSession(mid, sid);
     if (stopInFlight.current || !current || !canInterruptAgentRow(current, true)) return;
     const seq = ++stopSeq.current;
@@ -3286,10 +3291,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const stabilized = stabilizeLines(lastLines.current, lines);
     return {
       allLines: stabilized,
-      inlineBackgroundFold: folded || (!detachBackground && stabilized.some((line) => line.kind === "background_fold")),
+      inlineBackgroundFold: folded || (!detachBackground && !fullLog && (Boolean(adoptedPolicy?.foldClasses) || stabilized.some((line) => line.kind === "background_fold"))),
     };
   }, [displayItems, viewingHistory, lastLive, outgoing, liveStreamingOwner, foldBackground, isMain, fullLog, collaborationRoles,
-    detachBackground, pushGrading, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
+    detachBackground, pushGrading, adoptedPolicy, latestReplyNeedsAttention, stale, waitingOnUser, stateUnknown,
     compactingTail, activePending, askedModel, replyModelAgent, activeModelFallback]);
   lastLines.current = allLines;
   // The timeline split and the assistant display use the same history boundary: one feed walk per items change.
@@ -6364,7 +6369,10 @@ export const Header = memo(function Header({
     groupPlacement && groupPlacement.visibility !== "hidden" ? menu.anchor : null,
     menu.close,
   );
-  const allowed = session ? sessionMenuActions(session) : [];
+  // An offline hub cannot take a stop: the ⋯ Interrupt row hides with the composer's Stop, so a row kept from the last
+  // working state never offers an action that would post to an unreachable hub (ChatView interrupt gates it again).
+  const connOffline = useStore((s) => s.conn === "offline");
+  const allowed = (session ? sessionMenuActions(session) : []).filter((action) => !(connOffline && action === "stop"));
   // Live link loads with the click (lib/attach-live.ts), off the first screen
   const attach = () => session && import("../../../lib/attach-live").then((m) => m.attachLive(session));
   const manualRead = useManualRead();
@@ -6749,15 +6757,52 @@ export const Header = memo(function Header({
       onSelect: () => menu.openAt(groups.pinned ? null : groups.buttonRef.current),
     });
   }
-  if (session && !assistant) {
+  const isAssistantLeader = session && assistantInfo?.leaders?.includes(session.session_id);
+  const canPinAssistant = session && assistant && !archived && canPinConversation(session, {
+    assistant: assistantInfo, main, leader: isAssistantLeader, builtIn, readOnly: readOnlySession,
+  });
+  // A menu callback can outlive its header, including while the write module loads.
+  const pinTarget = useRef<Session | undefined>(undefined);
+  useLayoutEffect(() => {
+    pinTarget.current = canPinAssistant ? session : undefined;
+    return () => { pinTarget.current = undefined; };
+  }, [canPinAssistant, session]);
+  if (session && (!assistant || canPinAssistant)) {
+    const wasPinned = assistant ? isConversationPinned(assistantInfo, session.session_id) : pinned;
+    const manager = assistantInfo?.manager || shownManager();
+    const current = () => {
+      const { machine_id: mid, session_id: sid } = session;
+      const target = pinTarget.current;
+      if (target?.machine_id !== mid || target.session_id !== sid || target.manager !== session.manager) return false;
+      const state = getState();
+      const live = getSession(mid, sid);
+      return live && manager === shownManager() && state.assistant?.manager === assistantInfo?.manager
+        && (!live.manager || live.manager === manager) && !archivedNow(mid, sid)
+        && canPinConversation(live, { assistant: state.assistant, main, builtIn, readOnly: state.readOnlySession });
+    };
     offeredHeaderActions.push({
       id: CONVERSATION_PIN,
       menuKey: "pin",
-      label: pinned ? t("chat-chatview.unpin") : t("chat-chatview.pin"),
+      label: wasPinned ? t("chat-chatview.unpin") : t("chat-chatview.pin"),
       icon: "pin",
-      pressed: pinned,
-      onSelect: () => { void flipPin(session); },
+      pressed: wasPinned,
+      onSelect: async () => {
+        if (!assistant) return flipPin(session);
+        if (!current()) return;
+        try {
+          const { setConversationPinned } = await import("../../../lib/assistant-conversation-pin-actions");
+          if (!current()) return;
+          await setConversationPinned(session, !wasPinned);
+          const title = sessionTitle(session);
+          toast(wasPinned ? t("conversation-menu.unpinned", { title }) : t("conversation-menu.pinned", { title }), "ok");
+        } catch (e) {
+          toast(t("conversation-menu.pin_failed", { error: errorText(e) }), "error");
+        }
+        void refreshAssistant().catch(() => {});
+      },
     });
+  }
+  if (session && !assistant) {
     offeredHeaderActions.push({
       id: CONVERSATION_MUTE,
       menuKey: "mute",
@@ -7082,7 +7127,7 @@ export const Header = memo(function Header({
         )}
         {!editing && groups.group && (
           <span data-chat-title-group title={groups.group.tag} style={tagGroupCapsuleStyle(groups.group.color)}
-            className="ml-1 max-w-36 shrink-0 truncate rounded-full px-2 py-0.5 text-meta font-medium text-ink @max-sm:max-w-20">
+            className="ml-1 max-w-36 shrink-0 truncate rounded-chip px-2 py-0.5 text-meta font-medium text-ink @max-sm:max-w-20">
             <span className="sr-only">{t("chat-chatview.tag_group")} </span>{groups.group.tag}
           </span>
         )}

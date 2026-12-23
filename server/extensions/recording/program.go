@@ -52,6 +52,13 @@ func Program() ext.Program {
 					return nil, ext.UnknownMethod(method)
 				}
 				if app := gateway.app.Load(); app != nil {
+					release, err := app.gate.admit()
+					if err != nil {
+						// A paused or frozen candidate deliberately drops only this wake root. Resume rescans durable
+						// state; admitting checkPhoneStopped here would create an untracked write after freeze.
+						return struct{}{}, nil
+					}
+					defer release()
 					app.background.wakeUp()
 					app.final.kick()
 					app.maintenance.kick()
@@ -87,6 +94,9 @@ func (g *recordingGateway) init(ctx context.Context, _ *ext.Init, hub *ext.Hub) 
 	if err != nil {
 		return nil, err
 	}
+	if err := app.beginC5dPausedStart(); err != nil {
+		return nil, err
+	}
 	g.app.Store(app)
 	app.background.start(ctx)
 	app.final.start(ctx)
@@ -95,6 +105,23 @@ func (g *recordingGateway) init(ctx context.Context, _ *ext.Init, hub *ext.Hub) 
 }
 
 func (g *recordingGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/c5d/enhancement" || r.URL.Path == "/c5d/room-tool" {
+		app := g.app.Load()
+		if app == nil {
+			writeGatewayError(w, http.StatusServiceUnavailable, "recording_not_ready", "recording extension is initializing")
+			return
+		}
+		if !validBearer(r.Header.Get("Authorization"), g.token) {
+			writeGatewayError(w, http.StatusUnauthorized, "unauthorized", "a valid recording API credential is required")
+			return
+		}
+		if r.URL.Path == "/c5d/room-tool" {
+			app.serveC5dRoomTool(w, r)
+			return
+		}
+		app.serveC5dEnhancement(w, r)
+		return
+	}
 	if isCapturePath(r.URL.Path) {
 		app := g.app.Load()
 		if app == nil {
@@ -201,7 +228,13 @@ func (g *recordingGateway) drainRPC(ctx context.Context, req wire.DrainParams) (
 	case wire.DrainActionStatus:
 		return app.drainStatus(), nil
 	case wire.DrainActionResume:
-		app.resumeAdmission()
+		if app.c5dActivationPending() {
+			if err := app.activateC5d(req.Reason); err != nil {
+				return app.drainStatus(), err
+			}
+		} else {
+			app.resumeAdmission()
+		}
 		result := app.drainStatus()
 		result.Resumed = true
 		return result, nil
@@ -228,9 +261,11 @@ func (g *recordingGateway) drainRPC(ctx context.Context, req wire.DrainParams) (
 		drainErr := errors.Join(backgroundErr, finalErr, maintenanceErr, gateErr, captureErr)
 		result := app.drainStatus()
 		if drainErr != nil || ctx.Err() != nil {
-			// A canceled or timed-out drain reopens admission on the same
-			// instance and the next scan picks up whatever remained.
-			app.resumeAdmission()
+			// A canceled or timed-out ordinary drain reopens admission on the same instance. Before first activation
+			// the Manager owns that decision and a failed verification must leave every write root closed.
+			if !app.c5dActivationPending() {
+				app.resumeAdmission()
+			}
 			result = app.drainStatus()
 			result.Drained = false
 			if drainErr == nil {

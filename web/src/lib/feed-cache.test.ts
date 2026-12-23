@@ -534,4 +534,25 @@ describe("memory pages of other chats", () => {
     cache.writeMemoryPage(scope(), page({ sessionID: "long", items: [] }));
     expect(has("long")).toBe(false);
   });
+
+  it("copies and measures an item once, however often the chat is saved and however many tails are tried (#39469)", () => {
+    let reads = 0;
+    const counted = (seq: number, text: string) => Object.defineProperty(item(seq), "text", { enumerable: true, get() { reads++; return text; } });
+    for (const [sessionID, text, length] of [["small", "ok", 300], ["over", "x".repeat(20_000), 300]] as const) {
+      const items = Array.from({ length }, (_, i) => counted(i + 1, text));
+      reads = 0;
+      cache.writeMemoryPage(scope(), page({ sessionID, items }));
+      expect(reads).toBe(length);
+      const kept = cache.readMemoryPage(scope(), "machine-demo", sessionID)!.items;
+      for (let more = 1; more <= 10; more++) {
+        items.push(counted(length + more, text));
+        cache.writeMemoryPage(scope(), page({ sessionID, items: [...items] }));
+      }
+      expect(reads).toBe(length + 10);
+      const next = cache.readMemoryPage(scope(), "machine-demo", sessionID)!;
+      expect(next.items.at(-1)).toEqual(item(length + 10, "assistant", { text }));
+      expect(next.items.find((row) => row.seq === kept.at(-1)!.seq)).toBe(kept.at(-1));
+      expect(next.hasMore).toBe(sessionID === "over");
+    }
+  });
 });

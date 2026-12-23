@@ -144,7 +144,20 @@ export function listedModesOf(s: Session | undefined): string[] | undefined {
 // Unlike a launcher-backed provider, the native app-server restores a restricted workspace.
 // A single advertised choice can restore that boundary when the last change is unconfirmed.
 export function nativeCodexModes(s: Session): boolean {
+  return codexThread(s) && !olderCodexNode(s);
+}
+
+/** A Codex conversation on the native app-server, whatever its node reports: a model or level picked for it waits for the
+ *  next message, as the model pill says. */
+export function codexThread(s: Session): boolean {
   return s.agent === "codex" && s.source_kind !== "runtime";
+}
+
+/** A Persona conversation on Codex whose node reports no `permission_modes` at all, as a node older than them does: it keeps
+ *  a pick for the next turn, so the modes are offered as before the choices were reported, during a turn too. False where
+ *  the node lists its choices or withdrew them (`[]`), and for a Codex Agent, whose pick such a node refuses. */
+export function olderCodexNode(s: Session): boolean {
+  return Boolean(s.assistant) && codexThread(s) && !s.capabilities?.permission_modes;
 }
 
 /** The listed mode `s` runs in: the one it reports when listed, else its own (`default`): no mode reported is its own. */

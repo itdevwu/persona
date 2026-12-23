@@ -12,6 +12,7 @@ import (
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/recordinghost"
+	"github.com/nwverse/persona/server/internal/recordingwire"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -244,20 +245,20 @@ func TestRecordingC5dRoomTurnSourcesScopedAndRepeatable(t *testing.T) {
 	req := RoomTurnRequest{DomainRef: DomainRef{RecordingID: "rec-1"},
 		Target: SessionRef{MachineID: "m1", SessionID: "room-1"}, ClientMessageID: "ask-1"}
 	h.backend.ports.NoteVisibleRoomTurnSources(h.ctx, req, []RoomTurnSource{
-		{Kind: "recording", ID: "r1", Name: "Recording 1"},
-		{Kind: "project", ID: "p1", Name: "Project 1"},
-		{Kind: "recording", ID: "r1", Name: "duplicate"},
-		{Kind: "recording", ID: "r2", Name: "Recording 2"},
-		{Kind: "project", ID: "p2", Name: "Project 2"},
-		{Kind: "recording", ID: "r3", Name: "Recording 3"},
-		{Kind: "project", ID: "p3", Name: "Project 3"},
-		{Kind: "recording", ID: "r4", Name: "Over cap"},
+		{Kind: recordingwire.KindRecording, ID: "r1", Name: "Recording 1"},
+		{Kind: recordingwire.KindProject, ID: "p1", Name: "Project 1"},
+		{Kind: recordingwire.KindRecording, ID: "r1", Name: "duplicate"},
+		{Kind: recordingwire.KindRecording, ID: "r2", Name: "Recording 2"},
+		{Kind: recordingwire.KindProject, ID: "p2", Name: "Project 2"},
+		{Kind: recordingwire.KindRecording, ID: "r3", Name: "Recording 3"},
+		{Kind: recordingwire.KindProject, ID: "p3", Name: "Project 3"},
+		{Kind: recordingwire.KindRecording, ID: "r4", Name: "Over cap"},
 		{Kind: "other", ID: "not-allowed"},
 	})
 	other := req
 	other.Target.SessionID = "room-2"
 	other.ClientMessageID = "ask-2"
-	h.backend.ports.NoteVisibleRoomTurnSources(h.ctx, other, []RoomTurnSource{{Kind: "recording", ID: "other-room"}})
+	h.backend.ports.NoteVisibleRoomTurnSources(h.ctx, other, []RoomTurnSource{{Kind: recordingwire.KindRecording, ID: "other-room"}})
 	first, err := h.read("rec-1", "room-1", "ask-1")
 	if err != nil {
 		t.Fatal(err)

@@ -483,6 +483,10 @@ function PresetsBlock({ view, slice, onRetry, onSelect, onClosePreview, onApply,
   onRetry: () => void; onSelect: (id: OnboardPresetId) => void; onClosePreview: () => void;
   onApply: (id: OnboardPresetId) => void; onUndo: (req: OnboardPresetRequest) => void;
 }) {
+  // Undo is real only where buildUndoRequest has one to send (every changed setting had a value before) and applying is
+  // allowed at all. The summary promises it only then, and only right after applying: the undo button lives in the
+  // banner that follows an apply (docs/design/PRINCIPLES.md, "User control").
+  const previewUndoable = Boolean(view.preview && !view.applyReadOnly && buildUndoRequest(view.preview.preset.id, view.preview.changes));
   return (
     <div className="space-y-3 px-4 py-3.5" data-quickstart-presets="">
       <div>
@@ -542,8 +546,8 @@ function PresetsBlock({ view, slice, onRetry, onSelect, onClosePreview, onApply,
                     <p className="text-submeta text-ink-2">{t("settings-quickstart.preview_already_matches")}</p>
                   ) : (
                     <>
-                      <p className="text-submeta leading-snug text-ink-2" data-preset-preview-summary="">
-                        {t("settings-quickstart.preview_summary", {
+                      <p className="text-submeta leading-snug text-ink-2" data-preset-preview-summary="" data-preview-undoable={previewUndoable ? "true" : "false"}>
+                        {t(previewUndoable ? "settings-quickstart.preview_summary_undo" : "settings-quickstart.preview_summary", {
                           count: view.preview.changes.length,
                           items: view.preview.changes
                             .map((diff) => t(PRESET_KEY_LABEL[diff.key]))

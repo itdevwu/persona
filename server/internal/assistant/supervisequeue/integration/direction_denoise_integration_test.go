@@ -3,11 +3,13 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -589,6 +591,207 @@ func TestDirectionDenoiseCapsOversizedPersistedStoreOnReloadAndConfirm(t *testin
 			if cnt > supervisequeue.DefaultMaxDirectionFingerprintsPerDirection {
 				t.Fatalf("persisted direction %q entries = %d, want <= %d", dir, cnt, supervisequeue.DefaultMaxDirectionFingerprintsPerDirection)
 			}
+		}
+	})
+}
+
+type transientFailDirectionHub struct {
+	*autoReviewHub
+	failSends atomic.Int32
+}
+
+func (h *transientFailDirectionHub) DeviceCall(ctx context.Context, call assistant.DeviceCall) (json.RawMessage, error) {
+	switch call.Method {
+	case assistantwire.DeviceChannelStart:
+		var req assistantwire.ChannelStartRequest
+		if json.Unmarshal(call.Params, &req) == nil && req.ID != "" {
+			if h.failSends.Add(-1) >= 0 {
+				return nil, errors.New("transient channel send failure")
+			}
+		}
+	case assistant.DeviceSessionSend, assistantwire.DeviceSessionSendOnce, assistantwire.DeviceAssistantSend:
+		if h.failSends.Add(-1) >= 0 {
+			return nil, errors.New("transient session send failure")
+		}
+	}
+	return h.autoReviewHub.DeviceCall(ctx, call)
+}
+
+type transientFailDirectionStore struct {
+	*reportQuotaStore
+	failRelayPut atomic.Int32
+}
+
+func (s *transientFailDirectionStore) PutSetting(ctx context.Context, key string, v any) error {
+	if key == relaySettingKey && s.failRelayPut.Add(-1) >= 0 {
+		return errors.New("transient relay store write error")
+	}
+	return s.reportQuotaStore.PutSetting(ctx, key, v)
+}
+
+func (s *transientFailDirectionStore) CompareSettingRevision(ctx context.Context, key string, expectedRev int64, v any) (int64, bool, error) {
+	if key == relaySettingKey && s.failRelayPut.Load() > 0 {
+		if raw, err := json.Marshal(v); err == nil && strings.Contains(string(raw), `"queue":{"lead-alpha"`) {
+			if s.failRelayPut.Add(-1) >= 0 {
+				return 0, false, errors.New("transient relay store write error")
+			}
+		}
+	}
+	return s.reportQuotaStore.CompareSettingRevision(ctx, key, expectedRev, v)
+}
+
+func TestDirectionDenoiseRetryPreservesFoldedSiblingsAfterDeliveryFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		leaderState string
+		failSends   int32
+	}{
+		{name: "direct_send_and_queue_admission_failure", leaderState: proto.StatusIdle, failSends: 1},
+		{name: "busy_leader_queue_admission_failure", leaderState: proto.StatusWorking, failSends: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				now := time.Now().UTC().Truncate(time.Microsecond)
+				baseStore := newDirectionDenoiseStore(now)
+				_ = putAssistantSettingsAPI(t, newDirectionTestService(newDirectionTestHub(), baseStore), `{"supervision_direction_denoise":true}`)
+
+				wave := map[string]any{
+					"todo_p1|stalled": map[string]any{"Todo": "todo_p1", "Kind": "stalled", "Key": "stalled-1", "Detail": "Waiting on shared CI queue", "Minutes": 15, "At": now},
+					"todo_p2|stalled": map[string]any{"Todo": "todo_p2", "Kind": "stalled", "Key": "stalled-2", "Detail": "Waiting on shared CI queue", "Minutes": 15, "At": now},
+					"todo_p3|stalled": map[string]any{"Todo": "todo_p3", "Kind": "stalled", "Key": "stalled-3", "Detail": "Waiting on shared CI queue", "Minutes": 15, "At": now},
+					"todo_p4|stalled": map[string]any{"Todo": "todo_p4", "Kind": "stalled", "Key": "stalled-4", "Detail": "Waiting on shared CI queue", "Minutes": 15, "At": now},
+				}
+				baseStore.seedSetting(relaySettingKey, map[string]any{
+					"supervise_pending": wave,
+				})
+
+				baseHub := newDirectionTestHub()
+				for i := range baseHub.sessions["server"] {
+					if baseHub.sessions["server"][i].SessionID == "lead-alpha" {
+						baseHub.sessions["server"][i].Status = tc.leaderState
+					}
+				}
+				hub := &transientFailDirectionHub{autoReviewHub: baseHub}
+				hub.failSends.Store(tc.failSends)
+				st := &transientFailDirectionStore{reportQuotaStore: baseStore}
+				st.failRelayPut.Store(1)
+
+				svc := assistant.New(assistant.Options{
+					Hub:     hub,
+					Devices: autoReviewDevices{hub: baseHub},
+					Store:   func() assistant.Store { return st },
+					Modules: []modapi.Module{},
+					Logf:    baseHub.logf,
+				})
+
+				// Trigger initial digest pass: first delivery attempt fails (direct send and/or queue admission).
+				_ = callTodoGet(t, svc, "todo_p1")
+				<-time.After(30 * time.Second)
+				synctest.Wait()
+
+				if got := sendsForConv(baseHub.snapshotSends(), "lead-alpha"); len(got) != 0 {
+					t.Fatalf("expected 0 sends after initial transient failure, got %d", len(got))
+				}
+
+				// Leader becomes idle before retry so the retried digest delivers directly.
+				baseHub.mu.Lock()
+				for i := range baseHub.sessions["server"] {
+					if baseHub.sessions["server"][i].SessionID == "lead-alpha" {
+						baseHub.sessions["server"][i].Status = proto.StatusIdle
+					}
+				}
+				baseHub.mu.Unlock()
+
+				// Advance virtual clock so the scheduled retry runs on the SAME Service instance.
+				<-time.After(2 * time.Minute)
+				synctest.Wait()
+
+				alphaSends := sendsForConv(baseHub.snapshotSends(), "lead-alpha")
+				if len(alphaSends) != 1 {
+					t.Fatalf("expected 1 retried digest send to lead-alpha, got %d (logs:\n%s)", len(alphaSends), baseHub.dumpLogs())
+				}
+				text := alphaSends[0].Text
+				if !strings.Contains(text, "[folded 3 sibling task(s) in this direction:") {
+					t.Fatalf("retried delivery must retain all 3 folded sibling tasks; got:\n%s", text)
+				}
+				for _, id := range []string{"todo_p1", "todo_p2", "todo_p3", "todo_p4"} {
+					if !strings.Contains(text, id) {
+						t.Fatalf("retried delivery lost task %s; got:\n%s", id, text)
+					}
+				}
+
+				// Confirm that once the retried delivery succeeds, direction deduplication is
+				// properly confirmed and suppresses a 5th sibling within the 5-minute window.
+				<-time.After(1 * time.Minute)
+				t2 := time.Now().UTC().Truncate(time.Microsecond)
+				wave2 := map[string]any{
+					"todo_p5|stalled": map[string]any{"Todo": "todo_p5", "Kind": "stalled", "Key": "stalled-5", "Detail": "Waiting on shared CI queue", "Minutes": 16, "At": t2},
+				}
+				alpha2 := sendsForConv(runDirectionDigestPass(t, baseStore, wave2, "todo_p5", 30*time.Second), "lead-alpha")
+				if len(alpha2) != 0 {
+					t.Fatalf("after successful retry confirmation, 5th sibling within 5m must be suppressed; got %+v", alpha2)
+				}
+			})
+		})
+	}
+}
+
+func TestDirectionDenoiseAllowsDistinctForegroundStalledEpisodesWithinWindow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC().Truncate(time.Second)
+		st := newDirectionDenoiseStore(now)
+		_ = putAssistantSettingsAPI(t, newDirectionTestService(newDirectionTestHub(), st), `{"supervision_direction_denoise":true}`)
+
+		const detail = "The Agent may be stuck. Its terminal and work history have stopped changing. Let the owner know and leave the Agent running."
+		since1 := now.Add(-2 * time.Minute)
+		hub1 := newDirectionTestHub()
+		for i := range hub1.sessions["box"] {
+			if hub1.sessions["box"][i].SessionID == "sess-1" {
+				hub1.sessions["box"][i].State = proto.StateWorking
+				hub1.sessions["box"][i].PaneID = "%1"
+				hub1.sessions["box"][i].ForegroundStalledSince = proto.UnixTime32Of(since1)
+				hub1.sessions["box"][i].UpdatedAt = since1
+			}
+		}
+		key1 := "sess-1@" + since1.UTC().Format(time.RFC3339)
+		wave1 := map[string]any{
+			"todo_p1|foreground_stalled@box/sess-1": map[string]any{
+				"Todo": "todo_p1", "Machine": "box", "Session": "sess-1", "Kind": "foreground_stalled", "Key": key1,
+				"Detail": detail, "Minutes": 2, "At": now,
+			},
+		}
+		alpha1 := sendsForConv(runDirectionDigestPassWithHub(t, hub1, st, wave1, "todo_p1", 30*time.Second), "lead-alpha")
+		if len(alpha1) != 1 || !strings.Contains(alpha1[0].Text, "signal=foreground_stalled") {
+			t.Fatalf("episode 1: expected foreground_stalled delivery to lead-alpha, got %+v", alpha1)
+		}
+
+		// Two minutes later (inside the 5-minute direction denoise window), the same task hits
+		// a second distinct foreground_stalled episode with a new Key and identical wording.
+		<-time.After(2 * time.Minute)
+		t2 := time.Now().UTC().Truncate(time.Second)
+		since2 := t2.Add(-1 * time.Minute)
+		hub2 := newDirectionTestHub()
+		for i := range hub2.sessions["box"] {
+			if hub2.sessions["box"][i].SessionID == "sess-1" {
+				hub2.sessions["box"][i].State = proto.StateWorking
+				hub2.sessions["box"][i].PaneID = "%1"
+				hub2.sessions["box"][i].ForegroundStalledSince = proto.UnixTime32Of(since2)
+				hub2.sessions["box"][i].UpdatedAt = since2
+			}
+		}
+		key2 := "sess-1@" + since2.UTC().Format(time.RFC3339)
+		if key1 == key2 {
+			t.Fatalf("test setup error: distinct episodes must have distinct keys (%s)", key1)
+		}
+		wave2 := map[string]any{
+			"todo_p1|foreground_stalled@box/sess-1": map[string]any{
+				"Todo": "todo_p1", "Machine": "box", "Session": "sess-1", "Kind": "foreground_stalled", "Key": key2,
+				"Detail": detail, "Minutes": 1, "At": t2,
+			},
+		}
+		alpha2 := sendsForConv(runDirectionDigestPassWithHub(t, hub2, st, wave2, "todo_p1", 30*time.Second), "lead-alpha")
+		if len(alpha2) != 1 || !strings.Contains(alpha2[0].Text, "signal=foreground_stalled") {
+			t.Fatalf("episode 2: distinct foreground_stalled episode within 5m must not be suppressed; got %+v", alpha2)
 		}
 	})
 }

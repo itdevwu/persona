@@ -1,5 +1,6 @@
 import { agentApprovalModeTitle, CODING_AGENT_PERMISSION_ANCHOR, ROLE_PERMISSIONS_ANCHOR } from "../../lib/agent-permission-copy";
 import { mailReading } from "../../lib/mail";
+import { REPLY_HIGHLIGHTS } from "../../ui/look";
 import { t } from "../../i18n";
 import { LOCAL_SHORTCUTS, SHORTCUTS } from "../../lib/shortcut-catalog";
 import { enabledSettingsSearch } from "../../core/module-settings";
@@ -64,7 +65,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "appearance", group: words(t("settings.theme_light"), t("settings.theme_dark")), hint: t("language.system"), anchor: "theme" },
   { tab: "appearance", group: t("ui-look.surface_style"), hint: words(t("ui-look.surface_default"), t("ui-look.surface_liquid_glass"), t("ui-look.glass_translucency")), anchor: "surface-style" },
   { tab: "appearance", group: t("ui-look.accent"), anchor: "theme-color" },
-  { tab: "appearance", group: t("ui-look.reply_highlight"), hint: words(t("ui-look.reply_highlight_hint"), t("ui-look.reply_highlight_auto")), anchor: "reply-highlight" },
+  { tab: "appearance", group: t("ui-look.reply_highlight"), hint: words(t("ui-look.reply_highlight_hint"), ...REPLY_HIGHLIGHTS.map((v) => t(`ui-look.reply_highlight_${v}`))), anchor: "reply-highlight" },
   { tab: "appearance", group: t("ui-extensionthemepicker.label"), anchor: "extension-theme" },
   { tab: "appearance", group: t("ui-look.typography"), anchor: "typography" },
   { tab: "appearance", group: t("ui-look.text_size"), anchor: "text-size" },
@@ -305,7 +306,7 @@ const SHARED_INDEX: SearchGroup[] = [
   { tab: "persona", group: t("settings-assistantsettings.cwd"), anchor: "runs-on-cwd" },
   { tab: "persona", group: t("settings-assistantsettings.main_place"), anchor: "runs-on" },
   { tab: "persona", group: t("settings-assistantsettings.main_runtime"), anchor: "runs-on" },
-  { tab: "persona", group: t("settings-assistantsettings.timezone"), anchor: "runs-on" },
+  { tab: "persona", group: t("settings-assistantsettings.timezone"), hint: words(t("settings-assistantsettings.timezone_follow"), t("settings-assistantsettings.timezone_hint")), anchor: "runs-on" },
   // the assistant's profile › Session triage
   { tab: "persona", group: t("settings-triagesettings.title"), anchor: "triage" },
   { tab: "persona", group: t("settings-triagesettings.decide"), anchor: "triage-decide" },

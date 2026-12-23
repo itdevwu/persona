@@ -542,7 +542,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	}
 	work := proto.Session{SessionID: "s1", Title: "Main", Cwd: "/code/app", Agent: "claude", Assistant: true, Status: proto.StatusWorking,
 		PaneID: "p1", UpdatedAt: now()}
-	ft.s.justMeSent("mac", "s1")
+	ft.s.meetingHooks().JustMeSent("mac", "s1")
 	ft.sessions("mac", work)
 	stopped := work
 	stopped.Status, stopped.LastText = proto.StatusDone, "Looking it up in the background."
@@ -553,7 +553,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	woken := work
 	woken.WokeByTask = true
 	ft.sessions("mac", woken)
-	if !ft.s.justMeNow("mac", "s1") {
+	if !ft.s.meetingHooks().JustMeNow("mac", "s1") {
 		t.Fatal("the turn the work's report woke lost the mark")
 	}
 	finished := woken
@@ -568,7 +568,7 @@ func TestJustMeMarkHoldsThroughBackgroundWork(t *testing.T) {
 	}
 	advance(time.Minute)
 	ft.sessions("mac", work) // the owner's next message
-	if ft.s.justMeNow("mac", "s1") {
+	if ft.s.meetingHooks().JustMeNow("mac", "s1") {
 		t.Fatal("the next ordinary turn is still marked")
 	}
 }

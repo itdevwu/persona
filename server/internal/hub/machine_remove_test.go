@@ -82,7 +82,7 @@ func TestDeviceRemovesAComputer(t *testing.T) {
 func TestDeviceRemoveRequiresFullPrincipal(t *testing.T) {
 	h := renameHub(t)
 	mux := http.NewServeMux()
-	h.machineRemoveRoutes(mux)
+	machineremove.RegisterRoutes(mux, h.machineRemoveDeps())
 
 	for _, tc := range []struct {
 		name string
@@ -253,7 +253,7 @@ func TestCompromisedNodeRevocationHubGuards(t *testing.T) {
 	// 5. [P2 #12, #14] POST /machines/{id}/confirm rejects revoked (403) and POST /machines/{id}/revoke rejects non-full principals (403).
 	mux := http.NewServeMux()
 	h.machineTrustRoutes(mux)
-	h.machineRemoveRoutes(mux)
+	machineremove.RegisterRoutes(mux, h.machineRemoveDeps())
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/machines/rev-link/confirm", nil))
 	if w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), `"machine_revoked"`) {

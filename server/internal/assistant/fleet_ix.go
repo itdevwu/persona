@@ -218,7 +218,7 @@ func (s *Service) holdUnroutedInternalAgentCard(ix proto.Interaction, reason str
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	if !s.internalAgentReviewExpected(ctx, ix) {
+	if ix.ToolName != cardAskUser && !s.internalAgentReviewExpected(ctx, ix) {
 		return false
 	}
 	src := s.inputCardSource(ix, false)
@@ -233,6 +233,7 @@ func (s *Service) holdUnroutedInternalAgentCard(ix proto.Interaction, reason str
 	shown := p.ix
 	s.fleet.mu.Unlock()
 	s.show(shown)
+	s.releaseUnreviewed(ix.ID)
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{
 		"id": ix.ID, "source": src, "reason": reason,
 	})
@@ -711,7 +712,7 @@ func (s *Service) waitRegisteredInteraction(ctx context.Context, ix proto.Intera
 	}
 	// A Just me turn's card, the node's or the manager's own (ask_user, a confirmation): pushed without its content,
 	// never to Lark or a channel (meeting_justme.go).
-	ix.Private = ix.Private || s.justMeNow(ix.MachineID, ix.SessionID)
+	ix.Private = ix.Private || s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID)
 	ix = s.resolveInteractionSessionTitle(ctx, ix)
 	if ix.CreatedAt.IsZero() && prepared != nil {
 		ix.CreatedAt = time.Now().UTC()

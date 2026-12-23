@@ -55,6 +55,7 @@ type recordWrite struct {
 // committed request always returns its original collection-level receipt after
 // revalidating the installation and request fingerprint.
 func (d *DB) ExtensionRecordsCommitPart(ctx context.Context, scope extension.StorageScope, req extension.RecordPartRequest) (extension.RecordCommitResult, error) {
+	scope = normalizeModuleRecordScope(scope)
 	if err := validateRecordScope(scope); err != nil {
 		return extension.RecordCommitResult{}, err
 	}

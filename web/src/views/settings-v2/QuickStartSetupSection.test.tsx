@@ -3,10 +3,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { initI18n } from "../../i18n";
+import enQuickStart from "../../i18n/locales/en/settings-quickstart.json";
+import jaQuickStart from "../../i18n/locales/ja/settings-quickstart.json";
+import zhQuickStart from "../../i18n/locales/zh-Hans/settings-quickstart.json";
 import { setToken } from "../../lib/api";
 import { chooseManager, MANAGER_HEADER, resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { QuickStartSetupSection } from "./QuickStartSetupSection";
-import type { CapabilityMatrix, OnboardingReply, OnboardPresetCatalog } from "./quick-start-api";
+import type { CapabilityMatrix, OnboardingReply, OnboardPresetCatalog, OnboardPresetDiff } from "./quick-start-api";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -573,5 +576,90 @@ describe("QuickStartSetupSection", () => {
     const summary = host.querySelector("[data-preset-preview-summary]")?.textContent ?? "";
     expect(summary.length).toBeGreaterThan(0);
     expect(summary).not.toContain("{");
+  });
+
+  // The preview promises undo only where the applied banner can carry one (docs/design/PRINCIPLES.md, "User control":
+  // a reversible action offers Undo). Undo needs every changed setting to have had a value before; a preset that turns a
+  // never-set setting on has nothing to restore, so its summary says what changes and promises nothing.
+  it.each([
+    ["en", "You can undo right after applying", "anytime"],
+    ["zh-Hans", "应用后可立即撤销", "随时撤销"],
+    ["ja", "適用直後なら元に戻せます", "いつでも元に戻せます"],
+  ])("promises undo in %s only when the preview can be undone, never with an anytime wording", async (lang, honest, anytime) => {
+    await initI18n(lang);
+    const undoable: OnboardPresetDiff[] = [{ key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } }];
+    // The second setting was never set: its diff has no before, so buildUndoRequest has nothing to restore.
+    const unsetBefore: OnboardPresetDiff[] = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+      { key: "assistant.autopull_idle_directions", after: { kind: "boolean" } },
+    ];
+    let changes: OnboardPresetDiff[] = undoable;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
+      if (p.endsWith("/onboard-presets/preview")) return json({ preset: CATALOG.presets[3], changes });
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
+
+    // Every changed setting had a value before: the summary may promise the banner's undo.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    const undoableSummary = host.querySelector("[data-preset-preview-summary]")!;
+    expect(undoableSummary.getAttribute("data-preview-undoable")).toBe("true");
+    expect(undoableSummary.textContent).toContain(honest);
+    expect(undoableSummary.textContent).not.toContain(anytime);
+    expect(host.querySelector('[data-preview-diff="assistant.readonly_mode"]')).not.toBeNull();
+
+    // One changed setting was never set (before missing): buildUndoRequest returns nothing, so the summary must not
+    // promise an undo the applied banner could not offer.
+    changes = unsetBefore;
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="daily"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    const plainSummary = host.querySelector("[data-preset-preview-summary]")!;
+    expect(plainSummary.getAttribute("data-preview-undoable")).toBe("false");
+    expect(plainSummary.textContent).not.toContain(honest);
+    expect(plainSummary.textContent).not.toContain(anytime);
+    expect(plainSummary.textContent).not.toContain("撤销");
+    expect(plainSummary.textContent).not.toContain("元に戻");
+    // The diff still says the second setting is not set, and applying still works.
+    expect(host.querySelector('[data-preview-diff="assistant.autopull_idle_directions"]')).not.toBeNull();
+    expect(host.querySelectorAll("[data-preview-diff]")).toHaveLength(2);
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).not.toBeNull();
+  });
+
+  // The honest summary and the plain one ship in all three languages, so no language can keep the old anytime promise,
+  // and the plain summary never gains an undo promise. (The catalog test holds each language's keys and placeholders in
+  // step; zh-Hans and ja word these keys with one _other form, as they do for the rest of the namespace.)
+  it("keeps the preview summary honest in en, zh-Hans and ja", () => {
+    const undoWords = /undo|撤销|元に戻/;
+    const anytime = /anytime|随时撤销|いつでも元に戻せます/;
+    const copies: [string, Record<string, string>][] = [
+      ["en", enQuickStart], ["zh-Hans", zhQuickStart], ["ja", jaQuickStart],
+    ];
+    for (const [lang, copy] of copies) {
+      const keys = ["preview_summary_one", "preview_summary_other", "preview_summary_undo_one", "preview_summary_undo_other"];
+      for (const key of keys) {
+        // A language words a key it needs and leaves the others out (the catalog test keeps the languages' shapes equal).
+        if (copy[key] === undefined) continue;
+        expect(copy[key], `${lang} ${key}`).toContain("{count}");
+        expect(copy[key], `${lang} ${key}`).toContain("{items}");
+        expect(copy[key], `${lang} ${key}`).not.toMatch(anytime);
+      }
+      expect(copy.preview_summary_other, lang).not.toMatch(undoWords);
+      expect(copy.preview_summary_undo_other, lang).toMatch(undoWords);
+    }
+    expect(enQuickStart.preview_summary_undo_one).toContain("You can undo right after applying");
+    expect(enQuickStart.preview_summary_undo_other).toContain("You can undo right after applying");
+    expect(zhQuickStart.preview_summary_undo_other).toBe("将调整 {count} 项设置（{items}），应用后可立即撤销。");
+    expect(jaQuickStart.preview_summary_undo_other).toBe("{count} 件の設定（{items}）を調整します。適用直後なら元に戻せます。");
   });
 });

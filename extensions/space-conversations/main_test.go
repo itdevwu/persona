@@ -955,6 +955,62 @@ func TestStartWithLauncherModelAndEffort(t *testing.T) {
 	}
 }
 
+func TestStartRendersUnavailableNotLoggedInLaunchersAsDisabledRows(t *testing.T) {
+	f := &fakeHub{
+		tracks: []map[string]any{spaceTrack("reading", "阅读")},
+		launchers: &TrackLaunchers{
+			Default: TrackLauncherDefault{Launcher: "gw_claude", Model: "claude-sonnet-4-6"},
+			Launchers: []TrackLauncher{
+				{Name: "gw_claude", DisplayName: "Gateway Claude", DefaultModel: "claude-sonnet-4-6"},
+			},
+			Unavailable: []TrackUnavailableLauncher{
+				{Name: "claude", DisplayName: "Claude Code", Agent: "claude", AuthStatus: "not_logged_in", Reason: "Not signed in on box"},
+			},
+		},
+	}
+	a := f.start(t)
+	v := render(t, a, "space", "reading")
+	items := v.Sections[0].Items
+	// Choice field lists only default + healthy gateway, never signed-out claude.
+	if items[1].Name != "launcher" || len(items[1].Choices) != 2 || items[1].Choices[1].Value != "gw_claude" {
+		t.Fatalf("launcher choices = %#v, want only default + gw_claude", items[1].Choices)
+	}
+	// Signed-out claude is rendered as a non-interactive muted row with a "not signed in" badge.
+	var unavailRow *wire.Component
+	for i := range items {
+		if items[i].Type == wire.ComponentRow && items[i].Title == "Claude Code" {
+			unavailRow = &items[i]
+			break
+		}
+	}
+	if unavailRow == nil {
+		t.Fatalf("expected non-interactive row for unavailable claude, got %#v", items)
+	}
+	if unavailRow.Action != nil || unavailRow.Tone != wire.ToneNeutral || unavailRow.Badge == nil || unavailRow.Badge.Text != "未登录" || unavailRow.Subtitle != "Not signed in on box" {
+		t.Fatalf("unavailable row = %#v, want disabled neutral row with not-signed-in badge", unavailRow)
+	}
+
+	// Even when all launchers are signed out (Launchers empty), the unavailable row is still shown.
+	allSignedOut := (&fakeHub{
+		tracks: []map[string]any{spaceTrack("reading", "阅读")},
+		launchers: &TrackLaunchers{
+			Unavailable: []TrackUnavailableLauncher{
+				{Name: "claude", DisplayName: "Claude Code", Agent: "claude", AuthStatus: "not_logged_in", Reason: "Not signed in on box"},
+			},
+		},
+	}).start(t)
+	vAll := render(t, allSignedOut, "space", "reading")
+	found := false
+	for _, it := range vAll.Sections[0].Items {
+		if it.Type == wire.ComponentRow && it.Title == "Claude Code" && it.Action == nil && it.Badge != nil && it.Badge.Text == "未登录" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected unavailable row when all launchers are signed out, got %#v", vAll.Sections[0].Items)
+	}
+}
+
 func TestRelativeTime(t *testing.T) {
 	loc := time.FixedZone("UTC+8", 8*3600)
 	now := time.Date(2026, 11, 20, 10, 0, 0, 0, loc)

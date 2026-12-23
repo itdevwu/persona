@@ -74,6 +74,9 @@ func (s *Service) recordCustodyResolvedLaunch(ctx context.Context, machine, sess
 	if machine == "" || session == "" {
 		return
 	}
+	if r.Todo == "" && meta.TodoID != "" {
+		r.Todo = meta.TodoID
+	}
 	toolscope.Bind(&r, meta.TodoID, meta.A2ATaskID)
 	machine, cp := s.canonical(machine), r
 	s.fleet.subagentsMu.Lock()
@@ -117,6 +120,9 @@ func (s *Service) resolvedLaunchFor(ctx context.Context, machine, session string
 		if row, err := st.Custody(ctx, machine, session); err == nil && row != nil && len(row.ResolvedLaunch) > 0 {
 			var out assistantwire.ResolvedLaunchWire
 			if json.Unmarshal(row.ResolvedLaunch, &out) == nil && out.Runtime != "" {
+				if out.Todo == "" && row.TodoID != "" {
+					out.Todo = row.TodoID
+				}
 				return out, true
 			}
 		}

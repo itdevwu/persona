@@ -312,7 +312,8 @@ The generator understands only what is below; anything else stops it with an err
 
 - Each schema file has only `$defs` (the manifest's root also has a `$ref` to `Manifest`, for validation), plus the
   annotations `x-side`, `x-methods` and `x-events` above. **Definition names are global**; a reference to another file
-  is `<file>.json#/$defs/<name>`.
+  is `<file>.json#/$defs/<name>`. A definition cannot be called `Record`: the generated TypeScript writes maps as
+  `Record<string, …>`, which a type of that name in the same file would shadow (the generator refuses it).
 - A definition is one of:
   - **A validation-only alias**: `$ref` to an existing named native type, optionally with validation overlays. The
     generator reuses that type and rejects alias cycles; no second model is generated.

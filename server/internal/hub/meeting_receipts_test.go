@@ -3,18 +3,16 @@ package hub
 import (
 	"context"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
-	"sync/atomic"
-	"testing"
-
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
 )
 
-// reclaimingStore is clientOpsStore that takes back an unknown operation (db.DB.ReclaimClientOp).
 type reclaimingStore struct{ *clientOpsStore }
 
 func (s reclaimingStore) ReclaimClientOp(_ context.Context, id string) (bool, error) {
@@ -28,9 +26,6 @@ func (s reclaimingStore) ReclaimClientOp(_ context.Context, id string) (bool, er
 	s.ops[id] = op
 	return true, nil
 }
-
-// Just me and the follow-up keep a receipt derived from the body's id. The shared client-op check covers replay,
-// conflicting bodies, passthrough and reclaim through the real Hub store.
 func TestMeetingBodyIDReceipts(t *testing.T) {
 	store := reclaimingStore{&clientOpsStore{ops: map[string]db.ClientOp{}}}
 	h := &Hub{store: store}
@@ -45,9 +40,6 @@ func TestMeetingBodyIDReceipts(t *testing.T) {
 		}
 	})
 }
-
-// Extension delegation keeps the receipt on the manager selected by route ownership: a replay cannot fall back to
-// the default manager or run the same id on a second manager.
 func TestExtensionMeetingReceiptsStayWithSelectedManager(t *testing.T) {
 	h, _, mux := newReceiptHub(t)
 	h.bus.idents = &memIdents{}
@@ -97,9 +89,55 @@ func TestExtensionMeetingReceiptsStayWithSelectedManager(t *testing.T) {
 		t.Fatalf("other retry crossed managers: assistant=%d other=%d", assistant.accepts.Load(), other.accepts.Load())
 	}
 }
-
-// Native meeting routes resolve the manager before claiming a body-derived receipt. The receipt target, its digest
-// and the relay therefore all name the same manager, whether selection came from a header or the query.
+func TestRecordingC5dManagerOwnership(t *testing.T) {
+	h, _, mux := newReceiptHub(t)
+	h.bus.idents = &memIdents{}
+	busMux := http.NewServeMux()
+	h.busRoutes(busMux)
+	srv := httptest.NewServer(busMux)
+	t.Cleanup(srv.Close)
+	assistant := connectFakeManager(t, h, srv, assistantwire.AssistantID)
+	const otherID = "m-c5downer"
+	other := connectFakeManager(t, h, srv, otherID)
+	t.Cleanup(func() {
+		for _, c := range h.stopBus() {
+			_ = c.ws.CloseNow()
+		}
+	})
+	report := &extwire.Report{APIs: []extwire.APIPrefix{{Prefix: "recordings", Routes: []string{"POST /{id}/just-me"}}}}
+	h.keepExtReport(otherID, report) // deliberately no announcement for the default/native Manager
+	path := "/api/v1/recordings/0f8fad5b-d9cb-469f-a165-70867728950e/just-me"
+	body := `{"id":"d0000000-0000-4000-8000-000000000011","text":"hello"}`
+	code, answer := clientoptest.PostManagerJSON[struct {
+		Who  string `json:"who"`
+		Code string `json:"code"`
+	}](t, mux, h.cfg.Token, path, body, "", false)
+	if code != http.StatusOK {
+		t.Fatalf("status=%d answer=%+v", code, answer)
+	}
+	if answer.Who != assistantwire.AssistantID {
+		t.Fatalf("routing answer=%+v", answer)
+	}
+	httpCalls := func(f *fakeManager) (n int) {
+		for {
+			select {
+			case <-f.got:
+				n++
+			default:
+				return n
+			}
+		}
+	}
+	if n := httpCalls(assistant); n != 1 {
+		t.Fatalf("native Manager calls=%d, want 1", n)
+	}
+	if n := httpCalls(other); n != 0 {
+		t.Fatalf("other Manager calls=%d, want 0", n)
+	}
+	if other.accepts.Load() != 0 {
+		t.Fatalf("other extension accepts=%d", other.accepts.Load())
+	}
+}
 func TestNativeMeetingReceiptsBindResolvedManager(t *testing.T) {
 	h, _, mux := newReceiptHub(t)
 	h.bus.idents = &memIdents{}
@@ -115,7 +153,6 @@ func TestNativeMeetingReceiptsBindResolvedManager(t *testing.T) {
 			_ = c.ws.CloseNow()
 		}
 	})
-
 	type answer struct {
 		Who  string `json:"who"`
 		Code string `json:"code"`
@@ -134,7 +171,6 @@ func TestNativeMeetingReceiptsBindResolvedManager(t *testing.T) {
 			}
 		}
 	}
-
 	for i, tc := range []struct {
 		kind  string
 		route string
@@ -145,23 +181,18 @@ func TestNativeMeetingReceiptsBindResolvedManager(t *testing.T) {
 		t.Run(tc.kind, func(t *testing.T) {
 			opID := fmt.Sprintf("c0000000-0000-4000-8000-%012d", i+1)
 			body := `{"id":"` + opID + `","text":"hello"}`
-
-			// An unknown target is rejected before a receipt is claimed, so the same operation id remains usable on
-			// the manager the caller actually selects next.
 			if code, out := send(t, tc.route, body, "m-not-a-manager", true); code != http.StatusNotFound || out.Code != "no_manager" {
 				t.Fatalf("invalid target: %d %+v", code, out)
 			}
 			if n := httpCalls(other); n != 0 {
 				t.Fatalf("invalid target reached the second manager %d times", n)
 			}
-
 			if code, out := send(t, tc.route, body, assistantwire.AssistantID, true); code != http.StatusOK || out.Who != assistantwire.AssistantID {
 				t.Fatalf("first: %d %+v", code, out)
 			}
 			if n := httpCalls(assistant); n != 1 {
 				t.Fatalf("first reached assistant %d times", n)
 			}
-			// The same effective target selected through the other transport replays locally.
 			if code, out := send(t, tc.route, body, assistantwire.AssistantID, false); code != http.StatusOK || out.Who != assistantwire.AssistantID {
 				t.Fatalf("same-target replay: %d %+v", code, out)
 			}
@@ -182,8 +213,6 @@ func TestNativeMeetingReceiptsBindResolvedManager(t *testing.T) {
 		})
 	}
 }
-
-// A Just me call the manager refused for sure keeps its definite answer for a later retry.
 func TestMeetingJustMeReceiptReplaysFailures(t *testing.T) {
 	clientoptest.CheckBodyIDFailureReplays(t, meetingJustMeOp, func() clientoptest.BodyIDFailureHarness {
 		store := reclaimingStore{&clientOpsStore{ops: map[string]db.ClientOp{}}}

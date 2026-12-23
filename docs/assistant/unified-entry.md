@@ -1298,7 +1298,11 @@ Internal execution questions from `ask_user` declare `decision_scope: "internal"
 `experience_check`, or `spending`). An unclassified call is rejected before publishing a card. A personal unlock stays
 in the owner's own app: question cards never collect passwords or private keys. These rights are kept in the original
 tool input, including `wait: false`, so restart does not change who may answer. Internal expiry authorizes nothing,
-takes no recommended default and creates no owner decision. Internal held-card reminders emit only the work event and
+takes no recommended default and creates no owner decision. An internal question nobody reviewed (its hold ended, its
+reviewer takes no messages, or there is none) is answerable in the owner's app and rings nothing
+(`cardpolicy.InternalQuestion`). A call waiting on it lets go of its turn at once (`releaseUnreviewed`), and how it ends
+comes to the conversation as a message; one its reviewer passes up with `ask_escalate` rings, and the card ledger counts it as
+that escalation. Internal held-card reminders emit only the work event and
 supervisor signal; they never construct an owner notification. Ordinary owned-Agent sensitive delegation uses the same
 reviewer gate; isolated-track boundaries still require the owner and external connector writes keep their own gates.
 
@@ -1319,7 +1323,7 @@ permissions and questions go to its supervising conversation (the main conversat
   input keep their existing owner route. Internal cards raised by a direction lead now go to the main conversation. The main
   conversation's own internal cards use an independent background reviewer; if none is registered, the manager starts
   that reviewer through the existing audited conversation lifecycle. Failure to obtain a reviewer closes the request
-  unanswered. This does not grant a new task supervisor or authorize the source to answer its own card.
+  unanswered, except a question, which waits in the owner's app instead. This does not grant a new task supervisor or authorize the source to answer its own card.
   A supervising conversation's (main, background supervisor, leader) ordinary tool permission raised in a turn the owner
   started is the owner's at once in the app: shown with Allow/Deny (`delegating` false) and never routed to a reviewer,
   without pushing the owner's phone (`ownerStartedSupervisorPermission`, #18719, #20947); six-class permissions keep

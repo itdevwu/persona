@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -238,5 +239,58 @@ func TestAgentStartSessionNotFoldedAsSubagent(t *testing.T) {
 	if !childRows[0].IsSubagent || childRows[0].ParentSessionID != startedID {
 		t.Fatalf("a2a child session was not tagged as subagent: IsSubagent=%v ParentSessionID=%q",
 			childRows[0].IsSubagent, childRows[0].ParentSessionID)
+	}
+}
+
+type custodyMemStore struct {
+	*memStore
+	custody map[[2]string]db.CustodyRow
+}
+
+func (c *custodyMemStore) PutCustody(_ context.Context, row db.CustodyRow) error {
+	if c.custody == nil {
+		c.custody = map[[2]string]db.CustodyRow{}
+	}
+	c.custody[[2]string{row.ChildMachine, row.ChildSession}] = row
+	return nil
+}
+
+func (c *custodyMemStore) Custody(_ context.Context, machine, session string) (*db.CustodyRow, error) {
+	row, ok := c.custody[[2]string{machine, session}]
+	if !ok {
+		return nil, nil
+	}
+	cp := row
+	return &cp, nil
+}
+
+func TestRecordAndResolveCustodyRestoresTodoID(t *testing.T) {
+	ctx := t.Context()
+	st := &custodyMemStore{memStore: &memStore{}}
+	s := newServiceOn(t, newFakeHub(), st)
+	s.recordCustodyResolvedLaunch(ctx, "box", "s-writer", assistantwire.ResolvedLaunchWire{
+		Machine: "box", Runtime: "claude", Capability: "full", LegacyMode: proto.ModeBypass, Workdir: "/wt/task",
+	}, launchCustodyMeta{
+		ParentKind: db.CustodyParentConversation, ParentSession: "conv-main", Origin: "task_plan", TodoID: "todo_bind_1",
+	})
+	gotMem, ok := s.resolvedLaunchFor(ctx, "box", "s-writer")
+	if !ok || gotMem.Todo != "todo_bind_1" {
+		t.Fatalf("in-memory custody omitted Todo: ok=%v got=%+v", ok, gotMem)
+	}
+	// Simulate pre-fix DB custody row whose resolved_launch omitted "todo" while TodoID column is populated.
+	if err := st.PutCustody(ctx, db.CustodyRow{
+		ChildMachine:   "box",
+		ChildSession:   "s-writer",
+		ParentKind:     db.CustodyParentConversation,
+		ParentSession:  "conv-main",
+		Origin:         "task_plan",
+		TodoID:         "todo_bind_1",
+		ResolvedLaunch: json.RawMessage(`{"machine":"box","runtime":"claude","capability":"full","legacy_mode":"bypassPermissions","workdir":"/wt/task"}`),
+	}); err != nil {
+		t.Fatalf("PutCustody: %v", err)
+	}
+	gotDB, ok := s.resolvedLaunchFor(ctx, "box", "s-writer")
+	if !ok || gotDB.Todo != "todo_bind_1" {
+		t.Fatalf("DB custody reload omitted Todo restoration: ok=%v got=%+v", ok, gotDB)
 	}
 }

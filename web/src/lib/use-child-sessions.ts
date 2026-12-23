@@ -6,11 +6,12 @@
 // never put among the store's complete rows.
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { foldedChildren, rowKey, SESSIONS_CROSS_MACHINE_HIERARCHY_FEATURE, SESSIONS_HIERARCHY_FEATURE } from "./child-sessions";
-import { runtimeIdentity, runtimeOrder, runtimeRemoval, runtimeSessions } from "./runtime-list";
+import { runtimeIdentity, runtimeOrder, runtimeRemoval } from "./runtime-list";
 import { heldSeen } from "./seen-outbox";
-import { SESSIONS_LIST_FEATURE, SessionList, type ListSnapshot } from "./session-list";
+import { SectionList } from "./section-list";
+import { SESSIONS_LIST_FEATURE, type ListSnapshot } from "./session-list";
 import { isSide } from "./side-fold";
-import { onHubEvent, useStore } from "./store";
+import { getSession, onHubEvent, useStore } from "./store";
 import type { Session } from "./types";
 
 const NONE: Session[] = [];
@@ -115,13 +116,24 @@ export function useChildSessions(mid: string, sid: string, hasChildren: boolean,
   // a hub that pushes every row: search all machines so cross-machine A2A subagents fold in too (useStore's shallow
   // compare keeps the array identity across pushes for unrelated sessions)
   const pushed = useStore((s) => (enabled && !paged ? foldedChildren(Object.values(s.sessions).flat(), mid, sid) : NONE));
-  // a paging hub: one bounded list of this session's children, as list summaries (what a card shows is in one)
+  // a paging hub: one bounded list of this session's children, as list summaries (what a card shows is in one). Every
+  // update of any Agent is a hint; with one such list for each open chat, each read for all of them (#39497). A hint that
+  // names none of these children is passed over (SectionList).
   const list = useMemo(
-    () => (enabled && paged && hierarchy && hasChildren ? new SessionList<Session>("/sessions", runtimeIdentity, runtimeOrder, undefined, runtimeRemoval, { summary: true, pageCounts: () => runtimeSessions.usesPageCounts(), pauseWhenHidden: true }) : null),
+    () => (enabled && paged && hierarchy && hasChildren ? new SectionList<Session>("/sessions", runtimeIdentity, runtimeOrder, undefined, runtimeRemoval, { summary: true, counts: false, pauseWhenHidden: true }) : null),
     [enabled, paged, hierarchy, hasChildren],
   );
   const page = useSyncExternalStore(list?.subscribe ?? noSubscribe, list?.getSnapshot ?? noSnapshot, list?.getSnapshot ?? noSnapshot);
   const parent = within || sid;
+  // No hint this list could check names a child that joins it: the parent's own row counts it. Without that row here
+  // (a sidebar row's sides) every hint is followed.
+  const total = useStore(() => (list ? getSession(mid, parent)?.children?.total : undefined));
+  const counted = useRef(total);
+  useEffect(() => {
+    const before = counted.current;
+    counted.current = total;
+    if (before !== undefined && total !== undefined && before !== total) list?.invalidate();
+  }, [list, total]);
   useEffect(() => {
     if (!list) return;
     const filters = crossMachine
@@ -129,7 +141,7 @@ export function useChildSessions(mid: string, sid: string, hasChildren: boolean,
       : { machine_id: mid, parent_session_id: parent };
     void list.setFilters(filters).catch(() => {});
     // the hub's hint for any change of the list: a read of what changed since (`since`), only for these rows
-    const off = onHubEvent("sessions_list", (msg) => list.invalidate(msg));
+    const off = onHubEvent("sessions_list", (msg) => list.invalidate(counted.current === undefined ? undefined : msg));
     return () => {
       off();
       list.reset();

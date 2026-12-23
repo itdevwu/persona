@@ -11,8 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
-const historyLimit = 256
-
 // BriefStore is what the briefs keep in the database; a store without it keeps them in memory only.
 type BriefStore interface {
 	ListTaskBriefs(ctx context.Context) ([]db.TaskBriefRow, []db.TaskBriefTodoRow, error)
@@ -40,14 +38,6 @@ type BriefHistory[T any] struct {
 	historyCache[T]
 }
 
-// historyCache holds immutable read-through values. Large scans bypass admission.
-type historyCache[T any] struct {
-	mu    sync.Mutex
-	cache map[string]*T
-	fifo  []string
-	next  int
-}
-
 // LoadBriefs retains the original full read for stores without window support.
 func LoadBriefs[T any](ctx context.Context, store BriefStore, decode func(db.TaskBriefRow) *T) (map[string]*T, *BriefHistory[T], []db.TaskBriefTodoRow, error) {
 	var rows []db.TaskBriefRow
@@ -55,7 +45,7 @@ func LoadBriefs[T any](ctx context.Context, store BriefStore, decode func(db.Tas
 	var err error
 	var h *BriefHistory[T]
 	if reader, ok := store.(briefReader); ok {
-		h = &BriefHistory[T]{reader: reader, decode: decode}
+		h = &BriefHistory[T]{reader: reader, decode: decode, historyCache: historyCache[T]{limit: briefHistoryBytes}}
 		rows, h.headers, links, err = reader.TaskBriefWindow(ctx, time.Now().Add(-7*24*time.Hour))
 	} else {
 		rows, links, err = store.ListTaskBriefs(ctx)
@@ -90,10 +80,7 @@ func (h *BriefHistory[T]) ReadLocked(ctx context.Context, mu *sync.Mutex, hot ma
 	if _, ok := h.Header(id); !ok {
 		return nil, nil
 	}
-	h.mu.Lock()
-	cached := h.cache[id]
-	h.mu.Unlock()
-	if cached != nil {
+	if cached := h.cached(id); cached != nil {
 		return cached, nil
 	}
 	mu.Unlock()
@@ -120,8 +107,7 @@ func ConversationTodos(todos []string, current, conversation string, links map[s
 	return selected
 }
 
-// Batch fetches only selected cold briefs, in one query for a full list. The
-// result belongs to this read and does not grow the resident cache past its cap.
+// Batch fetches only selected cold briefs, in one query for a full list.
 func (h *BriefHistory[T]) Batch(ctx context.Context, mu *sync.Mutex, hot map[string]*T, links map[string]string, selected map[string]bool) (map[string]*T, error) {
 	if h == nil || len(h.headers) == 0 {
 		return nil, nil
@@ -148,65 +134,16 @@ func (h *BriefHistory[T]) Batch(ctx context.Context, mu *sync.Mutex, hot map[str
 }
 
 func (h *BriefHistory[T]) read(ctx context.Context, ids []string) (map[string]*T, error) {
-	return h.fetch(ctx, ids, func(ctx context.Context, missing []string, out map[string]*T) error {
+	return h.fetch(ctx, ids, true, func(ctx context.Context, missing []string, keep keepRecord[T]) error {
 		rows, err := h.reader.TaskBriefsByID(ctx, missing)
 		if err != nil {
 			return err
 		}
 		for _, r := range rows {
 			if v := h.decode(r); v != nil {
-				out[r.ID] = v
+				keep(r.ID, v, len(r.Brief)+len(r.State))
 			}
 		}
 		return nil
 	})
-}
-
-func (h *historyCache[T]) fetch(ctx context.Context, ids []string, load func(context.Context, []string, map[string]*T) error) (map[string]*T, error) {
-	out := make(map[string]*T, len(ids))
-	h.mu.Lock()
-	var missing []string
-	for _, id := range ids {
-		if v := h.cache[id]; v != nil {
-			out[id] = v
-		} else {
-			missing = append(missing, id)
-		}
-	}
-	h.mu.Unlock()
-	if len(missing) == 0 {
-		return out, nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := load(ctx, missing, out); err != nil {
-		return nil, err
-	}
-	// A scan larger than the entire FIFO would evict every entry on each pass.
-	if len(ids) > historyLimit {
-		return out, nil
-	}
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.cache == nil {
-		h.cache = make(map[string]*T)
-	}
-	for _, id := range missing {
-		if v := h.cache[id]; v != nil {
-			out[id] = v
-			continue
-		}
-		if out[id] == nil {
-			continue // A missing or malformed row must not hide the rest of the list.
-		}
-		if len(h.fifo) < historyLimit {
-			h.fifo = append(h.fifo, id)
-		} else {
-			delete(h.cache, h.fifo[h.next])
-			h.fifo[h.next] = id
-			h.next = (h.next + 1) % historyLimit
-		}
-		h.cache[id] = out[id]
-	}
-	return out, nil
 }

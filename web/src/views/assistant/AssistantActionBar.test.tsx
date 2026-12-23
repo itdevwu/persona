@@ -604,6 +604,24 @@ describe("Assistant Needs you / In progress trays", () => {
     expect(host.querySelector("[data-task-slot] .status-mark")!.getAttribute("data-state")).toBe("working");
   });
 
+  it("takes a start in an In progress row from what the hub says of the task, not from the plan that once made it", async () => {
+    const row = async (more: Partial<Todo>) => {
+      Object.assign(todo, { agents: [], view: undefined, ...more });
+      await act(async () => { await refreshTodos(); });
+      const at = host.querySelector("[data-task-status]");
+      return at && [at.textContent, !!host.querySelector("[data-task-slot] [data-shape='arc']")];
+    };
+    act(() => entry("running").click());
+    expect(await row({})).toEqual([t("assistant-tasks.status_starting"), true]);
+    expect(await row({ view: { phase: "working", section: "working", reason: "starting", rank: 0 } })).toEqual([t("assistant-tasks.status_starting"), true]);
+    await row({ view: { phase: "todo", section: "todo", reason: "rest", rank: 0 } });
+    // the hub says nobody works on it: it is under Not started, and its row says the same
+    act(() => host.querySelector<HTMLButtonElement>("[data-running-not-started] button")!.click());
+    const drawn = host.querySelector("[data-running-not-started] [data-task-status]")!;
+    expect(drawn.textContent).toBe(stateName("not_started"));
+    expect(host.querySelector("[data-running-not-started] [data-shape='arc']")).toBeNull();
+  });
+
   /** The In progress row titled title, and the dock's pill titles. */
   const trayRow = (title: string) => [...host.querySelectorAll<HTMLElement>("[data-task-slot]")].find((row) => row.querySelector(".font-semibold")?.textContent === title);
   const dockTitles = () => {
@@ -619,7 +637,9 @@ describe("Assistant Needs you / In progress trays", () => {
 
   it("says Not started, with a still mark and no dock pill, on a to-do nobody dispatched (#7552)", async () => {
     // a to-do of this conversation (a leader's piece, a todo_create) with no Agent, no plan and no start: nothing is starting
-    moreTodos = [{ id: "own-todo", title: "Decide the release", origin: conversation, created_at: at, updated_at: at, agents: [] }];
+    moreTodos = [{ id: "own-todo", title: "Decide the release", origin: conversation, created_at: at, updated_at: at, agents: [] },
+      // made by a plan, and the hub says nobody works on it now (#39633): no pill either
+      { id: "over-todo", title: "Collect the quotes", origin: conversation, plan_id: "gone-plan", created_at: at, updated_at: at, agents: [], view: { phase: "todo", section: "todo", reason: "rest", rank: 0 } }];
     await act(async () => {
       await refreshTodos();
     });
@@ -630,6 +650,7 @@ describe("Assistant Needs you / In progress trays", () => {
     // still a row of In progress, counted open as the To-dos page counts it (#3331)
     expect(row.getAttribute("data-counts-open")).toBe("true");
     expect(dockTitles()).not.toContain("Decide the release");
+    expect(dockTitles()).not.toContain("Collect the quotes");
   });
 
   it("says Starting while a plan that took over a to-do starts its Agent, and moves it to Needs you once that start failed (#7552)", async () => {

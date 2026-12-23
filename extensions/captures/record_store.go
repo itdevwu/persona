@@ -337,17 +337,17 @@ func (s *hubRecordStore) failClassificationOnce(ctx context.Context, id CaptureI
 	return false, nil
 }
 
-func (s *hubRecordStore) get(ctx context.Context, collection, key string) (wire.Record, bool, error) {
+func (s *hubRecordStore) get(ctx context.Context, collection, key string) (wire.StorageRecord, bool, error) {
 	result, err := s.hub.RecordsGet(ctx, wire.RecordsGetParams{Collection: collection, Keys: []string{key}})
 	if err != nil {
-		return wire.Record{}, false, err
+		return wire.StorageRecord{}, false, err
 	}
 	if len(result.Results) != 1 {
-		return wire.Record{}, false, errors.New("capture record read returned an incomplete result")
+		return wire.StorageRecord{}, false, errors.New("capture record read returned an incomplete result")
 	}
 	lookup := result.Results[0]
 	if !lookup.Found || lookup.Record == nil {
-		return wire.Record{}, false, nil
+		return wire.StorageRecord{}, false, nil
 	}
 	return *lookup.Record, true, nil
 }
@@ -413,7 +413,7 @@ func (s *hubRecordStore) commit(ctx context.Context, guards []wire.RecordGuard, 
 	return nil
 }
 
-func mustRecordPut(collection string, id CaptureID, current wire.Record, sortKey, data []byte) wire.RecordOperation {
+func mustRecordPut(collection string, id CaptureID, current wire.StorageRecord, sortKey, data []byte) wire.RecordOperation {
 	expected := int64(0)
 	if current.Key != "" {
 		expected = recordRevision(current)
@@ -425,7 +425,7 @@ func mustRecordPut(collection string, id CaptureID, current wire.Record, sortKey
 	return op
 }
 
-func recordRevision(record wire.Record) int64 {
+func recordRevision(record wire.StorageRecord) int64 {
 	value, err := strconv.ParseInt(record.Revision, 10, 64)
 	if err != nil || value <= 0 {
 		panic("capture record has an invalid revision")
@@ -433,7 +433,7 @@ func recordRevision(record wire.Record) int64 {
 	return value
 }
 
-func decodeRecordData(record wire.Record) ([]byte, error) {
+func decodeRecordData(record wire.StorageRecord) ([]byte, error) {
 	data, err := base64.StdEncoding.Strict().DecodeString(record.DataB64)
 	if err != nil {
 		return nil, fmt.Errorf("capture record is not canonical base64: %w", err)
@@ -441,7 +441,7 @@ func decodeRecordData(record wire.Record) ([]byte, error) {
 	return data, nil
 }
 
-func decodeCapture(record wire.Record) (Capture, error) {
+func decodeCapture(record wire.StorageRecord) (Capture, error) {
 	data, err := decodeRecordData(record)
 	if err != nil {
 		return Capture{}, err

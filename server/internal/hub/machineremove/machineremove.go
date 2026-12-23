@@ -7,7 +7,8 @@
 // removal asks every member that has the computer to remove it there, before it touches its own entry: left on a
 // member, the computer is listed again as that member's the moment the primary's entry is gone.
 //
-// The hub gives the package its own parts of a removal, and the mesh, through Port.
+// The hub gives the package its own parts of a removal, and the mesh, through Port. The signed-in device HTTP routes
+// and their response envelope live in routes.go; the root mounts them and keeps the administrator entry adapter.
 //
 //persona:layer library
 package machineremove

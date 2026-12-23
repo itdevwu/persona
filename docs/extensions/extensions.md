@@ -2206,7 +2206,7 @@ extensions configured in `manager.json`, and `trust: owner` extensions included 
   directory and whose session cannot be read, counts too. The one rule decides every way a to-do leaves its manager:
   such a to-do is not on `GET /api/v1/todos`, every route of it answers 404 `todo_not_found` as for a to-do that does
   not exist (its item, timeline, decisions and repositories, and every write: `PATCH`, its runs, spaces, decisions and
-  repositories), and `todo.changed` and
+  repositories), so does putting an Inbox item under it (`PUT /api/v1/inbox/{id}/parent`), and `todo.changed` and
   `todo.decision` are not sent of it; one that only cannot be told yet waits rather than being dropped, and is sent once
   it can be told (judged again after 30 seconds, then less often, up to every 10 minutes; at most 512 wait; kept in the
   manager's settings across restarts, #12216). Nor is such a to-do answered as one that does not exist, which an extension

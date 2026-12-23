@@ -9,9 +9,11 @@ package all
 // relies on while moving the runtime into the standard extension.
 
 import (
+	"context"
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/moduleswitch"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 )
@@ -25,6 +27,25 @@ func TestWaveC1aRecordingAbsentFromBuiltinUnderTrimTags(t *testing.T) {
 	if slices.Contains(ids, recordinghost.ModuleID) {
 		t.Fatalf("recording module linked under a trimmed build: %v", ids)
 	}
+}
+
+func TestRecordingC5dTrimmed(t *testing.T) {
+	store := &trimmedSelectionStore{}
+	runtime, err := meetingbook.NewConfiguredRecordingRuntime(context.Background(), false, store, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.Enabled() || runtime.Ready() || store.calls != 0 {
+		t.Fatalf("trimmed build enabled recording: enabled=%v ready=%v reads=%d", runtime.Enabled(), runtime.Ready(), store.calls)
+	}
+}
+
+type trimmedSelectionStore struct{ calls int }
+
+func (s *trimmedSelectionStore) Setting(_ context.Context, _ string, out any) (bool, error) {
+	s.calls++
+	*(out.(*meetingbook.WriterSetting)) = meetingbook.WriterSetting{Mode: meetingbook.WriterCandidate}
+	return true, nil
 }
 
 // The host seam reports the module as not in this build and cannot construct a layer. This is the same false the

@@ -5,12 +5,98 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/autofresh"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 )
+
+// autoFresh is the idle rotation. It holds no state of its own: its book is the conversation switch book's Rotations,
+// so each use can make it, also on a Service a test builds as a literal.
+func (s *Service) autoFresh() *autofresh.Component {
+	return assembly.NewAutoFresh(s, assembly.AutoFreshPorts{
+		ConversationSwitchBusy: s.conversationSwitchBusy,
+		Convswitch:             s.convswitch,
+		HasPendingMainInteraction: func(machine, sid string) bool {
+			return s.autoCompact().HasPendingInteraction(machine, sid)
+		},
+		HistoryTimeout:  func() time.Duration { return historyTimeout },
+		IsGuest:         s.isGuest,
+		IsStopping:      s.isStopping,
+		LogicalHistory:  s.logicalHistory,
+		MainAutoCompact: &s.mainAutoCompact,
+		MeetingTurnNow:  s.meetingHooks().TurnNow,
+		Models:          s.models,
+		Policy:          s.autoFreshSegmentPolicy,
+		QueuedFor:       s.queuedFor,
+		Roles:           s.autoFreshRoles,
+		Rotates:         s.autoFreshRotates,
+		SegmentsEnabled: s.segmentsEnabled,
+		TargetMachine:   s.autoFreshTargetMachine,
+	})
+}
+
+func readAutoFreshSegmentConfig(file string) (segmentrotate.Config, error) {
+	if file == "" {
+		return segmentrotate.Config{}, nil
+	}
+	c, err := ownconfig.Read(file, maxSupervisionBatchMinutes)
+	if err != nil {
+		return segmentrotate.Config{}, err
+	}
+	if c.Assistant == nil || c.Assistant.AutoFreshSegment == nil {
+		return segmentrotate.Config{}, nil
+	}
+	return *c.Assistant.AutoFreshSegment, nil
+}
+
+func (s *Service) autoFreshSegmentPolicy() segmentrotate.Policy {
+	book := s.convswitch().Rotations()
+	if override, ok := book.OverridePolicy(); ok {
+		return override
+	}
+	v, ok := s.savedSettings(s.runCtx())
+	if !ok {
+		return segmentrotate.Policy{}
+	}
+	policy, err := s.autoFreshSegmentPolicyFor(v.AutoFreshSegment)
+	if err != nil {
+		if book.NoteConfigWarning(err.Error()) {
+			s.logf("assistant: auto_fresh_segment disabled due to invalid config: %v", err)
+		}
+		return segmentrotate.Policy{}
+	}
+	book.NoteConfigWarning("")
+	return policy
+}
+
+// autoFreshRoles reads the main conversation, its route's machine and the leaders from the settings.
+func (s *Service) autoFreshRoles(ctx context.Context) autofresh.Roles {
+	cfg := s.settings(ctx)
+	return autofresh.NewRoles(cfg.Main, cfg.mainRouteMachine(), s.supervisors(ctx).ActiveIDs(ctx))
+}
+
+// autoFreshRotates reads the policy from the settings as they are now, without the tests' override
+// autoFreshSegmentPolicy honours, as the receipt always has.
+func (s *Service) autoFreshRotates(ctx context.Context, machine string, sid string) bool {
+	v := s.settings(ctx)
+	policy, err := s.autoFreshSegmentPolicyFor(v.AutoFreshSegment)
+	return err == nil && policy.Enabled() && policy.AllowsSession(sid, isMainSession(v, machine, sid), s.supervisionRoleOf(ctx, sid).IsLeader())
+}
+
+// autoFreshTargetMachine leaves out an outside or ended direction (directionOf), else asks directionMachine, which
+// answers the main conversation's route machine for the main conversation.
+func (s *Service) autoFreshTargetMachine(ctx context.Context, sid string) string {
+	if d := s.directionOf(sid); d != nil && (d.Outside != nil || d.EndedAt != nil) {
+		return ""
+	}
+	return s.directionMachineNow(ctx, sid)
+}
 
 func (s *Service) autoFreshSegmentPolicyFor(saved *assistantwire.AutoFreshSegmentPatch) (segmentrotate.Policy, error) {
 	cfg, err := readAutoFreshSegmentConfig(s.repositoryConfig)

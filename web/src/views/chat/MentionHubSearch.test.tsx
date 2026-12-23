@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-// @ an Agent beyond the loaded page (#39500): what is typed after @ also asks the hub's ranked search (sessions_search),
+// @ an Agent beyond the loaded page (#39500, review follow-ups #39534): what is typed after @ also asks the hub's ranked search (sessions_search),
 // whose finds come after the panel's own rows, with "Searching all Agents…" while it is asked; a path asks nothing.
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -109,6 +109,36 @@ describe("@ an Agent beyond the loaded page (#39500)", () => {
     } finally {
       LISTED.pop();
     }
+  });
+
+  it("keeps the panel's own \"N more\" when the hub's finds are added after its rows", async () => {
+    const many = Array.from({ length: 21 }, (_, i) => row(`w${i}`, { title: `Weather ${String(i).padStart(2, "0")}`, updated_at: `2026-11-19T${String(i).padStart(2, "0")}:00:00Z` }));
+    LISTED.push(...many);
+    try {
+      await act(async () => { await runtimeSessions.load(); });
+      act(() => root.render(<Composer draftKey="laptop/here" placeholder="" mention={SOURCE} onSend={async () => true} />));
+      await type("@weather");
+      const hint = () => host.querySelector("[data-picker-more-hint]")?.textContent ?? "";
+      // 22 Agents on the page match: the panel ranks 20, two more to type for
+      expect(hint()).toBe(t("chat-composerpanel.more_keep_typing", { count: 2 }));
+      await wait(300);
+      await act(async () => answer!({ sessions: [OLDER], search_hits: { [key(OLDER)]: { score: 85 } }, has_more: false, revision: "r1", total: 1 }));
+      expect(options().at(-1)).toContain("Weather station notes");
+      expect(hint()).toBe(t("chat-composerpanel.more_keep_typing", { count: 2 }));
+    } finally {
+      LISTED.splice(LISTED.length - many.length, many.length);
+    }
+  });
+
+  it("announces that it searches, not that nothing matches, until the hub answers", async () => {
+    act(() => root.render(<Composer draftKey="laptop/here" placeholder="" mention={SOURCE} onSend={async () => true} />));
+    const live = () => host.querySelector<HTMLElement>("[data-mention-live]")?.textContent ?? "";
+    await type("@station");
+    await wait(400);
+    expect(live()).toBe(t("runtime-search.searching"));
+    await act(async () => answer!({ sessions: [], search_hits: {}, has_more: false, revision: "r1", total: 0 }));
+    await wait(400);
+    expect(live()).toBe(t("chat-composerpanel.no_match"));
   });
 
   it("asks nothing for a path typed after @", async () => {

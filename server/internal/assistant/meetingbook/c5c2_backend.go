@@ -60,8 +60,12 @@ type c5c2Deps struct {
 	EnsureTodo  func(ctx context.Context, sourceKey, title, notes, dueDate, priorID string) (db.TodoRow, bool, bool, error)
 	PublishTodo func(ctx context.Context, row db.TodoRow) error
 	ReadTurn    func(ctx context.Context, run *channel.Run) (channel.Reading, error)
-	RoomOf      func(ctx context.Context, machine, session string) (recording string, ok bool, err error)
-	GuestOf     func(ctx context.Context, machine, session string) (tools []string, ok bool, err error)
+	// EnsureRoom creates the one restricted meeting room for a recording when no origin binding exists. The root
+	// fixes machine, session identity, guest kind/tools, profile and title; the candidate supplies only the recording.
+	EnsureRoom func(ctx context.Context, recording string) (SessionRef, error)
+	RoomHost   MeetingRoomHost
+	RoomOf     func(ctx context.Context, machine, session string) (recording string, ok bool, err error)
+	GuestOf    func(ctx context.Context, machine, session string) (tools []string, ok bool, err error)
 }
 
 // C5c2Deps is the exported alias of the root dependency functions.
@@ -69,16 +73,23 @@ type C5c2Deps = c5c2Deps
 
 type c5c2Assistant struct {
 	C5c2Base
-	deps c5c2Deps
+	deps    c5c2Deps
+	uploads UploadOwnershipAuthority
 }
 
 // NewC5c2Assistant adapts an existing recording host surface to the private ports. A nil dependency keeps exactly
 // that capability at stable 503 rather than panicking.
 func NewC5c2Assistant(base C5c2Base, deps c5c2Deps) any {
+	return NewC5c2AssistantWithUploads(base, deps, nil)
+}
+
+// NewC5c2AssistantWithUploads supplies the two authoritative upload reads separately, keeping function-typed fields
+// out of the dependency record and preserving the older constructor for focused room/session tests.
+func NewC5c2AssistantWithUploads(base C5c2Base, deps c5c2Deps, uploads UploadOwnershipAuthority) any {
 	if base == nil {
 		return nil
 	}
-	return &c5c2Assistant{C5c2Base: base, deps: deps}
+	return &c5c2Assistant{C5c2Base: base, deps: deps, uploads: uploads}
 }
 
 func (a *c5c2Assistant) C5c2Models() *models.Component {
@@ -107,6 +118,20 @@ func (a *c5c2Assistant) PublishRecordingSourceTodo(ctx context.Context, row db.T
 		return ErrHostPortUnavailable
 	}
 	return a.deps.PublishTodo(ctx, row)
+}
+
+func (a *c5c2Assistant) SpaceRecordingForUpload(ctx context.Context, rawID string) (bool, error) {
+	if a.uploads == nil {
+		return false, ErrHostPortUnavailable
+	}
+	return a.uploads.SpaceRecordingForUpload(ctx, rawID)
+}
+
+func (a *c5c2Assistant) RecordingUploadDeleted(ctx context.Context, rawID string) (bool, error) {
+	if a.uploads == nil {
+		return false, ErrHostPortUnavailable
+	}
+	return a.uploads.RecordingUploadDeleted(ctx, rawID)
 }
 
 // HostC5c2Port returns the production backend for the seven private UDS methods.
@@ -190,6 +215,12 @@ func c5c2MeetingSessionID(seed, part string) string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", sum[:4], sum[4:6], sum[6:8], sum[8:10], sum[10:16])
 }
 
+// MeetingRoomSessionID is the deterministic room identity used before the node answers a start, so a lost answer can
+// be retried without creating a second room.
+func MeetingRoomSessionID(recording string) string {
+	return c5c2MeetingSessionID(recording, "room")
+}
+
 func (b *c5c2Backend) StartBound(ctx context.Context, req StartBoundRequest) (SessionRef, error) {
 	a, err := b.assistant()
 	if err != nil {
@@ -226,10 +257,33 @@ func (b *c5c2Backend) StartBound(ctx context.Context, req StartBoundRequest) (Se
 		}
 		return SessionRef{MachineID: sess.MachineID, SessionID: sess.SessionID}, nil
 	case BoundModeRoom:
-		if ref, ok := b.roomTarget(ctx, a, req.DomainRef.RecordingID); ok {
-			return b.sendToBound(ctx, a, req, ref, false)
+		ref, found, readOK := originFor(a, c5c2OriginMeeting, req.DomainRef.RecordingID)
+		if !readOK {
+			return SessionRef{}, ErrHostPortUnavailable
 		}
-		return SessionRef{}, ErrBoundTargetForbidden
+		if !found {
+			assistant, ok := a.(*c5c2Assistant)
+			if !ok {
+				return SessionRef{}, ErrBoundTargetForbidden
+			}
+			switch {
+			case assistant.deps.EnsureRoom != nil:
+				ref, err = assistant.deps.EnsureRoom(ctx, req.DomainRef.RecordingID)
+			default:
+				host := assistant.deps.RoomHost
+				if host == nil {
+					return SessionRef{}, ErrBoundTargetForbidden
+				}
+				ref, err = ensureMeetingRoom(ctx, host, req.DomainRef.RecordingID)
+			}
+			if err != nil {
+				return SessionRef{}, err
+			}
+		}
+		if ref.MachineID == "" || ref.SessionID == "" {
+			return SessionRef{}, ErrBoundTargetForbidden
+		}
+		return b.sendToBound(ctx, a, req, ref, false)
 	default:
 		return SessionRef{}, ErrBoundTargetForbidden
 	}

@@ -25,12 +25,15 @@ const (
 	TellReceived  TellState = "received"
 	TellDelivered TellState = "delivered"
 	TellExecuted  TellState = "executed"
+	// TellFailed is a terminal legacy failure. It never becomes received
+	// again and the delivery worker skips it.
+	TellFailed TellState = "failed"
 )
 
-// Valid reports whether s is one of the three lifecycle states.
+// Valid reports whether s is one of the lifecycle states.
 func (s TellState) Valid() bool {
 	switch s {
-	case TellReceived, TellDelivered, TellExecuted:
+	case TellReceived, TellDelivered, TellExecuted, TellFailed:
 		return true
 	default:
 		return false
@@ -140,6 +143,9 @@ type Tell struct {
 	LastFailure    string       `json:"last_failure,omitempty"`
 	DeliveryID     string       `json:"-"`
 	ExecutionID    string       `json:"-"`
+	// ReconcileRequired marks a legacy send with an unknown outcome or
+	// unresolved reservation. The worker must not resend it blindly.
+	ReconcileRequired bool `json:"reconcile_required,omitempty"`
 }
 
 // TellReceipt is the idempotent answer to receiving a sentence.
@@ -153,10 +159,11 @@ type TellCounts struct {
 	Received  int `json:"received"`
 	Delivered int `json:"delivered"`
 	Executed  int `json:"executed"`
+	Failed    int `json:"failed,omitempty"`
 }
 
 // Total returns all retained entries.
-func (c TellCounts) Total() int { return c.Received + c.Delivered + c.Executed }
+func (c TellCounts) Total() int { return c.Received + c.Delivered + c.Executed + c.Failed }
 
 // TellQuery pages the inbox.
 type TellQuery struct {
@@ -412,7 +419,7 @@ func (h *HealthTell) DeliverOne(ctx context.Context, id string) (Tell, error) {
 	if !ok {
 		return Tell{}, ErrNotFound
 	}
-	if tell.State != TellReceived {
+	if tell.State != TellReceived || tell.ReconcileRequired {
 		return tell, nil
 	}
 	cmd := TellDeliveryCommand{
@@ -465,7 +472,7 @@ func (h *HealthTell) DeliverPending(ctx context.Context, limit int) (DeliverRoun
 			return round, err
 		}
 		for _, tell := range page.Items {
-			if tell.State != TellReceived {
+			if tell.State != TellReceived || tell.ReconcileRequired {
 				continue
 			}
 			round.Attempted++

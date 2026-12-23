@@ -105,6 +105,32 @@ func TestDecisionSourcesAndPushLevel(t *testing.T) {
 	}
 }
 
+// An internal question rings only when its reviewer passed it up, as the decision the reviewer named; an owner question
+// keeps its own source either way, and a sign-in link is not an internal question whatever its scope says.
+func TestInternalQuestionSources(t *testing.T) {
+	internal := proto.Interaction{Kind: proto.IxQuestion, ToolName: "ask_user", ToolInput: json.RawMessage(`{"decision_scope":"internal"}`)}
+	owner := proto.Interaction{Kind: proto.IxQuestion, ToolName: "ask_user", ToolInput: json.RawMessage(`{"why_owner":"priority"}`)}
+	link := internal
+	link.Questions = []proto.Question{{Question: "Sign in at https://example.com/oauth/authorize?"}}
+	stamped := internal
+	stamped.DecisionClass = proto.DecisionIrreversible
+	if !InternalQuestion(internal) || InternalQuestion(owner) || InternalQuestion(link) || InternalQuestion(stamped) || InternalQuestion(proto.Interaction{Kind: proto.IxQuestion}) {
+		t.Fatal("InternalQuestion mismatch")
+	}
+	for _, c := range []struct {
+		ix        proto.Interaction
+		escalated bool
+		why, want string
+	}{
+		{internal, false, "", "ask_user"}, {internal, true, "", "ask_escalated"}, {internal, true, "only_owner_knows", "ask_escalated_owner_knows"},
+		{owner, true, "irreversible", "decision_direction"}, {stamped, true, "", "owner_irreversible"},
+	} {
+		if got := InputCardSourceWithWhy(c.ix, false, c.escalated, c.why); got != c.want {
+			t.Errorf("escalated=%v why=%q %s: source %q, want %q", c.escalated, c.why, c.ix.ToolInput, got, c.want)
+		}
+	}
+}
+
 // TestDirectUserInteraction is the main conversation's card rule: agent plans, ordinary permissions and terminal
 // dialogs belong to the supervisor; an owner proposal, a detachable command-gate permission, or a six-class owner
 // permission is the owner's own.

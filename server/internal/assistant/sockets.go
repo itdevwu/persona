@@ -72,7 +72,7 @@ func (h dictationsocketHost) DictationTarget(ctx context.Context) (string, error
 }
 
 func (h dictationsocketHost) DialJob(ctx context.Context, ref string) (*transcribejob.Conn, error) {
-	return h.s.dialJob(ctx, ref)
+	return h.s.extTranscribe().DialJob(ctx, ref)
 }
 
 func (h dictationsocketHost) MeetingGlossary(ctx context.Context) []string {

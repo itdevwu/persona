@@ -12436,7 +12436,7 @@ type StorageBlobReadResult struct {
 	Eof    bool   `json:"eof"`
 }
 
-type Record struct {
+type StorageRecord struct {
 	Key        string `json:"key"`
 	Revision   string `json:"revision"`
 	Seq        string `json:"seq"`
@@ -12445,9 +12445,9 @@ type Record struct {
 }
 
 type RecordLookup struct {
-	Key    string  `json:"key"`
-	Found  bool    `json:"found"`
-	Record *Record `json:"record,omitempty"`
+	Key    string         `json:"key"`
+	Found  bool           `json:"found"`
+	Record *StorageRecord `json:"record,omitempty"`
 }
 
 type RecordsGetParams struct {
@@ -12472,10 +12472,10 @@ type RecordsScanParams struct {
 }
 
 type RecordsScanResult struct {
-	HighSeq    string   `json:"high_seq"`
-	Records    []Record `json:"records"`
-	NextCursor string   `json:"next_cursor,omitempty"`
-	HasMore    bool     `json:"has_more"`
+	HighSeq    string          `json:"high_seq"`
+	Records    []StorageRecord `json:"records"`
+	NextCursor string          `json:"next_cursor,omitempty"`
+	HasMore    bool            `json:"has_more"`
 }
 
 type RecordGuard struct {
@@ -17458,7 +17458,7 @@ var newDef = map[string]func() any{
 	"StorageBlobFinishResult":             func() any { return new(StorageBlobFinishResult) },
 	"StorageBlobReadParams":               func() any { return new(StorageBlobReadParams) },
 	"StorageBlobReadResult":               func() any { return new(StorageBlobReadResult) },
-	"Record":                              func() any { return new(Record) },
+	"StorageRecord":                       func() any { return new(StorageRecord) },
 	"RecordLookup":                        func() any { return new(RecordLookup) },
 	"RecordsGetParams":                    func() any { return new(RecordsGetParams) },
 	"RecordsGetResult":                    func() any { return new(RecordsGetResult) },

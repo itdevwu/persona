@@ -39,7 +39,8 @@ One manifest concept, with the same field names on every platform: `schema/modul
 who it is (`id`, `api`, `origin`: `builtin` or `extension`, `default`: `on` or `off`, omitted means `on`, `title`), what
 it depends on (`needs`: must be loaded; `wants`: used when loaded), and one list per kind of slot it adds to: `feature`
 (a wire feature flag), `hub_routes`, `mcp_tools`, `prompt_sections`, `settings`, `shell_places`, `chat_card_kinds`,
-`composer_actions`, `chat_accessories`, `background_jobs`, `schedules`, `db_migrations`, `i18n_namespaces`,
+`composer_actions`, `chat_accessories`, `background_jobs`, `record_collections`, `schedules`, `db_migrations`,
+`i18n_namespaces`,
 `node_programs`, `channel_kinds`, `frame_handlers` and `push_categories`. A module adds nothing it does not declare, and
 a host refuses a contribution the manifest does not name. Where an extension point exists or is filed, the slot uses its
 name (#13400 to #13403), so built-in modules and extensions share one registry shape and a module can later become an
@@ -115,6 +116,7 @@ missing quietly.
 | `hub_routes` | Yes | `Host.AddHubRoute(pattern, handler)`: the assistant serves the declared `METHOD /api/v1/…` route only while the module is loaded |
 | `mcp_tools` | Yes | `Host.AddMCPTool(modapi.MCPTool)`: the assistant lists and dispatches the declared tool only while the module is loaded ("Assistant tools" below). The history import retains its existing host commands through `knowledgeuihost.Tools` |
 | `background_jobs` | Yes | `Host.AddBackgroundJob(name, run)`: all jobs of one module share a child context of `Service.Run`. When a module is unloaded, the manager withdraws its contributions, cancels the jobs, and waits for them to exit before it can start that owner again |
+| `record_collections` | Yes | `Host.Records()` serves `Get`, ordered/cursor-paginated `Scan` and atomic version-checked `Commit` for exactly the manifest's collection names. Built-in modules share the extension `storage_records` engine and its bounds, quotas, concurrency gate, revision checks and idempotent batches, but each manager and `module:<id>` owner has its own storage space. An undeclared collection is refused before storage, and a module with no list loads unchanged with no record access. No module-owned table or migration is involved |
 | `schedules`: `facts` | No | The daily briefing is a standard extension. The existing scheduler supplies occurrences, not a module registration. |
 | `schedules` (others), `prompt_sections`, `db_migrations`, `i18n_namespaces`, `node_programs`, `channel_kinds`, `frame_handlers`, `push_categories`, `shell_places`, `chat_card_kinds`, `composer_actions`, `chat_accessories` | Not yet | Declared but not served: each gets a `Host` method when its first module moves (#13408 remaining work, #13400 to #13403) |
 
@@ -262,7 +264,7 @@ What switched off means, by seam (each port follows `Set.On`; a build without th
 
 | Seam | Module | While switched off |
 | --- | --- | --- |
-| Kernel slots (`settings`, `feature`, `hub_routes`, `mcp_tools`, `background_jobs`, schedule facts) | every module | Not loaded: no setting, route, tool or job, and its `module.<id>` flag is gone from the hello |
+| Kernel slots (`settings`, `feature`, `hub_routes`, `mcp_tools`, `background_jobs`, `record_collections`, schedule facts) | every module | Not loaded: no setting, route, tool, job or record access, and its `module.<id>` flag is gone from the hello |
 | `server/internal/builtinext` (`RegisterStandard`, `ProvideVoice`) | `volc`, `voice` | The built-in extension is not registered or started; no meeting transcribes with it |
 | `server/internal/builtinext` (`AddProgram`) | `volc`, `voice` | The extension host starts no `personad volc` / `personad voice`, a `hub.json` entry's included (`ProgramOff`: it fails as the unknown subcommand would). The subcommand stays in the binary |
 | `server/internal/builtinext` (`RegisterBuiltinProgramModulePresent`) | `computer-use` | The extension manager withdraws the programs the module owns (`ego`, `cua`): their tools and surfaces go, as in a build without the module, where the tag-free ownership finds no provider present |

@@ -36,7 +36,7 @@ const SecondOpinionPanel = lazy(() => import("./SecondOpinionPanel"));
 
 export function TaskDecision({ todo, rowKey, hideTitle = false, onOpenChat, onCollapse, dock = false, aside = false }: { todo: Todo; rowKey?: string; hideTitle?: boolean; onOpenChat?: () => void; onCollapse?: () => void; /** Over the composer (#23243). */ dock?: boolean; /** Offer the Needs you actions, including Later and Don't handle (#24222, as on iOS). */ aside?: boolean }) {
   const ask = openAsk(todo);
-  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager);
+  const detail = useTodoDetail(ask ? undefined : todo.id, todo.manager, todo.card_version);
   const review = latestReview(todoWithDetail(todo, detail).supervision);
   const round = decisionRound(todo);
   const [refused, setRefused] = useState<{ round: string; choice: string }>();

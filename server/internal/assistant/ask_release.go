@@ -18,7 +18,7 @@ import (
 // phone, no second push; its record is kept and its card made resumable as wait false does it (ask_later.go), so it
 // outlives a restart; the call returns saying the answer comes later as a message, and the turn ends, letting the
 // queued message in. A question lets go only once it has waited askReleaseAfter: a confirmation the owner answers
-// within a minute or two keeps its turn.
+// within a minute or two keeps its turn. An internal question nobody reviewed lets go at once (releaseUnreviewed).
 
 // askReleaseAfter is how long a waiting ask_user keeps its turn while a message waits for its conversation: about as
 // long as a message from the system waits while the owner is talking there (ownerPresentFor). A variable for the
@@ -26,7 +26,7 @@ import (
 var askReleaseAfter = 2 * time.Minute
 
 // errReleased is what ask returns for an ask_user question that let go of its turn (releaseAsk).
-var errReleased = errors.New("the question no longer holds the turn: a message waits for the conversation")
+var errReleased = errors.New("the question no longer holds the turn")
 
 // resumableMarker is a store that marks a pending card as outliving a restart (db.DB); one without it keeps no cards.
 type resumableMarker interface {
@@ -141,8 +141,25 @@ func (s *Service) releaseAsk(ctx context.Context, q *question) bool {
 		s.show(shown) // the apps and the hub learn it is resumable now; no second push
 	}
 	s.publish(context.WithoutCancel(ctx))
-	s.logf("ask_user %s: no longer holds the turn of %s: a message waits for it; its answer comes as a message", ix.ID, short(ix.SessionID))
+	s.logf("ask_user %s: no longer holds the turn of %s; its answer comes as a message", ix.ID, short(ix.SessionID))
 	return true
+}
+
+// releaseUnreviewed has the internal question id let go of its turn once it is back in the owner's app because nobody
+// could review it or its hold ran out: nothing rings for it, so nobody may look for hours. Its answer then comes as a
+// message. One that cannot be kept that way ends unanswered instead; one asked without waiting holds no turn.
+func (s *Service) releaseUnreviewed(id string) {
+	waiting := func() *question {
+		s.questions.mu.Lock()
+		defer s.questions.mu.Unlock()
+		if q := s.questions.m[id]; q != nil && q.holdsTurn() {
+			return q
+		}
+		return nil
+	}
+	if q := waiting(); q != nil && !s.releaseAsk(context.Background(), q) && waiting() == q {
+		_ = s.resolveRemembered(id, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}, false)
+	}
 }
 
 // keepAskLater adds ix's record to those of the questions asked without waiting (ask_later.go), as askLaterStart does.

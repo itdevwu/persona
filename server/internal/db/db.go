@@ -65,6 +65,7 @@ type DB struct {
 	pids *pidSet
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease      atomic.Pointer[ManagerWriterLease]
+	healthAuthority  healthAuthorityRuntime
 	writerFence      writerFenceState
 	probationOverlay settingsOverlay
 	// Throttled timestamps (unix nanos) for piggybacked bounded expiry cleanup on write paths.
@@ -473,6 +474,11 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		explicitPolicy := d.compatibility.Track == track
 		if explicitPolicy {
 			policy = d.compatibility
+		} else if track == ManagerMigrationTrack() && healthAuthorityClaimedOnly(candidate) {
+			// Health CLAIMED is the sole supported generation-3 Manager receipt here. Keep the published policy at
+			// 1..1 for unrelated cutovers; N-1 still rejects this database on rollback.
+			policy.Read.Max = HealthAuthorityDataGeneration
+			policy.Write.Max = HealthAuthorityDataGeneration
 		}
 		result, err := candidate.ClassifyAt(policy, candidate.Generation(track))
 		if err != nil {

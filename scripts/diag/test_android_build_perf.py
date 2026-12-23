@@ -91,6 +91,42 @@ class AndroidBuildPerfTest(unittest.TestCase):
         # an older `am` that prints no LaunchState
         self.assertEqual(perf.cold_start_ms("TotalTime: 2422"), 2422)
 
+    def test_invalid_round_counts_stop_before_adb(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = pathlib.Path(directory) / "out.json"
+            argv = ["android_build_perf", "fixture", str(out), "debug=test.app"]
+            for runs, cold in ((0, 0), (-1, 1), (1, -1)):
+                with (self.subTest(runs=runs, cold=cold), patch.object(sys, "argv", argv),
+                      patch.object(perf, "RUNS", runs), patch.object(perf, "COLD", cold),
+                      patch.dict(os.environ, {"CHAT": "", "ONLY": "agents"}), patch.object(perf.time, "sleep"),
+                      patch.object(perf, "adb_command", return_value="Physical size: 1080x2400\n" + GFXINFO) as adb,
+                      patch.object(sys, "stderr", io.StringIO()), redirect_stdout(io.StringIO())):
+                    with self.assertRaises(SystemExit) as error:
+                        perf.main()
+                    self.assertEqual(error.exception.code, 2)
+                    adb.assert_not_called()
+                    self.assertFalse(out.exists())
+
+    def test_discarded_cold_starts_never_publish_an_empty_report(self):
+        timeout = "Status: timeout\nLaunchState: COLD\nTotalTime: 5000\n"
+        with tempfile.TemporaryDirectory() as directory:
+            out = pathlib.Path(directory) / "out.json"
+            argv = ["android_build_perf", "fixture", str(out), "debug=test.app"]
+            for runs, existing in ((0, False), (0, True), (1, True)):
+                with self.subTest(runs=runs, existing=existing):
+                    if existing:
+                        out.write_text("previous report")
+                    with (patch.object(sys, "argv", argv), patch.dict(os.environ, {"CHAT": "", "ONLY": "agents"}),
+                          patch.object(perf, "RUNS", runs), patch.object(perf, "COLD", 1), patch.object(perf.time, "sleep"),
+                          patch.object(perf, "adb_command", return_value="Physical size: 1080x2400\n" + timeout),
+                          redirect_stdout(io.StringIO())):
+                        with self.assertRaisesRegex(SystemExit, "did not complete" if runs else "no usable cold"):
+                            perf.main()
+                    if existing:
+                        self.assertEqual(out.read_text(), "previous report")
+                    else:
+                        self.assertFalse(out.exists())
+
     def test_cold_report_omits_timed_out_launches(self):
         launches = iter((
             "Status: timeout\nLaunchState: COLD\nTotalTime: 5000\nComplete\n",

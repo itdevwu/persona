@@ -365,3 +365,133 @@ func TestManagedGatewaySyncFiltersNonChatIDsEndToEnd(t *testing.T) {
 		t.Fatal("ResolveLauncherModel should not admit non-chat IDs from stored GatewayCatalog")
 	}
 }
+
+func TestUnlistedGatewayModelFiltersNonChatCatalogEntries(t *testing.T) {
+	legacyCatalog := &gatewayModelCatalog{
+		SyncedAt: time.Now().UTC(),
+		Models: []proto.ProviderModel{
+			{ID: "org/chat-model"},
+			{ID: "org/backup-chat-model"},
+			{ID: "text-embedding-3-large"},
+			{ID: "whisper-1"},
+			{ID: "embedding/v1"},
+		},
+	}
+	l := StoredLauncher{
+		ManagedLauncher: proto.ManagedLauncher{
+			Name:      "example-gateway",
+			Kind:      "launcher",
+			API:       "messages",
+			Auth:      "bearer",
+			BaseURL:   "https://gateway.example.com",
+			Model:     "org/chat-model",
+			OpusModel: "org/chat-model",
+		},
+		GatewayCatalog: legacyCatalog,
+	}
+
+	// Non-chat IDs left over in a persisted catalog are treated as unlisted.
+	for _, nonChat := range []string{"text-embedding-3-large", "whisper-1", "embedding/v1", "whisper-1[1m]"} {
+		checked, unlisted := UnlistedGatewayModel(l, nonChat)
+		if !unlisted || checked != nonChat {
+			t.Errorf("UnlistedGatewayModel(%q) = (%q, %v), want (%q, true)", nonChat, checked, unlisted, nonChat)
+		}
+	}
+
+	// Empty model checks the launcher default, and tier aliases resolve before the chat-model filter.
+	nonChatDefault := l
+	nonChatDefault.Model = "whisper-1"
+	nonChatDefault.OpusModel = "text-embedding-3-large"
+	if checked, unlisted := UnlistedGatewayModel(nonChatDefault, ""); !unlisted || checked != "whisper-1" {
+		t.Errorf("UnlistedGatewayModel(default non-chat) = (%q, %v), want (%q, true)", checked, unlisted, "whisper-1")
+	}
+	if checked, unlisted := UnlistedGatewayModel(nonChatDefault, "opus"); !unlisted || checked != "opus" {
+		t.Errorf("UnlistedGatewayModel(alias->non-chat) = (%q, %v), want (%q, true)", checked, unlisted, "opus")
+	}
+
+	// Valid chat models, tier aliases to chat models, and [1m] window suffix matching remain intact.
+	for _, valid := range []string{"", "org/chat-model", "org/chat-model[1m]", "opus"} {
+		if checked, unlisted := UnlistedGatewayModel(l, valid); unlisted {
+			t.Errorf("UnlistedGatewayModel(%q) = (%q, true), want listed", valid, checked)
+		}
+	}
+	no1M := l
+	no1M.DisableOneMillionSuffix = true
+	if checked, unlisted := UnlistedGatewayModel(no1M, "org/chat-model[1m]"); !unlisted || checked != "org/chat-model[1m]" {
+		t.Errorf("UnlistedGatewayModel([1m] disabled) = (%q, %v), want unlisted", checked, unlisted)
+	}
+
+	// Missing or empty catalogs stay unknown (not unlisted).
+	for _, tc := range []struct {
+		name string
+		cat  *gatewayModelCatalog
+	}{
+		{name: "nil catalog", cat: nil},
+		{name: "empty catalog", cat: &gatewayModelCatalog{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unknown := l
+			unknown.GatewayCatalog = tc.cat
+			if checked, unlisted := UnlistedGatewayModel(unknown, "text-embedding-3-large"); unlisted || checked != "text-embedding-3-large" {
+				t.Errorf("UnlistedGatewayModel(%s) = (%q, %v), want (%q, false)", tc.name, checked, unlisted, "text-embedding-3-large")
+			}
+		})
+	}
+
+	// Downstream callers relying on UnlistedGatewayModel also reject persisted non-chat entries.
+	stored := []StoredLauncher{
+		{
+			KeySealed: "first-key",
+			ManagedLauncher: proto.ManagedLauncher{
+				Name:    "first-gw",
+				Kind:    "api",
+				BaseURL: "https://first.example.com",
+				Model:   "text-embedding-3-large",
+			},
+			GatewayCatalog: legacyCatalog,
+		},
+		{
+			KeySealed: "second-key",
+			ManagedLauncher: proto.ManagedLauncher{
+				Name:    "second-gw",
+				Kind:    "api",
+				BaseURL: "https://second.example.com",
+				Model:   "org/chat-model",
+			},
+			GatewayCatalog: legacyCatalog,
+		},
+	}
+	if got := FallbackAPIProviderFrom(stored, nil); got != "second-gw" {
+		t.Errorf("FallbackAPIProviderFrom = %q, want second-gw", got)
+	}
+	if checked, unlisted := unlistedFallbackTarget(stored, proto.FallbackTarget{Provider: "launcher.first-gw", Model: "whisper-1"}, ""); !unlisted || checked != "whisper-1" {
+		t.Errorf("unlistedFallbackTarget(non-chat) = (%q, %v), want (%q, true)", checked, unlisted, "whisper-1")
+	}
+
+	s, h := newGatewaySyncTest(t, nil)
+	ctx := t.Context()
+	putGatewayTestLauncher(t, s, l)
+	h.agentModels = []proto.AgentModel{{ID: "org/chat-model", Default: true}}
+	if checked, unlisted := s.UnlistedGatewayCandidate(ctx, "server", l.Name, "text-embedding-3-large"); !unlisted || checked != "text-embedding-3-large" {
+		t.Errorf("UnlistedGatewayCandidate(non-chat) = (%q, %v), want (%q, true)", checked, unlisted, "text-embedding-3-large")
+	}
+	if checked, unlisted := s.UnlistedGatewayCandidate(ctx, "server", l.Name, "org/chat-model"); unlisted || checked != "org/chat-model" {
+		t.Errorf("UnlistedGatewayCandidate(chat) = (%q, %v), want (%q, false)", checked, unlisted, "org/chat-model")
+	}
+
+	withStatic := l
+	withStatic.Models = []proto.ProviderModel{{ID: "org/chat-model"}}
+	own := launcherOwnModels(withStatic, []string{"org/backup-chat-model", "text-embedding-3-large", "whisper-1"})
+	ownIDs := make([]string, 0, len(own))
+	for _, m := range own {
+		ownIDs = append(ownIDs, m.ID)
+	}
+	if !slices.Contains(ownIDs, "org/backup-chat-model") {
+		t.Errorf("launcherOwnModels dropped active chat model: %v", ownIDs)
+	}
+	for _, nonChat := range []string{"text-embedding-3-large", "whisper-1"} {
+		if slices.Contains(ownIDs, nonChat) {
+			t.Errorf("launcherOwnModels admitted non-chat catalog ID %q: %v", nonChat, ownIDs)
+		}
+	}
+}

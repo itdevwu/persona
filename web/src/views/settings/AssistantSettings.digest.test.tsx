@@ -11,7 +11,7 @@ vi.mock("../../lib/managers", () => ({
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("./Skills", () => ({ SkillsGroup: () => null }));
-vi.mock("../../lib/store", () => ({ useStore: () => [], refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
+vi.mock("../../lib/store", () => ({ useStore: () => [], getState: () => ({ assistant: null }), refreshAssistant: vi.fn(), onHubEvent: () => () => {} }));
 import { initI18n, t } from "../../i18n";
 import { resetManagerChoice, setRosterDefault } from "../../lib/manager-choice";
 import { AssistantSettings } from "./AssistantSettings";
@@ -20,6 +20,7 @@ import { AssistantSettings } from "./AssistantSettings";
 let root: Root;
 let host: HTMLDivElement;
 let stored: Record<string, unknown>;
+let delayedSetting: Promise<Response> | undefined;
 let writes: Record<string, unknown>[];
 const json = (value: unknown) => new Response(JSON.stringify(value));
 const flush = async () => { for (let i = 0; i < 10; i++) await act(async () => { await Promise.resolve(); }); };
@@ -36,12 +37,15 @@ beforeEach(async () => {
     supervision_digest_enabled: false, supervision_batch_minutes: 10,
     supervision_todo_interval_minutes: 10, supervision_dedup_window_minutes: 30,
   };
+  delayedSetting = undefined;
   writes = [];
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const path = String(input).split("?")[0];
     if (path.endsWith("/assistant")) {
       if (init?.method === "PUT") {
-        const body = JSON.parse(String(init.body)); writes.push(body); stored = { ...stored, ...body };
+        const body = JSON.parse(String(init.body)); writes.push(body);
+        if (delayedSetting && !body.timezone) return delayedSetting;
+        stored = { ...stored, ...body };
       }
       return json(stored);
     }
@@ -60,6 +64,29 @@ async function renderAdvanced() {
 }
 
 describe("supervision digest settings", () => {
+  it.each(["supervision-digest", "stale-todo-enabled"])("rolls back only %s after a time zone save", async (anchor) => {
+    Object.assign(stored, {
+      timezone: "Asia/Shanghai", timezone_picked: true,
+      stale_todo_enabled: false, stale_todo_after_minutes: 10,
+      stale_todo_brief_after_minutes: 20, stale_todo_owner_after_minutes: 30,
+    });
+    let fail!: (response: Response) => void;
+    delayedSetting = new Promise(resolve => { fail = resolve; });
+    await renderAdvanced();
+    const toggle = host.querySelector<HTMLButtonElement>(`[data-settings-row="${anchor}"] [role="switch"]`)!;
+    await click(toggle);
+    expect(toggle.getAttribute("aria-checked")).toBe("true");
+    const trigger = host.querySelector<HTMLButtonElement>('[data-settings-row="assistant-timezone"] button')!;
+    await click(trigger);
+    const tokyo = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(option => option.textContent?.includes("Asia/Tokyo"));
+    await click(tokyo!);
+    expect(stored.timezone).toBe("Asia/Tokyo");
+    expect(trigger.textContent).toContain("Asia/Tokyo");
+    await act(async () => fail(new Response("offline", { status: 500 })));
+    expect(toggle.getAttribute("aria-checked")).toBe("false");
+    expect(trigger.textContent).toContain("Asia/Tokyo");
+  });
+
   it("hides on a hub without the fields", async () => {
     delete stored.supervision_digest_enabled;
     await renderAdvanced();

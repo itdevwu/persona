@@ -537,9 +537,9 @@ func TestOwnerStyleSamplesMailLedgerRedactedSpaceAndByteBudget(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			h1.Service.justMeSent("server", "sess_justme")
-			h1.Service.justMeStarted("server", "sess_justme", true, false)
-			if !h1.Service.justMeNow("server", "sess_justme") {
+			h1.Service.meetingHooks().JustMeSent("server", "sess_justme")
+			h1.Service.meetingHooks().JustMeStarted("server", "sess_justme", true, false)
+			if !h1.Service.meetingHooks().JustMeNow("server", "sess_justme") {
 				t.Fatal("fixture did not activate Just me turn")
 			}
 			itJM := &InboxItem{
@@ -988,8 +988,8 @@ func TestOwnerStyleColdStartPrivacyAndCrossEntityIsolation(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			h.Service.justMeSent("server", "sess_jm_cs")
-			h.Service.justMeStarted("server", "sess_jm_cs", true, false)
+			h.Service.meetingHooks().JustMeSent("server", "sess_jm_cs")
+			h.Service.meetingHooks().JustMeStarted("server", "sess_jm_cs", true, false)
 			itJM := &InboxItem{
 				ID: "lark:f_jm_cs:1", Source: "lark", Kind: KindGroup, UpdatedAt: now,
 				Lark:  &InboxLark{FeedID: "f_jm_cs", IsGroup: true},

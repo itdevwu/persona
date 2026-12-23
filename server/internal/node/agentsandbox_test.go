@@ -97,14 +97,14 @@ func TestAssistantCLIInAgentSandbox(t *testing.T) {
 	profile := t.TempDir()
 	env := []string{"PATH=/usr/bin:/bin", "CLAUDE_CONFIG_DIR=" + profile}
 	plain := func(args []string) []string {
-		return append([]string{"/bin/zsh", shellFlag("zsh"), "echo " + assistantShellReady + "; CLAUDE_CONFIG_DIR=" + shellQuote(profile) + ` claude "$@"`, "persona"}, args...)
+		return append([]string{"/bin/zsh", shellFlag("zsh"), "unset CLAUDE_CODE_EFFORT_LEVEL; echo " + assistantShellReady + "; CLAUDE_CONFIG_DIR=" + shellQuote(profile) + ` claude "$@"`, "persona"}, args...)
 	}
 
 	n := agentNode(t, false)
 	settings := filepath.Join(n.dir, "launcher-settings", "claude-claude-settings.json")
 	writeFile(t, settings, "{}")
 	args := []string{"-p", "--settings", settings}
-	cmd := n.assistantCLICommand("/bin/zsh", "claude", filepath.Join(n.dir, "assistant"), false, args, env)
+	cmd := n.assistantCLICommand("/bin/zsh", "claude", filepath.Join(n.dir, "assistant"), false, args, append(env, assistantEffortEnv+"=high"))
 	if !slices.Equal(cmd.Args, plain(args)) || !slices.Equal(cmd.Env, env) {
 		t.Fatalf("off: %q %q", cmd.Args, cmd.Env)
 	}
@@ -116,11 +116,11 @@ func TestAssistantCLIInAgentSandbox(t *testing.T) {
 	settings = filepath.Join(n.dir, "launcher-settings", "claude-claude-settings.json")
 	writeFile(t, settings, "{}")
 	args = []string{"-p", "--settings", settings}
-	cmd = n.assistantCLICommand("/bin/zsh", "claude", filepath.Join(n.dir, "assistant"), false, args, env)
+	cmd = n.assistantCLICommand("/bin/zsh", "claude", filepath.Join(n.dir, "assistant"), false, args, append(env, assistantEffortEnv+"=high"))
 	if !inSandbox(cmd.Args) || !slices.Equal(cmd.Args[3:], plain(args)) {
 		t.Fatalf("on: %q", cmd.Args)
 	}
-	if !slices.Contains(cmd.Env, sandbox.AgentEnv+"=1") || !slices.Contains(cmd.Env, env[0]) {
+	if _, inherited := lookupEnv(cmd.Env, assistantEffortEnv); inherited || !slices.Contains(cmd.Env, sandbox.AgentEnv+"=1") || !slices.Contains(cmd.Env, env[0]) {
 		t.Errorf("on: env %q", cmd.Env)
 	}
 	if want := `(allow file-read* (literal "` + realOf(t, settings) + `"))`; !strings.Contains(cmd.Args[2], want) {

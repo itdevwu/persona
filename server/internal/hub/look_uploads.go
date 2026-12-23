@@ -30,13 +30,12 @@ import (
 // generated frames are kept in .edit/ (ignored by persona.go) so PATCH can toggle marks or revert states to automatic
 // without storing original uploaded bytes.
 //
-// The stateless validation, decoding, error mapping, manifest classification and the upload/patch pure planning and
-// frame/color merge live in hub/lookupload; this file keeps the HTTP routes, the locks, the existing persona.json and
-// .edit byte reads, the disk staging/atomic replacement and the broadcasts.
+// The stateless validation, decoding, request/response HTTP plumbing, error mapping, manifest classification and the
+// upload/patch pure planning and frame/color merge live in hub/lookupload; this file keeps the storage orchestration,
+// the locks, the existing persona.json and .edit byte reads, the disk staging/atomic replacement and the broadcasts.
 
 const (
 	lookUploadIDPrefix = "u-"
-	lookUploadMaxBody  = 34 << 20 // JSON body: 24 MB of images in base64 (32 MB) plus JSON overhead
 	// lookUploadMaxLooks is the root-owned cap the count check enforces; the canonical bound lives with the pure
 	// planning rules in lookupload.MaxLooks.
 	lookUploadMaxLooks = lookupload.MaxLooks
@@ -50,14 +49,36 @@ var lookUploadsMu sync.Mutex
 // would otherwise produce an empty directory read). Only the short rename/swap+remove step takes the write lock.
 var lookSwapMu sync.RWMutex
 
-// lookUploadCrop is the JSON crop rectangle on POST and PATCH /api/v1/looks/uploads.
-type lookUploadCrop struct {
-	X    int `json:"x"`
-	Y    int `json:"y"`
-	Side int `json:"side"`
+// personasChangedEvent notifies connected clients that the personas / looks list changed.
+type personasChangedEvent struct {
+	Type string `json:"type"`
 }
 
-func (c *lookUploadCrop) toMedia() *lookmedia.Crop {
+// lookUploadDeps adapts the package's disk storage and look list to lookupload's HTTP registrar. Route patterns,
+// request decoding and refusal mapping live in that package; the root keeps the locks, byte reads and atomic swaps.
+func (h *Hub) lookUploadDeps() lookupload.Deps {
+	return lookupload.Deps{
+		Upload: func(ctx context.Context, req lookupload.UploadRequest) (any, any, bool, error) {
+			view, cur, err := h.uploadLook(ctx, req)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			if cur == nil {
+				return view, nil, false, nil
+			}
+			return view, cur, true, nil
+		},
+		Patch: func(ctx context.Context, id string, req lookupload.PatchRequest) (any, error) {
+			return h.patchUploadedLook(ctx, id, req)
+		},
+		Delete: func(ctx context.Context, id string) (any, error) {
+			return h.deleteUploadedLook(ctx, id)
+		},
+	}
+}
+
+// lookCrop converts the request DTO's crop to the image rule's value.
+func lookCrop(c *lookupload.Crop) *lookmedia.Crop {
 	if c == nil {
 		return nil
 	}
@@ -65,113 +86,20 @@ func (c *lookUploadCrop) toMedia() *lookmedia.Crop {
 	return &v
 }
 
-// lookUploadStateInput is one state entry in POST or PATCH /api/v1/looks/uploads.
-type lookUploadStateInput struct {
-	Image *string         `json:"image,omitempty"`
-	Crop  *lookUploadCrop `json:"crop,omitempty"`
-	Mark  *bool           `json:"mark,omitempty"`
-	Auto  *bool           `json:"auto,omitempty"`
-}
-
-// lookUploadRequest is POST /api/v1/looks/uploads's body.
-type lookUploadRequest struct {
-	Name     string                          `json:"name"`
-	Subtitle string                          `json:"subtitle"`
-	Image    string                          `json:"image"`
-	Crop     *lookUploadCrop                 `json:"crop,omitempty"`
-	States   map[string]lookUploadStateInput `json:"states,omitempty"`
-	Color    string                          `json:"color,omitempty"`
-	Choose   bool                            `json:"choose"`
-}
-
-// lookPatchResponse is PATCH /api/v1/looks/uploads/{id}'s response body.
-type lookPatchResponse struct {
-	Look lookView `json:"look"`
-}
-
-// personasChangedEvent notifies connected clients that the personas / looks list changed.
-type personasChangedEvent struct {
-	Type string `json:"type"`
-}
-
-// lookPatchRequest is PATCH /api/v1/looks/uploads/{id}'s body.
-type lookPatchRequest struct {
-	Name     *string                         `json:"name,omitempty"`
-	Subtitle *string                         `json:"subtitle,omitempty"`
-	Image    *string                         `json:"image,omitempty"`
-	Crop     *lookUploadCrop                 `json:"crop,omitempty"`
-	States   map[string]lookUploadStateInput `json:"states,omitempty"`
-	Color    *string                         `json:"color,omitempty"`
-}
-
-func (h *Hub) lookUploadRoutes(api *http.ServeMux) {
-	api.HandleFunc("POST /api/v1/looks/uploads", func(w http.ResponseWriter, r *http.Request) {
-		var body lookUploadRequest
-		if err := decodeJSONBody(w, r, &body, lookUploadMaxBody); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeLookUploadErr(w, lookupload.NewRefusal(http.StatusRequestEntityTooLarge, "too_large", i18n.Args{"mb": lookupload.MaxTotalImageMB}))
-				return
-			}
-			writeBodyErr(w, err, err)
-			return
-		}
-		view, cur, err := h.uploadLook(r.Context(), body)
-		if err != nil {
-			writeLookUploadErr(w, err)
-			return
-		}
-		out := map[string]any{"look": view}
-		if cur != nil {
-			out["current"] = cur
-		}
-		writeJSON(w, out)
-	})
-	api.HandleFunc("PATCH /api/v1/looks/uploads/{id}", func(w http.ResponseWriter, r *http.Request) {
-		var body lookPatchRequest
-		if err := decodeJSONBody(w, r, &body, lookUploadMaxBody); err != nil {
-			var tooLarge *http.MaxBytesError
-			if errors.As(err, &tooLarge) {
-				writeLookUploadErr(w, lookupload.NewRefusal(http.StatusRequestEntityTooLarge, "too_large", i18n.Args{"mb": lookupload.MaxTotalImageMB}))
-				return
-			}
-			writeBodyErr(w, err, err)
-			return
-		}
-		view, err := h.patchUploadedLook(r.Context(), r.PathValue("id"), body)
-		if err != nil {
-			writeLookUploadErr(w, err)
-			return
-		}
-		writeJSON(w, lookPatchResponse{Look: view})
-	})
-	api.HandleFunc("DELETE /api/v1/looks/uploads/{id}", func(w http.ResponseWriter, r *http.Request) {
-		cur, err := h.deleteUploadedLook(r.Context(), r.PathValue("id"))
-		if err != nil {
-			writeLookUploadErr(w, err)
-			return
-		}
-		writeJSON(w, map[string]any{"current": cur})
-	})
-}
-
-func writeLookUploadErr(w http.ResponseWriter, err error) {
-	if refusal := lookupload.AsRefusal(err); refusal != nil {
-		writeErrCode(w, refusal.Status(), refusal.Code(), refusal.Err())
-		return
+// lookStates converts the request DTO's per-state entries to the pure planner's inputs.
+func lookStates(in map[string]lookupload.StateInputDTO) map[string]lookupload.StateInput {
+	states := make(map[string]lookupload.StateInput, len(in))
+	for st, s := range in {
+		states[st] = lookupload.NewStateInput(s.Image, lookCrop(s.Crop), s.Mark, s.Auto)
 	}
-	writeErr(w, http.StatusInternalServerError, err)
+	return states
 }
 
 // uploadLook makes a package from the uploaded picture(s), and chooses it when asked. It returns the new look as
 // GET /api/v1/looks lists it, and the choice when it chose it.
-func (h *Hub) uploadLook(ctx context.Context, req lookUploadRequest) (lookView, *lookCurrent, error) {
-	states := make(map[string]lookupload.StateInput, len(req.States))
-	for st, in := range req.States {
-		states[st] = lookupload.NewStateInput(in.Image, in.Crop.toMedia(), in.Mark, in.Auto)
-	}
+func (h *Hub) uploadLook(ctx context.Context, req lookupload.UploadRequest) (lookView, *lookCurrent, error) {
 	plan, err := lookupload.PlanUpload(lookupload.NewUploadInput(
-		req.Name, req.Subtitle, req.Image, req.Crop.toMedia(), states, req.Color), personaStates)
+		req.Name, req.Subtitle, req.Image, lookCrop(req.Crop), lookStates(req.States), req.Color), personaStates)
 	if err != nil {
 		return lookView{}, nil, err
 	}
@@ -219,7 +147,7 @@ func (h *Hub) uploadLook(ctx context.Context, req lookUploadRequest) (lookView, 
 }
 
 // patchUploadedLook edits an existing uploaded look in place (keeping its id, changing rev, swapping atomically).
-func (h *Hub) patchUploadedLook(ctx context.Context, id string, req lookPatchRequest) (lookView, error) {
+func (h *Hub) patchUploadedLook(ctx context.Context, id string, req lookupload.PatchRequest) (lookView, error) {
 	if !personaIDPattern.MatchString(id) {
 		return lookView{}, lookupload.NewRefusal(http.StatusNotFound, "not_found")
 	}
@@ -230,13 +158,9 @@ func (h *Hub) patchUploadedLook(ctx context.Context, id string, req lookPatchReq
 		return lookView{}, lookupload.NewRefusal(http.StatusBadRequest, "bad_fields")
 	}
 
-	states := make(map[string]lookupload.StateInput, len(req.States))
-	for st, in := range req.States {
-		states[st] = lookupload.NewStateInput(in.Image, in.Crop.toMedia(), in.Mark, in.Auto)
-	}
 	// Validate inputs that do not depend on disk state and enforce byte budgets before decoding.
 	plan, err := lookupload.PreparePatch(lookupload.NewPatchInput(
-		req.Name, req.Subtitle, req.Image, req.Crop.toMedia(), states, req.Color), personaStates)
+		req.Name, req.Subtitle, req.Image, lookCrop(req.Crop), lookStates(req.States), req.Color), personaStates)
 	if err != nil {
 		return lookView{}, err
 	}

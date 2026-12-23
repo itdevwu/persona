@@ -98,8 +98,7 @@ func TestHubLayersDetailIsAuthorizedOnlyAndCarriesTitles(t *testing.T) {
 	u, _, _ := updaterWithStoredSettings(t)
 	u.state = "waiting_idle"
 	u.busy = []busyItem{{MachineID: "m1", Machine: "laptop", SessionID: "sess-7", Title: "PRIVATE-TITLE"}}
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	handler := logRequests(u.h, mux)
 
 	rec := httptest.NewRecorder()

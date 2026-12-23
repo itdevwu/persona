@@ -346,6 +346,10 @@ func (h scheduleHost) PageRoutineRunRecorded(ctx context.Context, routine, runID
 	h.s.pageRoutineRunRecorded(ctx, routine, runID, machine, session)
 }
 
+func (s *Service) pageRoutineRunRecorded(ctx context.Context, routine, runID, machine, session string) {
+	s.pageRoutine().RunRecorded(ctx, routine, runID, machine, session)
+}
+
 func (h scheduleHost) StoreInstalled() bool { return h.s.storeInstalled() }
 
 func (h scheduleHost) TaskKnowledge(ctx context.Context) (string, bool) {
@@ -469,7 +473,7 @@ func (s *Service) waitKey(machine, session string, c proto.Session) string {
 // quietTaskTurn: session is a quiet task's own conversation whose turn may go unpushed now
 // (assistantwire.QuietTaskFinish): the channels' mirror leaves it out, as the hub's finished push does.
 func (s *Service) quietTaskTurn(ctx context.Context, machine, session string) bool {
-	if s.meetingTurnNow(machine, session) { // a meeting's batch started it: a side exchange, mirrored nowhere (meeting_turns.go)
+	if s.meetingHooks().TurnNow(machine, session) { // a meeting's batch started it: a side exchange, mirrored nowhere (meeting_turns.go)
 		return true
 	}
 	if end, ok := ctx.Value(supervisionEndKey{}).(supervisionEnd); ok && !end.hold.At.IsZero() {

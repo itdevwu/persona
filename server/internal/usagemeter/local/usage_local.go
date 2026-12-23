@@ -50,6 +50,7 @@ func PrepareLocalUsage(tracks []string) ([32]byte, func(context.Context, time.Ti
 func readLocalUsage(ctx context.Context, sources []UsageSource, guard *localUsageGuard, start, end time.Time) ([]tokenuse.Record, error) {
 	// Reuse the upstream path discovery and parsers, including the archived
 	// segments of any thread with activity in the requested window.
+	guard.agyCache.reset()
 	var records []tokenuse.Record
 	seen := map[string]bool{}
 	for _, ad := range sources {
@@ -103,10 +104,11 @@ type localUsageGuard struct {
 	home, realHome string
 	roots          []string
 	blocked        []string
+	agyCache       *agyParentCache
 }
 
 func newUsageGuard(home, dir string, tracks []string) (*localUsageGuard, error) {
-	guard := &localUsageGuard{home: home, realHome: localpath.RealHome(home)}
+	guard := &localUsageGuard{home: home, realHome: localpath.RealHome(home), agyCache: newAgyParentCache()}
 	for _, path := range []string{dir, filepath.Join(home, ".persona"), filepath.Join(home, compat.StateDir)} {
 		b, err := os.ReadFile(filepath.Join(path, BlockedAgentDirsFile))
 		if err == nil {
@@ -237,8 +239,8 @@ func (g *localUsageGuard) headerCwd(path string) string {
 	return TranscriptCwd(r)
 }
 
-// usageFileCwd checks Claude's enclosing session separately for subagents and
-// workflows. AGY supplies its start directory in the session sidecar.
+// usageFileCwd checks the enclosing/owning session separately for subagents,
+// workflows, and Swarm workers. AGY supplies its start directory in the session sidecar.
 func (g *localUsageGuard) usageFileCwd(ad UsageSource, path string) string {
 	switch ad.Agent() {
 	case tokenuse.Claude:
@@ -253,7 +255,19 @@ func (g *localUsageGuard) usageFileCwd(ad UsageSource, path string) string {
 		if dir == "" {
 			return ""
 		}
-		f, ok := g.open(filepath.Join(dir, ".persona-session.json"))
+		brainDir := filepath.Dir(dir)
+		if _, ok := g.resolve(brainDir); !ok {
+			return ""
+		}
+		convID := filepath.Base(dir)
+		// Resolve the owning parent strictly through g.open with a guard-owned cache so
+		// symlinks and protected/blocked paths always fail closed.
+		rootID := agyResolveRootConvID(brainDir, convID, g.open, g.agyCache)
+		targetDir := dir
+		if rootID != "" && rootID != convID {
+			targetDir = filepath.Join(brainDir, rootID)
+		}
+		f, ok := g.open(filepath.Join(targetDir, ".persona-session.json"))
 		if !ok {
 			return ""
 		}

@@ -13,6 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 )
 
+// A store has one cold brief more than the eviction test lets the history keep.
+const keptBriefs = 256
+
 type historyStore struct {
 	BriefStore
 	calls          atomic.Int32
@@ -25,7 +28,7 @@ type historyStore struct {
 func (s *historyStore) TaskBriefWindow(_ context.Context, cut time.Time) ([]db.TaskBriefRow, map[string]db.TaskBriefHeader, []db.TaskBriefTodoRow, error) {
 	s.cut = cut
 	cold := map[string]db.TaskBriefHeader{}
-	for i := range historyLimit + 1 {
+	for i := range keptBriefs + 1 {
 		cold[fmt.Sprint(i)] = db.TaskBriefHeader{Conversations: []string{"origin"}}
 	}
 	return []db.TaskBriefRow{{ID: "live"}}, cold, []db.TaskBriefTodoRow{{BriefID: "0", TodoID: "first"}}, nil
@@ -55,7 +58,7 @@ func TestBriefHistoryReadAndEviction(t *testing.T) {
 	ctx := t.Context()
 	before := time.Now()
 	hot, h, links, err := LoadBriefs(ctx, s, func(r db.TaskBriefRow) *db.TaskBriefRow { return &r })
-	if err != nil || len(hot) != 1 || hot["live"] == nil || len(links) != 1 || s.calls.Load() != 0 || len(h.cache) != 0 {
+	if err != nil || len(hot) != 1 || hot["live"] == nil || len(links) != 1 || s.calls.Load() != 0 || len(h.kept) != 0 {
 		t.Fatalf("startup: %v, %v, %v", hot, links, err)
 	}
 	if at := s.cut.Add(7 * 24 * time.Hour); at.Before(before) || at.After(time.Now()) {
@@ -72,6 +75,7 @@ func TestBriefHistoryReadAndEviction(t *testing.T) {
 		}
 		return row
 	}
+	h.limit = keptBriefs * len(`{"goal":"Publish notes"}{"log":[{"kind":"scope"}],"result":{"verdict":"accepted"}}`)
 	first := read(links[0].BriefID)
 	if first == nil || string(first.Brief) != `{"goal":"Publish notes"}` || string(first.State) != `{"log":[{"kind":"scope"}],"result":{"verdict":"accepted"}}` {
 		t.Fatalf("incomplete detail: %v", first)
@@ -79,22 +83,22 @@ func TestBriefHistoryReadAndEviction(t *testing.T) {
 	if read("0") != first || s.calls.Load() != 1 {
 		t.Fatal("cache miss on repeat")
 	}
-	for i := 1; i <= historyLimit; i++ {
+	for i := 1; i <= keptBriefs; i++ {
 		read(fmt.Sprint(i))
 	}
-	if len(h.cache) != historyLimit || h.cache["0"] != nil || read("0") == first || read("live") != hot["live"] {
+	if len(h.kept) != keptBriefs || h.kept["0"] != nil || read("0") == first || read("live") != hot["live"] {
 		t.Fatal("incorrect eviction or promotion")
 	}
 	var wg sync.WaitGroup
 	for i := range 6 {
 		wg.Go(func() {
-			for j := range historyLimit * 2 {
-				read(fmt.Sprint((i + j) % (historyLimit + 1)))
+			for j := range keptBriefs * 2 {
+				read(fmt.Sprint((i + j) % (keptBriefs + 1)))
 			}
 		})
 	}
 	wg.Wait()
-	if len(h.cache) != historyLimit || len(hot) != 1 {
+	if len(h.kept) != keptBriefs || len(hot) != 1 {
 		t.Fatal("concurrent reads exceeded the bound")
 	}
 }
@@ -169,8 +173,8 @@ func TestBriefHistoryBatchSkipsInvalidAndMissingRows(t *testing.T) {
 	var mu sync.Mutex
 	links := map[string]string{"valid": "0", "invalid": "1", "absent": "2"}
 	got, err := h.Batch(t.Context(), &mu, hot, links, nil)
-	if err != nil || len(got) != 1 || got["0"] == nil || *got["0"] != "0" || len(h.cache) != 1 || s.calls.Load() != 1 {
-		t.Fatalf("partial read: %v, %v, cache %v", got, err, h.cache)
+	if err != nil || len(got) != 1 || got["0"] == nil || *got["0"] != "0" || len(h.kept) != 1 || s.calls.Load() != 1 {
+		t.Fatalf("partial read: %v, %v, cache %v", got, err, h.kept)
 	}
 	mu.Lock()
 	_, err = h.ReadLocked(t.Context(), &mu, hot, "1")
@@ -197,18 +201,18 @@ func TestBriefHistoryBatchPreservesCacheAndSkipsPromotedBrief(t *testing.T) {
 		links[id] = id
 	}
 	all, err := h.Batch(t.Context(), &mu, hot, links, nil)
-	if err != nil || len(all) != historyLimit+1 || len(h.cache) != 1 || h.cache["0"] != got["0"] {
-		t.Fatalf("large scan returned %d entries and left %d cached: %v", len(all), len(h.cache), err)
+	if err != nil || len(all) != keptBriefs+1 || len(h.kept) != keptBriefs+1 || all["0"] != got["0"] {
+		t.Fatalf("large scan returned %d entries and left %d cached: %v", len(all), len(h.kept), err)
 	}
 	mu.Lock()
 	hot["0"] = got["0"]
 	mu.Unlock()
 	delete(links, "0")
-	if _, err := h.Batch(t.Context(), &mu, hot, links, nil); err != nil || h.cache["0"] != nil {
-		t.Fatalf("promoted entry did not leave the FIFO: %v", err)
+	if _, err := h.Batch(t.Context(), &mu, hot, links, nil); err != nil || s.calls.Load() != 2 {
+		t.Fatalf("a kept brief was read again: %v, calls %d", err, s.calls.Load())
 	}
 	s.fail.Store(true)
-	if _, err := h.Batch(t.Context(), &mu, hot, first, nil); err != nil || s.calls.Load() != 3 {
+	if _, err := h.Batch(t.Context(), &mu, hot, first, nil); err != nil || s.calls.Load() != 2 {
 		t.Fatalf("promoted entry fetched again: %v, calls %d", err, s.calls.Load())
 	}
 }

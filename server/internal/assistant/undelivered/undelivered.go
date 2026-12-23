@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
@@ -1039,7 +1040,11 @@ func (c *Component) undeliveredLandedSince(k KeptMessage, tried time.Time) bool 
 }
 
 // Routes serve the owner's Retry and Delete on a kept message.
-func (c *Component) Routes() {
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the kept-message routes through routes. Production supplies the kernel-backed route port;
+// component tests keep using Routes.
+func (c *Component) RoutesOn(routes platform.Routes) {
 	find := func(w http.ResponseWriter, r *http.Request) (string, string, bool) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("read-only role"))
@@ -1047,7 +1052,7 @@ func (c *Component) Routes() {
 		}
 		return r.PathValue("id"), r.PathValue("msg"), true
 	}
-	c.host.Handle("POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("POST /api/v1/assistant/conversations/{id}/undelivered/{msg}/retry", func(w http.ResponseWriter, r *http.Request) {
 		sid, mid, ok := find(w, r)
 		if !ok {
 			return
@@ -1077,7 +1082,7 @@ func (c *Component) Routes() {
 			c.wakeUndelivered()
 		}, c.host.Logf)
 	})
-	c.host.Handle("DELETE /api/v1/assistant/conversations/{id}/undelivered/{msg}", func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle("DELETE /api/v1/assistant/conversations/{id}/undelivered/{msg}", func(w http.ResponseWriter, r *http.Request) {
 		sid, mid, ok := find(w, r)
 		if !ok {
 			return
@@ -1096,7 +1101,7 @@ func (c *Component) Routes() {
 			}
 		})
 	})
-	c.host.Handle(assistantwire.RouteUndeliveredStopAndSend, func(w http.ResponseWriter, r *http.Request) {
+	routes.Handle(assistantwire.RouteUndeliveredStopAndSend, func(w http.ResponseWriter, r *http.Request) {
 		sid, mid, ok := find(w, r)
 		if !ok {
 			return

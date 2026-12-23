@@ -135,7 +135,13 @@ type TaskPage struct {
 	conversation string
 	// ownerRows is the include=owner_rows opt-in for standalone concern/ask rows.
 	ownerRows bool
+	// cards is the cards=waiting opt-in (TaskCardsQuery). It adds to the answer and never changes the page's rows, so a
+	// cursor does not name it.
+	cards bool
 }
+
+// Cards reports whether the reader asked for the cards of the tasks that wait on the owner.
+func (p TaskPage) Cards() bool { return p.cards }
 
 // OwnerRows reports whether the page explicitly opts into owner-only interaction rows.
 func (p TaskPage) OwnerRows() bool { return p.ownerRows }
@@ -151,6 +157,9 @@ func (p TaskPage) CacheKey() string {
 	}
 	if p.ownerRows {
 		keys = append(keys, TaskIncludeOwnerRows)
+	}
+	if p.cards {
+		keys = append(keys, TaskCardsQuery)
 	}
 	return strings.Join(keys, "/")
 }
@@ -239,6 +248,7 @@ func ReadTaskPage(q url.Values) (TaskPage, error) {
 			}
 		}
 	}
+	page.cards = strings.TrimSpace(q.Get(TaskCardsQuery)) == TaskCardsWaiting
 	page.words = strings.ToLower(strings.TrimSpace(q.Get("q")))
 	page.conversation = strings.TrimSpace(q.Get("related_conversation_id"))
 	if utf8.RuneCountInString(page.words) > taskSearchMax {

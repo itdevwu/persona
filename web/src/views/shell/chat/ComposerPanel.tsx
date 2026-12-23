@@ -299,6 +299,8 @@ function useMentionRowsCore(
     }
     const sessionCap = panelFrom === "at" ? EMPTY_SESSION_LIMIT : EMPTY_PER_GROUP;
     let rankedTotal = 0;
+    // the panel's own session rows: "N more" counts what it ranked and left out, not the hub's finds after them
+    const localSessionIds = new Set<string>();
     if (source.sessions !== false) {
       if (panelFrom === "at") {
         const rankedSessions = rankMentionSessions(candidateSessions, query, {
@@ -309,6 +311,7 @@ function useMentionRowsCore(
         rankedTotal = rankedSessions.total;
         const leadKeys = new Set(rankedSessions.lead.map((s) => rowKey(s.machine_id, s.session_id)));
         for (const s of rankedSessions.sessions) {
+          localSessionIds.add(`session:${s.machine_id}/${s.session_id}`);
           out.push({
             kind: "session",
             id: `session:${s.machine_id}/${s.session_id}`,
@@ -356,7 +359,7 @@ function useMentionRowsCore(
     const resources = out.filter((row) => row.kind !== "role" && !(panelFrom === "at" && row.kind === "session" && row.lead));
     const limited = q.trim() ? resources : firstOfEach(resources, sessionCap);
     const capped = [...leadRows, ...limited].slice(0, MAX_ROWS);
-    const shownSessions = capped.filter((row) => row.kind === "session").length;
+    const shownSessions = capped.filter((row) => row.kind === "session" && localSessionIds.has(row.id)).length;
     return {
       rows: [...roleRows, ...matches, ...capped],
       hiddenCount: panelFrom === "at" ? Math.max(0, rankedTotal - shownSessions) : 0,
@@ -712,13 +715,16 @@ function ComposerPanelView({
     return [...resources, ...matchedActions];
   }, [attach, plan, rows, empty, browsing, q, from, plusPlacements]);
 
+  // while the hub is asked (or asked again) an empty panel says so, not that nothing matches, as the other pickers do
+  const hubLine = hubSearch ? hubSearchLine(hubSearch) : "";
   const statusText = useMemo(() => {
     if (from !== "at") return "";
     if (hiddenCount > 0) return t("chat-composerpanel.announce_shown_more", { shown: entries.length, more: hiddenCount });
     if (entries.length > 0) return t("chat-composerpanel.announce_shown", { shown: entries.length });
     if (loading || skillStatus === "loading") return "";
+    if (hubLine) return hubLine;
     return t(browsing ? "chat-composerpanel.no_match_in_folder" : "chat-composerpanel.no_match");
-  }, [from, entries.length, hiddenCount, loading, skillStatus, browsing]);
+  }, [from, entries.length, hiddenCount, loading, skillStatus, browsing, hubLine]);
   const reportStatus = useRef(onStatusChange);
   reportStatus.current = onStatusChange;
   useEffect(() => {

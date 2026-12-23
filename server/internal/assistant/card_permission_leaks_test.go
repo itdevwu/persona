@@ -688,6 +688,14 @@ func TestAskTickEmptyLadderAndQuietNoticeRefusedDoNotPushInternalPermission(t *t
 		e.s.quietNoticeRefused(context.Background(), relayMsg{From: e.todo.ID, State: "needs"})
 		e.noticeWith("conv1", "interaction_id="+internalIx.ID)
 
+		// A newer internal question nobody reviewed waits in the app: it never rings, and does not hide the card below.
+		unreviewed := proto.Interaction{ID: "ix_quiet_unreviewed", MachineID: "mac", SessionID: "worker-2", Kind: proto.IxQuestion, ToolName: "ask_user",
+			ToolInput: json.RawMessage(`{"decision_scope":"internal"}`), CreatedAt: now.Add(3 * time.Second), ExpiresAt: now.Add(time.Hour)}
+		e.s.fleet.mu.Lock()
+		e.s.ixMapLocked()[unreviewed.ID] = &pending{ix: unreviewed, done: make(chan proto.Resolution, 1)}
+		e.s.fleet.mu.Unlock()
+		e.s.quietNoticeRefused(context.Background(), relayMsg{From: e.todo.ID, State: "needs", Card: unreviewed.ID})
+
 		// 3. Genuine six-class outward permission on quiet task still pushes classified when notice refused.
 		outwardIx := proto.Interaction{
 			ID: "ix_quiet_outward", MachineID: "mac", SessionID: "worker-2",
@@ -697,14 +705,14 @@ func TestAskTickEmptyLadderAndQuietNoticeRefusedDoNotPushInternalPermission(t *t
 		e.s.fleet.mu.Lock()
 		e.s.ixMapLocked()[outwardIx.ID] = &pending{ix: outwardIx, done: make(chan proto.Resolution, 1)}
 		e.s.fleet.mu.Unlock()
-		e.s.quietNoticeRefused(context.Background(), relayMsg{From: e.todo.ID, State: "needs", Card: outwardIx.ID})
+		e.s.quietNoticeRefused(context.Background(), relayMsg{From: e.todo.ID, State: "needs"}) // an older manager's notice: no card named
 		waitFor(t, "quiet refused outward permission pushed", func() bool { return e.pushesOf(outwardIx.ID) == 1 })
 		waitFor(t, "quiet refused outward recorded as outbound_write", func() bool {
 			return cardsToday(t, e.s)[cardOutboundWrite].N == 1
 		})
 		e.settle()
 
-		if e.pushesOf(routedIx.ID) != 0 || e.pushesOf(internalIx.ID) != 0 {
+		if e.pushesOf(routedIx.ID, unreviewed.ID) != 0 || e.pushesOf(internalIx.ID) != 0 {
 			t.Fatalf("quietNoticeRefused pushed internal/routed permissions: routed=%d internal=%d",
 				e.pushesOf(routedIx.ID), e.pushesOf(internalIx.ID))
 		}

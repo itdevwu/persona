@@ -757,9 +757,16 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(host.querySelector('[data-testid="uil-preview-agents"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.directory-actions"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.row-menu"]')).not.toBeNull();
-    expect(host.querySelector('[data-uil-slot="core/agents.worktree-actions"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.history-actions"]')).not.toBeNull();
+
+    await pickScene("new_agent");
+    expect(host.querySelector('[data-testid="uil-preview-new-agent"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.launch-bar"]')).not.toBeNull();
+
+    await pickScene("workspace_board");
+    expect(host.querySelector('[data-testid="uil-preview-workspace-board"]')).not.toBeNull();
     expect(host.querySelector('[data-uil-slot="core/agents.workspace-board-toolbar"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.worktree-actions"]')).not.toBeNull();
 
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-scope-trigger"]')!.click();
@@ -2438,7 +2445,7 @@ describe("InterfaceLayoutPage runtime behavior", () => {
     expect(host.querySelector('[data-default-hidden-badge="core/files.preview-reload"]')).not.toBeNull();
     expect(host.querySelector('[data-default-hidden-badge="core/agents.directory-search"]')).toBeNull();
 
-    // Switch preview to Agents scene -> all 5 regions render real controls (11 / 17 / 10 / 5 / 5), zero empty shells!
+    // Switch preview to Agents scene -> pure directory, row menu, and history regions render with pinned exposed and `more` tucked into overflow menus!
     await act(async () => {
       host.querySelector<HTMLButtonElement>('[data-testid="uil-scene-trigger"]')!.click();
     });
@@ -2446,11 +2453,20 @@ describe("InterfaceLayoutPage runtime behavior", () => {
       host.querySelector<HTMLButtonElement>('[data-scene-btn="agents"]')!.click();
     });
     await flush();
+    expect(host.querySelectorAll('[data-uil-slot="core/agents.directory-actions"] [data-ui-placement]')).toHaveLength(7);
+    expect(host.querySelector('[data-testid="uil-agents-dir-more"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-uil-slot="core/agents.row-menu"] [data-ui-placement]')).toHaveLength(7);
+    expect(host.querySelector('[data-testid="uil-agents-row-more-toggle"]')).not.toBeNull();
+    expect(host.querySelectorAll('[data-uil-slot="core/agents.history-actions"] [data-ui-placement]')).toHaveLength(4);
+    expect(host.querySelector('[data-testid="uil-agents-history-more"]')).not.toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.launch-bar"]')).toBeNull();
+    expect(host.querySelector('[data-uil-slot="core/agents.workspace-board-toolbar"]')).toBeNull();
+
+    // Expanding Directory overflow menu makes all 11 unadopted controls reachable (7 exposed + 4 in menu).
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="uil-agents-dir-more"]')!.click();
+    });
     expect(host.querySelectorAll('[data-uil-slot="core/agents.directory-actions"] [data-ui-placement]')).toHaveLength(11);
-    expect(host.querySelectorAll('[data-uil-slot="core/agents.row-menu"] [data-ui-placement]')).toHaveLength(17);
-    expect(host.querySelectorAll('[data-uil-slot="core/agents.worktree-actions"] [data-ui-placement]')).toHaveLength(10);
-    expect(host.querySelectorAll('[data-uil-slot="core/agents.history-actions"] [data-ui-placement]')).toHaveLength(5);
-    expect(host.querySelectorAll('[data-uil-slot="core/agents.workspace-board-toolbar"] [data-ui-placement]')).toHaveLength(5);
 
     // Click Agents Directory zone on canvas -> opens Region Quick-Edit Popover; hiding an unadopted entry emits single atomic [adopt_recommendation, set_visibility] PATCH!
     const agentsDirZone = host.querySelector<HTMLElement>('[data-uil-slot="core/agents.directory-actions"]')!;

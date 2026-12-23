@@ -728,6 +728,8 @@ struct PhoneDataView: View {
     @State private var statuses: [PhoneDataSource: PhoneAuthStatus] = [:]
     @State private var enabled: [PhoneDataSource: Bool] = [:]
     @State private var asking: PhoneDataSource?
+    @State private var relayRequests: [DeviceRelayConsentRequest] = []
+    @State private var relayApprovedCount = 0
     @StoredValue(ClipboardOffer.enabledKey) private var offerClipboard = false
 
     var body: some View {
@@ -765,6 +767,43 @@ struct PhoneDataView: View {
                 Text("Persona can read the data you turn on through phone_* tools; writes such as new events or reminders ask you on the phone first. Turning one on requests system permission; if you denied it before, you'll go to Settings. The hub can reach the phone only while Persona is in the foreground (or just moved to the background). iOS doesn't expose Messages, Notes, or third-party app data.")
                 #endif
             }
+            if (model.loadsHealth || relayConsentPreview),
+               model.hub?.activeHealthRelayRoute != nil || relayConsentPreview,
+               !relayRequests.isEmpty || relayApprovedCount > 0 || relayConsentPreview {
+                Section {
+                    ForEach(relayRequests) { request in
+                        VStack(alignment: .leading, spacing: Theme.Space.s) {
+                            Text("A connected assistant is asking to read Apple Health while Persona is open.")
+                                .font(Theme.Font.body)
+                            HStack(spacing: Theme.Space.m) {
+                                Spacer()
+                                Button("Deny", role: .cancel) { cancel(request.key) }
+                                    .lineLimit(1)
+                                Button("Allow") { approveRequest(request.key) }
+                                    .lineLimit(1)
+                            }
+                        }
+                        .padding(.vertical, Theme.Space.xxs)
+                    }
+                    if relayApprovedCount > 0 {
+                        HStack {
+                            Text("Allowed assistant connections on this Hub")
+                                .font(Theme.Font.label)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(verbatim: "\(relayApprovedCount)")
+                                .font(Theme.Font.label)
+                                .foregroundStyle(.secondary)
+                        }
+                        Button("Stop Assistant Health Access", role: .destructive, action: stop)
+                            .lineLimit(1)
+                    }
+                } header: {
+                    Text("Assistant Health Access")
+                } footer: {
+                    Text("Allowed installations can request read-only summaries, records, changes and workouts while Persona is open. Persona never writes to Apple Health through this relay and never sends workout routes or heart-rate series.")
+                }
+            }
             #if os(iOS)
             // Sending the phone's clipboard to a computer (#3064): offered when the app comes back after copying.
             Section {
@@ -786,11 +825,30 @@ struct PhoneDataView: View {
         .themedPage()
         .navigationTitle(ConnectorText.device)
         .navigationBarTitleDisplayMode(.inline) // like the other connectors' pages
-        .task { refresh() }
+        .task {
+            refresh()
+            await reloadRelayConsent()
+        }
         // Back from the system's Settings, where a permission may have been given or taken away.
-        .onChange(of: phase) { _, p in if p == .active { refresh() } }
+        .onChange(of: phase) { _, p in
+            if p == .active {
+                refresh()
+                Task { await reloadRelayConsent() }
+            }
+        }
         // Re-read if background HealthKit lost-flag recovery restores access while this page is open.
         .onReceive(NotificationCenter.default.publisher(for: .phoneAccessAnswered)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .healthRelayConsentChanged)) { _ in
+            Task { await reloadRelayConsent() }
+        }
+    }
+
+    private var relayConsentPreview: Bool {
+        #if DEBUG
+        UserDefaults.standard.bool(forKey: "health-relay-consent-preview")
+        #else
+        false
+        #endif
     }
 
     private func isOn(_ s: PhoneDataSource) -> Bool {
@@ -801,8 +859,46 @@ struct PhoneDataView: View {
         statuses[s] ?? PhoneAuthorization.status(s)
     }
 
+    private func cancel(_ key: DeviceRelayConsentKey) {
+        Task { await DeviceRelayConsent.shared.deny(key); await reloadRelayConsent() }
+    }
+
+    private func approveRequest(_ key: DeviceRelayConsentKey) {
+        Task { await DeviceRelayConsent.shared.approve(key); await reloadRelayConsent() }
+    }
+
+    private func stop() {
+        Task {
+            guard let route = model.hub?.activeHealthRelayRoute else { return }
+            await DeviceRelayConsent.shared.revokeRoute(route)
+            model.hub?.stopHealthRelay(notifyHub: true, forgetConsent: false)
+            model.refreshHealthRelays()
+            await reloadRelayConsent()
+        }
+    }
+
     private func refresh() {
         for s in PhoneDataSource.onThisDevice where s != .health || model.loadsHealth { statuses[s] = PhoneAuthorization.status(s) }
+    }
+
+    @MainActor
+    private func reloadRelayConsent() async {
+        if relayConsentPreview {
+            let route = DeviceRelayRoute(accountID: "preview-account", hubID: "preview-hub", deviceID: "preview-device")
+            let key = DeviceRelayConsentKey(route: route, managerID: "preview-manager",
+                                            installationID: String(repeating: "p", count: 64), generation: 1,
+                                            channel: "health-read")
+            relayRequests = [DeviceRelayConsentRequest(key: key, requestedAt: Date())]
+            relayApprovedCount = 1
+            return
+        }
+        guard let route = model.hub?.activeHealthRelayRoute else {
+            relayRequests = []
+            relayApprovedCount = 0
+            return
+        }
+        relayRequests = await DeviceRelayConsent.shared.requests(for: route)
+        relayApprovedCount = await DeviceRelayConsent.shared.grants(for: route).count
     }
 
     private func set(_ s: PhoneDataSource, _ on: Bool) async {

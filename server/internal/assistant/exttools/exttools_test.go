@@ -1,8 +1,10 @@
 package exttools
 
 import (
+	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -100,11 +102,19 @@ type fakeSpaceOwner struct {
 	spaceTools   map[string]bool
 }
 
-func (f *fakeSpaceOwner) ExtensionSpaceTool(name string, b SpaceBinding) bool {
-	return b.Valid() && b.Extension() == f.extension && b.Installation() == f.installation && f.spaceTools[name]
+func (f *fakeSpaceOwner) ToolOffers() Offers {
+	out := Offers{}
+	for name := range f.offered {
+		out[name] = NewOffer(wire.MCPToolAccessWrite, f.spaceTools[name], func(b SpaceBinding) bool {
+			return b.Extension() == f.extension && b.Installation() == f.installation && f.spaceTools[name]
+		})
+	}
+	return out
 }
 
-func (f *fakeSpaceOwner) ExtensionSpaceBoundTool(name string) bool { return f.spaceTools[name] }
+func (f *fakeSpaceOwner) ToolAccessIn(offers func() Offers, name string) (known, readOnly bool) {
+	return offers().Access(name)
+}
 
 func TestSpaceCallAllowedMatchesDiscoveryAndInvocation(t *testing.T) {
 	owner := &fakeSpaceOwner{
@@ -135,13 +145,13 @@ func TestSpaceCallAllowedMatchesDiscoveryAndInvocation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			filtered := FilterSpaceTools(tools, owner, tc.assistant, tc.space, tc.known, tc.binding)
+			filtered := FilterSpaceTools(slices.Clone(tools), owner, tc.assistant, tc.space, tc.known, tc.binding)
 			listed := false
 			for _, tool := range filtered {
 				if tool.Name == "healthx_log" {
 					listed = true
 				}
-				if tool.Name == "extx_find" && tc.space != "" {
+				if tool.Name == "extx_find" && tc.assistant && tc.space != "" {
 					t.Fatalf("an unrelated extension tool survived in a space: %+v", filtered)
 				}
 			}

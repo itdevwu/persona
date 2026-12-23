@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -306,6 +307,12 @@ func (s *Service) quietNoticeRefused(ctx context.Context, msg relayMsg) {
 	}
 }
 
+// unroutedCard: p is a pending card no supervisor route holds that a refused notice may stand for. An internal question
+// the owner was never told of is not one: it waits in the app without ringing, and must not hide the card that is.
+func unroutedCard(p *pending) bool {
+	return p != nil && !p.claimed && p.route == nil && !p.ix.Delegating && (p.told || !cardpolicy.InternalQuestion(p.ix))
+}
+
 // pendingUnroutedIx returns a still-pending card that is neither claimed nor held by a supervisor route.
 func (s *Service) pendingUnroutedIx(id string) (proto.Interaction, bool) {
 	if id == "" {
@@ -314,7 +321,7 @@ func (s *Service) pendingUnroutedIx(id string) (proto.Interaction, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	p := s.fleet.interactions[id]
-	if p == nil || p.claimed || p.route != nil || p.ix.Delegating {
+	if !unroutedCard(p) {
 		return proto.Interaction{}, false
 	}
 	return p.ix, true
@@ -337,7 +344,7 @@ func (s *Service) newestUnroutedTaskCard(t Todo) (proto.Interaction, bool) {
 	s.fleet.mu.Lock()
 	defer s.fleet.mu.Unlock()
 	for _, p := range s.fleet.interactions {
-		if p == nil || p.claimed || p.route != nil || p.ix.Delegating {
+		if !unroutedCard(p) {
 			continue
 		}
 		if !want[p.ix.MachineID][p.ix.SessionID] {

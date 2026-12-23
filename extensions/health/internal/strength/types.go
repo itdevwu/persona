@@ -65,14 +65,17 @@ type Set struct {
 	ID         SetID
 	ExerciseID ExerciseID
 	WeightKg   float64
-	Reps       int
-	Warmup     bool
-	At         time.Time
-	WorkoutID  WorkoutID
-	DraftID    DraftID
-	Seq        int64
-	CreatedAt  time.Time
-	DeletedAt  *time.Time
+	// WeightHundredths is the exact migrated numeric(6,2) value. New writes
+	// leave it nil because WeightKg is already validated to hundredths.
+	WeightHundredths *int64
+	Reps             int
+	Warmup           bool
+	At               time.Time
+	WorkoutID        WorkoutID
+	DraftID          DraftID
+	Seq              int64
+	CreatedAt        time.Time
+	DeletedAt        *time.Time
 }
 
 // SetFilter bounds a set query. Zero From/Until leave that side unbounded and a
@@ -152,11 +155,12 @@ func (s DraftStatus) Settled() bool { return s == DraftSaved || s == DraftDiscar
 // DraftSet is one validated working row in a draft. At is optional for workout
 // drafts and ignored for plan drafts, which use the draft's PlanDay.
 type DraftSet struct {
-	ExerciseID ExerciseID
-	WeightKg   float64
-	Reps       int
-	Warmup     bool
-	At         *time.Time
+	ExerciseID       ExerciseID
+	WeightKg         float64
+	WeightHundredths *int64
+	Reps             int
+	Warmup           bool
+	At               *time.Time
 }
 
 // DraftBody is the complete editable payload. Workout drafts use Sets; plan
@@ -196,6 +200,8 @@ type Draft struct {
 	UpdatedAt         time.Time
 	SettledAt         *time.Time
 	SettlementCommand CommandID
+	// Legacy is non-nil only for a row converted from the old module.
+	Legacy *LegacyDraft
 }
 
 // SettlementAction is the terminal choice carried by a confirmation or legacy
@@ -226,6 +232,9 @@ type Receipt struct {
 	PlanID        PlanID
 	SetIDs        []SetID
 	At            time.Time
+	// Original card-action facts for a migrated settlement.
+	LegacyClientMsgID string
+	LegacyCardVersion int64
 }
 
 // SettlementCommand is one idempotent terminal transition. ExpectedRevision
@@ -245,6 +254,15 @@ type SettlementCommand struct {
 	// Lang selects the best-effort projected card language. It is not part of
 	// the command fingerprint or the receipt.
 	Lang string
+	// Location is the owner calendar zone supplied by the trusted composition
+	// root, never by a client. Only a migrated old plan uses it to resolve its
+	// civil plan day; new drafts carry an explicit PlanDay.
+	Location *time.Location
+	// LegacyClientMsgID is the original old-card action identifier. The
+	// adapter supplies it only after authenticating the card action; the
+	// store maps it to the stable legacy receipt key so retries cannot insert
+	// the same sets twice.
+	LegacyClientMsgID string
 }
 
 // SettlementOutcome distinguishes a commit from an idempotent replay or a safe

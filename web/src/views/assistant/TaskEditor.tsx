@@ -307,7 +307,7 @@ export function TaskEditor({
               {draft.repeat === "once" && <OnceWhen draft={draft} now={now} onChange={(at) => set({ at })} />}
               {draft.repeat === "daily" && <DailyWhen draft={draft} onChange={set} />}
               {draft.repeat === "interval" && <IntervalWhen minutes={draft.every_minutes ?? 0} onChange={(m) => set({ every_minutes: m })} />}
-              {draft.repeat === "cron" && <CronScheduleFields cron={draft.cron ?? ""} readOptions={reqOpts} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
+              {draft.repeat === "cron" && <CronScheduleFields zone={zone} cron={draft.cron ?? ""} readOptions={reqOpts} onChange={(cron) => set({ cron })} onProblem={setCronProblem} />}
               {draft.repeat !== "once" && <UntilWhen draft={draft} now={now} onChange={(until) => set({ until })} />}
             </div>
             <p className={HINT}>

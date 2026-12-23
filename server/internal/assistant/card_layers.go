@@ -169,7 +169,7 @@ func (s *Service) inputCardSource(ix proto.Interaction, escalated bool) string {
 
 // inputCardSourceWithWhy is inputCardSource with an escalation's why_owner when known. It first checks the ask cache
 func (s *Service) inputCardSourceWithWhy(ix proto.Interaction, escalated bool, whyOwner string) string {
-	if v, ok := s.cardAsks.Load(ix.ID); ok {
+	if v, ok := s.cardAsks.Load(ix.ID); ok && v != cardAskUser { // the fallback, which an escalation overrides
 		return v.(string)
 	}
 	return inputCardSourceWithWhy(ix, escalated, whyOwner)

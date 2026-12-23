@@ -119,6 +119,31 @@ func (a *app) describeWithApproval(ctx context.Context, name string, raw json.Ra
 		}
 		return out, nil
 	}
+	if isProtectionAction(name) {
+		if env.cfg.PaperTrading {
+			return nil, errors.New("纸面模拟模式不提供交易所保护单；请切回实盘模式")
+		}
+		if name == cancelProtectionUSDM {
+			c, err := a.parseProtectionCancel(env, raw)
+			if err != nil {
+				return nil, err
+			}
+			out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": a.protectionCancelSummary(c)}
+			if protocol == guardedAutoConfirmProtocol && a.canAutoProtectionCancel(ctx, c, false) == nil {
+				a.addAutoConfirm(out, name, raw, autoConfirmGrant{})
+			}
+			return out, nil
+		}
+		p, err := a.planProtection(ctx, env, raw, false)
+		if err != nil {
+			return nil, err
+		}
+		out := map[string]any{"action": map[string]any{"name": name, "visible": "owner"}, "summary": protectionSummary(p)}
+		if protocol == guardedAutoConfirmProtocol && canAutoProtection(env, p) {
+			a.addAutoConfirm(out, name, raw, autoConfirmGrant{})
+		}
+		return out, nil
+	}
 	mkt, cancel, ok := marketOfAction(name)
 	if !ok {
 		return nil, fmt.Errorf("unknown action %q", name)

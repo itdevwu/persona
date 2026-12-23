@@ -137,7 +137,7 @@ func TestQuoteMeetingBoundary(t *testing.T) {
 	question.ClientMsgID = "just-me-example"
 	answer := ownerItem("card-answer", "use the sample shade")
 	d.f.setItems(public, question, answer)
-	d.s.justMeSent("server", d.mainID)
+	d.s.meetingHooks().JustMeSent("server", d.mainID)
 	for _, selector := range []string{"latest", question.ID, question.Text, answer.ID, public.ID} {
 		checkQuoteRefusal(t, d, selector, "privately", "meeting", "text")
 	}
@@ -161,7 +161,7 @@ func TestQuoteMeetingBoundary(t *testing.T) {
 	if res.IsError {
 		t.Fatal(res.Content[0].Text)
 	}
-	d.s.justMeSent("server", d.mainID)
+	d.s.meetingHooks().JustMeSent("server", d.mainID)
 	if res := quoteSend(t, d, d.mainID, d.sideID, ""); res.IsError {
 		t.Fatal(res.Content[0].Text)
 	}
@@ -288,7 +288,7 @@ func TestQuoteChecksMeetingMarkAfterTranscriptRead(t *testing.T) {
 	d.f.setItems(ownerItem("trail-map", "prepare the trail map"))
 	d.f.hookReads(receiptHooks{after: func(read int) {
 		if read == 1 {
-			d.s.justMeSent("server", d.mainID)
+			d.s.meetingHooks().JustMeSent("server", d.mainID)
 		}
 	}})
 	checkQuoteRefusal(t, d, "latest", "privately", "meeting", "text")

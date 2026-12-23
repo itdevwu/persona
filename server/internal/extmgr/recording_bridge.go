@@ -107,6 +107,7 @@ func (h *Manager) bindRecordingCaptureToken(hp *hubExtension, id string, spec *h
 		return
 	}
 	previous := spec.StartEnv
+	candidate := h.recordingCandidateSelected()
 	spec.StartEnv = func() []string {
 		env := []string{}
 		if previous != nil {
@@ -114,7 +115,24 @@ func (h *Manager) bindRecordingCaptureToken(hp *hubExtension, id string, spec *h
 		}
 		token := randomBridgeToken()
 		hp.recordingCaptureToken.Store(&token)
-		return append(env, recordingCaptureTokenEnv+"="+token)
+		runID := randomBridgeToken()
+		hp.recordingRunID.Store(&runID)
+		env = append(env, recordingCaptureTokenEnv+"="+token)
+		if candidate {
+			env = append(env, recordingC5dPausedEnv+"=1", recordingC5dRunEnv+"="+runID)
+		}
+		return env
+	}
+	if candidate {
+		previousUp := spec.OnUp
+		spec.OnUp = func() {
+			if previousUp != nil {
+				previousUp()
+			}
+			if run := hp.recordingRunID.Load(); run != nil {
+				go h.activateRecordingRun(hp, *run)
+			}
+		}
 	}
 }
 

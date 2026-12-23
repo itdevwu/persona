@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/botcard"
 	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
@@ -826,4 +827,115 @@ func TestRequestFromAnotherChatKeepsItsOpeningWords(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOrdinaryGroupMentionAnchorsThreadAndFollowUpRoutesBack(t *testing.T) {
+	needsLarkLayer(t)
+	deliverFrom := func(e *threadEnv, ev botcard.MessageEvent, from string) {
+		t.Helper()
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.s.FeishuMessage(context.Background(), FeishuMessage{Event: raw, From: from}); err != nil {
+			t.Fatalf("feishu.message %s: %v", ev.Message.MessageID, err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := e.s.larkModule().Wait(ctx); err != nil {
+			t.Fatalf("wait %s: %v", ev.Message.MessageID, err)
+		}
+		e.s.todos.titling.Wait()
+	}
+
+	t.Run("answer_only routes top-level mention to main with message anchor", func(t *testing.T) {
+		e := newThreadEnv(t, nil)
+		e.topicModes[testChat] = assistantwire.TopicAnswerOnly
+		ev := rootEvent("om_top1", "@_user_1 帮我看下方案")
+		ev.Message.ThreadID = ""
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", ID: botcard.UserID{OpenID: "ou_bot"}, Name: "Persona"}}
+		deliverFrom(e, ev, FeishuFromGroupMention)
+
+		h := onlyHandoff(t, e.f)
+		if h.machine != "server" || h.session != "m1" || !strings.Contains(h.text, "帮我看下方案") {
+			t.Fatalf("handed over: %+v", h)
+		}
+		runs := e.s.channelRuns(channel.Feishu)
+		if len(runs) != 1 || runs[0].ReplyTo != "om_top1" || runs[0].Ext["chat"] != testChat || runs[0].Ext["thread"] != "om_top1" {
+			t.Fatalf("runs %+v", runs)
+		}
+	})
+
+	t.Run("always_todo opens todo on top-level mention and follow-up in created thread matches root", func(t *testing.T) {
+		e := newThreadEnv(t, nil)
+		e.topicModes[testChat] = assistantwire.TopicAlwaysTodo
+		ev := rootEvent("om_top2", "@_user_1 整理发布清单")
+		ev.Message.ThreadID = ""
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", ID: botcard.UserID{OpenID: "ou_bot"}, Name: "Persona"}}
+		deliverFrom(e, ev, FeishuFromGroupMention)
+
+		todo := onlyTodo(e.s)
+		if todo.Thread == nil || todo.Thread.ChatID != testChat || todo.Thread.ThreadID != "om_top2" {
+			t.Fatalf("todo thread = %+v", todo.Thread)
+		}
+		// Attach an agent to the to-do, then send a follow-up reply carrying Feishu's newly created thread_id + root_id.
+		e.must("PUT", "/api/v1/todos/"+todo.ID+"/agents/box/agent01", "")
+		follow := topicEvent("om_follow2", "补上回滚步骤")
+		follow.Message.ThreadID = "omt_created"
+		follow.Message.RootID = "om_top2"
+		follow.Message.ParentID = "om_top2"
+		deliverFrom(e, follow, "")
+
+		got := handoffs(e.f)
+		if len(got) != 2 || got[1].machine != "box" || got[1].session != "agent01" || !strings.Contains(got[1].text, "补上回滚步骤") {
+			t.Fatalf("follow-up did not route to bound todo agent: %+v", got)
+		}
+	})
+
+	t.Run("space-bound ordinary group promotes root session binding to created thread", func(t *testing.T) {
+		e, fd := newSpaceThreadEnv(t, "research")
+		ev := rootEvent("om_space1", "@_user_1 按模板整理笔记")
+		ev.Message.ThreadID = ""
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", ID: botcard.UserID{OpenID: "ou_bot"}, Name: "Persona"}}
+		deliverFrom(e, ev, FeishuFromGroupMention)
+
+		runs := e.s.channelRuns(channel.Feishu)
+		if len(runs) != 1 || runs[0].SessionID == "" || runs[0].SessionID == "m1" || runs[0].Ext["thread"] != "om_space1" {
+			t.Fatalf("expected isolated space run anchored on om_space1, got %+v", runs)
+		}
+		sess1 := runs[0].SessionID
+		sessList := []proto.Session{
+			{SessionID: "m1", MachineID: "server", Cwd: "/home/me/.persona/assistant", Assistant: true},
+			{SessionID: sess1, MachineID: "server", Cwd: "/home/me/.persona/tracks/research", Assistant: true, Space: "research"},
+		}
+		fd.setSessions("server", sessList)
+		e.sessions("server", sessList...)
+
+		follow := topicEvent("om_space2", "补充第二轮结论")
+		follow.Message.ThreadID = "omt_space_created"
+		follow.Message.RootID = "om_space1"
+		follow.Message.ParentID = "om_space1"
+		deliverFrom(e, follow, "")
+
+		got := handoffs(e.f)
+		if len(got) != 1 || got[0].session != sess1 || !strings.Contains(got[0].text, "补充第二轮结论") {
+			t.Fatalf("follow-up did not route to bound space session %q: %+v", sess1, got)
+		}
+		if e.f.sent() != 1 {
+			t.Fatalf("follow-up unexpectedly started a second conversation (sends=%d)", e.f.sent())
+		}
+	})
+
+	t.Run("unflagged empty thread_id stays dropped", func(t *testing.T) {
+		e := newThreadEnv(t, nil)
+		e.topicModes[testChat] = assistantwire.TopicAnswerOnly
+		ev := rootEvent("om_top3", "@_user_1 没带标记")
+		ev.Message.ThreadID = ""
+		ev.Message.Mentions = []botcard.Mention{{Key: "@_user_1", ID: botcard.UserID{OpenID: "ou_bot"}, Name: "Persona"}}
+		deliverFrom(e, ev, "")
+
+		if got := handoffs(e.f); len(got) != 0 {
+			t.Fatalf("unflagged empty thread_id was handed over: %+v", got)
+		}
+	})
 }

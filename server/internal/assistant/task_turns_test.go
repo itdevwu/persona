@@ -887,11 +887,11 @@ func TestCompletionUnheardMeetingTurn(t *testing.T) {
 func unheardMeetingTurn(t *testing.T, s *Service, f *fakeHub, todo Todo) {
 	nodeListed(s, f, turnRow(proto.StatusIdle, 1, ""))
 	sweeps(t, s, todo.ID, 1)
-	if _, err := s.meetingTurnSent("box", "s1", "rec-1", false); err != nil {
+	if _, err := s.meetingHooks().TurnSent(context.Background(), "box", "s1", "rec-1", false); err != nil {
 		t.Fatal(err)
 	}
-	s.meetingTurnStarted("box", "s1", true)
-	if !s.meetingTurnNow("box", "s1") {
+	s.meetingHooks().TurnStarted("box", "s1", true)
+	if !s.meetingHooks().TurnNow("box", "s1") {
 		t.Fatal("no meeting turn marked")
 	}
 	before, mark := todoNow(s, todo.ID), workMark(s, todo.ID)

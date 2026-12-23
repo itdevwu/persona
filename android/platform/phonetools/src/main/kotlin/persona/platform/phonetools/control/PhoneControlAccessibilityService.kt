@@ -95,7 +95,13 @@ class PhoneControlAccessibilityService : AccessibilityService() {
 
     fun windowsOnDisplay(displayId: Int): List<AccessibilityWindowInfo> {
         if (!PhoneControlGateState.isMasterEnabled()) return emptyList()
-        return windowsOnAllDisplays[displayId].orEmpty()
+        val fromAll = windowsOnAllDisplays[displayId].orEmpty()
+        if (displayId != Display.DEFAULT_DISPLAY) return fromAll
+        // Some OEM builds (observed on Xiaomi/HyperOS Android 16 with an IME up) return an empty
+        // all-displays array while getWindows() still enumerates the default-display windows. Merge
+        // the latter so ownership/focus checks and IME bounds do not collapse to an empty list.
+        if (fromAll.isNotEmpty()) return fromAll
+        return runCatching { windows }.getOrNull().orEmpty()
     }
 
     // The keyboard can appear or move between observe and gesture dispatch.

@@ -2,21 +2,25 @@
 
 [English](README.md)
 
-在 Persona 中查询你的币安账户，在手机逐单确认后按自定义风控护栏下单个现货、U 本位或币本位合约订单与撤单；也支持开启隔离的纸面模拟盘，在不向交易所发送任何写请求的情况下验证策略与流程。
+在 Persona 中查询你的币安账户，在手机逐单确认后按自定义风控护栏下单个现货、U 本位或币本位合约订单与撤单。开启 `allow_protection_orders` 后，还能为已有 U 本位持仓挂交易所端止损和止盈保护单。纸面模拟盘与保护单相互独立，纸面模式不会向交易所发送写请求。
 
 ## 功能概览
 
-只读工具（编程 Agent 也可用）：`binance_overview`、`binance_balances`、`binance_positions`、`binance_open_orders`、`binance_order`、`binance_trades`、`binance_income`、`binance_transfers`（仅充值与提现历史记录）、`binance_price`、`binance_limits`、`binance_status`。
+只读工具（编程 Agent 也可用）：`binance_overview`、`binance_balances`、`binance_positions`、`binance_open_orders`、`binance_order`、`binance_usdm_protection_orders`、`binance_trades`、`binance_income`、`binance_transfers`（仅充值与提现历史记录）、`binance_price`、`binance_limits`、`binance_status`。
 
-实盘写操作（仅助手可用，默认通过 manifest 的 `confirm_always` 走手机确认）：`binance_spot_order`、`binance_spot_cancel`、`binance_usdm_order`、`binance_usdm_cancel`、`binance_coinm_order`、`binance_coinm_cancel`。支持 `LIMIT` 和 `MARKET` 订单；合约支持单向持仓的 `reduce_only` 与双向持仓的 `position_side`。另有两项默认关闭的账户操作，仅在设置中主动开启后才对外暴露与允许：`binance_usdm_set_leverage`（`allow_leverage_change`，白名单内 U 本位初始杠杆调整，上限 `max_leverage`）与 `binance_usdt_transfer`（`allow_usdt_transfer`，同账户现货与 U 本位间 USDT 划转，上限 `max_order_usdt`）。
+实盘写操作（仅助手可用，默认通过 manifest 的 `confirm_always` 走手机确认）：`binance_spot_order`、`binance_spot_cancel`、`binance_usdm_order`、`binance_usdm_cancel`、`binance_coinm_order`、`binance_coinm_cancel`。支持 `LIMIT` 和 `MARKET` 订单；合约支持单向持仓的 `reduce_only` 与双向持仓的 `position_side`。开启 `allow_protection_orders` 后才会暴露 `binance_usdm_protection_order` 和 `binance_usdm_protection_cancel`，只允许 `STOP_MARKET` 与 `TAKE_PROFIT_MARKET`。另有两项默认关闭的账户操作，仅在设置中主动开启后才对外暴露与允许：`binance_usdm_set_leverage`（`allow_leverage_change`，白名单内 U 本位初始杠杆调整，上限 `max_leverage`）与 `binance_usdt_transfer`（`allow_usdt_transfer`，同账户现货与 U 本位间 USDT 划转，上限 `max_order_usdt`）。
 
-明确不提供且代码层面不可达的能力：提现、对外或非 USDT 划转、借贷、修改保证金模式、条件单（止损、OCO、算法单）、批量单与一键全撤。客户端仅允许调用 [endpoints.go](endpoints.go) 白名单表内的接口，并在签名前校验划转的币种与钱包方向；`endpoints_test.go` 会拦截任何越界接口与参数。
+明确不提供且代码层面不可达的能力：提现、对外或非 USDT 划转、借贷、修改保证金模式、不支持的条件单类型、批量单与一键全撤。客户端仅允许调用 [endpoints.go](endpoints.go) 白名单表内的接口，并在签名前校验划转的币种与钱包方向；`endpoints_test.go` 会拦截任何越界接口与参数。
+
+保护单使用币安当前的 U 本位算法单接口。挂单走 `POST /fapi/v1/algoOrder`，查询走 `GET /fapi/v1/algoOrder` 与 `GET /fapi/v1/openAlgoOrders`，撤单走 `DELETE /fapi/v1/algoOrder`。官方文档见 [New Algo Order](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade#new-algo-order)、[Query Algo Order](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade#query-algo-order)、[Current All Algo Open Orders](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade#current-all-algo-open-orders) 和 [Cancel Algo Order](https://developers.binance.com/en/docs/catalog/core-trading-derivatives-trading-usd-s-m-futures/api/rest-api/trade#cancel-algo-order)。触发类型固定为 `MARK_PRICE`，不发送 `priceProtect`。官方说明开启 `priceProtect` 后还要求标记价与合约最新价的差值不超过币对的 `triggerProtect`，急涨急跌时可能抑制触发，因此默认关闭。
+
+保护单只允许减仓。单向持仓必须给不超过当前持仓的 `quantity`，请求发送 `reduceOnly=true`。双向持仓必须给匹配的 `position_side` 并使用 `close_position=true` 全平该方向。没有对应持仓、方向不对、数量超过持仓或触发价位于会立即触发的一侧，都会在发给币安前拒绝。手动平仓后残留保护单不会自动消失，使用 `binance_usdm_protection_orders` 查询后再用 `binance_usdm_protection_cancel` 撤掉。后台台账会跟进算法单的触发、撤销和过期状态，不会拿算法单去查普通订单接口。
 
 收件箱事件（带兜底分级，紧急事件推送提醒）：`liq_risk`、`position_change`（非 Persona 下单导致的仓位变化）、`order_filled`、`order_rejected`、`price_move`、`deposit`、`withdrawal`、`key_problem`。
 
 ## 风控护栏
 
-每笔写操作默认通过 `confirm_always` 走手机确认。仅当主动将 `auto_confirm_max_usdt` 设为大于 0 且 Hub 显式启用 `guarded-auto-confirm-v1` 策略时，主人会话中符合风控的现货与 U 本位下单/撤单才可免确认；每笔订单在生成卡片与实际提交前仍会完整复检实时价格（以及 U 本位实时杠杆），U 本位免确认撤单还会按原委托名义金额复核风控：
+每笔写操作默认通过 `confirm_always` 走手机确认。仅当主动将 `auto_confirm_max_usdt` 设为大于 0 且 Hub 显式启用 `guarded-auto-confirm-v1` 策略时，主人会话中符合风控的现货、U 本位下单/撤单和保护单操作才可免确认。保护单挂单必须开启 `allow_protection_orders`，币对在白名单内，受保护仓位按最新标记价的名义金额不超过上限。保护单撤单必须先查到并确认是白名单币对的止损或止盈算法单。执行前会重新读取并核对这些条件：
 
 | 设置项 | 默认值 | 说明 |
 | --- | --- | --- |
@@ -25,6 +29,7 @@
 | `trading_enabled` | 关闭（`false`） | 实盘与纸面盘共用的写操作总开关；关闭时拒绝一切写操作，查询照常 |
 | `allow_leverage_change` | 关闭（`false`） | 开启后允许 `binance_usdm_set_leverage` 在白名单与 `max_leverage` 内调整 U 本位初始杠杆 |
 | `allow_usdt_transfer` | 关闭（`false`） | 开启后允许 `binance_usdt_transfer` 在同一账户现货与 U 本位间划转 USDT，并接受 Key 的万向划转权限 |
+| `allow_protection_orders` | 关闭（`false`） | 开启后允许为已有 U 本位持仓挂止损/止盈保护单并撤销算法单；保护单不计每日开仓额度与笔数 |
 | `paper_trading` | 关闭（`false`） | 开启后切换至独立纸面模拟盘，不向交易所发单 |
 | `markets` | `["spot"]` | 允许下单的市场（`spot` / `usdm` / `coinm`） |
 | `symbol_whitelist` | 空（`[]`） | 允许下单的币对白名单；留空时拒绝所有下单；条目为精确币对或含一个 `*` 的通配（`*USDT`、`BTC*`），可加 `spot:`/`usdm:`/`coinm:` 前缀限定市场，如 `usdm:*USDT` 覆盖全部 U 本位 USDT 永续（含美股/商品永续），最多 200 条；免确认撤单与调杠杆也受白名单约束 |
@@ -39,7 +44,7 @@
 
 白名单条目可以是精确币对（`BTCUSDT`），也可以是含一个 `*` 的通配（`*USDT`、`BTC*`），并可用 `spot:`、`usdm:`、`coinm:` 前缀限定市场（`usdm:*USDT` 即全部 U 本位 USDT 永续，含 USDT 计价的传统资产永续）；单独的 `*` 必须带市场前缀。通配只放宽白名单这一道闸门，单笔/日额度、笔数、杠杆上限、限价偏离、滑点、持仓与方向、TRADING 状态、规则与价格新鲜度等其余风控对每一笔匹配订单照旧生效，新上线币对也无需改设置。
 
-每张确认卡片最多产生一笔订单：`newClientOrderId` 由 Hub 的 `request_id` 派生，重复提交只返回首次结果。被币安明确拒绝的订单会退回额度；若发送时遇断连、超时或 5xx 等结果不明错误，扩展绝不自动重发，而是按 client id 反查，仅在币安连续两次确认「订单不存在」后才退回额度，否则标记为未知、保留额度占用并推送提醒你核对。跨日未成交挂单继续占用次日额度，市价单按当前价加滑点护栏的最坏情况扣减额度。
+每张确认卡片最多产生一笔订单：`newClientOrderId` 由 Hub 的 `request_id` 派生，重复提交只返回首次结果。被币安明确拒绝的订单会退回额度；若发送时遇断连、超时或 5xx 等结果不明错误，普通单按 client id 反查，保护单按 `clientAlgoId` 反查。只有精确的 `-2013` 且连续两次出现才认定算法单不存在，其他查询错误都保持结果不明，不会重下。保护单不计每日开仓额度与笔数，普通未成交挂单跨日继续占用额度，市价单按当前价加滑点护栏的最坏情况扣减额度。
 
 ## 纸面模拟盘
 

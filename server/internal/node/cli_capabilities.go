@@ -88,7 +88,10 @@ func (n *Node) contextSources(s *proto.Session, detail bool) localext.ContextSou
 // Resolve only published sessions. A request never supplies a path.
 func (n *Node) sessionContextDetail(ctx context.Context, id string) (*localext.ContextDetail, error) {
 	n.mu.Lock()
-	s := localext.ContextSession(n.sessionProbeList, id, agyRemoteRuntimeID)
+	var s *proto.Session
+	if !n.sessionProbeAt.IsZero() {
+		s = localext.ContextSession(n.sessionProbeList, id, agyRemoteRuntimeID)
+	}
 	n.mu.Unlock()
 	if s != nil {
 		if guest, _, _, _, _ := n.guestSessionInfoFast(id, s.Cwd); !guest {

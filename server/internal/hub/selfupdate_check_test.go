@@ -76,8 +76,7 @@ func TestUpdateCheckPreservesInstall(t *testing.T) {
 						}
 						return transport.RoundTrip(r)
 					})}
-					api := http.NewServeMux()
-					u.routes(api)
+					api := updateTestMux(u)
 					w := httptest.NewRecorder()
 					api.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/api/v1/hub/update/check", nil))
 					wantCode := http.StatusOK

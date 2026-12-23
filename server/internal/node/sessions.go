@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/workspace/gitops"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -1300,17 +1301,8 @@ func (n *Node) publishChecked(list []proto.Session, incomplete, checkGen bool, g
 	return revs
 }
 
-// rememberSessionProbeList retains the node-built visible inventory for the
-// non-blocking sessions.exists probe. Rows and their referenced data are treated
-// as immutable after listing, as they are for the manager's own list copies.
-// An incomplete result invalidates the previous answer immediately. Keeping its
-// timestamp would still allow a false negative for a newly started session.
 func (n *Node) rememberSessionProbeListLocked(list []proto.Session, incomplete bool) {
-	if incomplete {
-		n.sessionProbeList, n.sessionProbeAt = nil, time.Time{}
-		return
-	}
-	n.sessionProbeList, n.sessionProbeAt = list, time.Now()
+	n.sessionProbeList, n.sessionProbeAt = sessionexec.ProbePublication(n.sessionProbeList, list, incomplete, time.Now())
 }
 
 func (n *Node) rememberSessionProbeList(list []proto.Session, incomplete bool) {

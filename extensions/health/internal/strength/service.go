@@ -257,13 +257,17 @@ func (s *Strength) Settle(ctx context.Context, command SettlementCommand) (Settl
 	if s.store == nil {
 		return SettlementResult{}, ErrUnavailable
 	}
-	if !validRecordID(string(command.DraftID), 128) || !validCommandID(command.CommandID) ||
+	if !validRecordID(string(command.DraftID), 128) ||
+		(!validCommandID(command.CommandID) && command.LegacyClientMsgID == "") ||
 		!command.Action.Valid() || command.ExpectedRevision <= 0 || command.ExpectedCardVersion < 0 ||
 		(command.ExpectedCardVersion > 0 && !validRecordID(string(command.CardID), 128)) {
 		return SettlementResult{}, ErrInvalidCommand
 	}
 	if command.At.IsZero() {
 		command.At = s.clock.Now()
+	}
+	if command.Location == nil {
+		command.Location = s.location
 	}
 	existingReceipt, err := s.store.Receipt(ctx, command.CommandID)
 	if err != nil {
@@ -278,7 +282,8 @@ func (s *Strength) Settle(ctx context.Context, command SettlementCommand) (Settl
 			// Do not reveal whether a card exists in another conversation.
 			return SettlementResult{Outcome: SettlementNotFound}, nil
 		}
-		if draft.Status == DraftOpen && command.Action == SettleSave && existingReceipt == nil {
+		if draft.Status == DraftOpen && command.Action == SettleSave && existingReceipt == nil &&
+			!draft.IsLegacyOpenDraft() {
 			exercises, err := s.exerciseMap(ctx)
 			if err != nil {
 				return SettlementResult{}, err

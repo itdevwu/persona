@@ -12,7 +12,7 @@ import type {
   UIPlacementTimelinePosition,
   UIPlacementTimelineStyle,
 } from "../../../lib/ui-placements-wire";
-import { Pill, cx } from "../../../ui/atoms";
+import { cx } from "../../../ui/atoms";
 import { DisclosureBody, DisclosureHeader, DisclosureSection } from "../../../ui/DisclosureSection";
 import { Icon } from "../../../ui/icons";
 import { TimelineAssistantBehaviorSection } from "./BackgroundBehaviorSection";
@@ -28,6 +28,7 @@ import type { WorkbenchController } from "./useWorkbenchController";
 import { scopeLabelFor } from "./useWorkbenchNavigation";
 
 type ClassFilter = "all" | "inside" | "outside" | "overridden";
+type OutsideArchetype = "divider" | "card" | "notice";
 
 export interface TimelineWorkbenchSceneProps {
   controller: WorkbenchController;
@@ -88,6 +89,30 @@ function classDescFor(entry: ResolvedTimelineClass): string {
   return entry.meta ? t(entry.meta.descKey) : t("settings-ui-layout.tl_class_unknown_desc");
 }
 
+function outsideArchetypeFor(classId: UIPlacementTimelineClassID | undefined): OutsideArchetype {
+  switch (classId) {
+    case "compaction_recap":
+    case "auto_rollover":
+    case "mode_change":
+    case "device_handoff":
+      return "divider";
+    case "today_briefing":
+    case "active_task_card":
+    case "answered_receipt":
+    case "draft_suggestion":
+    case "dynamic_view_report":
+      return "card";
+    default:
+      return "notice";
+  }
+}
+
+function cardToneFor(classId: UIPlacementTimelineClassID | undefined): "accent" | "success" | "neutral" {
+  if (classId === "today_briefing" || classId === "active_task_card") return "accent";
+  if (classId === "answered_receipt") return "success";
+  return "neutral";
+}
+
 interface PreviewGroupCardProps {
   group: TimelineGroup<TimelinePreviewItem>;
   defaultOpen: boolean;
@@ -108,15 +133,17 @@ function PreviewGroupCard({
 
   const count = group.entries.length;
   const firstItem = group.entries[0]?.input.data;
+  const latestTime = group.entries[count - 1]?.input.data?.time ?? firstItem?.time ?? "";
   const summaryLabel =
     count === 1 && firstItem
       ? t(firstItem.titleKey)
       : t("settings-ui-layout.tl_preview_group_summary", { count });
   const bodyId = `uil-tl-group-${group.key}`;
+  const isCard = group.style === "card";
 
   return (
-    <div
-      className={cx("uil-tl-preview-group", group.style === "card" ? "uil-tl-style-card" : "uil-tl-style-compact")}
+    <section
+      className={cx("uil-tl-preview-group", isCard ? "uil-tl-style-card" : "uil-tl-style-compact")}
       data-testid="uil-timeline-preview-group"
       data-timeline-grouping={group.grouping}
       data-timeline-style={group.style}
@@ -136,7 +163,10 @@ function PreviewGroupCard({
       >
         <Icon name="layers" size={13} stroke={1.9} className="shrink-0 text-ink-3" />
         <span className="uil-tl-preview-group-title">{summaryLabel}</span>
-        <Pill>{t("settings-ui-layout.tl_pos_inside")}</Pill>
+        {isCard && (
+          <span className="uil-tl-group-pos-chip">{t("settings-ui-layout.tl_pos_inside")}</span>
+        )}
+        {latestTime && <span className="uil-tl-preview-time">{latestTime}</span>}
       </DisclosureHeader>
 
       <DisclosureBody open={open} id={bodyId} className="uil-tl-preview-group-body">
@@ -156,10 +186,10 @@ function PreviewGroupCard({
                   if (item.classId) onFocusClass(item.classId);
                 }}
               >
-                <Icon name={item.icon} size={12} stroke={1.9} className="shrink-0 text-ink-3" />
+                <Icon name={item.icon} size={12} stroke={1.9} className="uil-tl-preview-item-icon shrink-0 text-ink-3" />
                 <span className="uil-tl-preview-item-copy">
                   <span className="uil-tl-preview-item-title">{t(item.titleKey)}</span>
-                  {group.style === "card" && (
+                  {isCard && (
                     <span className="uil-tl-preview-item-sub">{t(item.subtitleKey)}</span>
                   )}
                 </span>
@@ -169,7 +199,7 @@ function PreviewGroupCard({
           })}
         </div>
       </DisclosureBody>
-    </div>
+    </section>
   );
 }
 
@@ -188,24 +218,76 @@ function PreviewOutsideRow({
   if (!item) return null;
 
   if (item.kind === "protected") {
-    const isOwner = item.lockReason === "owner_content";
+    // 1. User's own message: authentic right-aligned Persona user bubble.
+    if (item.lockReason === "owner_content") {
+      return (
+        <div
+          className="uil-tl-chat-user-row"
+          data-testid="uil-timeline-preview-protected-row"
+          data-lock-reason={item.lockReason}
+        >
+          <div className="uil-tl-chat-user-bubble">{t(item.subtitleKey)}</div>
+          <div className="uil-tl-chat-user-meta">
+            <span>{t(item.titleKey)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="uil-tl-preview-time">{item.time}</span>
+            <span className="uil-tl-lock-pill" data-lock-reason={item.lockReason}>
+              <Icon name="lock" size={10} />
+              <span>{lockReasonLabel(item.lockReason)}</span>
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    // 2. Pending approval card: authentic Persona interactive confirmation card.
+    if (item.lockReason === "pending") {
+      return (
+        <div
+          className="uil-tl-chat-card uil-tl-chat-approval"
+          data-testid="uil-timeline-preview-protected-row"
+          data-lock-reason={item.lockReason}
+        >
+          <div className="uil-tl-chat-card-head">
+            <span className="uil-tl-chat-card-lead">
+              <span className="uil-tl-chat-icon-tile uil-tl-tile-pending">
+                <Icon name="shield" size={13} stroke={1.9} />
+              </span>
+              <span className="uil-tl-chat-card-title">{t(item.titleKey)}</span>
+            </span>
+            <span className="uil-tl-chat-card-tail">
+              <span className="uil-tl-lock-pill" data-lock-reason={item.lockReason}>
+                <Icon name="lock" size={10} />
+                <span>{lockReasonLabel(item.lockReason)}</span>
+              </span>
+              <span className="uil-tl-preview-time">{item.time}</span>
+            </span>
+          </div>
+          <p className="uil-tl-chat-card-sub">{t(item.subtitleKey)}</p>
+          <div className="uil-tl-chat-approval-actions" aria-hidden="true">
+            <span className="uil-tl-chat-btn-primary">{t("settings-ui-layout.sample_approve_btn")}</span>
+            <span className="uil-tl-chat-btn-secondary">{t("settings-ui-layout.sample_deny_btn")}</span>
+          </div>
+        </div>
+      );
+    }
+
+    // 3. Failure / alert notice: authentic Persona inline error card.
     const isAlert = item.lockReason === "failure_or_alert";
     return (
       <div
-        className={cx(
-          "uil-tl-preview-row uil-tl-preview-protected",
-          isOwner && "uil-tl-preview-owner",
-          isAlert && "uil-tl-preview-alert",
-        )}
+        className={cx("uil-tl-chat-card uil-tl-chat-protected", isAlert && "uil-tl-chat-alert")}
         data-testid="uil-timeline-preview-protected-row"
         data-lock-reason={item.lockReason}
       >
-        <div className="uil-tl-preview-row-head">
-          <span className="uil-tl-preview-row-lead">
-            <Icon name={item.icon} size={13} stroke={1.9} className="shrink-0" />
-            <span className="uil-tl-preview-row-title">{t(item.titleKey)}</span>
+        <div className="uil-tl-chat-card-head">
+          <span className="uil-tl-chat-card-lead">
+            <span className={cx("uil-tl-chat-icon-tile", isAlert && "uil-tl-tile-alert")}>
+              <Icon name={item.icon} size={13} stroke={1.9} />
+            </span>
+            <span className="uil-tl-chat-card-title">{t(item.titleKey)}</span>
           </span>
-          <span className="uil-tl-preview-row-tail">
+          <span className="uil-tl-chat-card-tail">
             <span className="uil-tl-lock-pill" data-lock-reason={item.lockReason}>
               <Icon name="lock" size={10} />
               <span>{lockReasonLabel(item.lockReason)}</span>
@@ -213,34 +295,103 @@ function PreviewOutsideRow({
             <span className="uil-tl-preview-time">{item.time}</span>
           </span>
         </div>
-        <p className="uil-tl-preview-row-sub">{t(item.subtitleKey)}</p>
+        <p className="uil-tl-chat-card-sub">{t(item.subtitleKey)}</p>
       </div>
     );
   }
 
   const focused = item.classId !== undefined && focusedClassId === item.classId;
+  const archetype = outsideArchetypeFor(item.classId);
+
+  // Session markers (compaction recap, device handoff, mode change, auto rollover): real hairline chat divider.
+  if (archetype === "divider") {
+    return (
+      <button
+        type="button"
+        className={cx("uil-tl-chat-divider-btn", style === "card" && "uil-tl-chat-divider-rich")}
+        data-testid="uil-timeline-preview-outside-row"
+        data-outside-archetype="divider"
+        data-preview-class={item.classId}
+        data-focused={focused ? "true" : undefined}
+        onClick={() => {
+          if (item.classId) onFocusClass(item.classId);
+        }}
+      >
+        <span className="uil-tl-chat-divider-line" aria-hidden="true" />
+        <span className="uil-tl-chat-divider-pill">
+          <Icon name={item.icon} size={11} stroke={1.9} className="shrink-0 text-ink-3" />
+          <span className="uil-tl-chat-divider-label">{t(item.titleKey)}</span>
+          <span className="uil-tl-preview-time">{item.time}</span>
+        </span>
+        <span className="uil-tl-chat-divider-line" aria-hidden="true" />
+      </button>
+    );
+  }
+
+  // Structured feed cards (briefing, active task card, answered receipt, draft, dynamic report): real chat card surface.
+  if (archetype === "card") {
+    const tone = cardToneFor(item.classId);
+    const isLiveTask = item.classId === "active_task_card";
+    return (
+      <button
+        type="button"
+        className={cx(
+          "uil-tl-chat-card uil-tl-chat-outside-card",
+          style === "compact" && "uil-tl-chat-card-compact",
+        )}
+        data-testid="uil-timeline-preview-outside-row"
+        data-outside-archetype="card"
+        data-preview-class={item.classId}
+        data-focused={focused ? "true" : undefined}
+        onClick={() => {
+          if (item.classId) onFocusClass(item.classId);
+        }}
+      >
+        <div className="uil-tl-chat-card-head">
+          <span className="uil-tl-chat-card-lead">
+            <span className={cx("uil-tl-chat-icon-tile", `uil-tl-tile-${tone}`)}>
+              <Icon name={item.icon} size={13} stroke={1.9} />
+            </span>
+            <span className="uil-tl-chat-card-title">{t(item.titleKey)}</span>
+            {isLiveTask && <span className="uil-tl-live-dot" aria-hidden="true" />}
+          </span>
+          <span className="uil-tl-chat-card-tail">
+            <span className="uil-tl-outside-tag">{t("settings-ui-layout.tl_pos_outside")}</span>
+            <span className="uil-tl-preview-time">{item.time}</span>
+          </span>
+        </div>
+        <p className="uil-tl-chat-card-sub">{t(item.subtitleKey)}</p>
+      </button>
+    );
+  }
+
+  // Standalone assistant/background notices toggled outside: real Persona `.chat-source` / collaboration message block.
   return (
     <button
       type="button"
-      className={cx("uil-tl-preview-row uil-tl-preview-outside", style === "compact" && "uil-tl-preview-outside-compact")}
+      className={cx(
+        "uil-tl-chat-notice",
+        style === "card" && "uil-tl-chat-notice-card",
+      )}
       data-testid="uil-timeline-preview-outside-row"
+      data-outside-archetype="notice"
       data-preview-class={item.classId}
       data-focused={focused ? "true" : undefined}
       onClick={() => {
         if (item.classId) onFocusClass(item.classId);
       }}
     >
-      <div className="uil-tl-preview-row-head">
-        <span className="uil-tl-preview-row-lead">
+      <div className="uil-tl-chat-card-head">
+        <span className="uil-tl-chat-card-lead">
           <Icon name={item.icon} size={13} stroke={1.9} className="shrink-0 text-ink-2" />
-          <span className="uil-tl-preview-row-title">{t(item.titleKey)}</span>
+          <span className="uil-tl-chat-notice-title">{t(item.titleKey)}</span>
         </span>
-        <span className="uil-tl-preview-row-tail">
-          <Pill tone="accent">{t("settings-ui-layout.tl_pos_outside")}</Pill>
+        <span className="uil-tl-chat-card-tail">
+          <span className="uil-tl-outside-tag">{t("settings-ui-layout.tl_pos_outside")}</span>
           <span className="uil-tl-preview-time">{item.time}</span>
         </span>
       </div>
-      <p className="uil-tl-preview-row-sub">{t(item.subtitleKey)}</p>
+      <p className="uil-tl-chat-card-sub">{t(item.subtitleKey)}</p>
     </button>
   );
 }
@@ -381,51 +532,96 @@ export function TimelineWorkbenchScene({
         </div>
       </div>
 
-      {/* Main Studio Workspace: Live Simulation Stage + Policy & Behavior Controls */}
+      {/* Main Studio Workspace: Real Chat Preview Shell + Unified Policy & Behavior Controls */}
       <div className={cx("uil-tl-workspace", !showControlsColumn && "uil-tl-workspace-preview-only")}>
-        {/* Left: Side-Effect-Free Live Preview Stage + Protected Area */}
+        {/* Left: Authentic Persona Chat Shell driven live by projectTimeline() + Expandable Protected Area */}
         <div
           className={cx("uil-tl-preview-col", previewDark && "dark")}
           data-theme={previewDark ? "dark" : "light"}
           data-testid="uil-timeline-preview-stage"
         >
-          <div className="uil-tl-preview-bar">
-            <span className="uil-tl-preview-bar-title">
-              <Icon name="eye" size={13} stroke={1.9} className="shrink-0 text-ink-3" />
-              <span>{t("settings-ui-layout.tl_preview_title")}</span>
-            </span>
-            <span className="uil-tl-preview-stats">
-              <span>{t("settings-ui-layout.tl_count_inside", { count: state.insideCount })}</span>
-              <span aria-hidden="true">·</span>
-              <span>{t("settings-ui-layout.tl_count_outside", { count: state.outsideCount })}</span>
-            </span>
+          <div className="uil-tl-chat-shell" data-testid="uil-timeline-chat-shell">
+            {/* Real Chat Topbar */}
+            <header className="uil-tl-chat-header" data-testid="uil-timeline-chat-header">
+              <div className="uil-tl-chat-header-lead">
+                <span className="uil-tl-chat-avatar" aria-hidden="true">
+                  <Icon name="spark" size={13} stroke={1.9} />
+                </span>
+                <div className="uil-tl-chat-header-titles">
+                  <span className="uil-tl-chat-header-name">{assistantName}</span>
+                  <span className="uil-tl-chat-header-sub">
+                    {t("settings-ui-layout.tl_preview_title")}
+                  </span>
+                </div>
+              </div>
+
+              <div className="uil-tl-chat-header-tail">
+                <span className="uil-tl-preview-stats">
+                  <span>{t("settings-ui-layout.tl_count_inside", { count: state.insideCount })}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{t("settings-ui-layout.tl_count_outside", { count: state.outsideCount })}</span>
+                </span>
+                <span className="uil-tl-chat-header-chrome" aria-hidden="true">
+                  <Icon name="search" size={14} stroke={1.9} />
+                  <Icon name="more" size={14} stroke={1.9} />
+                </span>
+              </div>
+            </header>
+
+            {/* Real Chat Message Stream */}
+            <div className="uil-tl-chat-stream" data-testid="uil-timeline-preview-stream">
+              {preview.rows.map((row) =>
+                row.kind === "group" ? (
+                  <PreviewGroupCard
+                    key={row.key}
+                    group={row}
+                    defaultOpen={row.disclosure === "expanded"}
+                    focusedClassId={focusedClassId}
+                    onFocusClass={handleFocusClassFromPreview}
+                  />
+                ) : (
+                  <PreviewOutsideRow
+                    key={row.entry.key}
+                    entry={row.entry}
+                    style={state.style.value}
+                    focusedClassId={focusedClassId}
+                    onFocusClass={handleFocusClassFromPreview}
+                  />
+                ),
+              )}
+            </div>
+
+            {/* Real Chat Composer Shell (Static Display State) */}
+            <div
+              className="uil-tl-chat-composer"
+              data-testid="uil-timeline-chat-composer"
+              data-composer-preview="static"
+            >
+              <div className="uil-tl-chat-composer-box">
+                <div className="uil-tl-chat-composer-placeholder">
+                  {t("settings-ui-layout.tl_preview_composer_placeholder", { assistant: assistantName })}
+                </div>
+                <div className="uil-tl-chat-composer-bar" aria-hidden="true">
+                  <div className="uil-tl-chat-composer-left">
+                    <span className="uil-tl-chat-composer-icon">
+                      <Icon name="plus" size={14} stroke={2} />
+                    </span>
+                    <span className="uil-tl-chat-composer-pill">
+                      <Icon name="spark" size={11} stroke={1.9} />
+                      <span>Claude Sonnet 4.5</span>
+                    </span>
+                  </div>
+                  <span className="uil-tl-chat-composer-send">
+                    <Icon name="up" size={14} stroke={2.4} />
+                  </span>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="uil-tl-preview-stream" data-testid="uil-timeline-preview-stream">
-            {preview.rows.map((row) =>
-              row.kind === "group" ? (
-                <PreviewGroupCard
-                  key={row.key}
-                  group={row}
-                  defaultOpen={row.disclosure === "expanded"}
-                  focusedClassId={focusedClassId}
-                  onFocusClass={handleFocusClassFromPreview}
-                />
-              ) : (
-                <PreviewOutsideRow
-                  key={row.entry.key}
-                  entry={row.entry}
-                  style={state.style.value}
-                  focusedClassId={focusedClassId}
-                  onFocusClass={handleFocusClassFromPreview}
-                />
-              ),
-            )}
-          </div>
-
-          {/* Protected & Locked Outside Explanation Area (uses DisclosureSection) */}
+          {/* Expandable Protected & Locked Outside Explanation Card (uses DisclosureSection) */}
           <DisclosureSection
-            defaultOpen
+            defaultOpen={false}
             className="uil-tl-protected-card"
             headerClassName="uil-tl-protected-head"
             bodyClassName="uil-tl-protected-body"

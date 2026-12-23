@@ -48,7 +48,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 	// This is the internal, paired Feishu bot handover. Other extensions enter through channelReceive.
 	// The bound chat check was made at the bot, before it called this method.
 	// The core decides whether a project review takes it (Host.ProjectReviewOwnerInput).
-	if p.From == "" && st.Enabled && st.Owner != "" && ev.Message.MessageID != "" &&
+	if (p.From == "" || p.From == FeishuFromGroupMention) && st.Enabled && st.Owner != "" && ev.Message.MessageID != "" &&
 		ev.Sender.SenderType == "user" && ev.Sender.SenderID.OpenID == st.Owner && slices.Contains(st.Chats, ev.Message.ChatID) {
 		target := s.botTargetFor(ev.Message.RootID, ev.Message.ParentID)
 		if err := s.h.ProjectReviewOwnerInput(ctx, "feishu:"+ev.Message.MessageID, target.MachineID, target.SessionID); err != nil {
@@ -85,7 +85,7 @@ func (s core) FeishuMessage(ctx context.Context, p FeishuMessage) error {
 			s.feishuRead(ev, st) // the owner's "@bot /read …" from a group (read.go)
 			return
 		}
-		s.feishuMessage(ev, st, p.Action)
+		s.feishuMessageWithTopLevel(ev, st, p.Action, p.From == FeishuFromGroupMention)
 	})
 	return nil
 }
@@ -114,6 +114,10 @@ func (s core) handleInTurn(turn *feishuTurn, handle func()) {
 }
 
 func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action string) {
+	s.feishuMessageWithTopLevel(ev, st, action, false)
+}
+
+func (s core) feishuMessageWithTopLevel(ev botcard.MessageEvent, st FeishuStatus, action string, allowTopLevel bool) {
 	ctx, cancel := s.inboundCtx(ev.Message.MessageID)
 	defer cancel()
 	msg := ev.Message
@@ -130,7 +134,7 @@ func (s core) feishuMessage(ev botcard.MessageEvent, st FeishuStatus, action str
 	}
 	if msg.ChatType != "p2p" {
 		// Group messages route by topic, independently of private chat commands, cards and the current target.
-		s.threadMessage(ctx, ev, st, content)
+		s.threadMessage(ctx, ev, st, content, allowTopLevel)
 		return
 	}
 	if content.Forward && !s.forwardAlone(msg.MessageID) {

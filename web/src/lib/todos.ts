@@ -171,6 +171,9 @@ export function activeDecisionLater(todo: DecisionRound & Pick<Todo, "decision_l
 }
 
 export interface Todo {
+  /** The version of the task's card in the list it came with (#39368): the card on screen reads the task's detail again
+   *  only when it changes. Absent on a row that waits on nobody and from an older hub. */
+  card_version?: string;
   start_waiting?: boolean;
   /** Server-classified goal review; null clears it after a formal scope change. Older hubs omit it. */
   goal_review?: TodoGoalReview | null;

@@ -94,7 +94,7 @@ func (s *Service) delegatePolicyBlocked(ctx context.Context, ix proto.Interactio
 			return true
 		}
 	}
-	if s.justMeNow(ix.MachineID, ix.SessionID) || (machine != ix.MachineID && s.justMeNow(machine, ix.SessionID)) {
+	if s.meetingHooks().JustMeNow(ix.MachineID, ix.SessionID) || (machine != ix.MachineID && s.meetingHooks().JustMeNow(machine, ix.SessionID)) {
 		return true
 	}
 	if _, guest, err := s.guestOf(ctx, ix.MachineID, ix.SessionID); err != nil || guest {

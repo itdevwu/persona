@@ -24,7 +24,8 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 	requestID, name, raw := in.RequestID, in.Name, in.Args
 	mkt, cancel, ok := marketOfAction(name)
 	accountWrite := name == setUSDMLeverage || name == transferUSDT
-	if !ok && !accountWrite {
+	protectionWrite := isProtectionAction(name)
+	if !ok && !accountWrite && !protectionWrite {
 		return nil, fmt.Errorf("unknown action %q", name)
 	}
 	a.writeMu.Lock()
@@ -42,7 +43,7 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 		return nil, errors.New("actions.do: invalid approval fields")
 	}
 	env := a.env()
-	if grant != nil && (env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || (!accountWrite && checkWritable(env, mkt) != nil)) {
+	if grant != nil && (env.cfg.PaperTrading || env.cfg.AutoConfirmMaxUSDT <= 0 || (!protectionWrite && !accountWrite && checkWritable(env, mkt) != nil)) {
 		return nil, errors.New("actions.do: auto-confirm is no longer allowed")
 	}
 	if grant != nil && cancel {
@@ -69,6 +70,9 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 			if err := checkRequestArgs(prev.ArgsKey, reqKey, requestID); err != nil {
 				return nil, err
 			}
+			if prev.Algo {
+				return a.recoverInFlightAlgo(ctx, requestID, reqKey, prev)
+			}
 			return a.recoverInFlightOrder(ctx, env, requestID, reqKey, prev)
 		}
 	} else if a.paper != nil {
@@ -78,6 +82,9 @@ func (a *app) doWithApproval(ctx context.Context, in wire.ConnectorDoParams) (ma
 	}
 	if accountWrite {
 		return a.doAccountAction(ctx, requestID, reqKey, name, raw, grant != nil)
+	}
+	if protectionWrite {
+		return a.doProtectionAction(ctx, requestID, reqKey, name, raw, grant != nil)
 	}
 	if err := checkActionMode(env.cfg, name); err != nil {
 		return nil, err

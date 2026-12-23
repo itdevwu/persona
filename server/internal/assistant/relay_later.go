@@ -4,15 +4,20 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/custody/custodyadapt"
 	"github.com/nwverse/persona/server/internal/assistant/handoffstats"
 	"github.com/nwverse/persona/server/internal/assistant/keptwatch"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
+	"github.com/nwverse/persona/server/internal/assistant/undelivered"
 	"github.com/nwverse/persona/server/internal/db"
 	kitoutcome "github.com/nwverse/persona/server/internal/domainkit/outcome"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -529,6 +534,67 @@ func (s *Service) settleRelayLater(ctx context.Context, to, dropKey string, item
 
 func (s *Service) dropRelayLater(ctx context.Context, to string, items []relayMsg) bool {
 	return s.settleRelayLater(ctx, to, "", items)
+}
+
+// undeliveredSide is the Service's field for the owner's messages that could not go in: the component, and the lock
+// its book is kept under. The lock is the root's because the supervisor's settle book
+// (decision_supervisor_reply.go) holds it over its look at a kept message, so a choice waiting on the message is
+// claimed in the same step as the message's drop.
+type undeliveredSide struct {
+	mu        sync.Mutex
+	component atomic.Pointer[undelivered.Component]
+}
+
+// keptMessage is one kept owner message under its name from before the move; the supervisor's settle book and the
+// root's integration tests use it.
+type keptMessage = undelivered.KeptMessage
+
+const undeliveredGiveUp = undelivered.GiveUp
+
+// keptMessages is the Service's kept owner messages (internal/assistant/undelivered). A Service gets them at their
+// first use, a Service a test builds as a literal too.
+func (s *Service) keptMessages() *undelivered.Component {
+	if c := s.undelivered.component.Load(); c != nil {
+		return c
+	}
+	s.undelivered.component.CompareAndSwap(nil, assembly.NewUndelivered(s, s, &s.undelivered.mu, assembly.UndeliveredPorts{
+		AppLang: s.appLang,
+		ClaimSupervisorSettleLocked: func(k keptMessage) func(context.Context) {
+			p, ok := s.claimKeptSupervisorSettleLocked(k)
+			return func(ctx context.Context) { s.settleKeptSupervisorChoice(ctx, k, p, ok) }
+		},
+		Computers:             func() Devices { return s.devs },
+		ConversationAvailable: s.conversationAvailable,
+		ConversationDisabled:  s.healthWriteDisabled,
+		DrainQueued: func(machine, id string) {
+			if s.queuedFor(id) > 0 {
+				go s.drainConversations(machine, []string{id})
+			}
+		},
+		ForgetOwnerRelayLater: s.forgetOwnerRelayLater,
+		Hub:                   func() Hub { return s.hub },
+		LogicalOwnerAction: func(w http.ResponseWriter, r *http.Request, sid, mid string, retry bool) bool {
+			return s.logicalHistory().LogicalOwnerAction(w, r, sid, mid, retry)
+		},
+		LogicalSwitchUnderWay:    s.logicalSwitchUnderWay,
+		MarkSupervisorSettleKept: s.markSupervisorSettleKept,
+		MessageParams:            s.messageParams,
+		ReapSupervisorSettles:    s.reapSupervisorSettles,
+		RelayLaterOwnerOutcome:   s.relayLaterOwnerOutcome,
+		VoidHumanSend: func(session, id string) {
+			s.humanSent.voidSend(session, id)
+		},
+		WithOwnerRelayLater: s.withOwnerRelayLater,
+	}))
+	return s.undelivered.component.Load()
+}
+
+func (s *Service) undeliveredLocked(ctx context.Context) bool {
+	return s.keptMessages().LoadLocked(ctx)
+}
+
+func (s *Service) keptLocked(sid, mid string) *keptMessage {
+	return s.keptMessages().KeptLocked(sid, mid)
 }
 
 func (s *Service) forgetOwnerRelayLater(ctx context.Context, sid, clientMsgID string) {

@@ -20,7 +20,8 @@ import (
 
 // Host is what the tagging takes from the rest of the assistant: the platform's base, a session as the apps get it
 // (SessionLookup's DecoratedSession, for the turn it reads), and what it asks of the other parts in its own words
-// (docs/server/architecture.md "The assistant root package"). The root's infotag_wire.go implements it.
+// (docs/server/architecture.md "The assistant root package"). kernel/assembly implements it with the root's narrow
+// callbacks.
 type Host interface {
 	platform.Base
 	platform.SessionLookup

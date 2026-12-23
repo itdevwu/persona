@@ -37,6 +37,8 @@ func (a *app) callTool(ctx context.Context, name string, raw json.RawMessage) (s
 		return a.toolOpenOrders(ctx, raw)
 	case "binance_order":
 		return a.toolOrder(ctx, raw)
+	case listProtectionUSDM:
+		return a.toolProtectionOrders(ctx, raw)
 	case "binance_trades":
 		return a.toolTrades(ctx, raw)
 	case "binance_income":
@@ -235,8 +237,8 @@ func (a *app) toolLimits(raw json.RawMessage) (string, error) {
 		fmtNum(env.usedUSDT), fmtNum(math.Max(0, c.MaxDailyUSDT-env.usedUSDT)), c.dayKey(env.now), c.Timezone)
 	fmt.Fprintf(&b, "max_orders_per_day: %d (placed today %d)\nmax_leverage: %dx\nlimit_deviation_pct: %g\nmarket_orders: %v\nmarket_slippage_pct: %g\n",
 		c.MaxOrdersPerDay, env.ordersDone, c.MaxLeverage, c.LimitDeviationPct, c.MarketOrders, c.MarketSlippagePct)
-	fmt.Fprintf(&b, "allow_leverage_change: %v\nallow_usdt_transfer: %v\nallow_extra_key_perms: %v\n",
-		c.AllowLeverageChange, c.AllowUSDTTransfer, c.AllowExtraKeyPerms)
+	fmt.Fprintf(&b, "allow_protection_orders: %v\nallow_leverage_change: %v\nallow_usdt_transfer: %v\nallow_extra_key_perms: %v\n",
+		c.AllowProtectionOrders, c.AllowLeverageChange, c.AllowUSDTTransfer, c.AllowExtraKeyPerms)
 	if env.configErr != nil {
 		fmt.Fprintf(&b, "invalid settings: %s\n", env.configErr)
 	} else if env.locked != "" && (!c.PaperTrading || c.marketOK[marketUSDM] || c.marketOK[marketCoinM]) {

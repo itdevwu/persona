@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -36,6 +37,7 @@ type entry struct {
 	Type             string          `json:"type"`
 	Subtype          string          `json:"subtype"`
 	UUID             string          `json:"uuid"`
+	SessionID        string          `json:"sessionId"`
 	ParentUUID       string          `json:"parentUuid"`
 	DurationMS       json.RawMessage `json:"durationMs"`
 	Timestamp        time.Time       `json:"timestamp"`
@@ -138,6 +140,9 @@ type block struct {
 
 // Meta is session-level information collected while parsing.
 type Meta struct {
+	// Only the immediately following SDK stop summary may close this reply.
+	sdkReply, sdkSession string
+	sdkPending           map[string]bool
 	// Developer info for the chat header (all from fields Claude Code writes on each line).
 	GitBranch string
 	Version   string
@@ -638,6 +643,7 @@ func ParseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 		if !meta.Codex {
 			meta.observeActivity(*it)
+			meta.trackSDKTools(*it)
 		}
 		meta.trackActivity(*it)
 		if snapshot := meta.trackPlan(*it); snapshot != nil {
@@ -718,7 +724,50 @@ var lineJSON = jsonv2.JoinOptions(json.DefaultOptionsV1(), json.ReportErrorsWith
 // unmarshalLine is json.Unmarshal reading data once (lineJSON); err only says whether it failed.
 func unmarshalLine(data []byte, v any) error { return jsonv2.Unmarshal(data, v, lineJSON) }
 
+// A summary must never clear a tool call still waiting for a result.
+func (m *Meta) trackSDKTools(it proto.Item) {
+	if m.Entrypoint != "sdk-cli" {
+		return
+	}
+	switch {
+	case it.Role == "user" && it.Kind == proto.KindText && !it.Queued, it.Kind == "turn_duration":
+		clear(m.sdkPending)
+	case it.Kind == proto.KindToolUse:
+		if m.sdkPending == nil {
+			m.sdkPending = make(map[string]bool)
+		}
+		m.sdkPending[it.ToolUseID] = true
+	case it.Kind == proto.KindToolResult && it.ToolUseID != "":
+		delete(m.sdkPending, it.ToolUseID)
+	}
+}
+
+// The SDK can omit turn_duration. A hook invocation alone cannot prove that
+// the remaining hooks allowed the turn to finish.
+func cleanStopSummary(line []byte) bool {
+	var summary struct {
+		HookInfos []struct {
+			Command string `json:"command"`
+		} `json:"hookInfos"`
+		HookErrors []json.RawMessage `json:"hookErrors"`
+		Failed     []int             `json:"failedHookErrorIndexes"`
+		Prevented  *bool             `json:"preventedContinuation"`
+	}
+	if json.Unmarshal(line, &summary) != nil || summary.Prevented == nil || *summary.Prevented ||
+		summary.HookErrors == nil || len(summary.HookErrors) > 0 || len(summary.Failed) > 0 {
+		return false
+	}
+	for _, info := range summary.HookInfos {
+		if strings.TrimSpace(info.Command) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
+	reply, session := meta.sdkReply, meta.sdkSession
+	meta.sdkReply, meta.sdkSession = "", ""
 	var e entry
 	if err := unmarshalLine(line, &e); err != nil {
 		return nil
@@ -922,6 +971,13 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 		var text string
 		switch e.Subtype {
+		case "stop_hook_summary":
+			if reply == "" || e.ParentUUID != reply || e.SessionID != session || e.Entrypoint != "sdk-cli" ||
+				e.IsSidechain || e.UUID == "" || len(meta.sdkPending) > 0 || !cleanStopSummary(line) {
+				return nil
+			}
+			meta.tree.turnEnd = true
+			fallthrough
 		case "turn_duration":
 			meta.endTurn(seq, e.Timestamp)
 			meta.turnSucceeded = meta.turnWorked && meta.TurnError == ""
@@ -929,6 +985,10 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 				meta.resetUpstreamStreak()
 			}
 			meta.turnWorked, meta.turnProgress, meta.turnErrorCounted = false, false, false // the turn's work is done: Claude Code's own continuation after a limit opens with no prompt
+			if e.Subtype == "stop_hook_summary" {
+				// Use the existing end marker without inventing an elapsed time.
+				return []proto.Item{mk(0, "system", "turn_duration")}
+			}
 			ms, ok := recordedMilliseconds(e.DurationMS)
 			if !ok || strings.TrimSpace(e.ParentUUID) == "" {
 				return nil
@@ -1200,6 +1260,12 @@ func parseLine(seq int, line []byte, meta *Meta) []proto.Item {
 		}
 		if len(out) > 0 {
 			meta.replyUsage(&e, &out[0])
+			last := out[len(out)-1]
+			if e.Entrypoint == "sdk-cli" && e.SessionID != "" && !e.IsSidechain && !meta.Sidechain &&
+				e.Message.StopReason == "end_turn" && !e.IsAPIErrorMessage && e.Message.Model != "<synthetic>" &&
+				last.Kind == proto.KindText && strings.TrimSpace(last.Text) != "" && !ReplyPlaceholder(last.Text) && !assistantwire.CutOff(last.Text) {
+				meta.sdkReply, meta.sdkSession = e.UUID, e.SessionID
+			}
 		}
 		return out
 	}

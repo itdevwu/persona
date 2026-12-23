@@ -45,6 +45,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("ignores a profile read started before the time zone was confirmed", async () => {
+  setRosterDefault(profile.manager!);
+  await refreshAssistant();
+  const finish = holdResponse();
+  const older = refreshAssistant();
+  const zone = { timezone: "Asia/Shanghai", timezone_picked: true };
+  patchAssistant(zone);
+  finish(ok({ ...profile, timezone: "UTC", timezone_picked: false }, newTag));
+  await older;
+  expect(getState().assistant).toMatchObject(zone);
+});
+
 describe("the early assistant read", () => {
   const earlyProfile = { ...profile, main: "early" };
 

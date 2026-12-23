@@ -11,6 +11,7 @@ package sessionexec
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
@@ -100,6 +101,37 @@ func FinalizeAssistantHistoryAnswer(ans historywire.Answer) historywire.Answer {
 // answer sessions.exists. The normal publisher refreshes it every second; a
 // missing or stale inventory is uncertain, never proof of absence.
 const SessionProbeInventoryMaxAge = 5 * time.Second
+
+// ProbePublication replaces the inventory only on a complete read. Partial
+// reads can add stop vetoes, including new aliases of a known row. Readers
+// may still hold either input after publication, so merge on a private copy.
+func ProbePublication(previous, list []proto.Session, incomplete bool, now time.Time) ([]proto.Session, time.Time) {
+	if !incomplete {
+		return list, now
+	}
+	if len(list) == 0 {
+		return previous, time.Time{}
+	}
+	merged := make([]proto.Session, 0, max(len(previous), len(list)))
+	index := make(map[string]int, cap(merged))
+	for _, rows := range [][]proto.Session{previous, list} {
+		for j := range rows {
+			row := &rows[j]
+			i, seen := index[row.SessionID]
+			if !seen {
+				index[row.SessionID] = len(merged)
+				merged = append(merged, *row)
+				continue
+			}
+			if aliases := row.Aliases(); len(aliases) > 0 && !slices.Equal(aliases, merged[i].Aliases()) {
+				names := slices.Concat(merged[i].Aliases(), aliases)
+				slices.Sort(names)
+				merged[i].SetAliases(slices.Compact(names))
+			}
+		}
+	}
+	return merged, time.Time{}
+}
 
 // FreshProbeInventory reports whether an inventory stamped at at is recent
 // enough to answer existence.

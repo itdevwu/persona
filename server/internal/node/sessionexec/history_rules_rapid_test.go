@@ -1,6 +1,7 @@
 package sessionexec
 
 import (
+	"slices"
 	"testing"
 	"time"
 
@@ -8,6 +9,31 @@ import (
 	"github.com/nwverse/persona/server/internal/sessionhistory/historywire"
 	"pgregory.net/rapid"
 )
+
+func TestPartialProbePublication(t *testing.T) {
+	now := time.Now()
+	before := []proto.Session{{SessionID: "live"}, {SessionID: "prior"}}
+	before[0].SetAliases([]string{"old", "shared"})
+	partial := []proto.Session{{SessionID: "live"}, {SessionID: "new"}}
+	partial[0].SetAliases([]string{"shared", "other"})
+	rows, _ := ProbePublication(before, partial, true, now)
+	rows, at := ProbePublication(rows, partial, true, now)
+	if !at.IsZero() || len(rows) != 3 || len(rows[0].Aliases()) != 3 {
+		t.Fatalf("partial publication refreshed or duplicated evidence: %v, %v", at, rows)
+	}
+	for _, id := range []string{"prior", "live", "new", "old", "shared", "other"} {
+		if !InventoryContains(rows, id) {
+			t.Fatalf("lost veto for %q", id)
+		}
+	}
+	if !slices.Equal(before[0].Aliases(), []string{"old", "shared"}) || !slices.Equal(partial[0].Aliases(), []string{"shared", "other"}) {
+		t.Fatal("publication mutated an input snapshot")
+	}
+	rows, at = ProbePublication(rows, partial, false, now)
+	if at != now || InventoryContains(rows, "prior") || InventoryContains(rows, "old") || !InventoryContains(rows, "other") {
+		t.Fatal("complete inventory did not replace partial evidence")
+	}
+}
 
 // TestRapidHistoryWindowMembership checks the [Since, Until) half-open window
 // invariant against the wire query's own In predicate.

@@ -29,7 +29,7 @@ func Sources(home string, scoped bool, projects, codexHomes func() []string, tra
 		Codex{traex: true, homes: func() []string { return []string{traexHome} }, recent: recent},
 		piUsageFiles{tokenuse.Pi, home, scoped},
 		piUsageFiles{tokenuse.Omp, home, scoped},
-		Agy{agyRoots, scoped},
+		Agy{roots: agyRoots, scoped: scoped, cache: newAgyParentCache()},
 	}
 }
 
@@ -176,6 +176,7 @@ const (
 type Agy struct {
 	roots  func() []string
 	scoped bool
+	cache  *agyParentCache
 }
 
 func (Agy) Agent() string           { return agyAgent }
@@ -235,6 +236,7 @@ func (a Agy) Paths(_ time.Time) []string {
 	if a.scoped {
 		return nil
 	}
+	a.cache.reset()
 	var out []string
 	seen := map[string]bool{}
 	compactRel := filepath.FromSlash(AgyTranscriptPath)
@@ -284,20 +286,39 @@ func agyUsageConvDir(path string) string {
 	return convDir
 }
 
-// session returns the Persona session id ("agy-<conversation>") so launcher and start-dir state lookups match.
-func (Agy) Session(path string) string {
+// rootConvDir returns the owning root conversation directory for path: the parent or
+// Swarm coordinator's directory for built-in subagents and Swarm workers, or convDir itself.
+func (a Agy) rootConvDir(convDir string) string {
+	brainDir := filepath.Dir(convDir)
+	convID := filepath.Base(convDir)
+	rootID := agyResolveRootConvID(brainDir, convID, openRegularFile, a.cache)
+	if rootID == "" || rootID == convID {
+		return convDir
+	}
+	return filepath.Join(brainDir, rootID)
+}
+
+// Session returns the Persona session id ("agy-<conversation>") of the owning root
+// conversation so subagents and Swarm workers inherit their parent's launcher and start dir.
+func (a Agy) Session(path string) string {
 	convDir := agyUsageConvDir(path)
 	if convDir == "" {
 		return ""
 	}
-	return agyAgent + "-" + filepath.Base(convDir)
+	return agyAgent + "-" + filepath.Base(a.rootConvDir(convDir))
 }
 
-// StartDir reads the conversation's .persona-session.json cwd when present.
-func (Agy) StartDir(path string, headCwd func(string) string) string {
+// StartDir reads the owning root conversation's .persona-session.json cwd when present,
+// falling back to the conversation's own sidecar if the parent's is absent.
+func (a Agy) StartDir(path string, headCwd func(string) string) string {
 	convDir := agyUsageConvDir(path)
 	if convDir == "" {
 		return ""
+	}
+	if rootDir := a.rootConvDir(convDir); rootDir != convDir {
+		if cwd := headCwd(filepath.Join(rootDir, ".persona-session.json")); cwd != "" {
+			return cwd
+		}
 	}
 	return headCwd(filepath.Join(convDir, ".persona-session.json"))
 }

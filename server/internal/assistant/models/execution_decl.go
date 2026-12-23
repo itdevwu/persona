@@ -551,7 +551,11 @@ func (d ExecDecl) catalog(machine string) proto.ExecutionCatalog {
 		out.Channels = append(out.Channels, d.channelOn(name, machine))
 	}
 	for _, id := range machines {
-		out.Machines = append(out.Machines, d.Machines[id])
+		mr := d.Machines[id]
+		if len(d.channelNotLoggedIn[id]) > 0 {
+			mr.NotLoggedInChannels = slices.Sorted(maps.Keys(d.channelNotLoggedIn[id]))
+		}
+		out.Machines = append(out.Machines, mr)
 	}
 	for _, a := range d.Aliases {
 		out.Aliases = append(out.Aliases, proto.LauncherAlias{Launcher: a.Name, Spec: a.Spec})

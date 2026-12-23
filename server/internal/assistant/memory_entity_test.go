@@ -355,9 +355,9 @@ func TestSnapshotEntityMemoryKBCommunicationStyle(t *testing.T) {
 	// 3e. Active Just me turn suppresses KB style notes (when recording module is present).
 	t.Run("just_me_suppresses_kb_style", func(t *testing.T) {
 		needsRecordingModule(t)
-		s.justMeSent("qa-machine", "qa-main")
-		s.justMeStarted("qa-machine", "qa-main", true, false)
-		if !s.justMeNow("qa-machine", "qa-main") {
+		s.meetingHooks().JustMeSent("qa-machine", "qa-main")
+		s.meetingHooks().JustMeStarted("qa-machine", "qa-main", true, false)
+		if !s.meetingHooks().JustMeNow("qa-machine", "qa-main") {
 			t.Fatal("fixture did not activate Just me turn")
 		}
 		if jm := s.entityMemorySection(ctx, "qa-machine", "qa-main", "问下林晨和发布评审群"); jm != "" { // i18n-ignore: test fixture

@@ -222,3 +222,76 @@ func TestForgetSourceRemovesSanitizedChatTimelineLines(t *testing.T) {
 		t.Fatalf("forgetting subs removed surviving chat's shared-name timeline line: %q", got)
 	}
 }
+
+func TestGuestProjectLogWrites(t *testing.T) {
+	at := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, source, line, opID, want string
+	}{
+		{"ordinary", "Chat", "PR #12 · CI green", "", "PR #12 — CI green"},
+		{"overlap", "Chat", "a · · b", "", "a — — b"},
+		{"whitespace", "Chat", " a·b\t·\n  c ", "", "a·b — c"},
+		{"dot alone", "Chat", " · ", "", "·"},
+		{"keyed", "Chat", "PR #12 · CI green", "op-1", "PR #12 — CI green"},
+		{"main chat", "Persona", "2026-12-23 10:00 · Persona · Progress", "", "Progress"},
+		{"repeated", "Persona", "Persona · 2026-12-23 10:00 · Persona · Progress · Done", "op-2", "Progress — Done"},
+		{"other source", "Chat", "Persona · Progress", "", "Persona — Progress"},
+		{"no text", "Persona", "Persona · ", "", "Persona ·"},
+		{"clip after prefix", "Persona", "Persona · " + strings.Repeat("é", 201), "", strings.Repeat("é", 200) + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st, err := NewStore(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.opID == "" {
+				if err := st.AppendLog("alpha", at, tc.source, tc.line); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				for _, ts := range []time.Time{at, at.Add(time.Hour)} {
+					if err := st.appendProjectLog("alpha", ts, tc.source, tc.line, tc.opID); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			lines := st.projectLog("alpha", 2)
+			stamp := "- " + at.In(st.Zone()).Format("2006-01-02 15:04") + logSep
+			if len(lines) != 1 || withoutReplayLogMarker(lines[0]) != stamp+tc.source+logSep+tc.want {
+				t.Fatalf("stored lines = %q", lines)
+			}
+			if got, ok := ScrubGuestLogLine(lines[0]); !ok || got != stamp+tc.want {
+				t.Fatalf("guest line = (%q, %v)", got, ok)
+			}
+		})
+	}
+}
+
+func TestGuestRejectsAmbiguousLegacyLogLines(t *testing.T) {
+	for _, line := range []string{
+		"- 2026-12-23 10:00 · Chat · Private name · Progress",
+		"- 2026-12-23 10:00 · Persona · PR #12 · CI green",
+	} {
+		if got, ok := ScrubGuestLogLine(line); ok || got != "" {
+			t.Errorf("legacy line %q exposed (%q, %v)", line, got, ok)
+		}
+	}
+}
+
+func TestReplayRecognizesLegacyLogBody(t *testing.T) {
+	st, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const body = "PR #12 · CI green"
+	old := "- 2026-12-23 10:00 · Persona · " + body + replayLogMarker + opIDReceiptSum("op-1") + " -->"
+	if err := st.WriteLog("alpha", []string{old}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.appendProjectLog("alpha", time.Now(), "Persona", body, "op-1"); err != nil {
+		t.Fatal(err)
+	}
+	if lines := st.projectLog("alpha", 2); len(lines) != 1 || lines[0] != old {
+		t.Fatalf("legacy replay changed timeline: %q", lines)
+	}
+}

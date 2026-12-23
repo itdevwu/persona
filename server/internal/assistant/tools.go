@@ -24,6 +24,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistant/cardanswer"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
 	"github.com/nwverse/persona/server/internal/assistant/channelroute"
 	"github.com/nwverse/persona/server/internal/assistant/checkpointfork"
 	"github.com/nwverse/persona/server/internal/assistant/custody"
@@ -421,7 +422,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if s.justMeNow(machine, self) {
+		if s.meetingHooks().JustMeNow(machine, self) {
 			// A Just me turn (meeting_justme.go): no push and no copy anywhere; the text stays in the conversation,
 			// which the meeting page shows.
 			return justMeNotice(s.lang(ctx)), nil
@@ -462,6 +463,7 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		// An explicit call replaces the turn-end push; its track still caps the urgency, and the gate's level
 		// (including a downgraded unverified P0) is what reaches the hub.
 		decision := s.classifyNotifyAlert(ctx, machine, self, a.PushLevel, a.OwnerQuote, cardNotifyUser, time.Now())
+		defer decision.Quote.Release() // the owner's request is given back unless the push went out
 		notifID := "ntf_" + randomHex(8)
 		suppressWake := s.inDeliveryFollowupTurn(self)
 		res, err := s.pushResult(withCard(ctx, decision.CardSource), Notification{ID: notifID, Subtitle: "Persona", DeviceID: machine, SessionID: self, Title: a.Title, Body: a.Body,
@@ -491,14 +493,12 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		if err != nil {
 			return "", err
 		}
-		if !res.Held && decision.ConsumeQuoteKey != "" {
-			s.consumeOwnerNotifyQuote(ctx, decision.ConsumeQuoteKey, time.Now())
-		}
 		// Held or dropped notices neither promote the supervision turn nor send a channel copy.
 		var copies *pushgrade.CopyReport
 		if pushgrade.SuppressesCopies(res) {
 			s.logf("assistant: notify_user suppressed (%s): no copy to the chat channels", res.Reason)
 		} else {
+			decision.Quote.Use(ctx) // it went out; a held, muted or dropped one did not
 			if err := s.promoteSupervision(self); err != nil {
 				return "", err
 			}
@@ -2149,7 +2149,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}); err != nil {
 		return "", err
 	}
-	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
+	if a.DecisionScope == "internal" && s.meetingHooks().JustMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
 	args, expires, err := askvalidation.StoredInput(args, a, deadline, now, askUserWait)
@@ -2199,8 +2199,8 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	if errors.Is(err, errWithdrawnByOrigin) {
 		return askUserWithdrawnResult(ix.ID, r.Reason), nil
 	}
-	if errors.Is(err, errReleased) { // a message waits for the conversation: the card stays up, unwaited (ask_release.go)
-		return prompts.RenderQuestionReleased(prompts.QuestionAskedLater{ID: ix.ID,
+	if errors.Is(err, errReleased) { // a message waits for the conversation, or nobody reviewed it: the card stays up, unwaited (ask_release.go)
+		return prompts.RenderQuestionReleased(prompts.QuestionAskedLater{ID: ix.ID, Internal: cardpolicy.InternalQuestion(ix),
 			Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil
 	}
 	if err != nil {

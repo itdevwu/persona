@@ -35,6 +35,13 @@ func AskUserDecisionClass(whyOwner, ownerAction string) proto.DecisionClass {
 	}
 }
 
+// InternalQuestion reports whether ix is an ask_user question about the work itself, for a reviewer rather than the
+// owner. When nobody reviewed it the owner finds it in the app, able to answer, but it never rings the phone; a
+// sign-in link is the owner's to open whatever its scope says.
+func InternalQuestion(ix proto.Interaction) bool {
+	return ix.ToolName == "ask_user" && QuestionOwnerSource(ix) == "" && !ix.DecisionClass.Valid() && !OwnerAuthLinkQuestion(ix)
+}
+
 // QuestionOwnerSource reads decision rights at the ask_user source. The metadata is kept in ToolInput so asynchronous
 // questions retain it across manager restarts.
 func QuestionOwnerSource(ix proto.Interaction) string {

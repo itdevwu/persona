@@ -47,7 +47,7 @@ export default function TaskDeliverables({ todo: row, preview = false }: { todo:
     () => projectTasksDetailToolbar(publicPlacements, narrow ? "compact" : "regular"),
     [publicPlacements, narrow],
   );
-  const detail = useTodoDetail(row.id, row.manager);
+  const detail = useTodoDetail(row.id, row.manager, row.card_version);
   const todo = todoWithDetail(row, detail);
   const registered = registeredTaskArtifacts(todo);
   const complete = registered.some((a) => a.kind === "file") && registered.some((a) => a.kind === "image");

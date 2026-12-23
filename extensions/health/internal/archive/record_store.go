@@ -88,6 +88,23 @@ type sampleDTO struct {
 	DeletedAt        Time            `json:"deleted_at,omitempty"`
 	Reason           DeleteReason    `json:"reason,omitempty"`
 	Digest           string          `json:"digest,omitempty"`
+	// Migration evidence: original database references and content hash. They
+	// are omitted from ordinary uploads and never participate in the target
+	// content digest.
+	LegacySourceID   *int64 `json:"legacy_source_id,omitempty"`
+	LegacyDeviceID   *int64 `json:"legacy_device_id,omitempty"`
+	LegacyContentSHA []byte `json:"legacy_content_sha,omitempty"`
+	// LegacyTimes retains microsecond-precision source instants where the
+	// ordinary archive projection intentionally writes milliseconds.
+	LegacyTimes *legacySampleTimes `json:"legacy_times,omitempty"`
+}
+
+// legacySampleTimes uses time.Time's RFC3339Nano encoding, not archive Time.
+type legacySampleTimes struct {
+	Start    *time.Time `json:"start,omitempty"`
+	End      *time.Time `json:"end,omitempty"`
+	Received time.Time  `json:"received_at"`
+	Deleted  *time.Time `json:"deleted_at,omitempty"`
 }
 
 type fieldParts struct {
@@ -107,6 +124,14 @@ type progressDTO struct {
 	Stream     StreamStatus `json:"stream,omitempty"`
 	Progress   TypeProgress `json:"progress,omitempty"`
 	AnchorPart *fieldParts  `json:"anchor_part,omitempty"`
+	// LegacyTimes preserves exact source instants for migrated rows.
+	LegacyTimes *legacyProgressTimes `json:"legacy_times,omitempty"`
+}
+
+type legacyProgressTimes struct {
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	LastBatchAt *time.Time `json:"last_batch_at,omitempty"`
+	CompleteAt  *time.Time `json:"complete_at,omitempty"`
 }
 
 type sweepPrepDTO struct {
@@ -549,6 +574,12 @@ func (s *RecordStore) buildBatchBase(
 			dto.Revision = 1
 			if priorExists {
 				dto.Revision = prior.Revision + 1
+			}
+			// Fit only after the final revision is set: the revision digits
+			// themselves count against RecordValueBytes, and fitting at
+			// revision 0 could leave a near-limit record invalid at 9→10.
+			if err := fitSampleDTO(&dto, parts); err != nil {
+				return nil, err
 			}
 			for key, data := range refs {
 				base.refData[key] = data

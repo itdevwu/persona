@@ -1,6 +1,6 @@
 import { useRpgRoleIcons } from "../../../ui/RpgRoleIcon";
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { isOpenPipelineState, rolePipelineEffectiveState } from "../../assistant/role-pipeline-status";
+import { isOpenPipelineState, rolePipelineEffectiveState } from "../../assistant/role-pipeline-open";
 import type { AssistantView } from "../../../lib/extension-wire";
 import { summaryStatus } from "../../../lib/summary-card";
 import { LiveCard } from "../../../ui/AssistantCard";

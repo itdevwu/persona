@@ -20,7 +20,7 @@ vi.mock("../../lib/api", async (orig) => {
 import { t } from "../../i18n";
 import { applyFonts, fontPreference } from "../../ui/font-preference";
 import { BUILTIN_PERSONA, type PersonaInfo } from "../../lib/persona";
-import { ACCENT_PRESETS, applyLook, REPLY_HIGHLIGHT_KEY, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setReplyHighlight, setSurfaceStyle } from "../../ui/look";
+import { ACCENT_PRESETS, applyLook, REPLY_HIGHLIGHT_KEY, REPLY_HIGHLIGHTS, savedPersonaAccent, setAccentChoice, setGlassTranslucency, setPersonaAccent, setReplyHighlight, setSurfaceStyle } from "../../ui/look";
 import { TONES } from "../../ui/tone";
 import { choosePersona, refreshPersonas } from "../assistant/Persona";
 import { AgentIconStyleRows, AssistantTokenSpeedRow, ConversationTopicsBarRow, FontRows, NavRailSideRow, ReplyHighlightRow, SurfaceStyleRow, ThemeColorPicker, ToneRow, TurnLoadingStyleRows } from "./LookSettings";
@@ -265,21 +265,26 @@ describe("Reply highlighting", () => {
     applyLook();
   });
 
-  it("turns Auto on independently of the selected accent, updates the preview, and restores Off", () => {
-    const group = host.querySelector<HTMLElement>('[data-settings-row="reply-highlight"] [role="radiogroup"]')!;
-    const [off, auto] = group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
-    const after = host.querySelector('[data-reply-highlight-preview="after"]');
-    expect(off!.getAttribute("aria-checked")).toBe("true");
-    expect(after?.getAttribute("data-selected")).toBe("false");
-    act(() => auto!.click());
-    expect(auto!.getAttribute("aria-checked")).toBe("true");
-    expect(after?.getAttribute("data-selected")).toBe("true");
-    expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe("auto");
-    expect(localStorage.getItem("persona.accent")).toBe("coral");
-    expect(document.documentElement.dataset.accent).toBe("coral");
-    expect(document.documentElement.dataset.replyHighlight).toBe("auto");
-    act(() => off!.click());
-    expect(after?.getAttribute("data-selected")).toBe("false");
+  const cards = () => [...host.querySelectorAll<HTMLButtonElement>('[data-settings-row="reply-highlight"] [role="radio"]')];
+  const checked = () => cards().filter((card) => card.getAttribute("aria-checked") === "true").map((card) => card.getAttribute("aria-label"));
+
+  it("offers every palette as a card that shows its own colors", () => {
+    expect(cards().map((card) => card.getAttribute("aria-label"))).toEqual(REPLY_HIGHLIGHTS.map((v) => t(`ui-look.reply_highlight_${v}`)));
+    expect(cards().map((card) => card.querySelector<HTMLElement>("[data-reply-highlight-preview]")!.dataset.replyHighlight))
+      .toEqual(REPLY_HIGHLIGHTS.map((v) => (v === "off" ? undefined : v)));
+  });
+
+  it("applies the chosen palette at once, independently of the selected accent, and restores Off", () => {
+    expect(checked()).toEqual([t("ui-look.reply_highlight_off")]);
+    for (const [i, value] of REPLY_HIGHLIGHTS.entries()) {
+      act(() => cards()[i]!.click());
+      expect(checked()).toEqual([t(`ui-look.reply_highlight_${value}`)]);
+      expect(localStorage.getItem(REPLY_HIGHLIGHT_KEY)).toBe(value);
+      expect(document.documentElement.dataset.replyHighlight).toBe(value === "off" ? undefined : value);
+      expect(localStorage.getItem("persona.accent")).toBe("coral");
+      expect(document.documentElement.dataset.accent).toBe("coral");
+    }
+    act(() => cards()[0]!.click());
     expect(document.documentElement.dataset.replyHighlight).toBeUndefined();
   });
 });

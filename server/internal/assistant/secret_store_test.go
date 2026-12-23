@@ -55,7 +55,7 @@ func TestSecretStorageRequiresExplicitVouchedCardAndConsumesApproval(t *testing.
 			r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})
 			f := &storeFake{handoffSecretsFake: r.secrets}
 			r.s.SetExtensions(f)
-			if r.s.handoffSecrets() != f || (secretsHost{s: r.s}).Refs() != f {
+			if r.s.handoffSecrets() != f || r.s.refs != f {
 				t.Fatal("hand-off and storage lost the original extension provider")
 			}
 			target := wire.SecretStoreTarget{Operation: "create", Vault: "Dev", Title: "Test item", Category: "API_CREDENTIAL", Fields: []wire.SecretStoreField{{Name: "credential", Type: "CONCEALED"}}}
@@ -164,8 +164,8 @@ func TestSecretStorageCardDeclineReturnsDeclinedKind(t *testing.T) {
 	}
 }
 
-// A yes that reached the hand-off card around the hub, which no device vouched for, writes nothing: secretsHost's
-// HandoffApprover finds no claim, so the provider only described the target.
+// A yes that reached the hand-off card around the hub, which no device vouched for, writes nothing: the secret card
+// Host's HandoffApprover finds no claim, so the provider only described the target.
 func TestSecretStorageApprovalAroundTheHubWritesNothing(t *testing.T) {
 	r := newHandoffRig(t)
 	r.devs.fleetDevs.setSessions("box", []proto.Session{{MachineID: "box", SessionID: "writer", Title: "Write test"}})

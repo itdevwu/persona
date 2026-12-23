@@ -46,18 +46,18 @@ Apply the ladder before ordinary code review. Each newly introduced violation be
 even if the implementation compiles or a deterministic check passes. Name the violated rule and the smallest
 compliant correction. A defect in existing code is not itself a new finding unless this PR makes it worse.
 
-### Rung 1: external marketplace extension (default)
+### Rung 1: standalone extension under `extensions/<id>/` (default)
 
 Every new vertical business feature, single-channel/vendor integration, or independent business workflow
-belongs in an external package in the official marketplace, `nwverse/persona-extensions`. First check existing
+belongs in a standalone extension under top-level `extensions/<id>/`. First check existing
 extension points and granted scopes in `docs/extensions/capability-map.md`. Business rules, data, and vendor
 specifics stay in the extension. Repository tooling that governs Persona development is not a vertical product
 feature merely because it is a skill.
 
-If the main repository adds a vertical feature an external extension can deliver—whether as a new vertical
+If a PR adds a vertical feature to Core that a standalone extension can deliver—whether as a new vertical
 package under `server/internal/` or by smuggling vertical/single-channel/vendor logic, routes, tools, or
 feature toggles into existing Core packages or files—report P1 and explicitly recommend moving the business
-implementation to `nwverse/persona-extensions`. Bundling is not a shortcut around this first choice.
+implementation to top-level `extensions/<id>/`. Bundling is not a shortcut around this first choice.
 
 ### Rung 2: the thinnest domain-neutral Core seam plus external extension
 

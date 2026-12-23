@@ -73,7 +73,6 @@ type extLink struct {
 	relays               relayPools
 	webBundleOwnerProofs sync.Map // proof -> webBundleOwnerAdmission
 }
-
 type keptAnswer struct {
 	header http.Header
 	body   []byte
@@ -118,7 +117,6 @@ func init() {
 		}
 	})
 }
-
 func init() {
 	handleBusEvent(extwire.EventLooksGone, func(h *Hub, _ *busConn, params json.RawMessage) {
 		var g extwire.LooksGone
@@ -149,7 +147,6 @@ func (h *Hub) queueExtReportSave(r extwire.Report) {
 	h.ext.saveMu.Unlock()
 	go h.saveExtReports()
 }
-
 func (h *Hub) saveExtReports() {
 	defer h.nodeWorkers.Done()
 	for {
@@ -216,7 +213,6 @@ func (h *Hub) loadExtReport(ctx context.Context) {
 	}
 	h.errorReportsChanged()
 }
-
 func machineExtrasEqual(a, b map[string]extwire.MachineExtras) bool {
 	if len(a) != len(b) {
 		return false
@@ -230,7 +226,6 @@ func machineExtrasEqual(a, b map[string]extwire.MachineExtras) bool {
 	}
 	return true
 }
-
 func desktopEqual(a, b *proto.Desktop) bool {
 	if a == nil || b == nil {
 		return a == b
@@ -278,9 +273,6 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthTell) {
 		out = append(out, assistantwire.CapabilityHealthTell)
 	}
-	if h.defaultManagerNames(assistantwire.CapabilityQuickActions) {
-		out = append(out, assistantwire.CapabilityQuickActions)
-	}
 	if h.defaultManagerNames(assistantwire.CapabilityHealthStrength) {
 		out = append(out, assistantwire.CapabilityHealthStrength)
 	}
@@ -290,7 +282,7 @@ func (h *Hub) features() []string {
 	if h.defaultManagerNames(assistantwire.CapabilityHealthIntake) {
 		out = append(out, assistantwire.CapabilityHealthIntake)
 	}
-	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels} {
+	for _, capability := range []string{assistantwire.CapabilityAssistantSegments, assistantwire.CapabilityAssistantNewSegment, assistantwire.CapabilityAssistantDirectionClear, assistantwire.CapabilityAssistantTimelineV1, assistantwire.CapabilityExecutionPools, assistantwire.CapabilityFeatureChannels, assistantwire.CapabilityQuickActions} {
 		if h.defaultManagerNames(capability) {
 			out = append(out, capability)
 		}
@@ -361,7 +353,6 @@ func (h *Hub) features() []string {
 }
 
 const managerModulesMarker = "modules" // moduleswitch.Marker, without linking moduleswitch into the hub
-
 func isModuleFeature(f string) bool {
 	return f == managerModulesMarker || strings.HasPrefix(f, "module.")
 }
@@ -456,7 +447,6 @@ func (h *Hub) extrasOf(m *Machine) (*proto.Computer, *proto.Browser, *proto.IPho
 	}
 	return decodeExtra[proto.Computer](x.Computer), decodeExtra[proto.Browser](x.Browser), decodeExtra[proto.IPhone](x.IPhone)
 }
-
 func decodeExtra[T any](raw json.RawMessage) *T {
 	if len(raw) == 0 {
 		return nil
@@ -480,7 +470,6 @@ type managerBusCaller struct {
 func (c managerBusCaller) Call(ctx context.Context, method string, params, out any) error {
 	return c.call(ctx, c.id, method, params, out)
 }
-
 func (h *Hub) managerCaller(id string) managerBusCaller {
 	return managerBusCaller{id: id, call: h.callBus}
 }
@@ -494,7 +483,6 @@ func (h *Hub) extCall(ctx context.Context, method string, params, out any) error
 func (h *Hub) extCallTo(ctx context.Context, id, method string, params, out any) error {
 	return callExtensionManager(ctx, h.managerCaller(id), method, params, out)
 }
-
 func callExtensionManager(ctx context.Context, c buswire.Caller, method string, params, out any) error {
 	raw, err := json.Marshal(params)
 	if err != nil {
@@ -585,13 +573,29 @@ func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler 
 		named, namedErr := impliedManager(r)
 		var ownerID string
 		var api *extwire.APIPrefix
-		// Avoid the default-owner lookup for the many Hub routes no extension reports.
-		if named != "" || h.extPrefixOwner(seg, named, "") != "" {
+		recordingNative := false
+		if assistantwire.MigratableRecordingRoute(r.Method, path) {
+			// Recording has one native Manager owner. Never let another Manager's recording announcement capture it.
+			// A missing candidate announcement still flows through the common receipt/relay path below so body-ID
+			// idempotency is identical to the native route.
+			managerID, ok := h.owner(w, r, h.byRequest)
+			if !ok {
+				return
+			}
+			recordingNative = true
+			ownerID, api = h.extAPIOwner(seg, r.Method, path, managerID, "")
+		} else if named != "" || h.extPrefixOwner(seg, named, "") != "" {
 			def := ""
 			if named == "" {
 				def = h.defaultOwner(r.Context())
 			}
 			ownerID, api = h.extAPIOwner(seg, r.Method, path, named, def)
+		}
+		if api == nil && recordingNative {
+			// The native route owns body-ID receipt resolution and relay. Candidate mode's Manager-side handler still
+			// refuses the request when no verified candidate generation is available.
+			next.ServeHTTP(w, r)
+			return
 		}
 		if api == nil {
 			if id := h.componentOwner(seg); id != "" && !hubOwns(mux, seg) {
@@ -624,10 +628,12 @@ func (h *Hub) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler 
 			h.withBodyIDReceipt(meetingReceiptRoutes[route], relay)(w, withManager(r, ownerID))
 			return
 		}
-		for _, rc := range api.Receipts {
-			if rc.Matches(r.Method, "/"+under) {
-				h.withReplyReceipt(rc.Kind, relay)(w, r)
-				return
+		if api != nil {
+			for _, rc := range api.Receipts {
+				if rc.Matches(r.Method, "/"+under) {
+					h.withReplyReceipt(rc.Kind, relay)(w, r)
+					return
+				}
 			}
 		}
 		relay(w, r)
@@ -646,7 +652,6 @@ func hubOwns(mux *http.ServeMux, prefix string) bool {
 	ownedPrefixes.Store(prefix, owned)
 	return owned
 }
-
 func muxOwnsPrefix(mux *http.ServeMux, prefix string) bool {
 	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodDelete} {
 		for _, p := range []string{"/api/v1/" + prefix, "/api/v1/" + prefix + "/", "/api/v1/" + prefix + "/x", "/api/v1/" + prefix + "/x/y"} {
@@ -873,7 +878,6 @@ func (h *Hub) relayTo(w http.ResponseWriter, r *http.Request, admin bool, id str
 		h.ext.keptMu.Unlock()
 	}
 }
-
 func keptAnswerKey(r *http.Request, manager, platform string, caps extwire.UICapabilities) string {
 	key := r.URL.Path + "?" + r.URL.RawQuery
 	if manager != assistantwire.AssistantID {
@@ -945,12 +949,10 @@ func (k *keptRecorder) captureHeader(code int) {
 	k.header.Del("X-Request-Id")
 	k.header.Del(causaltrace.HeaderTraceID)
 }
-
 func (k *keptRecorder) WriteHeader(code int) {
 	k.captureHeader(code)
 	k.ResponseWriter.WriteHeader(code)
 }
-
 func (k *keptRecorder) Write(p []byte) (int, error) {
 	k.captureHeader(http.StatusOK)
 	if !k.over {
@@ -964,8 +966,7 @@ func (k *keptRecorder) Write(p []byte) (int, error) {
 }
 
 // Flush goes through http.ResponseController, as codeWriter.Flush does.
-func (k *keptRecorder) Flush() { _ = http.NewResponseController(k.ResponseWriter).Flush() }
-
+func (k *keptRecorder) Flush()                      { _ = http.NewResponseController(k.ResponseWriter).Flush() }
 func (k *keptRecorder) Unwrap() http.ResponseWriter { return k.ResponseWriter }
 
 // dialManager opens a relay stream manager id serves HTTP on (extwire.AcceptMethod).
@@ -1003,7 +1004,6 @@ type relayConn struct {
 
 // idle says whether c waits in its pool for a request.
 func (c *relayConn) idle() bool { return c.idleAt.Load() == c.uses.Load() }
-
 func (c *relayConn) Close() error {
 	err := c.Conn.Close()
 	c.once.Do(c.done)
@@ -1025,7 +1025,6 @@ func (h *Hub) pushPayloadAllowed(from string, payload map[string]any) error {
 	}
 	return nil
 }
-
 func localizedPayload(payloads map[string]map[string]any, lang i18n.Lang) map[string]any {
 	return pushburst.LocalizedPayload(payloads, lang)
 }
@@ -1113,7 +1112,6 @@ func managerCollapseID(manager, id string) string {
 	sum.Write([]byte(id))
 	return "ext:" + hex.EncodeToString(sum.Sum(nil)[:16])
 }
-
 func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCall) (json.RawMessage, bool, error) {
 	if p.AppID != extwire.AppHub {
 		return nil, false, nil
@@ -1206,7 +1204,6 @@ func (h *Hub) extAppCall(ctx context.Context, from string, p assistantwire.AppCa
 	raw, err := json.Marshal(out)
 	return raw, true, err
 }
-
 func isExtensionLoopbackAuthStartRequest(r *http.Request) bool {
 	if r == nil || r.Method != http.MethodPost {
 		return false

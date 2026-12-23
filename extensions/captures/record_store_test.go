@@ -19,12 +19,12 @@ import (
 type memoryRecordHub struct {
 	mu     sync.Mutex
 	seq    map[string]int64
-	rows   map[string]map[string]wire.Record
+	rows   map[string]map[string]wire.StorageRecord
 	reqSeq int
 }
 
 func newMemoryRecordHub() *memoryRecordHub {
-	return &memoryRecordHub{seq: map[string]int64{}, rows: map[string]map[string]wire.Record{}}
+	return &memoryRecordHub{seq: map[string]int64{}, rows: map[string]map[string]wire.StorageRecord{}}
 }
 
 func (h *memoryRecordHub) StorageRequest(context.Context) (wire.StorageRequestResult, error) {
@@ -53,7 +53,7 @@ func (h *memoryRecordHub) RecordsGet(_ context.Context, p wire.RecordsGetParams)
 func (h *memoryRecordHub) RecordsScan(_ context.Context, p wire.RecordsScanParams) (wire.RecordsScanResult, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	rows := make([]wire.Record, 0, len(h.rows[p.Collection]))
+	rows := make([]wire.StorageRecord, 0, len(h.rows[p.Collection]))
 	for _, row := range h.rows[p.Collection] {
 		rows = append(rows, row)
 	}
@@ -102,7 +102,7 @@ func (h *memoryRecordHub) RecordsCommit(_ context.Context, batch ext.RecordBatch
 		}
 		h.seq[op.Collection]++
 		if h.rows[op.Collection] == nil {
-			h.rows[op.Collection] = map[string]wire.Record{}
+			h.rows[op.Collection] = map[string]wire.StorageRecord{}
 		}
 		sortKey, data := "", ""
 		if op.SortKeyB64 != nil {
@@ -112,7 +112,7 @@ func (h *memoryRecordHub) RecordsCommit(_ context.Context, batch ext.RecordBatch
 			data = *op.DataB64
 		}
 		revision := strconv.FormatInt(h.seq[op.Collection], 10)
-		h.rows[op.Collection][op.Key] = wire.Record{
+		h.rows[op.Collection][op.Key] = wire.StorageRecord{
 			Key: op.Key, Revision: revision, Seq: revision, SortKeyB64: sortKey, DataB64: data,
 		}
 	}

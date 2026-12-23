@@ -22,11 +22,6 @@ func TestGoldenP1Context(t *testing.T) {
 	golden(t, "context.main", prompts.RenderAssistantContext(prompts.AssistantContext{Main: true, Owner: "Example user", Snapshot: "（快照）"}))
 }
 
-func TestGoldenP1SuperviseLeaderStuck(t *testing.T) {
-	golden(t, "supervise.leader_stuck", prompts.RenderSupervise(prompts.Supervise{LeaderStuck: true, Entries: []prompts.SuperviseEntry{{
-		ID: "todo_1", Title: "平板布局", Kind: sigLeaderStuck, Detail: "基建 · 卡住了，停着没做完：平板布局"}}}))
-}
-
 func TestGoldenP1BriefLeaders(t *testing.T) {
 	golden(t, "routine_facts.leaders", prompts.RenderBriefFacts(prompts.BriefFacts{Hours: 12, Leaders: []prompts.BriefLeader{
 		{Name: "Persona 产品", Open: 3, Waiting: 1, Stuck: 1, Reached: "侧栏分组上线并实测", Doing: "平板布局，卡在模拟器排队", NeedsYou: "确认平板要不要双栏"},

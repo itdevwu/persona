@@ -133,7 +133,7 @@ type assistantProc struct {
 	// stderrDone closes when its stderr ends (watchAssistantStderr has read all of it): what a failed start printed
 	// is complete only then. nil for Codex.
 	stderrDone chan struct{}
-	stdoutDone chan struct{} // closes when the Claude stdout reader reaches EOF
+	stdoutDone *nodekit.DoneOnce // closes when the Claude stdout reader reaches EOF; nil for an adopted runner's
 	// ready closes at its first JSON line on stdout (claude): it started. nil for Codex.
 	ready        chan struct{}
 	readyOnce    sync.Once
@@ -2705,8 +2705,8 @@ func (n *Node) readAssistant(p *assistantProc, r io.Reader) {
 			}
 		}
 	}
-	if p.stdoutDone != nil && sc.Err() == nil {
-		close(p.stdoutDone)
+	if sc.Err() == nil {
+		p.stdoutDone.Close() // once, however many readers reached an end (a test feeds a started process its lines)
 	}
 	stopUnreadAssistant(p.ownerOr(started).logger, p, short(p.id), sc.Err())
 }

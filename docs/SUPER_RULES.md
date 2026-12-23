@@ -68,8 +68,8 @@ only software developers (see Rule 4).
 6. **Extension-First and Minimal Core.**
 
    New vertical features, single-channel or single-vendor integrations, and independent business workflows default to
-   standalone external extensions (`extensions/<id>/`, distributed via `nwverse/persona-extensions`) rather than Persona
-   Core. Do not smuggle vertical capabilities into existing Core packages or files. Core retains only domain-neutral
+   standalone extensions under top-level `extensions/<id>/` rather than Persona Core. Do not smuggle vertical
+   capabilities into existing Core packages or files. Core retains only domain-neutral
    primitives; any new guarded stable public contract requires production evidence from at least two independent
    domains, and any non-test change to Core requires falsifiable justification reviewed under the Extension-First ladder.
 

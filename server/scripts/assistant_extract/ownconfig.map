@@ -37,14 +37,14 @@
 #   TestOwnConfigReadsWithTheSupervisionBatchBound joins them and pins that the forwarders pass the root's bound.
 # - The comments that named the root's ownconfig.go name the package
 #   (assistantwire/wire.go, hub/assistant_link.go, hub/settings_fleet_autonomy.go, hub/assistant_bus_test.go,
-#   autofresh_wire.go, kb_test.go, bus.go's ConfigFile and speakerTurnsImport lines and main.go's readOwnConfig line;
+#   the original autofresh shell, kb_test.go, bus.go's ConfigFile and speakerTurnsImport lines and main.go's readOwnConfig line;
 #   the live PRs on bus.go and main.go edit other hunks) or the wire file (gate_refresh.go).
 #
 # What stays in the root, and why: managerjson_wire.go (the forwarders and the alias); bus.go, which reads manager.json
 # as the manager starts and on each hello (setHello) and keeps the sections that last read; the five tests that go
 # through BusHub or the Service. The debt: the forwarders readOwnConfig and readCommandGatePolicy and the aliases
 # ownConfig and projectReviewConfig, until their callers (main.go, service.go and bus.go have live PRs;
-# north_star_weekly.go, autofresh_wire.go, gate_refresh.go and the root tests) name the package themselves; the
+# north_star_weekly.go, the original autofresh shell, gate_refresh.go and the root tests) name the package themselves; the
 # comments that still name ownconfig.go, by the file's name, which is still the package's: knowledge/kb.go's package
 # doc and Settings line and schedule/internal_autonomy.go's header (a comment-only edit would add those packages to
 # CI's selection), and autofresh.map and schedule.map, which record those moves as they were replayed.

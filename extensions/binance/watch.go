@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/nwverse/persona-extensions/pluginkit"
 )
 
 // watchState is what the watchers remember between rounds (memory only: a restart starts quietly again).
@@ -187,6 +189,17 @@ func (a *app) ownOrderRecently(mkt, symbol string, now time.Time) bool {
 // followOrders reads the status of the extension's open orders and tells fills and rejections.
 func (a *app) followOrders(ctx context.Context, now time.Time) {
 	for _, o := range a.ledger.snapshot().Placed {
+		if o.Algo {
+			if o.Status == "PENDING_SUBMIT" && now.Sub(o.At) < time.Minute {
+				continue
+			}
+			watching := o.Status == "NOT_FOUND" && now.Sub(o.At) < 10*time.Minute
+			if (!o.open() && !watching) || now.Sub(o.At) > 30*24*time.Hour {
+				continue
+			}
+			a.followAlgoOrder(ctx, o, now)
+			continue
+		}
 		if o.Status == "PENDING_SUBMIT" && now.Sub(o.At) < time.Minute {
 			continue
 		}
@@ -253,6 +266,78 @@ func (a *app) followOrders(ctx context.Context, now time.Time) {
 			a.raise(event{Thread: "order:" + o.key(), Kind: "order_rejected", Tier: "action", Push: "active", At: now, Title: title, Body: body})
 		}
 	}
+}
+
+func (a *app) followAlgoOrder(ctx context.Context, o placedOrder, now time.Time) {
+	lateObservation := o.Status == "NOT_FOUND" && now.Sub(o.At) < 10*time.Minute
+	if (!o.open() && !lateObservation) || now.Sub(o.At) > 30*24*time.Hour {
+		return
+	}
+	st, err := a.queryAlgoOrder(ctx, o.Symbol, o.AlgoID, o.ClientID)
+	if err != nil {
+		var ae *apiError
+		if errors.As(err, &ae) && ae.Code == -2013 {
+			if (o.Status == "UNKNOWN" || o.Status == "PENDING_SUBMIT") && now.Sub(o.At) > 2*time.Minute {
+				a.settleAlgoAbsent(o, now)
+			}
+			return
+		}
+		a.record(err)
+		return
+	}
+	if st.AlgoID <= 0 || st.Symbol != o.Symbol {
+		a.record(errors.New("Binance algorithm order response has no matching order"))
+		return
+	}
+	if st.AlgoStatus == o.Status && st.AlgoID == o.AlgoID {
+		return
+	}
+	lateFound := o.Status == "NOT_FOUND"
+	_ = a.ledger.update(func(s *ledgerState) error {
+		for i := range s.Placed {
+			p := &s.Placed[i]
+			if p.Algo && p.Symbol == o.Symbol && ((o.AlgoID > 0 && p.AlgoID == o.AlgoID) || (o.ClientID != "" && p.ClientID == o.ClientID)) {
+				p.AlgoID, p.Status, p.Executed = st.AlgoID, st.AlgoStatus, firstOf(st.ActualQty, p.Executed)
+			}
+		}
+		return nil
+	})
+	if lateFound {
+		title := fmt.Sprintf("%s %s 保护单已找到（状态 %s）", marketName(o.Market), o.Symbol, st.AlgoStatus)
+		body := fmt.Sprintf("算法单 #%d，类型 %s，触发价 %s，实际订单 %s。", st.AlgoID, st.OrderType, st.TriggerPrice, firstOf(st.ActualOrderID, "-"))
+		kind, tier, push := "order_filled", pluginkit.Tier("fyi"), "active"
+		if st.AlgoStatus == "CANCELED" || st.AlgoStatus == "EXPIRED" || st.AlgoStatus == "REJECTED" {
+			kind, tier = "order_rejected", pluginkit.Tier("action")
+		}
+		a.raise(event{Thread: "order:unknown:" + o.ClientID, Kind: kind, Tier: tier, Push: push, At: now, Title: title, Body: body})
+		return
+	}
+	if st.AlgoStatus == o.Status {
+		return
+	}
+	title := fmt.Sprintf("%s %s 保护单 %s", marketName(o.Market), o.Symbol, st.AlgoStatus)
+	body := fmt.Sprintf("算法单 #%d，类型 %s，触发价 %s，实际订单 %s。", st.AlgoID, st.OrderType, st.TriggerPrice, firstOf(st.ActualOrderID, "-"))
+	switch st.AlgoStatus {
+	case "TRIGGERED", "FINISHED":
+		a.raise(event{Thread: "order:" + o.key(), Kind: "order_filled", Tier: "fyi", Push: "active", At: now, Title: title, Body: body})
+	case "CANCELED", "EXPIRED", "REJECTED":
+		a.raise(event{Thread: "order:" + o.key(), Kind: "order_rejected", Tier: "action", Push: "active", At: now, Title: title, Body: body})
+	}
+}
+
+func (a *app) settleAlgoAbsent(o placedOrder, now time.Time) {
+	_ = a.ledger.update(func(s *ledgerState) error {
+		for i := range s.Placed {
+			p := &s.Placed[i]
+			if p.Algo && p.Symbol == o.Symbol && p.ClientID == o.ClientID && (p.Status == "UNKNOWN" || p.Status == "PENDING_SUBMIT") {
+				p.Status, p.At = "NOT_FOUND", now
+			}
+		}
+		return nil
+	})
+	a.raise(event{Thread: "order:unknown:" + o.ClientID, Kind: "order_rejected", Tier: "fyi", At: now,
+		Title: fmt.Sprintf("币安 %s %s 保护单确认没挂成", marketName(o.Market), o.Symbol),
+		Body:  "币安反复确认没有 client id " + o.ClientID + " 的保护单。"})
 }
 
 func (a *app) watchDeposits(ctx context.Context, now time.Time) {

@@ -40,18 +40,19 @@ type (
 )
 
 const (
-	FeishuText          = assistantwire.FeishuText
-	FeishuReact         = assistantwire.FeishuReact
-	FeishuUnreact       = assistantwire.FeishuUnreact
-	FeishuMessages      = assistantwire.FeishuMessages
-	FeishuResource      = assistantwire.FeishuResource
-	FeishuSave          = assistantwire.FeishuSave
-	FeishuUserName      = assistantwire.FeishuUserName
-	FeishuFromElsewhere = assistantwire.FeishuFromElsewhere
-	FeishuFromRead      = assistantwire.FeishuFromRead
-	InteractionsGet     = assistantwire.InteractionsGet
-	NotifyQuietGet      = assistantwire.NotifyQuietGet
-	CodeTryAgain        = assistantwire.CodeTryAgain
+	FeishuText             = assistantwire.FeishuText
+	FeishuReact            = assistantwire.FeishuReact
+	FeishuUnreact          = assistantwire.FeishuUnreact
+	FeishuMessages         = assistantwire.FeishuMessages
+	FeishuResource         = assistantwire.FeishuResource
+	FeishuSave             = assistantwire.FeishuSave
+	FeishuUserName         = assistantwire.FeishuUserName
+	FeishuFromElsewhere    = assistantwire.FeishuFromElsewhere
+	FeishuFromRead         = assistantwire.FeishuFromRead
+	FeishuFromGroupMention = assistantwire.FeishuFromGroupMention
+	InteractionsGet        = assistantwire.InteractionsGet
+	NotifyQuietGet         = assistantwire.NotifyQuietGet
+	CodeTryAgain           = assistantwire.CodeTryAgain
 )
 
 // The core's text helpers (internal/textfmt).

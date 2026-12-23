@@ -146,6 +146,7 @@ export function LauncherColumn({
     const titleText = [why ? `${named}: ${why}` : named, poolText].filter(Boolean).join(" · ");
     const chosen = side === p.id;
     const hideable = Boolean(onHide && canHide?.(p));
+    const signedOutDisabled = Boolean(p.notLoggedIn && !current);
     const button = (
       <button
         key={hideable ? undefined : p.id}
@@ -154,13 +155,20 @@ export function LauncherColumn({
         aria-pressed={chosen}
         aria-description={description}
         title={titleText}
-        disabled={frozen}
+        disabled={frozen || signedOutDisabled}
         onClick={() => onSide(p.id)}
         onMouseEnter={() => poolText && setInspectedId(p.id)}
         onMouseLeave={() => setInspectedId((was) => (was === p.id ? null : was))}
         onFocus={() => poolText && setInspectedId(p.id)}
         onBlur={() => setInspectedId((was) => (was === p.id ? null : was))}
-        className={cx(ENTRY, product ? "!gap-1 !pl-1.5 text-label" : "gap-1.5", chosen && "bg-hover-2 font-medium", why && !chosen && "text-ink-3", hideable && "flex-1 group-hover/side:pr-6 group-focus-within/side:pr-6 [@media(pointer:coarse)]:pr-6")}
+        className={cx(
+          ENTRY,
+          product ? "!gap-1 !pl-1.5 text-label" : "gap-1.5",
+          chosen && "bg-hover-2 font-medium",
+          why && !chosen && "text-ink-3",
+          p.notLoggedIn && "opacity-60",
+          hideable && "flex-1 group-hover/side:pr-6 group-focus-within/side:pr-6 [@media(pointer:coarse)]:pr-6",
+        )}
       >
         <ProviderMark engine={p.engine} label={p.engineLabel} direct={p.direct} size={16} />
         <span className="flex min-w-0 flex-1 items-center gap-1">
@@ -169,6 +177,11 @@ export function LauncherColumn({
           {product && accountCount != null && accountCount > 1 && <span className="rounded-full bg-inset px-1.5 text-submeta tabular-nums">{accountCount}</span>}
         </span>
         {current && <span aria-label={t("ui-modelpanel.current_launcher")} title={t("ui-modelpanel.current_launcher")} className="size-1.5 shrink-0 rounded-full bg-accent" />}
+        {p.notLoggedIn && (
+          <span data-launcher-not-logged-in="" className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 text-submeta text-ink-3">
+            {t("ui-modelpanel.not_logged_in")}
+          </span>
+        )}
         {quota && (
           <span
             title={poolText || t("ui-modelpanel.weekly_left", { label: quota.window.label, percent: quota.remaining })}
@@ -178,7 +191,7 @@ export function LauncherColumn({
             {quota.remaining}%
           </span>
         )}
-        {why && <Icon name="info" size={12} className="shrink-0 text-ink-3" />}
+        {why && !p.notLoggedIn && <Icon name="info" size={12} className="shrink-0 text-ink-3" />}
       </button>
     );
     if (!hideable) return button;
@@ -403,14 +416,19 @@ export function AxisColumn({ axis, title, options, selected, frozen, saved, save
             aria-disabled={o.disabled || undefined}
             aria-description={o.reason || undefined}
             title={o.reason ? `${o.label}: ${o.reason}` : undefined}
-            disabled={frozen}
+            disabled={frozen || Boolean(o.notLoggedIn)}
             onClick={() => !o.disabled && !chosen && onSelect(o.id)}
             className={cx(ENTRY, "flex-wrap aria-disabled:cursor-not-allowed", chosen && "bg-hover-2 font-medium", (o.disabled || o.muted) && "text-ink-3", o.disabled && "opacity-60")}
           >
             {axis === "runtime" && <ProviderMark engine={o.id} size={16} />}
             <span className="min-w-0 flex-1 truncate">{o.label}</span>
+            {o.notLoggedIn && (
+              <span data-launcher-not-logged-in="" className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 text-submeta text-ink-3">
+                {t("ui-modelpanel.not_logged_in")}
+              </span>
+            )}
             {chosen && <Icon name="check" size={13} stroke={2.5} className="shrink-0 text-ink" />}
-            {o.reason && <span data-panel-axis-reason className="w-full text-submeta leading-[1.35] break-words whitespace-normal text-ink-3">{o.reason}</span>}
+            {o.reason && !o.notLoggedIn && <span data-panel-axis-reason className="w-full text-submeta leading-[1.35] break-words whitespace-normal text-ink-3">{o.reason}</span>}
           </button>
         );
       })}
@@ -443,10 +461,10 @@ export function AxisChips({ axis, title, options, selected, frozen, onSelect }: 
               aria-pressed={chosen}
               aria-disabled={o.disabled || undefined}
               aria-description={o.reason || undefined}
-              disabled={frozen}
+              disabled={frozen || Boolean(o.notLoggedIn)}
               onClick={() => !o.disabled && !chosen && onSelect(o.id)}
               className={cx(
-                "flex min-h-8 max-w-full min-w-0 items-center gap-1.5 rounded-control border px-2.5 text-label whitespace-nowrap transition-colors duration-150 aria-disabled:cursor-not-allowed [@media(pointer:coarse)]:min-h-11",
+                "flex min-h-8 max-w-full min-w-0 items-center gap-1.5 rounded-control border px-2.5 text-label whitespace-nowrap transition-colors duration-150 aria-disabled:cursor-not-allowed disabled:cursor-not-allowed [@media(pointer:coarse)]:min-h-11",
                 chosen ? "border-accent bg-hover-2 font-medium text-ink" : "border-line text-ink-2",
                 o.disabled && "opacity-50",
                 o.muted && !chosen && "text-ink-3",
@@ -454,6 +472,11 @@ export function AxisChips({ axis, title, options, selected, frozen, onSelect }: 
             >
               {axis === "runtime" && <ProviderMark engine={o.id} size={14} />}
               <span className="min-w-0 truncate">{o.label}</span>
+              {o.notLoggedIn && (
+                <span data-launcher-not-logged-in="" className="shrink-0 rounded-full bg-inset px-1.5 py-0.5 text-submeta text-ink-3">
+                  {t("ui-modelpanel.not_logged_in")}
+                </span>
+              )}
             </button>
           );
         })}

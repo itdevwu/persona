@@ -28,7 +28,8 @@ type Runtime interface {
 }
 
 // Host is what the page routines take from the rest of the assistant: shared platform ports, the schedule and views,
-// and narrowed answers about the caller and its current run. The root's pageroutine_wire.go implements it.
+// and narrowed answers about the caller and its current run. The root's origins.go supplies the narrow ports;
+// kernel/assembly implements the Host.
 type Host interface {
 	platform.Base
 	platform.SessionLookup

@@ -696,6 +696,9 @@ type MachineReadiness struct {
 	// Channels are the channels it may use: its runtimes' own sign-ins and shell launchers, and the managed channels
 	// whose scope takes it.
 	Channels []string `json:"channels,omitempty"`
+	// NotLoggedInChannels lists native channels on this computer whose local sign-in is currently missing.
+	// Omitted when none are known to be signed out or on older hubs.
+	NotLoggedInChannels []string `json:"not_logged_in_channels,omitempty"`
 }
 
 // CombinationLevel is how the hub judges a combination.

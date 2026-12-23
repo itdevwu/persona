@@ -342,7 +342,9 @@ func (s *Service) fallbackGoneCardReviewerCurrentOutcome(ctx context.Context, ma
 			// Close off the relay lock: resolution takes fleet/store locks and must not nest under r.mu.
 			b.mu.Unlock()
 			relayUnlocked = true
-			_ = s.resolveRememberedOccurrence(ix, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"})
+			if !cardpolicy.InternalQuestion(ix) || !s.holdUnroutedInternalAgentCard(ix, "reviewer_self") {
+				_ = s.resolveRememberedOccurrence(ix, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"})
+			}
 			return goneFallbackOutcome{terminal: true}
 		}
 		return goneFallbackOutcome{}
@@ -875,13 +877,8 @@ func (s *Service) closeUnavailableInternalReviewer(ix proto.Interaction, src, to
 	default:
 		return false
 	}
-	if src == cardAgentQuestion && ix.ToolName != "ask_user" {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if !s.internalAgentReviewExpected(ctx, ix) {
-			return false
-		}
-		return s.holdUnroutedInternalAgentCard(ix, reason)
+	if src == cardAgentQuestion || src == cardAskUser {
+		return s.holdUnroutedInternalAgentCard(ix, reason) // false without an Assistant install: an Agent's question is then the owner's
 	}
 	s.workEvent(ix.MachineID, ix.SessionID, "ask_internal_unavailable", map[string]any{"id": ix.ID, "source": src, "reason": reason})
 	_ = s.resolveRemembered(ix.ID, proto.Resolution{Dismiss: true, Reason: "internal_reviewer_unavailable"}, false)
@@ -909,7 +906,7 @@ func (s *Service) unroutedInternalAgentCard(ix proto.Interaction) bool {
 	}
 	source := s.inputCardSource(ix, false)
 	switch source {
-	case cardAgentPermission, cardAgentQuestion, cardDeviceControl:
+	case cardAgentPermission, cardAgentQuestion, cardDeviceControl, cardAskUser:
 		return s.internalCard(ix)
 	case cardAgentPlan:
 		return !secretOrForm(ix) && !ix.Private && !ix.OutwardWrite && !ix.DecisionClass.Valid() && !ix.OwnerProposal && ix.ApprovalBatchID == "" && userApproval(ix) == ""

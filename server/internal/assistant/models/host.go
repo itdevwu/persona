@@ -175,6 +175,7 @@ type Component struct {
 	discoveredAllowAll bool
 	execChannels       execChannelBook
 	health             healthBook
+	nativeAuth         nativeAuthBook
 	lastGood           lastGoodBook
 	modelPicks         ModelPickBook
 	follow             followBook  // conversations Switch all models made follow the defaults (models_switch_follow_book.go)

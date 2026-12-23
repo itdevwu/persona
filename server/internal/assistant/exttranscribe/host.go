@@ -16,8 +16,8 @@ import (
 )
 
 // Host is what the transcription takes from the rest of the assistant: the platform's base, and what it asks of the
-// other parts in its own words (docs/server/architecture.md "The assistant root package"). The root's
-// exttranscribe_wire.go implements it.
+// other parts in its own words (docs/server/architecture.md "The assistant root package"). kernel/assembly implements
+// it with the root's narrow callbacks.
 type Host interface {
 	platform.Base
 

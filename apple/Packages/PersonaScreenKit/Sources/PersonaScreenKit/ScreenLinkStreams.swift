@@ -45,34 +45,81 @@ enum OpenedStream: Sendable {
     case channel(ScreenLinkChannelEnd)
 }
 
+/// Owns the handoff from the relay opening to its channel taking over teardown.
+private final class StreamState: @unchecked Sendable {
+    enum Close { case relay, channel(ScreenLinkChannelEnd) }
+
+    private let lock = NSLock()
+    private var channel: ScreenLinkChannelEnd?
+    private var firstTaken = false
+    private var closed = false
+
+    func takeFirst() -> Bool {
+        lock.withLock {
+            defer { firstTaken = true }
+            return !firstTaken
+        }
+    }
+
+    func attached(_ end: ScreenLinkChannelEnd) {
+        let closeNow = lock.withLock {
+            guard !closed else { return true }
+            channel = end
+            return false
+        }
+        if closeNow { end.close() }
+    }
+
+    func close() -> Close? {
+        lock.withLock {
+            guard !closed else { return nil }
+            closed = true
+            defer { channel = nil }
+            if let channel { return .channel(channel) }
+            return .relay
+        }
+    }
+}
+
 /// The RFB stream of a live screen: a session's RFB channel when the hub selected the subprotocol (`onSession` hears
 /// of the session), else the relay's own bytes.
 public final class ScreenLinkRFBStream: ScreenLinkByteStream, @unchecked Sendable {
     private let socket: ScreenLinkSocket
     private let opened: Task<OpenedStream, Error>
-    private let lock = NSLock()
-    private var firstTaken = false
+    private let state: StreamState
 
+    /// `onRaw` runs once when opening falls back to raw bytes or fails before creating a session.
     public init(socket: ScreenLinkSocket, now: @escaping @Sendable () -> Double = ScreenLinkSession.monotonic,
+                onRaw: @escaping @Sendable () -> Void = {},
                 onSession: @escaping @Sendable (ScreenLinkSession) -> Void) {
         self.socket = socket
+        let state = StreamState()
+        self.state = state
         opened = Task {
-            let first = try await socket.receive()
-            guard socket.subprotocol == ScreenLinkWire.subprotocol else { return .raw(socket, first: first) }
+            let first: Data
+            do {
+                first = try await socket.receive()
+                try Task.checkCancellation()
+            } catch {
+                onRaw()
+                throw error
+            }
+            guard socket.subprotocol == ScreenLinkWire.subprotocol else {
+                onRaw()
+                return .raw(socket, first: first)
+            }
             let s = ScreenLinkSession(rfbRelay: socket, first: first, now: now)
+            let end = s.rfb()
+            state.attached(end)
             onSession(s)
-            return .channel(s.rfb())
+            return .channel(end)
         }
     }
 
     public func receive() async throws -> Data {
         switch try await opened.value {
         case let .raw(sock, first):
-            let takeFirst: Bool = lock.withLock {
-                defer { firstTaken = true }
-                return !firstTaken && !first.isEmpty
-            }
-            return takeFirst ? first : try await sock.receive()
+            return state.takeFirst() && !first.isEmpty ? first : try await sock.receive()
         case let .channel(end):
             return try await end.receive()
         }
@@ -86,9 +133,11 @@ public final class ScreenLinkRFBStream: ScreenLinkByteStream, @unchecked Sendabl
     }
 
     public func close() {
-        opened.cancel()
-        socket.close()
-        Task { [opened] in if case let .channel(end)? = try? await opened.value { end.close() } }
+        switch state.close() {
+        case .channel(let end): end.close() // Ends the session and all of its links.
+        case .relay: opened.cancel(); socket.close()
+        case nil: break
+        }
     }
 }
 
@@ -97,26 +146,28 @@ public final class ScreenLinkRFBStream: ScreenLinkByteStream, @unchecked Sendabl
 public final class ScreenLinkVideoStream: ScreenLinkByteStream, @unchecked Sendable {
     private let socket: ScreenLinkSocket
     private let opened: Task<OpenedStream, Error>
-    private let lock = NSLock()
-    private var firstTaken = false
+    private let state: StreamState
 
     public init(socket: ScreenLinkSocket, session: ScreenLinkSession?) {
         self.socket = socket
+        let state = StreamState()
+        self.state = state
         opened = Task {
             let first = try await socket.receive()
-            guard socket.subprotocol == ScreenLinkWire.subprotocol, let session else { return .raw(socket, first: first) }
-            return .channel(try await session.attachVideo(socket, first: first))
+            guard socket.subprotocol == ScreenLinkWire.subprotocol, let session else {
+                try Task.checkCancellation()
+                return .raw(socket, first: first)
+            }
+            let end = try await session.attachVideo(socket, first: first)
+            state.attached(end)
+            return .channel(end)
         }
     }
 
     public func receive() async throws -> Data {
         switch try await opened.value {
         case let .raw(sock, first):
-            let takeFirst: Bool = lock.withLock {
-                defer { firstTaken = true }
-                return !firstTaken && !first.isEmpty
-            }
-            return takeFirst ? first : try await sock.receive()
+            return state.takeFirst() && !first.isEmpty ? first : try await sock.receive()
         case let .channel(end):
             return try await end.receive()
         }
@@ -130,9 +181,11 @@ public final class ScreenLinkVideoStream: ScreenLinkByteStream, @unchecked Senda
     }
 
     public func close() {
-        opened.cancel()
-        socket.close()
-        Task { [opened] in if case let .channel(end)? = try? await opened.value { end.close() } }
+        switch state.close() {
+        case .channel(let end): end.close() // The session sends the channel close before retiring its relay.
+        case .relay: opened.cancel(); socket.close()
+        case nil: break
+        }
     }
 }
 

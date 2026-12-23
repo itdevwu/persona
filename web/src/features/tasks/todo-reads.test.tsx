@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Todo } from "../../lib/todos";
 
 vi.hoisted(() => {
@@ -23,6 +23,7 @@ import { getState, refreshTodos, reset, todosPushed } from "../../lib/store";
 import { HandoverDialog } from "./HandoverDialog";
 import { todoWithDetail, useTodoDetail, useTodoSearchNotes } from "./todo-reads";
 import { checklist, reportText } from "../../lib/supervision-more";
+import { todoReadsChanged } from "../../lib/todo-read-changes";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -423,3 +424,62 @@ it("fetches already loaded older rows outside the bounded search window from the
   const [request] = getCalls("/api/v1/todos/older");
   expect(new Headers(request[1]?.headers).get("X-Persona-Manager")).toBe(old.manager);
 });
+
+describe("a card's detail (#39368)", () => {
+  const reads = () => vi.mocked(fetch).mock.calls.filter(([url]) => url === detailURL).length;
+  function Card({ todo }: { todo: Todo }) {
+    const detail = useTodoDetail(todo.id, todo.manager, todo.card_version);
+    return <p data-card>{todoWithDetail(todo, detail).supervision?.reviews?.at(-1)?.checks?.[0]?.evidence ?? "cut"}</p>;
+  }
+  function Page() {
+    useTodoDetail(projected.id, projected.manager);
+    return null;
+  }
+  const pushed = (change?: "detail") => act(async () => { todoReadsChanged(change); });
+  const text = () => host.querySelector("[data-card]")?.textContent;
+
+  it("is read once, and again only when the card's version moves", async () => {
+    await show(<Card todo={{ ...row, card_version: "v1" }} />);
+    expect(reads()).toBe(1);
+    expect(text()).toBe("Opened on a clean system");
+    await pushed();
+    await pushed("detail");
+    await show(<Card todo={{ ...row, card_version: "v1" }} />);
+    expect(reads()).toBe(1);
+
+    full = { ...full, supervision: { ...full.supervision!, reviews: [{ at, verdict: "rework", checks: [{ criterion: "Installer opens", met: true, evidence: "Opened again" }] }] } };
+    await show(<Card todo={{ ...row, card_version: "v2" }} />);
+    expect(reads()).toBe(2);
+    expect(text()).toBe("Opened again");
+    await pushed();
+    expect(reads()).toBe(2);
+  });
+
+  it("is read on the owner's own write, and on every push while a page of the task is open beside it", async () => {
+    const card = <Card todo={{ ...row, card_version: "v1" }} />;
+    await show(card);
+    await act(async () => { todoReadsChanged({ id: projected.id, manager: projected.manager }); });
+    expect(reads()).toBe(2);
+    await show(<>{card}<Page /></>);
+    await pushed();
+    expect(reads()).toBe(3);
+    await show(card);
+    await pushed();
+    expect(reads()).toBe(3);
+  });
+
+  it("from an older hub names no version and is read on every push", async () => {
+    await show(<Card todo={row} />);
+    await pushed();
+    expect(reads()).toBe(2);
+  });
+
+  it("shows the list's newer row until the moved version is read", async () => {
+    await show(<Card todo={{ ...row, card_version: "v1" }} />);
+    const settled = { data: { ...full, card_version: "v1" }, loading: false };
+    const listed = { ...row, card_version: "v2", decision_later: { round_at: at, later_until: at, receipt: "later_1" } } as Todo;
+    expect(todoWithDetail(listed, settled).decision_later?.receipt).toBe("later_1");
+    expect(todoWithDetail({ ...listed, card_version: "v1" }, settled)).toBe(settled.data);
+  });
+});
+

@@ -234,8 +234,11 @@ func TestPhoneNotifyDoesNotRecordFailures(t *testing.T) {
 			if !res.IsError {
 				t.Fatalf("expected error result, got %+v", res)
 			}
-			if calls := f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); len(calls) != 1 {
-				t.Fatalf("phone calls = %d, want 1 (call must reach AppPhone before failing)", len(calls))
+			if again := s.mcpCall(ctx, "server", "chat-1", "phone_notify", json.RawMessage(`{"title":"Alert","body":"Again","owner_quote":"Notify me when the alert fires"}`), tc.assistant); !again.IsError {
+				t.Fatalf("the failed call used the owner's request up: %+v", again)
+			}
+			if calls := f.appParams(assistantwire.AppPhone, assistantwire.PhoneCall); len(calls) != 2 {
+				t.Fatalf("phone calls = %d, want 2 (each call must reach AppPhone before failing)", len(calls))
 			}
 			s.waitWorkEvents()
 

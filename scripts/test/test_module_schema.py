@@ -27,6 +27,8 @@ INVALID = {
     "api zero": {"id": "briefing", "api": 0, "origin": "builtin"},
     "unknown field": {"id": "briefing", "api": 1, "origin": "builtin", "routes": []},
     "repeated setting": {"id": "briefing", "api": 1, "origin": "builtin", "settings": ["a", "a"]},
+    "repeated record collection": {"id": "briefing", "api": 1, "origin": "builtin", "record_collections": ["entries", "entries"]},
+    "invalid record collection": {"id": "briefing", "api": 1, "origin": "builtin", "record_collections": ["Entries"]},
     "empty name": {"id": "briefing", "api": 1, "origin": "builtin", "mcp_tools": [""]},
     "bad need": {"id": "briefing", "api": 1, "origin": "builtin", "needs": ["Voice"]},
     "feature without module prefix": {"id": "briefing", "api": 1, "origin": "builtin", "feature": "briefing"},

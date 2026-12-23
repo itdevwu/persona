@@ -687,7 +687,7 @@ func (c *Component) MachineLauncherRoutes() {
 		if purpose == "assistant" {
 			healthKeep = "" // Assistant keeps failed defaults visible in unavailable, never as pickable launchers.
 		}
-		shown, left := c.WithHealth(ctx, mid, list, healthKeep)
+		shown, left := c.WithHealthForPurpose(ctx, d, purpose, list, healthKeep, refresh)
 		if (purpose == "" || purpose == "agent.new") && host == "" {
 			// a default a sign-in check found signed out here is left out above: what a start that keeps the default
 			// runs instead (#24277), the person seeing it before they start
@@ -742,7 +742,7 @@ func (c *Component) MachineLauncherRoutes() {
 				out["tiers"], out["tiers_profile"] = tiers, map[string]string{"id": p.ID, "name": p.Name}
 			}
 		}
-		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == PurposeSupervise || purpose == PurposeAgent {
+		if purpose == "" || purpose == "agent.new" || purpose == "assistant" || purpose == "task" || purpose == PurposeSupervise || purpose == PurposeAgent {
 			// The launchers whose latest check failed, and the providers left out here for their
 			// own-service rule (#8109), as the main chat's has them: listed off, with why
 			lang := c.host.RequestLang(r)

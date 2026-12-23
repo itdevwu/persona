@@ -1796,9 +1796,23 @@ func (p *Proc) note(format string, args ...any) {
 
 // run tells the Observer about a run.
 func (p *Proc) run(event, detail string) {
-	if p.spec.Observe != nil {
-		p.spec.Observe.Run(event, detail)
+	if p.spec.Observe == nil {
+		return
 	}
+	p.mu.Lock()
+	generation := p.generation
+	if event == RunStart && !p.ready {
+		// A child's start event precedes initialization and the generation increment; name the run that is starting.
+		generation++
+	}
+	p.mu.Unlock()
+	if observer, ok := p.spec.Observe.(interface {
+		RunGeneration(event, detail string, generation uint64)
+	}); ok {
+		observer.RunGeneration(event, detail, generation)
+		return
+	}
+	p.spec.Observe.Run(event, detail)
 }
 
 const (

@@ -6,7 +6,7 @@ import { onDefaultManager, onManagerChoice, shownManager } from "./manager-choic
 import { liveAssistantProfile } from "./store";
 import type { AssistantInfo, ConversationGroup } from "./types";
 
-interface GroupWriteScope {
+export interface GroupWriteScope {
   readonly manager: string;
   readonly owner: string;
   readonly token: string;
@@ -38,6 +38,19 @@ export function groupProfileCurrent(profile: AssistantInfo | null | undefined): 
   return !!profile && groupsSupported(profile) && profile.manager === shownManager() && liveAssistantProfile(credentialOwner()) === profile;
 }
 
+/** Why the groups cannot be changed at this moment, for the menu and the drag to say:
+ *  `saving` the last change is still on its way; `loading` this page has no profile of its own login and assistant yet (a
+ *  saved copy, or the list of assistants not read); `changed` the groups or the login moved on since the gesture began;
+ *  `task` a scheduled task's chat is in no group. */
+export type GroupHold = "saving" | "loading" | "changed" | "task";
+
+export function groupHold(profile: AssistantInfo | null | undefined): GroupHold | undefined {
+  if (!groupProfileCurrent(profile)) return "loading";
+  if (groupPreview(profile).profile) return "saving";
+}
+
+export const groupScope = (): GroupWriteScope => ({ manager: shownManager(), owner: credentialOwner(), token: getToken(), generation });
+
 /** Check again immediately before dispatch (including a lazy import or a retry). Previews never enter this comparison. */
 export function groupWriteCurrent({ scope, profile, settingsRevision, expected }: GroupWriteContext): boolean {
   const current = liveAssistantProfile(scope.owner);
@@ -49,7 +62,7 @@ export function groupWriteCurrent({ scope, profile, settingsRevision, expected }
 export function captureGroupWrite(
   profile: AssistantInfo | null | undefined,
   expected: readonly ConversationGroup[],
-  scope: GroupWriteScope = { manager: shownManager(), owner: credentialOwner(), token: getToken(), generation },
+  scope: GroupWriteScope = groupScope(),
 ): GroupWriteContext | undefined {
   if (!profile || groupPreview(profile).profile) return;
   const action = { scope, profile, expected: expected.map(({ tag, color }) => ({ tag, color })), settingsRevision: profile.settings_revision, opId: uuid() };

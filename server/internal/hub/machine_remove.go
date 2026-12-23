@@ -21,42 +21,35 @@ import (
 // that have the computer remove it first, its credentials are revoked, then its entry goes (hub.json: after a restart).
 const featureMachineRemove = "machine_remove"
 
-// mayRemoveMachine: whether a computer may be removed by p's request (a signed-in full device, not a pairing stand-in,
-// or the master token), matching confirm / reject / rename.
-func mayRemoveMachine(p principal) bool { return mayTrust(p) }
-
-// serveMachineRemove removes r's computer for actor via ("admin" | "device"), and answers what waits for a restart.
-func (h *Hub) serveMachineRemove(w http.ResponseWriter, r *http.Request, actor, via string) {
-	members, err := machineremove.Remove(r.Context(), removePort{h}, r.PathValue("id"), actor, via)
-	if err != nil {
-		writeAddMachineErr(w, err)
-		return
+// machineRemoveDeps adapts the hub's principal, removal port, restart summary and revoke book to the component's
+// device route. It carries no route literals; http.go mounts machineremove.RegisterDeviceRoutes directly.
+func (h *Hub) machineRemoveDeps() machineremove.DeviceDeps {
+	return machineremove.DeviceDeps{
+		Actor: func(r *http.Request) (string, bool) {
+			p := principalOf(r.Context())
+			if !mayTrust(p) {
+				return "", false
+			}
+			return trustActor(p), true
+		},
+		Remove: func(ctx context.Context, id, actor, via string) ([]string, error) {
+			return machineremove.Remove(ctx, removePort{h}, id, actor, via)
+		},
+		WriteRemoveError: writeAddMachineErr,
+		PendingRestart: func(r *http.Request) machineremove.Restart {
+			v := h.pendingRestart(h.requestLang(r))
+			return machineremove.Restart{Required: v.Required, Reasons: v.Reasons}
+		},
+		Revoke: func(w http.ResponseWriter, r *http.Request, actor string) {
+			httpauth.ServeMachineRevoke(w, r, h.machineRevokeDeps(), actor, "device")
+		},
 	}
-	out := map[string]any{"ok": true, "restart": h.pendingRestart(h.requestLang(r))}
-	if len(members) > 0 {
-		out["member_restart"] = members
-	}
-	writeJSON(w, out)
 }
 
-// machineRemoveRoutes: a signed-in full device removes or revokes a computer (the apps' machine details).
-func (h *Hub) machineRemoveRoutes(api *http.ServeMux) {
-	api.HandleFunc("DELETE /api/v1/machines/{id}", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		if !mayRemoveMachine(p) {
-			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_remove.forbidden"))
-			return
-		}
-		h.serveMachineRemove(w, r, trustActor(p), "device")
-	})
-	api.HandleFunc("POST /api/v1/machines/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
-		p := principalOf(r.Context())
-		if !mayRemoveMachine(p) {
-			writeErrCode(w, http.StatusForbidden, "forbidden", i18n.Err("hub-machine_remove.forbidden"))
-			return
-		}
-		httpauth.ServeMachineRevoke(w, r, h.machineRevokeDeps(), trustActor(p), "device")
-	})
+// serveMachineRemove is the administrator mux's removal entry (admin.go): the admin component owns its route and
+// calls this with its actor and "admin" via. The response envelope and error mapping live in machineremove.
+func (h *Hub) serveMachineRemove(w http.ResponseWriter, r *http.Request, actor, via string) {
+	machineremove.ServeRemove(w, r, h.machineRemoveDeps(), actor, via)
 }
 
 func (h *Hub) machineRevokeDeps() httpauth.MachineRevokeDeps {

@@ -2,11 +2,11 @@
   "manifest_version": 1,
   "id": "binance",
   "name": "币安",
-  "version": "0.1.5",
+  "version": "0.1.7",
   "icon": "assets/icon.png",
-  "description": "查询币安现货、资金、理财、U 本位和币本位合约的余额、持仓、挂单和成交；默认在手机逐单确认后对白名单里的币对下限价或市价单、撤单，也支持纸面模拟盘以及默认关闭的免确认上限、U 本位调杠杆、同账户现货与 U 本位 USDT 划转和允许额外 Key 权限选项。没有提现、对外转账、借贷、修改保证金模式、条件单及批量单接口。API Key 须有读取和交易权限并绑定受信 IP。",
+  "description": "查询币安现货、资金、理财、U 本位和币本位合约的余额、持仓、挂单和成交；默认在手机逐单确认后对白名单里的币对下限价或市价单、撤单，也支持默认关闭的 U 本位交易所保护单、纸面模拟盘、免确认上限、U 本位调杠杆、同账户现货与 U 本位 USDT 划转和允许额外 Key 权限选项。保护单仅能为已有持仓挂 STOP_MARKET 或 TAKE_PROFIT_MARKET，使用独立算法单接口。没有提现、对外转账、借贷、修改保证金模式、批量单及一键全撤接口。API Key 须有读取和交易权限并绑定受信 IP。",
   "publisher": "nwverse",
-  "homepage": "https://github.com/nwverse/persona-extensions/blob/main/extensions/binance/README.md",
+  "homepage": "https://github.com/nwverse/persona/blob/main/extensions/binance/README.md",
   "tags": [
     "Binance",
     "币安",
@@ -49,6 +49,7 @@
           "binance_positions",
           "binance_open_orders",
           "binance_order",
+          "binance_usdm_protection_orders",
           "binance_price",
           "binance_trades",
           "binance_income",
@@ -127,6 +128,12 @@
         "type": "boolean",
         "title": "允许交易写操作",
         "description": "实盘和纸面盘共用的总开关。关闭时所有下单、撤单、调杠杆和划转均拒绝，查询照常。",
+        "default": false
+      },
+      "allow_protection_orders": {
+        "type": "boolean",
+        "title": "允许 U 本位交易所保护单",
+        "description": "默认关闭。开启后提供 binance_usdm_protection_order 和 binance_usdm_protection_cancel，可对已有持仓挂 STOP_MARKET / TAKE_PROFIT_MARKET，触发价固定按标记价，priceProtect 默认关闭以避免标记价与最新成交价偏差时抑制紧急触发。单向持仓必须给不超过持仓的 quantity 并发送 reduceOnly；双向持仓只接受 close_position=true 的全仓保护单。仍受交易总开关、U 本位市场、币对白名单和确认策略约束，不占用每日开仓额度与笔数。开启 guarded-auto-confirm-v1 且 auto_confirm_max_usdt 大于 0 时，白名单内且保护仓位按最新标记价的名义金额不超过上限的挂单和经核实的保护单撤单可免确认，执行时会重新核对。仓位手动平掉后保护单可能残留，需用 binance_usdm_protection_orders 查询并撤销。",
         "default": false
       },
       "allow_leverage_change": {

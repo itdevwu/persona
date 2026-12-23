@@ -40,7 +40,7 @@ uses Persona. Registered app identities (bundle IDs, App Groups, keychain groups
   commit or push to `main` directly, and do not merge directly around `ma-merge` (emergency bypasses are reserved for explicitly
   authorized maintainers). Complete flow: `docs/operations/development-workflow.md`.
 - **Extension-first default (triage before code)**: new vertical business features ship first to top-level `extensions/<id>/`
-  (published to `github:nwverse/persona-extensions`). If a point is missing, Core adds only the thinnest generic or explicitly experimental
+  in this repository. If a point is missing, Core adds only the thinnest generic or explicitly experimental
   hook; never add a vertical package under `server/internal/` or smuggle vertical features into existing Core files. Bundling
   `server/extensions/<id>` and Core changes are last-resort tiers; see [Extension admission](docs/extensions/extensions.md#extension-admission).
 - **Persona Core is controlled**: any non-test PR touching `schema/core-paths.txt` tier `core` carries the `core-change`

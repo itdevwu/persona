@@ -26,8 +26,7 @@ import (
 
 func nodePolicyRequest(t *testing.T, u *updater, method, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	mux := http.NewServeMux()
-	u.routes(mux)
+	mux := updateTestMux(u)
 	path := "/api/v1/hub/update"
 	if method == http.MethodPut {
 		path += "/settings"

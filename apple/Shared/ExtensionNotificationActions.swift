@@ -31,7 +31,7 @@ nonisolated enum ExtensionNotificationActions {
     private static func validShortcut(_ value: String) -> Bool {
         let allowed = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyz0123456789_-")
         return (1...32).contains(value.utf8.count)
-            && value.first?.isLowercase == true
+            && value.utf8.first.map { (97...122).contains($0) || (48...57).contains($0) } == true
             && value.unicodeScalars.allSatisfy(allowed.contains)
     }
 

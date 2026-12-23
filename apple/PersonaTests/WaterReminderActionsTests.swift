@@ -7,6 +7,17 @@ import UserNotifications
 struct WaterReminderActionsTests {
     private let path = "/api/v1/assistant/health/water/reminder"
 
+    private func surfaceFixture() throws -> (URL, ExtensionSurfaceStore, ExtensionSurfaceGroup) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let surfaces = ExtensionSurfaceStore(root: root)
+        let credential = ExtensionSurfaceCredential(url: URL(string: "https://hub.example.com")!,
+                                                    token: "fixture-token", deviceID: "watch-device", name: "Watch",
+                                                    answerOnly: true,
+                                                    capabilities: ["modules", "module.health", "quick_actions"])
+        try surfaces.replaceCredentials(["": credential])
+        return (root, surfaces, try #require(surfaces.read().groups[""]))
+    }
+
     @Test func categoryRegistersThreeBackgroundButtonsAndTextInput() throws {
         let category = try #require(NotificationActions.categories.first { $0.identifier == "HEALTH_WATER" })
         #expect(category.actions.map(\.identifier) == ["HEALTH_WATER_DRINK", "HEALTH_WATER_SNOOZE", "HEALTH_WATER_LOG"])
@@ -88,9 +99,91 @@ struct WaterReminderActionsTests {
                                                                 action: WaterReminderActions.drink,
                                                                 info: info, text: nil))
         #expect(request.occurrenceRef == "water-occurrence-123456")
-        let invalid = ["health": ["reminder": "sample", "occurrence_ref": "bad"]]
-        #expect(WaterReminderActions.request(category: "HEALTH_WATER", action: WaterReminderActions.drink,
-                                             info: invalid, text: nil)?.occurrenceRef == nil)
+    }
+
+    @Test func malformedOccurrenceKeyIsRejectedBeforeEitherRoute() async throws {
+        let hub = FakeHub()
+        hub.on("POST", path, json: #"{"toast":"Unexpected legacy write"}"#)
+        let (root, surfaces, state) = try surfaceFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let invalid: [Any] = ["bad", 42, NSNull(), String(repeating: "a", count: 193), "bad/ref"]
+        for value in invalid {
+            let info: [AnyHashable: Any] = ["health": ["reminder": "sample", "occurrence_ref": value]]
+            let request = try #require(WaterReminderActions.request(category: "HEALTH_WATER",
+                                                                     action: WaterReminderActions.drink,
+                                                                     info: info, text: nil))
+            #expect(request.hasOccurrenceRefKey && request.occurrenceRef == nil)
+            do {
+                _ = try await WaterReminderActions.execute(
+                    request, group: "", api: hub.client, state: state,
+                    features: ["modules", "module.health", "quick_actions"], surfaces: surfaces,
+                    delivery: WaterReminderDelivery(), transport: { _ in throw URLError(.badURL) })
+                Issue.record("A malformed occurrence unexpectedly used a write route")
+            } catch {
+                #expect((error as? ExtensionQuickError)?.kind == .invalid)
+            }
+        }
+        #expect(hub.sent("POST", path).isEmpty)
+    }
+
+    @Test func legacyNotificationWithoutOccurrenceUsesOldRouteEvenWithQuickActions() async throws {
+        let hub = FakeHub()
+        hub.on("POST", path, json: #"{"toast":"Legacy recorded"}"#)
+        let (root, surfaces, state) = try surfaceFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = try #require(WaterReminderActions.request(
+            category: "HEALTH_WATER", action: WaterReminderActions.drink,
+            info: ["health": ["reminder": "sample-reminder"]], text: nil))
+
+        let toast = try await WaterReminderActions.execute(
+            request, group: "", api: hub.client, state: state,
+            features: ["modules", "module.health", "quick_actions"], surfaces: surfaces,
+            delivery: WaterReminderDelivery(), transport: { _ in throw URLError(.badURL) })
+
+        #expect(toast == "Legacy recorded")
+        #expect(hub.sent("POST", path).count == 1)
+    }
+
+    @Test func quickFailureNeverFallsBackToLegacyWaterRoute() async throws {
+        let hub = FakeHub()
+        let (root, surfaces, state) = try surfaceFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let request = try #require(WaterReminderActions.request(
+            category: "HEALTH_WATER", action: WaterReminderActions.drink,
+            info: ["health": ["reminder": "sample-reminder",
+                              "occurrence_ref": "water-occurrence-123456"]], text: nil))
+
+        do {
+            _ = try await WaterReminderActions.execute(
+                request, group: "", api: hub.client, state: state,
+                features: ["modules", "module.health", "quick_actions"], surfaces: surfaces,
+                delivery: WaterReminderDelivery(),
+                transport: { urlRequest in
+                    let response = HTTPURLResponse(url: urlRequest.url!, statusCode: 403,
+                                                   httpVersion: nil, headerFields: nil)!
+                    return (Data(#"{"code":"forbidden","error":"no"}"#.utf8), response)
+                })
+            Issue.record("The quick action unexpectedly succeeded")
+        } catch {
+            #expect((error as? ExtensionSurfaceHTTPError)?.status == 403)
+        }
+        #expect(hub.sent("POST", path).isEmpty)
+    }
+
+    @Test func runQuickUsesInjectedSurfacesAndStore() async throws {
+        let hub = QuickHub(now: Date())
+        let (root, surfaces, state) = try surfaceFixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = ExtensionQuickActionStore(root: nil)
+
+        let toast = try await WaterReminderActions.runQuick(
+            extension: "health", shortcut: "reminder_drink", occurrence: "water-occurrence-123456",
+            group: "", state: state, surfaces: surfaces, store: store,
+            transport: { request in try await hub.handle(request) })
+
+        #expect(!toast.isEmpty)
+        let operationID = try #require(await hub.snapshot().operationIDs.first)
+        #expect(store.record(operationID)?.phase == .confirmed)
     }
 
     @Test func typedQuickAmountsAcceptCommonLocalizedUnitsButNotFractionsOrJunk() {

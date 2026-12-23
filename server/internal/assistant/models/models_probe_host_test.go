@@ -61,6 +61,93 @@ func TestProviderTestWithoutAuthSendsBothHeaders(t *testing.T) {
 	}
 }
 
+func TestProviderProbeAnthropicVersionByProtocol(t *testing.T) {
+	_, mux := launcherTestService(t)
+	t.Run("discover", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			payload     map[string]any
+			wantVersion string
+		}{
+			{"messages", map[string]any{"api": "messages"}, "2023-06-01"},
+			{"default_messages", map[string]any{}, "2023-06-01"},
+			{"responses", map[string]any{"api": "responses"}, ""},
+			{"chat", map[string]any{"api": "chat"}, ""},
+			{"codex_draft_launcher", map[string]any{"api": "messages", "agent": "codex"}, ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				seen := map[string]string{}
+				gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					seen[r.URL.Path] = r.Header.Get("anthropic-version")
+					switch r.URL.Path {
+					case "/v1/models":
+						_, _ = w.Write([]byte(`{"data":[{"id":"gpt-example"}]}`))
+					case "/v1/model-capabilities":
+						_, _ = w.Write([]byte(`{"data":[]}`))
+					default:
+						w.WriteHeader(http.StatusNotFound)
+					}
+				}))
+				defer gw.Close()
+				req := map[string]any{"base_url": gw.URL, "api_key": fakeKey}
+				for k, v := range tc.payload {
+					req[k] = v
+				}
+				raw, err := json.Marshal(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				out := probeResult(t, mux, "/api/v1/launchers/discover", string(raw))
+				if out["error"] != nil {
+					t.Fatalf("discover failed: %v", out)
+				}
+				for _, path := range []string{"/v1/models", "/v1/model-capabilities"} {
+					got, ok := seen[path]
+					if !ok {
+						t.Fatalf("expected request to %s, saw %v", path, seen)
+					}
+					if got != tc.wantVersion {
+						t.Fatalf("%s sent anthropic-version=%q, want %q", path, got, tc.wantVersion)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("test", func(t *testing.T) {
+		for _, tc := range []struct {
+			name        string
+			api         string
+			wantPath    string
+			response    string
+			wantVersion string
+		}{
+			{"messages", "messages", "/v1/messages", `{"type":"message","content":[]}`, "2023-06-01"},
+			{"responses", "responses", "/v1/responses", "data: {\"type\":\"response.completed\"}\n\n", ""},
+			{"chat", "chat", "/v1/chat/completions", "data: {\"choices\":[{\"delta\":{\"content\":\"pong\"},\"finish_reason\":\"stop\"}]}\n\n", ""},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotPath, gotVersion string
+				gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					gotPath = r.URL.Path
+					gotVersion = r.Header.Get("anthropic-version")
+					_, _ = w.Write([]byte(tc.response))
+				}))
+				defer gw.Close()
+				out := probeResult(t, mux, "/api/v1/launchers/test",
+					`{"base_url":"`+gw.URL+`","api":"`+tc.api+`","api_key":"`+fakeKey+`","model":"m"}`)
+				if out["ok"] != true {
+					t.Fatalf("test failed: %v", out)
+				}
+				if gotPath != tc.wantPath || gotVersion != tc.wantVersion {
+					t.Fatalf("got path=%q anthropic-version=%q, want path=%q anthropic-version=%q",
+						gotPath, gotVersion, tc.wantPath, tc.wantVersion)
+				}
+			})
+		}
+	})
+}
+
 func TestProviderProbesUserAgent(t *testing.T) {
 	_, mux := launcherTestService(t)
 	for _, operation := range []struct {

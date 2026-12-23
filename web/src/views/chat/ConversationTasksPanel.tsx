@@ -70,7 +70,7 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
               const status = statusOf(todo, lookup, plans);
               const session = mostUrgentAgent(todo, lookup)?.session;
               const summary = todo.wait != null ? todo.wait.reason : reportText(todo.supervision, false) || progressOf(session)?.text || todo.start_error;
-              const look = taskStateLook(todo, status, lookup);
+              const look = taskStateLook(todo, status, lookup, plans);
               return <li key={todo.id}>
                 <TaskRowFrame
                   data-conversation-task={todo.id}
@@ -78,7 +78,7 @@ export function ConversationTasksPanel({ sid, manager, onClose }: { sid: string;
                   markAttrs={{ "data-task-mark": status }}
                   mark={rpgIcons && (session || todo.agents?.length)
                     ? <rpgIcons.RpgRoleIcon role={rpgIcons.taskRpgRole(session, todo.agents, todos.some((child) => child.part_of === todo.id))} size={20} />
-                    : <TaskMark status={status} />}
+                    : <TaskMark status={status} starting={look.starting} />}
                   title={todo.title}
                   titleTooltip={todo.title}
                   line={summary ? <TaskRowLine title={summary}>{summary}</TaskRowLine> : undefined}

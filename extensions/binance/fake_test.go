@@ -108,6 +108,7 @@ func spotSymbol(sym, base string) map[string]any {
 
 func futSymbol(sym string, contractSize float64) map[string]any {
 	m := spotSymbol(sym, "BTC")
+	m["orderTypes"] = []string{"LIMIT", "MARKET", "STOP_MARKET", "TAKE_PROFIT_MARKET"}
 	if contractSize > 0 {
 		m["contractStatus"], m["status"], m["contractSize"] = "TRADING", "", contractSize
 		m["filters"] = []map[string]string{{"filterType": "PRICE_FILTER", "tickSize": "0.1"}, {"filterType": "LOT_SIZE", "stepSize": "1", "minQty": "1", "maxQty": "1000"}}

@@ -1158,7 +1158,7 @@ describe("protocol reporting, runtime admission, and N-1 decoding", () => {
       socket.push(diagnostic);
       expect(appSocketReady()).toBe(false);
       expect(getState()).toMatchObject({ compatIssue: null, minAppBuild: 500 });
-      expect(connected).not.toHaveBeenCalledWith(true);
+      expect(connected.mock.calls.filter(([live]) => live)).toEqual([]);
       expect(hello).not.toHaveBeenCalled();
       expect(fetcher).not.toHaveBeenCalled();
       if (frame === "error") socket.push({ type: "error", code: "app_too_old", error: "Update required" });
@@ -1175,6 +1175,19 @@ describe("protocol reporting, runtime admission, and N-1 decoding", () => {
     last().open();
     last().push({ ...diagnostic, ...fields });
     expect(appSocketReady()).toBe(true);
+  });
+
+  it("says when the hub was last heard as the socket goes down", () => {
+    connect();
+    last().open();
+    const heard = Date.now();
+    last().push({ ...diagnostic, hub_id: "hub" });
+    const listener = vi.fn();
+    const off = onAppSocket(listener);
+    vi.setSystemTime(heard + 600_000);
+    last().onclose?.({ code: 1006, reason: "" });
+    expect(listener.mock.calls).toEqual([[false, 1006, heard]]);
+    off();
   });
 
   it("latches app_too_old on 6-field rejection hello + error + close 1008, skips refreshOnHello, stops reconnects, and blocks sends", () => {

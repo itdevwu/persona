@@ -178,6 +178,9 @@ func InputCardSourceWithWhy(ix proto.Interaction, outboundVerb, escalated bool, 
 		if src := DecisionClassCardSource(ix.DecisionClass); src != "" {
 			return src
 		}
+		if escalated {
+			return EscalatedCardSource(whyOwner) // its reviewer passed it up: counted as that decision, as an Agent's card is
+		}
 		return "ask_user"
 	}
 	if src := HubCardSource(ix, outboundVerb); src != "" {

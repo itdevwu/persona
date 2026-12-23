@@ -41,7 +41,7 @@ type fakeHost struct {
 	supervisor    string
 	watching      map[string]bool   // session -> running an owner-created external watch's wake
 	taskOrigins   map[string]string // session -> the task it was opened for
-	consumed      map[string]bool   // owner quote tokens used up
+	quotes        Quotes
 }
 
 var _ Host = (*fakeHost)(nil)
@@ -57,7 +57,6 @@ func newFakeHost(t *testing.T) *fakeHost {
 		inbox:        map[string]bool{},
 		watching:     map[string]bool{},
 		taskOrigins:  map[string]string{},
-		consumed:     map[string]bool{},
 	}
 }
 
@@ -132,17 +131,9 @@ func (h *fakeHost) OwnerSubscribedExternalWatch(_ context.Context, _, session st
 	return h.watching[session]
 }
 
-func (h *fakeHost) QuoteConsumed(_ context.Context, token string, _ time.Time) bool {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return h.consumed[token]
-}
+func (h *fakeHost) Quotes() *Quotes { return &h.quotes }
 
-func (h *fakeHost) consume(token string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.consumed[token] = true
-}
+func (h *fakeHost) consume(token string) { h.gate().useQuote(context.Background(), token, time.Now()) }
 
 func (h *fakeHost) Schedule() *schedule.Component { return h.sched }
 

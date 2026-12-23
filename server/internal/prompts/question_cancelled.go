@@ -43,10 +43,12 @@ func RenderQuestionDefaulted(q QuestionDefaulted) string {
 }
 
 // QuestionAskedLater is what ask_user returns with wait false (#4928): the card is up (interaction ID) until Until
-// (MM-DD HH:MM in the user's zone), and how it ends comes later as a new message.
+// (MM-DD HH:MM in the user's zone), and how it ends comes later as a new message. Internal is for
+// RenderQuestionReleased: an internal question, which nothing alerts the user to and which makes no to-do.
 type QuestionAskedLater struct {
-	ID    string
-	Until string
+	ID       string
+	Until    string
+	Internal bool
 }
 
 func RenderQuestionAskedLater(q QuestionAskedLater) string {
@@ -58,7 +60,7 @@ func RenderQuestionAskedLater(q QuestionAskedLater) string {
 func RenderSettingUnanswered() string { return render("agents/setting_unanswered", nil) }
 
 // RenderQuestionReleased is what a waiting ask_user returns when it let go of its turn because a message waits for the
-// conversation (#7392): the card stays up (interaction ID) until Until, and how it ends comes later as a new message,
+// conversation (#7392), or because nobody reviewed the internal question it asks: the card stays up (interaction ID) until Until, and how it ends comes later as a new message,
 // as with wait false.
 func RenderQuestionReleased(q QuestionAskedLater) string {
 	return render("agents/question_released", q)

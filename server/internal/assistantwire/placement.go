@@ -120,6 +120,7 @@ type MachineResourceSummary struct {
 	SampleAgeSeconds     *float64             `json:"sample_age_seconds"`
 	WorkingAgents        *int                 `json:"working_agents"`
 	FailingLaunchers     []string             `json:"failing_launchers"`
+	NotLoggedInLaunchers []string             `json:"not_logged_in_launchers,omitempty"`
 	IsHub                bool                 `json:"is_hub"`
 }
 

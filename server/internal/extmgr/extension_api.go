@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extension"
 	"github.com/nwverse/persona/server/internal/extwire"
@@ -70,7 +71,12 @@ func (ps *extensions) apiPrefix(prefix string) *hubExtension {
 func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.EscapedPath()
+		recordingRoute := assistantwire.MigratableRecordingRoute(r.Method, path)
 		hp, item := h.extensions.apiRoute(r.Method, path)
+		if recordingRoute && h.recordingRoutesControlled() && (hp == nil || hp.id != recordingExtensionID) {
+			writeErr(w, http.StatusServiceUnavailable, meetingbook.ErrRecordingWriterUnavailable)
+			return
+		}
 		if hp == nil {
 			next.ServeHTTP(w, r)
 			return
@@ -87,7 +93,20 @@ func (h *Manager) extensionAPIs(next http.Handler, mux *http.ServeMux) http.Hand
 		if unlock, locked := lockUploadForRequest(r); locked {
 			defer unlock()
 		}
-		if legacy, body := h.classifyUploadOwnership(r, hp); legacy {
+		if h.recordingCandidateSelected() && hp.id == recordingExtensionID {
+			run, release, ok := h.admitRecordingRequest(w, r, hp)
+			if !ok {
+				return
+			}
+			defer release()
+			r = run
+		}
+		owner, body, classifyErr := h.classifyUploadOwnership(r, hp)
+		if classifyErr != nil {
+			writeUploadClassificationError(w, classifyErr)
+			return
+		}
+		if owner == meetingbook.UploadSpace {
 			h.forwardRecordingUploadToAssistant(w, r, recordingUploadID(r.URL.EscapedPath()), body)
 			return
 		}
@@ -104,8 +123,20 @@ func (h *Manager) serveMigratableExtensionSocket(w http.ResponseWriter, r *http.
 		return false
 	}
 	hp, item := h.extensions.apiRoute(r.Method, path)
+	if h.recordingRoutesControlled() && (hp == nil || hp.id != recordingExtensionID) {
+		http.Error(w, "recording candidate unavailable", http.StatusServiceUnavailable)
+		return true
+	}
 	if hp == nil {
 		return false
+	}
+	if h.recordingCandidateSelected() {
+		run, release, ok := h.admitRecordingRequest(w, r, hp)
+		if !ok {
+			return true
+		}
+		defer release()
+		r = run
 	}
 	if extwire.MatchRoutePatterns([]string{assistantwire.RecordingAudioSocketRoute}, r.Method, r.URL.EscapedPath()) &&
 		h.opts.AudioStreamAdmission != nil {
@@ -124,6 +155,12 @@ func (h *Manager) serveMigratableExtensionSocket(w http.ResponseWriter, r *http.
 // proxyExtensionAPI counts the running request, replaces caller-supplied Persona headers with the authenticated
 // principal, and streams the request to the extension.
 func (h *Manager) proxyExtensionAPI(w http.ResponseWriter, r *http.Request, hp *hubExtension, item extension.APIItem) {
+	if h.recordingCandidateSelected() && hp.id == recordingExtensionID {
+		if _, ok := recordingProxyRunFrom(r); !ok {
+			writeErr(w, http.StatusServiceUnavailable, meetingbook.ErrRecordingWriterUnavailable)
+			return
+		}
+	}
 	end, err := hp.proc.BeginHTTP(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)

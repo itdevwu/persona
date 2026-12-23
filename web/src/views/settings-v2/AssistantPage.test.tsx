@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const scope = vi.hoisted(() => ({
   machines: [] as { id: string; name: string; online: boolean; manager?: string; hub_id?: string; hub_name?: string }[],
+  refreshAssistant: vi.fn(),
 }));
 
 vi.hoisted(() => {
@@ -21,6 +22,7 @@ vi.hoisted(() => {
 });
 vi.mock("../../lib/store", () => ({
   useStore: (select: (state: { machines: typeof scope.machines }) => unknown) => select({ machines: scope.machines }),
+  refreshAssistant: scope.refreshAssistant,
 }));
 vi.mock("../assistant/Persona", () => ({ usePersona: () => ({ name: "Persona" }), PersonaAvatar: () => null }));
 vi.mock("../assistant/PersonaPicker", () => ({ PersonaPicker: () => null }));
@@ -84,6 +86,7 @@ beforeEach(async () => {
   setToken("test-token");
   await initI18n("en");
   scope.machines = computers.map((computer) => ({ ...computer }));
+  scope.refreshAssistant.mockReset();
   profiles = { assistant: profile("assistant", "office") };
   requests = [];
   runtimeReads = [];
@@ -185,6 +188,7 @@ describe("AssistantPage default computer", () => {
     expect(select().disabled).toBe(false);
     expect(hero().textContent).toContain("Runs on Laptop");
     expect(runtimeReads).toEqual(["work", "work"]);
+    expect(scope.refreshAssistant).not.toHaveBeenCalled();
   });
 
   it.each([400, 500])("rolls back and exposes an alert when the hub refuses with HTTP %i", async (status) => {

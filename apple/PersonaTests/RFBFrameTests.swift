@@ -131,6 +131,67 @@ struct RFBFrameTests {
         }
     }
 
+    @Test func skipsOutOfBoundsRawRectanglesInBoundedPieces() async throws {
+        let chunk = [UInt8](repeating: 0xff, count: 1 << 16)
+        let pixels = [UInt8](1...48)
+        let full = CGRect(x: 0, y: 0, width: 4, height: 3)
+        var script = Self.greeting(4, 3)
+        script.append(Self.rectangle(1, 0, 256, 256, 0))
+        script += Array(repeating: chunk, count: 3)
+        var tail = chunk
+        tail += [3, 0, 0, 0] + RFBAuth.be32(0) // clipboard message marks the point between updates
+        tail += Self.rectangle(0, 0, 4, 3, 0)
+        tail += pixels
+        script.append(tail)
+
+        let t = PacedTransport(script, every: .milliseconds(1), holds: true)
+        let client = RFBClient(transport: t) { nil }
+        let frames = Counter(), validFrames = Counter(), untouched = Counter(), failures = Counter()
+        client.onState = { if case .failed = $0 { failures.add() } }
+        client.onFrame = { _, dirty in
+            frames.add()
+            if dirty == full { validFrames.add() }
+        }
+        client.onCutText = { [weak client] _ in
+            guard let client else { return }
+            let unchanged = client.withDamage { fb, damage in
+                let bytes = UnsafeBufferPointer(start: fb.pixels, count: fb.bytesPerRow * fb.height)
+                return damage.rects == [full] && bytes.allSatisfy { $0 == 0 }
+            }
+            if unchanged { untouched.add() }
+        }
+        client.start()
+        defer { client.close() }
+        for _ in 0..<200 where validFrames.n == 0 && failures.n == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(untouched.n == 1, "before the valid update, only the initial damage and black pixels remain")
+        #expect(failures.n == 0)
+        try #require(validFrames.n == 1, "the valid update emits a frame")
+        #expect(frames.n == 1, "the discarded update emits no frame")
+        // After the frame callback, the reader can only wait for the next one-byte message type.
+        #expect(client.largestRead <= 1 << 16)
+        let drawn = client.withFramebuffer { fb in
+            Array(UnsafeBufferPointer(start: fb.pixels, count: fb.bytesPerRow * fb.height))
+        }
+        #expect(drawn == pixels)
+    }
+
+    @Test func truncatedOutOfBoundsRawRectangleFailsCleanly() async throws {
+        var script = Self.greeting(4, 3)
+        script.append(Self.rectangle(1, 0, 8192, 8192, 0))
+        script.append([UInt8](repeating: 0xff, count: 1 << 16))
+        let t = PacedTransport(script, every: .milliseconds(1))
+        let client = RFBClient(transport: t) { nil }
+        let failures = Counter(), frames = Counter()
+        client.onState = { if case .failed = $0 { failures.add() } }
+        client.onFrame = { _, _ in frames.add() }
+        client.start()
+        defer { client.close() }
+        for _ in 0..<200 where failures.n == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(t.done, "the client read the available part of the Raw payload")
+        #expect(failures.n == 1 && frames.n == 0)
+        #expect(!t.events.contains("sent 3/1"), "an incomplete update sends no incremental request")
+    }
+
     /// Someone copies a very long text on the remote computer: it is left out, and the session goes on.
     @Test func skipsClipboardTextOverTheLimit() async throws {
         let long = (1 << 20) + 1
@@ -220,6 +281,34 @@ struct RFBFrameTests {
         try await Task.sleep(for: .milliseconds(150))
         #expect(sink.latestCutBuffer == nil)
         client.close()
+    }
+
+    @MainActor @Test func addingALayerAfterDetachDoesNotReplayTheOldFrame() async throws {
+        let script = Self.greeting(8, 8) + [Self.raw(0, 0, 8, 8, [10, 20, 30, 0])]
+        let old = RFBClient(transport: PacedTransport(script, every: .milliseconds(2), holds: true)) { nil }
+        let replacement = RFBClient(transport: PacedTransport([], every: .milliseconds(2), holds: true)) { nil }
+        let sink = RFBFrameSink()
+        let oldLayer = AVSampleBufferDisplayLayer()
+        sink.add(oldLayer, timed: true)
+        sink.cut(CGRect(x: 0, y: 0, width: 4, height: 4), of: CGSize(width: 8, height: 8))
+        sink.attach(old) { _, _ in }
+        old.start()
+        defer { old.close(); sink.detach() }
+        for _ in 0..<100 where sink.latestCutBuffer == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(sink.latestBuffer != nil && sink.latestCutBuffer != nil)
+
+        let pending = AVSampleBufferDisplayLayer()
+        sink.add(pending) // The cached frame is queued for a main-actor hop.
+        sink.detach()
+        sink.attach(replacement) { _, _ in }
+        let page = AVSampleBufferDisplayLayer(), small = AVSampleBufferDisplayLayer()
+        sink.add(page)
+        sink.add(small, timed: true)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(sink.latestBuffer == nil && sink.latestCutBuffer == nil)
+        #expect(pending.sampleBufferRenderer.status == .unknown)
+        #expect(page.sampleBufferRenderer.status == .unknown && small.sampleBufferRenderer.status == .unknown)
+        withExtendedLifetime(oldLayer) {} // Keep the sink's weak timed layer present for the first copy.
     }
 
     /// Pixels of `pb` that are not the framebuffer's at `part` (its size checked too: a wrong size counts every pixel).

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { t } from "../i18n";
 import type { TaskPlan } from "./feed";
 import { startFailureRowLine } from "./start-failure";
-import { planTaskOf, retryLauncher, startFailureCodeLine, TASK_RETRY_LAUNCHER_FEATURE, type StartFailureCode } from "./start-retry";
+import { beingStarted, planTaskOf, retryLauncher, startFailureCodeLine, TASK_RETRY_LAUNCHER_FEATURE, type StartFailureCode } from "./start-retry";
 import type { Todo } from "./todos";
 
 describe("a failed start's next steps", () => {
@@ -34,5 +34,47 @@ describe("a failed start's next steps", () => {
     const plans: Record<string, TaskPlan> = { p1: { id: "p1", conversation: "c1", state: "started", tasks: [task] } };
     expect(planTaskOf(todo, plans)).toBe(task);
     expect(planTaskOf(todo, { p1: { ...plans.p1, state: "dismissed" } })).toBeUndefined();
+  });
+});
+
+describe("beingStarted: the server's word first, then a wait or a review, the plan last", () => {
+  const AT = "2026-12-22T08:00:00Z";
+  const task = (more: Record<string, unknown> = {}) => ({ id: "t1", title: "Repaint the fence", created_at: AT, updated_at: AT, plan_id: "p1", ...more }) as unknown as Todo;
+  const plan = (error?: string) => ({ p1: { id: "p1", conversation: "main", state: "started", created_at: AT, tasks: [{ title: "Repaint the fence", prompt: "", machine: "m", cwd: "/demo", todo_id: "t1", error }] } }) as unknown as Record<string, TaskPlan>;
+  const view = (phase: string, reason: string) => ({ view: { phase, section: phase, reason, rank: 0 } });
+  const review = (state: string) => ({ supervision: { supervisor: "main", state, reviews: [{ at: AT, verdict: state }], parked: state === "parked" ? { reason: "Later", waiting_on: "date" } : undefined } });
+  const wait = { wait: { kind: "todo_handoff", waiting_on: "Buy the paint" } };
+
+  it("is not one put off to Someday, though it keeps the plan that made it", () => {
+    expect(beingStarted(task(view("someday", "deferred")), plan())).toBe(false);
+    expect(beingStarted(task({ phase: "idle" }), plan())).toBe(false); // a Core row: idle
+  });
+
+  it("is one the server says is starting, with or without its plan", () => {
+    expect(beingStarted(task({ plan_id: undefined, ...view("working", "starting") }), {})).toBe(true);
+    // the server says nobody works on it: the old plan does not bring the start back. A Core row under way reads queued
+    // until its Agent is linked, so an idle one whose Agent was unlinked is not starting either
+    expect(beingStarted(task(view("todo", "rest")), plan())).toBe(false);
+    for (const reason of ["not_started", "stopped", "finished"]) expect(beingStarted(task({ plan_id: undefined, phase: "idle", idle: { reason } }), plan()), reason).toBe(false);
+  });
+
+  it("gives way to a wait and to a review, but not to work sent back", () => {
+    expect(beingStarted(task(wait), plan())).toBe(false);
+    expect(beingStarted(task({ ...wait, phase: "waiting" }), plan())).toBe(false);
+    for (const state of ["pending_review", "user_check", "needs_user", "accepted", "parked"]) expect(beingStarted(task(review(state)), plan()), state).toBe(false);
+    expect(beingStarted(task(review("rework")), plan())).toBe(true);
+  });
+
+  it("is not one whose start failed or that is closed", () => {
+    expect(beingStarted(task(), plan("the computer is offline"))).toBe(false);
+    expect(beingStarted(task(view("working", "starting")), plan("the computer is offline"))).toBe(false);
+    expect(beingStarted(task({ start_error: "the computer is offline" }), plan())).toBe(false);
+    expect(beingStarted(task({ done_at: AT }), plan())).toBe(false);
+  });
+
+  it("goes by the plan when the server says nothing: made by one, taken over by one, or by none", () => {
+    expect(beingStarted(task(), {})).toBe(true);
+    expect(beingStarted(task({ plan_id: undefined }), plan())).toBe(true);
+    expect(beingStarted(task({ plan_id: undefined }), {})).toBe(false);
   });
 });

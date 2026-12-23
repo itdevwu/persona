@@ -104,6 +104,10 @@ persona.web.offline_ms int
 persona.web.op op
 persona.web.ops int
 persona.web.page page
+persona.web.quiet_frozen_ms int
+persona.web.quiet_hidden_ms int
+persona.web.quiet_ms int
+persona.web.quiet_slept_ms int
 persona.web.render int
 persona.web.requests int
 persona.web.retries int

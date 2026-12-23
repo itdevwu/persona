@@ -350,7 +350,7 @@ export function RelatedTasksPage({ route, manager, rows: opened, reread, readFro
                 const session = mostUrgentAgent(todo, lookup)?.session;
                 const doing = todo.wait != null ? todo.wait.reason : reportText(todo.supervision, false) || progressOf(session)?.text || todo.start_error;
                 const summary = kind === "done" ? ago(todo.done_at ?? todo.updated_at) : doing;
-                const look = taskStateLook(todo, status, lookup);
+                const look = taskStateLook(todo, status, lookup, plans);
                 const link: Route = { ...route, id: todo.id, manager };
                 return (
                   <li key={todo.id}>
@@ -360,7 +360,7 @@ export function RelatedTasksPage({ route, manager, rows: opened, reread, readFro
                       markAttrs={{ "data-task-mark": status }}
                       mark={rpgIcons && (session || todo.agents?.length)
                         ? <rpgIcons.RpgRoleIcon role={rpgIcons.taskRpgRole(session, todo.agents, todos.some((child) => child.part_of === todo.id))} size={20} />
-                        : <TaskMark status={status} />}
+                        : <TaskMark status={status} starting={look.starting} />}
                       title={todo.title}
                       titleTooltip={todo.title}
                       line={summary ? <TaskRowLine title={summary}>{summary}</TaskRowLine> : undefined}

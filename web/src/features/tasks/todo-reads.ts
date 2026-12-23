@@ -21,10 +21,14 @@ type Entry<T> = {
   snapshot: Snapshot<T>;
   controller?: AbortController;
   target?: { id: string; manager?: string };
+  /** The version of the card this was last read for, and the readers that name none: with one of those, a page of the task
+   *  is open and the detail follows every push; without, the cards alone show it and it follows their version (#39368). */
+  version?: string;
+  live: number;
 };
 
 /** Share reads across open surfaces. Only settled results may outlive their last subscriber. */
-function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision = false) {
+function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision = false, stamp = (data: T, _version?: string) => data) {
   const entries = new Map<string, Entry<T>>();
   const pending: Snapshot<T> = { loading: true };
   const idle: Snapshot<T> = { loading: false };
@@ -34,11 +38,12 @@ function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision =
   }
   function start(entry: Entry<T>) {
     const controller = new AbortController();
+    const { version } = entry;
     entry.controller?.abort();
     entry.controller = controller;
     publish(entry, { data: entry.snapshot.data, loading: true });
     void entry.load(controller.signal).then(
-      (data) => settle({ data, loading: false }),
+      (data) => settle({ data: stamp(data, version), loading: false }),
       (error) => settle({ data: entry.snapshot.data, error, loading: false }),
     );
     function settle(snapshot: Snapshot<T>) {
@@ -58,6 +63,7 @@ function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision =
   onTodoReadsChanged((change) => {
     if (change === "detail" && !refreshOnUnchangedRevision) return;
     for (const [key, entry] of entries) {
+      if ((change === undefined || change === "detail") && entry.version && entry.listeners.size && !entry.live) continue;
       if (typeof change === "object" && entry.target && (entry.target.id !== change.id ||
         (change.manager && !sameManager(entry.target.manager, change.manager)))) continue;
       if (change === "reset" || !entry.listeners.size) {
@@ -84,18 +90,22 @@ function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision =
     dirty.clear();
     entries.clear();
   });
-  return function useRead(key: string | undefined, load: Loader<T>, id?: string, manager?: string) {
+  return function useRead(key: string | undefined, load: Loader<T>, id?: string, manager?: string, version?: string) {
     const subscribe = useCallback((listener: () => void) => {
       if (!key) return () => {};
       const existing = entries.get(key);
-      const entry: Entry<T> = existing ?? { load, listeners: new Set<() => void>(), snapshot: pending, target: id ? { id, manager } : undefined };
+      const entry: Entry<T> = existing ?? { load, listeners: new Set<() => void>(), snapshot: pending, target: id ? { id, manager } : undefined, version, live: 0 };
       entry.listeners.add(listener);
+      if (!version) entry.live++;
+      const changed = !!existing && !!version && version !== existing.version;
+      if (version) entry.version = version;
       entries.delete(key);
       entries.set(key, entry);
-      if (!existing) start(entry);
+      if (!existing || changed) start(entry);
       trim();
       return () => {
         entry.listeners.delete(listener);
+        if (!version) entry.live--;
         if (!entry.listeners.size && (entry.controller || entry.snapshot.data == null || entry.snapshot.error)) {
           entry.controller?.abort();
           dirty.delete(entry);
@@ -103,7 +113,7 @@ function createTodoReadCache<T>(maxEntries: number, refreshOnUnchangedRevision =
         }
         trim();
       };
-    }, [key, load, id, manager]);
+    }, [key, load, id, manager, version]);
     const snapshot = useCallback(() => key ? entries.get(key)?.snapshot ?? pending : idle, [key]);
     const state = useSyncExternalStore(subscribe, snapshot, snapshot);
     const retry = useCallback(() => {
@@ -197,14 +207,15 @@ export async function readLegacyTaskDetail(target: TargetTasksCapability, id: st
   return { id, manager, title: todo.title, notes: todo.notes, done_at: todo.done_at };
 }
 
-const useDetailRead = createTodoReadCache<Todo | null>(64, true);
+const useDetailRead = createTodoReadCache<Todo | null>(64, true, (todo, version) => todo && version ? { ...todo, card_version: version } : todo);
 
-/** The API is relative to this document's hub. An unstamped link retains the hub's ownership routing. */
-export function useTodoDetail(id?: string, manager?: string) {
+/** The API is relative to this document's hub. An unstamped link retains the hub's ownership routing. `version`: a card's
+ *  own (`Todo.card_version`), which alone then says when the task is read again; a page of the task names none. */
+export function useTodoDetail(id?: string, manager?: string, version?: string) {
   const owner = useTodoReadOwner();
   const fallback = useKnownDefault() || defaultManager();
   const load = useCallback((signal: AbortSignal) => id ? readTodo(id, manager, owner, signal) : Promise.resolve(null), [id, manager, owner]);
-  return useDetailRead(id ? JSON.stringify([owner, manager ?? "", manager ? "" : fallback, id]) : undefined, load, id, manager);
+  return useDetailRead(id ? JSON.stringify([owner, manager ?? "", manager ? "" : fallback, id]) : undefined, load, id, manager, version);
 }
 
 /** Another task as it was just read, so that a link to it opens; undefined while it is being read, when it is gone and
@@ -268,7 +279,9 @@ export function todoWithDetail(row: Todo | undefined, detail: Snapshot<Todo | nu
   const full = detail.data;
   if (!row || !full) return full ?? row;
   const rowIsNewer = timeMs(row.updated_at) > timeMs(full.updated_at);
-  if (!detail.loading && !detail.error && !rowIsNewer) return full;
+  // a card whose version moved is about to be read again: until then the list's row is the newer one
+  const reread = !!row.card_version && row.card_version !== full.card_version;
+  if (!detail.loading && !detail.error && !rowIsNewer && !reread) return full;
   if (row.notes !== undefined) return rowIsNewer ? row : { ...row, supervision: full.supervision };
   return {
     ...row,
