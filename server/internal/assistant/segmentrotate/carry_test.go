@@ -152,6 +152,25 @@ func TestAnIncompleteHistoryIsSummarized(t *testing.T) {
 	}
 }
 
+// The node's note counts only where the node puts it, and a message of which nothing but the note is left is missed.
+func TestACutMessageIsMarkedByTheNodesOwnNote(t *testing.T) {
+	note := "…（已截断，共 5000 字节）"
+	block := "<persona-context kind=\"context\" title=\"\">\n" + strings.Repeat("made-up background ", 1600) + "\n</persona-context>\n"
+	pasted := transcript.LightItem(carryText(1, "user", block+"step 3 failed\n"+note+"\nFix that, and deploy only to staging."))
+	if got := handedOver(t, pasted); pasted.FullSize == 0 || got.partial || !strings.HasSuffix(got.Text, "deploy only to staging.") || !strings.Contains(got.Text, note) {
+		t.Fatalf("words after a pasted note: %+v", got)
+	}
+	gone := carryText(1, "user", "<persona-context kind=\"context\" title=\"\">\nbackground\n</persona-context>\n"+note)
+	gone.FullSize = 5000
+	if turn, ok, partial := HandoffTurnFromItem(gone); ok || !partial {
+		t.Fatalf("nothing but the note is left: %+v carried=%v partial=%v", turn, ok, partial)
+	}
+	typed := carryText(1, "user", "What does this mean?\n"+note) // a whole message that ends like a cut one
+	if got := handedOver(t, typed); got.partial || !strings.HasSuffix(got.Text, note) {
+		t.Fatalf("a whole message is marked as cut: %+v", got)
+	}
+}
+
 type handedTurn struct {
 	prompts.HandoffTurn
 	partial bool

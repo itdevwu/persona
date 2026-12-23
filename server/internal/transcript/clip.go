@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/lazyre"
@@ -51,6 +52,22 @@ func Unclipped(it proto.Item) string {
 		}
 	}
 	return it.Text
+}
+
+// wordsClipped is the note at the end of a cut item's words, or all that is left of them.
+var wordsClipped = lazyre.New(`(?:^|\n)` + regexp.QuoteMeta(strings.TrimPrefix(clipNotePrefix, "\n")) + `\d+` + regexp.QuoteMeta(clipNoteSuffix) + "$")
+
+// ClippedWords is words, an item's text with the blocks around it taken off, without the note that says it was cut; cut
+// is whether it was. An item can be cut (FullSize) in such a block alone, and then its words are whole.
+func ClippedWords(it proto.Item, words string) (_ string, cut bool) {
+	if it.FullSize == 0 {
+		return words, false
+	}
+	loc := wordsClipped.FindStringIndex(words)
+	if loc == nil {
+		return words, false
+	}
+	return strings.TrimSpace(words[:loc[0]]), true
 }
 
 // ClipNote returns the suffix that marks a tool input string as truncated from total bytes.

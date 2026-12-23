@@ -364,7 +364,7 @@ func (s *Component) HandoffPage(ctx context.Context, st ports.LogicalConversatio
 	}
 	kept, err := s.withoutBorrow(ctx, st, c, page)
 	if err != nil {
-		return page, err
+		return durablehistory.Page{}, err // never the page with nothing left out
 	}
 	page.Items, page.BorrowSkipped = kept, len(kept) != len(page.Items)
 	return page, nil
