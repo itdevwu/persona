@@ -645,7 +645,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 					mcpSID = n.guestMCPSessionID(auth.sessionID)
 				}
 				params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
-					"assistant": false, "guest": isGuest}
+					"assistant": false, "guest": isGuest, "visitor": n.isVisitorSession(auth.sessionID)}
 				n.putMCPCallerCwd(c, params, auth.sessionID)
 				n.putSourcePermission(c, params, auth.sessionID, req.Name, req.Args)
 				tvOwner := n.captureToolViewOwner(auth.sessionID)
@@ -712,6 +712,7 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := assistantwire.LocalToolCallParams(req.Name, req.Args, mcpSID, assistant, isGuest)
+			params["visitor"] = n.visitorAsks(nil, req, session, assistant)
 			if assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true
 			}
@@ -1230,7 +1231,9 @@ func (n *Node) cliAgentCaller(req sockRequest) string {
 // Codex's shared daemon can inherit a different pane's environment. A tool's per-turn thread id takes precedence;
 // resolve it to exactly one public session, including non-default Codex homes, and never fall back to a stale pane.
 func (n *Node) taskCodexCaller(thread string) string {
-	if n.codices == nil || !validID(thread) {
+	if n.isVisitorSession(thread) { // marked as its app made it, listed or not
+		return thread
+	} else if n.codices == nil || !validID(thread) {
 		return ""
 	}
 	n.codices.mu.Lock()

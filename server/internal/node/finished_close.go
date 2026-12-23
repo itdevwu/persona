@@ -180,7 +180,7 @@ func (n *Node) closeFinishedRound(ctx context.Context, grace time.Duration, now 
 			delete(n.agentTerms, pane)
 		}
 	}
-	n.starts.visitorPanes.Keep(func(pane string) bool { return n.inFreshLayout(pane, start) })
+	n.starts.visitors.Keep(func(pane string) bool { return n.inFreshLayout(pane, start) })
 	for pane := range n.agentRoots {
 		if !n.inFreshLayout(pane, start) {
 			delete(n.agentRoots, pane)

@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude/desktop"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	localws "github.com/nwverse/persona/server/internal/node/taskworkspace/local"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -213,7 +215,7 @@ func (d *desktopStartDeps) PeerCommandRefusal() error {
 	return refusal(peerCommand, peerCommandMsg, nil)
 }
 func (d *desktopStartDeps) CreatedError(s *proto.Session, cause error, first bool) error {
-	return desktopCreatedError(s, cause, first)
+	return sessionexec.DesktopCreatedError(s, cause, first)
 }
 func (d *desktopStartDeps) SeedSession(ctx context.Context, claude, dir, id, title string) error {
 	return seedDesktopSession(ctx, claude, dir, id, title)
@@ -237,7 +239,7 @@ func (d *desktopStartDeps) PermissionsCapable(id string, pid int) bool {
 	return d.n.ccPluginPermissionsCapable(id, pid)
 }
 func (d *desktopStartDeps) StatePut(id string, st desktop.DesktopNewState) {
-	d.n.state.put(id, sessionState{Launcher: st.Launcher(), Cwd: st.Cwd(), StartedAt: st.StartedAt(),
+	d.n.state.put(id, sessionState{Launcher: st.Launcher(), Cwd: st.Cwd(), StartedAt: st.StartedAt(), Visitor: d.n.isVisitorSession(id),
 		DesktopImportPlan: st.ImportPlan(), PlanThen: st.PlanThen()})
 }
 func (d *desktopStartDeps) UpdatePlanState(id, askedThen string) bool {
@@ -248,6 +250,11 @@ func (d *desktopStartDeps) UpdatePlanState(id, askedThen string) bool {
 	})
 }
 func (d *desktopStartDeps) BeforeDispatch(ctx context.Context, id string) error {
+	if nodekit.VisitorStartOf(ctx) != "" { // before the app has the session, and its first message
+		if err := d.n.markVisitorStart(nil, &proto.Session{SessionID: id}); err != nil {
+			return err
+		}
+	}
 	b := localws.LaunchFrom(ctx)
 	if b == nil {
 		return nil

@@ -526,6 +526,9 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	}
 	before := n.sessionsBefore(visitor)
 	if startedNew {
+		lost := false
+		end := n.starts.visitors.Begin(h.id(), newIDFrom(ctx), before)
+		defer func() { end(lost) }()
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
 		runtimeextras.CopyStartMemory(startParams, turn)
 		if main && isAgy {
@@ -586,6 +589,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 			s, err = n.runtimeStartWith(ctx, h, startParams)
 		}
 		if err != nil {
+			lost = maybeDelivered(err)
 			releaseEnv()
 			if pendingOrigin != nil {
 				if attestedID, ok := n.runtimes.abortOriginStartIfUnattested(pendingOrigin); ok && attestedID != "" {

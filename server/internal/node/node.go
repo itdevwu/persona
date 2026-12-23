@@ -2959,6 +2959,11 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 				return nil, nodekit.ErrVisitorSecret
 			}
 			p.PlanThen, rp.PlanThen, rp.Visitor = "", "", true
+			if p.ResumeSessionID == "" {
+				var end func(lost bool)
+				ctx, end = n.starts.visitors.BeginIn(ctx, p.SessionID, before)
+				defer end(false)
+			}
 			if n.startAgentType(p.Launcher, p.AgentType) == "claude" {
 				p.PermissionMode, rp.PermissionMode = proto.ModeDefault, proto.ModeDefault
 			}

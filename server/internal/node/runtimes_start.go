@@ -162,6 +162,12 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	if h.agent() == agyAgent && p.Model != "" && p.Effort != "" {
 		p.Model, p.Effort = n.agyRuntimeModelEffort(p.Launcher, p.Model, p.Effort)
 	}
+	lost := false
+	if p.Resume == "" { // it may run the first message, and ask for tools, before it answers with its session
+		end := n.starts.visitors.Begin(h.id(), p.SessionID, before)
+		defer func() { end(lost) }()
+		nodekit.EndOuter(ctx)
+	}
 	params := map[string]any{"cwd": p.Cwd, "prompt": p.Prompt}
 	for k, v := range map[string]string{"launcher": p.Launcher, "model": p.Model, "permission_mode": p.PermissionMode,
 		"effort": p.Effort, "workspace_id": p.WorkspaceID, "resume": p.Resume, "session_id": p.SessionID, "agent_type": p.AgentType,
@@ -256,6 +262,7 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	// briefly after cancellation so a crossed success or refusal can settle it.
 	grace := runtimeextras.BackendStartGrace(localws.LaunchFrom(ctx) != nil)
 	if err := h.peer.CallWithCancelGrace(ctx, "session.start", params, &res, grace); err != nil {
+		lost = maybeDelivered(err)
 		n.abortUnattestedGuest(ctx, h, pendingGuest, "")
 		if startScope != "" && startSID != p.SessionID && startSID != p.Resume {
 			n.existingSourceProxy().ReleaseScope(startScope)

@@ -70,7 +70,7 @@ func (n *Node) start(ctx context.Context, cwd, launcher, prompt, resume, workspa
 		ctx = nodekit.WithVisitorStart(ctx, given)
 		defer func() {
 			if err == nil {
-				n.starts.visitorPanes.Answered(given)
+				n.starts.visitors.Answered(given)
 			}
 		}()
 	}

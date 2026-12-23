@@ -1236,7 +1236,7 @@ func (s *Service) call(ctx context.Context, device, method string, params, out a
 			}
 		}
 	}
-	endorsed, err := larkxComponent(s).EndorseNodeCall(method, params, kept, func(id string) string { return s.visitorOfNonGuest(ctx, device, id) }, func() bool { return s.nodeSupportsVisitor(device) })
+	endorsed, err := larkxComponent(s).EndorseNodeCall(method, params, kept, func(id string) string { return s.visitorOfNonGuest(ctx, device, id) }, func(capability string) bool { return s.nodeSupportsVisitor(device, capability) })
 	if err != nil {
 		laterTaken(false)
 		return beforeNodeWrite(method, rpc.NotSent(err))

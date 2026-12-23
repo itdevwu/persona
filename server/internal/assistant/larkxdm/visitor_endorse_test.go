@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -22,7 +23,7 @@ func TestEndorseNodeCall(t *testing.T) {
 			return ""
 		}
 	}
-	supports := func() bool { return true }
+	supports := func(string) bool { return true }
 
 	t.Run("strips caller visitor on owner sends and starts", func(t *testing.T) {
 		p := map[string]any{"session_id": "owner-1", "visitor": true, "text": "hello"}
@@ -79,10 +80,20 @@ func TestEndorseNodeCall(t *testing.T) {
 
 	t.Run("refuses visitor on node without VisitorIsolation with clear update message", func(t *testing.T) {
 		p := map[string]any{"session_id": "vis-1", "text": "hi"}
-		_, err := svc.EndorseNodeCall(assistantwire.DeviceSessionSend, p, "", visitorOf, func() bool { return false })
+		_, err := svc.EndorseNodeCall(assistantwire.DeviceSessionSend, p, "", visitorOf, func(string) bool { return false })
 		var re *rpc.Error
 		if !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated || !strings.Contains(re.Message, "needs an update to run visitor sessions") {
 			t.Fatalf("old-node refusal = %v, want node_outdated update message", err)
+		}
+	})
+
+	t.Run("refuses a visitor's start under an id its runtime picks on a node that does not tell whose its tool requests are", func(t *testing.T) {
+		isolates := func(capability string) bool { return capability == nodeproto.VisitorIsolation }
+		for runtime, want := range map[bool]error{true: ErrNodeNeedsVisitorUpdate, false: nil} {
+			p := map[string]any{"session_id": "new", "launcher": "x", proto.VisitorRuntimeParam: runtime}
+			if _, err := svc.EndorseNodeCall("session.start", p, "root-1", visitorOf, isolates); !errors.Is(err, want) || want == nil && p["visitor"] != true {
+				t.Errorf("runtime %v: %v, sent %v", runtime, err, p)
+			}
 		}
 	})
 

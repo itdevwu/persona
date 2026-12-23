@@ -125,3 +125,12 @@ func TestClaudePrewarmQueryJoinsTheRealToolsListDiscovery(t *testing.T) {
 		t.Fatal("tool set must remain part of the snapshot key")
 	}
 }
+
+// A visitor's list is never kept, nor taken from what was kept of the same session before it was told to be a visitor's.
+func TestAVisitorsListIsNotCached(t *testing.T) {
+	for _, visitor := range []bool{true, false} {
+		if _, cacheable := CacheKey(assistantwire.MCPToolsQuery{SessionID: "s", Visitor: visitor}); cacheable == visitor {
+			t.Errorf("visitor %v: cacheable %v", visitor, cacheable)
+		}
+	}
+}

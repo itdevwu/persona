@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -251,9 +252,13 @@ func (b *visitorStarts) ownerUnderWay(h Host, machine string) (bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	err := b.readOwners(h)
+	return b.underWay(machine), err
+}
+
+func (b *ownerBook) underWay(machine string) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Values(b.Owners)), func(o ownerStart) bool {
 		return o.Machine == machine && time.Since(o.At) <= ownerStartingFor
-	}), err
+	})
 }
 
 // wasStopped notes session as stopped now, a visitor's start's answer that could not be told from an owner's start's.
@@ -322,6 +327,9 @@ func (s *Service) KeepStart(ctx context.Context, root, _, machine, method string
 		}
 	}
 	p[key] = id
+	if delete(p, proto.VisitorRuntimeParam); kind != "claude" || ownID { // its computer must tell the session's tool requests (EndorseNodeCall)
+		p[proto.VisitorRuntimeParam] = true
+	}
 	if err := s.keepStart(ctx, root, id); err != nil {
 		return "", nil, refusedFor(refusedRecord, "a visitor's start is kept as theirs before it is made, and it could not be (%v); nothing was started", err)
 	}
@@ -397,19 +405,13 @@ func (s *Service) KeepAnswer(ctx context.Context, root, machine, method string, 
 		k, err := known(id)
 		knew, unread = k, errors.Join(unread, err)
 	}
-	gave, err := s.starts.gave(s.host, id)
-	if unread = errors.Join(unread, err); knew || kept != "" || gave {
+	taken, err := s.starts.claim(ctx, s.host, root, machine, id, knew || kept != "" || unread != nil)
+	if knew || kept != "" || taken {
 		s.host.Logf("larkx dm: a visitor's start (%s) was answered as %s on %s, a session the hub knows; refused, nothing kept", root, id, machine)
 		return nil, refusedFor(refusedAnswer, "a visitor's start was answered under another session id than the one it was given, which names a "+
 			"session already known; nothing was kept as theirs or stopped")
 	}
-	under, err := s.starts.ownerUnderWay(s.host, machine)
-	if err = errors.Join(unread, err); err == nil && under { // it may be that one's (whose, the visitor is not told)
-		err = errors.New("another start there had not answered yet")
-	} else if err == nil {
-		err = s.keepStart(ctx, root, id)
-	}
-	if err != nil {
+	if err = errors.Join(unread, err); err != nil {
 		s.starts.wasStopped(s.host, id) // an owner's start answered under it later is refused
 		if wh, ok := s.host.(WorkspaceHost); !ok || !wh.StopGuestSession(ctx, machine, id) {
 			s.host.Logf("larkx dm: a visitor's start answered as %s on %s, which could not be told of or kept, or stopped: %v", id, machine, err)
@@ -658,9 +660,10 @@ var ErrNodeNeedsVisitorUpdate = &rpc.Error{
 // owner session as a visitor; a start KeepStart kept (kept) was told of there. On sends to an existing session, when
 // ownership is Unsure it omits "visitor" (mirroring managerOriginDecision) so owner sends continue unmarked while
 // existing visitor sessions stay protected by the node's persisted sticky mark.
-// If the target computer does not support visitor isolation, it refuses with ErrNodeNeedsVisitorUpdate.
+// If the target computer does not support visitor isolation, or a start under an id its runtime may pick (KeepStart)
+// without telling whose that session's tool requests are, it refuses with ErrNodeNeedsVisitorUpdate.
 // Narrow guest conversations keep their own guest params and are left untouched.
-func (s *Service) EndorseNodeCall(method string, params any, kept string, visitorOf func(id string) string, supportsVisitor func() bool) (any, error) {
+func (s *Service) EndorseNodeCall(method string, params any, kept string, visitorOf func(id string) string, supports func(capability string) bool) (any, error) {
 	if params == nil {
 		return nil, nil
 	}
@@ -714,7 +717,8 @@ func (s *Service) EndorseNodeCall(method string, params any, kept string, visito
 	if !visitor {
 		return params, nil
 	}
-	if supportsVisitor != nil && !supportsVisitor() {
+	runtime, _ := check[proto.VisitorRuntimeParam].(bool)
+	if supports != nil && (!supports(nodeproto.VisitorIsolation) || runtime && !supports(nodeproto.VisitorRuntimeTools)) {
 		return params, ErrNodeNeedsVisitorUpdate
 	}
 	check["visitor"] = true
@@ -847,12 +851,36 @@ func (s *Service) keepStart(ctx context.Context, root, session string) error {
 	if err := b.load(ctx, s.host); err != nil || b.book[session] == root {
 		return err
 	}
+	return b.keep(ctx, s.host, root, session)
+}
+
+// keep writes session as root's; b.mu is held and the book read.
+func (b *visitorStarts) keep(ctx context.Context, h Host, root, session string) error {
 	b.book[session] = root
-	err := s.host.Store().PutSetting(context.WithoutCancel(ctx), startsKey, b.book)
+	err := h.Store().PutSetting(context.WithoutCancel(ctx), startsKey, b.book)
 	if err != nil {
 		b.loaded = false // read again
 	}
 	return err
+}
+
+// claim keeps id, which a visitor's start on machine was answered under, as root's, unless it names a session another
+// start has (taken: kept for any visitor, given to a start or answered by one). It is not kept either while an owner's
+// start there has not answered yet, as it may be that one's (whose, the visitor is not told), while that or the books
+// cannot be read (err), or when only asks says so. All of it is one step, so of two starts answered under one id, a
+// visitor's or an owner's, one alone has it.
+func (b *visitorStarts) claim(ctx context.Context, h Host, root, machine, id string, only bool) (taken bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	err = errors.Join(b.load(ctx, h), b.readOwners(h))
+	if at, given := b.Given[id]; b.book[id] != "" || given && time.Since(at) <= givenFor {
+		return true, nil
+	} else if err != nil || only {
+		return false, err
+	} else if b.underWay(machine) {
+		return false, errors.New("another start there had not answered yet")
+	}
+	return false, b.keep(ctx, h, root, id)
 }
 
 // load reads the book once; b.mu is held. A failed read is tried again on the next.

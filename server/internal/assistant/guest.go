@@ -13,7 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/meetingsessionwire"
-	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/wireids"
 )
@@ -203,9 +202,9 @@ func (s *Service) isConfirmedVisitor(ctx context.Context, machine, id string) bo
 	return root != "" && root != larkxdm.Unsure
 }
 
-func (s *Service) nodeSupportsVisitor(machine string) bool {
+func (s *Service) nodeSupportsVisitor(machine, capability string) bool {
 	nodes, ok := s.logicalHistory().PhysicalDevices().(nodeAnnouncer)
-	return !ok || !s.devs.Has(machine) || nodes.NodeAnnounced(machine, nodeproto.VisitorIsolation)
+	return !ok || !s.devs.Has(machine) || nodes.NodeAnnounced(machine, capability)
 }
 
 // guestPrepare makes a guest conversation's directory on machine and says where it is. A node that does not know

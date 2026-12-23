@@ -2,6 +2,7 @@ package node
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"net"
@@ -75,7 +76,7 @@ func TestVisitorTerminalCodexAsksAsTheVisitor(t *testing.T) {
 			if denied, _ := json.Marshal(toolVisibilityDenied()); (strings.TrimSpace(answer) == string(denied)) != visitor {
 				t.Errorf("saving the owner's mail attachment answered %s", answer)
 			}
-			if n.starts.visitorPanes.Of("w1:p2") != "" {
+			if n.starts.visitors.Of("w1:p2") != "" {
 				t.Error("the terminal is still a start's once it answered")
 			}
 		})
@@ -125,5 +126,101 @@ func TestVisitorAppStartThatFailedLeavesItsSessionMarked(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A visitor's session in a desktop app is marked before the app runs its first message, so what that asks the hub for is
+// the visitor's, during the start and after it: for the Codex App too, whose calls name their thread alone, whatever
+// terminal its environment holds. The owner's thread from before asks as ever, and one the node cannot tell is the
+// visitor's only while their start is under way.
+func TestVisitorsAppSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
+	const owners, unknown = "01a19a00-0000-7000-8000-00000000d001", "01a19a00-0000-7000-8000-00000000d002"
+	for _, app := range []string{"codex-app", "claude-desktop"} {
+		t.Run(app, func(t *testing.T) {
+			var n *Node
+			var hub *fakeHub
+			// ask says whether what line asks the hub for is asked as a visitor's; every request alike.
+			ask := func(line string) (visitor bool) {
+				caller, node := net.Pipe()
+				go n.serveSock(t.Context(), node)
+				_ = caller.SetDeadline(time.Now().Add(10 * time.Second))
+				_, _ = caller.Write([]byte(line + "\n"))
+				_, _ = bufio.NewReader(caller).ReadBytes('\n')
+				_ = caller.Close()
+				hub.mu.Lock()
+				defer hub.mu.Unlock()
+				for i, p := range hub.mcp {
+					if v := p["visitor"] == true; i > 0 && v != visitor {
+						t.Errorf("%s: asked as a visitor's and not: %v", line, hub.mcp)
+					} else {
+						visitor = v
+					}
+				}
+				if len(hub.mcp) == 0 {
+					t.Errorf("%s: the hub was asked nothing", line)
+				}
+				hub.mcp = nil
+				return visitor
+			}
+			names := map[string]string{"codex-app": "codex_thread_id", "claude-desktop": "session_id"}[app]
+			all := func(when, session string, want bool) {
+				t.Helper()
+				for _, line := range []string{`{"kind":"mcp.tools","` + names + `":"` + session + `"}`, `{"kind":"mcp.call","name":"mail_list","args":{},"` + names + `":"` + session + `"}`,
+					`{"kind":"mcp.call","name":"mail_list","args":{},"pane":"w1:p9","` + names + `":"` + session + `"}`} {
+					if got := ask(line); got != want {
+						t.Errorf("%s: %s: asked as a visitor's %v, want %v", when, line, got, want)
+					}
+				}
+			}
+			started, during := "", 0
+			first := func(session string) {
+				started = session
+				during++
+				all("during the start", session, true)
+				all("during the start, the owner's", owners, false)
+				all("during the start, unknown", unknown, true)
+			}
+			start := map[string]any{"cwd": filepath.Join(t.TempDir(), "p"), "launcher": app, "prompt": "work", "session_id": "9e1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c", "visitor": true}
+			run := startDesktop
+			if app == "codex-app" {
+				n, _, _, _ = codexAppNode(t)
+				start["cwd"], run = t.TempDir(), startCodexApp
+				open := openCodexThread // restored by codexAppNode
+				openCodexThread = func(thread string) error { first(thread); return open(thread) }
+			} else {
+				var home string
+				n, home = testNode(t)
+				t.Setenv("CLAUDE_CONFIG_DIR", "")
+				newFakeDesktopApp(t, home)
+				fakeClaudeOnPath(t)
+				shellLaunchers(t)
+				delete(start, "prompt") // the app opening it is when it runs
+				open := openDesktopLink
+				t.Cleanup(func() { openDesktopLink = open })
+				openDesktopLink = func(ctx context.Context, link string) error {
+					err := open(ctx, link)
+					if _, session, ok := strings.Cut(link, "session="); ok && during == 0 {
+						first(session)
+						n.peer = nil // no list to push at the start's end: this fixture has no transcripts to scan
+					}
+					return err
+				}
+			}
+			hub = withFakeHub(t, n)
+			peer := n.peer
+			n.state.put(owners, sessionState{Launcher: "codex"})
+			n.bindPane("w1:p9", owners)
+			if n.codices == nil {
+				n.codices = newCodexRegistry()
+			}
+			n.codices.threads = map[string]codexSource{owners: {thread: owners}}
+			if _, err := run(t, n, start); err != nil || during == 0 {
+				t.Fatalf("the start: %v (asked %d times)", err, during)
+			}
+			n.peer = peer
+			all("after the start", started, true)
+			all("after the start, the owner's", owners, false)
+			all("after the start, unknown", unknown, false)
+		})
 	}
 }

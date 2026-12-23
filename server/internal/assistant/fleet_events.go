@@ -585,7 +585,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 		if err != nil {
 			return nil, true, err
 		}
-		ctx = larkxComponent(s).Vouched(withNodeCallerCwd(ctx, machine, p.SessionID(), p.CallerCwd()), p.SessionID(), p.Visitor())
+		ctx = larkxComponent(s).Vouched(withNodeCallerCwd(ctx, machine, p.SessionID(), p.CallerCwd()), p.SessionID(), p.Visitor() || p.SessionID() == "" && p.VisibilitySessionID() != "" && s.visitor(ctx, machine, p.VisibilitySessionID().String()) != "") // an older node names a terminal's Agent so alone
 		ctx = devicewire.WithSourcePermission(ctx, proto.SourcePermission{})
 		if sp := p.SourcePermission(); sp.Matches(p.SessionID(), p.Name(), p.Args()) {
 			ctx = devicewire.WithSourcePermission(ctx, sp)

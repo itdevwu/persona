@@ -56,20 +56,25 @@ func KeyOfStart(params any) StartIdempotencyKey {
 }
 
 // ParamsHasVisitor reports whether a node RPC params payload carries the manager-vouched visitor mark.
-func ParamsHasVisitor(params any) bool {
-	if params == nil {
-		return false
+func ParamsHasVisitor(params any) bool { return paramFlag(params, "visitor") }
+
+// VisitorRuntimeParam marks a visitor's start whose runtime may pick its own session id: only a node that tells the
+// manager whose that session's tool requests are (nodeproto.VisitorRuntimeTools) may run it. Nodes ignore it.
+const VisitorRuntimeParam = "visitor_runtime"
+
+// ParamsHasVisitorRuntime says whether params carry VisitorRuntimeParam.
+func ParamsHasVisitorRuntime(params any) bool { return paramFlag(params, VisitorRuntimeParam) }
+
+// paramFlag is the flag name of a node call's params, a map or as they are sent.
+func paramFlag(params any, name string) bool {
+	m, ok := params.(map[string]any)
+	if !ok && params != nil {
+		var fields map[string]json.RawMessage
+		if raw, err := json.Marshal(params); err != nil || json.Unmarshal(raw, &fields) != nil {
+			return false
+		}
+		return string(fields[name]) == "true"
 	}
-	if m, ok := params.(map[string]any); ok {
-		v, _ := m["visitor"].(bool)
-		return v
-	}
-	raw, err := json.Marshal(params)
-	if err != nil {
-		return false
-	}
-	var fields struct {
-		Visitor bool `json:"visitor"`
-	}
-	return json.Unmarshal(raw, &fields) == nil && fields.Visitor
+	v, _ := m[name].(bool)
+	return v
 }

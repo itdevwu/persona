@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -116,5 +117,50 @@ func TestThreadsBegunFromAVisitorsWaitingRow(t *testing.T) {
 	}
 	if len(s.starts.Firsts)+len(s.starts.Owners)+len(*h.stopped) != 0 {
 		t.Errorf("left over: %v %v, stopped %v", s.starts.Firsts, s.starts.Owners, *h.stopped)
+	}
+}
+
+// Two starts answered under one session id at once: one alone has it, the other is refused as answered under a session
+// already known, with nothing stopped. So with two visitors' starts, and with a visitor's and an owner's.
+func TestOneStartAloneHasTheSessionTwoAreAnsweredUnder(t *testing.T) {
+	for _, second := range []string{"other-visitor", ""} {
+		for round := range 50 {
+			h := &stopHost{testHost: &testHost{store: &testStore{}}, stopped: &[]string{}}
+			s := &Service{newID: h.allocSessionID}
+			s.Bind(h)
+			unknown := func(string) (bool, error) { return false, nil }
+			start := func(root string) func() error {
+				known := unknown
+				if root == "" {
+					_, answered, err := s.KeepStart(t.Context(), "", "", "mac", assistantwire.DeviceSessionStart, map[string]any{}, nil, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					known = answered
+				}
+				return func() error {
+					_, err := s.KeepAnswer(t.Context(), root, "mac", assistantwire.DeviceSessionStart, map[string]any{"session_id": "given-" + root}, json.RawMessage(`{"session":{"session_id":"shared"}}`), nil, known)
+					return err
+				}
+			}
+			answers, errs, gate := []func() error{start("visitor"), start(second)}, make([]error, 2), make(chan struct{})
+			var wg sync.WaitGroup
+			for i, answer := range answers {
+				wg.Go(func() { <-gate; errs[i] = answer() })
+			}
+			close(gate)
+			wg.Wait()
+			kept, err := s.VisitorKept(t.Context(), "shared")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if second == "" { // the visitor's meets the owner's under way (stopped, both refused), or answered (the owner's)
+				if errs[0] == nil || kept != "" || errs[1] != nil && len(*h.stopped) != 1 {
+					t.Fatalf("round %d, a visitor's and an owner's: %v, kept %q, stopped %v", round, errs, kept, *h.stopped)
+				}
+			} else if (errs[0] == nil) == (errs[1] == nil) || kept != map[bool]string{true: "visitor", false: second}[errs[0] == nil] || len(*h.stopped) != 0 {
+				t.Fatalf("round %d, two visitors': %v, kept %q, stopped %v", round, errs, kept, *h.stopped)
+			}
+		}
 	}
 }

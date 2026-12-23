@@ -69,7 +69,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 	sent := req // as it came: what the spool keeps of a hook event the connection could not send (hook_outbox.go)
 	req.SessionID = n.resolveAssistantKey(req.SessionID)
 	req.Pane = n.ownPane(req.Pane)
-	if req.CodexThreadID != "" && n.starts.visitorPanes.Of(req.Pane) != "" {
+	if req.CodexThreadID != "" && n.starts.visitors.Of(req.Pane) != "" {
 		if _, known := n.state.get(n.taskCodexCaller(req.CodexThreadID)); !known {
 			req.CodexThreadID = "" // the thread of a visitor's start under way there, no record yet: as its pane's
 		}
@@ -349,6 +349,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
+			params.Visitor = !detectedGuest && n.visitorAsks(rt, req, session, assistant)
 			params.WithSOTASurface = req.WithSOTASurface
 			params.WithSOTASurfaceScene = req.WithSOTASurfaceScene
 			params.SOTAClient = req.SOTAClient
@@ -365,7 +366,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				// runs those commands with Bash, through its hook. Only a full list: an unchanged one keeps what was sent.
 				// shortcut: a gate that comes or goes while the hub's tools stay the same shows at their next change.
 				visibility := discoveryVisibility(res)
-				visitor := n.isVisitorSession(session)
+				visitor := params.Visitor
 				if res.Tools != nil && rt != nil && !guest && !visitor && req.ToolSet == "" && res.Error == "" {
 					res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 				}
@@ -513,7 +514,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				resp = toolVisibilityDenied()
 				break
 			}
-			if req.Name == toolMailSaveAttachment && n.isVisitorSession(viewSession) {
+			caller, visitor := viewSession, n.isVisitorSession(viewSession)
+			if !detectedGuest && !desktopAuth.isDesktop { // Antigravity Desktop's, told by its process, is no start's of a visitor's
+				caller, visitor = n.toolCaller(ctx, c, req, sid, viewSession, assistant, rt)
+			}
+			if req.Name == toolMailSaveAttachment && visitor {
 				resp = toolVisibilityDenied()
 				break
 			}
@@ -537,7 +542,11 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 			if detectedGuest {
 				mcpSID = n.guestMCPSessionID(sid)
 			}
+			if visitor {
+				mcpSID = caller
+			}
 			params := req.MCPCallParams(mcpSID, assistant, guest, mcpOpID(req.OpID))
+			params["visitor"] = visitor
 			assistantwire.MarkVerifiedSecretStoreCaller(params, req.Name, assistant, guest, desktopAuth.isDesktop)
 			if !desktopAuth.isDesktop && assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true

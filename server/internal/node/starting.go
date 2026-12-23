@@ -50,7 +50,7 @@ type startLog struct {
 	stopped bool
 	running sync.WaitGroup // the start workers and their initial session-list notifications
 
-	visitorPanes nodekit.VisitorPanes // terminals a visitor's start runs in, its session not known yet
+	visitors nodekit.VisitorStarts // whose sessions the node does not know, or has not marked, yet
 }
 
 // get returns the live start or recent failure, removing a failure once its display window has elapsed.

@@ -90,7 +90,7 @@ func VisitorOf(ctx context.Context, machine, session string, step func(machine, 
 		}
 		unsure, next = unsure || unknown || err != nil, append(next, from...)
 	}
-	if unsure || len(next) > 0 || session != "" && ctx.Value(vouchedKey{}) == session {
+	if unsure || len(next) > 0 || ctx.Value(vouchedKey{}) == session {
 		return Unsure
 	}
 	return ""
@@ -100,7 +100,8 @@ type vouchedKey struct{}
 
 // Vouched is ctx of a tool request session's computer sent, which keeps session as a visitor's (visitor): until this
 // hub's own records name its tree (a runtime picked its id, and the start that made it has not answered, or its answer
-// was lost), VisitorOf says Unsure of it, never the owner's. The computer's word alone names no tree.
+// was lost), VisitorOf says Unsure of it, never the owner's; so with session "", one its computer could not name. The
+// computer's word alone names no tree.
 func (*Service) Vouched(ctx context.Context, session string, visitor bool) context.Context {
 	if !visitor {
 		return ctx

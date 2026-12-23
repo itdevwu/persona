@@ -101,6 +101,18 @@ func TestDevicesVisitorIsolationCapabilityGate(t *testing.T) {
 	if err := m.callOnce(context.Background(), "assistant.send", map[string]any{"new_session_id": "s2", "visitor": true}, nil, nil); !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated {
 		t.Fatalf("a visitor's start on a node that lost %s: %v", nodeproto.VisitorIsolation, err)
 	}
+	// One that isolates visitors but does not tell whose a session's tool requests are runs a visitor's start only under
+	// the id the hub gives.
+	m.mu.Lock()
+	m.info = with
+	m.mu.Unlock()
+	runtimes := map[string]any{"session_id": "s3", "visitor": true, proto.VisitorRuntimeParam: true}
+	raw, _ := json.Marshal(runtimes)
+	for _, params := range []any{runtimes, json.RawMessage(raw)} {
+		if err := m.callOnce(context.Background(), "session.start", params, nil, nil); !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated {
+			t.Fatalf("a visitor's start on a runtime on a node without %s: %v", nodeproto.VisitorRuntimeTools, err)
+		}
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	if len(gotMethods) != 4 || gotVisitor[0] || !gotVisitor[1] || !gotVisitor[2] || !gotVisitor[3] {

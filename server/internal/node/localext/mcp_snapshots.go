@@ -100,7 +100,7 @@ func (c *Snapshots) Evict(session string) {
 
 func CacheKey(params assistantwire.MCPToolsQuery) (Key, bool) {
 	session := params.SessionID.String()
-	if session == "" || params.Revision != "" || params.CatalogOnly || params.VisibilityOnly || params.LeaderOnly || params.Guest {
+	if session == "" || params.Revision != "" || params.CatalogOnly || params.VisibilityOnly || params.LeaderOnly || params.Guest || params.Visitor {
 		return Key{}, false
 	}
 	key := Key{

@@ -1,6 +1,7 @@
 package node
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -100,13 +101,14 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 	if isGuest {
 		mcpSID = n.guestMCPSessionID(p.SessionID)
 	}
-	isVisitor := !isGuest && p.SessionID != "" && n.isVisitorSession(p.SessionID)
+	given, isVisitor := n.runtimeVisitor(h, p.SessionID, isGuest)
 	if isVisitor {
 		assistant = assistant && n.isAssistantSession(p.SessionID)
+		mcpSID = cmp.Or(map[bool]string{true: given}[assistant], mcpSID)
 	}
 	query := assistantwire.MCPToolsQuery{
 		SessionID: wireids.SessionID(mcpSID), Assistant: assistant,
-		Guest: isGuest, LeaderOnly: p.LeaderOnly, WithVisibility: true,
+		Guest: isGuest, Visitor: isVisitor, LeaderOnly: p.LeaderOnly, WithVisibility: true,
 	}
 	if isDesktop {
 		query.ToolSet = assistantwire.ToolSetDesktop
@@ -165,6 +167,18 @@ type runtimeToolCall struct {
 	OpID      string          `json:"op_id"` // the caller's; one is made when it sends none
 }
 
+// runtimeVisitor says whether session ("" unnamed) of runtime h, no guest's, is a visitor's: one the node keeps so, or one
+// h did not have before a visitor's start under way on it. given is the id the hub gave that start, when it is the only one
+// there: what the hub knows a conversation it makes by until it is answered.
+func (n *Node) runtimeVisitor(h *runtimeConn, session string, guest bool) (given string, visitor bool) {
+	if guest {
+		return "", false
+	}
+	own, _, _ := strings.Cut(session, subagentSep)
+	given, may := n.starts.visitors.Asks(h.id(), own)
+	return given, may || n.isVisitorSession(session)
+}
+
 func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *runtimeConn, p runtimeToolCall) (any, error) {
 	p.OpID = mcpOpID(p.OpID)
 	p.Name = compat.MCPToolIdentity(p.Name)
@@ -203,6 +217,10 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 	if !assistant && slices.Contains(callerTools, p.Name) && !owned {
 		return proto.TextResult("Persona Agent tool requires a session owned by this runtime", true), nil
 	}
+	given, isVisitor := n.runtimeVisitor(h, p.SessionID, isGuest)
+	if isVisitor && (p.Name == toolMailSaveAttachment || isMemoryTool(p.Name) && !n.isVisitorSession(p.SessionID)) {
+		return toolVisibilityDenied(), nil
+	}
 	if p.Name == toolMailSaveAttachment { // writes on this machine (mailattachment.go)
 		if !owned && p.SessionID != "" && !n.localToolVisible(ctx, "", p.Name) {
 			return toolVisibilityDenied(), nil
@@ -213,7 +231,6 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 		}
 		return n.saveMailAttachment(ctx, p.Args, saveSID, assistant, isGuest), nil
 	}
-	isVisitor := !isGuest && p.SessionID != "" && n.isVisitorSession(p.SessionID)
 	if g := n.gateTool(p.Name); assistant && g != nil {
 		if isGuest || isVisitor {
 			return toolVisibilityDenied(), nil
@@ -244,8 +261,11 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 			mcpSID = n.guestMCPSessionID(p.SessionID)
 		}
 	}
+	if isVisitor {
+		mcpSID = cmp.Or(map[bool]string{true: given}[assistant], p.SessionID)
+	}
 	params := map[string]any{"name": p.Name, "args": p.Args, "session_id": mcpSID, "assistant": assistant, "guest": isGuest,
-		"op_id": p.OpID}
+		"visitor": isVisitor, "op_id": p.OpID}
 	if assistantwire.IsResourceLaneTool(p.Name) {
 		params["verified_lane_caller"] = true
 	}

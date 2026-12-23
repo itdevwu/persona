@@ -111,17 +111,8 @@ func meetingWebReadAllowed(kind string, webRead *bool) bool {
 	return assistant.MeetingWebReadAllowed(kind, webRead)
 }
 
-type newIDKey struct{}
-
-// withNewID asks ctx's assistant.send for a new conversation to start it under id (new_session_id).
-func withNewID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, newIDKey{}, id)
-}
-
-func newIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(newIDKey{}).(string)
-	return id
-}
+func withNewID(ctx context.Context, id string) context.Context { return nodekit.WithNewID(ctx, id) }
+func newIDFrom(ctx context.Context) string                     { return nodekit.NewIDFrom(ctx) }
 
 // knowsConversation: the node has conversation id already (a process, or its transcript): a start under it is that
 // conversation, not a second one. A state alone is not: a guest's is written before its first process starts, and
@@ -713,7 +704,7 @@ func (n *Node) isVisitorSession(id string) bool {
 			return true
 		}
 	}
-	if n.starts.visitorPanes.Has(id) {
+	if n.starts.visitors.Has(id) {
 		return true
 	}
 	n.mu.Lock()
@@ -725,9 +716,9 @@ func (n *Node) isVisitorSession(id string) bool {
 	return p != nil && p.visitor
 }
 
-// hubToolSession is the session the hub is asked for tools as, and whether as a visitor's: id, but for a visitor's
-// conversation whose runtime picks its own id (Codex) the id the hub gave its start, until that start is answered. The
-// hub keeps the given id as theirs from before the start, and hears of the picked one only in the answer.
+// hubToolSession is the session the hub is asked for tools as, and whether the node keeps it as a visitor's: id, but for
+// a visitor's conversation whose runtime picks its own id (Codex) the id the hub gave its start, until that start is
+// answered. The hub keeps the given id as theirs from before the start, and hears of the picked one only in the answer.
 func (n *Node) hubToolSession(id string) (wireids.SessionID, bool) {
 	if !n.isVisitorSession(id) {
 		return wireids.SessionID(id), false
@@ -743,16 +734,52 @@ func (n *Node) hubToolSession(id string) (wireids.SessionID, bool) {
 	return wireids.SessionID(id), true
 }
 
-// callHubTool is the hub's mcp.call with params, asked for its session as hubToolSession says: one named only for its
-// tools' visibility (an Agent's in a terminal) too, when it is a visitor's.
-func (n *Node) callHubTool(ctx context.Context, params map[string]any, res any) error {
-	for _, key := range []string{"session_id", "visibility_session_id"} {
-		if id, _ := params[key].(string); id != "" {
-			if session, visitor := n.hubToolSession(id); visitor {
-				params["session_id"], params["visitor"] = session, true
-			}
-			break
+// visitorAsks says whether a tool request on node.sock by session ("" unnamed) is a visitor's: a session the node keeps as
+// one, or, while a visitor's start is under way, one the node did not know before it (VisitorStarts.Asks): on rt, the
+// runtime whose conversation asks, or anywhere. The node's own conversations are told by their process, and an Agent in
+// a terminal by its pane, when it names no thread or session that a pane left in its environment would hide.
+func (n *Node) visitorAsks(rt *runtimeConn, req sockRequest, session string, assistant bool) bool {
+	scope := ""
+	if n.isVisitorSession(session) {
+		return true
+	} else if rt != nil {
+		scope = rt.id()
+	} else if assistant || req.Pane != "" && req.CodexThreadID == "" && req.SessionID == "" {
+		return false
+	}
+	own, _, _ := strings.Cut(session, subagentSep)
+	_, may := n.starts.visitors.Asks(scope, own)
+	return may
+}
+
+// toolCaller is the session a tool call on node.sock is by, and whether a visitor's (visitorAsks): session, or an Agent's
+// Codex thread's, whatever pane its environment holds, else its pane's (view), else the one its process belongs to.
+func (n *Node) toolCaller(ctx context.Context, c net.Conn, req sockRequest, session, view string, assistant bool, rt *runtimeConn) (string, bool) {
+	if session == "" && !assistant && (req.CodexThreadID != "" || view == "") {
+		session = n.taskCodexCaller(req.CodexThreadID)
+		if pid, err := peerPID(c); session == "" && err == nil {
+			session = n.a2aAgentCallerCtx(ctx, pid, parentPID, req, "")
 		}
+		view = map[bool]string{true: view}[n.isVisitorSession(view)]
+	}
+	session = cmp.Or(session, view)
+	return session, n.visitorAsks(rt, req, session, assistant)
+}
+
+// callHubTool is the hub's mcp.call with params, asked for its session as hubToolSession says and as a visitor's when it
+// is one: as params says (visitor), else by visitorAsks of the session they name.
+func (n *Node) callHubTool(ctx context.Context, params map[string]any, res any) error {
+	id, _ := params["session_id"].(string)
+	visitor, told := params["visitor"].(bool)
+	if !told {
+		view, _ := params["visibility_session_id"].(string)
+		assistant, _ := params["assistant"].(bool)
+		id = cmp.Or(id, view)
+		visitor = id != "" && n.visitorAsks(nil, sockRequest{SessionID: id}, id, assistant)
+	}
+	if delete(params, "visitor"); visitor {
+		params["session_id"], _ = n.hubToolSession(id)
+		params["visitor"] = true
 	}
 	return n.peer.Call(ctx, "mcp.call", params, res)
 }
@@ -847,7 +874,20 @@ func (n *Node) sessionsBefore(capture bool) map[string]bool {
 			known[w.id] = true
 		}
 	}
+	for _, id := range n.panes {
+		known[id] = true
+	}
 	n.mu.Unlock()
+	if r := n.codices; r != nil {
+		r.mu.Lock()
+		for id := range r.threads {
+			known[id] = true
+		}
+		r.mu.Unlock()
+	}
+	for _, c := range n.liveClaudes() {
+		known[c.SessionID] = true
+	}
 	if n.runtimes != nil {
 		n.runtimes.mu.Lock()
 		for _, h := range n.runtimes.conns {

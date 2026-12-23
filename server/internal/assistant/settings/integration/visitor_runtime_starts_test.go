@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -401,5 +402,73 @@ func TestVisitorListsNoToolsOfAnOwnersStartUnderWay(t *testing.T) {
 	}, nil)
 	if _, err := w.s.Start(t.Context(), assistant.StartParams{Text: "look into it", MachineID: "server"}); err != nil || !asked {
 		t.Fatalf("the owner's conversation: %v (asked %v)", err, asked)
+	}
+}
+
+// oldRuntimes is the fleet's devices where every node isolates visitors but does not tell whose the tool requests of a
+// session its runtime picked are, as one from before nodeproto.VisitorRuntimeTools.
+type oldRuntimes struct{ busDevices }
+
+func (oldRuntimes) NodeAnnounced(_, capability string) bool {
+	return capability == nodeproto.StartSessionID || capability == nodeproto.VisitorIsolation
+}
+
+// On a computer whose node does not tell which session is a visitor's, no start of theirs runs but Claude Code's, which
+// runs under the id the hub gives: another is refused with nothing sent, saying that computer needs an update, also in
+// their chat. The owner's go on.
+func TestVisitorRuntimeStartsNeedANodeThatTellsTheirSessions(t *testing.T) {
+	w, _ := newDMWorld(t)
+	devices := oldRuntimes{busDevices{stale410Devices{menuDevices{&fleetTestDevices{hub: w.hub.fleetTestHub}}}, w.hub}}
+	w.peer = overBusWithDevices(w.visitorWorld, devices)
+	err := w.turn("ou_old", "req_old_1", "auto") // on agy
+	var refusal *rpc.Error
+	if !errors.As(err, &refusal) || refusal.Code != assistantwire.CodeGuestStartRefused || refusal.Message != i18n.T("en", "assistant-feishu.larkx_dm_start_refused_outdated") {
+		t.Errorf("a visitor's full session on agy: %v", err)
+	}
+	for _, c := range []struct {
+		who, session, launcher string
+		starts                 bool
+	}{{"visitor", w.full, "codex", false}, {"visitor", w.full, "claude", true}, {"owner", "owner-main", "codex", true}} {
+		before := len(w.hub.agentStarts())
+		out, refused := w.on(c.who, c.session, true).Call("agent_start", `{"machine":"server","launcher":"`+c.launcher+`","cwd":"/home/u/work/old-`+c.who+c.launcher+`","prompt":"build it"}`)
+		if sent := len(w.hub.agentStarts()) > before; sent != c.starts || refused == c.starts || !c.starts && !strings.Contains(out, "needs an update") {
+			t.Errorf("%s's %s start: sent %v, refused %v: %s", c.who, c.launcher, sent, refused, out)
+		}
+	}
+}
+
+// A tool request whose computer says it is a visitor's but cannot name its session is never the owner's; nor is one of an
+// older node, which names a visitor's Agent in a terminal for its tools' visibility alone. An owner's named so is theirs.
+func TestVisitorToolRequestsWithoutASession(t *testing.T) {
+	w := newVisitorWorld(t)
+	call := func(params map[string]any) bool {
+		params["name"], params["args"], params["session_id"], params["assistant"], params["guest"] = "mail_list", map[string]any{}, "", false, false
+		raw, err := json.Marshal(params)
+		must(t, err)
+		out, _, err := w.s.NodeRequest(t.Context(), "server", "mcp.call", raw)
+		must(t, err)
+		return !out.(proto.ToolResult).IsError
+	}
+	for name, c := range map[string]struct {
+		params map[string]any
+		runs   bool
+	}{
+		"said to be a visitor's":             {map[string]any{"visitor": true}, false},
+		"a visitor's Agent, an older node's": {map[string]any{"visibility_session_id": w.agent}, false},
+		"the owner's Agent":                  {map[string]any{"visibility_session_id": w.ownAgent}, true},
+		"nobody's":                           {map[string]any{}, true},
+	} {
+		if ran := call(c.params); ran != c.runs {
+			t.Errorf("%s: mail_list ran %v", name, ran)
+		}
+	}
+	raw, err := json.Marshal(map[string]any{"session_id": "", "assistant": false, "guest": false, "visitor": true})
+	must(t, err)
+	out, _, err := w.s.NodeRequest(t.Context(), "server", assistantwire.NodeMCPTools, raw)
+	must(t, err)
+	for _, tool := range out.(map[string]any)["tools"].([]proto.Tool) {
+		if !larkxdm.VisitorAllows(tool.Name, false) {
+			t.Errorf("listed %s", tool.Name)
+		}
 	}
 }
