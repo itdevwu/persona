@@ -34,7 +34,7 @@ component Page(title, subtitle = "", compact = false) {
         VStack(spacing: 0, alignment: .leading) {
             HStack(spacing: 8) {
                 Text(title).font(size: compact ? 13.5 : 14, weight: compact ? .medium : .semibold).color(cInk).lineLimit(1)
-                if !compact && subtitle != "" { Text(subtitle).font(size: 12).color(cInk3).lineLimit(1) }
+                if !compact && subtitle != "" { Text(subtitle).font(size: 12).color(cInk3).lineLimit(1).id("page-subtitle") }
                 Spacer()
                 slot actions { Spacer().frame(width: 1, height: 1) }
             }.padding(h: 16).frame(height: compact ? 40 : 56).fillWidth().border(cLine, bottom: 1)
