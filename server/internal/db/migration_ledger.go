@@ -424,7 +424,7 @@ func RequireExistingManagerCompatibility(ctx context.Context, url string, shared
 			}
 		}
 		policy := CurrentCompatibility(track)
-		if healthAuthorityClaimedOnly(ledger) {
+		if healthAuthorityClaimed(ledger) {
 			policy.Read.Max = HealthAuthorityDataGeneration
 			policy.Write.Max = HealthAuthorityDataGeneration
 		}

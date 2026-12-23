@@ -66,6 +66,7 @@ type DB struct {
 	// writerLease, when set on a manager pool, fences all setting writes against the active epoch (writer_lease.go).
 	writerLease      atomic.Pointer[ManagerWriterLease]
 	healthAuthority  healthAuthorityRuntime
+	healthSettings   healthSettingsGuard
 	writerFence      writerFenceState
 	probationOverlay settingsOverlay
 	// Throttled timestamps (unix nanos) for piggybacked bounded expiry cleanup on write paths.
@@ -207,7 +208,17 @@ func attach(ctx context.Context, url string, sets Sets, opts []OpenOption) (*DB,
 	if err != nil {
 		return nil, err
 	}
-	return &DB{pool: pool, sets: sets, pids: pids, compatibility: cfg.compatibility, stepCatalog: cfg.stepCatalog}, nil
+	d := &DB{pool: pool, sets: sets, pids: pids, compatibility: cfg.compatibility, stepCatalog: cfg.stepCatalog}
+	attachManagerHealthSettings(d)
+	return d, nil
+}
+
+// attachManagerHealthSettings wires the Manager-only settings guard after attach. It is a separate constructor so
+// HubSet DB handles keep a nil guard and their static store boundary never follows Health authority SQL.
+func attachManagerHealthSettings(d *DB) {
+	if d.sets != HubSet {
+		d.healthSettings = healthSettingsGuardFunc(d.checkHealthSettingsTx)
+	}
 }
 
 // Check connects the way Open does and lets go again, migrating nothing: a new hub binary waiting to take over
@@ -474,7 +485,7 @@ func (d *DB) migrateFrom(ctx context.Context, fsys fs.FS) error {
 		explicitPolicy := d.compatibility.Track == track
 		if explicitPolicy {
 			policy = d.compatibility
-		} else if track == ManagerMigrationTrack() && healthAuthorityClaimedOnly(candidate) {
+		} else if track == ManagerMigrationTrack() && healthAuthorityClaimed(candidate) {
 			// Health CLAIMED is the sole supported generation-3 Manager receipt here. Keep the published policy at
 			// 1..1 for unrelated cutovers; N-1 still rejects this database on rollback.
 			policy.Read.Max = HealthAuthorityDataGeneration
@@ -817,6 +828,38 @@ func (d *DB) truncateNonEmpty(ctx context.Context, tables []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	_, err := d.pool.Exec(ctx, `TRUNCATE `+strings.Join(names, ", ")+` CASCADE`)
-	return err
+	// This helper exists only for tests. Temporarily disable the Health TRUNCATE guards in one transaction; any error
+	// rolls the ALTERs back. Production SQL never takes this path.
+	const disableHealthTruncateGuards = `DO $$
+DECLARE t record;
+BEGIN
+	FOR t IN SELECT c.oid AS relid, g.tgname FROM pg_trigger g
+		JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND NOT g.tgisinternal
+		  AND (g.tgname = 'health_authority_no_truncate' OR g.tgname LIKE 'health_authority_%_truncate_guard')
+	LOOP
+		EXECUTE format('ALTER TABLE %s DISABLE TRIGGER %I', t.relid::regclass, t.tgname);
+	END LOOP;
+END $$`
+	const enableHealthTruncateGuards = `DO $$
+DECLARE t record;
+BEGIN
+	FOR t IN SELECT c.oid AS relid, g.tgname FROM pg_trigger g
+		JOIN pg_class c ON c.oid = g.tgrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND NOT g.tgisinternal
+		  AND (g.tgname = 'health_authority_no_truncate' OR g.tgname LIKE 'health_authority_%_truncate_guard')
+	LOOP
+		EXECUTE format('ALTER TABLE %s ENABLE TRIGGER %I', t.relid::regclass, t.tgname);
+	END LOOP;
+END $$`
+	return pgx.BeginFunc(ctx, d.pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, disableHealthTruncateGuards); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `TRUNCATE `+strings.Join(names, ", ")+` CASCADE`); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, enableHealthTruncateGuards)
+		return err
+	})
 }

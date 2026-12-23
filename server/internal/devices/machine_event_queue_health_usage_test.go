@@ -154,7 +154,9 @@ func TestEventQueueMetricsCoalescePreservesStatePutAndFlushBarrier(t *testing.T)
 		q.enqueue(nil, "metrics", json.RawMessage(`{"m":1}`))
 		q.enqueue(nil, "metrics", json.RawMessage(`{"m":2}`))
 		q.enqueue(nil, "usage", json.RawMessage(`{"u":1}`))
-		q.enqueue(nil, "sessions.revs", json.RawMessage(`{"r":1}`))
+		if q.enqueue(nil, "interaction.cancel", json.RawMessage(`{"r":1}`)) {
+			t.Fatal("expected backpressure on the full session lane")
+		}
 
 		flushed := make(chan bool, 1)
 		go func() { flushed <- q.flush(t.Context()) }()
@@ -205,8 +207,8 @@ func TestEventQueueMetricsCoalescePreservesStatePutAndFlushBarrier(t *testing.T)
 		if !slices.Equal(got, want) {
 			t.Fatalf("delivered = %v, want %v", got, want)
 		}
-		if dropped := q.dropped.Load(); dropped != 1 {
-			t.Fatalf("dropped = %d, want 1 (only sessions.revs)", dropped)
+		if dropped := q.dropped.Load(); dropped != 0 {
+			t.Fatalf("dropped = %d, want 0", dropped)
 		}
 	})
 }
@@ -250,14 +252,22 @@ func TestMachineHealthAndUsageStayCurrentUnderFullSessionLoad(t *testing.T) {
 
 		// Fill session queue so worker blocks in the first sessions.changed and 4 more fill q.items.
 		sessionPayload := json.RawMessage(`{"sessions":[]}`)
-		for i := 0; i < 5; i++ {
-			m.dispatchPeerEvent(nil, "sessions.changed", sessionPayload)
+		m.dispatchPeerEvent(nil, "sessions.changed", sessionPayload)
+		synctest.Wait()
+		for i := 0; i < 4; i++ {
+			m.dispatchPeerEvent(nil, "sessions.changed", json.RawMessage(fmt.Sprintf(`{"sessions":[{"session_id":"%d"}]}`, i)))
 		}
 		synctest.Wait()
 		select {
 		case <-sessionEntered:
 		default:
 			t.Fatal("worker did not enter first sessions.changed")
+		}
+
+		// Repeated snapshots of the last session must keep the lane full without
+		// displacing earlier transitions, health or usage.
+		for i := 0; i < 6; i++ {
+			m.dispatchPeerEvent(nil, "sessions.changed", json.RawMessage(fmt.Sprintf(`{"sessions":[{"session_id":"3","rev":%d}]}`, i)))
 		}
 
 		// While the session queue is full, send two health readings (older then newer) and three
@@ -289,11 +299,6 @@ func TestMachineHealthAndUsageStayCurrentUnderFullSessionLoad(t *testing.T) {
 		m.dispatchPeerEvent(nil, "usage", u1)
 		m.dispatchPeerEvent(nil, "usage", u2)
 		m.dispatchPeerEvent(nil, "usage", u3)
-
-		// Overflow the session queue with additional session updates to confirm health & usage survive.
-		for i := 0; i < 6; i++ {
-			m.dispatchPeerEvent(nil, "sessions.changed", sessionPayload)
-		}
 
 		// Release the in-flight session event while keeping the session queue full.
 		// The newest health reading (CPU 77) must be applied promptly on the very next turn,
@@ -344,7 +349,7 @@ func TestMachineHealthAndUsageStayCurrentUnderFullSessionLoad(t *testing.T) {
 
 // TestEventQueueUsageLaneBoundedUnderUsageOnlyFlood verifies that the dedicated usage lane still
 // enforces its own memory bound when usage reports alone flood without a consumer, retaining the
-// newest reports in order and recording drops.
+// accepted reports in order and making the excess wait.
 func TestEventQueueUsageLaneBoundedUnderUsageOnlyFlood(t *testing.T) {
 	var got []string
 	q := &machineEventQueue{
@@ -357,14 +362,16 @@ func TestEventQueueUsageLaneBoundedUnderUsageOnlyFlood(t *testing.T) {
 		},
 	}
 	for i := 1; i <= 4; i++ {
-		q.enqueue(nil, "usage", json.RawMessage(fmt.Sprintf(`{"u":%d}`, i)))
+		if accepted := q.enqueue(nil, "usage", json.RawMessage(fmt.Sprintf(`{"u":%d}`, i))); accepted != (i <= q.usageMaxDepth) {
+			t.Fatalf("report %d accepted=%t", i, accepted)
+		}
 	}
 	q.drain()
-	want := []string{`{"u":3}`, `{"u":4}`}
+	want := []string{`{"u":1}`, `{"u":2}`}
 	if !slices.Equal(got, want) {
 		t.Fatalf("usage lane drained %v, want %v", got, want)
 	}
-	if dropped := q.dropped.Load(); dropped != 2 {
-		t.Fatalf("dropped = %d, want 2", dropped)
+	if dropped := q.dropped.Load(); dropped != 0 {
+		t.Fatalf("dropped = %d, want 0", dropped)
 	}
 }

@@ -73,7 +73,7 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		return rep, err
 	}
 	defer src.Release()
-	srcTx, err := src.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	srcTx, err := src.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return rep, err
 	}
@@ -82,21 +82,21 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 	if _, err := srcTx.Exec(ctx, `SET LOCAL statement_timeout = '0'`); err != nil {
 		return rep, err
 	}
-	if err := requireBaselineManagerData(ctx, srcTx); err != nil {
-		return rep, fmt.Errorf("source: %w", err)
-	}
 	var authority HealthAuthority
 	var authorityEvidence, authorityCheckpoint []byte
 	err = srcTx.QueryRow(ctx, `SELECT state, epoch, target_extension, target_storage_key, target_space_id,
 		installation_generation, claim_evidence, migration_checkpoint, failure_stage, error_class, updated_at
-		FROM health_authority WHERE singleton = 1`).Scan(&authority.State, &authority.Epoch,
+		FROM health_authority WHERE singleton = 1 FOR SHARE`).Scan(&authority.State, &authority.Epoch,
 		&authority.Target.Extension, &authority.Target.StorageKey, &authority.Target.SpaceID,
 		&authority.Target.InstallationGeneration, &authorityEvidence, &authorityCheckpoint,
 		&authority.FailureStage, &authority.ErrorClass, &authority.UpdatedAt)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil {
 		return rep, fmt.Errorf("source health authority: %w", err)
 	}
-	hasAuthority := err == nil
+	if err := requireBaselineManagerData(ctx, srcTx); err != nil {
+		return rep, fmt.Errorf("source: %w", err)
+	}
+	hasAuthority := true
 	if err := dumpFormats(ctx, srcTx); err != nil {
 		return rep, err
 	}
@@ -140,6 +140,15 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 		}
 		if moved {
 			return ErrNotEmpty
+		}
+		var destinationState string
+		var destinationEpoch int64
+		if err := tx.QueryRow(ctx, `SELECT state, epoch FROM health_authority WHERE singleton = 1 FOR UPDATE`).
+			Scan(&destinationState, &destinationEpoch); err != nil {
+			return fmt.Errorf("destination health authority: %w", err)
+		}
+		if destinationState != HealthAuthorityLegacy || destinationEpoch != 1 {
+			return fmt.Errorf("%w (health_authority)", ErrNotEmpty)
 		}
 		for _, t := range tables {
 			var any bool
@@ -200,14 +209,19 @@ func CopyTables(ctx context.Context, from, to *DB, logf func(string, ...any)) (C
 			if _, err := tx.Exec(ctx, `ALTER TABLE health_authority DISABLE TRIGGER health_authority_row_guard`); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE health_authority SET
+			tag, err := tx.Exec(ctx, `UPDATE health_authority SET
 				state = $1, epoch = $2, target_extension = $3, target_storage_key = $4,
 				target_space_id = $5, installation_generation = $6, claim_evidence = $7,
 				migration_checkpoint = $8, failure_stage = $9, error_class = $10, updated_at = $11
-				WHERE singleton = 1`, authority.State, authority.Epoch, authority.Target.Extension,
-				authority.Target.StorageKey, authority.Target.SpaceID, authority.Target.InstallationGeneration,
-				authorityEvidence, authorityCheckpoint, authority.FailureStage, authority.ErrorClass, authority.UpdatedAt); err != nil {
+				WHERE singleton = 1 AND state = 'LEGACY' AND epoch = 1`, authority.State, authority.Epoch,
+				authority.Target.Extension, authority.Target.StorageKey, authority.Target.SpaceID,
+				authority.Target.InstallationGeneration, authorityEvidence, authorityCheckpoint,
+				authority.FailureStage, authority.ErrorClass, authority.UpdatedAt)
+			if err != nil {
 				return err
+			}
+			if tag.RowsAffected() != 1 {
+				return fmt.Errorf("%w (health_authority changed during copy)", ErrNotEmpty)
 			}
 			if _, err := tx.Exec(ctx, `ALTER TABLE health_authority ENABLE TRIGGER health_authority_row_guard`); err != nil {
 				return err

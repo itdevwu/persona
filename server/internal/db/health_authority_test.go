@@ -19,6 +19,8 @@ func resetHealthAuthorityFixture(t *testing.T, d *DB) {
 	for _, table := range healthLegacyTables {
 		_, _ = d.pool.Exec(ctx, `DROP TRIGGER IF EXISTS `+pgx.Identifier{healthTriggerName(table)}.Sanitize()+
 			` ON `+pgx.Identifier{table}.Sanitize())
+		_, _ = d.pool.Exec(ctx, `DROP TRIGGER IF EXISTS `+pgx.Identifier{healthTruncateTriggerName(table)}.Sanitize()+
+			` ON `+pgx.Identifier{table}.Sanitize())
 	}
 	_, _ = d.pool.Exec(ctx, `DROP TRIGGER IF EXISTS health_authority_settings_guard ON settings`)
 	_, _ = d.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE name = $1`, healthAuthorityReceiptName)
@@ -360,6 +362,39 @@ func TestHealthAuthorityClaimedRestartOpensOnlyForExactReceipt(t *testing.T) {
 	old := CompatibilityPolicy{Track: ManagerMigrationTrack(), Read: GenerationRange{1, 1}, Write: GenerationRange{1, 1}}
 	if err := ledger.RequireWritableAt(old, ledger.Generation(ManagerMigrationTrack())); !errors.Is(err, ErrUnsupportedGeneration) {
 		t.Fatalf("N-1 policy error = %v", err)
+	}
+}
+
+func TestHealthAuthorityIgnoresOtherSchemaTriggersAndRejectsDisabledGuard(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	enableHealthAuthorityForTest(t, d)
+	if _, err := d.pool.Exec(ctx, `CREATE SCHEMA health_other_schema`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = d.pool.Exec(context.Background(), `DROP SCHEMA health_other_schema CASCADE`)
+	})
+	// Same names in another schema must not inflate the installer's current-schema count.
+	if _, err := d.pool.Exec(ctx, `CREATE TABLE health_other_schema.settings (key text PRIMARY KEY, value jsonb);
+		CREATE FUNCTION health_other_schema.noop_guard() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NEW; END $$;
+		CREATE TRIGGER health_authority_settings_guard BEFORE INSERT OR UPDATE OR DELETE ON health_other_schema.settings
+		FOR EACH ROW EXECUTE FUNCTION health_other_schema.noop_guard()`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.InstallHealthAuthorityGuards(ctx); err != nil {
+		t.Fatalf("other-schema trigger affected install: %v", err)
+	}
+	if _, err := d.pool.Exec(ctx, `ALTER TABLE settings DISABLE TRIGGER health_authority_settings_guard`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CheckHealthAuthorityStartup(ctx); !errors.Is(err, ErrHealthAuthorityUnavailable) {
+		t.Fatalf("disabled guard startup error = %v, want ErrHealthAuthorityUnavailable", err)
+	}
+	if _, err := d.pool.Exec(ctx, `ALTER TABLE settings ENABLE TRIGGER health_authority_settings_guard`); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.CheckHealthAuthorityStartup(ctx); err != nil {
+		t.Fatalf("restored guard: %v", err)
 	}
 }
 

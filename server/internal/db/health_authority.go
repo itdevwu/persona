@@ -86,17 +86,62 @@ type healthAuthorityRuntime struct {
 }
 
 type healthAdmissionGate struct {
-	closed atomic.Bool
+	mu     sync.Mutex
+	closed bool
+	ops    sync.WaitGroup
 }
 
-func (g *healthAdmissionGate) enter() error {
-	if g.closed.Load() {
+func (g *healthAdmissionGate) check() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
 		return ErrHealthAuthorityClosed
 	}
 	return nil
 }
 
-func (g *healthAdmissionGate) close() { g.closed.Store(true) }
+func (g *healthAdmissionGate) begin() (func(), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.closed {
+		return nil, ErrHealthAuthorityClosed
+	}
+	g.ops.Add(1)
+	return g.ops.Done, nil
+}
+
+func (g *healthAdmissionGate) closeAndWait() {
+	g.mu.Lock()
+	g.closed = true
+	g.mu.Unlock()
+	g.ops.Wait()
+}
+
+type healthOperationKey struct{}
+
+// BeginHealthOperation admits one external Health operation and keeps its result-write transaction inside the same
+// drain generation. Freeze waits for done after closing new admissions.
+func (d *DB) BeginHealthOperation(ctx context.Context) (context.Context, func(), error) {
+	if !d.healthAuthority.required.Load() {
+		return ctx, func() {}, nil
+	}
+	d.healthAuthority.mu.RLock()
+	gate := d.healthAuthority.gate
+	d.healthAuthority.mu.RUnlock()
+	if gate == nil {
+		return ctx, func() {}, ErrHealthAuthorityUnavailable
+	}
+	done, err := gate.begin()
+	if err != nil {
+		return ctx, func() {}, err
+	}
+	return context.WithValue(ctx, healthOperationKey{}, true), done, nil
+}
+
+func admittedHealthOperation(ctx context.Context) bool {
+	admitted, _ := ctx.Value(healthOperationKey{}).(bool)
+	return admitted
+}
 
 // HealthAuthoritySnapshot reads ownership without changing it.
 func (d *DB) HealthAuthoritySnapshot(ctx context.Context) (HealthAuthority, error) {
@@ -157,7 +202,15 @@ func (d *DB) InstallHealthAuthorityGuards(ctx context.Context) error {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `CREATE TRIGGER `+name+` BEFORE INSERT OR UPDATE OR DELETE ON `+tableName+
-			` FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard()`); err != nil {
+			` FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v2()`); err != nil {
+			return err
+		}
+		truncateName := pgx.Identifier{healthTruncateTriggerName(table)}.Sanitize()
+		if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS `+truncateName+` ON `+tableName); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `CREATE TRIGGER `+truncateName+` BEFORE TRUNCATE ON `+tableName+
+			` FOR EACH STATEMENT EXECUTE FUNCTION health_authority_truncate_guard()`); err != nil {
 			return err
 		}
 	}
@@ -165,16 +218,33 @@ func (d *DB) InstallHealthAuthorityGuards(ctx context.Context) error {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `CREATE TRIGGER health_authority_settings_guard BEFORE INSERT OR UPDATE OR DELETE ON settings
-		FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard()`); err != nil {
+		FOR EACH ROW EXECUTE FUNCTION health_authority_write_guard_v2()`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS health_authority_settings_truncate_guard ON settings`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `CREATE TRIGGER health_authority_settings_truncate_guard BEFORE TRUNCATE ON settings
+		FOR EACH STATEMENT EXECUTE FUNCTION health_authority_truncate_guard()`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS health_authority_no_truncate ON health_authority`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `CREATE TRIGGER health_authority_no_truncate BEFORE TRUNCATE ON health_authority
+		FOR EACH STATEMENT EXECUTE FUNCTION health_authority_no_truncate()`); err != nil {
 		return err
 	}
 	var count int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_trigger
-		WHERE tgname LIKE 'health_authority_%_guard' AND tgname <> 'health_authority_row_guard' AND NOT tgisinternal`).Scan(&count); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = current_schema() AND t.tgname LIKE 'health_authority_%_guard'
+		AND t.tgname NOT IN ('health_authority_row_guard', 'health_authority_no_truncate')
+		AND NOT t.tgisinternal`).Scan(&count); err != nil {
 		return err
 	}
-	if count != len(healthLegacyTables)+1 {
-		return fmt.Errorf("%w: installed %d of %d triggers", ErrHealthAuthorityUnavailable, count, len(healthLegacyTables)+1)
+	if count != 2*len(healthLegacyTables)+2 {
+		return fmt.Errorf("%w: installed %d of %d triggers", ErrHealthAuthorityUnavailable, count, 2*len(healthLegacyTables)+2)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
@@ -207,6 +277,9 @@ func (d *DB) EnableHealthAuthority(ctx context.Context) error {
 }
 
 func healthTriggerName(table string) string { return "health_authority_" + table + "_guard" }
+func healthTruncateTriggerName(table string) string {
+	return "health_authority_" + table + "_truncate_guard"
+}
 
 var healthLegacyTables = []string{
 	"health_intake",
@@ -263,8 +336,10 @@ func (d *DB) checkHealthWriteTx(ctx context.Context, tx pgx.Tx) error {
 		if gate == nil {
 			return ErrHealthAuthorityUnavailable
 		}
-		if err := gate.enter(); err != nil {
-			return err
+		if !admittedHealthOperation(ctx) {
+			if err := gate.check(); err != nil {
+				return err
+			}
 		}
 		if err := d.checkHealthLeaseTx(ctx, tx); err != nil {
 			return err
@@ -288,6 +363,25 @@ func (d *DB) checkHealthWriteTx(ctx context.Context, tx pgx.Tx) error {
 
 // checkHealthSettingsTx checks only transactions that actually mutate a protected key. Unrelated settings take no
 // authority lock and remain writable in every state.
+type healthSettingsGuard interface {
+	GuardSettings(context.Context, pgx.Tx, ...string) error
+}
+
+type healthSettingsGuardFunc func(context.Context, pgx.Tx, ...string) error
+
+func (f healthSettingsGuardFunc) GuardSettings(ctx context.Context, tx pgx.Tx, keys ...string) error {
+	return f(ctx, tx, keys...)
+}
+
+// guardSharedHealthSettings is the only path shared Hub/Manager settings code uses. Hub leaves the interface nil, so
+// its static store boundary never reaches Manager-only authority SQL.
+func (d *DB) guardSharedHealthSettings(ctx context.Context, tx pgx.Tx, keys ...string) error {
+	if d.healthSettings == nil {
+		return nil
+	}
+	return d.healthSettings.GuardSettings(ctx, tx, keys...)
+}
+
 func (d *DB) checkHealthSettingsTx(ctx context.Context, tx pgx.Tx, keys ...string) error {
 	protected := false
 	for _, key := range keys {
@@ -309,7 +403,7 @@ func (d *DB) CloseHealthAdmission() {
 	gate := d.healthAuthority.gate
 	d.healthAuthority.mu.RUnlock()
 	if gate != nil {
-		gate.close()
+		gate.closeAndWait()
 	}
 }
 
@@ -409,7 +503,7 @@ func (d *DB) ClaimHealthAuthority(ctx context.Context, claim HealthAuthorityClai
 		return HealthAuthority{}, err
 	}
 	var out HealthAuthority
-	err = pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.Serializable}, func(tx pgx.Tx) error {
+	err = pgx.BeginTxFunc(ctx, d.pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if err := d.requireAuthorityLease(ctx, tx); err != nil {
 			return err
 		}
@@ -449,12 +543,36 @@ const HealthAuthorityRollbackReceipt = "health-authority-claimed"
 
 const healthAuthorityReceiptName = upgradePrefix + HealthAuthorityRollbackReceipt
 
-// healthAuthorityClaimedOnly permits exactly the Health claim's generation-3 receipt. Any other controlled Manager
-// transition keeps the ordinary 1..1 compatibility window, so this exception cannot legitimize an unknown future
-// migration or a mixed/cutover database.
-func healthAuthorityClaimedOnly(ledger MigrationLedger) bool {
-	receipts := ledger.Receipts(ManagerMigrationTrack())
-	return len(receipts) == 1 && receipts[0].UnitID == HealthAuthorityRollbackReceipt && receipts[0].Generation == HealthAuthorityDataGeneration
+// healthAuthorityClaimed permits the exact Health generation-3 receipt, optionally after the independent
+// Manager-database cutover's generation-2 receipt. Unknown receipts still keep the ordinary compatibility window.
+func healthAuthorityClaimed(ledger MigrationLedger) bool {
+	found := false
+	for _, receipt := range ledger.Receipts(ManagerMigrationTrack()) {
+		switch {
+		case receipt.UnitID == HealthAuthorityRollbackReceipt && receipt.Generation == HealthAuthorityDataGeneration:
+			found = true
+		case receipt.UnitID == "manager-cutover" && receipt.Generation == 2:
+			// A permitted predecessor; it does not by itself enable generation 3.
+		default:
+			return false
+		}
+	}
+	return found
+}
+
+// HealthAuthorityClaimedReceipts reports whether an upgrade snapshot contains the exact Health receipt and only the
+// known Manager-cutover predecessor. It lets preflight treat this owner-confirmed data state as terminal rather than
+// an unregistered installer step.
+func HealthAuthorityClaimedReceipts(receipts []MigrationReceipt) bool {
+	ledger := MigrationLedger{receipts: map[MigrationTrack][]MigrationReceipt{ManagerMigrationTrack(): receipts}}
+	return healthAuthorityClaimed(ledger)
+}
+
+// HealthAuthorityCompatibility widens only the exact Health-claimed state's write window.
+func HealthAuthorityCompatibility(policy CompatibilityPolicy) CompatibilityPolicy {
+	policy.Read.Max = HealthAuthorityDataGeneration
+	policy.Write.Max = HealthAuthorityDataGeneration
+	return policy
 }
 
 // SaveHealthAuthorityMigration stores the M4 checkpoint at an unchanged epoch. It never changes ownership state.
@@ -503,15 +621,31 @@ func (d *DB) CheckHealthAuthorityStartup(ctx context.Context) error {
 		return err
 	}
 	var count int
-	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM pg_trigger t
+		JOIN pg_class c ON c.oid = t.tgrelid
 		JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = current_schema() AND NOT t.tgisinternal
-		AND ((c.relname = ANY($1) AND t.tgname = 'health_authority_' || c.relname || '_guard')
-		  OR (c.relname = 'settings' AND t.tgname = 'health_authority_settings_guard'))`, healthLegacyTables).Scan(&count); err != nil {
+		JOIN pg_proc p ON p.oid = t.tgfoid
+		WHERE n.nspname = current_schema() AND NOT t.tgisinternal AND t.tgenabled = 'O'
+		AND (
+			((c.relname = ANY($1) OR c.relname = 'settings')
+				AND t.tgname = 'health_authority_' || c.relname || '_guard'
+				AND p.proname = 'health_authority_write_guard_v2'
+				AND (t.tgtype & 4) <> 0 AND (t.tgtype & 8) <> 0 AND (t.tgtype & 16) <> 0)
+			OR ((c.relname = ANY($1) OR c.relname = 'settings')
+				AND t.tgname = 'health_authority_' || c.relname || '_truncate_guard'
+				AND p.proname = 'health_authority_truncate_guard'
+				AND (t.tgtype & 32) <> 0)
+			OR (c.relname = 'health_authority' AND t.tgname = 'health_authority_row_guard'
+				AND p.proname = 'health_authority_row_guard'
+				AND (t.tgtype & 8) <> 0 AND (t.tgtype & 16) <> 0)
+			OR (c.relname = 'health_authority' AND t.tgname = 'health_authority_no_truncate'
+				AND p.proname = 'health_authority_no_truncate' AND (t.tgtype & 32) <> 0)
+		)`, healthLegacyTables).Scan(&count); err != nil {
 		return err
 	}
-	if count != len(healthLegacyTables)+1 {
-		return fmt.Errorf("%w: database has %d active guards", ErrHealthAuthorityUnavailable, count)
+	if count != 2*len(healthLegacyTables)+4 {
+		return fmt.Errorf("%w: database has %d active verified guards, want %d",
+			ErrHealthAuthorityUnavailable, count, 2*len(healthLegacyTables)+4)
 	}
 	if a.State != HealthAuthorityClaimed {
 		return nil
@@ -520,8 +654,8 @@ func (d *DB) CheckHealthAuthorityStartup(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if ledger.Generation(ManagerMigrationTrack()) < 2 {
-		return fmt.Errorf("%w: claimed database lacks rollback-generation receipt", ErrHealthAuthorityUnavailable)
+	if !healthAuthorityClaimed(ledger) {
+		return fmt.Errorf("%w: claimed database lacks the exact rollback-generation receipt", ErrHealthAuthorityUnavailable)
 	}
 	return nil
 }

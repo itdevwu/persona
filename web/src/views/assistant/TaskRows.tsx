@@ -345,8 +345,8 @@ export function ProgressTaskRow({ card, conversation, activity, countsOpen, supe
     />
   );
   const waitInfo = todo && (todo.wait != null || todo.result_report) ? (
-    <div className="px-3 pb-2.5">
-      {todo.result_report && <div className="pl-7"><TaskResultStatus todo={todo} /></div>}
+    <div className="pr-3 pb-2.5 pl-10">
+      {todo.result_report && <TaskResultStatus todo={todo} />}
       {!reporting && (todo.wait != null || todo.supervision?.state === "parked") && <Suspense fallback={null}><TaskWaitInfo todo={todo} /></Suspense>}
     </div>
   ) : null;
@@ -415,14 +415,16 @@ export function waitsLabel(todo: Todo, status: TodoStatus, wait?: WaitReason): s
  *  With the `plans` the page has, a task whose Agent is being started says so as those rows do, and its mark turns
  *  (`starting`, for TaskMark; #39596). */
 export function taskStateLook(todo: Todo, status: TodoStatus, lookup: SessionLookup, plans?: Record<string, TaskPlan>): { label: string; tone: string; starting?: boolean } {
-  const supervisor = todoSupervisorLabel(todo, status, lookup);
-  const parked = todo.wait == null && reviewState(todo) === "parked";
-  const wait = waitOf(todo, status, lookup);
+  return taskNowLook(todo, { status, wait: waitOf(todo, status, lookup), supervisorLabel: todoSupervisorLabel(todo, status, lookup) }, plans);
+}
+
+/** taskStateLook from what useTaskNow read, for a view of one task: it draws again only when that task changes. */
+export function taskNowLook(todo: Todo, { status, wait, supervisorLabel }: Pick<TaskNow, "status" | "wait" | "supervisorLabel">, plans?: Record<string, TaskPlan>): { label: string; tone: string; starting?: boolean } {
   if (plans && status === "not_started" && beingStarted(todo, plans)) {
     return { label: agentRowLabel("starting"), tone: agentRowTone("starting"), starting: true };
   }
-  return supervisor || parked
-    ? { label: supervisor ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
+  return supervisorLabel || todo.wait == null && reviewState(todo) === "parked"
+    ? { label: supervisorLabel ?? t("assistant-tasks.review_parked"), tone: "text-ink-2" }
     : { label: todoLook(todo, status, wait).label, tone: agentRowTone(agentRowKey({ live: false, status, todo: true, starting: true }), wait) };
 }
 

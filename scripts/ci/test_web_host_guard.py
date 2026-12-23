@@ -895,8 +895,11 @@ function projectTurnDisplay(opts) {
         catalog = slots.local()
         owners = guard.discovery.Ownership("")
         source = (ROOT / path).read_text(encoding="utf-8")
+        # The catalog lists core/agents.launch-bar itself since #38962, so the region added here takes a name nothing
+        # uses, registered under that name in a copy of the live registry, in launch-bar's place.
+        registry = registry.replace('"core/agents.launch-bar"', '"core/agents.fixture-launch-bar"')
         new_region = """  {
-    id: "core/agents.launch-bar",
+    id: "core/agents.fixture-launch-bar",
     domain: "agents",
     scene: "agents",
     containerKind: "ordered_with_more",
@@ -925,7 +928,7 @@ function projectTurnDisplay(opts) {
             return guard.violations(base, head)
 
         self.assertEqual(compare(source, added), [])
-        self.assertTrue(compare(source, added, live=registry.replace("core/agents.launch-bar", "core/agents.other")))
+        self.assertTrue(compare(source, added, live=registry.replace("core/agents.fixture-launch-bar", "core/agents.other")))
         for name, bad in (
             ("unregistered-item", new_region.replace("core/agents.launch-workspace", "core/agents.unknown")),
             ("host-protected-item", new_region.replace('defaultVisibility: "pinned"', 'hostProtected: true, defaultVisibility: "pinned"', 1)),
@@ -938,7 +941,7 @@ function projectTurnDisplay(opts) {
             )),
             ("handler-on-item", new_region.replace('defaultVisibility: "pinned"', 'onClick: launch, defaultVisibility: "pinned"', 1)),
             ("duplicate-new-region", new_region * 2),
-            ("duplicate-existing-region", new_region.replace("core/agents.launch-bar", "core/navigation.sidebar-header")
+            ("duplicate-existing-region", new_region.replace("core/agents.fixture-launch-bar", "core/navigation.sidebar-header")
              .replace("core/agents.launch-machine", "core/navigation.search-chats")
              .replace("core/agents.launch-workspace", "core/navigation.theme")),
         ):
