@@ -20,6 +20,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     private var panelWanted = false
     private var sidebar: HostedScreen?
     private var conversationSidebar: Value?
+    private var sidebarClock: Task<Void, Never>?
     private var current: HostedScreen?
     private var compatibilityGuideView: CompatibilityGuideView?
     private var activeCompatibilityGuide: HubCompatibilityGuide?
@@ -358,8 +359,27 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func conversationsChanged(_ projection: Value) {
         guard projection != conversationSidebar else { return }
         conversationSidebar = projection
-        sidebar?.set("now", .int(Int(Date().timeIntervalSince1970)))
+        updateSidebarNow()
         sidebar?.set("conversations", projection)
+    }
+
+    private func updateSidebarNow() { sidebar?.set("now", .int(Int(Date().timeIntervalSince1970))) }
+
+    /// The sidebar's relative times age even while no conversation changes, so its clock ticks once a minute, only while shown.
+    private func setSidebarVisible(_ visible: Bool) {
+        sidebar?.set("sidebarVisible", .bool(visible))
+        guard visible else {
+            sidebarClock?.cancel()
+            sidebarClock = nil
+            return
+        }
+        guard sidebarClock == nil else { return }
+        sidebarClock = Task { [weak self] in
+            while !Task.isCancelled, self != nil {
+                self?.updateSidebarNow()
+                try? await Task.sleep(for: .seconds(60), tolerance: .seconds(10))
+            }
+        }
     }
 
     func resetConversationSidebar() { sidebar?.set("openWork", .list([])) }
@@ -371,7 +391,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func toggleSidebar() {
         let collapsed = !sidebarItem.isCollapsed
         sidebarItem.animator().isCollapsed = collapsed
-        sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !collapsed))
+        setSidebarVisible(window.occlusionState.contains(.visible) && !collapsed)
     }
 
     /// ⌘B: show or hide the side panel beside a session; elsewhere there is no panel to show.
@@ -405,7 +425,7 @@ final class MainWindow: NSObject, NSWindowDelegate {
     func windowDidChangeOcclusionState(_ notification: Notification) { updateSidebarVisibility() }
 
     private func updateSidebarVisibility() {
-        sidebar?.set("sidebarVisible", .bool(window.occlusionState.contains(.visible) && !sidebarItem.isCollapsed))
+        setSidebarVisible(window.occlusionState.contains(.visible) && !sidebarItem.isCollapsed)
     }
 
     // Closing keeps Persona in the menu bar when the user asked for it, releasing the hidden screen to reclaim memory.

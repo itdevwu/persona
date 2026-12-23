@@ -308,6 +308,7 @@
   "Sidebar.RowDisplay": "Row display options",
   "Setup.Title": "Connect to your hub",
   "Starred.Empty": "Star a message in a chat to keep it here.",
+  "State.Error": "Error",
   "State.Idle": "Idle",
   "State.NeedsYou": "Needs you",
   "State.Offline": "Offline",
