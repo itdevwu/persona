@@ -93,3 +93,19 @@ it.each([
   expect(errorText(err)).toBe(t("lib-api.edge_auth_expired"));
   expect(reloadForSignIn).toHaveBeenCalledOnce();
 });
+
+it("does not misclassify an interrupted 403 body stream as edge sign-in interception", async () => {
+  const broken = new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode('{"code":')); },
+    pull(controller) { controller.error(new TypeError("connection lost")); },
+  }), { status: 403 });
+  const pending = api("/sessions/hub/c1/messages", { method: "POST", json: { text: "hello" }, token: getToken(), timeout: 0 })
+    .catch((error: unknown) => error);
+  answer(broken);
+  const err = await pending;
+  expect(err).toBeInstanceOf(ApiError);
+  expect(isEdgeAuthError(err)).toBe(false);
+  expect((err as ApiError).status).toBe(403);
+  expect((err as ApiError).bodyReadFailed).toBe(true);
+  expect(reloadForSignIn).not.toHaveBeenCalled();
+});

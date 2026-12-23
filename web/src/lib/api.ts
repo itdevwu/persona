@@ -724,7 +724,7 @@ async function runSharedGet(key: string, entry: InFlightGet, path: string, init:
         }
         const { text, readFailed } = await bodyText(res);
         const { data, isJson } = parseResponseBody(text);
-        if (!notModified && !allowHtmlResponse && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
+        if (!notModified && !allowHtmlResponse && !readFailed && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
           throwIntercepted(method, path, res, owner, init.token);
         }
         if (!res.ok && !notModified) {
@@ -778,7 +778,7 @@ async function request<T>(path: string, init: ApiOptions, binary = false): Promi
   }
   const { text, readFailed } = await bodyText(res);
   const { data, isJson } = parseResponseBody(text);
-  if (!notModified && !allowHtmlResponse && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
+  if (!notModified && !allowHtmlResponse && !readFailed && edgeAuthStatus(res.status) && !isJson && intercepted(res)) {
     throwIntercepted(method, path, res, owner, init.token, isAuthContextCurrent);
   }
   if (!res.ok && !notModified) {
