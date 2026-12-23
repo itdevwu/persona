@@ -268,7 +268,8 @@ final class TaskMentionMenuTests: XCTestCase {
             clear(field)
             unroute(app)
         }
-        let task = app.buttons[Self.working]
+        // `TEST_RUNNER_PERSONA_ROUTE_TASK=todo_task_mention_10`: a task with a long title, for the notice's screenshot.
+        let task = app.buttons[env["PERSONA_ROUTE_TASK"].map { "mention-menu.task:" + $0 } ?? Self.working]
         XCTAssertTrue(task.waitForExistence(timeout: 15), "no task to message:\n\(app.debugDescription)")
         task.tap()
         let route = app.descendants(matching: .any)["composer-route-top"].firstMatch
