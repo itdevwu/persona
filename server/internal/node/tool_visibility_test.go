@@ -811,7 +811,7 @@ func TestAgyAssistantDispatchPrewarmsMCPDiscovery(t *testing.T) {
 		return n.toolVisibility.Snapshots.Len() > 0
 	})
 	got, err := n.discoverMCP(t.Context(), assistantwire.MCPToolsQuery{
-		SessionID: sid, Assistant: true, WithVisibility: true,
+		SessionID: sid, Assistant: true, CallerCwd: cwd, WithVisibility: true,
 	})
 	if err != nil || got.Revision != "prewarm-rev" || mcpCalls.Load() != 1 {
 		t.Fatalf("discoverMCP after prewarm = (%+v, %v, calls=%d), want cached prewarm-rev with 1 hub RPC", got, err, mcpCalls.Load())

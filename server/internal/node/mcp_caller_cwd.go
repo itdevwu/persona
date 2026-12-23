@@ -7,7 +7,7 @@ import (
 )
 
 // putMCPCallerCwd attests only the launch directory of a process this node owns.
-// A session name, runtime row, hook cwd or tool argument cannot supply it.
+// A session name, unverified runtime row, hook cwd or tool argument cannot supply it.
 func (n *Node) putMCPCallerCwd(c net.Conn, params map[string]any, session string) {
 	if cwd := n.mcpCallerCwd(c, session); cwd != "" {
 		params["caller_cwd"] = cwd
@@ -26,42 +26,39 @@ func (n *Node) mcpCallerCwdIn(pids []int, session string) string {
 	if session == "" {
 		return ""
 	}
-	roots := map[int]localext.CallerRoot{}
+	roots := localext.NewCallerRoots()
 	n.mu.Lock()
 	add := func(id string, p *assistantProc) {
-		if p == nil || p.cmd == nil || p.cmd.Process == nil {
+		if p == nil || p.cmd == nil || p.cmd.Process == nil || !p.attributable() {
 			return
 		}
-		select {
-		case <-p.exited:
-			return
-		default:
+		if id == "" {
+			id = p.id
 		}
 		if id == "" && p.cx != nil {
 			id = p.cx.key
 		}
-		if id != "" {
-			roots[p.cmd.Process.Pid] = localext.NewCallerRoot(id, p.cwd)
-		}
+		roots.Put(p.cmd.Process.Pid, id, p.cwd)
 	}
 	for id, p := range n.processes.Active() {
 		add(id, p)
 	}
 	for _, p := range n.processes.Keys() {
-		if p != nil {
-			add(p.id, p)
-		}
+		add("", p)
 	}
-	if n.spare != nil {
-		add(n.spare.id, n.spare)
-	}
+	add("", n.spare)
 	n.mu.Unlock()
 	n.cursor.roots.CollectCallerRoots(n.cursorACPEnabled(), func(pid int, sid, cwd, start string) {
-		if _, exists := roots[pid]; !exists && (start == "" || procStartMarkOf(pid) == start) {
-			roots[pid] = localext.NewCallerRoot(sid, cwd)
+		if start == "" || procStartMarkOf(pid) == start {
+			roots.PutIfAbsent(pid, sid, cwd)
 		}
 	})
-	return localext.ResolveCallerCwd(pids, roots, session, func(key string) string {
+	for _, w := range n.runtimes.allAssistantWorkers() {
+		lineageOK := runtimeWorkerLineageValid(w, parentPID)
+		bound := !w.closed && !w.revoked && lineageOK && n.runtimeWorkerBoundToSession(w.host, w.session)
+		roots.AddRuntimeWorker(w.pid, w.session, lineageOK, bound, func() string { return n.recordedRuntimeSessionCwd(w.session) })
+	}
+	return roots.Resolve(pids, session, func(key string) string {
 		return n.canonicalAssistantSession(n.resolveAssistantKey(key))
 	})
 }

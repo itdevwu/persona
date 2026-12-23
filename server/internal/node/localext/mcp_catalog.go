@@ -43,6 +43,18 @@ func PrewarmQuery(session string, assistant bool, override ...assistantwire.MCPT
 	return assistantwire.MCPToolsQuery{SessionID: wireids.SessionID(session), Assistant: assistant, WithVisibility: true}
 }
 
+// RuntimePrewarmQuery builds the assistant discovery snapshot an external runtime launch can warm before its
+// first MCP list, carrying CallerCwd so the cache key aligns with CallerCwd-scoped mcp.tools calls and stays
+// isolated from empty-CallerCwd queries.
+func RuntimePrewarmQuery(session, cwd string) assistantwire.MCPToolsQuery {
+	return assistantwire.MCPToolsQuery{
+		SessionID:      wireids.SessionID(session),
+		Assistant:      true,
+		CallerCwd:      cwd,
+		WithVisibility: true,
+	}
+}
+
 // ClaudePrewarmQuery matches the query local_routes builds for a non-guest Claude Code MCP process. CallerCwd and
 // ToolSet are part of the snapshot key, as are the compact-surface flags and the client budget, so omitting any of
 // them would start a discovery that the real tools/list caller can never join.

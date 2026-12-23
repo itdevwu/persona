@@ -47,6 +47,12 @@ func TestMain(m *testing.M) {
 	if os.Getenv("PERSONA_FAKE_AGY_COMPANION") == "1" {
 		os.Exit(runFakeAgyCompanion(os.Args[1:]))
 	}
+	if os.Getenv("PERSONA_FAKE_AGY_CALLER_CWD") == "1" {
+		os.Exit(runFakeAgyCallerCwdCompanion(os.Args[1:]))
+	}
+	if os.Getenv("PERSONA_FAKE_AGY_MCP_WORKER") == "1" {
+		os.Exit(runFakeAgyMCPWorker())
+	}
 	if record := os.Getenv("PERSONA_FAKE_CODEX_SPACE_LOG"); record != "" {
 		os.Exit(runFakeCodexSpaceServer(record))
 	}
