@@ -321,6 +321,11 @@ func (w *visitorWorld) asks(session string, visitor bool) (tools []string, ran b
 	return tools, ran
 }
 
+// notVisitors are the tools listed that a visitor's conversation may not have.
+func notVisitors(tools []string) []string {
+	return slices.DeleteFunc(slices.Clone(tools), func(name string) bool { return larkxdm.VisitorAllows(name, true) })
+}
+
 // While a visitor's conversation starts on a runtime that picks its own id, its tool requests come under the id the hub
 // gave the start (its computer sends them so) and get a visitor's tools, its reply tool among them; one under the picked
 // id, which the hub does not know yet, gets nothing of the owner's once its computer says it is a visitor's. That holds
@@ -346,10 +351,10 @@ func TestVisitorToolRequestsWhileTheirRuntimeStarts(t *testing.T) {
 			if id == "" {
 				id = w.session(c.sender)
 			}
-			if tools, ran := w.asks(id, true); ran || !slices.Contains(tools, "larkx_guest_reply") || slices.Contains(tools, "mail_list") {
+			if tools, ran := w.asks(id, true); ran || !slices.Contains(tools, "larkx_guest_reply") || len(notVisitors(tools)) != 0 {
 				t.Errorf("%s: under the given id %q while it starts: mail_list ran %v, tools %v", c.sender, id, ran, tools)
 			}
-			if tools, ran := w.asks(picked, true); ran || slices.Contains(tools, "mail_list") {
+			if tools, ran := w.asks(picked, true); ran || len(notVisitors(tools)) != 0 {
 				t.Errorf("%s: under the picked id while it starts: mail_list ran %v, tools %v", c.sender, ran, tools)
 			}
 			if _, ran := w.asks("owner-main", false); !ran {
@@ -365,7 +370,7 @@ func TestVisitorToolRequestsWhileTheirRuntimeStarts(t *testing.T) {
 	w.bus, w.devices = nil, nil
 	for range 2 {
 		for _, picked := range []string{"picked-for-ou_told", "picked-for-ou_lost"} {
-			if tools, ran := w.asks(picked, true); ran || slices.Contains(tools, "mail_list") {
+			if tools, ran := w.asks(picked, true); ran || len(notVisitors(tools)) != 0 {
 				t.Errorf("%s after its start: mail_list ran %v, tools %v", picked, ran, tools)
 			}
 		}
@@ -373,5 +378,28 @@ func TestVisitorToolRequestsWhileTheirRuntimeStarts(t *testing.T) {
 			t.Error("the owner's conversation lost mail_list")
 		}
 		w.restart(w.db)
+	}
+}
+
+// The tools a starting conversation is listed are told by its start: an id its runtime picked is taken for the only start
+// under way on its computer. When that start is the owner's, a visitor's session the hub does not know yet, asking there
+// at that moment, is still listed a visitor's tools alone; the owner's own is listed the owner's.
+func TestVisitorListsNoToolsOfAnOwnersStartUnderWay(t *testing.T) {
+	w := newVisitorWorld(t)
+	asked := false
+	w.hub.on(func(method, _ string) {
+		if method != assistant.DeviceAssistantSend || asked {
+			return
+		}
+		asked = true
+		if tools, ran := w.asks("a-visitors-unknown-session", true); ran || len(notVisitors(tools)) != 0 {
+			t.Errorf("the visitor's: mail_list ran %v, listed %v", ran, notVisitors(tools))
+		}
+		if tools, ran := w.asks("the-owners-new-session", false); !ran || !slices.Contains(tools, "home_terminal_read") {
+			t.Errorf("the owner's: mail_list ran %v, listed %v", ran, tools)
+		}
+	}, nil)
+	if _, err := w.s.Start(t.Context(), assistant.StartParams{Text: "look into it", MachineID: "server"}); err != nil || !asked {
+		t.Fatalf("the owner's conversation: %v (asked %v)", err, asked)
 	}
 }
