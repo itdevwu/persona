@@ -120,6 +120,7 @@
   "sandbox_mount": "bwrap cannot set up the sandbox mounts: {err}",
   "git_timeout": "Timed out",
   "market_warning": "The extension market has a warning",
+  "sandbox_checking": "The sandbox check is still running",
   "sandbox_unavailable": "The sandbox is unavailable",
   "settings_moved": "The settings changed while this was being checked. Nothing was saved; try again",
   "pending_permissions": "Approve this extension's new permissions on the computer running the Persona server (personad extension upgrade <id> --approve-builtin) before using or changing it",

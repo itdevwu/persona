@@ -57,6 +57,9 @@ type extensionSandboxes struct {
 	// noDefault: nothing is sandboxed unless switched on (the package's tests, whose test programs live outside their
 	// packages).
 	noDefault bool
+	// probe and source are the probes under way (extension_sandbox_retry.go): sandboxProbe, and a source runtime's.
+	probe  pendingProbe[sandbox.Support]
+	source pendingProbe[sourceSupport]
 }
 
 // SandboxView is an installed extension's sandbox as the apps and the admin UI show it.
@@ -79,6 +82,10 @@ type SandboxView struct {
 type sandboxState struct {
 	SandboxView
 	applies bool
+	support sandbox.Support
+	// retry is set while the sandbox is not Active only because its probe was cut short or is still running: it probes
+	// again and says whether that is still so (retrySandboxed).
+	retry func() bool
 }
 
 // loadSandboxes reads the owner's choices; the first time, the installed extensions are recorded off: they keep
@@ -130,13 +137,17 @@ func sandboxApplies(p *extension.Extension) bool {
 func (ps *extensions) sandboxOf(ctx context.Context, p *extension.Extension) sandboxState {
 	if p != nil && p.Manifest.Runtime.IsDeno() {
 		st := sandboxState{applies: true, SandboxView: SandboxView{Enabled: true, Default: true}}
-		development, err := sandbox.SourceDevelopmentResources(selfExecutable())
-		st.Active = err == nil
+		sup, retry := ps.sourceSupportSoon()
+		development, err := sup.development, sup.err
+		st.Active, st.retry = err == nil, retry
 		if development {
 			st.Detail = "DEVELOPMENT_ONLY_RESOURCE_FALLBACK: " + i18n.T(ps.h.contextLang(ctx), "extension-source.development_resources")
 		}
 		if err != nil {
 			st.Why = i18n.T(ps.h.contextLang(ctx), "extension-status.sandbox_unavailable")
+			if retry != nil {
+				st.Why = i18n.T(ps.h.contextLang(ctx), "hub-extension_sandbox.start_retrying", i18n.Args{"why": st.Why})
+			}
 			st.Detail = err.Error()
 		}
 		if px := ps.sandboxes.proxyIfStarted(); px != nil {
@@ -159,13 +170,17 @@ func (ps *extensions) sandboxOf(ctx context.Context, p *extension.Extension) san
 		st.Enabled = on
 	}
 	if st.Enabled {
-		sup := sandboxProbe()
-		st.Active = sup.Available()
+		sup, retry := ps.sandboxSupportSoon()
+		st.Active, st.support, st.retry = sup.Available(), sup, retry
 		if !st.Active {
 			l := ps.h.contextLang(ctx)
 			_, detail := i18n.ExtensionFailureText(l, sup.Why, "extension-status.sandbox_unavailable")
 			st.Detail = detail
-			st.Why = i18n.T(l, "hub-extension_sandbox.start_blocked", i18n.Args{"why": i18n.ExtensionStatusText(l, sup.Why)})
+			key := "hub-extension_sandbox.start_blocked"
+			if retry != nil {
+				key = "hub-extension_sandbox.start_retrying"
+			}
+			st.Why = i18n.T(l, key, i18n.Args{"why": i18n.ExtensionStatusText(l, sup.Why)})
 		}
 	}
 	if px := ps.sandboxes.proxyIfStarted(); px != nil {
@@ -351,16 +366,18 @@ func (ps *extensions) setSandbox(ctx context.Context, p *extension.Extension, on
 
 // confine puts the sandbox and the egress proxy around s, the way p's program runs: in a sandbox, its HTTP socket
 // moves to its run directory, the hub's API is HubHost through the proxy, and the program runs inside; with a sandbox
-// on but unavailable on this machine, startup is refused before any program or proxy is started.
+// on but unavailable on this machine, startup is refused before any program or proxy is started. When that is only
+// because the probe was cut short or is slow, hp.sandboxRetry is set and applyRuntime tries again.
 func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *hubExtension, s *host.Spec) error {
 	if p.Manifest.Runtime.IsDeno() {
-		return ps.confineSource(ctx, p, s)
+		return ps.confineSource(ctx, p, hp, s)
 	}
 	st := ps.sandboxOf(ctx, p)
 	if !st.applies || !st.Enabled {
 		return nil
 	}
 	if !st.Active {
+		hp.sandboxRetry = st.retry
 		return errors.New(st.Why)
 	}
 	px, err := ps.egress()
@@ -421,7 +438,7 @@ func (ps *extensions) confine(ctx context.Context, p *extension.Extension, hp *h
 		}
 	}
 	limits := p.Manifest.Runtime.Resources.Limits()
-	sup := sandboxProbe()
+	sup := st.support
 	pkg, data := p.Dir, ps.reg.DataDir(id)
 	tools := ""
 	if len(ps.reg.Tools(id, p.Record.Version)) > 0 {

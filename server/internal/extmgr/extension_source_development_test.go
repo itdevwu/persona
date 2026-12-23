@@ -100,12 +100,12 @@ return {};
 	spec.Env = append(spec.Env, sandbox.DevelopmentResourceEnv+"=1")
 	for _, value := range []string{"", "0", "true", "yes", "01", "1 ", " 1"} {
 		t.Setenv(sandbox.DevelopmentResourceEnv, value)
-		if err := ps.confineSource(context.Background(), p, &spec); err == nil {
+		if err := ps.confineSource(context.Background(), p, &hubExtension{}, &spec); err == nil {
 			t.Fatalf("manager accepted non-explicit opt-in %q or child environment", value)
 		}
 	}
 	t.Setenv(sandbox.DevelopmentResourceEnv, "1")
-	if err := ps.confineSource(context.Background(), p, &spec); err != nil {
+	if err := ps.confineSource(context.Background(), p, &hubExtension{}, &spec); err != nil {
 		t.Fatal(err)
 	}
 	defer ps.sandboxes.proxyIfStarted().Close()

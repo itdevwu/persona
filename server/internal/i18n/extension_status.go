@@ -20,6 +20,7 @@ var extensionStatusTemplates = sync.OnceValue(func() []deploymentTemplate {
 			key == "hub-extensions.socket_path_too_long" || key == "extension-market_git.git_missing" ||
 			key == "extension-market_git.git_too_old" ||
 			key == "extension-sandbox.probe_tmp" || key == "hub-extension_sandbox.start_blocked" ||
+			key == "hub-extension_sandbox.start_retrying" ||
 			strings.HasPrefix(key, "extension-source.") // why a source extension can't be checked or started here (#5639)
 	})
 })

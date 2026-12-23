@@ -15,17 +15,46 @@ import (
 
 // ProbeStrict tests real namespaces/mounts and independent memory/CPU delegation,
 // including cgroup v1. A working systemd bus or accepted unit properties is not proof.
-var strictProbes sync.Map // executable -> once-only capability probe; starts verify their fresh scope again
+var strictProbes sync.Map // executable -> capability probe, kept once settled; starts verify their fresh scope again
 
 type strictProbeResult struct {
-	once sync.Once
-	err  error
+	mu      sync.Mutex
+	settled bool
+	err     error
+}
+
+// transientError is a strict probe that was cut short (Support.Transient): it is not kept, so the next one tries again.
+type transientError struct{ cause error }
+
+func (e *transientError) Error() string { return e.cause.Error() }
+func (e *transientError) Unwrap() error { return e.cause }
+
+// Transient is err as the failure of a probe that was cut short.
+func Transient(err error) error { return &transientError{cause: err} }
+
+// IsTransient says whether err is, or wraps, a Transient one.
+func IsTransient(err error) bool {
+	var cut *transientError
+	return errors.As(err, &cut)
+}
+
+// strictFailure is err, as a Transient one when transient.
+func strictFailure(transient bool, err error) error {
+	if transient {
+		return Transient(err)
+	}
+	return err
 }
 
 func ProbeStrict(self string) error {
 	value, _ := strictProbes.LoadOrStore(self, &strictProbeResult{})
 	result := value.(*strictProbeResult)
-	result.once.Do(func() { result.err = probeStrict(self) })
+	result.mu.Lock()
+	defer result.mu.Unlock()
+	if !result.settled {
+		result.err = probeStrict(self)
+		result.settled = !IsTransient(result.err)
+	}
 	return result.err
 }
 
@@ -48,7 +77,7 @@ func probeStrict(self string) error {
 	out, err := exec.CommandContext(ctx, "systemd-run", "--user", "--scope", "--quiet", "--collect", "--unit", unit,
 		"-p", "MemoryMax=128M", "-p", "MemorySwapMax=0", "-p", "CPUQuota=20%", "--", self, RunCommand, "--resource-check", "128", "20", unit, "--", "/bin/true").CombinedOutput()
 	if err != nil {
-		return &ResourceUnavailable{Cause: errors.New(firstLine(out, err))}
+		return strictFailure(cutShort(ctx, err), &ResourceUnavailable{Cause: errors.New(firstLine(out, err))})
 	}
 	return nil
 }
@@ -57,7 +86,7 @@ func probeStrict(self string) error {
 func ProbeNamespaces() error {
 	s := Probe()
 	if s.OS != "linux" || !s.Available() {
-		return errors.New("independent Linux sandbox unavailable: " + s.Why)
+		return strictFailure(s.Transient, errors.New("independent Linux sandbox unavailable: "+s.Why))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -81,7 +110,7 @@ func ProbeNamespaces() error {
 	args = append(args, "--ro-bind", "/proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--remount-ro", "/", "--", "/bin/sh", "-c",
 		`test ! -e "$1" && test "$(readlink /proc/self/ns/net)" != "$2" && ! touch /persona-probe-write`, "probe", hidden, ns)
 	if out, err := exec.CommandContext(ctx, s.Bwrap, args...).CombinedOutput(); err != nil {
-		return fmt.Errorf("namespace/read-only enforcement unavailable: %s", firstLine(out, err))
+		return strictFailure(cutShort(ctx, err), fmt.Errorf("namespace/read-only enforcement unavailable: %s", firstLine(out, err)))
 	}
 	return nil
 }

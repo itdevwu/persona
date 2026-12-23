@@ -106,7 +106,7 @@ func TestSourceHasNoOptOutOrUnconfiguredFallback(t *testing.T) {
 	if err := ps.sourceSpec(context.Background(), p, &host.Spec{}); err == nil {
 		t.Fatal("missing pin accepted")
 	}
-	if err := ps.confineSource(context.Background(), p, &host.Spec{}); err == nil {
+	if err := ps.confineSource(context.Background(), p, &hubExtension{}, &host.Spec{}); err == nil {
 		t.Fatal("test noDefault caused source fallback")
 	}
 	off := false

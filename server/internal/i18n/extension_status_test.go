@@ -146,11 +146,13 @@ func TestExtensionSandboxStartupFailureText(t *testing.T) {
 					}
 					return T(l, "extension-status.sandbox_no_bwrap")
 				}
-				text := T(source, "hub-extension_sandbox.start_blocked", Args{"why": cause(source)})
-				want := T(target, "hub-extension_sandbox.start_blocked", Args{"why": cause(target)})
-				summary, detail := ExtensionFailureText(target, text, "extension-status.failed")
-				if summary != want || detail != "" {
-					t.Fatalf("%s to %s: %q / %q, want %q", source, target, summary, detail, want)
+				for _, key := range []string{"hub-extension_sandbox.start_blocked", "hub-extension_sandbox.start_retrying"} {
+					text := T(source, key, Args{"why": cause(source)})
+					want := T(target, key, Args{"why": cause(target)})
+					summary, detail := ExtensionFailureText(target, text, "extension-status.failed")
+					if summary != want || detail != "" {
+						t.Fatalf("%s to %s: %q / %q, want %q", source, target, summary, detail, want)
+					}
 				}
 			}
 		}

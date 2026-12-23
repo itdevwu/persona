@@ -120,6 +120,7 @@
   "sandbox_mount": "bwrapでサンドボックスのマウントを設定できません：{err}",
   "git_timeout": "タイムアウトしました",
   "market_warning": "拡張機能マーケットに警告があります",
+  "sandbox_checking": "サンドボックスを確認しています",
   "sandbox_unavailable": "サンドボックスを利用できません",
   "settings_moved": "確認中に設定が変わったため保存していません。もう一度お試しください",
   "pending_permissions": "この拡張機能を使用または変更する前に、Persona サーバーを動かしているコンピューター上で新しい権限を承認してください（personad extension upgrade <id> --approve-builtin）",

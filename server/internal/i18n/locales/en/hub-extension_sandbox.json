@@ -2,5 +2,6 @@
   "not_applicable": "Only extensions installed on the Persona server, whose program it runs, have a sandbox",
   "no_database": "This Persona server has no database",
   "owner_only": "An extension’s sandbox can only be changed on the computer running the Persona server (personad extension sandbox …) or in the Persona server’s admin page",
-  "start_blocked": "Extension cannot start because its sandbox is unavailable: {why}"
+  "start_blocked": "Extension cannot start because its sandbox is unavailable: {why}",
+  "start_retrying": "Extension has not started yet because the sandbox check did not finish. Persona keeps trying and starts it by itself: {why}"
 }

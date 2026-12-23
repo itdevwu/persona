@@ -55,15 +55,19 @@ func (ps *extensions) sourceSpec(ctx context.Context, p *extension.Extension, s 
 	return nil
 }
 
-func (ps *extensions) confineSource(ctx context.Context, p *extension.Extension, s *host.Spec) error {
+func (ps *extensions) confineSource(ctx context.Context, p *extension.Extension, hp *hubExtension, s *host.Spec) error {
 	// No trusted-market default, owner switch, test noDefault or proxy-only fallback applies.
 	if ps.h == nil || ps.h.cfg == nil || ps.h.cfg.ExtensionRuntime == nil {
 		return i18n.Err("extension-source.runtime_required")
 	}
-	development, err := sandbox.SourceDevelopmentResources(selfExecutable())
-	if err != nil {
-		return err
+	sup, retry := ps.sourceSupportSoon()
+	if sup.err != nil {
+		if hp.sandboxRetry = retry; retry != nil {
+			return i18n.Err("hub-extension_sandbox.start_retrying", i18n.Args{"why": sup.err.Error()})
+		}
+		return sup.err
 	}
+	development := sup.development
 	if development {
 		s.Args = denohost.DevelopmentArgs(s.Args)
 	}
