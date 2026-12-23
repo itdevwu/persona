@@ -457,7 +457,7 @@ ZStack {
                             SetRow(title: l10n("Settings.Device"), trailing: settings.device ?? "").id("device")
                             HStack {
                                 Spacer()
-                                SecondaryButton(title: l10n("Settings.SignOut")).onTap { confirmSignOut = true }.background(.red).color(.white).id("sign-out")
+                                DangerButton(title: l10n("Settings.SignOut")).onTap { confirmSignOut = true }.id("sign-out")
                             }.padding(h: 14, v: 10)
                         }
                         SetTitle(text: l10n("Settings.More")).id("sec-more")
@@ -478,7 +478,7 @@ ZStack {
                 HStack(spacing: 8) {
                     Spacer()
                     SecondaryButton(title: l10n("Common.Cancel")).onTap { confirmSignOut = false }.id("cancel-sign-out")
-                    SecondaryButton(title: l10n("Settings.SignOut")).onTap { emit("signOut") }.background(.red).color(.white).id("confirm-sign-out")
+                    DangerButton(title: l10n("Settings.SignOut")).onTap { emit("signOut") }.id("confirm-sign-out")
                 }
             }.padding(20).frame(width: 360).background(.card).cornerRadius(12)
         }.aboveNatives().id("sign-out-dialog")
