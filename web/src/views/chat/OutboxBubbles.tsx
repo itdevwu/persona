@@ -72,8 +72,19 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
       if (ok) toast(t("chat-outboxbubbles.copied"), "ok");
     });
   };
-  const handleRetry = (e: OutboxEntry) => {
-    void resendOutbox(mid, sid, e.id);
+  const handleRetry = async (e: OutboxEntry) => {
+    if (checkLock.current || e.lostImages) return;
+    checkLock.current = true;
+    setChecking(e.id);
+    try {
+      await resendOutbox(mid, sid, e.id, (result) => {
+        if (result === "unavailable") toast(t("lib-outbox.delivery_check_failed"), "error");
+        else if (result === "unknown") toast(t(heldOnComputer(e) ? "lib-outbox.still_held" : "lib-outbox.still_unknown"), "info");
+      });
+    } finally {
+      checkLock.current = false;
+      setChecking(undefined);
+    }
   };
   const visible = dedupeQueuedOutbox(entries, queued);
   if (!visible.length) return null;
@@ -108,7 +119,7 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
               // An uncertain one is no failure: its reason alone, in the caution color ("not sent: not sure it arrived"
               // contradicted itself); a definite one says it did not go, in red
               <div role={e.inDoubt ? "status" : "alert"} data-in-doubt={e.inDoubt ? (heldOnComputer(e) ? "held" : "unknown") : undefined} className="flex flex-wrap items-center justify-end gap-x-2 gap-y-1 pl-[12%] text-submeta">
-                <span className={`min-w-0 break-words ${e.inDoubt ? "text-orange" : "text-red"}`}>{e.inDoubt ? entryReason(e) : t("chat-outboxbubbles.failed", { error: entryReason(e) })}</span>
+                <span className={`min-w-0 break-words ${e.inDoubt ? (e.unconfirmedEcho && !e.checkFailed ? "text-ink-3" : "text-orange") : "text-red"}`}>{e.inDoubt ? entryReason(e) : t("chat-outboxbubbles.failed", { error: entryReason(e) })}</span>
                 {!e.inDoubt && e.code === "dialog_open" && target && (
                   <button type="button" onClick={() => navigate({ name: "session", ...target, view: "term", standalone: true })} className="touch-hit whitespace-nowrap font-medium text-accent-ink hover:underline">
                     {t("chat-outboxbubbles.open_terminal")}
@@ -129,9 +140,9 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
                     {t("chat-outboxbubbles.copy")}
                   </button>
                 )}
-                {e.inDoubt && e.unconfirmedEcho && canRetry && (
-                  <button type="button" data-testid="outbox-resend" onClick={() => handleRetry(e)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
-                    {t("chat-outboxbubbles.resend")}
+                {e.inDoubt && e.unconfirmedEcho && canRetry && !e.lostImages && (
+                  <button type="button" disabled={checking === e.id} aria-busy={checking === e.id} data-testid="outbox-resend" onClick={() => void handleRetry(e)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
+                    {t(checking === e.id ? "chat-outboxbubbles.checking" : "chat-outboxbubbles.resend")}
                   </button>
                 )}
                 {!e.inDoubt && canRetry && (

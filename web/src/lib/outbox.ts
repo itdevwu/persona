@@ -11,14 +11,14 @@ import { recoverUnsentDraft } from "./drafts";
 import { conversationKey } from "./assistant-chat";
 import { showLauncherNote } from "./assistant-start";
 import { removeStoredValue, storedValue, storeValue } from "./compatibility";
-import { isUUID, uuid } from "./format";
+import { activityOf, isUUID, uuid } from "./format";
 import { getState, onHubEvent, setOutbox, subscribe } from "./store";
 import { chosenManager, noteConversation, otherManager } from "./manager-choice";
 import { apiOp, isTransient, OP_OFFLINE_MS, OP_RETRY_MS } from "./ops";
 import { echoed, isEcho, type Seen, type Sent } from "./echo";
 import { parseUserText, type ChatLine, type UserMessage } from "./turns";
 import type { Item } from "./types";
-import { beginMessageSend, settleMessageEcho } from "./message-send";
+import { beginMessageSend, messageDelivered, messageDeliveredWhileWorking, settleMessageEcho } from "./message-send";
 import { assertDelivered, isKept, showKept, type KeptReply } from "./undelivered";
 
 export interface OutboxImage {
@@ -112,15 +112,22 @@ export function isFastSettleCommand(e: Pick<OutboxEntry, "text" | "images">): bo
   return e.images.length === 0 && /^\/\S+/.test(parseUserText(e.text).text.trim());
 }
 
-function degradeUnconfirmed(e: OutboxEntry): OutboxEntry {
+function isDeliveredWhileWorking(mid: string, sid: string, id: string): boolean {
+  if (messageDeliveredWhileWorking(mid, sid, id)) return true;
+  if (!messageDelivered(mid, sid, id)) return false;
+  const row = getState().sessions?.[mid]?.find((s) => s.session_id === sid);
+  return Boolean(row && activityOf(row) === "working");
+}
+
+function degradeUnconfirmed(e: OutboxEntry, deliveredWorking = false): OutboxEntry {
   return {
     ...e,
     state: "failed",
     inDoubt: true,
-    checkFailed: true,
+    checkFailed: deliveredWorking ? undefined : true,
     unconfirmedEcho: true,
     newId: false,
-    error: t("lib-outbox.delivery_unknown"),
+    error: t(deliveredWorking ? "lib-outbox.delivered_waiting_echo" : "lib-outbox.delivery_unknown"),
   };
 }
 
@@ -131,7 +138,13 @@ function degradeUnconfirmed(e: OutboxEntry): OutboxEntry {
  *  `users`: the latest user messages and the items the hub tied to a message (taggedSeen). `claimed`: the ones that
  *  already answered one, kept across calls. A definite new-id failure never settles by words alone: its Retry must
  *  stay until the bounded retention expires it. */
-export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed = new Set<string>()): OutboxEntry[] {
+export function settle(
+  list: OutboxEntry[],
+  users: Seen[],
+  now: number,
+  claimed = new Set<string>(),
+  isDeliveredWorking?: (e: OutboxEntry) => boolean,
+): OutboxEntry[] {
   const shown = echoed(list.filter((e) => e.state !== "failed" || (!e.newId && (e.restored || e.inDoubt))), users, outboxSent, claimed);
   const tied = new Set(users.flatMap((u) => u.client_msg_id ?? []));
   return list.flatMap((e) => {
@@ -139,7 +152,7 @@ export function settle(list: OutboxEntry[], users: Seen[], now: number, claimed 
     if (e.state === "failed") return now - e.at < FAILED_RETENTION_MS ? [e] : [];
     if (e.state === "sent" && now - (e.acceptedAt ?? e.at) >= SENT_GRACE_MS) {
       if (isFastSettleCommand(e) || now - e.at >= FAILED_RETENTION_MS) return [];
-      return [degradeUnconfirmed(e)];
+      return [degradeUnconfirmed(e, Boolean(isDeliveredWorking?.(e)))];
     }
     return [e];
   });
@@ -305,7 +318,7 @@ export function settleOutbox(mid: string, sid: string, users: Seen[]) {
   if (!before.length) return;
   const claimed = claimedBy.get(key) ?? new Set<string>();
   claimedBy.set(key, claimed);
-  const after = settle(before, users, Date.now(), claimed);
+  const after = settle(before, users, Date.now(), claimed, (e) => isDeliveredWhileWorking(mid, sid, e.id));
   const changed = after.length !== before.length || after.some((e, i) => e !== before[i]);
   if (changed) {
     for (const e of before) if (!after.some((x) => x.id === e.id) && arrived(e, users)) settleMessageEcho(mid, sid, e.id);
@@ -323,7 +336,7 @@ export function degradePendingToUnconfirmed(
   const key = outboxKey(mid, sid);
   const existing = list(key);
   if (existing.some((e) => e.id === sent.id && e.state === "failed")) return;
-  const degraded = degradeUnconfirmed({ ...sent, state: "sent" });
+  const degraded = degradeUnconfirmed({ ...sent, state: "sent" }, isDeliveredWhileWorking(mid, sid, sent.id));
   write(key, [...existing.filter((e) => e.id !== sent.id), degraded]);
 }
 
@@ -952,27 +965,23 @@ export function retryOutboxEntry(mid: string, sid: string, id: string, clearDraf
   return { id: next.id, sent: deliver(mid, sid, next, clearDraft, flight, e) };
 }
 
-/** Explicitly re-sends an unconfirmed accepted bubble under a fresh operation id when the user clicks Resend. */
-export function resendOutbox(mid: string, sid: string, id: string): { id: string; sent: Promise<boolean> } {
+/** Reconciles an unconfirmed accepted bubble before resending. Never posts again when the hub already applied the
+ *  message, when receipt status is still pending/unknown/unavailable, or when a reload dropped attached images. */
+export async function resendOutbox(
+  mid: string,
+  sid: string,
+  id: string,
+  onCheck?: (result: OutboxCheck) => void,
+): Promise<boolean> {
   const key = outboxKey(mid, sid);
   const e = list(key).find((x) => x.id === id);
-  if (!e || e.state !== "failed" || !e.unconfirmedEcho) return { id, sent: Promise.resolve(false) };
-  const next: OutboxEntry = {
-    ...e,
-    ...clearFailure,
-    id: uuid(),
-    newId: false,
-    inDoubt: undefined,
-    checkFailed: undefined,
-    unconfirmedEcho: undefined,
-    state: "sending",
-    acceptedAt: undefined,
-    at: Date.now(),
-  };
-  const flight = beginMessageSend(mid, sid, next.id, next.text, { hasImages: next.images.length > 0 });
-  noteWritten(next.id, next.at);
-  write(key, list(key).map((x) => (x.id === id ? next : x)));
-  return { id: next.id, sent: deliver(mid, sid, next, undefined, flight, e) };
+  if (!e || e.state !== "failed" || !e.unconfirmedEcho || e.lostImages) return false;
+  const checked = await checkOutbox(mid, sid, id);
+  onCheck?.(checked);
+  if (checked !== "not_applied") return false;
+  const latest = list(key).find((x) => x.id === id);
+  if (!latest || latest.state !== "failed" || latest.inDoubt || latest.lostImages) return false;
+  return retryOutboxEntry(mid, sid, id).sent;
 }
 
 /** Drops one message from the conversation's outbox, and its copy kept for reloads; nothing is sent. A failed one is

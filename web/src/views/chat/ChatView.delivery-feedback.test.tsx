@@ -189,14 +189,25 @@ describe("ChatView edge auth interception and delivery feedback", () => {
   });
 
   it.each(["idle", "working"] as const)(
-    "degrades an HTTP 200 OK un-echoed message at 60s in %s state into an unconfirmed bubble with Check, Copy, and Resend instead of vanishing",
+    "degrades an HTTP 200 OK un-echoed message at 60s in %s state instead of vanishing and reconciles before resending",
     async (sessionState) => {
       vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
       const posted: Array<{ client_msg_id: string; text: string }> = [];
+      let opState: "done" | "failed" | "pending" = "done";
       vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).endsWith("/messages")) {
+        const url = String(input);
+        if (url.endsWith("/messages")) {
           posted.push(JSON.parse(String(init?.body ?? "{}")) as { client_msg_id: string; text: string });
           return Promise.resolve(json({ ok: true, queued: false }));
+        }
+        if (url.includes("/ops/")) {
+          const id = decodeURIComponent(url.slice(url.indexOf("/ops/") + 5));
+          return Promise.resolve(json({
+            id,
+            kind: "message",
+            state: opState,
+            target: { path: "/api/v1/sessions/hub/c1/messages" },
+          }));
         }
         return Promise.resolve(json({}));
       }));
@@ -224,7 +235,6 @@ describe("ChatView edge auth interception and delivery feedback", () => {
       expect(outboxRow).not.toBeNull();
       expect(outboxRow?.textContent).toContain("Must not vanish past 60s");
       expect(outboxRow?.querySelector('[data-in-doubt="unknown"]')).not.toBeNull();
-      expect(outboxRow?.textContent).toContain(t("chat-outboxbubbles.check"));
       expect(outboxRow?.querySelector('[data-testid="outbox-copy"]')?.textContent).toBe(t("chat-outboxbubbles.copy"));
       const resendBtn = outboxRow?.querySelector<HTMLButtonElement>('[data-testid="outbox-resend"]');
       expect(resendBtn?.textContent).toBe(t("chat-outboxbubbles.resend"));
@@ -232,6 +242,8 @@ describe("ChatView edge auth interception and delivery feedback", () => {
       expect(host.querySelector('[data-message-feedback="unknown"]')).toBeNull();
 
       if (sessionState === "idle") {
+        expect(outboxRow?.textContent).toContain(t("lib-outbox.delivery_unknown"));
+        expect(outboxRow?.textContent).toContain(t("chat-outboxbubbles.check"));
         // When the transcript eventually echoes the message, the unconfirmed bubble settles cleanly.
         transcript.items = [
           { id: "u-late", seq: 1, role: "user", kind: "text", text: "Must not vanish past 60s", client_msg_id: posted[0].client_msg_id },
@@ -240,15 +252,74 @@ describe("ChatView edge auth interception and delivery feedback", () => {
         await flush();
         expect(host.querySelector("[data-outbox]")).toBeNull();
       } else {
-        // Explicit Resend posts a fresh attempt under a new client_msg_id.
+        // Working + delivered uses neutral copy and does not preset checkFailed (no Check button upfront).
+        expect(outboxRow?.textContent).toContain(t("lib-outbox.delivered_waiting_echo"));
+        expect(outboxRow?.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
+        expect(outboxRow?.textContent).not.toContain(t("chat-outboxbubbles.check"));
+
+        // resend-after-delivered: clicking Resend checks /ops/:id first, sees done, converts to sent, and NEVER duplicates POST.
+        opState = "done";
         await act(async () => { resendBtn!.click(); });
         await flush();
-        expect(posted).toHaveLength(2);
-        expect(posted[1].client_msg_id).not.toBe(posted[0].client_msg_id);
-        expect(posted[1].text).toBe("Must not vanish past 60s");
+        expect(posted).toHaveLength(1);
+        expect(host.querySelector('[data-in-doubt="unknown"]')).toBeNull();
       }
     },
   );
+
+  it("refuses silent duplicate resend on pending receipt and re-posts with a fresh id only after confirmed failed receipt", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const posted: Array<{ client_msg_id: string; text: string }> = [];
+    let opState: "pending" | "failed" = "pending";
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/messages")) {
+        posted.push(JSON.parse(String(init?.body ?? "{}")) as { client_msg_id: string; text: string });
+        return Promise.resolve(json({ ok: true, queued: false }));
+      }
+      if (url.includes("/ops/")) {
+        const id = decodeURIComponent(url.slice(url.indexOf("/ops/") + 5));
+        return Promise.resolve(json({
+          id,
+          kind: "message",
+          state: opState,
+          target: { path: "/api/v1/sessions/hub/c1/messages" },
+        }));
+      }
+      return Promise.resolve(json({}));
+    }));
+    captured.session = {
+      machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code",
+      state: "working", status: "working",
+    } as Session;
+    applyCompleteSessions([captured.session]);
+
+    act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+    await flush();
+
+    await act(async () => {
+      expect(await captured.onSend!({ text: "Check before resend", images: [] })).toBe(true);
+    });
+    await flush();
+    await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS + 100); });
+    await flush();
+
+    // Pending receipt: clicking Resend must NOT re-POST; it surfaces Check and toasts still_unknown.
+    const resendBtn = host.querySelector<HTMLButtonElement>('[data-testid="outbox-resend"]');
+    await act(async () => { resendBtn!.click(); });
+    await flush();
+    expect(posted).toHaveLength(1);
+    expect(toast).toHaveBeenCalledWith(t("lib-outbox.still_unknown"), "info");
+    expect(host.querySelector("[data-outbox]")?.textContent).toContain(t("chat-outboxbubbles.check"));
+
+    // Confirmed failed receipt: clicking Resend re-posts under a fresh client_msg_id.
+    opState = "failed";
+    await act(async () => { host.querySelector<HTMLButtonElement>('[data-testid="outbox-resend"]')!.click(); });
+    await flush();
+    expect(posted).toHaveLength(2);
+    expect(posted[1].client_msg_id).not.toBe(posted[0].client_msg_id);
+    expect(posted[1].text).toBe("Check before resend");
+  });
 
   it("fast-settles a slash command past 60s without leaving an unconfirmed bubble", async () => {
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });

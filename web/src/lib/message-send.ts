@@ -251,6 +251,17 @@ export function messageFeedbackDelivered(mid: string, sid: string, id?: string, 
   for (const e of entries) if (e && e.mid === mid && e.sid === sid && !exclude?.has(e.id) && current(e) && e.feedback) delivered = e.phase === "delivered";
   return delivered;
 }
+/** Whether this page recorded a confirmed `delivered` phase for the given send id (even after feedback settled). */
+export function messageDelivered(mid: string, sid: string, id: string): boolean {
+  const e = flights.get(key(mid, sid, id));
+  return Boolean(e && current(e) && e.phase === "delivered");
+}
+/** Whether this page recorded a confirmed `delivered` phase for the given send id while its session is working. */
+export function messageDeliveredWhileWorking(mid: string, sid: string, id: string): boolean {
+  if (!messageDelivered(mid, sid, id)) return false;
+  const row = deps.getSession(mid, sid);
+  return Boolean(row && activityOf(row) === "working");
+}
 export function useMessageFeedback(mid: string, sid: string, id?: string, exclude?: ReadonlySet<string>) {
   return useSyncExternalStore((f) => { listeners.add(f); return () => { listeners.delete(f); }; }, () => messageFeedback(mid, sid, id, exclude), () => undefined);
 }

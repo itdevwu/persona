@@ -8,6 +8,7 @@ const storeEvents = vi.hoisted(() => ({
 vi.mock("./store", () => {
   const state = {
     outbox: {} as Record<string, import("./outbox").OutboxEntry[]>,
+    sessions: {} as Record<string, import("./types").Session[]>,
     assistant: null as null | { machine_id: string; main?: string; conversations: unknown[] },
     features: [] as string[], // a hub without start receipts: the start goes as it always did (lib/assistant-start.ts)
   };
@@ -39,7 +40,7 @@ vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../u
 
 import { acceptOutgoing, arrived, canRecoverEdgeAuthToDraft, checkOutbox, conversationSwitching, degradePendingToUnconfirmed, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, isFastSettleCommand, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resendOutbox, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
 import { askPersona as askPersonaLoaded, askPersonaOfWithContext } from "./ask-persona";
-import { messageFeedback, resetMessageFeedback } from "./message-send";
+import { beginMessageSend, messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
 import { ApiError, credentialOwner, setPairedToken, setToken } from "./api";
 import { reloadForSignIn } from "./edge-auth";
@@ -1172,24 +1173,134 @@ describe("messages kept across a reload", () => {
     }
   });
 
-  it("promotes pending messages via degradePendingToUnconfirmed and lets resendOutbox post under a fresh id", async () => {
+  it("reconciles via checkOutbox before resending: never re-posts when applied or pending, only re-posts on not_applied or missing", async () => {
     expect(isFastSettleCommand({ text: "/compact", images: [] })).toBe(true);
     expect(isFastSettleCommand({ text: "Check /compact docs", images: [] })).toBe(false);
     expect(isFastSettleCommand({ text: "/compact", images: [{ mime: "image/png", data: "AA==" }] })).toBe(false);
 
+    // 1. resend-after-delivered: GET /ops/:id reports done -> transitions back to sent, 0 POST /messages
+    const deliveredId = "11111111-1111-4111-8111-111111111111";
     degradePendingToUnconfirmed("m", "s", {
-      id: "pend-1", text: "Waiting past 60s", images: [], at: 1000, acceptedAt: 1000,
+      id: deliveredId, text: "Already delivered", images: [], at: Date.now(), acceptedAt: Date.now(),
     });
     expect(outbox()["m/s"]).toMatchObject([
-      { id: "pend-1", text: "Waiting past 60s", state: "failed", inDoubt: true, checkFailed: true, unconfirmedEcho: true, newId: false },
+      { id: deliveredId, text: "Already delivered", state: "failed", inDoubt: true, checkFailed: true, unconfirmedEcho: true, newId: false },
     ]);
+    const doneFetch = vi.fn().mockResolvedValueOnce(response({
+      id: deliveredId, kind: "message", state: "done", target: { path: "/api/v1/sessions/m/s/messages" },
+    }));
+    vi.stubGlobal("fetch", doneFetch);
+    const doneChecks: string[] = [];
+    expect(await resendOutbox("m", "s", deliveredId, (r) => doneChecks.push(r))).toBe(false);
+    expect(doneChecks).toEqual(["applied"]);
+    expect(doneFetch).toHaveBeenCalledTimes(1);
+    expect(String(doneFetch.mock.calls[0][0])).toContain(`/ops/${deliveredId}`);
+    expect(outbox()["m/s"]).toMatchObject([{ id: deliveredId, state: "sent", inDoubt: undefined, unconfirmedEcho: undefined }]);
 
-    const fetcher = vi.fn().mockResolvedValueOnce(response({ ok: true }));
+    // 2. pending receipt -> never re-posts silently; keeps bubble and reports unknown
+    const pendingId = "22222222-2222-4222-8222-222222222222";
+    degradePendingToUnconfirmed("m", "s", {
+      id: pendingId, text: "Still pending on hub", images: [], at: Date.now(), acceptedAt: Date.now(),
+    });
+    const pendingFetch = vi.fn().mockResolvedValueOnce(response({
+      id: pendingId, kind: "message", state: "pending", target: { path: "/api/v1/sessions/m/s/messages" },
+    }));
+    vi.stubGlobal("fetch", pendingFetch);
+    const pendingChecks: string[] = [];
+    expect(await resendOutbox("m", "s", pendingId, (r) => pendingChecks.push(r))).toBe(false);
+    expect(pendingChecks).toEqual(["unknown"]);
+    expect(pendingFetch).toHaveBeenCalledTimes(1);
+    expect(outbox()["m/s"].find((e) => e.id === pendingId)).toMatchObject({ state: "failed", inDoubt: true, checkFailed: true });
+
+    // 3. confirmed failed receipt -> re-posts under a fresh UUID
+    const failedId = "33333333-3333-4333-8333-333333333333";
+    degradePendingToUnconfirmed("m", "s", {
+      id: failedId, text: "Confirmed not applied", images: [], at: Date.now(), acceptedAt: Date.now(),
+    });
+    const failedFetch = vi.fn()
+      .mockResolvedValueOnce(response({
+        id: failedId, kind: "message", state: "failed", target: { path: "/api/v1/sessions/m/s/messages" },
+      }))
+      .mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", failedFetch);
+    expect(await resendOutbox("m", "s", failedId)).toBe(true);
+    expect(failedFetch).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(failedFetch.mock.calls[1][1].body);
+    expect(body.client_msg_id).not.toBe(failedId);
+    expect(body.text).toBe("Confirmed not applied");
+
+    // 4. explicit missing recent UUID receipt (404 not_found) -> posts once
+    const missingId = "44444444-4444-4444-8444-444444444444";
+    degradePendingToUnconfirmed("m", "s", {
+      id: missingId, text: "Missing recent op", images: [], at: Date.now(), acceptedAt: Date.now(),
+    });
+    const missingFetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ code: "not_found", error: "no such operation" }), {
+        status: 404, headers: { "Content-Type": "application/json" },
+      }))
+      .mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", missingFetch);
+    expect(await resendOutbox("m", "s", missingId)).toBe(true);
+    expect(missingFetch).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(missingFetch.mock.calls[1][1].body).text).toBe("Missing recent op");
+  });
+
+  it("uses neutral waiting-echo copy without presetting checkFailed when a delivered message degrades while working", () => {
+    const id = "55555555-5555-4555-8555-555555555555";
+    getState().sessions = {
+      m: [{ machine_id: "m", session_id: "s", title: "Main", cwd: "/code", state: "working", status: "working" } as import("./types").Session],
+    };
+    try {
+      const flight = beginMessageSend("m", "s", id, "Working delivered message");
+      flight.finish("delivered");
+      degradePendingToUnconfirmed("m", "s", {
+        id, text: "Working delivered message", images: [], at: Date.now(), acceptedAt: Date.now(),
+      });
+      expect(outbox()["m/s"]).toMatchObject([{
+        id,
+        state: "failed",
+        inDoubt: true,
+        checkFailed: undefined,
+        unconfirmedEcho: true,
+        newId: false,
+        error: t("lib-outbox.delivered_waiting_echo"),
+      }]);
+    } finally {
+      getState().sessions = {};
+    }
+  });
+
+  it("refuses resendOutbox without sending when reload dropped attached images (lostImages=true)", async () => {
+    const now = 10_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+    const fetcher = vi.fn();
     vi.stubGlobal("fetch", fetcher);
-    const { id: freshId, sent } = resendOutbox("m", "s", "pend-1");
-    expect(freshId).not.toBe("pend-1");
-    expect(await sent).toBe(true);
-    expect(JSON.parse(fetcher.mock.calls[0][1].body).client_msg_id).toBe(freshId);
+    try {
+      const id = "66666666-6666-4666-8666-666666666666";
+      keepOutgoing("m/s", {
+        id,
+        text: "Check attached screenshot",
+        images: [{ mime: "image/png", data: "AAAA" }],
+        at: now - SENT_GRACE_MS - 1_000,
+        acceptedAt: now - SENT_GRACE_MS - 1_000,
+        state: "sent",
+      });
+      reload();
+      restoreOutbox("m", "s");
+      expect(outbox()["m/s"]).toMatchObject([{
+        id,
+        state: "failed",
+        inDoubt: true,
+        unconfirmedEcho: true,
+        lostImages: true,
+        images: [],
+        error: t("lib-outbox.not_confirmed_images"),
+      }]);
+      expect(await resendOutbox("m", "s", id)).toBe(false);
+      expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it("expires abandoned failed entries past retention on restore while keeping fresh refusals retryable", async () => {
