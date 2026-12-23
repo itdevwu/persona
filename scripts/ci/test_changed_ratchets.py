@@ -1730,7 +1730,7 @@ class CoreUIGovernanceTests(CommandCase):
             swift + "AutoConversationsView.swift":
                 ("DirectionRowIndicator.isVisible(in: model, isDirection: isDirection)", "isDirection"),
             "apple/Mac/Sources/PersonaMacLoom/Screens/sidebar.loom":
-                ('displaySymbol(row, "pin")', 'row.isDirection == true ? "compass" : "pin"'),
+                ('symbol: "pin", badge: true', 'symbol: row.isDirection == true ? "compass" : "pin", badge: true'),
             "android/feature/assistant/src/main/kotlin/persona/feature/assistant/AssistantScreen.kt":
                 ("if (showDirectionMark) {", "if (leader) {"),
             "harmony/entry/src/main/ets/components/AssistantChatMarks.ets": ("this.showDirectionBadges && ", ""),
