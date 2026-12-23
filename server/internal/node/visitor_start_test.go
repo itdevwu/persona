@@ -19,6 +19,7 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/t3code"
 	"github.com/nwverse/persona/server/internal/node/codexrewrite"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
@@ -430,4 +431,18 @@ func TestWhoseToolsAProcessGets(t *testing.T) {
 	asks("while both start", map[string]bool{"own-owners": false, "own-visitors": true, "": true, "given": true, "mine": false})
 	mine.End(false, false)
 	theirs.End(false, false)
+}
+
+// Until the node has read its records, whether a visitor's session is on a runtime is not known: a request that names none
+// waits for them, and is not answered as the owner's.
+func TestUnnamedToolRequestWaitsForTheRecords(t *testing.T) {
+	n := &Node{state: &stateFile{}, runtimes: newRuntimeRegistry(), stateReady: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	if res, err := n.runtimeTools(ctx, n.runtimes, &runtimeConn{}, nil); err == nil {
+		t.Errorf("listed %v", res)
+	}
+	if res, err := n.callRuntimeTool(ctx, n.runtimes, &runtimeConn{}, runtimeToolCall{Name: "mail_list"}); err != nil || !res.(proto.ToolResult).IsError {
+		t.Errorf("mail_list: %v, %v", res, err)
+	}
 }

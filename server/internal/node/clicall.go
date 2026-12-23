@@ -717,8 +717,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := assistantwire.LocalToolCallParams(req.Name, req.Args, mcpSID, assistant, isGuest)
-			if asks, visitor := n.whoAsks(ctx, c, req, session, nil); visitor && !isGuest {
-				params["session_id"], params["visitor"] = asks, true
+			asks, visitor := n.whoAsks(ctx, c, req, session, nil)
+			if params["visitor"] = visitor && !isGuest; visitor && !isGuest {
+				params["session_id"] = asks
 			}
 			if assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true

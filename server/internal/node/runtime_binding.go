@@ -89,10 +89,13 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 	var isGuest bool
 	var guestKind string
 	var guestTools []string
-	if p.SessionID != "" {
-		if err := n.awaitStateLoaded(ctx); err != nil {
-			return map[string]any{"tools": []proto.Tool{}}, nil
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		if p.SessionID == "" { // whether a visitor's session is there is not known: asked for again, not kept as empty
+			return nil, err
 		}
+		return map[string]any{"tools": []proto.Tool{}}, nil
+	}
+	if p.SessionID != "" {
 		isGuest, _, guestKind, guestTools, _ = n.guestSessionInfo(p.SessionID, "")
 	}
 	if isGuest && (!runtimeSessionID(p.SessionID) || !n.runtimeSupportsGuest(h) || checkGuestToolsForKind(guestKind, guestTools) != nil) {
@@ -193,10 +196,10 @@ func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *run
 	var isGuest bool
 	var guestKind string
 	var guestTools []string
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return toolVisibilityDenied(), nil
+	}
 	if p.SessionID != "" {
-		if err := n.awaitStateLoaded(ctx); err != nil {
-			return toolVisibilityDenied(), nil
-		}
 		isGuest, _, guestKind, guestTools, _ = n.guestSessionInfo(p.SessionID, "")
 	}
 	assistant := p.Assistant && h.assistant() && owned && n.isAssistantSession(p.SessionID)
