@@ -1437,7 +1437,9 @@ func (s *Service) resolveApprovedAt(ctx context.Context, id string, r proto.Reso
 	prepared := s.fleet.interactions[id]
 	ownerSession := ""
 	var engagedRef SessionRef
+	var ix proto.Interaction // read here: until the card is claimed, its hold may end and change it (askTick)
 	if prepared != nil {
+		ix = prepared.ix
 		if prepared.prepared != nil && !r.Cancel {
 			ownerSession = prepared.ix.SessionID
 		}
@@ -1450,8 +1452,8 @@ func (s *Service) resolveApprovedAt(ctx context.Context, id string, r proto.Reso
 	if expected != nil {
 		expectation = &interactionExpectation{createdAt: expected}
 	}
-	if prepared != nil && ownerActionProposal(prepared.ix) {
-		err := s.resolveOwnerProposalAt(ctx, prepared.ix, r, ownerActionCardProof(prepared.ix, "app"), expectation)
+	if prepared != nil && ownerActionProposal(ix) {
+		err := s.resolveOwnerProposalAt(ctx, ix, r, ownerActionCardProof(ix, "app"), expectation)
 		if err == nil && engagedRef.MachineID != "" && engagedRef.SessionID != "" {
 			s.recordSessionUserMessage(ctx, engagedRef.MachineID, engagedRef.SessionID)
 		}

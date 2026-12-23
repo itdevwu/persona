@@ -147,32 +147,8 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 		}
 	}
 	e := newRouteEnv(t, nil, true)
-	askHoldFor = 5 * time.Second
 	if _, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Please share your 1Password private key"}]}`)); err == nil {
 		t.Fatal("unclassified private-key ask_user reached a card")
-	}
-	done := make(chan error, 1)
-	go func() {
-		_, err := e.s.toolAskUser(context.Background(), "server", "lead1", json.RawMessage(`{"questions":[{"question":"Unclassified"}]}`))
-		done <- err
-	}()
-	var ix proto.Interaction
-	waitFor(t, "bare execution ask routes internally without owner push", func() bool {
-		qs := e.s.pendingQuestions()
-		if len(qs) != 1 {
-			return false
-		}
-		ix = qs[0]
-		return e.s.internalCard(ix)
-	})
-	if e.pushesOf(ix.ID) != 0 || !isInternalAskUser(ix) {
-		t.Fatalf("bare execution ask pushed or lost internal scope: pushes=%d toolInput=%s", e.pushesOf(ix.ID), string(ix.ToolInput))
-	}
-	if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-done; err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -1170,6 +1146,39 @@ func TestAnswerDuringReleaseGoesToTheCall(t *testing.T) {
 	e.settle()
 	if left := e.s.pendingQuestions(); len(left) != 0 {
 		t.Fatalf("%d questions still out: the answer would be told again", len(left))
+	}
+}
+
+// Answers arrive from the moment the card is up, also while its hold ends and changes it. Refused ones change nothing, and
+// the one that counts reaches the conversation once (run with -race).
+func TestAnswersWhileTheHoldEndsAreSafe(t *testing.T) {
+	e := newRouteEnv(t, todoTestDB(t), false)
+	post := func(id, body string) int {
+		w := httptest.NewRecorder()
+		e.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/interactions/"+id+"/resolve", strings.NewReader(body)))
+		return w.Code
+	}
+	for range 5 {
+		ix, got := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"decision_scope":"internal",`, true))
+		var over atomic.Bool
+		var refused sync.WaitGroup
+		for range 4 {
+			refused.Go(func() {
+				for !over.Load() {
+					post(ix.ID, `{"cancel":true,"allow":true}`)
+				}
+			})
+		}
+		e.s.askTick(time.Now().Add(askHoldFor + time.Second))
+		over.Store(true)
+		refused.Wait()
+		if text, code := e.returned(got), post(ix.ID, `{"answers":{"Which region?":"North"}}`); code != http.StatusOK || !strings.Contains(text, "no longer holds this turn") {
+			t.Fatalf("HTTP %d, the call got %q", code, text)
+		}
+		waitFor(t, "the answer is told", func() bool { return len(e.s.pendingQuestions()) == 0 })
+	}
+	if n := strings.Count(strings.Join(e.f.noticesTo("lead1"), "\n"), "North"); n != 5 {
+		t.Fatalf("5 answers were told %d times", n)
 	}
 }
 

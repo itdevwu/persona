@@ -128,6 +128,9 @@ func TestUnclassifiedAskElsewhereStaysQuietAndSaysSo(t *testing.T) {
 			if err != nil || len(recs) != 1 {
 				t.Fatalf("history: %v %v", recs, err)
 			}
+			if input := string(recs[0].Interaction.ToolInput); !strings.Contains(strings.ReplaceAll(input, " ", ""), `"decision_scope":"internal"`) {
+				t.Fatalf("the card lost its internal scope: %s", input)
+			}
 			e.tool(tc.session, "ask_user_withdraw", map[string]any{"interaction_id": recs[0].Interaction.ID, "reason": "The owner decides"})
 			ask["why_owner"] = "only_owner_knows"
 			e.tool(tc.session, "ask_user", ask)
