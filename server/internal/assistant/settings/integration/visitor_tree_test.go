@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/assistant/exttools"
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
@@ -482,6 +483,30 @@ func TestVisitorAllowListClosesEveryOtherTool(t *testing.T) {
 		}
 		if w.ext.Last() != before {
 			t.Errorf("%s reached the extensions: %s", c.Who, w.ext.Last())
+		}
+	}
+}
+
+// With code_exec on, the owner's conversation is offered it and a visitor's is not, also one its computer alone says is
+// a visitor's.
+func TestVisitorIsNotOfferedCodeExec(t *testing.T) {
+	w := newVisitorWorld(t)
+	var cfg assistant.Settings
+	_, err := w.db.Setting(t.Context(), settings.ProfileKey, &cfg)
+	must(t, err)
+	on := true
+	cfg.CodeMode = &on
+	must(t, w.db.PutSetting(t.Context(), settings.ProfileKey, cfg))
+	w.restart(w.db)
+	for _, c := range []struct {
+		session       string
+		visitor, want bool
+	}{{"owner-main", false, true}, {w.full, false, false}, {"not-known-yet", true, false}} {
+		raw, _ := json.Marshal(map[string]any{"session_id": c.session, "assistant": true, "visitor": c.visitor})
+		out, _, err := w.s.NodeRequest(t.Context(), "server", assistantwire.NodeMCPTools, raw)
+		must(t, err)
+		if got := out.(map[string]any)[exttools.CodeModeWireKey]; got != c.want {
+			t.Errorf("%s: offered code_exec %v, want %v", c.session, got, c.want)
 		}
 	}
 }

@@ -770,7 +770,10 @@ export function createPaseoBridge(deps = {}, options = {}) {
 
   // ---- connecting ----
 
-  paseo.on('connected', (info) => void onPaseo(info))
+  paseo.on('connected', (info) => {
+    rt.agentPids(paseo.pid ? [paseo.pid] : [])
+    void onPaseo(info)
+  })
   paseo.on('disconnected', (why) => {
     log(`paseo: disconnected (${why})`)
     clearSettle()

@@ -239,7 +239,7 @@ func (d *desktopStartDeps) PermissionsCapable(id string, pid int) bool {
 	return d.n.ccPluginPermissionsCapable(id, pid)
 }
 func (d *desktopStartDeps) StatePut(id string, st desktop.DesktopNewState) {
-	d.n.state.put(id, sessionState{Launcher: st.Launcher(), Cwd: st.Cwd(), StartedAt: st.StartedAt(), Visitor: d.n.isVisitorSession(id),
+	d.n.state.put(id, sessionState{Launcher: st.Launcher(), Cwd: st.Cwd(), StartedAt: st.StartedAt(), Visitor: d.n.isVisitorSession(id), VisitorOpen: d.n.isVisitorSession(id),
 		DesktopImportPlan: st.ImportPlan(), PlanThen: st.PlanThen()})
 }
 func (d *desktopStartDeps) UpdatePlanState(id, askedThen string) bool {
@@ -250,7 +250,7 @@ func (d *desktopStartDeps) UpdatePlanState(id, askedThen string) bool {
 	})
 }
 func (d *desktopStartDeps) BeforeDispatch(ctx context.Context, id string) error {
-	if nodekit.VisitorStartOf(ctx) != "" { // before the app has the session, and its first message
+	if nodekit.StartOf(ctx) != nil { // before the app has the session, and its first message
 		if err := d.n.markVisitorStart(nil, &proto.Session{SessionID: id}); err != nil {
 			return err
 		}

@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 )
 
 // The Grok CLI's own settings (Settings › Agents › Grok, #8353), in $GROK_HOME/config.toml (default ~/.grok/config.toml).
-// Only these keys are read or written, through the table-aware helpers (tomltable.go), so the rest of the file stays as it
+// Only these keys are read or written, through the table-aware helpers (codexmodel tomltable.go), so the rest of the file stays as it
 // was. Same shape as Claude's (claudeconfig.go); the web shows each row in the page's language by its key and falls back to
 // the English title and detail here.
 var grokSettings = []ClaudeSetting{
@@ -36,7 +38,7 @@ func (n *Node) getGrokSettings() ([]ClaudeSetting, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	vals := tomlValues(string(b))
+	vals := codexmodel.TomlValues(string(b))
 	out := make([]ClaudeSetting, len(grokSettings))
 	for i, s := range grokSettings {
 		if v, ok := vals[s.Key]; ok {
@@ -67,7 +69,7 @@ func (n *Node) setGrokSetting(key string, value any) error {
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	text, err := tomlSetDotted(string(b), key, value)
+	text, err := codexmodel.TomlSetDotted(string(b), key, value)
 	if err != nil {
 		return err
 	}

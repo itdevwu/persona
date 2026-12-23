@@ -1120,7 +1120,7 @@ func (rh *RuntimeHost) request(ctx context.Context, h *runtimeConn, method strin
 		features := []string{"prefer_running", "resume_argv", "handover", "transcript", "launchers", "start_params", "modes", "resume", "codex_thread", "unlisted_transcripts", "workspaces", "usage", "session_live"}
 		var agyReadonlySandbox []string
 		if !h.isDaemon() {
-			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation"}, rh.remoteBridge.DriverSPIFeatures()...)...)
+			features = append(features, append([]string{"usage_windows", "leader_tools", "supervision_policy", "a2a_mcp", "remote_agent", "memory_tools", "codex_claims", "input", "runtime_pools", "keep_sessions", "agy_conversation", "start_session_tools"}, rh.remoteBridge.DriverSPIFeatures()...)...)
 			if cur, ok := rh.current().(*Node); !updateOnly && ok && cur != nil && cur.runtimeSupportsEnforcedReadonly(h) {
 				if sb, sbErr := cur.agyReadonlySandbox(nil); sbErr == nil && len(sb) > 0 {
 					features = append(features, "enforce_readonly")
@@ -1246,13 +1246,13 @@ func (rh *RuntimeHost) event(h *runtimeConn, event string, params json.RawMessag
 	if !ready {
 		return // hello first
 	}
-	if event == "runtime.host_pids" {
+	if event == "runtime.host_pids" || event == "runtime.agent_pids" {
 		if !h.isDaemon() {
 			var p struct {
 				PIDs []int `json:"pids"`
 			}
 			if json.Unmarshal(params, &p) == nil {
-				rh.reg.setHostPIDs(h, p.PIDs)
+				map[bool]func(*runtimeConn, []int){true: rh.reg.setHostPIDs, false: rh.reg.setAgentPIDs}[event == "runtime.host_pids"](h, p.PIDs)
 			}
 		}
 		return

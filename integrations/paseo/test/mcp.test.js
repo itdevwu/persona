@@ -36,6 +36,8 @@ test('an A2A ticket belongs only to the separate server entry for its Paseo sess
   const first = personaMcpServers(path, 'paseo-a1', undefined, 'test-ticket-one')
   const second = personaMcpServers(path, 'paseo-a2', undefined, 'test-ticket-two')
   assert.equal(first.persona.env.PERSONA_A2A_TOKEN, undefined)
+  // The session's own tools prove whose they are with the same ticket.
+  assert.deepEqual([first, second].map((s) => s.persona.env.PERSONA_SESSION_TICKET), ['test-ticket-one', 'test-ticket-two'])
   assert.deepEqual(first.persona_a2a.env, { PERSONA_SESSION_ID: 'paseo-a1', PERSONA_A2A_TOKEN: 'test-ticket-one' })
   assert.deepEqual(second.persona_a2a.env, { PERSONA_SESSION_ID: 'paseo-a2', PERSONA_A2A_TOKEN: 'test-ticket-two' })
 })

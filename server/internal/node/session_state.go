@@ -89,6 +89,7 @@ type sessionState struct {
 	Origin            string `json:"origin,omitempty"`              // manager-recorded conversation source, for model-call authorization
 	OriginKnown       bool   `json:"origin_known,omitempty"`        // manager explicitly decided origin; false on pre-upgrade records
 	Visitor           bool   `json:"visitor,omitempty"`             // manager-vouched visitor-tree session; sticky across reloads/restarts
+	VisitorOpen       bool   `json:"visitor_open,omitempty"`        // a visitor's on a runtime without isolation: what it runs may ask as anyone (whoasks.go)
 	ConfigDir         string `json:"config_dir,omitempty"`
 	Cwd               string `json:"cwd"`
 	// MCPPolicy is the third-party MCP exposure this Agent started with. Nil on a row written before the policy keeps
@@ -395,7 +396,7 @@ func (v *sessionState) keepLaunchMetadata(previous sessionState) {
 	}
 	v.Cwd = cmp.Or(v.Cwd, previous.Cwd)
 	v.Launcher = cmp.Or(v.Launcher, previous.Launcher)
-	v.Visitor = v.Visitor || previous.Visitor
+	v.Visitor, v.VisitorOpen = v.Visitor || previous.Visitor, v.VisitorOpen || previous.VisitorOpen
 	v.InheritedTitle = cmp.Or(v.InheritedTitle, previous.InheritedTitle)
 	if v.StartedAt.IsZero() {
 		v.StartedAt = previous.StartedAt
@@ -687,7 +688,7 @@ func (s *stateFile) updateRecordLocked(id string, initial *sessionState, change 
 		return sessionState{}, nil, true
 	}
 	if ok && s.Sessions[id].Visitor {
-		v.Visitor = true
+		v.Visitor, v.VisitorOpen = true, v.VisitorOpen || s.Sessions[id].VisitorOpen
 	}
 	s.storeLocked(id, v)
 	return v, s.persist, true

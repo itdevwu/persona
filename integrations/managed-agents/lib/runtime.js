@@ -89,6 +89,7 @@ export function createManagedAgentsRuntime(o = {}) {
   function makeRuntime() {
     return createRuntime(driver, {
       ...o.runtimeOptions,
+      agentPids: [], // its sessions run on no computer of the owner's
       runtime: sdkOptions.runtime,
       name: sdkOptions.name,
       version: o.runtimeOptions?.version ?? '0.1.0',

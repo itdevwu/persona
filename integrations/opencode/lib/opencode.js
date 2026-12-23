@@ -24,7 +24,7 @@ import { DB_MISSING, DB_READ_ERROR, isDbNotFoundError } from './db.js'
 import { createRuntime, interactionId, light, page, RpcError, snippet } from '../../runtime-sdk/index.js'
 import { isAssistantDir } from '../../runtime-sdk/lib/identity.js'
 import { contextTokens, fromRow, hydrateSessionParts, imageOf, isProcessAlive, lastText, liveText, loadBackgroundShells, loadBlobImage, messageItems, permissionCard, probeOpencodePtyPipes, promptWithContext, visibleUserText } from './map.js'
-import { createMcpProxy, extractShellGates, matchShellGate } from './mcp.js'
+import { createMcpProxy, createShellGates, matchShellGate } from './mcp.js'
 import { isMemoryWritePath } from './memory-write.js'
 import { buildLauncher, normalizeModels, PERSONA_EFFORTS, resolveModel } from './models.js'
 
@@ -93,9 +93,7 @@ export function createOpencodeHost(deps, options = {}) {
   const seen = new Set() // ids of events handled (every location's subscription delivers the same ones)
   const derived = new Map() // session id -> { rev, last, model, tokens, hasAssistant } (per max seq)
   let catalog = []
-  let gateShellRules = []
-  let gateShellRulesReady = false
-  let gateShellRulesEpoch = 0
+  const shellGates = createShellGates() // each session's tools are asked for by its name
   let primary // the location whose context reads the event stream
   let started = false
   let stopped = false
@@ -110,12 +108,10 @@ export function createOpencodeHost(deps, options = {}) {
   const mcpProxy = createMcpProxy({
     tools: async (binding) => {
       const asst = binding?.assistant === true
-      const epoch = gateShellRulesEpoch
-      const list = await rt.tools({ assistant: asst })
-      if (asst && rt.hubConnected && gateShellRulesEpoch === epoch) {
-        gateShellRules = extractShellGates(list)
-        gateShellRulesReady = true
-      }
+      const epoch = shellGates.epoch
+      const sessionId = binding?.session?.id || binding?.sessionId || binding?.given || ''
+      const list = await rt.tools({ assistant: asst, ...named(sessionId) })
+      if (asst && rt.hubConnected) shellGates.add(sessionId, list, epoch)
       return list
     },
     call: async (binding, name, args) => {
@@ -154,6 +150,7 @@ export function createOpencodeHost(deps, options = {}) {
     modes,
     hasLocalClient: (id) => !isAssistant(id), // assistant chats always ask phone first; TUI sessions default to local client
   }, {
+    agentPids: [], // every session runs in this process or below it
     runtime: options.runtime ?? `opencode-${deps.pid ?? process.pid}`,
     name: options.name ?? 'opencode',
     agent: 'opencode',
@@ -171,9 +168,7 @@ export function createOpencodeHost(deps, options = {}) {
     retryMs: options.retryMs,
     pushDelayMs: options.pushDelayMs,
     onHub: (connected) => {
-      gateShellRulesEpoch++
-      gateShellRules = []
-      gateShellRulesReady = false
+      shellGates.reset()
       if (!connected) return
       if (assistantEnabled) void refreshGateRules()
     },
@@ -185,20 +180,20 @@ export function createOpencodeHost(deps, options = {}) {
     }
   }
 
-  async function refreshGateRules({ throwOnError = false } = {}) {
-    const epoch = gateShellRulesEpoch
+  // The session a tool request is for: one being made has the id its start was given ('' unnamed: none was).
+  function named(sessionId) {
+    return sessionId ? { sessionId, starting: true } : {}
+  }
+
+  async function refreshGateRules(sessionId = '', { throwOnError = false } = {}) {
+    const epoch = shellGates.epoch
     try {
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
-      const list = await rt.tools({ assistant: true })
+      const list = await rt.tools({ assistant: true, ...named(sessionId) })
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
-      if (gateShellRulesEpoch !== epoch) return
-      gateShellRules = extractShellGates(list)
-      gateShellRulesReady = true
+      shellGates.add(sessionId, list, epoch)
     } catch (err) {
-      if (gateShellRulesEpoch === epoch) {
-        gateShellRules = []
-        gateShellRulesReady = false
-      }
+      shellGates.fail(sessionId, epoch)
       log(`persona: opencode assistant tools: ${err.message}`)
       if (throwOnError) {
         throw new RpcError(`获取助手工具策略失败：${err.message}`, 'opencode')
@@ -206,9 +201,9 @@ export function createOpencodeHost(deps, options = {}) {
     }
   }
 
-  async function ensureGateRules() {
-    if (!gateShellRulesReady) {
-      await refreshGateRules({ throwOnError: rt.hubConnected })
+  async function ensureGateRules(sessionId = '') {
+    if (!shellGates.ready(sessionId)) {
+      await refreshGateRules(sessionId, { throwOnError: rt.hubConnected })
     }
   }
 
@@ -940,7 +935,7 @@ export function createOpencodeHost(deps, options = {}) {
     }
 
     const isAsst = assistantEnabled && (params.assistant === true || isAssistantDir(cwd, home))
-    if (isAsst) await ensureGateRules()
+    if (isAsst) await ensureGateRules(typeof params.session_id === 'string' ? params.session_id : '')
     const modelRef = chosenModel
       ? { providerID: chosenModel.providerID, id: chosenModel.modelID, ...(reqEffort ? { variant: reqEffort } : {}) }
       : undefined
@@ -1048,7 +1043,7 @@ export function createOpencodeHost(deps, options = {}) {
     const isAsst = assistantEnabled && (params.assistant === true || assistants.has(id))
     let text = rawText
     if (isAsst) {
-      await ensureGateRules()
+      await ensureGateRules(id)
       const prev = assistants.get(id) ?? { cwd: await directoryOf(id), mode: 'default', memoryDir: '' }
       const nextMemoryDir = typeof params.memory_dir === 'string' && params.memory_dir ? params.memory_dir : prev.memoryDir
       assistants.set(id, { cwd: prev.cwd, mode: prev.mode || 'default', memoryDir: nextMemoryDir, activeAt: now() })
@@ -1240,8 +1235,8 @@ export function createOpencodeHost(deps, options = {}) {
     // Assistant safety & mode rules (docs/integrations/runtimes.md "Assistant").
     if (asst) {
       if (isShell) {
-        if (!gateShellRulesReady) {
-          await refreshGateRules()
+        if (!shellGates.ready(root)) {
+          await refreshGateRules(root)
           if (stopped || ac.signal.aborted || !s.blocked.has(data.id)) return
         }
         const shellCommands = []
@@ -1265,7 +1260,7 @@ export function createOpencodeHost(deps, options = {}) {
         }
         let gate
         for (const cmd of shellCommands) {
-          gate = matchShellGate(cmd, gateShellRules)
+          gate = matchShellGate(cmd, shellGates.list)
           if (gate) break
         }
         if (gate) {
@@ -1282,13 +1277,13 @@ export function createOpencodeHost(deps, options = {}) {
           resolvePermission(root, data.id)
           return
         }
-        if (!gateShellRulesReady || !rt.hubConnected || hasBadResource || shellCommands.length === 0) {
+        if (!shellGates.ready(root) || !rt.hubConnected || hasBadResource || shellCommands.length === 0) {
           try {
             await ctx.permission.reply({
               sessionID: data.sessionID,
               requestID: data.id,
               decision: 'reject',
-              message: !gateShellRulesReady || !rt.hubConnected
+              message: !shellGates.ready(root) || !rt.hubConnected
                 ? '助手工具门禁尚未就绪，拒绝自动执行 shell 命令。'
                 : '助手 shell 命令缺少可检查的命令文本，拒绝自动执行。',
             })

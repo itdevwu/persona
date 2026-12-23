@@ -98,7 +98,7 @@ export class PaseoClient extends EventEmitter {
     if (this.stopped) return
     const gen = ++this.epoch
     this.lastError = ''
-    const { target, owner, listen, running } = daemonTarget(this.home)
+    const { target, owner, listen, pid, running } = daemonTarget(this.home)
     // The private endpoint first, as Paseo's own CLI: a daemon with a password lets this user in there without it.
     const to = owner ?? target
     if (!to) {
@@ -116,6 +116,7 @@ export class PaseoClient extends EventEmitter {
       return
     }
     this.ws = ws
+    this.pid = pid // the daemon's, whose processes run its agents
     let heard = Date.now()
     let ticked = heard
     let pinger

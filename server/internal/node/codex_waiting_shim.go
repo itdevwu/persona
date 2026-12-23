@@ -169,7 +169,7 @@ func (n *Node) openCodexWait(ctx context.Context, pane, cwd, launcher, mode stri
 	if p := clearingSession(ctx); p != nil {
 		w.excluded = p.id
 	}
-	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier, Visitor: nodekit.VisitorStartOf(ctx) != ""}
+	st := sessionState{Pane: pane, Launcher: launcher, Cwd: cwd, StartedAt: began.UTC(), Model: execution.Model, ModelEffort: execution.Effort, CodexStartTier: execution.ServiceTier, Visitor: nodekit.StartOf(ctx) != nil, VisitorOpen: nodekit.StartOf(ctx) != nil}
 	st.OrcaBackendWorkspace = localws.LaunchFrom(ctx) != nil && host.ParsePane(pane).Kind == host.Orca
 	if mode == proto.ModeBypass { // as a start with a message keeps it (codex_start.go), for the thread to take
 		st.AppMode = mode
@@ -717,6 +717,7 @@ func (n *Node) attachCodexWait(ctx context.Context, w *codexWait, thread, how st
 		}
 		state.persistMu.Unlock()
 	}
+	n.starts.visitors.Answered(w.id) // sendFirstCodex's: the thread is marked as the row was
 	n.logf("codex %s: thread %s attached to row %s (%s)", w.pane, thread, w.id, how)
 	if !w.manual {
 		n.namePersonaTab(ctx, w.pane, thread)
@@ -779,7 +780,10 @@ func (n *Node) sendFirstCodex(ctx context.Context, w *codexWait, text string, im
 	if err := n.codexBoxFor(ctx, w.pane); err != nil {
 		return nil, err
 	}
-	text = inertControls(text) // as typed: the thread's first message is matched against it
+	text = inertControls(text)    // as typed: the thread's first message is matched against it
+	if n.isVisitorSession(w.id) { // its thread is told apart by nothing else until it is attached (attachCodexWait ends this)
+		n.starts.visitors.Opened(n.starts.visitors.Begin("", w.id, n.sessionsBefore(true), true).With(ctx), w.pane)
+	}
 	sent := time.Now()
 	if err := n.typeCodexFirst(ctx, w.pane, text); err != nil {
 		return nil, err

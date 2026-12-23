@@ -856,10 +856,13 @@ func (s *Service) keepStart(ctx context.Context, root, session string) error {
 
 // keep writes session as root's; b.mu is held and the book read.
 func (b *visitorStarts) keep(ctx context.Context, h Host, root, session string) error {
+	before := b.book[session]
 	b.book[session] = root
 	err := h.Store().PutSetting(context.WithoutCancel(ctx), startsKey, b.book)
 	if err != nil {
-		b.loaded = false // read again
+		if b.loaded, b.book[session] = false, before; before == "" { // read again; until then, as it was
+			delete(b.book, session)
+		}
 	}
 	return err
 }

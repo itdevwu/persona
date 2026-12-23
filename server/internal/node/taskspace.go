@@ -93,9 +93,10 @@ func (ts *taskSpace) current() string {
 // putAgentState persists task ownership with every kind of terminal Agent. An adopted or moved shell does not
 // transfer that ownership to its user workspace: only a tab this start actually created updates ts.got.
 func (n *Node) putAgentState(ctx context.Context, launch host.Launcher, id string, state sessionState) {
-	if nodekit.VisitorStartOf(ctx) != "" { // a visitor's from its first record, but for one another start made
+	if nodekit.StartOf(ctx) != nil { // a visitor's from its first record, but for one another start made
 		previous, had := n.state.get(id)
 		state.Visitor = !had || previous.Visitor
+		state.VisitorOpen = state.Visitor && n.visitorStartOpen(state.Launcher, "")
 	}
 	if ts := taskSpaceIn(ctx, launch); ts != nil {
 		state.TaskID = ts.task

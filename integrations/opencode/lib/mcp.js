@@ -5,7 +5,7 @@ import { createServer } from 'node:http'
 
 const MAX_BODY_BYTES = 2 * 1024 * 1024
 
-export { shellWordsRe, extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
+export { shellWordsRe, createShellGates, extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
 
 export function createMcpProxy({ tools, call, log = () => {} }) {
   const token = randomBytes(32).toString('hex')

@@ -1,4 +1,4 @@
-package node
+package nodekit
 
 import (
 	"errors"
@@ -20,15 +20,16 @@ const (
 
 var extGuidesRuntimeDirs = []string{".claude", ".agents"}
 
-// syncExtensionGuideFiles materializes managed 1-hop extension guide reference files under both
+// SyncExtensionGuideFiles materializes managed 1-hop extension guide reference files under both
 // <cwd>/.claude/skills/persona-ext-guides/references/<file> and
 // <cwd>/.agents/skills/persona-ext-guides/references/<file>.
 //
 // When guides is empty, previously managed reference files and empty managed directories are cleaned up
 // without touching unmanaged user files or symlinks.
 // Any invalid filename, symlink, unmanaged directory/file conflict, or I/O error fails closed so the
-// caller falls back cleanly to full inline instructions without modifying user-owned files.
-func syncExtensionGuideFiles(cwd string, guides []nodeproto.ExtensionGuideFile) error {
+// caller falls back cleanly to full inline instructions without modifying user-owned files. write writes a file that
+// changed.
+func SyncExtensionGuideFiles(cwd string, guides []nodeproto.ExtensionGuideFile, write func(path string, b []byte) error) error {
 	if cwd == "" {
 		return fmt.Errorf("empty assistant directory")
 	}
@@ -60,11 +61,11 @@ func syncExtensionGuideFiles(cwd string, guides []nodeproto.ExtensionGuideFile) 
 		// Write or update managed marker first (or keep existing union until stale files are removed)
 		// so ownership is always recorded on disk.
 		unionNames := mergeSortedNames(sortedNames, existingManaged[rt])
-		if err := writeIfChanged(filepath.Join(skillDir, extGuidesMarkerFile), formatExtGuidesMarker(unionNames)); err != nil {
+		if err := write(filepath.Join(skillDir, extGuidesMarkerFile), formatExtGuidesMarker(unionNames)); err != nil {
 			return err
 		}
 		for _, name := range sortedNames {
-			if err := writeIfChanged(filepath.Join(refDir, name), []byte(wanted[name])); err != nil {
+			if err := write(filepath.Join(refDir, name), []byte(wanted[name])); err != nil {
 				return err
 			}
 		}
@@ -87,7 +88,7 @@ func syncExtensionGuideFiles(cwd string, guides []nodeproto.ExtensionGuideFile) 
 				return err
 			}
 		}
-		if err := writeIfChanged(filepath.Join(skillDir, extGuidesMarkerFile), markerBytes); err != nil {
+		if err := write(filepath.Join(skillDir, extGuidesMarkerFile), markerBytes); err != nil {
 			return err
 		}
 	}

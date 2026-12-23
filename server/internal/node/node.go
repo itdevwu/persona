@@ -2968,9 +2968,9 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 			}
 			p.PlanThen, rp.PlanThen, rp.Visitor = "", "", true
 			if p.ResumeSessionID == "" {
-				var end func(lost bool)
-				ctx, end = n.starts.visitors.BeginIn(ctx, p.SessionID, before)
-				defer end(false)
+				started := n.starts.visitors.Begin("", cmp.Or(p.SessionID, "visitor-start"), before, n.visitorStartOpen(p.Launcher, p.AgentType))
+				defer started.End(false, false)
+				ctx = started.With(ctx)
 			}
 			if n.startAgentType(p.Launcher, p.AgentType) == "claude" {
 				p.PermissionMode, rp.PermissionMode = proto.ModeDefault, proto.ModeDefault
@@ -4360,7 +4360,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 		defer n.assistantSkillsMu.Unlock()
 		if a.Space == nil {
 			if idx := a.ExtensionInstructionsIndex; idx != nil && len(idx.Guides) > 0 {
-				if err := syncExtensionGuideFiles(dir, idx.Guides); err != nil {
+				if err := nodekit.SyncExtensionGuideFiles(dir, idx.Guides, writeIfChanged); err != nil {
 					n.logger.Printf("assistant: extension guides fallback to inline: %v", err)
 				} else {
 					if idx.ClaudeMD != "" {
@@ -4377,7 +4377,7 @@ func (n *Node) handleMethod(ctx context.Context, method string, params json.RawM
 						nonClaudeMD = a.NonClaude.Full
 					}
 				}
-			} else if err := syncExtensionGuideFiles(dir, nil); err != nil {
+			} else if err := nodekit.SyncExtensionGuideFiles(dir, nil, writeIfChanged); err != nil {
 				n.logger.Printf("assistant: cleanup extension guides: %v", err)
 			}
 		}

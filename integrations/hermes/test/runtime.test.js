@@ -1109,3 +1109,16 @@ test('launch runs JS entry points through process.execPath and leaves native bin
   assert.deepEqual(launch('hermes', ['acp']), { command: 'hermes', args: ['acp'] })
 })
 
+
+test('the node is told which process runs each session, and when it is gone', async (t) => {
+  const { node, cwd, call } = await setup(t)
+  const pids = () => node.last('runtime.session_pids')?.pids ?? {}
+  const ids = []
+  for (let i = 0; i < 2; i++) ids.push((await call('session.start', { cwd, session_id: `given-${i}` })).session.session_id)
+  await until('both sessions\' processes', () => ids.every((id) => pids()[id] > 1))
+  assert.notEqual(pids()[ids[0]], pids()[ids[1]], 'each runs in its own')
+  assert.deepEqual(node.last('runtime.agent_pids'), { pids: [] }, 'and none runs outside the runtime')
+  process.kill(pids()[ids[0]], 'SIGKILL')
+  await until('the first gone', () => !(ids[0] in pids()))
+  assert.ok(pids()[ids[1]] > 1)
+})

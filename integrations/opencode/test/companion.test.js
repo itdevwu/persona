@@ -349,6 +349,7 @@ test('the ACP companion exposes A2A tools and forwards calls from its own Agent 
 
 test('companion assistant mode wires HTTP MCP end-to-end, hides context, enforces memory_dir, plan readonly_unsupported, command gates, and rejects supervision_instructions', async (t) => {
   const n = await startFakeNode(t, {
+    features: ['prefer_running', 'resume_argv', 'handover', 'input', 'session_live', 'keep_sessions', 'start_session_tools'],
     tools: [
       { name: 'kb_search', description: 'Search KB', input_schema: { type: 'object', properties: {} } },
       { name: 'mail_send', description: 'Send mail', input_schema: { type: 'object', properties: {} }, shell: ['send-mail'] },
@@ -389,9 +390,10 @@ test('companion assistant mode wires HTTP MCP end-to-end, hides context, enforce
   )
 
   // Start assistant session.
-  const started = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true })
+  const started = await n.peer.call('session.start', { cwd: '/home/u/.persona/assistant', assistant: true, session_id: 'given-1' })
   const sid = started.session.session_id
   assert.ok(mcpEndpoint)
+  assert.equal(n.toolAsks.at(-1).session_id, 'given-1', 'the session being made is named by the id its start was given')
 
   // Now call a Persona MCP tool over the bound route during a turn.
   const hdrs = Object.fromEntries(mcpEndpoint.headers.map((h) => [h.name, h.value]))
@@ -403,6 +405,7 @@ test('companion assistant mode wires HTTP MCP end-to-end, hides context, enforce
       body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'kb_search', arguments: { q: 'plan' } } }),
     }).then((r) => r.json())
     assert.equal(callRes.result.content[0].text, 'kb_search ran')
+    assert.ok(n.toolAsks.some((p) => p.session_id === sid), 'and once made, by its own')
 
     // Command gate must be rejected even under bypassPermissions.
     const gated = await client.onPermissionRequest({

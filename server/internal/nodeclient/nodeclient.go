@@ -102,8 +102,11 @@ type Request struct {
 	CodexThreadID string `json:"codex_thread_id,omitempty"`
 	// MCPConversationID is an optional per-call conversation/cascade ID from MCP tools/call _meta;
 	// the node accepts it only when the peer is a direct child of a verified local desktop runtime host PID.
-	MCPConversationID   string `json:"mcp_conversation_id,omitempty"`
-	A2AToken            string `json:"a2a_token,omitempty"`
+	MCPConversationID string `json:"mcp_conversation_id,omitempty"`
+	A2AToken          string `json:"a2a_token,omitempty"`
+	// SessionTicket is the A2A token its runtime was given for SessionID (runtime.a2a_token): proof the request is that
+	// session's, for a runtime whose sessions' processes the node cannot tell apart.
+	SessionTicket       string `json:"session_ticket,omitempty"`
 	ReadonlyReportToken string `json:"readonly_report_token,omitempty"`
 	Assistant           bool   `json:"assistant,omitempty"` // the caller is the assistant's MCP server
 	Guest               bool   `json:"guest,omitempty"`     // a guest conversation's MCP server (assistant_guest.go)

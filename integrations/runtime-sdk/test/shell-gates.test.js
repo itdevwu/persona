@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { extractShellGates, matchShellGate } from '../lib/shell-gates.js'
+import { createShellGates, extractShellGates, matchShellGate } from '../lib/shell-gates.js'
 
 const gates = extractShellGates([
   { name: 'mail_send', shell: ['send-mail', 'scripts/mail.py'] },
@@ -274,4 +274,24 @@ test('matchShellGate inspects heredoc and here-string stdin fed to shell interpr
   for (const cmd of safe) {
     assert.equal(matchShellGate(cmd, gates), undefined, `unexpected gate hit for: ${cmd}`)
   }
+})
+
+test('the gates of several sessions hold together, each session ready once its own tools were read', () => {
+  const gates = createShellGates()
+  const mail = [{ name: 'mail_send', shell: ['send-mail'] }]
+  assert.equal(gates.ready('owner'), false)
+  gates.add('owner', mail, gates.epoch)
+  gates.add('visitor', [], gates.epoch)
+  assert.equal(gates.ready('visitor'), true)
+  assert.equal(matchShellGate('send-mail --to alice', gates.list)?.name, 'mail_send', 'one session without the gate drops no other\'s')
+  gates.add('owner', [], gates.epoch)
+  assert.equal(gates.list.length, 0, 'a gate no session names any more is gone')
+  gates.fail('owner', gates.epoch)
+  assert.deepEqual([gates.ready('owner'), gates.ready('visitor')], [false, true])
+  gates.fail('', gates.epoch)
+  assert.equal(gates.ready('visitor'), false, 'an unnamed read that failed leaves none ready')
+  const before = gates.epoch
+  gates.reset()
+  assert.equal(gates.add('owner', mail, before), false, 'what was asked for before a reset is not kept')
+  assert.equal(gates.ready('owner'), false)
 })

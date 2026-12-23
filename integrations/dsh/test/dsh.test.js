@@ -1797,17 +1797,20 @@ test('the assistant\'s own tools are only for its conversations, called as the a
   await rt.refreshTools()
   await until('registered', () => registered.size === 3 * mcpToolNames('example').length)
   const report = registered.get('mcp__persona__report_to_supervisor')
-  assert.equal(report.opts.when({ agent: { session: { id: 'session-asst' } } }), false)
-  assert.equal(report.opts.when({ agent: { session: { id: 'session-other' } } }), true)
+  assert.equal(await report.opts.when({ agent: { session: { id: 'session-asst' } } }), false)
+  assert.equal(await report.opts.when({ agent: { session: { id: 'session-other' } } }), true)
   await report.def.execute({ kind: 'progress' }, { agent: { session: { id: 'session-other' } } })
   assert.deepEqual(n.toolCalls.at(-1), {
     name: 'report_to_supervisor', args: { kind: 'progress' }, session_id: 'session-other',
   })
   const ask = registered.get('mcp__persona__ask_user')
   assert.equal(typeof ask.opts?.when, 'function')
-  assert.equal(ask.opts.when({ agent: { session: { id: 'session-asst' } } }), true)
-  assert.equal(ask.opts.when({ agent: { session: { id: 'session-other' } } }), false)
-  assert.equal(registered.get('mcp__persona__phone_contacts').opts, undefined, 'the phone\'s tools are for every session')
+  assert.equal(await ask.opts.when({ agent: { session: { id: 'session-asst' } } }), true)
+  assert.equal(await ask.opts.when({ agent: { session: { id: 'session-other' } } }), false)
+  const contacts = registered.get('mcp__persona__phone_contacts')
+  for (const id of ['session-asst', 'session-other']) {
+    assert.equal(await contacts.opts.when({ agent: { session: { id } } }), true, 'the phone\'s tools are for every session')
+  }
   await ask.def.execute({}, { agent: { session: { id: 'session-asst' } } })
   assert.deepEqual(n.toolCalls.at(-1), { name: 'ask_user', args: {}, session_id: 'session-asst', assistant: true })
   await registered.get('mcp__persona__phone_contacts').def.execute({}, { agent: { session: { id: 'session-other' } } })
@@ -1886,8 +1889,8 @@ test('an Agent leader and an assistant keep their own schemas for the same tool 
   assert.equal(assistantTools.tools.size, 0)
   assert.equal(globalPlan.def.description, 'Assistant plan')
   assert.equal(scopedPlan.def.description, 'Restricted leader plan')
-  assert.equal(globalPlan.opts.when({ agent: assistant }), true)
-  assert.equal(globalPlan.opts.when({ agent: leader }), false)
+  assert.equal(await globalPlan.opts.when({ agent: assistant }), true)
+  assert.equal(await globalPlan.opts.when({ agent: leader }), false)
   assert.equal(await scopedPlan.opts.when({ agent: leader }), true)
   await globalPlan.def.execute({}, { agent: assistant })
   await scopedPlan.def.execute({}, { agent: leader })
@@ -2793,4 +2796,37 @@ test('send validates content and serializes assistant mode, memory_dir, and runn
   emitWriteCall(5, 'w-after-default', '/m/memory/after-default.md')
   assert.equal(await askWrite('w-after-default'), 'allowed-once')
   assert.equal(n.asked.length, 3, 'admitted default send should now allow memoryWrite without asking')
+})
+
+test('each session is offered its own tools: one DSH may run a visitor\'s beside the owner\'s, and neither hides the other\'s', async (t) => {
+  const registered = new Map()
+  const registerTool = (def, opts) => {
+    registered.set(def.name, { def, opts })
+    return () => registered.delete(def.name)
+  }
+  const tool = (name, extra = {}) => ({ name, description: name, input_schema: { type: 'object' }, ...extra })
+  const { n, ctl, ev, rt } = await setup(t, { assistant: true, registerTool, features: ['start_session_tools'] })
+  const cwd = '/home/u/.persona/assistant'
+  for (const id of ['owners', 'visitors']) ctl.add(id, { cwd })
+  // As the node answers beside a visitor's session: one that is not named as the owner's gets a visitor's tools.
+  n.tools = ({ session_id: id }) => id === 'owners' ? [tool('kb_search'), tool('mail_send', { shell: ['send-mail'] })] : [tool('kb_search')]
+  rt.start()
+  await n.ready
+  await until('listed', () => n.last('runtime.sessions'))
+  const context = (id) => ({ agent: { session: { id } }, signal: new AbortController().signal })
+  const offered = async (id) => {
+    const names = []
+    for (const [name, { opts }] of registered) if (name.startsWith('mcp__persona__') && await opts.when(context(id))) names.push(name.slice(14))
+    return names.sort()
+  }
+  await until('the tools', () => registered.size)
+  await offered('owners') // its first step tells which tools it has
+  await until('what the owner has besides', () => registered.has('mcp__persona__mail_send'))
+  assert.deepEqual(await offered('owners'), ['kb_search', 'mail_send'])
+  assert.deepEqual(await offered('visitors'), ['kb_search'])
+  const pre = (id, command) => ev.waterfall('tools/pre-execute', { name: 'bash', arguments: { command }, ...context(id) }, () => ({ kind: 'allow' }))
+  for (const id of ['owners', 'visitors']) {
+    assert.equal((await pre(id, 'send-mail --to alice')).kind, 'deny', `${id}: a gated command`)
+    assert.equal((await pre(id, 'echo ok')).kind, 'allow', `${id}: another`)
+  }
 })

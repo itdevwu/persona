@@ -540,7 +540,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			delete(out, "tools")
 			return out, true, nil
 		}
-		tools, full, guest := exttools.DiscoveryTools(out, out["tools"], s.ext, exttools.CodeModeEnabled(s.settings(ctx).CodeMode), p.Assistant, p.Guest || s.isGuest(ctx, machine, session), toolSetOf(ctx))
+		tools, full, guest := exttools.DiscoveryTools(out, out["tools"], s.ext, exttools.CodeModeEnabled(s.settings(ctx).CodeMode) && s.visitor(ctx, machine, session) == "", p.Assistant, p.Guest || s.isGuest(ctx, machine, session), toolSetOf(ctx))
 		if p.ToolSet == assistantwire.ToolSetDesktop || p.ToolSet == assistantwire.ReadonlyReportsToolSet {
 			return out, true, nil
 		}

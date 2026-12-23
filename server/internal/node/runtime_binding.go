@@ -77,7 +77,8 @@ func (n *Node) runtimeTools(ctx context.Context, reg *runtimeRegistry, h *runtim
 		SessionID  string `json:"session_id"`
 	}
 	_ = json.Unmarshal(params, &p)
-	if p.SessionID != "" && !reg.owns(h, p.SessionID) || h.isDaemon() && p.SessionID == "" {
+	_, making := n.starts.visitors.Gave(h.id(), p.SessionID) // named by the id its start was given, before it is listed
+	if p.SessionID != "" && !reg.owns(h, p.SessionID) && !making || h.isDaemon() && p.SessionID == "" {
 		return map[string]any{"tools": []proto.Tool{}}, nil
 	}
 	isDesktop := h.isAgyDesktopRuntime()
@@ -165,18 +166,6 @@ type runtimeToolCall struct {
 	SessionID string          `json:"session_id"`
 	Assistant bool            `json:"assistant"`
 	OpID      string          `json:"op_id"` // the caller's; one is made when it sends none
-}
-
-// runtimeVisitor says whether session ("" unnamed) of runtime h, no guest's, is a visitor's: one the node keeps so, or one
-// h did not have before a visitor's start under way on it. given is the id the hub gave that start, when it is the only one
-// there: what the hub knows a conversation it makes by until it is answered.
-func (n *Node) runtimeVisitor(h *runtimeConn, session string, guest bool) (given string, visitor bool) {
-	if guest {
-		return "", false
-	}
-	own, _, _ := strings.Cut(session, subagentSep)
-	given, may := n.starts.visitors.Asks(h.id(), own)
-	return given, may || n.isVisitorSession(session)
 }
 
 func (n *Node) callRuntimeTool(ctx context.Context, reg *runtimeRegistry, h *runtimeConn, p runtimeToolCall) (any, error) {

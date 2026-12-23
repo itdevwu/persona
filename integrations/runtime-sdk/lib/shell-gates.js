@@ -640,6 +640,34 @@ export function extractShellGates(tools) {
   return out
 }
 
+// The gates of one runtime's Assistant sessions. Each session's tools are asked for by its name, as it may be a
+// visitor's, which is given none of the owner's; a gate any of them names holds for all.
+export function createShellGates() {
+  const read = new Map() // the gates each session's tools name, by its id ('' an unnamed read)
+  let epoch = 0
+  return {
+    get epoch() { return epoch },
+    get list() { return [...read.values()].flat() },
+    ready: (sessionId = '') => read.has(sessionId),
+    reset() {
+      epoch++
+      read.clear()
+    },
+    // Keep what sessionId's tools name, unless a reset came since they were asked for (at).
+    add(sessionId, tools, at) {
+      if (at !== epoch) return false
+      read.set(sessionId || '', extractShellGates(tools))
+      return true
+    },
+    // sessionId's tools could not be read: it is ready no more, nor is any after an unnamed read.
+    fail(sessionId, at) {
+      if (at !== epoch) return
+      if (sessionId) read.delete(sessionId)
+      else read.clear()
+    },
+  }
+}
+
 const EXEC_PREFIX = new Set(['env', 'command', 'exec', 'nohup', 'nice', 'time', 'timeout', 'sudo', '!', '{', 'then', 'do', 'else', 'elif'])
 const PREFIX_ARG_FLAGS = {
   env: new Set(['-u', '-C', '-S', '--unset', '--chdir']),

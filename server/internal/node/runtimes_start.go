@@ -164,9 +164,9 @@ func (n *Node) runtimeStartOn(ctx context.Context, h *runtimeConn, p runtimeStar
 	}
 	lost := false
 	if p.Resume == "" { // it may run the first message, and ask for tools, before it answers with its session
-		end := n.starts.visitors.Begin(h.id(), p.SessionID, before)
-		defer func() { end(lost) }()
-		nodekit.EndOuter(ctx)
+		started := n.starts.visitors.Begin(h.id(), p.SessionID, before, visitor && !visitorIsolated)
+		defer func() { started.End(false, lost) }()
+		nodekit.StartOf(ctx).End(false, false) // no other runtime makes its session
 	}
 	params := map[string]any{"cwd": p.Cwd, "prompt": p.Prompt}
 	for k, v := range map[string]string{"launcher": p.Launcher, "model": p.Model, "permission_mode": p.PermissionMode,

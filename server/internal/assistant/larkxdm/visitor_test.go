@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
@@ -45,8 +46,12 @@ func TestVisitorKeepsOnlyItsOwnTools(t *testing.T) {
 	if len(kept) != 2 || !slices.Equal([]string{kept[0].Name, kept[1].Name}, []string{"kb_get", ReplyTool}) || tools[1].Name != "mail_search" {
 		t.Fatalf("VisitorTools = %v (input now %v)", kept, tools)
 	}
-	if res := VisitorRefusal("mail_search"); !res.IsError || res.Content[0].Text == "" {
-		t.Fatalf("VisitorRefusal = %+v", res)
+	theirs, unsure := VisitorRefusal("mail_search", "full"), VisitorRefusal("mail_search", Unsure)
+	if !theirs.IsError || !strings.Contains(theirs.Content[0].Text, "in a visitor's conversation") {
+		t.Fatalf("the refusal in a visitor's conversation = %+v", theirs)
+	}
+	if text := unsure.Content[0].Text; !unsure.IsError || strings.Contains(text, "in a visitor's conversation") || !strings.Contains(text, "cannot be told") || !strings.Contains(text, "try again later") {
+		t.Fatalf("the refusal while whose conversation it is cannot be told = %+v", unsure)
 	}
 }
 

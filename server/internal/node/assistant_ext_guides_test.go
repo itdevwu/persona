@@ -14,6 +14,8 @@ import (
 	"github.com/nwverse/persona/server/internal/nodeproto"
 )
 
+const extGuidesSkillDir, extGuidesRefSubdir, extGuidesMarkerFile = "persona-ext-guides", "references", ".persona-ext-guides-managed"
+
 func prepareAssistant(t *testing.T, n *Node, payload any) string {
 	t.Helper()
 	raw, err := json.Marshal(payload)

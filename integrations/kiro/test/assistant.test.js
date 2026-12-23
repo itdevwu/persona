@@ -362,3 +362,11 @@ test('the assistant worker PID is reported when it starts and cleared when it re
   await until('turn reply', async () => (await f.items(sessionID)).some((item) => item.text === 'echo: turn'))
   await until('assistant worker PID cleared', () => !f.node.last('runtime.assistant_pids')?.pids?.[sessionID], 8_000)
 })
+
+test('each assistant conversation\'s command gates are asked for by its name', async (t) => {
+  const f = await setup(t, { features: ['start_session_tools'] })
+  const sessionID = await startAssistant(f, { mode: 'auto' })
+  await f.call('session.send', { session_id: sessionID, text: 'permission' }).catch(() => {})
+  await until('asked by name', () => f.node.toolAsks.some((p) => p.session_id === sessionID))
+  assert.ok(f.node.toolAsks.filter((p) => p.session_id).every((p) => p.assistant === true && p.session_id === sessionID))
+})

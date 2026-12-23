@@ -41,6 +41,8 @@ that configures a provider's stdio MCP server can request a ticket with
 `rt.a2aMcpToken(sessionId)`. Pass it as `PERSONA_A2A_TOKEN`, alongside
 `PERSONA_SESSION_ID`, to a private `personad mcp` process. The ticket grants
 that provider A2A tools for its own session and should stay in its MCP environment.
+Where sessions share one process, also pass it as `PERSONA_SESSION_TICKET` to the session's own `personad mcp`:
+it proves which session the server belongs to.
 
 A runtime that releases idle sessions and can safely wake them with an
 ordinary send may set `capabilities.a2a_wake_on_send` on those rows. The
@@ -536,6 +538,25 @@ A connected runtime must pass these (`integrations/runtime-sdk/e2e/echo.mjs` is 
 
 These checks are `testing/conformance.mjs`: the end-to-end tests for DSH (`integrations/dsh/e2e/run.mjs`, a real `dsh web`) and pi (`integrations/pi/e2e/run.mjs`,
 `herdr.mjs`) are all "start the host + open a session + `conformance()` + a few checks of its own".
+
+## Whose session a tool request is
+
+A runtime may run a private-chat visitor's session beside the owner's (`docs/assistant/assistant.md`, "Guest conversations"). While
+it does, a tool request the node cannot tie to one of the owner's sessions gets a visitor's tools, so a runtime should
+name its sessions wherever it can:
+
+- `rt.tools({ sessionId })` and `rt.callTool({ session_id })`, always. For a session still being started, pass the
+  `session_id` its start was given with `starting: true`. List each session's tools for itself: they differ.
+- `rt.sessionPid(sessionId, pid)` for a session with a process of its own (Kiro, Hermes), `0` when it is gone. This is how a
+  `personad mcp` or a command of that session is told.
+- `agentPids: []` among the options of `createRuntime` when every session runs in the runtime's process or below it, else
+  `rt.agentPids([pid])` with the daemon that runs them (Paseo). Without it the node takes any process on the computer it
+  cannot place for one that may be of a visitor's session there.
+- `PERSONA_SESSION_TICKET` (above) where one process runs several sessions and starts their MCP servers.
+
+An integration installed before these keeps working. While a visitor's session is on its runtime, those of the owner's
+sessions there that name themselves on the runtime's connection keep their tools; what comes unnamed, or through a shared
+`personad mcp`, has a visitor's until the integration is updated (for Paseo, until the agent is made again).
 
 ## Assistant (optional)
 

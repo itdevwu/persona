@@ -47,7 +47,7 @@ import {
   v1SessionItems,
   visibleUserText,
 } from './map.js'
-import { createMcpProxy, extractShellGates, matchShellGate } from './mcp.js'
+import { createMcpProxy, createShellGates, matchShellGate } from './mcp.js'
 import {
   buildLauncher,
   discoverCliModels,
@@ -210,9 +210,7 @@ export function createOpencodeCompanion(options = {}) {
   let catalogAt = 0
   let catalogFlight
   const windows = new Map()
-  let gateShellRules = []
-  let gateShellRulesReady = false
-  let gateShellRulesEpoch = 0
+  const shellGates = createShellGates() // each session's tools are asked for by its name
 
   // Sessions created or actively driven by this companion over ACP.
   const live = new Map()
@@ -322,12 +320,10 @@ export function createOpencodeCompanion(options = {}) {
   const mcpProxy = options.mcpProxy || createMcpProxy({
     tools: async (binding) => {
       const asst = binding?.assistant === true
-      const epoch = gateShellRulesEpoch
-      const list = await rt.tools({ assistant: asst })
-      if (asst && rt.hubConnected && gateShellRulesEpoch === epoch) {
-        gateShellRules = extractShellGates(list)
-        gateShellRulesReady = true
-      }
+      const epoch = shellGates.epoch
+      const sessionId = binding?.session?.id || binding?.sessionId || binding?.given || ''
+      const list = await rt.tools({ assistant: asst, ...named(sessionId) })
+      if (asst && rt.hubConnected) shellGates.add(sessionId, list, epoch)
       return list
     },
     call: async (binding, name, args) => {
@@ -363,6 +359,7 @@ export function createOpencodeCompanion(options = {}) {
     check,
     hasLocalClient: () => false,
   }, {
+    agentPids: [], // every session runs in this process or below it
     runtime: runtimeId,
     name: label,
     agent: 'opencode',
@@ -384,9 +381,7 @@ export function createOpencodeCompanion(options = {}) {
     refreshMs: options.refreshMs ?? 15_000,
     log,
     onHub: (connected) => {
-      gateShellRulesEpoch++
-      gateShellRules = []
-      gateShellRulesReady = false
+      shellGates.reset()
       if (!connected) return
       for (const worker of assistantWorkers?.workers ?? []) {
         if (worker.session && !worker.retiring) rt.assistantPid(worker.session.id, worker.acp.pid)
@@ -561,20 +556,20 @@ export function createOpencodeCompanion(options = {}) {
     }
   }
 
-  async function refreshGateRules({ throwOnError = false } = {}) {
-    const epoch = gateShellRulesEpoch
+  // The session a tool request is for: one being made has the id its start was given ('' unnamed: none was).
+  function named(sessionId) {
+    return sessionId ? { sessionId, starting: true } : {}
+  }
+
+  async function refreshGateRules(sessionId = '', { throwOnError = false } = {}) {
+    const epoch = shellGates.epoch
     try {
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
-      const list = await rt.tools({ assistant: true })
+      const list = await rt.tools({ assistant: true, ...named(sessionId) })
       if (!rt.hubConnected) throw new Error('Persona tool rules are unavailable')
-      if (gateShellRulesEpoch !== epoch) return
-      gateShellRules = extractShellGates(list)
-      gateShellRulesReady = true
+      shellGates.add(sessionId, list, epoch)
     } catch (err) {
-      if (gateShellRulesEpoch === epoch) {
-        gateShellRules = []
-        gateShellRulesReady = false
-      }
+      shellGates.fail(sessionId, epoch)
       log(`persona: opencode assistant tools: ${err.message}`)
       if (throwOnError) {
         throw new RpcError(`获取助手工具策略失败：${err.message}`, 'opencode')
@@ -582,9 +577,9 @@ export function createOpencodeCompanion(options = {}) {
     }
   }
 
-  async function ensureGateRules() {
-    if (!gateShellRulesReady) {
-      await refreshGateRules({ throwOnError: rt.hubConnected })
+  async function ensureGateRules(sessionId = '') {
+    if (!shellGates.ready(sessionId)) {
+      await refreshGateRules(sessionId, { throwOnError: rt.hubConnected })
     }
   }
 
@@ -1784,18 +1779,18 @@ export function createOpencodeCompanion(options = {}) {
     // 1. Assistant command gates are never auto-approved, even in bypassPermissions.
     // Match against all unclipped command fields and fail closed if gate rules or command text are unavailable.
     if (s.assistant && isShell) {
-      if (!gateShellRulesReady) {
-        await refreshGateRules()
+      if (!shellGates.ready(s.id)) {
+        await refreshGateRules(s.id)
         if (isCancelled()) return { outcome: { outcome: 'cancelled' } }
       }
       for (const cmd of shellCommands) {
-        if (matchShellGate(cmd, gateShellRules)) {
+        if (matchShellGate(cmd, shellGates.list)) {
           return rejectOnce
             ? { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } }
             : { outcome: { outcome: 'cancelled' } }
         }
       }
-      if (uninspectableShellCommand || !gateShellRulesReady || !rt.hubConnected || shellCommands.length === 0) {
+      if (uninspectableShellCommand || !shellGates.ready(s.id) || !rt.hubConnected || shellCommands.length === 0) {
         return rejectOnce
           ? { outcome: { outcome: 'selected', optionId: rejectOnce.optionId } }
           : { outcome: { outcome: 'cancelled' } }
@@ -2094,7 +2089,8 @@ export function createOpencodeCompanion(options = {}) {
     }
 
     const isAsst = assistantEnabled && (params.assistant === true || isAssistantDir(cwd, home))
-    if (isAsst) await ensureGateRules()
+    const given = typeof params.session_id === 'string' ? params.session_id : ''
+    if (isAsst) await ensureGateRules(given)
     if (initialPolicy && !isAsst) throw new RpcError('Follow-up instructions require an Assistant conversation', SUPERVISION_ERROR_CODE)
     let worker, record
     let acp = sharedAcp
@@ -2103,7 +2099,7 @@ export function createOpencodeCompanion(options = {}) {
     let createdState
     if (!worker) cancelAcpIdleStop()
     try {
-      route = await mcpProxy.allocate({ assistant: isAsst, mode: reqMode || 'default' })
+      route = await mcpProxy.allocate({ assistant: isAsst, mode: reqMode || 'default', given })
       record = isAsst ? await policyStore.create(initialPolicy) : null
       const seed = { policy: initialPolicy, policyRecord: record, mcpRoute: route }
       worker = isAsst ? await assistantWorkers.reserve(seed) : null
@@ -2258,7 +2254,7 @@ export function createOpencodeCompanion(options = {}) {
           if (catalog.length === 0) await models()
           resolveModel(params.model, catalog)
         }
-        if (isAsst) await ensureGateRules()
+        if (isAsst) await ensureGateRules(s.id)
       }
       transition = await synchronizePolicy(s, policy, interruptVersion)
       worker = isAsst ? await assistantWorkers.acquire(s) : null
@@ -2297,7 +2293,7 @@ export function createOpencodeCompanion(options = {}) {
         }
         if (isAsst) {
           try {
-            await ensureGateRules()
+            await ensureGateRules(s.id)
           } catch (err) {
             throw err
           }
@@ -2392,7 +2388,7 @@ export function createOpencodeCompanion(options = {}) {
           pushLiveSnapshot(s)
           rt.sessionsChanged(0)
 
-          if (isAsst) await ensureGateRules()
+          if (isAsst) await ensureGateRules(s.id)
           if (cancelledBeforePrompt()) {
             finishPrePromptCancel()
             return

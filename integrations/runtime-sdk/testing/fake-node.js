@@ -16,7 +16,7 @@ import { Peer, RpcError } from '../lib/wire.js'
  * @returns {Promise<{ path: string, ready: Promise<void>, hello: any, peer: Peer, peers: Set<Peer>, events: {event: string, params: any}[],
  *   last(event: string): any, all(event: string): any[], asked: any[], refused: any[], resolve: (ix: any) => any,
  *   input(request: import('../index.js').SessionInput): Promise<import('../index.js').TypedInput>, close(): void }>}
- *   Also: tools / toolCalls / callTool (how mcp.call answers), refuseHello (an RpcError hello answers with, or none),
+ *   Also: tools (a list, or a function of what is asked) / toolAsks (the mcp.tools calls) / toolCalls / callTool (how mcp.call answers), refuseHello (an RpcError hello answers with, or none),
  *   holdHello (a promise the next hellos wait on before they are answered, or none),
  *   offer (a package {name, hash, version, files} this node carries: hello offers it to a runtime running another hash
  *   of it, runtime.package answers it; offerUpdates false leaves only runtime.package) and packageCalls (the runtime.package calls).
@@ -27,7 +27,7 @@ export async function startFakeNode(t, opts = {}) {
   const path = opts.path ?? (usePipe ? `\\\\.\\pipe\\jrt-${randomBytes(6).toString('hex')}` : join(dir, 'runtime.sock'))
   const n = { path, events: [], hello: undefined, peer: undefined, peers: new Set(), asked: [], refused: [], resolve: () => ({ dismiss: true }), hub: opts.hub ?? true, hellos: 0,
     keepSessions: Array.isArray(opts.keepSessions) ? [...opts.keepSessions] : undefined,
-    tools: opts.tools ?? [], toolCalls: [], callTool: (params) => ({ content: [{ type: 'text', text: `${params.name} ran` }], is_error: false }),
+    tools: opts.tools ?? [], toolAsks: [], toolCalls: [], callTool: (params) => ({ content: [{ type: 'text', text: `${params.name} ran` }], is_error: false }),
     attestations: [], attestOrigin: () => ({ ok: true }),
     guestAttestations: [], attestGuest: () => ({ ok: true }),
     refuseHello: undefined, offer: undefined, offerUpdates: true, packageCalls: [] }
@@ -80,7 +80,10 @@ export async function startFakeNode(t, opts = {}) {
           n.asked.push(params.interaction)
           return n.resolve(params.interaction)
         }
-        if (method === 'mcp.tools') return { tools: n.tools }
+        if (method === 'mcp.tools') {
+          n.toolAsks.push(params)
+          return { tools: typeof n.tools === 'function' ? n.tools(params) : n.tools }
+        }
         if (method === 'mcp.call') {
           n.toolCalls.push(params)
           return n.callTool(params)

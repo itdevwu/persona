@@ -69,11 +69,6 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 	sent := req // as it came: what the spool keeps of a hook event the connection could not send (hook_outbox.go)
 	req.SessionID = n.resolveAssistantKey(req.SessionID)
 	req.Pane = n.ownPane(req.Pane)
-	if req.CodexThreadID != "" && n.starts.visitors.Of(req.Pane) != "" {
-		if _, known := n.state.get(n.taskCodexCaller(req.CodexThreadID)); !known {
-			req.CodexThreadID = "" // the thread of a visitor's start under way there, no record yet: as its pane's
-		}
-	}
 	// The caller going away (hook killed because the user answered in the terminal) cancels the request.
 	ctx, cancel := context.WithCancel(hooks.WithCall(ctx, sent))
 	defer cancel()
@@ -295,8 +290,10 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				if len(peerLine) > 0 {
 					session = n.a2aAgentCallerCtx(ctx, peerLine[0], parentPID, req, "")
 				}
+				session, visitor := n.whoAsks(ctx, c, req, session, deskConn)
 				callerCwd := n.mcpCallerCwd(c, session)
 				params := mcpToolsParams(req.Input, session, false, false)
+				params.Visitor = visitor
 				params.CallerCwd = callerCwd
 				params.ToolSet = assistantwire.ToolSetDesktop
 				res, err := n.discoverMCP(ctx, params)
@@ -332,6 +329,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 					}
 				}
 			}
+			session, visitor := n.whoAsks(ctx, c, req, session, rt)
 			// A guest's (its MCP server says so, or this node knows it is one): the hub gives it only its own tools.
 			callerCwd := n.mcpCallerCwd(c, session)
 			detectedGuest, _, guestKind, guestTools, _ := n.guestSessionInfo(session, callerCwd)
@@ -349,7 +347,7 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := mcpToolsParams(req.Input, mcpSID, assistant, guest)
-			params.Visitor = !detectedGuest && n.visitorAsks(rt, req, session, assistant)
+			params.Visitor = visitor && !detectedGuest
 			params.WithSOTASurface = req.WithSOTASurface
 			params.WithSOTASurfaceScene = req.WithSOTASurfaceScene
 			params.SOTAClient = req.SOTAClient
@@ -366,7 +364,6 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				// runs those commands with Bash, through its hook. Only a full list: an unchanged one keeps what was sent.
 				// shortcut: a gate that comes or goes while the hub's tools stay the same shows at their next change.
 				visibility := discoveryVisibility(res)
-				visitor := params.Visitor
 				if res.Tools != nil && rt != nil && !guest && !visitor && req.ToolSet == "" && res.Error == "" {
 					res.Tools = append(res.Tools, visibility.Filter(n.gateTools(), compat.MCPToolIdentity)...)
 				}
@@ -514,9 +511,13 @@ func (n *Node) serveHookConn(ctx context.Context, c net.Conn, binding *socketBin
 				resp = toolVisibilityDenied()
 				break
 			}
-			caller, visitor := viewSession, n.isVisitorSession(viewSession)
-			if !detectedGuest && !desktopAuth.isDesktop { // Antigravity Desktop's, told by its process, is no start's of a visitor's
-				caller, visitor = n.toolCaller(ctx, c, req, sid, viewSession, assistant, rt)
+			caller, visitor := viewSession, false
+			if !detectedGuest {
+				host := rt
+				if desktopAuth.isDesktop {
+					host, _, _ = n.detectAgyDesktopLineage(peerLine)
+				}
+				caller, visitor = n.whoAsks(ctx, c, req, viewSession, host)
 			}
 			if req.Name == toolMailSaveAttachment && visitor {
 				resp = toolVisibilityDenied()

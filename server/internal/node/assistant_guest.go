@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
@@ -734,48 +735,16 @@ func (n *Node) hubToolSession(id string) (wireids.SessionID, bool) {
 	return wireids.SessionID(id), true
 }
 
-// visitorAsks says whether a tool request on node.sock by session ("" unnamed) is a visitor's: a session the node keeps as
-// one, or, while a visitor's start is under way, one the node did not know before it (VisitorStarts.Asks): on rt, the
-// runtime whose conversation asks, or anywhere. The node's own conversations are told by their process, and an Agent in
-// a terminal by its pane, when it names no thread or session that a pane left in its environment would hide.
-func (n *Node) visitorAsks(rt *runtimeConn, req sockRequest, session string, assistant bool) bool {
-	scope := ""
-	if n.isVisitorSession(session) {
-		return true
-	} else if rt != nil {
-		scope = rt.id()
-	} else if assistant || req.Pane != "" && req.CodexThreadID == "" && req.SessionID == "" {
-		return false
-	}
-	own, _, _ := strings.Cut(session, subagentSep)
-	_, may := n.starts.visitors.Asks(scope, own)
-	return may
-}
-
-// toolCaller is the session a tool call on node.sock is by, and whether a visitor's (visitorAsks): session, or an Agent's
-// Codex thread's, whatever pane its environment holds, else its pane's (view), else the one its process belongs to.
-func (n *Node) toolCaller(ctx context.Context, c net.Conn, req sockRequest, session, view string, assistant bool, rt *runtimeConn) (string, bool) {
-	if session == "" && !assistant && (req.CodexThreadID != "" || view == "") {
-		session = n.taskCodexCaller(req.CodexThreadID)
-		if pid, err := peerPID(c); session == "" && err == nil {
-			session = n.a2aAgentCallerCtx(ctx, pid, parentPID, req, "")
-		}
-		view = map[bool]string{true: view}[n.isVisitorSession(view)]
-	}
-	session = cmp.Or(session, view)
-	return session, n.visitorAsks(rt, req, session, assistant)
-}
-
 // callHubTool is the hub's mcp.call with params, asked for its session as hubToolSession says and as a visitor's when it
-// is one: as params says (visitor), else by visitorAsks of the session they name.
+// is one: as params says (visitor: whoAsks, runtimeVisitor), else when the session they name is, or may be.
 func (n *Node) callHubTool(ctx context.Context, params map[string]any, res any) error {
 	id, _ := params["session_id"].(string)
 	visitor, told := params["visitor"].(bool)
 	if !told {
 		view, _ := params["visibility_session_id"].(string)
-		assistant, _ := params["assistant"].(bool)
 		id = cmp.Or(id, view)
-		visitor = id != "" && n.visitorAsks(nil, sockRequest{SessionID: id}, id, assistant)
+		_, may := n.starts.visitors.Asks("", id)
+		visitor = n.isVisitorSession(id) || id != "" && may && params["assistant"] != true
 	}
 	if delete(params, "visitor"); visitor {
 		params["session_id"], _ = n.hubToolSession(id)
@@ -928,19 +897,19 @@ func (n *Node) noteUnisolatedVisitorStart(before map[string]bool, visitor bool, 
 	return err
 }
 
-// markVisitorStart marks s, which a visitor's start made, as the visitor's; ErrVisitorMismatch, and no mark, for one
-// known before the start (before) as none of theirs.
+// markVisitorStart marks s, which a visitor's start made on a runtime without isolation, as the visitor's;
+// ErrVisitorMismatch, and no mark, for one known before the start (before) as none of theirs.
 func (n *Node) markVisitorStart(before map[string]bool, s *proto.Session) error {
 	if n.state != nil {
 		if before[s.SessionID] && !n.isVisitorSession(s.SessionID) {
 			return nodekit.ErrVisitorMismatch
 		}
 		conflict := false
-		n.state.updateOrCreate(s.SessionID, sessionState{Cwd: s.Cwd, Launcher: s.Launcher, Visitor: true}, func(st *sessionState) bool {
+		n.state.updateOrCreate(s.SessionID, sessionState{Cwd: s.Cwd, Launcher: s.Launcher, StartedAt: time.Now().UTC(), Visitor: true}, func(st *sessionState) bool {
 			if conflict = !st.Visitor && before[s.SessionID]; conflict {
 				return false
 			}
-			st.Visitor = true
+			st.Visitor, st.VisitorOpen = true, true
 			return true
 		})
 		if conflict {

@@ -221,7 +221,7 @@ func (n *Node) newCodexAppChat(ctx context.Context, p runtimeStartParams, nameHi
 	}
 	s := &proto.Session{SessionID: n.codexPublicID(home, thread), Cwd: dir, Title: title, Agent: "codex",
 		Launcher: codexAppLauncher, Status: proto.StatusIdle, StartedByPersona: true, UpdatedAt: time.Now().UTC()}
-	initial := sessionState{Launcher: codexAppLauncher, Cwd: dir, StartedAt: s.UpdatedAt, Visitor: p.Visitor} // before its first message goes in
+	initial := sessionState{Launcher: codexAppLauncher, Cwd: dir, StartedAt: s.UpdatedAt, Visitor: p.Visitor, VisitorOpen: p.Visitor} // before its first message goes in
 	if !winQueue || err != nil {
 		initial.DesktopPendingModel, initial.DesktopPendingEffort = model, effort
 		initial.DesktopSeedRetry = seedRetry

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"testing"
 
@@ -58,6 +59,11 @@ func TestDevicesVisitorIsolationCapabilityGate(t *testing.T) {
 	go func() { _ = nodePeer.Serve(context.Background(), cNode) }()
 	go func() { _ = hubPeer.Serve(context.Background(), cHub) }()
 
+	for _, capability := range []string{nodeproto.VisitorIsolation, nodeproto.VisitorRuntimeTools} {
+		if nodeHas(proto.NodeInfo{Hostname: "legacy", Version: "0.10.0"}, capability) {
+			t.Errorf("a node from before the handshake is taken to have %s", capability)
+		}
+	}
 	d := newTestDevices(t)
 	m := newMachine(d, MachineConfig{ID: "box", Name: "box"})
 	m.mu.Lock()
@@ -111,6 +117,8 @@ func TestDevicesVisitorIsolationCapabilityGate(t *testing.T) {
 	for _, params := range []any{runtimes, json.RawMessage(raw)} {
 		if err := m.callOnce(context.Background(), "session.start", params, nil, nil); !errors.As(err, &re) || re.Code != proto.CodeNodeOutdated {
 			t.Fatalf("a visitor's start on a runtime on a node without %s: %v", nodeproto.VisitorRuntimeTools, err)
+		} else if !strings.Contains(string(re.Data), nodeproto.VisitorRuntimeTools) {
+			t.Errorf("the refusal names %s, want the capability it lacks, %s", re.Data, nodeproto.VisitorRuntimeTools)
 		}
 	}
 	mu.Lock()

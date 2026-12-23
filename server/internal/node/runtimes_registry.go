@@ -955,6 +955,14 @@ func hostPIDMatches(pid int, procIDs map[int]osproc.ProcIdentity) bool {
 }
 
 func (b *runtimeRegistry) setHostPIDs(h *runtimeConn, pids []int) {
+	b.setPIDs(h, pids, func() (*[]int, *map[int]osproc.ProcIdentity) { return &h.hostPIDs, &h.hostProcIDs })
+}
+
+func (b *runtimeRegistry) setAgentPIDs(h *runtimeConn, pids []int) {
+	b.setPIDs(h, pids, func() (*[]int, *map[int]osproc.ProcIdentity) { return &h.agentPIDs, &h.agentProcIDs })
+}
+
+func (b *runtimeRegistry) setPIDs(h *runtimeConn, pids []int, of func() (*[]int, *map[int]osproc.ProcIdentity)) {
 	if b == nil || h == nil {
 		return
 	}
@@ -966,8 +974,8 @@ func (b *runtimeRegistry) setHostPIDs(h *runtimeConn, pids []int) {
 	}
 	h.mu.Lock()
 	if h.ready && h.daemon == "" {
-		h.hostPIDs = cleaned
-		h.hostProcIDs = identifyHostPIDs(cleaned, h.hostProcIDs)
+		kept, ids := of()
+		*kept, *ids = append([]int{}, cleaned...), identifyHostPIDs(cleaned, *ids)
 	}
 	h.mu.Unlock()
 }

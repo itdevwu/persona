@@ -1,4 +1,4 @@
-package node
+package codexmodel
 
 import (
 	"fmt"
@@ -9,17 +9,16 @@ import (
 
 // Table-aware TOML for the few keys the app edits in a file it does not own (Grok's config.toml, grokconfig.go):
 // `table.key` is read and written line by line, so every other line, table, array of tables and comment stays as it
-// was. A key without a dot is a top-level key and goes through tomlSet, Codex's helper, unchanged.
+// was. A key without a dot is a top-level key and goes through TomlSet, Codex's helper, unchanged.
 
 var (
-	tomlHeader      = lazyre.New(`^\s*\[\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*\]\s*(?:#.*)?$`)
-	tomlArrayHeader = lazyre.New(`^\s*\[\[`)
-	tomlAnyHeader   = lazyre.New(`^\s*\[`) // outside a multi-line value, a line starting with [ is always a table header
-	tomlDottedKV    = lazyre.New(`^(\s*)([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*=\s*(.*)$`)
+	tableHeader      = lazyre.New(`^\s*\[\s*([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*\]\s*(?:#.*)?$`)
+	tableArrayHeader = lazyre.New(`^\s*\[\[`)
+	tableKV          = lazyre.New(`^(\s*)([A-Za-z0-9_-]+(?:\s*\.\s*[A-Za-z0-9_-]+)*)\s*=\s*(.*)$`)
 )
 
-// tomlLine is what one line of the file is, as far as these helpers care.
-type tomlLine struct {
+// tableLine is what one line of the file is, as far as these helpers care.
+type tableLine struct {
 	header bool   // a [table] or [[array]] line
 	table  string // the table the line belongs to ("" top level; "[[" in an array of tables or a quoted-name table, never matched)
 	key    string // a `key = value` line's key, without its table
@@ -27,24 +26,16 @@ type tomlLine struct {
 	inner  bool   // a continuation line of a multi-line string or array
 }
 
-func normDotted(k string) string {
-	parts := strings.Split(k, ".")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	return strings.Join(parts, ".")
-}
-
-// tomlScan labels each line. Multi-line strings and arrays are followed so their contents are never taken for a
+// scanTables labels each line. Multi-line strings and arrays are followed so their contents are never taken for a
 // header or a key.
-func tomlScan(lines []string) []tomlLine {
-	out := make([]tomlLine, len(lines))
+func scanTables(lines []string) []tableLine {
+	out := make([]tableLine, len(lines))
 	table := ""
 	closer := "" // what ends the multi-line value in progress: `"""`, `'''` or "]"
 	depth := 0
 	for i, l := range lines {
 		if closer != "" {
-			out[i] = tomlLine{table: table, inner: true}
+			out[i] = tableLine{table: table, inner: true}
 			if closer == "]" {
 				depth += bracketDelta(l)
 				if depth <= 0 {
@@ -59,27 +50,27 @@ func tomlScan(lines []string) []tomlLine {
 			}
 			continue
 		}
-		if tomlArrayHeader.MatchString(l) {
+		if tableArrayHeader.MatchString(l) {
 			table = "[["
-			out[i] = tomlLine{header: true, table: table}
+			out[i] = tableLine{header: true, table: table}
 			continue
 		}
-		if m := tomlHeader.FindStringSubmatch(l); m != nil {
+		if m := tableHeader.FindStringSubmatch(l); m != nil {
 			table = normDotted(m[1])
-			out[i] = tomlLine{header: true, table: table}
+			out[i] = tableLine{header: true, table: table}
 			continue
 		}
 		if tomlAnyHeader.MatchString(l) { // a quoted name: still the end of the previous table
 			table = "[["
-			out[i] = tomlLine{header: true, table: table}
+			out[i] = tableLine{header: true, table: table}
 			continue
 		}
-		m := tomlDottedKV.FindStringSubmatch(l)
+		m := tableKV.FindStringSubmatch(l)
 		if m == nil {
-			out[i] = tomlLine{table: table}
+			out[i] = tableLine{table: table}
 			continue
 		}
-		out[i] = tomlLine{table: table, key: normDotted(m[2]), value: m[3]}
+		out[i] = tableLine{table: table, key: normDotted(m[2]), value: m[3]}
 		v := strings.TrimSpace(m[3])
 		switch {
 		case strings.HasPrefix(v, `"""`) && !hasUnescapedTripleQuote(v[3:]):
@@ -93,21 +84,6 @@ func tomlScan(lines []string) []tomlLine {
 		}
 	}
 	return out
-}
-
-// hasUnescapedTripleQuote reports whether s contains an unescaped `"""` closing delimiter for a TOML
-// multi-line basic string, skipping backslash-escaped bytes such as `\"""` while recognizing `\\"""`.
-func hasUnescapedTripleQuote(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' {
-			i++
-			continue
-		}
-		if s[i] == '"' && i+2 < len(s) && s[i+1] == '"' && s[i+2] == '"' {
-			return true
-		}
-	}
-	return false
 }
 
 // bracketDelta counts [ minus ] outside strings and comments.
@@ -143,35 +119,35 @@ func joinKey(table, key string) string {
 	return table + "." + key
 }
 
-// tomlValues reads every string or bool value outside arrays of tables, by its full dotted key
+// TomlValues reads every string or bool value outside arrays of tables, by its full dotted key
 // (`[ui]` + `yolo = true` → "ui.yolo"; a top-level `ui.yolo = true` reads the same).
-func tomlValues(text string) map[string]any {
+func TomlValues(text string) map[string]any {
 	out := map[string]any{}
 	lines := strings.Split(text, "\n")
-	for _, l := range tomlScan(lines) {
+	for _, l := range scanTables(lines) {
 		if l.key == "" || l.inner || l.table == "[[" {
 			continue
 		}
-		if v, ok := tomlScalar(l.value); ok {
+		if v, ok := TomlScalar(l.value); ok {
 			out[joinKey(l.table, l.key)] = v
 		}
 	}
 	return out
 }
 
-// tomlSetDotted sets (or, with nil / "", removes) `table.key`. An existing line is replaced in place; a new key goes
-// after the table's last line, and a missing table is added at the end of the file. A key with no dot is tomlSet's.
+// TomlSetDotted sets (or, with nil / "", removes) `table.key`. An existing line is replaced in place; a new key goes
+// after the table's last line, and a missing table is added at the end of the file. A key with no dot is TomlSet's.
 // A table written inline (`ui = { … }`) is refused: adding [ui] next to it would make the file invalid.
-func tomlSetDotted(text, dotted string, value any) (string, error) {
+func TomlSetDotted(text, dotted string, value any) (string, error) {
 	cut := strings.LastIndex(dotted, ".")
 	if cut < 0 {
-		return tomlSet(text, dotted, value), nil
+		return TomlSet(text, dotted, value), nil
 	}
 	table, key := dotted[:cut], dotted[cut+1:]
 	remove := value == nil || value == ""
-	line := key + " = " + tomlValue(value)
+	line := key + " = " + TomlValue(value)
 	lines := strings.Split(text, "\n")
-	scan := tomlScan(lines)
+	scan := scanTables(lines)
 
 	header, end := -1, len(lines) // the table's header line, and the first line after its section
 	dotted0, parent := -1, ""     // the last line defining the table with dotted keys (`ui.x = 1`), and that line's table
@@ -200,8 +176,8 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 			if remove {
 				return strings.Join(append(lines[:i:i], lines[valEnd:]...), "\n"), nil
 			}
-			m := tomlDottedKV.FindStringSubmatch(lines[i])
-			out := append(append(append([]string{}, lines[:i]...), m[1]+m[2]+" = "+tomlValue(value)), lines[valEnd:]...)
+			m := tableKV.FindStringSubmatch(lines[i])
+			out := append(append(append([]string{}, lines[:i]...), m[1]+m[2]+" = "+TomlValue(value)), lines[valEnd:]...)
 			return strings.Join(out, "\n"), nil
 		}
 		if full == table || strings.HasPrefix(table, full+".") {
@@ -225,8 +201,8 @@ func tomlSetDotted(text, dotted string, value any) (string, error) {
 		if parent != "" {
 			rel = strings.TrimPrefix(dotted, parent+".")
 		}
-		indent := tomlDottedKV.FindStringSubmatch(lines[dotted0])[1]
-		out := append(append(append([]string{}, lines[:at]...), indent+rel+" = "+tomlValue(value)), lines[at:]...)
+		indent := tableKV.FindStringSubmatch(lines[dotted0])[1]
+		out := append(append(append([]string{}, lines[:at]...), indent+rel+" = "+TomlValue(value)), lines[at:]...)
 		return strings.Join(out, "\n"), nil
 	}
 	if header >= 0 {

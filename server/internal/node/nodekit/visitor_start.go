@@ -1,7 +1,6 @@
 package nodekit
 
 import (
-	"cmp"
 	"context"
 	"maps"
 	"sync"
@@ -22,72 +21,131 @@ func NewIDFrom(ctx context.Context) string {
 
 type visitorStartKey struct{}
 
-type startEndKey struct{}
-
-// BeginIn is Begin of a visitor's start whose runtime is not known yet, and ctx marked as it (WithVisitorStart). A runtime
-// that takes the start over holds it itself and ends this one (EndOuter): no other makes its session.
-func (v *VisitorStarts) BeginIn(ctx context.Context, given string, before map[string]bool) (context.Context, func(lost bool)) {
-	end := v.Begin("", given, before)
-	return context.WithValue(WithVisitorStart(ctx, cmp.Or(given, "visitor-start")), startEndKey{}, end), end
-}
-
-func EndOuter(ctx context.Context) {
-	if end, ok := ctx.Value(startEndKey{}).(func(lost bool)); ok {
-		end(false)
-	}
-}
-
-// WithVisitorStart marks ctx as a visitor's start, to which the hub gave session id.
-func WithVisitorStart(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, visitorStartKey{}, id)
-}
-
-// VisitorStartOf is the id WithVisitorStart gave ("" for any other start).
-func VisitorStartOf(ctx context.Context) string {
-	id, _ := ctx.Value(visitorStartKey{}).(string)
-	return id
-}
-
-// VisitorStarts are the visitors' starts under way on this node: what one makes asks for its tools before the node knows
-// its session, or marks it. What runs in a terminal such a start opened (panes) is the visitor's by the id the hub gave
-// the start; elsewhere a session the node did not know before the start (before) may be the one it makes (Asks).
+// VisitorStarts are the visitors' starts under way on this node, and the owner's on a runtime: what one makes asks for
+// its tools before the node knows its session, or marks it.
 type VisitorStarts struct {
 	mu    sync.Mutex
-	panes map[string]string // the id the hub gave, by pane
-	under map[*visitorStart]struct{}
+	under map[*VisitorStart]struct{}
 }
 
-// visitorStart is a start under way in scope: the runtime that makes its session, "" one not known to (an app's, or a
-// terminal's, whose Agent may be a runtime too). An owner's (before nil) is held for its runtime alone, so a new session
-// there is not taken for a visitor's conversation (Asks).
-type visitorStart struct {
+// VisitorStart is a start under way in scope: the runtime that makes its session, "" one not known to (an app's, or a
+// terminal's, whose Agent may be a runtime too). given is the id the hub gave it. before are the sessions known before a
+// visitor's (nil: an owner's, held for its runtime alone). open: what it makes may run commands, so a process may be its
+// that is told apart by nothing else; false for a runtime that isolates visitors.
+type VisitorStart struct {
+	all          *VisitorStarts
 	scope, given string
 	before       map[string]bool
+	open         bool
+	pane         string    // the terminal it opened, whose Agent may run on after the start failed
 	lost         time.Time // its answer was lost then: its session may come still, on its runtime
 }
 
 // lostStartFor is how long a start whose answer was lost is held under way on its runtime: as long as the hub holds one.
 const lostStartFor = 21 * time.Minute
 
-// Begin holds a start in scope under way until end: a visitor's, with the sessions known before it, or an owner's
-// (before nil). lost: its answer never came, so a visitor's on a runtime stays a while.
-func (v *VisitorStarts) Begin(scope, given string, before map[string]bool) (end func(lost bool)) {
-	s := &visitorStart{scope: scope, given: given, before: before}
+// Begin holds a start under way until End.
+func (v *VisitorStarts) Begin(scope, given string, before map[string]bool, open bool) *VisitorStart {
+	s := &VisitorStart{all: v, scope: scope, given: given, before: before, open: open}
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if v.under == nil {
-		v.under = map[*visitorStart]struct{}{}
+		v.under = map[*VisitorStart]struct{}{}
 	}
 	v.under[s] = struct{}{}
-	return func(lost bool) {
-		v.mu.Lock()
-		defer v.mu.Unlock()
-		if lost && scope != "" && before != nil {
-			s.lost = time.Now()
-			return
-		}
-		delete(v.under, s)
+	return s
+}
+
+// With is ctx of the visitor's start s; StartOf is it (nil: no visitor's start).
+func (s *VisitorStart) With(ctx context.Context) context.Context {
+	return context.WithValue(ctx, visitorStartKey{}, s)
+}
+
+func StartOf(ctx context.Context) *VisitorStart {
+	s, _ := ctx.Value(visitorStartKey{}).(*VisitorStart)
+	return s
+}
+
+// End is s answered, or failed. One that failed with a terminal open stays under way until that goes or another start
+// takes it (Opened), as its Agent may run there; a visitor's on a runtime whose answer was lost, for lostStartFor.
+func (s *VisitorStart) End(failed, lost bool) {
+	if s == nil {
+		return
 	}
+	s.all.mu.Lock()
+	defer s.all.mu.Unlock()
+	switch {
+	case failed && s.pane != "":
+	case lost && s.scope != "" && s.before != nil:
+		s.lost = time.Now()
+	default:
+		delete(s.all.under, s)
+	}
+}
+
+// Opened notes pane as one ctx's start runs in: a visitor's, else no visitor's any more.
+func (v *VisitorStarts) Opened(ctx context.Context, pane string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	maps.DeleteFunc(v.under, func(s *VisitorStart, _ struct{}) bool { return pane != "" && s.pane == pane })
+	if s := StartOf(ctx); s != nil && pane != "" {
+		s.pane = pane
+		v.under[s] = struct{}{}
+	}
+}
+
+// Keep ends the starts held for a terminal no longer live.
+func (v *VisitorStarts) Keep(live func(pane string) bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	maps.DeleteFunc(v.under, func(s *VisitorStart, _ struct{}) bool { return s.pane != "" && !live(s.pane) })
+}
+
+// Answered ends the starts given id, whose session is known and marked now.
+func (v *VisitorStarts) Answered(id string) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	maps.DeleteFunc(v.under, func(s *VisitorStart, _ struct{}) bool { return s.given == id })
+}
+
+// Any says whether any start is held, an owner's on a runtime included.
+func (v *VisitorStarts) Any() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.under) > 0
+}
+
+// Of is the id the hub gave the visitor's start under way in pane ("" none); Has says whether id is that of one in a pane.
+func (v *VisitorStarts) Of(pane string) string {
+	return v.find(func(s *VisitorStart) bool { return pane != "" && s.pane == pane })
+}
+
+func (v *VisitorStarts) Has(id string) bool {
+	return id != "" && v.find(func(s *VisitorStart) bool { return s.pane != "" && s.given == id }) != ""
+}
+
+func (v *VisitorStarts) find(which func(*VisitorStart) bool) string {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for s := range v.under {
+		if which(s) {
+			return s.given
+		}
+	}
+	return ""
+}
+
+// Gave says whether id is the one the hub gave a start under way on runtime scope, and whether a visitor's: what the
+// runtime names a session it is making by.
+func (v *VisitorStarts) Gave(scope, id string) (visitor, gave bool) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	for s := range v.under {
+		if id != "" && s.given == id && s.scope == scope {
+			visitor, gave = visitor || s.before != nil, true
+		}
+	}
+	return visitor, gave
 }
 
 // Asks says whether session ("" unnamed), of which the node keeps no visitor's mark, may be the one a visitor's start
@@ -102,7 +160,7 @@ func (v *VisitorStarts) Asks(scope, session string) (given string, may bool) {
 			delete(v.under, s)
 			continue
 		}
-		if scope != "" && s.scope != "" && s.scope != scope || scope == "" && !s.lost.IsZero() {
+		if scope != "" && s.scope != "" && s.scope != scope || (scope == "" || s.scope == "") && !s.open {
 			continue
 		}
 		if n++; s.before != nil && !s.before[session] {
@@ -113,50 +171,4 @@ func (v *VisitorStarts) Asks(scope, session string) (given string, may bool) {
 		given = ""
 	}
 	return given, may
-}
-
-// Opened notes pane as one ctx's start runs in: a visitor's, else no visitor's any more.
-func (v *VisitorStarts) Opened(ctx context.Context, pane string) {
-	id := VisitorStartOf(ctx)
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	if delete(v.panes, pane); id != "" && pane != "" {
-		if v.panes == nil {
-			v.panes = map[string]string{}
-		}
-		v.panes[pane] = id
-	}
-}
-
-// Of is the id of the visitor's start under way in pane ("" none).
-func (v *VisitorStarts) Of(pane string) string {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.panes[pane]
-}
-
-// Has says whether id is that of a visitor's start under way in a terminal.
-func (v *VisitorStarts) Has(id string) bool {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	for _, given := range v.panes {
-		if given == id {
-			return true
-		}
-	}
-	return false
-}
-
-// Answered drops the panes of the start given id, whose session is known and marked now; Keep drops
-// those of terminals no longer live.
-func (v *VisitorStarts) Answered(id string) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	maps.DeleteFunc(v.panes, func(_, given string) bool { return given == id })
-}
-
-func (v *VisitorStarts) Keep(live func(pane string) bool) {
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	maps.DeleteFunc(v.panes, func(pane, _ string) bool { return !live(pane) })
 }

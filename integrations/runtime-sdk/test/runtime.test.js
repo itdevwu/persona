@@ -2847,3 +2847,50 @@ test('an idle probe reads the driver again and checks native activity even when 
   busy = false
   assert.deepEqual(await check(), { idle: true })
 })
+
+test('a session\'s process and the processes that run a runtime\'s sessions are reported, and again on each connection', async (t) => {
+  const node = await startFakeNode(t)
+  const rt = createRuntime(minimal(), { runtime: 'toy', socketPath: node.path, retryMs: 20, refreshMs: 0 })
+  t.after(() => rt.stop())
+  assert.throws(() => rt.sessionPid('', 110), TypeError)
+  assert.throws(() => rt.sessionPid('s1', -1), TypeError)
+  rt.sessionPid('s1', 110)
+  await rt.start()
+  await until('the session\'s process', () => node.last('runtime.session_pids')?.pids.s1 === 110)
+  assert.equal(node.last('runtime.agent_pids'), undefined, 'where its sessions run is not said until it is known')
+  assert.equal(rt.sessionPid('s1', 110), false, 'nothing new to say')
+  rt.sessionPid('s2', 220)
+  rt.sessionPid('s1', 0)
+  rt.agentPids([4100])
+  await until('the daemon', () => node.last('runtime.agent_pids')?.pids[0] === 4100)
+  assert.deepEqual(node.last('runtime.session_pids'), { pids: { s2: 220 } })
+  const peer = node.peer
+  const said = node.events.length
+  peer.close()
+  await until('said again', () => node.peer !== peer && node.events.slice(said).some((e) => e.event === 'runtime.agent_pids'))
+  assert.deepEqual(node.events.slice(said).filter((e) => /^runtime\.(session|agent)_pids$/.test(e.event)).map((e) => e.params.pids), [{ s2: 220 }, [4100]])
+})
+
+test('a runtime that runs its sessions itself says so at once', async (t) => {
+  const node = await startFakeNode(t)
+  const rt = createRuntime(minimal(), { runtime: 'toy', socketPath: node.path, refreshMs: 0, agentPids: [] })
+  t.after(() => rt.stop())
+  await rt.start()
+  await until('said', () => node.last('runtime.agent_pids'))
+  assert.deepEqual(node.last('runtime.agent_pids'), { pids: [] })
+})
+
+for (const known of [true, false]) {
+  test(`the tools of a session being started are asked for by its given id${known ? '' : ', but not of a node that does not know those'}`, async (t) => {
+    const node = await startFakeNode(t, { features: known ? ['start_session_tools'] : [] })
+    const rt = createRuntime(minimal({ listSessions: () => [{ session_id: 's1' }] }), { runtime: 'toy', socketPath: node.path, refreshMs: 0 })
+    t.after(() => rt.stop())
+    await rt.start()
+    await node.ready
+    await until('connected', () => rt.ready)
+    await rt.tools({ sessionId: 'given', starting: true })
+    await rt.tools({ sessionId: 's1', starting: true })
+    await rt.tools({ sessionId: 'elsewhere' })
+    assert.deepEqual(node.toolAsks.map((p) => p.session_id), [known ? 'given' : undefined, 's1', 'elsewhere'])
+  })
+}

@@ -644,8 +644,13 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				if isGuest {
 					mcpSID = n.guestMCPSessionID(auth.sessionID)
 				}
+				desktop, _, _ := n.detectAgyDesktopLineage(lineage(pid, parentPID))
+				asks, visitor := n.whoAsks(ctx, c, req, auth.sessionID, desktop)
+				if visitor = visitor && !isGuest; visitor {
+					mcpSID = asks
+				}
 				params := map[string]any{"name": req.Name, "args": req.Args, "session_id": mcpSID,
-					"assistant": false, "guest": isGuest, "visitor": n.isVisitorSession(auth.sessionID)}
+					"assistant": false, "guest": isGuest, "visitor": visitor}
 				n.putMCPCallerCwd(c, params, auth.sessionID)
 				n.putSourcePermission(c, params, auth.sessionID, req.Name, req.Args)
 				tvOwner := n.captureToolViewOwner(auth.sessionID)
@@ -712,7 +717,9 @@ func (n *Node) cliCall(ctx context.Context, c net.Conn, req sockRequest) proto.T
 				mcpSID = n.guestMCPSessionID(session)
 			}
 			params := assistantwire.LocalToolCallParams(req.Name, req.Args, mcpSID, assistant, isGuest)
-			params["visitor"] = n.visitorAsks(nil, req, session, assistant)
+			if asks, visitor := n.whoAsks(ctx, c, req, session, nil); visitor && !isGuest {
+				params["session_id"], params["visitor"] = asks, true
+			}
 			if assistantwire.IsResourceLaneTool(req.Name) {
 				params["verified_lane_caller"] = true
 			}

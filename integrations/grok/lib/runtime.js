@@ -98,6 +98,7 @@ export function createGrokRuntime(options = {}) {
   })
 
   const rt = createRuntime({ listSessions, listHistory, items, cursor, item, image, start, send, interrupt, rename: renameSession, close, models, modes, check }, {
+    agentPids: [], // every session runs in this process or below it
     runtime: 'grok-chat', name: 'Grok', agent: 'grok', launcher, launcherModel: defaultModel, launchers: [launcherEntry(defaultModel)],
     assistant: true, answerFirst: 'phone', modelSwitch: true, readonly: true,
     socketPath: options.socketPath, connect: options.connect, log, refreshMs: options.refreshMs || 10_000,

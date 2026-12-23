@@ -527,8 +527,8 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 	before := n.sessionsBefore(visitor)
 	if startedNew {
 		lost := false
-		end := n.starts.visitors.Begin(h.id(), newIDFrom(ctx), before)
-		defer func() { end(lost) }()
+		started := n.starts.visitors.Begin(h.id(), newIDFrom(ctx), before, visitor && !visitorIsolated)
+		defer func() { started.End(false, lost) }()
 		startParams := map[string]any{"cwd": cwd, "assistant": true}
 		runtimeextras.CopyStartMemory(startParams, turn)
 		if main && isAgy {
@@ -725,7 +725,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 				releaseEnv()
 				return "", nodekit.ErrVisitorMismatch
 			}
-			st.Visitor = true
+			st.Visitor, st.VisitorOpen = true, !visitorIsolated
 		}
 		if hasInput {
 			st.TaskExecution = strict

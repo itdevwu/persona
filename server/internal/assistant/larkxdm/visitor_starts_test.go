@@ -737,3 +737,29 @@ func TestCarriesAndCameFrom(t *testing.T) {
 		t.Errorf("CameFrom = %v, want %v", got, want)
 	}
 }
+
+// A session that could not be saved as a visitor's is not theirs in memory either, while the book cannot be read again:
+// a start answered under it is not taken for one another visitor's start has.
+func TestAClaimThatWasNotSavedIsNoClaim(t *testing.T) {
+	store := &flakyStore{testStore: &testStore{}}
+	h := storeHost{stopHost{testHost: &testHost{store: store.testStore}}, store}
+	var b visitorStarts
+	if taken, err := b.claim(t.Context(), h, "full", "m1", "kept", false); taken || err != nil {
+		t.Fatalf("the first claim: taken %v, %v", taken, err)
+	}
+	store.unsaved = true
+	if taken, err := b.claim(t.Context(), h, "full", "m1", "lost", false); taken || err == nil {
+		t.Fatalf("a claim that could not be saved: taken %v, %v", taken, err)
+	}
+	store.down = true
+	if taken, err := b.claim(t.Context(), h, "full", "m1", "lost", false); taken || err == nil {
+		t.Errorf("claimed again while nothing can be read: taken %v, %v; want it refused, not taken", taken, err)
+	}
+	store.down, store.unsaved = false, false
+	if taken, err := b.claim(t.Context(), h, "full", "m1", "lost", false); taken || err != nil {
+		t.Errorf("claimed again once it can be saved: taken %v, %v", taken, err)
+	}
+	if taken, _ := b.claim(t.Context(), h, "other", "m1", "kept", false); !taken {
+		t.Error("the claim that was saved is lost")
+	}
+}

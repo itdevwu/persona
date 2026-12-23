@@ -41,6 +41,8 @@ export function personaMcpServers(path, sessionId, log = () => {}, a2aToken) {
   const persona = Object.hasOwn(out, 'persona') ? out.persona : Object.hasOwn(out, 'jarvis') ? out.jarvis : undefined
   if (a2aToken && persona) {
     out.persona_a2a = { ...persona, env: { ...persona.env, PERSONA_A2A_TOKEN: a2aToken } }
+    // The daemon runs every agent's server alike: this is how the node knows the session named above is this one.
+    persona.env.PERSONA_SESSION_TICKET = a2aToken
   }
   return out
 }

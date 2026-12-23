@@ -4,7 +4,7 @@ import { homedir } from 'node:os'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createRuntime, interactionId, light, page, RpcError } from '../../runtime-sdk/index.js'
-import { extractShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
+import { createShellGates, matchShellGate } from '../../runtime-sdk/lib/shell-gates.js'
 import { acpArgs, KiroAcp } from './acp.js'
 import { assistantMcpServers, hasCommandField, isAssistantCwd, isMemoryWrite, isReadOnlyKind, isShellKind, isWriteKind, personadBinary, shellCommand } from './assistant.js'
 import { effortsFor, listModels, listNativeSessions } from './catalog.js'
@@ -109,48 +109,41 @@ export function createKiroRuntime({
   let usageFlight
   let usageAt = 0
   let warnedPersonad = false
-  // Assistant shell gates: the hub's tools with a `shell` declaration. The list is
+  // Assistant shell gates: the hub's tools with a `shell` declaration, asked for by the session's name. They are
   // cached, dropped when the hub reconnects, and fetched again after a failure.
-  const gates = { shell: [], ready: false, epoch: 0, promise: undefined }
+  const gates = createShellGates()
+  const gateReads = new Map()
 
   function resetShellGates() {
-    gates.epoch++
-    gates.shell = []
-    gates.ready = false
-    gates.promise = undefined
+    gates.reset()
+    gateReads.clear()
   }
 
-  function refreshShellGates() {
+  function refreshShellGates(sessionId = '') {
     if (!rt.connected || !rt.hubConnected) {
       resetShellGates()
       return Promise.resolve(null)
     }
-    if (gates.promise) return gates.promise
+    if (gateReads.has(sessionId)) return gateReads.get(sessionId)
     const epoch = gates.epoch
-    const done = rt.tools({ assistant: true }).then((tools) => {
-      if (!rt.hubConnected || gates.epoch !== epoch) return null
-      gates.shell = extractShellGates(tools)
-      gates.ready = true
-      return gates.shell
+    const done = rt.tools({ assistant: true, ...(sessionId ? { sessionId, starting: true } : {}) }).then((tools) => {
+      return rt.hubConnected && gates.add(sessionId, tools, epoch) ? gates.list : null
     }, (error) => {
-      if (gates.epoch === epoch) {
-        gates.shell = []
-        gates.ready = false
-      }
+      gates.fail(sessionId, epoch)
       log(`Kiro could not load the hub's assistant tools: ${error?.message || String(error)}`)
       return null
     })
     const tracked = done.finally(() => {
-      if (gates.promise === tracked) gates.promise = undefined
+      if (gateReads.get(sessionId) === tracked) gateReads.delete(sessionId)
     })
-    gates.promise = tracked
+    gateReads.set(sessionId, tracked)
     return tracked
   }
 
-  async function shellGatesReady() {
-    if (gates.ready) return true
-    await refreshShellGates()
-    return gates.ready
+  async function shellGatesReady(s) {
+    if (gates.ready(s.id)) return true
+    await refreshShellGates(s.id)
+    return gates.ready(s.id)
   }
 
   function requirePersonad() {
@@ -168,6 +161,7 @@ export function createKiroRuntime({
   }
 
   const rt = createRuntime({ listSessions, listHistory, items, item, image, cursor, start, send, interrupt, modes, models }, {
+    agentPids: [], // every session runs in this process or below it
     runtime: RUNTIME, name: LABEL, launcher: RUNTIME,
     launchers: launcherList(catalog),
     modelSwitch: true, assistant: true, socketPath, retryMs, log, instance,
@@ -309,6 +303,11 @@ export function createKiroRuntime({
     return effectiveEffort(s.wantedModel || s.model, s.effort)
   }
 
+  // The process s runs in: how the node tells whose its commands and its own `personad mcp` are.
+  function pinWorker(s) {
+    if (s.id) rt.sessionPid(s.id, s.acp?.child?.pid ?? 0)
+  }
+
   function worker(cwd, s, effort = sessionEffort(s)) {
     const acp = new KiroAcp({
       bin: executable, args: acpArgs(effort), cwd, env: childEnv(env),
@@ -323,6 +322,7 @@ export function createKiroRuntime({
         if (s.acp === acp) {
           keepWorker(s)
           s.acp = undefined
+          pinWorker(s)
           if (s.assistant && s.id) rt.assistantPid(s.id, 0)
           s.turn?.abort.abort()
           if (!s.turn && !s.persisted && sessions.has(s.id)) {
@@ -469,6 +469,7 @@ export function createKiroRuntime({
     if (s.acp === acp) {
       keepWorker(s)
       s.acp = undefined
+      pinWorker(s)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
     }
     void acp.stop().catch(() => log('Could not stop a retired Kiro worker'))
@@ -521,6 +522,7 @@ export function createKiroRuntime({
       const mcpServers = mcpServersFor(s)
       const acp = worker(s.cwd, s)
       s.acp = acp
+      pinWorker(s)
       s.replay = transcript()
       // An assistant prompt carries the node's private context block; replay must hide it.
       s.replay.stripContext = s.assistant === true
@@ -722,10 +724,10 @@ export function createKiroRuntime({
     // be run through the shell. If the tool list is unavailable the command is not
     // auto-approved; it falls through to the phone.
     if (command) {
-      const ready = await shellGatesReady()
+      const ready = await shellGatesReady(s)
       if (turn.abort.signal.aborted || stopped || s.turn !== turn) return cancelled
       if (ready) {
-        const gate = matchShellGate(command, gates.shell)
+        const gate = matchShellGate(command, gates.list)
         if (gate) {
           const reason = `Use the Persona tool ${gate.name} for this command instead of the shell.`
           log(`Kiro assistant denied a gated shell command: ${reason}`)
@@ -747,7 +749,7 @@ export function createKiroRuntime({
     if (s.mode === 'auto' || s.mode === 'bypassPermissions') {
       // A shell tool, or any tool whose input carries a command, is auto-approved only when
       // that command could be checked against a loaded gate list.
-      if (!(shell || hasCommandField(input)) || (command && gates.ready)) return allowOnce(options)
+      if (!(shell || hasCommandField(input)) || (command && gates.ready(s.id))) return allowOnce(options)
     }
     return askPermission(s, turn, named, call, input, options)
   }
@@ -794,6 +796,7 @@ export function createKiroRuntime({
     const mcpServers = mcpServersFor(s)
     const acp = worker(cwd, s, s.effort)
     s.acp = acp
+    pinWorker(s)
     try {
       await acp.initialize()
       const result = await acp.call('session/new', { cwd, mcpServers })
@@ -807,6 +810,7 @@ export function createKiroRuntime({
       s.starting = true
       nativeSessions.set(s.raw, s)
       sessions.set(s.id, s)
+      pinWorker(s)
       await saved.save(s.raw, s.id, { assistant: s.assistant })
       if (stopped || acp.closed) throw new Error('Kiro ACP disconnected during startup')
       s.content = transcript()
@@ -839,6 +843,7 @@ export function createKiroRuntime({
       const hadSession = sessions.get(s.id) === s
       const wasPublished = hadSession && !s.starting
       if (hadSession) sessions.delete(s.id)
+      if (s.id && (hadSession || !sessions.has(s.id))) rt.sessionPid(s.id, 0)
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (s.assistant && s.id) rt.assistantPid(s.id, 0)
       if (wasPublished && !stopped) rt.sessionsChanged()

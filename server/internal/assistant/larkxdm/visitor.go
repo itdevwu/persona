@@ -152,7 +152,7 @@ func visitorRefuses(name string, args json.RawMessage, assistant bool, root stri
 	case root == "":
 		return proto.ToolResult{}, false
 	case !VisitorAllows(name, assistant):
-		return VisitorRefusal(name), true
+		return VisitorRefusal(name, root), true
 	case root == Unsure && slices.Contains(visitorMarks, name):
 		return proto.TextResult(name+" cannot run now: whose conversation this is cannot be told yet (what says so cannot be read); "+
 			"nothing was changed, try again shortly", true), true
@@ -163,7 +163,13 @@ func visitorRefuses(name string, args json.RawMessage, assistant bool, root stri
 	return proto.ToolResult{}, false
 }
 
-// VisitorRefusal is the answer to a visitor's conversation or Agent calling a tool it may not have.
-func VisitorRefusal(name string) proto.ToolResult {
+// VisitorRefusal is the answer to a conversation or Agent of root's tree calling a tool it may not have. One that is
+// Unsure may be the owner's own, so it is not told it is a visitor's.
+func VisitorRefusal(name, root string) proto.ToolResult {
+	if root == Unsure {
+		return proto.TextResult(name+" is not available here for now: it reaches the owner's data or acts for them, and whose conversation this is "+
+			"cannot be told (one of a visitor's is on this computer, or what says so cannot be read); nothing was done. If it is the "+
+			"owner's, try again later, or from another conversation of theirs", true)
+	}
 	return proto.TextResult(name+" is not available in a visitor's conversation: it is the owner's own, reaching their data or acting for them", true)
 }

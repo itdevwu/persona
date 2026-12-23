@@ -21,7 +21,8 @@ import (
 // made. What that session asks the hub for meanwhile is the visitor's, listed or not, named or not: marked, never as an
 // owner's, with nothing saved here and no memory. A conversation asks under the id the hub gave it, so it is listed its
 // reply tool. The owner's session there from before the start asks as ever. Once the start answered, a new session there
-// is the owner's again; when its answer was lost, not yet.
+// is the owner's again; when its answer was lost, not yet. A request that names no session, or none of the runtime's, is
+// the visitor's as long as their session is there.
 func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 	const given, picked, owners = "9e1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c", "ext-picked-1", "ext-owners-1"
 	for _, c := range []struct {
@@ -118,6 +119,7 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 				}
 				ask(ctx, picked, true, picked)
 				ask(ctx, "", true, "")
+				ask(ctx, given, true, given) // what a runtime names the session it is making by
 				list(owners, picked)
 				ask(ctx, picked, true, map[bool]string{true: given, false: picked}[conversation])
 				ask(ctx, owners, false, owners)
@@ -149,6 +151,8 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 			ask(t.Context(), picked, true, picked)
 			ask(t.Context(), "ext-later-1", c.lost, "ext-later-1")
 			ask(t.Context(), owners, false, owners)
+			ask(t.Context(), "", true, "")
+			ask(t.Context(), "made-up-1", true, "made-up-1")
 		})
 	}
 }

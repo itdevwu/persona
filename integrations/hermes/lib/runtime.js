@@ -57,10 +57,16 @@ export function createHermesRuntime({
   let stopped = false
 
   const rt = createRuntime({ listSessions, listHistory, items, item, cursor, start, send, interrupt }, {
+    agentPids: [], // every session runs in this process or below it
     runtime: RUNTIME, name: LABEL, launcher: RUNTIME,
     launchers: [{ name: RUNTIME, agent: RUNTIME, display_name: LABEL, prompt_optional: true }],
     socketPath, retryMs, log,
   })
+
+  // The process s runs in: how the node tells whose its commands and its own `personad mcp` are.
+  function pinWorker(s) {
+    if (s.id) rt.sessionPid(s.id, s.acp?.child?.pid ?? 0)
+  }
 
   function worker(cwd, s) {
     const acp = new HermesAcp({
@@ -73,6 +79,7 @@ export function createHermesRuntime({
         if (s?.acp === acp) {
           keepWorker(s)
           s.acp = undefined
+          pinWorker(s)
           s.turn?.abort.abort()
           if (!s.turn && !s.persisted && sessions.has(s.id)) {
             s.status = 'offline'
@@ -218,6 +225,7 @@ export function createHermesRuntime({
     if (s.acp === acp) {
       keepWorker(s)
       s.acp = undefined
+      pinWorker(s)
     }
     void acp.stop().catch(() => log('Could not stop a retired Hermes worker'))
   }
@@ -235,6 +243,7 @@ export function createHermesRuntime({
       const loadedUpdated = s.updated
       const acp = worker(s.cwd, s)
       s.acp = acp
+      pinWorker(s)
       s.replay = transcript()
       // The catalog's persisted updatedAt is the stable fallback stamp for replayed items whose
       // ACP events carry no timestamp; replay must never stamp items with the load moment.
@@ -382,6 +391,7 @@ export function createHermesRuntime({
       s.starting = true
       nativeSessions.set(s.raw, s)
       sessions.set(s.id, s)
+      pinWorker(s)
       await saved.save(s.raw, s.id)
       identitySaved = true
       if (stopped || acp.closed) throw new Error('Hermes ACP disconnected during startup')
@@ -399,7 +409,10 @@ export function createHermesRuntime({
       return { session: row(s) }
     } catch (error) {
       keepWorker(s)
-      if (sessions.get(s.id) === s) sessions.delete(s.id)
+      if (sessions.get(s.id) === s) {
+        sessions.delete(s.id)
+        rt.sessionPid(s.id, 0)
+      }
       if (nativeSessions.get(s.raw) === s) nativeSessions.delete(s.raw)
       if (identitySaved) await saved.remove(s.raw).catch(() => log('Could not remove a rolled-back Hermes session identity'))
       await acp.stop()
