@@ -1125,9 +1125,6 @@ func TestAnswerDuringReleaseGoesToTheCall(t *testing.T) {
 		e.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(`{"answers":{"Which region?":"North"}}`)))
 	})
 	<-claimed
-	e.s.fleet.mu.Lock()
-	card := e.s.fleet.interactions[ix.ID]
-	e.s.fleet.mu.Unlock()
 	close(st.resume)
 	waitFor(t, "the release is over", func() bool {
 		e.s.questions.mu.Lock()
@@ -1136,6 +1133,7 @@ func TestAnswerDuringReleaseGoesToTheCall(t *testing.T) {
 		return q == nil || !q.releasing
 	})
 	e.s.fleet.mu.Lock()
+	card := e.s.fleet.interactions[ix.ID] // claimed, and still there until its answer is through
 	changed := card != nil && card.ix.Resumable
 	e.s.fleet.mu.Unlock()
 	close(finish)
