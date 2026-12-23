@@ -3,8 +3,8 @@ package assistant
 import (
 	"cmp"
 	"context"
-	"github.com/nwverse/persona/server/internal/assistant/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
+	"github.com/nwverse/persona/server/internal/assistant/cardpolicy/cardledger"
 	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -145,12 +145,6 @@ func withCard(ctx context.Context, source string) context.Context {
 
 // cardSourceOf is the source withCard put on ctx, "" for none.
 func cardSourceOf(ctx context.Context) string { return platform.CardSource(ctx) }
-func settingsDecisionCardSource(class proto.DecisionClass) string {
-	return cardpolicy.SettingsDecisionCardSource(class)
-}
-func decisionClassCardSource(class proto.DecisionClass) string {
-	return cardpolicy.DecisionClassCardSource(class)
-}
 
 // ownCardSource is the source of a card the manager asks itself (ask) when its caller named none.
 func ownCardSource(ix proto.Interaction) string {
@@ -186,7 +180,7 @@ func inputCardSourceWithWhy(ix proto.Interaction, escalated bool, whyOwner strin
 	return cardpolicy.InputCardSourceWithWhy(ix, slices.Contains(outboundVerbs, connector.WriteVerb(ix.ToolName)), escalated, whyOwner)
 }
 
-// The card ledger component lives in internal/assistant/cardledger; these settings names stay aliases for tests and self-check.
+// The card ledger component lives in internal/assistant/cardpolicy/cardledger; these settings names stay aliases for tests and self-check.
 const (
 	cardLedgerKey     = cardledger.DaysKey
 	cardLedgerToldKey = cardledger.ToldKey

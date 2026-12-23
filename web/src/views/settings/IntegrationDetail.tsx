@@ -1154,8 +1154,11 @@ function ExtensionCapabilityResource({
     sections.connection.length > 0 || sections.channel.length > 0 || sections.inbox.length > 0 ||
     hasConnectionSecrets || hasChannelSecrets || hasInboxSecrets ||
     !!p?.auth || connectors.length > 0 || !!channelId;
+  // A voice extension can require a realtime service even when it exposes no editable fields.
+  const voiceSettings = p && (p.kind === "voice" || model.moduleLifecycle?.module_id === "voice");
   const noConfiguration =
-    !!p && editable && !configurationUnavailable && !allFields?.length && !topSecrets.length && !uiPages.length && !hasAnyConfigElsewhere;
+    !!p && !voiceSettings && editable && !configurationUnavailable &&
+    !allFields?.length && !topSecrets.length && !uiPages.length && !hasAnyConfigElsewhere;
 
   const showInfoAccess = !!p && model.canShow("information_access", "extension");
   const showLifecycle = !!p && model.canShow("lifecycle", "extension");

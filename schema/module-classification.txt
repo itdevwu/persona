@@ -207,8 +207,8 @@ go server/internal/assistant/clientapps core
 go server/internal/assistant/clubagentread core
 go server/internal/assistant/cardburst core
 go server/internal/assistant/cardburst/integration core
-go server/internal/assistant/cardledger core
 go server/internal/assistant/cardpolicy core
+go server/internal/assistant/cardpolicy/cardledger core
 go server/internal/assistant/cardreceipt core
 go server/internal/assistant/cardreport core
 go server/internal/assistant/channelimages core
@@ -774,6 +774,7 @@ go server/internal/hub/extterminal/extsocket/extsockettest core
 go server/internal/hub/federation core
 go server/internal/hub/federation/integration core
 go server/internal/hub/federation/tunneltest core
+go server/internal/hub/files/servemime core
 go server/internal/hub/httpauth core
 go server/internal/hub/httpauth/healthstatus core
 go server/internal/hub/hubttft core
@@ -791,6 +792,7 @@ go server/internal/hub/push/app core
 go server/internal/hub/push/rules core
 go server/internal/hub/pushburst core
 go server/internal/hub/reviewshares core
+go server/internal/hub/reviewshares/reviewsections core
 go server/internal/hub/reviewshares/reviewtest core
 go server/internal/hub/rewind core
 go server/internal/hub/routeowner core

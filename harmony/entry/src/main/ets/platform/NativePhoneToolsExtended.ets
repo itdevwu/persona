@@ -257,7 +257,7 @@ function findHealthEntry(name: string): HealthCatalogEntry | undefined {
   return HEALTH_TYPE_CATALOG.find((item: HealthCatalogEntry) => item.name === key || item.identifier.toLowerCase() === key);
 }
 
-async function queryHealthAccessMap(
+export async function queryHealthAccessMap(
   context: common.Context,
   entries: HealthCatalogEntry[]
 ): Promise<Map<string, string>> {
@@ -311,7 +311,7 @@ async function readChunkedSleepSequences(
   return all;
 }
 
-async function readChunkedWorkouts(
+export async function readChunkedWorkouts(
   startMs: number,
   endMs: number,
   exerciseType: healthStore.SubDataType | healthStore.SubDataType[] | null,
@@ -647,7 +647,7 @@ function encodeSamplePointRow(entry: HealthCatalogEntry, pt: healthStore.SampleP
   return { id: id, endMs: pt.endTime || pt.startTime || 0, json: row };
 }
 
-async function readLiveHealthSamplesForEntry(
+export async function readLiveHealthSamplesForEntry(
   context: common.Context,
   entry: HealthCatalogEntry,
   startMs: number,
@@ -1003,7 +1003,7 @@ export async function runHealthWatch(
   return jsonResult(out);
 }
 
-function workoutRow(seq: healthStore.ExerciseSequence, index: number): Record<string, Object> {
+export function workoutRow(seq: healthStore.ExerciseSequence, index: number): Record<string, Object> {
   const canonical = resolveWorkoutCanonicalFromSdk(seq.exerciseType);
   const id = 'workout-' + String(seq.startTime) + '-' + String(seq.endTime) + '-' + String(seq.exerciseType?.id ?? index);
   const durationSec = Math.round(((typeof seq.duration === 'number' && seq.duration > 0) ? seq.duration : Math.max(0, seq.endTime - seq.startTime)) / 1000);

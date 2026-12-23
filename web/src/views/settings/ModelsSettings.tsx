@@ -106,7 +106,7 @@ export function ModelsSettings({ requested, onPage, manager, providers, purpose,
           <>
             <section id="settings-model-config" className="scroll-mt-4">
               {/* no section: the row is on the page in view, which stays where it is (#4282) */}
-              <ModelConfiguration open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
+              <ModelConfiguration manager={manager} open={purpose} onOpen={onPurpose} onProviders={onProviders} onJump={onJump} />
             </section>
             {/* The collaboration roles card is the one ModelConfiguration draws (Settings › Models › By purpose),
                 only while Labs collaboration_roles is on. There is no second catalog here. */}

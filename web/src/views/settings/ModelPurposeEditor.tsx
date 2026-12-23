@@ -2,7 +2,9 @@ import { Suspense, useEffect, useId, useRef, useState } from "react";
 import { t } from "../../i18n";
 import { api, ApiError, enc, errorText, invalidateInFlightGets } from "../../lib/api";
 import { ASSISTANT_MODEL_PICK_FEATURE, mainChatAgentMismatch } from "../../lib/assistant-models";
-import { extRoot } from "../../lib/extension-api";
+import { extRoot, hubHasExt } from "../../lib/extension-api";
+import { navigate } from "../../lib/router";
+import { integrationHref } from "../../lib/settings-href";
 import { launcherBindingState } from "../../lib/launcher-model-binding";
 import { ALL_EFFORTS } from "../../lib/launcher-models";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
@@ -15,7 +17,7 @@ import {
   agentsOverride, chooseProvider, claudeCodeOnly, configDirChoices, configDirLabel, draftFor, effortOffered, executionForm,
   followedCategory, formatResetResolved, inheritanceParentName, isModelRunLauncher, modelPatch, ownRecord, parentCategory,
   parseJumpTarget, primaryInheritanceStatus, providersFor, resetPatch, resolvedEffortFallback, resolvedModelDisplay,
-  resolvedProviderDisplay, runtimeChoices, saveModelPurpose, supportsField,
+  resolvedProviderDisplay, runtimeChoices, saveModelPurpose, supportsField, voiceModelExtension,
 } from "../../lib/model-config-execution";
 import { typedModelProblem } from "../../lib/model-id-input";
 import { modelProviderOptionLabels } from "../../lib/model-provider-labels";
@@ -189,6 +191,9 @@ export function PurposeEditor({
   }, [id]);
 
   const p = data?.purpose;
+  const voiceExtension = p && voiceModelExtension(p);
+  const hasExtensionSettings = useStore((s) => hubHasExt(s.features, "manager"));
+  const voiceHintId = useId();
   const useInheritance = Boolean(inheritanceMode || p?.inheritance);
   const Notice = twinNotice.useModule(p?.id === "inbox.agent")?.InboxTwinNotice;
   const candidates = p ? providersFor(p, data.providers) : [];
@@ -447,7 +452,9 @@ export function PurposeEditor({
   return (
     <Dialog
       open={id !== null}
-      onClose={() => { if (!busy) onClose(); }}
+      // Back closes the purpose. A phone sheet also receives close(true) on
+      // navigation, when writing the model list would undo the new route.
+      onClose={(navigating?: boolean) => { if (!busy && navigating !== true) onClose(); }}
       width={480}
       title={p?.name ?? t("settings-modelconfiguration.dialog_title")}
       footer={showResetFooterStacked
@@ -625,6 +632,7 @@ export function PurposeEditor({
               {p.kind === "plugin" ? (
                 <select
                   aria-label={t("settings-modelconfiguration.specific_model")}
+                  aria-describedby={voiceExtension ? voiceHintId : undefined}
                   className={settingsInputClass}
                   value={draft.model}
                   disabled={busy || (!!modelsError && models.length === 0)}
@@ -683,8 +691,19 @@ export function PurposeEditor({
                   <ModelIdValidation value={draft.model} disabled={busy} onFix={changeModel} />
                 </>
               )}
-              <span className="mt-1 block text-submeta text-ink-3">
-                {!picker ? t("settings-modelconfiguration.field_hint")
+              <span id={voiceExtension ? voiceHintId : undefined} className="mt-1 block text-submeta text-ink-3">
+                {voiceExtension ? (
+                  <>
+                    {t("settings-modelconfiguration.voice_service")}{" "}
+                    {hasExtensionSettings && (
+                      <button type="button" className="font-medium text-accent-ink hover:underline disabled:opacity-60"
+                        disabled={busy || draft.model !== (p.override?.model ?? "") || draft.provider !== (p.override?.provider ?? "")}
+                        onClick={() => navigate(integrationHref({ kind: "extension", id: voiceExtension }, manager))}>
+                        {t("settings-extensionview.open_settings")}
+                      </button>
+                    )}
+                  </>
+                ) : !picker ? t("settings-modelconfiguration.field_hint")
                   : listMachine ? (inheritsModelFromParent ? t("settings-modelconfiguration.picker_hint_inherit_machine", { machine: listMachine }) : t("settings-modelconfiguration.picker_hint_provider_machine", { machine: listMachine }))
                   : inheritsModelFromParent ? t("settings-modelconfiguration.picker_hint_inherit") : t("settings-modelconfiguration.picker_hint_provider")}
               </span>

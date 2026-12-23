@@ -35,8 +35,10 @@ import (
 	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/extterminal"
 	"github.com/nwverse/persona/server/internal/hub/extterminal/extsocket"
+	"github.com/nwverse/persona/server/internal/hub/files/servemime"
 	"github.com/nwverse/persona/server/internal/hub/httpauth"
 	"github.com/nwverse/persona/server/internal/hub/publicshare"
+	"github.com/nwverse/persona/server/internal/hub/reviewshares"
 	"github.com/nwverse/persona/server/internal/hub/sessioncache"
 	"github.com/nwverse/persona/server/internal/hub/startplan"
 	"github.com/nwverse/persona/server/internal/hub/transcripttext"
@@ -89,7 +91,7 @@ func (h *Hub) routes() http.Handler {
 	h.busRoutes(mux)
 	h.managerJoinRoutes(mux)
 	h.managerInstallRoutes(mux) // GET /i/<code>: the install script (managers_install.go)
-	h.reviewPageRoutes(mux)
+	reviewshares.RegisterPageRoutes(mux, h.serveReviewSite)
 	mux.Handle("/api/", appAPI)
 	mux.Handle("/", h.adminRoutes(mux, appAPI, h.webHandler(filepath.Join(h.cfg.dir, "web"))))
 	local := h.plaintextLoopbackOnly(h.linkTunnelDispatcher(jsonRouteErrors(mux)))
@@ -122,7 +124,9 @@ func (h *Hub) registerAPIRoutes(api *http.ServeMux) {
 	})
 	register(h.changelogRoutes, h.machineRoutes, h.machineSSHRoutes, h.machineTrustRoutes, h.machineRenameRoutes, h.machineRemoveRoutes)
 	sharing := h.sharing()
-	register(h.deviceRoutesRelayed, sharing.SharingRoutes, sharing.RegisterSiteRoutes, h.reviewOwnerRoutes, h.artifactRoutes, h.fileRoutes, h.machineFileRoutes, h.gitRoutes)
+	register(h.deviceRoutesRelayed, sharing.SharingRoutes, sharing.RegisterSiteRoutes)
+	reviewshares.RegisterOwnerRoutes(api, h.reviewOwnerDeps())
+	register(h.artifactRoutes, h.fileRoutes, h.machineFileRoutes, h.gitRoutes)
 	register(h.agentSettingsRoutes, h.sessionRoutes, h.paneRoutes, h.nodeDoctorRoutes)
 	register(h.machineProcRoutes, h.machineToolchainRoutes, h.machineServicesRoutes,
 		h.machineNetworkRoutes, h.machineStorageRoutes, h.nodeUpdateRelayRoutes)
@@ -510,7 +514,7 @@ func requestLogPath(p string) (path string, hideQuery bool) {
 			}
 		}
 	}
-	if strings.HasPrefix(p, reviewPagePrefix) || strings.HasPrefix(p, publicReviewPrefix) {
+	if strings.HasPrefix(p, publicshare.PagePrefix) || strings.HasPrefix(p, publicshare.Prefix) {
 		return publicshare.RedactPath(p), true
 	}
 	if rest, ok := strings.CutPrefix(p, installScriptPath); ok {
@@ -924,7 +928,7 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 	var tag string
 	if preview != 0 {
 		var ok bool
-		if contentType, ok = safeThumbMime(img.Mime); !ok {
+		if contentType, ok = servemime.Thumb(img.Mime); !ok {
 			writeErr(w, http.StatusBadGateway, errors.New("invalid image preview"))
 			return
 		}
@@ -933,7 +937,7 @@ func (h *Hub) sessionImage(w http.ResponseWriter, r *http.Request, m *Machine) {
 			cache = "private, no-cache"
 		}
 	} else {
-		contentType = safeSessionImageMime(img.Mime)
+		contentType = servemime.SessionImage(img.Mime)
 		if contentType == "image/svg+xml" {
 			// Preserve inline <style> rendering inside <img> while forcing top-level navigation to download
 			// (preventing zero-JS meta-refresh/referrer exfiltration of ?token= URLs).

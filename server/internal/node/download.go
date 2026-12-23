@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/nwverse/persona/server/internal/node/nodekit"
+	"github.com/nwverse/persona/server/internal/node/workspace"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -24,6 +25,9 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 		return nil, err
 	}
 	defer f.Close()
+	if !workspace.InsideVisible(absPath(path), p.Within, n.realPath) {
+		return nil, readMissing(os.ErrNotExist)
+	}
 	revision := fileRevision(st)
 	if p.Revision != "" && p.Revision != revision {
 		return nil, errFileChanged
@@ -32,7 +36,7 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 		return nil, fmt.Errorf("offset is outside the file")
 	}
 	out := &proto.FileChunk{Path: path, Name: filepath.Base(path), Size: st.Size(),
-		Modified: st.ModTime(), Revision: revision, Offset: p.Offset}
+		Modified: st.ModTime(), Revision: revision, Offset: p.Offset, Within: p.Within}
 	if p.Length == 0 { // the first call, for what the hub sends as Content-Type: sniff when the name says nothing
 		out.Mime = fileMime(path, readHead(f))
 		return out, nil

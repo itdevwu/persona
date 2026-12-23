@@ -113,8 +113,8 @@ export function resolvedEffortFallback(
 export function purposeLaunch(p: ModelPurpose): ModelPurpose["launch"] {
   if (p.kind !== "launcher") return undefined;
   if (p.launch) return p.launch;
-  if (p.id === "inbox.agent" || p.id === "lark.agent" || p.id === "larkx.guest") return "headless";
-  return [p.id, p.parent].some((id) => id === "assistant" || id === "schedule" || id?.startsWith("task.")) ? "headless" : "engine";
+  if (p.id === "inbox.agent" || p.id === "lark.agent" || p.id === "larkx.guest" || p.id === "schedule.default" || p.id === "health.workout") return "headless";
+  return [p.id, p.parent].some((id) => id === "assistant" || id === "schedule" || id === "schedule.default" || id === "health.workout" || id?.startsWith("task.")) ? "headless" : "engine";
 }
 
 function executionLabel(form: string): string {
@@ -187,13 +187,26 @@ function groupKey(p: ModelPurpose): string {
   return p.id.startsWith("extension.") || p.kind === "plugin" ? "plugin" : purposeLaunch(p) || "api";
 }
 
+// The hub lists enabled voice extensions as plugin.<id>. An extension's other purposes
+// use extension.* and do not select a call model.
+export function voiceModelExtension(p: ModelPurpose): string {
+  return p.kind === "plugin" && p.id.startsWith("plugin.") ? p.id.slice("plugin.".length) : "";
+}
+
+export function matchesVoiceModel(query: string): boolean {
+  const q = query.trim().toLocaleLowerCase();
+  if (q.length < 2 || t("settings-modelconfiguration.model").toLocaleLowerCase().includes(q)) return false;
+  return [t("settings-modelconfiguration.voice_model"), t("settings-modelconfiguration.voice_extension"), "voice"]
+    .some((term) => term.toLocaleLowerCase().includes(q));
+}
+
 export function purposeGroups(purposes: ModelPurpose[], query: string, providers: ModelProvider[] = []): [string, ModelPurpose[]][] {
   const q = query.trim().toLocaleLowerCase();
   return [[t("sidebar.persona_chats"), "headless"], [t("settings-modelconfiguration.agents"), "engine"], [t("settings-modelconfiguration.processing"), "api"], ["", "plugin"]].map(([name, key]): [string, ModelPurpose[]] => {
     const group = [name, executionLabel(key)].filter(Boolean).join(" · ");
     return [group, purposes.filter((p) =>
       groupKey(p) === key
-      && (!q || [p.name, p.group, p.id, group, modelSummary(p, providers)].some((s) => s.toLocaleLowerCase().includes(q))))];
+      && (!q || (voiceModelExtension(p) && matchesVoiceModel(q)) || [p.name, p.group, p.id, group, modelSummary(p, providers)].some((s) => s.toLocaleLowerCase().includes(q))))];
   }).filter(([, rows]) => rows.length);
 }
 
@@ -469,7 +482,7 @@ export function summarizeResetImpact(purposes: ModelPurpose[]): ResetImpactSumma
   return { total, restorable, kept, keptItems, notes };
 }
 
-const ASSISTANT_CHILD_ORDER = ["assistant.main", "assistant.supervise", "meeting.room", "lark.agent", "larkx.guest", "owner_words.progress"];
+const ASSISTANT_CHILD_ORDER = ["assistant.main", "assistant.supervise", "meeting.room", "lark.agent", "larkx.guest", "owner_words.progress", "schedule.default", "health.workout"];
 const AGENT_CHILD_ORDER = ["inbox.agent"];
 const KB_DIRECT_CHILD_ORDER = ["meeting.minutes", "inbox.triage"];
 const TRIAGE_CHILD_ORDER = ["agent.delegate", "translate", "owner_words.triage"];
@@ -556,7 +569,7 @@ function purposeMatchesQuery(
   providers: ModelProvider[],
   extraText = "",
 ): boolean {
-  if (!q) return true;
+  if (!q || (voiceModelExtension(p) && matchesVoiceModel(q))) return true;
   const haystacks = [
     p.name,
     p.id,

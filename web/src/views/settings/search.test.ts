@@ -289,6 +289,14 @@ describe("the settings search's index", () => {
     }
   });
 
+  it.each(languages)("finds realtime voice setup without requiring a module route in $lang", ({ t, searchSettings }) => {
+    for (const query of ["voice", t("settings-modelconfiguration.voice_extension"), t("settings-modelconfiguration.voice_model")]) {
+      const match = searchSettings(query).groups.find(({ anchor }) => anchor === "settings-voice-model");
+      expect(match?.tab).toBe("models");
+      expect(match?.sub).toBeUndefined();
+    }
+  });
+
   it.each(languages)("finds each integration setting at its own destination in $lang", ({ t, searchSettings }) => {
     for (const [key, sub] of [
       ["settings-connectors.lark", "builtin:lark"], ["settings-larksync.title", "builtin:feishu-bot"],

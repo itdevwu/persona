@@ -2804,6 +2804,21 @@ describe("L1-L4 declarative detail shell (Phase 3 PR 1, #18077)", () => {
     expect(host.querySelector("[data-extension-disabled-notice]")?.textContent).toContain(t("settings-integrations.extension_disabled_notice"));
   });
 
+  it("keeps voice setup needs visible without claiming a fieldless extension is ready", async () => {
+    currentExt = {
+      id: "talk", name: "Talk", kind: "voice", source: "installed", enabled: true,
+      status: "needs_setup", needs_setup: ["Realtime voice service"],
+    };
+    await act(async () => root.render(<IntegrationDetail target={{ kind: "extension", id: "talk", manager: "assistant" }} />));
+    await flush();
+
+    const hero = host.querySelector("[data-integration-hero]")!;
+    expect(hero.textContent).not.toContain(t("settings-integrations.no_config_inline"));
+    expect(hero.querySelector("[data-extension-needs-setup]")?.textContent).toContain("Realtime voice service");
+    expect(hero.querySelector("[data-extension-needs-setup] button")).toBeNull();
+    expect(section("extension-settings")).toBeNull();
+  });
+
   it("folds 'No setup needed' into the L1 Hero and removes empty configuration cards for zero-config extensions", async () => {
     currentExt = {
       id: "arxiv",

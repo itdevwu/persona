@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatNumber, t } from "../../i18n";
 import { ApiError, errorText, invalidateInFlightGets } from "../../lib/api";
+import { hubHasExt } from "../../lib/extension-api";
+import { navigate } from "../../lib/router";
+import { integrationHref } from "../../lib/settings-href";
 import { BASE } from "../../lib/base";
 import { codingAgentPermissionHref } from "../../lib/agent-permission-copy";
 import { SUPERVISE_PURPOSE } from "../../lib/background-supervisor";
@@ -10,9 +13,9 @@ import {
   buildInheritanceView, canWriteInheritanceOverrides, catalogLists, chooseProvider, clearPurposeOverride, draftFor,
   effectiveOverviewItems, followedCategory, followTargetInfo, formatResetResolved,
   hasInheritanceLayout, INHERITANCE_ROOT_ORDER, inheritanceParentName, inheritanceRootName,
-  modelInheritanceConfiguration, modelPatch, primaryInheritanceStatus, purposeGroups, purposeResetScope,
+  matchesVoiceModel, modelInheritanceConfiguration, modelPatch, primaryInheritanceStatus, purposeGroups, purposeResetScope,
   resetModelOverrides, resolvedOriginLine, resolvedPurposeRowSummary, restoreModelOverrides, saveModelPurpose,
-  withPurposeAfter, withUsesAfterCategories,
+  voiceModelExtension, withPurposeAfter, withUsesAfterCategories,
 } from "../../lib/model-config-execution";
 import {
   evaluateDefaultLauncherHealth, launcherToProviderId, providerToLauncherName,
@@ -40,18 +43,20 @@ import { ConfigurationManager } from "./ConfigurationManager";
 import { Group } from "./SettingsParts";
 
 export function ModelConfiguration({
+  manager,
   open,
   onOpen,
   onProviders,
   onJump,
 }: {
+  manager?: string;
   open: string | null;
   onOpen: (id: string | null) => void;
   onProviders: () => void;
   onJump?: (target: string) => void;
 }) {
   return (
-    <ConfigurationManager>
+    <ConfigurationManager manager={manager}>
       {(manager) => (
         <ModelConfigurationForManager
           key={manager}
@@ -109,6 +114,16 @@ function ModelConfigurationForManager({
   const switchingLauncherRef = useRef(false);
   const mountedRef = useRef(true);
 
+  // Settings search can land on a mounted page. Apply the filter once per jump,
+  // leaving the user free to clear it or fold the results again.
+  const voiceTarget = typeof window !== "undefined" && window.location.hash === "#settings-voice-model";
+  useEffect(() => {
+    if (!voiceTarget) return;
+    setQuery(t("settings-modelconfiguration.voice_model"));
+    setAdvancedOpen(true);
+  }, [voiceTarget]);
+
+  const hasExtensionSettings = useStore((s) => hubHasExt(s.features, "manager"));
   const allMachines = useStore((s) => s.machines);
   const scopedMachines = useMemo(
     () => (allMachines ?? []).filter((m) => machineBelongsToManager(m, manager)),
@@ -452,6 +467,8 @@ function ModelConfigurationForManager({
     : "";
   const anyBusy = busyResetKey !== null;
 
+  // A missing row can also mean a disabled extension or an incomplete listing.
+  const showVoiceHelp = data && !error && !data.purposes.some(voiceModelExtension) && (!query.trim() || matchesVoiceModel(query));
   const noSearchMatches = Boolean(
     data && query.trim() && (inheritanceView ? !inheritanceView.hasMatches : legacyGroups.length === 0),
   );
@@ -685,7 +702,7 @@ function ModelConfigurationForManager({
         onJump={onJump}
       />
 
-      <div className="mb-4 flex items-center gap-2">
+      <div data-settings-row="settings-voice-model" className="mb-4 flex items-center gap-2">
         <label className={`flex h-9 min-w-0 flex-1 items-center gap-2 rounded-control bg-surface px-3 shadow-btn ${SEARCH_FOCUS}`}>
           <Icon name="search" size={13} stroke={2} className="text-ink-3" />
           <input
@@ -700,10 +717,21 @@ function ModelConfigurationForManager({
         <IconButton icon="retry" label={t("settings-modelconfiguration.refresh")} onClick={() => void reload()} />
       </div>
 
-      <p className="mb-5 px-1 text-submeta leading-relaxed text-ink-3">{t("settings-modelconfiguration.intro")}</p>
+      {!matchesVoiceModel(query) && <p className="mb-5 px-1 text-submeta leading-relaxed text-ink-3">{t("settings-modelconfiguration.intro")}</p>}
       {!data && !error && <Loading />}
       {error && <p role="alert" className="mb-4 text-meta text-red">{error}</p>}
-      {(noSearchMatches || noPurposesAtAll) && (
+      {showVoiceHelp && (
+        <p className="mb-4 px-1 text-submeta leading-relaxed text-ink-2">
+          {t("settings-modelconfiguration.voice_missing")}{" "}
+          {hasExtensionSettings && (
+            <button type="button" className="font-medium text-accent-ink hover:underline"
+              onClick={() => navigate(integrationHref({ kind: "list" }, manager))}>
+              {t("settings-modelconfiguration.view_extensions")}
+            </button>
+          )}
+        </p>
+      )}
+      {!showVoiceHelp && (noSearchMatches || noPurposesAtAll) && (
         <p className="py-10 text-center text-meta text-ink-3">
           {noSearchMatches ? t("settings-modelconfiguration.no_match", { query }) : t("settings-modelconfiguration.no_purposes")}
         </p>

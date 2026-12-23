@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +25,7 @@ type downloadNode struct {
 	data      []byte
 	requests  []proto.FileChunkRequest
 	old       bool
+	noWithin  bool // an older node: ignores within and does not echo it
 	bad       bool
 	mime      string
 	rawMime   bool
@@ -123,6 +125,9 @@ func (f *downloadNode) handle(ctx context.Context, method string, params json.Ra
 	}
 	name := cmp.Or(f.name, "preview.mp4")
 	out := proto.FileChunk{Path: "/work/preview.mp4", Name: name, Size: int64(len(f.data)), Mime: mime, Revision: revision, Modified: time.Unix(1700000000, 0), Offset: p.Offset}
+	if !f.noWithin {
+		out.Within = p.Within // a node that confines the read echoes within
+	}
 	if p.Length > 0 {
 		out.Data = f.data[p.Offset:min(int64(len(f.data)), p.Offset+int64(p.Length))]
 		if f.bad {
@@ -167,7 +172,7 @@ func TestDownloadStreamsWholeFileAndRanges(t *testing.T) {
 		{"bytes=-17", 206, data[len(data)-17:], "bytes " + strconv.Itoa(len(data)-17) + "-" + strconv.Itoa(len(data)-1) + "/" + strconv.Itoa(len(data))},
 		{"bytes=1048570-1048590", 206, data[1048570:1048591], "bytes 1048570-1048590/" + strconv.Itoa(len(data))},
 	} {
-		req := httptest.NewRequest("GET", "/api/v1/machines/m1/file/download?path=preview.mp4&cwd=/work", nil)
+		req := httptest.NewRequest("GET", "/api/v1/machines/m1/file/download?path=preview.mp4&cwd=/work&within=/work&within=/shared", nil)
 		if test.rangeHeader != "" {
 			req.Header.Set("Range", test.rangeHeader)
 		}
@@ -189,6 +194,9 @@ func TestDownloadStreamsWholeFileAndRanges(t *testing.T) {
 		if p.Length > 0 && p.Revision != "r1" {
 			t.Fatal("no revision")
 		}
+		if !slices.Equal(p.Within, []string{"/work", "/shared"}) {
+			t.Fatalf("within not passed on: %q", p.Within)
+		}
 	}
 }
 
@@ -200,6 +208,7 @@ func TestDownloadRefusesOldNodesAndBadChunks(t *testing.T) {
 		code        int
 	}{
 		{&downloadNode{old: true}, "?path=x.mp4", "", 409}, {&downloadNode{}, "", "", 400},
+		{&downloadNode{data: []byte{0, 1}, noWithin: true}, "?path=x.mp4&within=/work", "", 409},
 		{&downloadNode{data: []byte{0, 1}}, "?path=x.mp4", "bytes=8-10", 416},
 	} {
 		req := httptest.NewRequest("GET", "/api/v1/machines/m1/file/download"+test.path, nil)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -73,6 +74,36 @@ func TestDownloadFileRefusesInvalidInput(t *testing.T) {
 	end, err := n.readFileChunk(proto.FileChunkRequest{Path: path, Offset: 4, Length: 10})
 	if err != nil || len(end.Data) != 0 {
 		t.Fatal("EOF is not empty", err)
+	}
+}
+
+// A read confined to folders (Within) gives what is inside them and answers a link out of them as not found; without
+// Within the same link is read as before.
+func TestDownloadFileChunkWithin(t *testing.T) {
+	home := t.TempDir()
+	n := &Node{home: home}
+	site, notes := filepath.Join(home, "site"), filepath.Join(home, "notes")
+	for _, p := range []string{filepath.Join(site, "a.css"), filepath.Join(notes, "b.css")} {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil || os.WriteFile(p, []byte("p{}"), 0o600) != nil {
+			t.Fatal("fixture", err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(notes, "b.css"), filepath.Join(site, "out.css")); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string, within ...string) error {
+		_, err := n.readFileChunk(proto.FileChunkRequest{Path: filepath.Join(site, name), Within: within})
+		return err
+	}
+	var missing *rpc.Error
+	if err := read("out.css", site); !errors.As(err, &missing) || missing.Code != proto.CodeNotFound {
+		t.Fatalf("link out of the folder: %v", err)
+	}
+	if read("a.css", site) != nil || read("out.css") != nil {
+		t.Fatal("a file inside the folder, or an unconfined read, was refused")
+	}
+	if c, err := n.readFileChunk(proto.FileChunkRequest{Path: filepath.Join(site, "a.css"), Within: []string{site}}); err != nil || !slices.Equal(c.Within, []string{site}) {
+		t.Fatalf("within not echoed: %+v %v", c, err) // the hub sends nothing without the echo
 	}
 }
 

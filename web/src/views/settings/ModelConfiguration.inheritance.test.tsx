@@ -12,7 +12,9 @@ vi.mock("./ConfigurationManager", () => ({ ConfigurationManager: ({ children }: 
 vi.mock("./ModelProfiles", () => ({ ModelProfiles: () => null }));
 vi.mock("./SafetyApprovalsSettings", () => ({ SafetyApprovalsSettings: () => null }));
 vi.mock("../../ui/atoms", async (original) => ({ ...(await original<typeof import("../../ui/atoms")>()), toast: vi.fn() }));
-import { initI18n } from "../../i18n";
+import { overlayDepth } from "../../lib/back-close";
+import * as overlay from "../../ui/overlay";
+import { initI18n, t } from "../../i18n";
 import { MANAGER_HEADER } from "../../lib/manager-choice";
 import type { ModelConfigurationBody } from "../../lib/model-config";
 import { modelPurposeID } from "../../lib/model-inheritance-wire";
@@ -79,6 +81,86 @@ describe("ModelConfiguration unified inheritance layout and reversible resets (#
     vi.unstubAllGlobals();
     resetStore();
     await initI18n("zh-Hans");
+  });
+
+  it("puts setup next to the actual voice selector and protects a pending model change", async () => {
+    const catalog = cloneCatalog();
+    const purpose = catalog.purposes.find((p) => p.id === "plugin.fixture-voice")!;
+    const old = location.href;
+    const back = vi.fn();
+    const media = vi.spyOn(overlay, "useMedia").mockImplementation((query) => query === overlay.SHEET_QUERY);
+    Object.assign(getState(), { features: ["extension_manager"] });
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input).split("?")[0];
+      if (path.endsWith("/model-config")) return json(catalog);
+      if (path.endsWith("/purposes/plugin.fixture-voice")) return json({ purpose, providers: catalog.providers });
+      if (path.endsWith("/fixture-voice/models")) return json({ models: [{ id: "speech-custom" }, { id: "speech-new" }] });
+      return json({}, 404);
+    }));
+    try {
+      history.replaceState(null, "", "/settings?tab=models&purpose=plugin.fixture-voice");
+      await act(async () => root.render(<ModelConfiguration open={purpose.id} onOpen={back} onProviders={() => {}} />));
+      await flush();
+      expect(overlayDepth()).toBe(1);
+      expect(host.textContent).not.toContain(t("settings-modelconfiguration.voice_missing"));
+      const picker = document.querySelector<HTMLSelectElement>('select[aria-describedby]')!;
+      const hint = document.getElementById(picker.getAttribute("aria-describedby")!)!;
+      expect(picker.parentElement).toBe(hint.parentElement);
+      expect(hint.textContent).toContain(t("settings-modelconfiguration.voice_service"));
+      const link = hint.querySelector("button")!;
+      await act(async () => {
+        picker.value = "speech-new";
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(link.disabled).toBe(true);
+      expect(location.search).toContain("purpose=plugin.fixture-voice");
+      await act(async () => {
+        picker.value = "speech-custom";
+        picker.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(link.disabled).toBe(false);
+      await act(async () => link.click());
+      expect(back).not.toHaveBeenCalled();
+      expect(overlayDepth()).toBe(0);
+      expect(location.search).toBe("?tab=integrations&manager=assistant&integration=ext%3Afixture-voice%40assistant");
+    } finally {
+      media.mockRestore();
+      history.replaceState(null, "", old);
+    }
+  });
+
+  it.each(["inheritance", "legacy"] as const)("finds a custom voice model via the settings link on %s", async (layout) => {
+    const catalog = structuredClone(sharedFixture[layout]);
+    const plugin = cloneCatalog().purposes.find((p) => p.kind === "plugin")!;
+    catalog.purposes.push({ ...plugin, id: "plugin.talk", name: "Talk" });
+    const old = location.href;
+    try {
+      history.replaceState(null, "", "/settings?tab=models#settings-voice-model");
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) =>
+        String(input).includes("/model-config") ? json(catalog) : json({}, 404)));
+      await renderPage();
+      const search = host.querySelector<HTMLInputElement>('[data-settings-row="settings-voice-model"] input')!;
+      expect(search.value).toBe(t("settings-modelconfiguration.voice_model"));
+      expect(host.querySelector('[data-testid="model-config-advanced-overrides"]')?.textContent).toContain("Talk");
+      expect(host.textContent).not.toContain(t("settings-modelconfiguration.voice_missing"));
+    } finally {
+      history.replaceState(null, "", old);
+    }
+  });
+
+  it.each([200, 503])("offers conditional help only for a loaded catalog without voice (%i)", async (status) => {
+    const catalog = cloneCatalog();
+    catalog.purposes = catalog.purposes.filter((p) => p.kind !== "plugin");
+    vi.stubGlobal("fetch", vi.fn(async () => json(catalog, status)));
+    await renderPage();
+    expect(host.textContent?.includes(t("settings-modelconfiguration.voice_missing"))).toBe(status === 200);
+    expect(host.textContent).not.toContain(t("settings-modelconfiguration.view_extensions"));
+    const search = host.querySelector<HTMLInputElement>('[data-settings-row="settings-voice-model"] input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, "unrelated");
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.textContent).not.toContain(t("settings-modelconfiguration.voice_missing"));
   });
 
   it("shows zero override count when all three roots are fully configured and all children inherit", async () => {

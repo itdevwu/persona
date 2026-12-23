@@ -33,6 +33,7 @@ const CORE_PAGE_OF_ANCHOR: Record<string, CoreModelsPage> = {
   "settings-discovered-tools": "computers",
   "discovered-tools": "computers",
   "settings-model-config": "uses",
+  "settings-voice-model": "uses",
   "model-profiles": "uses",
 };
 

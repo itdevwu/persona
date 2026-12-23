@@ -13,7 +13,7 @@ import { ModelsSettings } from "./ModelsSettings";
 
 // The pages' own cards have their tests; here only where each is mounted.
 vi.mock("./ModelConfiguration", () => ({
-  ModelConfiguration: ({ open }: { open: string | null }) => <div data-card="model-config" data-open={open ?? undefined} />,
+  ModelConfiguration: ({ open, manager }: { open: string | null; manager?: string }) => <div data-card="model-config" data-owner={manager} data-open={open ?? undefined} />,
 }));
 vi.mock("./ExecutionChannelsCard", () => ({ ExecutionChannelsCard: () => <div data-card="channels" /> }));
 
@@ -210,6 +210,11 @@ describe("each page", () => {
     expect(document.getElementById("settings-model-config")?.querySelector('[data-card="model-config"]')?.getAttribute("data-open")).toBe("kb");
     expect(cards()).toEqual(["model-config"]);
     expect(panels()).toEqual(["connections (hidden)", "computers (hidden)", "uses"]);
+  });
+
+  it("passes the linked assistant through to the model editor", async () => {
+    await mount("uses", "plugin.talk", "work");
+    expect(host.querySelector('[data-card="model-config"]')?.getAttribute("data-owner")).toBe("work");
   });
 
   it("keeps what was typed on a page while another is looked at", async () => {

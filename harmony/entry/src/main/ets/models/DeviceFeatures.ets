@@ -70,6 +70,7 @@ import type { NativePhoneWritePlan } from '../platform/NativePhoneWrites';
 import { prepareContactWrite, prepareCalendarWrite, searchNativePlaces, hasNativeRecurrence } from '../platform/NativePhoneWrites';
 import type { HealthSnapshotBacking } from '../platform/NativeHealthSync';
 import { nativeHealthSync } from '../platform/NativeHealthSync';
+import { HarmonyDeviceRelay } from '../platform/device/HarmonyDeviceRelay';
 import type { PhoneToolSpec } from '../core/PhoneToolsCatalog';
 import {
   buildDeviceDiagnostics,
@@ -425,6 +426,9 @@ export class DeviceFeatures {
   private registeredDeviceId: string = '';
   private healthStoreBacking: HealthSnapshotBacking | undefined;
   private healthStoreOverride: HealthSnapshotBacking | undefined;
+  private deviceRelay: HarmonyDeviceRelay | undefined;
+  private readonly relayCredentialByScope: Map<string, string> = new Map<string, string>();
+  private readonly relayCredentialLoading: Set<string> = new Set<string>();
   private lockedOverride: boolean | undefined;
   private readonly launchedAtIso: string = new Date().toISOString();
 
@@ -437,6 +441,19 @@ export class DeviceFeatures {
     this.lockedOverride = locked;
   }
 
+  private ensureDeviceRelay(): HarmonyDeviceRelay {
+    if (!this.deviceRelay) {
+      this.deviceRelay = new HarmonyDeviceRelay({
+        context: (): common.UIAbilityContext | undefined => this.abilityContext,
+        backing: (): HealthSnapshotBacking | undefined => this.healthStoreBacking,
+        scope: (): string => this.scopeKey || 'default',
+        deviceLocked: (): Promise<boolean> => this.resolveDeviceLocked(),
+        online: (): boolean => this.model?.connected === true
+      });
+    }
+    return this.deviceRelay;
+  }
+
   boundTo(model: ClientModel): boolean { return this.model === model; }
   setVoiceCallSessionHooks(hooks: VoiceCallSessionHooks | undefined): void { this.voiceSessionHooks = hooks; }
 
@@ -445,8 +462,11 @@ export class DeviceFeatures {
       this.voiceBoundMachine === machine && this.voiceBoundSession === session;
   }
   private unregisterPhone(): void {
+    this.deviceRelay?.unregisterHealthChannel();
     this.registeredTransport?.send(JSON.stringify(Wire.payload(['type', 'device_id', 'tools'], ['register_phone', this.registeredDeviceId, []])));
     this.registeredTransport = undefined; this.registeredDeviceId = ''; this.registrationKey = '';
+    this.relayCredentialByScope.delete(this.scopeKey);
+    this.deviceRelay?.detach('scope_changed');
   }
 
   private readonly catalog: DeviceToolDefinition[] = buildPhoneToolsCatalog().map(
@@ -469,6 +489,8 @@ export class DeviceFeatures {
       this.stopVoice('voice_ready', true).catch(() => undefined);
       this.resetVoiceExtensionState('voice_unavailable');
     } else if (previousScope && previousScope !== nextScope) {
+      this.deviceRelay?.unregisterHealthChannel();
+      this.deviceRelay?.detach('scope_changed');
       this.cancelAll('scope_changed');
       this.stopVoice('voice_ready', true).catch(() => undefined);
       this.resetVoiceExtensionState('voice_unavailable');
@@ -486,6 +508,8 @@ export class DeviceFeatures {
     if (!model) return;
     const nextScope = model.scope(), nextTarget = model.target();
     if (nextScope !== this.scopeKey) {
+      this.deviceRelay?.unregisterHealthChannel();
+      this.deviceRelay?.detach('scope_changed');
       this.cancelAll('scope_changed');
       this.stopVoice('voice_ready', true).catch(() => undefined);
       this.resetVoiceExtensionState('voice_unavailable');
@@ -507,7 +531,17 @@ export class DeviceFeatures {
   receive(text: string, source: ClientModel | undefined = this.model): void {
     let data: Record<string, Object>;
     try { data = Wire.parse(text); } catch (_) { return; }
-    if (Wire.text(data, 'type') !== 'tool_call') return;
+    const frameType = Wire.text(data, 'type');
+    if (frameType === 'device_relay_call' || frameType === 'device_relay_cancel') {
+      const relayModel = this.model;
+      if (!relayModel || source !== relayModel || !relayModel.connected || relayModel.demo ||
+        relayModel.profile?.debugMock) return;
+      if (relayModel.scope() !== this.scopeKey) return;
+      // The relay has its own channel/installation checks and never enters tool_call routing.
+      this.deviceRelay?.receive(data);
+      return;
+    }
+    if (frameType !== 'tool_call') return;
     const callId = Wire.text(data, 'call_id'), name = Wire.text(data, 'name');
     if (!callId || !name) return;
     const model = this.model;
@@ -1926,6 +1960,7 @@ export class DeviceFeatures {
     if (!model) return;
     const scope = model.scope();
     if (!model.connected || model.demo || model.profile?.debugMock || scope !== this.scopeKey) {
+      this.deviceRelay?.connectionLost();
       this.status = 'offline'; this.toolCount = 0; return;
     }
     let transport: HubTransport;
@@ -1950,7 +1985,19 @@ export class DeviceFeatures {
         ['type', 'device_id', 'platform', 'device_name', 'simulator', 'tools'],
         ['register_phone', id, 'harmony', modelName || deviceInfo.brand || 'HarmonyOS phone', simulator, tools])));
       if (!this.owns(owner)) return;
-      if (sent) { this.registeredTransport = transport; this.registeredDeviceId = id; }
+      if (sent) {
+        this.registeredTransport = transport; this.registeredDeviceId = id;
+        const relay = this.ensureDeviceRelay();
+        const managerId = (model.profile.manager || model.rosterDefaultId || '').trim();
+        const credentialId = this.relayCredentialByScope.get(scope) || '';
+        relay.attach(transport, { accountKey: scope, managerId: managerId, deviceId: id,
+          credentialId: credentialId || undefined }, modelName || deviceInfo.brand || 'HarmonyOS phone');
+        // Separate named-channel registration; this never mutates register_phone.tools.
+        relay.registerHealthChannel();
+        if (!credentialId) this.refreshRelayCredential(owner, id, modelName || deviceInfo.brand || 'HarmonyOS phone');
+      } else {
+        this.deviceRelay?.connectionLost();
+      }
       this.registrationKey = JSON.stringify([scope, id]);
       this.toolCount = sent ? selected.length : 0;
       this.status = sent ? 'connected' : 'offline';
@@ -1961,8 +2008,38 @@ export class DeviceFeatures {
     await task;
   }
 
-  private async deviceId(): Promise<string> {
-    const context = this.abilityContext;
+  /**
+   * The hub prefers the authenticated credential id in origin.device_id. Discovery is async so
+   * phone-tool registration is never blocked; until it completes the local registration id is
+   * also accepted as the same device.
+   */
+  private refreshRelayCredential(owner: CallOwner, deviceId: string, deviceName: string): void {
+    const scope = owner.scope;
+    if (this.relayCredentialLoading.has(scope)) return;
+    this.relayCredentialLoading.add(scope);
+    void (async (): Promise<void> => {
+      try {
+        const result = await owner.model.repo().call('/api/v1/auth/tokens', 'GET');
+        const credentialId = Wire.text(result, 'current');
+        if (!credentialId || credentialId.length > 128 || !this.owns(owner) ||
+          this.registeredTransport !== owner.transport || this.registeredDeviceId !== deviceId) return;
+        this.relayCredentialByScope.set(scope, credentialId);
+        const model = owner.model;
+        const managerId = (model.profile.manager || model.rosterDefaultId || '').trim();
+        const relay = this.deviceRelay;
+        if (!relay) return;
+        relay.attach(owner.transport, { accountKey: scope, managerId: managerId, deviceId: deviceId,
+          credentialId: credentialId }, deviceName);
+        relay.registerHealthChannel();
+      } catch (_) {
+        // The next sync retries. Relay calls with a credential id fail closed until discovered.
+      } finally {
+        this.relayCredentialLoading.delete(scope);
+      }
+    })();
+  }
+
+  private async deviceId(): Promise<string> {    const context = this.abilityContext;
     if (!context) throw new Error('storage_unavailable');
     const store = await preferences.getPreferences(context, 'persona.device-features');
     const existing = store.getSync('device_id', '') as string;
