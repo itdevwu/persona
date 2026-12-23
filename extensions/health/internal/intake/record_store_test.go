@@ -19,12 +19,18 @@ import (
 )
 
 type recordTestHub struct {
-	mu      sync.Mutex
-	seq     map[string]int64
-	records map[string]map[string]wire.StorageRecord
+	mu           sync.Mutex
+	seq          map[string]int64
+	records      map[string]map[string]wire.StorageRecord
+	beforeCommit func()
 }
 
 func newRecordTestHub(t *testing.T) *RecordStore {
+	store, _ := newRecordTestHubBackend(t)
+	return store
+}
+
+func newRecordTestHubBackend(t *testing.T) (*RecordStore, *recordTestHub) {
 	t.Helper()
 	hub := &recordTestHub{seq: map[string]int64{}, records: map[string]map[string]wire.StorageRecord{}}
 	var sdkHub *ext.Hub
@@ -46,7 +52,23 @@ func newRecordTestHub(t *testing.T) *RecordStore {
 	if sdkHub == nil {
 		t.Fatal("initialize did not capture Hub")
 	}
-	return NewRecordStore(sdkHub)
+	return NewRecordStore(sdkHub), hub
+}
+
+// putRawRecord seeds one durable row directly, simulating a previous writer or a concurrent winner.
+func (h *recordTestHub) putRawRecord(collection, key string, data []byte) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.records[collection] == nil {
+		h.records[collection] = map[string]wire.StorageRecord{}
+	}
+	h.seq[collection]++
+	seq := h.seq[collection]
+	h.records[collection][key] = wire.StorageRecord{
+		Key: key, Revision: ext.RecordSequence(seq), Seq: ext.RecordSequence(seq),
+		DataB64: base64.StdEncoding.EncodeToString(data),
+	}
+	return seq
 }
 
 func (h *recordTestHub) get(raw json.RawMessage) (any, error) {
@@ -121,6 +143,9 @@ func (h *recordTestHub) commit(raw json.RawMessage) (any, error) {
 	var p wire.RecordsCommitParams
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return nil, err
+	}
+	if h.beforeCommit != nil {
+		h.beforeCommit()
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -323,5 +348,245 @@ func TestEntryTimeKeyOrdersAcrossOffsets(t *testing.T) {
 	}
 	if strings.Compare(string(entryTimeKey(a, "a")), string(entryTimeKey(b, "a"))) >= 0 {
 		t.Fatal("instant order was not preserved")
+	}
+}
+
+func testQuickReceipt(operation string) QuickReceiptRecord {
+	return QuickReceiptRecord{
+		Operation: operation, DeviceID: "device-a", Installation: "installation-a", InputHash: "hash-a",
+		Action: "water", AmountTenths: 2500, ReceiptID: "entry-a", Status: "committed",
+		ConfirmedAt: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC),
+	}
+}
+
+func seedQuickOperationReceipt(t *testing.T, hub *recordTestHub, operation string, receipt QuickReceiptRecord) {
+	t.Helper()
+	data, err := json.Marshal(map[string]any{"quick": receipt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.putRawRecord(recordCollectionOperations, string(quickEntryOperation(operation)), data)
+}
+
+func quickReceiptMismatches() []struct {
+	name   string
+	mutate func(*QuickReceiptRecord)
+	want   error
+} {
+	return []struct {
+		name   string
+		mutate func(*QuickReceiptRecord)
+		want   error
+	}{
+		{"device", func(r *QuickReceiptRecord) { r.DeviceID = "device-b" }, ErrQuickReceiptOwner},
+		{"installation", func(r *QuickReceiptRecord) { r.Installation = "installation-b" }, ErrQuickReceiptOwner},
+		{"input hash", func(r *QuickReceiptRecord) { r.InputHash = "hash-b" }, ErrQuickConflict},
+		{"action", func(r *QuickReceiptRecord) { r.Action = "log" }, ErrQuickConflict},
+		{"amount", func(r *QuickReceiptRecord) { r.AmountTenths = 3000 }, ErrQuickConflict},
+	}
+}
+
+func TestCommitQuickEarlyReturnValidatesStoredReceipt(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range quickReceiptMismatches() {
+		t.Run(tc.name, func(t *testing.T) {
+			store, hub := newRecordTestHubBackend(t)
+			const operation = "operation-early-race"
+			winner := testQuickReceipt(operation)
+			seedQuickOperationReceipt(t, hub, operation, winner)
+
+			expected := winner
+			tc.mutate(&expected)
+			result, err := store.CommitQuick(ctx, quickCommit{Operation: operation, Receipt: expected})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("CommitQuick error=%v, want %v (stored receipt must not replay for a different command)", err, tc.want)
+			}
+			if result.Receipt.ReceiptID != "" || result.Changed {
+				t.Fatalf("mismatched replay returned a success result: %+v", result)
+			}
+		})
+	}
+
+	t.Run("identical command replays", func(t *testing.T) {
+		store, hub := newRecordTestHubBackend(t)
+		const operation = "operation-early-same"
+		winner := testQuickReceipt(operation)
+		seedQuickOperationReceipt(t, hub, operation, winner)
+		result, err := store.CommitQuick(ctx, quickCommit{Operation: operation, Receipt: winner})
+		if err != nil || result.Changed || result.Receipt.ReceiptID != winner.ReceiptID {
+			t.Fatalf("identical replay result=%+v err=%v", result, err)
+		}
+	})
+}
+
+func TestCommitQuickFailureFallbackValidatesStoredReceipt(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range quickReceiptMismatches() {
+		t.Run(tc.name, func(t *testing.T) {
+			store, hub := newRecordTestHubBackend(t)
+			const operation = "operation-fallback-race"
+			winner := testQuickReceipt(operation)
+			data, err := json.Marshal(map[string]any{"quick": winner})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Simulate a concurrent writer committing the operation after this caller's initial read but before its
+			// own batch commit. The batch then loses its revision check and the fallback observes the winner.
+			hub.beforeCommit = func() {
+				hub.putRawRecord(recordCollectionOperations, string(quickEntryOperation(operation)), data)
+			}
+
+			expected := winner
+			tc.mutate(&expected)
+			result, err := store.CommitQuick(ctx, quickCommit{Operation: operation, Receipt: expected})
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("fallback error=%v, want %v (winner receipt must not become this command's success)", err, tc.want)
+			}
+			if result.Receipt.ReceiptID != "" || result.Changed {
+				t.Fatalf("mismatched fallback returned a success result: %+v", result)
+			}
+		})
+	}
+}
+
+func TestLogQuickWaterDoesNotReplayDifferentAmountFromCommitFallback(t *testing.T) {
+	store, hub := newRecordTestHubBackend(t)
+	ctx := context.Background()
+	const operation = "operation-atomic-amount-race"
+	winner := testQuickReceipt(operation)
+	winner.AmountTenths = 5000
+	data, err := json.Marshal(map[string]any{"quick": winner})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.beforeCommit = func() {
+		hub.putRawRecord(recordCollectionOperations, string(quickEntryOperation(operation)), data)
+	}
+	intake, err := New(Options{
+		Store: store, Clock: &testClock{now: time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)},
+		Location: time.UTC, Locale: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = intake.LogQuickWater(ctx, QuickWaterCommand{
+		Operation: operation, DeviceID: "device-a", Installation: "installation-a",
+		InputHash: "hash-a", Action: "water", AmountML: 250,
+	})
+	if !errors.Is(err, ErrQuickConflict) {
+		t.Fatalf("LogQuickWater error=%v, want ErrQuickConflict for the concurrent winner's different amount", err)
+	}
+}
+
+func TestRecordOperationDecodesLegacySnakeCaseFields(t *testing.T) {
+	store, hub := newRecordTestHubBackend(t)
+	ctx := context.Background()
+	const operation = OperationID("operation-legacy-row")
+	entry := Entry{
+		ID: "entry-legacy-row", Kind: KindWater, Amount: AmountFromTenths(2500),
+		At: time.Date(2026, 12, 23, 8, 0, 0, 0, time.UTC), CreatedAt: time.Date(2026, 12, 23, 8, 1, 0, 0, time.UTC),
+	}
+	entryData, err := json.Marshal(entryDTO(entry))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.putRawRecord(recordCollectionEntries, string(entry.ID), entryData)
+	hub.putRawRecord(recordCollectionOperations, string(operation), []byte(
+		`{"entry_id":"entry-legacy-row","kind":"water","amount_tenths":2500,"note":"legacy"}`))
+
+	dto, foundRecord, err := store.loadOperationDTO(ctx, operation)
+	if err != nil || !foundRecord.found {
+		t.Fatalf("loadOperationDTO found=%v err=%v", foundRecord.found, err)
+	}
+	if dto.EntryID != entry.ID || dto.Kind != KindWater || dto.AmountTenths != 2500 || dto.Note != "legacy" {
+		t.Fatalf("legacy operation decoded as %+v", dto)
+	}
+	recovered, found, err := store.operationEntry(ctx, operation)
+	if err != nil || !found || recovered.ID != entry.ID || recovered.Amount.Tenths() != 2500 {
+		t.Fatalf("operation entry recovery=%+v found=%v err=%v", recovered, found, err)
+	}
+
+	canonical, err := json.Marshal(recordOperationDTO{EntryID: "entry-canonical", AmountTenths: 1234})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(canonical, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fields["entry_id"]; !ok {
+		t.Fatalf("canonical write lost entry_id: %s", canonical)
+	}
+	if _, ok := fields["amount_tenths"]; !ok {
+		t.Fatalf("canonical write lost amount_tenths: %s", canonical)
+	}
+	if _, ok := fields["EntryID"]; ok {
+		t.Fatalf("canonical write must stay snake_case: %s", canonical)
+	}
+}
+
+func TestQuickReceiptDecodesLegacyPascalCaseFields(t *testing.T) {
+	store, hub := newRecordTestHubBackend(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	const operation = "operation-legacy-receipt"
+	legacy, err := json.Marshal(map[string]any{
+		"Operation": operation, "DeviceID": "device-a", "InputHash": "hash-a", "Action": "water",
+		"ReceiptID": "entry-legacy", "Status": "committed", "ConfirmedAt": now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reminderData, err := json.Marshal(map[string]any{
+		"installation":   "installation-a",
+		"quick_receipts": map[string]json.RawMessage{operation: legacy},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.putRawRecord(recordCollectionState, recordStateReminder, reminderData)
+
+	intake, err := New(Options{
+		Store: store, Clock: &testClock{now: now}, Location: time.UTC, Locale: "en",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, err := intake.QuickReceipt(ctx, operation, "device-a", "installation-a")
+	if err != nil {
+		t.Fatalf("legacy receipt lookup after upgrade: %v", err)
+	}
+	if receipt.DeviceID != "device-a" || receipt.InputHash != "hash-a" ||
+		receipt.ReceiptID != "entry-legacy" || !receipt.ConfirmedAt.Equal(now) {
+		t.Fatalf("legacy receipt decoded as %+v", receipt)
+	}
+	retried, duplicate, err := intake.LogQuickWater(ctx, QuickWaterCommand{
+		Operation: operation, DeviceID: "device-a", Installation: "installation-a",
+		InputHash: "hash-a", Action: "water", AmountML: 250,
+	})
+	if err != nil || !duplicate || retried.ReceiptID != "entry-legacy" {
+		t.Fatalf("legacy receipt retry=%+v duplicate=%v err=%v", retried, duplicate, err)
+	}
+
+	const indexedOperation = "operation-legacy-indexed"
+	indexedLegacy, err := json.Marshal(map[string]any{
+		"Operation": indexedOperation, "DeviceID": "device-a", "InputHash": "hash-indexed",
+		"ReceiptID": "entry-indexed", "ConfirmedAt": now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexedData, err := json.Marshal(map[string]any{"quick": json.RawMessage(indexedLegacy)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hub.putRawRecord(recordCollectionOperations, string(quickEntryOperation(indexedOperation)), indexedData)
+	state, found, err := store.LoadQuickOperation(ctx, indexedOperation)
+	if err != nil || !found || state.Receipt == nil {
+		t.Fatalf("indexed legacy receipt state=%+v found=%v err=%v", state, found, err)
+	}
+	if state.Receipt.DeviceID != "device-a" || state.Receipt.InputHash != "hash-indexed" ||
+		state.Receipt.ReceiptID != "entry-indexed" || !state.Receipt.ConfirmedAt.Equal(now) {
+		t.Fatalf("indexed legacy receipt decoded as %+v", state.Receipt)
 	}
 }

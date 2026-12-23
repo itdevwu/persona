@@ -53,14 +53,47 @@ type recordEntryDTO struct {
 }
 
 type recordOperationDTO struct {
-	EntryID      EntryID `json:"EntryID,omitempty"`
-	Kind         Kind    `json:"Kind,omitempty"`
-	AmountTenths int64   `json:"AmountTenths,omitempty"`
-	Note         string  `json:"Note,omitempty"`
+	EntryID      EntryID `json:"entry_id,omitempty"`
+	Kind         Kind    `json:"kind,omitempty"`
+	AmountTenths int64   `json:"amount_tenths,omitempty"`
+	Note         string  `json:"note,omitempty"`
 	// Preparation is written before a default-cup execute. Quick is the final durable receipt and remains after the
 	// bounded reminder cache evicts this operation.
 	Preparation *QuickPreparation   `json:"preparation,omitempty"`
 	Quick       *QuickReceiptRecord `json:"quick,omitempty"`
+}
+
+// UnmarshalJSON accepts the PascalCase operation fields written briefly by the X2-A change alongside the stable
+// snake_case encoding. Older persisted rows use entry_id/amount_tenths, so canonical writes stay snake_case.
+func (d *recordOperationDTO) UnmarshalJSON(data []byte) error {
+	type canonical recordOperationDTO
+	var decoded canonical
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var legacy struct {
+		EntryID      EntryID `json:"EntryID"`
+		Kind         Kind    `json:"Kind"`
+		AmountTenths int64   `json:"AmountTenths"`
+		Note         string  `json:"Note"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if decoded.EntryID == "" {
+		decoded.EntryID = legacy.EntryID
+	}
+	if decoded.Kind == "" {
+		decoded.Kind = legacy.Kind
+	}
+	if decoded.AmountTenths == 0 {
+		decoded.AmountTenths = legacy.AmountTenths
+	}
+	if decoded.Note == "" {
+		decoded.Note = legacy.Note
+	}
+	*d = recordOperationDTO(decoded)
+	return nil
 }
 
 type recordReminderDTO struct {
@@ -650,6 +683,9 @@ func (s *RecordStore) CommitQuick(ctx context.Context, commit quickCommit) (quic
 		return quickCommitResult{}, err
 	}
 	if opDTO.Quick != nil {
+		if err := checkQuickCommitReceipt(*opDTO.Quick, commit.Receipt); err != nil {
+			return quickCommitResult{}, err
+		}
 		return quickCommitResult{Receipt: *opDTO.Quick, Changed: false}, nil
 	}
 	if opDTO.EntryID != "" {
@@ -757,6 +793,9 @@ func (s *RecordStore) CommitQuick(ctx context.Context, commit quickCommit) (quic
 		// A lost commit response is uncertain. If the identical durable operation is now visible, return its original
 		// receipt; otherwise a definite revision conflict is retried by the caller.
 		if committed, _, readErr := s.loadOperationDTO(ctx, op); readErr == nil && committed.Quick != nil {
+			if err := checkQuickCommitReceipt(*committed.Quick, commit.Receipt); err != nil {
+				return quickCommitResult{}, err
+			}
 			return quickCommitResult{Receipt: *committed.Quick, Changed: false}, nil
 		}
 		if isRecordConflict(err) {

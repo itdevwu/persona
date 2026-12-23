@@ -370,8 +370,10 @@ func (in *Intake) consumeReminderQuickAtomic(ctx context.Context, cmd ReminderQu
 			continue
 		}
 		if saved, found, readErr := ops.LoadQuickOperation(ctx, cmd.Operation); readErr == nil && found && saved.Receipt != nil {
-			checked, checkErr := checkQuickReceipt(*saved.Receipt, cmd.Operation, cmd.DeviceID, cmd.Installation, cmd.InputHash)
-			return checked, true, checkErr
+			if checkErr := checkQuickCommitReceipt(*saved.Receipt, rec); checkErr != nil {
+				return QuickReceiptRecord{}, true, checkErr
+			}
+			return *saved.Receipt, true, nil
 		}
 		return QuickReceiptRecord{}, false, err
 	}

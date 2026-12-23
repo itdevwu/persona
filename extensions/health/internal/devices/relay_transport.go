@@ -282,8 +282,13 @@ func (t *RelayTransport) read(ctx context.Context, op string, q Query, target an
 	q = normalized
 	request := relayRequest{
 		ProtocolVersion: ProtocolVersion, Op: op, Types: q.Types,
-		Start: q.Start.UTC().Format(time.RFC3339Nano), End: q.End.UTC().Format(time.RFC3339Nano),
 		Limit: q.Limit, Cursor: q.Cursor,
+	}
+	if q.Cursor == "" || q.startSpecified {
+		request.Start = q.Start.UTC().Format(time.RFC3339Nano)
+	}
+	if q.Cursor == "" || q.endSpecified {
+		request.End = q.End.UTC().Format(time.RFC3339Nano)
 	}
 	raw, err := t.invoke(ctx, q.DeviceID, request)
 	if err != nil {
@@ -488,12 +493,19 @@ func parseRelayPermission(raw string) (Permission, error) {
 		return PermissionDenied, nil
 	case string(PermissionUnknown):
 		return PermissionUnknown, nil
+	case "unavailable":
+		// Locked Apple Health reports this instead of unknown/denied; availability carries the per-device state.
+		return PermissionUnknown, nil
 	default:
 		return "", ErrUnavailable
 	}
 }
 
 func parseRelayAvailability(raw string) (Availability, error) {
+	if raw == "unavailable" {
+		// Locked HealthKit and Harmony source failures are temporarily unavailable, not a malformed response.
+		return AvailabilityUnknown, nil
+	}
 	state := Availability(raw)
 	switch state {
 	case AvailabilityReady, AvailabilityOffline, AvailabilityPermissionRequired, AvailabilityPermissionDenied,

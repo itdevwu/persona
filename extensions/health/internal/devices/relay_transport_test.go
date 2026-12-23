@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/sdk/go/wire"
+
+	"github.com/nwverse/persona-extensions/extensions/health/internal/healthtest"
 )
 
 type fakeRelayHub struct {
@@ -321,5 +324,125 @@ func TestRelayRequiresExplicitDeviceAndCancelsSameCall(t *testing.T) {
 	if len(cancels) != 1 || string(cancels[0].CallID) != callID || cancels[0].OriginBinding == nil ||
 		cancels[0].OriginBinding.Version != 1 || cancels[0].Reason != "caller_cancelled" {
 		t.Fatalf("cancels=%+v callID=%s", cancels, callID)
+	}
+}
+
+func TestRelayCursorContinuationOmitsSyntheticWindow(t *testing.T) {
+	hub := &fakeRelayHub{devices: []wire.DeviceRelayDevice{relayDiscovery("phone-selected", true)}}
+	requests := make(chan relayRequest, 8)
+	hub.handle = func(_ context.Context, p wire.DeviceRelayCallParams) (wire.DeviceRelayCallResult, error) {
+		var request relayRequest
+		if err := json.Unmarshal(p.Payload, &request); err != nil {
+			t.Fatal(err)
+		}
+		switch request.Op {
+		case relayOpCapabilities:
+			return relayResult(string(p.CallID), string(p.DeviceID), `{
+				"protocol_version":1,"device_id":"phone-selected","online":true,
+				"permission":"granted","availability":"ready","types":[]
+			}`), nil
+		case relayOpRecords:
+			requests <- request
+			return relayResult(string(p.CallID), string(p.DeviceID), `{
+				"protocol_version":1,"device_id":"phone-selected","availability":"ready",
+				"items":[],"next_cursor":"cursor-next","has_more":true
+			}`), nil
+		default:
+			t.Fatalf("unexpected op %q", request.Op)
+			return wire.DeviceRelayCallResult{}, nil
+		}
+	}
+	clock := healthtest.NewClock(testNow)
+	env := newTestEnv(t, func(options *Options) {
+		options.Transport = NewRelayTransport(hub)
+		options.Clock = clock
+	})
+	ctx := context.Background()
+
+	first, err := env.devices.Records(ctx, Query{DeviceID: "phone-selected"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstRequest := <-requests
+	if firstRequest.Start == "" || firstRequest.End == "" {
+		t.Fatalf("first page must keep its explicit default window: %+v", firstRequest)
+	}
+	if first.NextCursor == "" {
+		t.Fatal("first page did not return a cursor")
+	}
+
+	// Time advances beyond the first page's default window. A cursor-only continuation must not receive a freshly
+	// synthesized window: Apple binds the cursor to the first page's fixed start/end and rejects changed values.
+	clock.Set(testNow.Add(2 * time.Hour))
+	if _, err := env.devices.Records(ctx, Query{DeviceID: "phone-selected", Cursor: first.NextCursor}); err != nil {
+		t.Fatal(err)
+	}
+	continuation := <-requests
+	if continuation.Cursor != first.NextCursor {
+		t.Fatalf("cursor = %q, want %q", continuation.Cursor, first.NextCursor)
+	}
+	if continuation.Start != "" || continuation.End != "" {
+		t.Fatalf("cursor continuation synthesized a drifting window: start=%q end=%q (first start=%q end=%q)",
+			continuation.Start, continuation.End, firstRequest.Start, firstRequest.End)
+	}
+
+	// One explicitly repeated bound is still sent; only the omitted side stays absent. The old start also must not
+	// be range-checked against a freshly synthesized end, because the cursor supplies the original end.
+	explicitStart := testNow.Add(-365 * 24 * time.Hour)
+	if _, err := env.devices.Records(ctx, Query{
+		DeviceID: "phone-selected", Cursor: "cursor-next", Start: explicitStart,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	partial := <-requests
+	wantStart := explicitStart.UTC().Format(time.RFC3339Nano)
+	if partial.Start != wantStart || partial.End != "" {
+		t.Fatalf("partial explicit window = start %q end %q, want start %q and no end",
+			partial.Start, partial.End, wantStart)
+	}
+}
+
+func TestRelayListDevicesAcceptsUnavailableCapability(t *testing.T) {
+	hub := &fakeRelayHub{devices: []wire.DeviceRelayDevice{
+		relayDiscovery("phone-apple", true), relayDiscovery("phone-harmony", true), relayDiscovery("phone-ready", true),
+	}}
+	hub.handle = func(_ context.Context, p wire.DeviceRelayCallParams) (wire.DeviceRelayCallResult, error) {
+		permission, availability := "granted", "ready"
+		switch string(p.DeviceID) {
+		case "phone-apple":
+			// Locked Apple Health reports unavailable for both fields.
+			permission, availability = "unavailable", "unavailable"
+		case "phone-harmony":
+			// Harmony keeps the unknown permission and reports the source failure as unavailable availability.
+			permission, availability = "unknown", "unavailable"
+		}
+		payload := fmt.Sprintf(`{
+			"protocol_version":1,"device_id":%q,"online":true,
+			"permission":%q,"availability":%q,"types":[]
+		}`, string(p.DeviceID), permission, availability)
+		return relayResult(string(p.CallID), string(p.DeviceID), payload), nil
+	}
+	devices, err := NewRelayTransport(hub).ListDevices(context.Background())
+	if err != nil {
+		t.Fatalf("one unavailable phone must not fail the whole discovery: %v", err)
+	}
+	if len(devices) != 3 {
+		t.Fatalf("devices=%d, want all three retained: %+v", len(devices), devices)
+	}
+	byID := map[string]Device{}
+	for _, device := range devices {
+		byID[device.ID] = device
+	}
+	for _, id := range []string{"phone-apple", "phone-harmony"} {
+		device := byID[id]
+		if !device.Online || device.Permission != PermissionUnknown {
+			t.Fatalf("%s was not retained with an unavailable, non-ready state: %+v", id, device)
+		}
+		if state := device.Availability(); state != AvailabilityUnknown {
+			t.Fatalf("%s availability=%q, want per-device %q", id, state, AvailabilityUnknown)
+		}
+	}
+	if ready := byID["phone-ready"]; !ready.Availability().Ready() {
+		t.Fatalf("unavailable peers affected ready phone: %+v", ready)
 	}
 }

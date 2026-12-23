@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -38,6 +39,59 @@ type QuickReceiptRecord struct {
 	ReceiptID    string    `json:"receipt_id,omitempty"`
 	Status       string    `json:"status,omitempty"`
 	ConfirmedAt  time.Time `json:"confirmed_at,omitempty"`
+}
+
+// UnmarshalJSON also decodes the untagged PascalCase encoding persisted before installation generation and exact
+// amounts were added. New writes always use the snake_case tags above.
+func (r *QuickReceiptRecord) UnmarshalJSON(data []byte) error {
+	type canonical QuickReceiptRecord
+	var decoded canonical
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	var legacy struct {
+		Operation    string    `json:"Operation"`
+		DeviceID     string    `json:"DeviceID"`
+		Installation string    `json:"Installation"`
+		InputHash    string    `json:"InputHash"`
+		Action       string    `json:"Action"`
+		AmountTenths int64     `json:"AmountTenths"`
+		ReceiptID    string    `json:"ReceiptID"`
+		Status       string    `json:"Status"`
+		ConfirmedAt  time.Time `json:"ConfirmedAt"`
+	}
+	if err := json.Unmarshal(data, &legacy); err != nil {
+		return err
+	}
+	if decoded.Operation == "" {
+		decoded.Operation = legacy.Operation
+	}
+	if decoded.DeviceID == "" {
+		decoded.DeviceID = legacy.DeviceID
+	}
+	if decoded.Installation == "" {
+		decoded.Installation = legacy.Installation
+	}
+	if decoded.InputHash == "" {
+		decoded.InputHash = legacy.InputHash
+	}
+	if decoded.Action == "" {
+		decoded.Action = legacy.Action
+	}
+	if decoded.AmountTenths == 0 {
+		decoded.AmountTenths = legacy.AmountTenths
+	}
+	if decoded.ReceiptID == "" {
+		decoded.ReceiptID = legacy.ReceiptID
+	}
+	if decoded.Status == "" {
+		decoded.Status = legacy.Status
+	}
+	if decoded.ConfirmedAt.IsZero() {
+		decoded.ConfirmedAt = legacy.ConfirmedAt
+	}
+	*r = QuickReceiptRecord(decoded)
+	return nil
 }
 
 // QuickPreparation binds a default-cup operation to the settings revision the owner confirmed. It is stored in the
@@ -169,13 +223,32 @@ func checkQuickReceipt(rec QuickReceiptRecord, operation, device, installation, 
 	if rec.DeviceID != device {
 		return QuickReceiptRecord{}, ErrQuickReceiptOwner
 	}
-	if installation != "" && rec.Installation != installation {
+	if installation != "" && rec.Installation != "" && rec.Installation != installation {
+		// An empty generation means the receipt predates installation binding (or came from a direct caller that
+		// does not supply one); its authenticated device, operation and input hash still have to match.
 		return QuickReceiptRecord{}, ErrQuickReceiptOwner
 	}
 	if inputHash != "" && rec.InputHash != inputHash {
 		return QuickReceiptRecord{}, ErrQuickConflict
 	}
 	return rec, nil
+}
+
+// checkQuickCommitReceipt validates an operation-index receipt returned from CommitQuick. The commit knows the
+// exact action and amount it attempted, so unlike a receipt lookup it compares those too. Installation must match
+// exactly: operation-index quick receipts were introduced with generation binding and have no legacy rows.
+func checkQuickCommitReceipt(stored, expected QuickReceiptRecord) error {
+	if stored.Operation != expected.Operation {
+		return ErrQuickReceiptNotFound
+	}
+	if stored.DeviceID != expected.DeviceID || stored.Installation != expected.Installation {
+		return ErrQuickReceiptOwner
+	}
+	if stored.InputHash != expected.InputHash || stored.Action != expected.Action ||
+		stored.AmountTenths != expected.AmountTenths {
+		return ErrQuickConflict
+	}
+	return nil
 }
 
 func checkQuickReplay(reminder ReminderState, operation, device, installation, inputHash string) (QuickReceiptRecord, bool, error) {
@@ -399,8 +472,10 @@ func (in *Intake) logQuickWaterAtomic(ctx context.Context, cmd QuickWaterCommand
 			continue
 		}
 		if saved, found, readErr := ops.LoadQuickOperation(ctx, cmd.Operation); readErr == nil && found && saved.Receipt != nil {
-			rec, checkErr := checkQuickReceipt(*saved.Receipt, cmd.Operation, cmd.DeviceID, cmd.Installation, cmd.InputHash)
-			return rec, true, checkErr
+			if checkErr := checkQuickCommitReceipt(*saved.Receipt, receipt); checkErr != nil {
+				return QuickReceiptRecord{}, true, checkErr
+			}
+			return *saved.Receipt, true, nil
 		}
 		return QuickReceiptRecord{}, false, err
 	}
