@@ -61,6 +61,7 @@ const (
 	txToastUndone        textKey = "toast_undone"
 	txToastRequeued      textKey = "toast_requeued"
 	txToastStale         textKey = "toast_stale"
+	txToastExtraTap      textKey = "toast_extra_tap"
 	txToastSeeded        textKey = "toast_seeded"
 	txUndoBannerTitle    textKey = "undo_banner_title"
 	txCooldownBadge      textKey = "cooldown_badge"
@@ -115,6 +116,7 @@ var messages = map[Lang]map[textKey]string{
 		txToastUndone:        "Undone and restored to top of deck.",
 		txToastRequeued:      "Returned to top of deck.",
 		txToastStale:         "This card has changed. Your choice was not saved.",
+		txToastExtraTap:      "Your choice was saved. The extra tap was ignored.",
 		txToastSeeded:        "Added proactive proposals to deck.",
 		txUndoBannerTitle:    "You can still undo this choice",
 		txCooldownBadge:      "Cooldown",
@@ -160,6 +162,7 @@ var messages = map[Lang]map[textKey]string{
 		txToastUndone:        "已撤回并放回牌堆顶部。",
 		txToastRequeued:      "已放回牌堆顶部。",
 		txToastStale:         "卡片状态已变化，这次选择没有保存。",
+		txToastExtraTap:      "选择已保存，多余的一次点击已忽略。",
 		txToastSeeded:        "已生成新一轮主动提案。",
 		txUndoBannerTitle:    "还可以撤销这次选择",
 		txCooldownBadge:      "冷静期",
@@ -205,6 +208,7 @@ var messages = map[Lang]map[textKey]string{
 		txToastUndone:        "取り消してデッキに戻しました。",
 		txToastRequeued:      "デッキの先頭に戻しました。",
 		txToastStale:         "カードの状態が変わったため、この選択は保存されませんでした。",
+		txToastExtraTap:      "選択は保存されました。余分なタップは無視しました。",
 		txToastSeeded:        "提案カードを追加しました。",
 		txUndoBannerTitle:    "この選択はまだ取り消せます",
 		txCooldownBadge:      "クールダウン",

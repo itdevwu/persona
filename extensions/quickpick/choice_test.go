@@ -66,6 +66,50 @@ func TestRepeatedPressIsOneDecision(t *testing.T) {
 	}
 }
 
+// The second click of a double click lands on the card that took the first one's place.
+func TestDoubleClickDoesNotChooseTheNextCard(t *testing.T) {
+	for _, prefix := range []string{actApprove, actReject, actDefer} {
+		for _, locale := range []string{"en", "zh-Hans", "ja"} {
+			t.Run(prefix+locale, func(t *testing.T) {
+				clock := newFakeClock(time.Now())
+				st := receiptStore(t, t.TempDir(), DefaultConfig(), clock.Now)
+				a := &app{store: st, executor: NewExecutor(st, nil, nil), now: clock.Now}
+				t.Cleanup(a.close)
+				var cards []Proposal
+				for _, category := range []Category{CategoryFocus, CategoryCleanup} {
+					p, err := st.AddProposal(sampleInput(category, "Card "+string(category), 90, nil))
+					if err != nil {
+						t.Fatal(err)
+					}
+					cards = append(cards, p)
+				}
+				first, next := cards[0], cards[1]
+
+				press(t, a, locale, prefix+choiceRef(first))
+				saved := current(t, st, first.ID)
+				clock.Advance(extraTapWindow - time.Millisecond)
+				if res := press(t, a, locale, prefix+choiceRef(next)); res.Toast != tr(langOf(locale), txToastExtraTap) {
+					t.Fatalf("toast: %q", res.Toast)
+				}
+				if got := current(t, st, next.ID); got.Status != StatusPending || got.NextDecisionID != next.NextDecisionID {
+					t.Fatalf("the extra click changed the next card: %+v", got)
+				}
+				if got := current(t, st, first.ID); got.Status != saved.Status || got.DecisionID != saved.DecisionID {
+					t.Fatalf("the extra click changed the first card: %+v", got)
+				}
+
+				clock.Advance(time.Millisecond)
+				if res := press(t, a, locale, prefix+choiceRef(next)); res.Toast == tr(langOf(locale), txToastExtraTap) {
+					t.Fatal("a later choice was ignored")
+				}
+				if got := current(t, st, next.ID); got.Status == StatusPending {
+					t.Fatalf("a later choice was not saved: %+v", got)
+				}
+			})
+		}
+	}
+}
+
 func TestOutdatedPressChangesNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name  string

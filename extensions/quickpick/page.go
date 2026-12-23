@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
@@ -455,6 +456,10 @@ func choiceRef(p Proposal) string {
 	return p.ID.String() + ":" + p.NextDecisionID.String()
 }
 
+// extraTapWindow covers the second click of a double click. The next card takes the
+// chosen card's place at once, so that click lands on a card nobody has read.
+const extraTapWindow = 700 * time.Millisecond
+
 // choose applies the choice a button was drawn with and returns the message to
 // show. An outdated button changes nothing: the page is redrawn instead.
 func (a *app) choose(action, prefix string, decision Decision, note string, done textKey) (textKey, error) {
@@ -475,7 +480,15 @@ func (a *app) choose(action, prefix string, decision Decision, note string, done
 		}
 		note = p.Note
 	}
+	a.pickMu.Lock()
+	defer a.pickMu.Unlock()
+	if a.pickedID != id && a.now().Sub(a.pickedAt) < extraTapWindow {
+		return txToastExtraTap, nil
+	}
 	res, err := a.executor.Decide(id, decision, decisionID, note)
+	if err == nil && !res.Idempotent {
+		a.pickedID, a.pickedAt = id, a.now()
+	}
 	switch {
 	case err == nil && res.Proposal.Status == StatusExpired:
 		// The saved approval expired before its undo window closed.

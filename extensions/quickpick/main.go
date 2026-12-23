@@ -43,6 +43,11 @@ type app struct {
 	hub      *ext.Hub
 	now      func() time.Time
 	runner   Runner
+
+	// The last card chosen on the page, to tell a double click from a new choice.
+	pickMu   sync.Mutex
+	pickedID ProposalID
+	pickedAt time.Time
 }
 
 func newApp(now func() time.Time, runner Runner) *app {

@@ -17,7 +17,7 @@ Restarting retains the original undo deadline. Pending approvals are never execu
 
 ## Decision IDs
 
-Each open card carries a `next_decision_id` issued and saved by the extension. Its buttons use that ID, so repeating the same choice returns the saved result, and a different choice from another device does not replace the first. Deferring, undoing or returning a card issues a new ID. A choice from an older view of the card then changes nothing, and the page shows the current deck.
+Each open card carries a `next_decision_id` issued and saved by the extension. Its buttons use that ID, so repeating the same choice returns the saved result, and a different choice from another device does not replace the first. Deferring, undoing or returning a card issues a new ID. A choice from an older view of the card then changes nothing, and the page shows the current deck. On the page, a choice on another card within 0.7 seconds of the last one is ignored as the second click of a double click.
 
 `POST /api/v1/quickpick/proposals/{id}/decide` accepts `next_decision_id` as its `decision_id` and returns `409` when it is outdated, or `410` when the card has expired. Callers can still send their own key, but only an issued ID detects an outdated view. The `qpd_` prefix is reserved for issued IDs.
 
