@@ -13,7 +13,7 @@ const { Tokens } = await import('../entry/src/main/ets/design/Tokens.ets');
 const { ShellBannerMetrics } = await import('../entry/src/main/ets/models/ShellBannerMetrics.ets');
 
 const { DeviceFeatures } = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
-const { VoiceAudioBridge } = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
+const { HELD_PLAYBACK_SECONDS, PLAYBACK_BUFFER_SECONDS, VoiceAudioBridge } = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
 const source = path => readFileSync(new URL(`../entry/src/main/ets/${path}`, import.meta.url), 'utf8');
 const frame = (reply_id, played_ms) => ({ type: 'playout', reply_id, played_ms });
 const reports = socket => socket.sent.filter(message => message.type === 'playout');
@@ -288,13 +288,64 @@ test('reply rollover flushes a just-drained end, but not a duplicate or empty re
   assert.deepEqual(reports(socket), [frame(1, 100), frame(3, 50)]);
 });
 
+test('a long reply that arrives in a burst plays from its first sample to its last', async t => {
+  const { device, socket, renderer } = await call(t, ['resume', 'playout'], 24000);
+  begin(socket, 1);
+  // 10 s of speech in 200 ms pieces, each filled with its own number, sent far faster than it plays.
+  for (let piece = 1; piece <= 50; piece++) {
+    socket.emitBinary(new Int16Array(4800).fill(piece).buffer);
+  }
+  end(socket);
+  assert.equal(device.voiceAudio.queuedPlaybackSeconds(), 10);
+  for (let piece = 1; piece <= 50; piece++) {
+    const played = new Int16Array(renderer.drain(9600).data.buffer);
+    assert.ok(played.every(sample => sample === piece), `piece ${piece} plays in its place`);
+    t.mock.timers.tick(200);
+  }
+  t.mock.timers.tick(500);
+  assert.deepEqual(reports(socket).at(-1), frame(1, 10000));
+});
+
+test('the voice counts as speaking until the audio left after reply.end has played, quiet parts included', async t => {
+  const { device, socket, renderer } = await call(t);
+  begin(socket, 1);
+  socket.emitBinary(new ArrayBuffer(32000)); // One second, silent.
+  end(socket);
+  assert.equal(device.voiceSpeaking, true);
+  renderer.drain(16000);
+  t.mock.timers.tick(500);
+  renderer.drain(8000);
+  assert.equal(device.voiceSpeaking, true);
+  t.mock.timers.tick(500);
+  renderer.drain(8000);
+  assert.equal(device.voiceSpeaking, false);
+});
+
+test('a focus hold keeps only the newest seconds, and what it drops is never reported as played', async t => {
+  const { device, socket, renderer } = await call(t, ['resume', 'playout'], 24000);
+  begin(socket, 1);
+  for (let second = 1; second <= 20; second++) socket.emitBinary(new Int16Array(24000).fill(second).buffer);
+  device.voiceAudio.notifyHold(true, false);
+  assert.equal(device.voiceAudio.queuedPlaybackSeconds(), HELD_PLAYBACK_SECONDS);
+  for (let second = 21; second <= 30; second++) socket.emitBinary(new Int16Array(24000).fill(second).buffer);
+  end(socket);
+  assert.equal(device.voiceAudio.queuedPlaybackSeconds(), HELD_PLAYBACK_SECONDS);
+  device.voiceAudio.notifyHold(false, false);
+  t.mock.timers.tick(500);
+  assert.deepEqual(reports(socket).at(-1), frame(1, 0));
+  assert.equal(new Int16Array(renderer.drain(48000).data.buffer)[0], 31 - HELD_PLAYBACK_SECONDS);
+  renderer.drain(48000 * (HELD_PLAYBACK_SECONDS - 1));
+  t.mock.timers.tick(HELD_PLAYBACK_SECONDS * 1000);
+  assert.deepEqual(reports(socket).at(-1), frame(1, HELD_PLAYBACK_SECONDS * 1000));
+});
+
 test('overflow cannot count a previous renderer tail as PCM received by the next reply', async t => {
   const { socket, renderer } = await call(t);
   begin(socket, 1);
   socket.emitBinary(new ArrayBuffer(8000));
   renderer.drain(8000);
   begin(socket, 2);
-  socket.emitBinary(new ArrayBuffer(128000));
+  socket.emitBinary(new ArrayBuffer(32000 * (PLAYBACK_BUFFER_SECONDS + 1)));
   t.mock.timers.tick(500);
   assert.deepEqual(reports(socket), [frame(1, 0), frame(2, 0)]);
   renderer.drain(4000);
@@ -304,18 +355,19 @@ test('overflow cannot count a previous renderer tail as PCM received by the next
 
 test('overflow never claims dropped PCM as played and discards an older reply tail first', async t => {
   const { device, socket, renderer } = await call(t, ['playout'], 24000);
+  const full = 48000 * PLAYBACK_BUFFER_SECONDS;
   begin(socket, 1);
-  socket.emitBinary(new ArrayBuffer(192000)); // The queue admits only three of these four seconds.
+  socket.emitBinary(new ArrayBuffer(full + 48000)); // One second more than the queue admits.
   device.interrupt();
   assert.deepEqual(reports(socket), [frame(1, 0)]);
   begin(socket, 2);
-  socket.emitBinary(new ArrayBuffer(144000));
+  socket.emitBinary(new ArrayBuffer(full));
   begin(socket, 3);
-  socket.emitBinary(new ArrayBuffer(48000));
-  renderer.drain(120000); // Two seconds of reply 2, then half a second of reply 3.
-  t.mock.timers.tick(2500);
+  socket.emitBinary(new ArrayBuffer(48000)); // Evicts the first second of reply 2.
+  renderer.drain(full - 24000); // The rest of reply 2, then half a second of reply 3.
+  t.mock.timers.tick(PLAYBACK_BUFFER_SECONDS * 1000 - 500);
   assert.deepEqual(reports(socket).at(-1), frame(3, 500));
-  socket.emitBinary(new ArrayBuffer(144000)); // Evicts the remaining half without playing it.
+  socket.emitBinary(new ArrayBuffer(full)); // Evicts the remaining half without playing it.
   device.interrupt();
   assert.deepEqual(reports(socket).at(-1), frame(3, 500));
 });

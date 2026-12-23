@@ -63,7 +63,7 @@ export class VoiceRendererClock {
       }
     }
     this.written += bufferFrames;
-    // Bound drift only for the estimate (3 s JS + 0.5 s renderer in gate.go's 3.5 s budget).
+    // Bound drift only for the estimate: at most 0.5 s (or one buffer) sits in the renderer.
     if (!this.measured) {
       this.played = Math.max(this.played, this.written - Math.max(bufferFrames, rate / 2));
       this.prune();
@@ -103,10 +103,17 @@ export class VoicePlayoutTracker {
       !Number.isFinite(outputRate) || outputRate <= 0) return;
     const before = this.receivedSeconds;
     this.addAudioSeconds(byteLength / (outputRate * 2));
-    // Overflow evicts only JS-queued PCM, oldest first. Neither renderer PCM nor heard audio can be evicted.
-    if (queuedBefore !== undefined && queuedAfter !== undefined) {
-      this.receivedSeconds = Math.min(this.receivedSeconds, Math.max(0, before - queuedBefore) + queuedAfter);
-    }
+    if (queuedBefore !== undefined && queuedAfter !== undefined) this.evict(before, queuedBefore, queuedAfter);
+  }
+
+  /** The queue was shortened without playing: what it dropped does not count as received. */
+  trimmed(queuedBefore: number, queuedAfter: number): void {
+    this.evict(this.receivedSeconds, queuedBefore, queuedAfter);
+  }
+
+  // Eviction takes only JS-queued PCM, oldest first. Neither renderer PCM nor heard audio can be evicted.
+  private evict(received: number, queuedBefore: number, queuedAfter: number): void {
+    this.receivedSeconds = Math.min(this.receivedSeconds, Math.max(0, received - queuedBefore) + queuedAfter);
   }
 
   playedSeconds(pendingSeconds: number): number {

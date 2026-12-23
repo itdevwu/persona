@@ -29,7 +29,14 @@ function interruptHint(hint: audio.InterruptHint): AudioInterruptHint | undefine
   }
 }
 
-const PLAYBACK_BUFFER_SECONDS: number = 3;
+/**
+ * The most speech held for the speaker. A reply arrives 9 to 10 times faster than it plays and nothing paces it, so the
+ * queue must hold nearly all of a long one: past this the oldest PCM goes, which is the start of the answer. 120 s is
+ * about 5.5 MB at 24 kHz, taken only while that much is waiting.
+ */
+export const PLAYBACK_BUFFER_SECONDS: number = 120;
+/** The most kept while another app's sound (a phone call) holds playback: after it, no old answer plays for minutes. */
+export const HELD_PLAYBACK_SECONDS: number = 3;
 const DEFAULT_OUTPUT_RATE: number = 24000;
 
 /** PCM16 mono capture and playback for the voice extension with live input/output level metering. */
@@ -67,7 +74,6 @@ export class VoiceAudioBridge {
   private playbackOffset: number = 0;
   private playbackBytes: number = 0;
   private rendererClock: VoiceRendererClock = new VoiceRendererClock();
-  private maxPlaybackBytes: number = DEFAULT_OUTPUT_RATE * 2 * PLAYBACK_BUFFER_SECONDS;
 
   setHoldListener(listener: ((held: boolean, stopped: boolean) => void) | undefined): void {
     this.holdListener = listener;
@@ -293,12 +299,11 @@ export class VoiceAudioBridge {
     listener(this.muted ? 0 : this.inputLevel, this.outputLevel);
   }
 
-  /** Bounds the short window in which the extension may speak before the renderer has finished starting. */
+  /** Bounds what waits to play, also while the renderer is still starting. */
   setPlaybackRate(outputRate: number): void {
     if (!Number.isInteger(outputRate) || outputRate < 8000 || outputRate > 96000) return;
     this.outputRate = outputRate;
     this.resetRendererClock();
-    this.maxPlaybackBytes = outputRate * 2 * PLAYBACK_BUFFER_SECONDS;
     this.trimPlayback();
   }
 
@@ -406,8 +411,9 @@ export class VoiceAudioBridge {
   enqueue(payload: ArrayBuffer): void {
     if (this.focus.stopped || payload.byteLength === 0 || payload.byteLength % 2 !== 0) return;
     let frame = new Uint8Array(payload).slice();
-    if (frame.length > this.maxPlaybackBytes) frame = frame.slice(frame.length - this.maxPlaybackBytes);
-    const overflow = this.playbackBytes + frame.length - this.maxPlaybackBytes;
+    const most = this.maxPlaybackBytes();
+    if (frame.length > most) frame = frame.slice(frame.length - most);
+    const overflow = this.playbackBytes + frame.length - most;
     if (overflow > 0) this.discardPlaybackBytes(overflow);
     this.playback.push(frame);
     this.playbackBytes += frame.length;
@@ -474,8 +480,13 @@ export class VoiceAudioBridge {
     await this.operations;
   }
 
-  private trimPlayback(): void {
-    const overflow = this.playbackBytes - this.maxPlaybackBytes;
+  private maxPlaybackBytes(): number {
+    return this.outputRate * 2 * (this.rendererClock.held ? HELD_PLAYBACK_SECONDS : PLAYBACK_BUFFER_SECONDS);
+  }
+
+  /** Drops the oldest PCM past the limit. A caller that counts heard audio compares queuedPlaybackSeconds(). */
+  trimPlayback(): void {
+    const overflow = this.playbackBytes - this.maxPlaybackBytes();
     if (overflow > 0) this.discardPlaybackBytes(overflow);
   }
 

@@ -8,7 +8,7 @@ import { testFixture } from './support/test-resources.mjs';
 const {DeviceFeatures, shouldSuspendBackgroundTransportAfterVoicePermission} = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
 const createDevice = testFixture(DeviceFeatures, device => device.background());
 
-const {VoiceAudioBridge} = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
+const { PLAYBACK_BUFFER_SECONDS, VoiceAudioBridge } = await import('../entry/src/main/ets/platform/device/VoiceAudioBridge.ets');
 
 const context = {};
 
@@ -251,17 +251,18 @@ test('voice cannot capture or send PCM before a valid ready frame', async () => 
 test('the actual voice audio bridge bounds early playback and clear drops queued PCM', async () => {
   native.reset();
   audioHarness.delayNextRenderer = true;
+  const full = 16000 * PLAYBACK_BUFFER_SECONDS; // PCM16 mono at 8 kHz
   const bridge = new VoiceAudioBridge();
   const starting = bridge.start(8000, 8000, () => {});
   await waitFor(() => audioHarness.rendererCalls === 1);
 
   bridge.enqueue(pcm(32000, 0x11));
-  bridge.enqueue(pcm(32000, 0x22));
-  assert.equal(bridge.playbackBytes, 48000);
+  bridge.enqueue(pcm(full - 16000, 0x22)); // One second too much: the first second of the oldest PCM goes.
+  assert.equal(bridge.playbackBytes, full);
   audioHarness.resolveRenderer();
   await starting;
 
-  const rendered = audioHarness.renderers[0].drain(48000).data;
+  const rendered = audioHarness.renderers[0].drain(full).data;
   assert.ok(rendered.subarray(0, 16000).every((byte) => byte === 0x11));
   assert.ok(rendered.subarray(16000).every((byte) => byte === 0x22));
   assert.equal(bridge.playbackBytes, 0);
