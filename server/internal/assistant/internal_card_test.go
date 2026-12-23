@@ -38,24 +38,7 @@ func TestInternalAskUserSourceMatrix(t *testing.T) {
 					{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}
 				e.sessions("server", convs...)
 				e.f.setSessions("server", convs...)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				done := make(chan error, 1)
-				go func() {
-					_, err := e.s.toolAskUser(ctx, "mac", source, json.RawMessage(fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`, wait)))
-					done <- err
-				}()
-				var ix proto.Interaction
-				waitFor(t, "question source published", func() bool {
-					for _, q := range e.s.pendingQuestions() {
-						if q.SessionID == source {
-							ix = q
-							_, up := e.s.pendingIx(q.ID)
-							return up
-						}
-					}
-					return false
-				})
+				ix, done := e.ask("mac", source, fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Which verification shard?","options":[{"label":"Affected"},{"label":"All"}]}]}`, wait))
 				to := "conv1"
 				if source == "worker-1" {
 					to = "lead1"
@@ -68,9 +51,7 @@ func TestInternalAskUserSourceMatrix(t *testing.T) {
 				})
 				e.noticeWith(to, "interaction_id="+ix.ID)
 				if !wait {
-					if err := <-done; err != nil {
-						t.Fatal(err)
-					}
+					e.returned(done)
 					e.s.askLaters.Lock()
 					kept := e.s.askLaters.List()[0].Interaction
 					e.s.askLaters.Unlock()
@@ -87,9 +68,7 @@ func TestInternalAskUserSourceMatrix(t *testing.T) {
 					t.Fatal(err)
 				}
 				if wait {
-					if err := <-done; err != nil {
-						t.Fatal(err)
-					}
+					e.returned(done)
 				}
 				waitFor(t, "question reached terminal state", func() bool { return len(e.s.pendingQuestions()) == 0 })
 				if e.pushesOf(ix.ID) != 0 {
@@ -116,32 +95,15 @@ func TestAskUserOwnerDecisionSources(t *testing.T) {
 		} {
 			t.Run(fmt.Sprintf("wait=%t/%s", wait, tc.meta), func(t *testing.T) {
 				e := newRouteEnv(t, nil, true)
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				args := json.RawMessage(fmt.Sprintf(`{%s,"wait":%t,"questions":[{"question":"Owner action required","recommend":"Done","options":[{"label":"Done"},{"label":"Cancel"}]}]}`, tc.meta, wait))
-				done := make(chan error, 1)
-				go func() {
-					_, err := e.s.toolAskUser(ctx, "server", "lead1", args)
-					done <- err
-				}()
-				var ix proto.Interaction
-				waitFor(t, "owner action remains visible", func() bool {
-					qs := e.s.pendingQuestions()
-					if len(qs) != 1 {
-						return false
-					}
-					ix = qs[0]
-					return e.pushesOf(ix.ID) == 1
-				})
+				ix, done := e.ask("server", "lead1", fmt.Sprintf(`{%s,"wait":%t,"questions":[{"question":"Owner action required","recommend":"Done","options":[{"label":"Done"},{"label":"Cancel"}]}]}`, tc.meta, wait))
+				waitFor(t, "owner action remains visible", func() bool { return len(e.s.pendingQuestions()) == 1 && e.pushesOf(ix.ID) == 1 })
 				if got := e.s.inputCardSource(ix, false); got != tc.source || e.s.internalCard(ix) {
 					t.Fatalf("owner source = %q, want %q", got, tc.source)
 				}
 				if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
 					t.Fatal(err)
 				}
-				if err := <-done; err != nil {
-					t.Fatal(err)
-				}
+				e.returned(done)
 				waitFor(t, "owner cancellation delivered", func() bool { return len(e.s.pendingQuestions()) == 0 })
 			})
 		}
@@ -483,12 +445,7 @@ func TestInternalQuestionNobodyReviewedStaysInTheApp(t *testing.T) {
 					t.Fatalf("the gone reviewer's question: %+v, want it settled", out)
 				}
 			}
-			var text string
-			select {
-			case text = <-got:
-			case <-time.After(10 * time.Second):
-				t.Fatalf("the call still holds the turn, for up to %v", askUserWait)
-			}
+			text := e.returned(got)
 			if name == "no room to keep it" {
 				if !strings.Contains(text, "ended without a supervisor answer") || len(e.s.pendingQuestions()) != kept || len(e.f.pushed()) != 0 {
 					t.Fatalf("got %q with %d questions out, want it closed and the %d others kept", text, len(e.s.pendingQuestions()), kept)
@@ -527,10 +484,8 @@ func TestDispatchedAskUserKeepsItsRouteWithAgentCardsToOwner(t *testing.T) {
 				ParentKind: db.CustodyParentConversation, ParentMachine: "server", ParentSession: "conv1", Origin: "todo", TodoID: "todo_custody"}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := e.s.toolAskUser(context.Background(), "server", "standalone-agent", json.RawMessage(`{`+rights+`,"wait":false,"questions":[{"question":"Which shard?","options":[{"label":"A"},{"label":"B"}]}]}`)); err != nil {
-				t.Fatal(err)
-			}
-			id := e.s.pendingQuestions()[0].ID
+			ix, _ := e.ask("server", "standalone-agent", `{`+rights+`,"wait":false,"questions":[{"question":"Which shard?","options":[{"label":"A"},{"label":"B"}]}]}`)
+			id := ix.ID
 			if source == "" {
 				e.noticeWith("conv1", "interaction_id="+id)
 			} else {
@@ -550,9 +505,8 @@ func TestEscalatedInternalQuestionCountsAsItsDecision(t *testing.T) {
 		for why, source := range map[string]string{"only_owner_knows": cardAskEscalatedOwnerKnows, "": cardAskEscalated} {
 			t.Run(fmt.Sprintf("wait=%t/%s", wait, source), func(t *testing.T) {
 				e := newRouteEnv(t, todoTestDB(t), true)
-				go e.s.toolAskUser(t.Context(), "server", "standalone-agent", json.RawMessage(fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Install it?","options":[{"label":"Yes"},{"label":"No"}]}]}`, wait)))
-				waitFor(t, "the question is out", func() bool { return len(e.s.pendingQuestions()) == 1 })
-				id := e.s.pendingQuestions()[0].ID
+				ix, _ := e.ask("server", "standalone-agent", fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Install it?","options":[{"label":"Yes"},{"label":"No"}]}]}`, wait))
+				id := ix.ID
 				e.noticeWith("conv1", "interaction_id="+id)
 				if _, err := runJSON(t, e.s, "conv1", "ask_escalate", map[string]any{"interaction_id": id, "reason": "Theirs to choose", "recommend": "Yes", "why_owner": why, "prior_decision": "none", "new_context": "new case"}); err != nil {
 					t.Fatal(err)
@@ -1035,7 +989,10 @@ func (e *routeEnv) ask(machine, session, args string) (ix proto.Interaction, got
 	got = make(chan string, 1)
 	go func() {
 		text, err := e.s.toolAskUser(e.t.Context(), machine, session, json.RawMessage(args))
-		got <- fmt.Sprint(text, err)
+		if err != nil && e.t.Context().Err() == nil {
+			e.t.Errorf("ask_user from %s: %v", session, err)
+		}
+		got <- text
 	}()
 	waitFor(e.t, "the question is routed", func() bool {
 		e.s.fleet.mu.Lock()
