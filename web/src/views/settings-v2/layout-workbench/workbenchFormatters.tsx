@@ -143,7 +143,8 @@ export function formatClients(clients: readonly WorkbenchPlatform[]): string {
   return clients.map((c) => t(`settings-ui-layout.platform_${c}`)).join(" · ");
 }
 
-export function formatLimitTextFor(region: WorkbenchRegionDef, opt: number): string {
+export function formatLimitTextFor(region: WorkbenchRegionDef, opt: number | undefined): string {
+  if (opt === undefined) return t("settings-ui-layout.limit_unlimited");
   if (opt === 0) {
     if (region.containerKind === "ordered_with_more") {
       return `${t("settings-ui-layout.limit_all_items")} → ${t("settings-ui-layout.nav_group_more")} (0)`;

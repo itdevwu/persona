@@ -54,6 +54,9 @@ const (
 	TierNoise  = "noise"  // "Noise"
 )
 
+// InboxTranslation is one translated field of an inbox item, in the wire's shape.
+type InboxTranslation = assistantwire.InboxTranslation
+
 type InboxItem struct {
 	ID           string                          `json:"id"`
 	Source       string                          `json:"source"` // lark | mail
@@ -83,7 +86,7 @@ type InboxItem struct {
 	Conversation *wire.MessagingConversationRef `json:"conversation,omitempty"`
 	Mail         *InboxMail                     `json:"mail,omitempty"`
 	Doc          *InboxDoc                      `json:"doc,omitempty"` // a Feishu document's @me / comment (inbox_blocks.go)
-	// Translations by target language: new foreign mail, translated before it is opened (inboxtranslate_wire.go).
+	// Translations by target language: new foreign mail, translated before it is opened (inbox_collect.go).
 	Translations map[string]*InboxTranslation `json:"translations,omitempty"`
 	Moment       *InboxMoment                 `json:"moment,omitempty"` // a Moments (company feed) post's comments / @me (inbox_blocks.go)
 	// Connector: a thread of a connector's (GitHub…), Source being its id (inbox_connectors.go).

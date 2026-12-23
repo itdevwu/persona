@@ -343,6 +343,21 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
 }
 
 /**
+ * Whether the hub's own projection files this to-do under Needs you, before the quiet, closure and parent rules: a
+ * legacy view whose section is Needs you, or a Core summary/detail row with no view whose manager phase is needs_you.
+ * The one rule shared by `hubNeedsYou` and the main-chat quiet decision projection (`assistant-entries`,
+ * `direct-waiting`). undefined: no view this web can read and no Core phase.
+ */
+export function hubNeedsYouSection(todo: Pick<Todo, "view" | "phase">): boolean | undefined {
+  const v = todo.view;
+  if (v) {
+    if (!VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
+    return v.section === "needs_you";
+  }
+  return todo.phase === undefined ? undefined : todo.phase === "needs_you";
+}
+
+/**
  * Whether the hub counts this to-do in its `needs_you` (projection Counts, `GET todos` counts.needs_you): its view's
  * section is Needs you, it is not quiet, and it is not a step an open parent carries (a step is counted with its
  * parent; a to-do the owner answers on its own, `todo_od_…`, never is). A Core summary row, which has no view, is
@@ -350,17 +365,8 @@ export function viewWaitsOnOwner(todo: Todo): OwnerWait | null | undefined {
  * `open` says whether a to-do of this list is still open by its view, for the parent test.
  */
 export function hubNeedsYou(todo: Todo, open: (id: string) => boolean): boolean | undefined {
-  const v = todo.view;
-  let needsYou: boolean;
-  if (v) {
-    if (!VIEW_SECTIONS.has(v.section) || !VIEW_REASONS.has(v.reason)) return undefined;
-    needsYou = v.section === "needs_you";
-  } else if (todo.phase !== undefined) {
-    // a Core summary row with no view: the manager's own needs_you phase is the hub's rule
-    needsYou = todo.phase === "needs_you";
-  } else {
-    return undefined;
-  }
+  const needsYou = hubNeedsYouSection(todo);
+  if (needsYou === undefined) return undefined;
   if (!needsYou || todo.quiet || isClosedForHistory(todo)) return false;
   return !(todo.part_of && todo.part_of !== todo.id && !todo.id.startsWith("todo_od_") && open(todo.part_of));
 }

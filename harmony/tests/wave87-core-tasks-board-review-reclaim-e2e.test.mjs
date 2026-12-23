@@ -275,6 +275,7 @@ test('help advertises review without opting ordinary blocker fixtures into its r
 test('CoreTasksView queues detail reopen during dismissal even before onAppear completes', async () => {
   const src = read('../entry/src/main/ets/components/CoreTasksView.ets');
   const closeFn = src.match(/private closeDetailSheet\(\): void \{[\s\S]*?\n  \}/)?.[0];
+  const selectFn = src.match(/private selectTask\([\s\S]*?\n  \}/)?.[0];
   const openFn = src.match(/private async openTaskById\([\s\S]*?\n  \}/)?.[0];
   const onDisappear = src.match(/bindSheet\(\$\$this\.detailSheetOpen[\s\S]*?onDisappear: \(\) => \{([\s\S]*?)\n          \}/)?.[1];
   assert.ok(closeFn && openFn && onDisappear, 'expected detail sheet lifecycle handlers in CoreTasksView.ets');
@@ -287,6 +288,9 @@ test('CoreTasksView queues detail reopen during dismissal even before onAppear c
     blockerSheetOpen = false;
     selectedTaskId = '';
     selectedTaskManager = '';
+    selectionRevision = 0;
+    detailSeq = 0;
+    ${selectFn}
     loaded = [];
     activeManagerId() { return 'assistant'; }
     async loadTaskDetail(id, mgr) { this.loaded.push([id, mgr]); }

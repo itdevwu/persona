@@ -625,6 +625,9 @@ func (h *Hub) swapActiveBusConnLocked(c *busConn, p busPresence, epoch int64) (o
 	}
 	if old == c {
 		p.Since, p.tasksKernel = prev.Since, prev.tasksKernel
+	} else if c.ident.Role == bus.RoleManager {
+		// Bind reports and disconnects to the accepted epoch before exposing the new connection.
+		h.beginDeviceConnection(c.ident.ID, epoch)
 	}
 	putEntry(&h.bus.current, c.ident.ID, c)
 	c.presence = p
@@ -797,7 +800,7 @@ func (h *Hub) afterManagerConnected(ctx context.Context, c *busConn, p, prevPres
 		h.managerReconnected(c.ident.ID)
 	}
 	if c.ident.Role == bus.RoleManager {
-		h.devicesConnected(c.ident.ID)
+		h.resetDeviceStreams(c.ident.ID, c.busEpoch.Load())
 		if _, ok := h.mutesEvent(); !ok {
 			go h.mutesRetry(c.ident.ID)
 		}
@@ -825,13 +828,14 @@ func (h *Hub) dropProbationConn(id, reason string) {
 		prob.probation.Store(false)
 	}
 	cur := h.bus.current[id]
+	generation := h.deviceGeneration(id)
 	h.bus.mu.Unlock()
 	if prob != nil {
 		prob.close(websocket.StatusNormalClosure, reason)
 	}
 	if reason == "handover hold timed out" && cur == nil {
 		go func() {
-			h.devicesGone(id)
+			h.devicesGone(id, generation)
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			h.busSeen(ctx, id, nil)
@@ -1011,7 +1015,7 @@ func (h *Hub) busEnded(c *busConn) {
 		}
 		h.countsViewEnded(c) // the apps hear that its view stopped (counts_view.go); they keep the one they have
 		if c.ident.Role == bus.RoleManager {
-			go h.devicesGone(c.ident.ID) // its machines (devices_reports.go)
+			go h.devicesGone(c.ident.ID, c.busEpoch.Load()) // its machines (devices_reports.go)
 		}
 		h.busSeen(ctx, c.ident.ID, nil)
 		h.busRosterChanged(ctx, nil)
@@ -1131,6 +1135,10 @@ func (h *Hub) callBusAsIsDetail(ctx context.Context, id, method string, params, 
 		}
 		defer release()
 		ctx = rpc.WithAfterDispatched(ctx, release)
+	}
+	// A handover wait can outlive the machine assignment used for send preparation.
+	if route, ok := ctx.Value(sendRouteKey{}).(sendRoute); ok && method == devicewire.MethodCall && h.machineOwner(route.machine) != route.owner {
+		return h.sendOwnerChanged(ctx)
 	}
 	c := h.busConnOf(id)
 	if c == nil {

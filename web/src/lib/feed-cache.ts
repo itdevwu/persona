@@ -29,6 +29,8 @@ export interface FeedCache {
   coveredSeq?: number;
   /** The session rev this page was read at. */
   rev?: number;
+  /** Exact negotiated fold/policy identity (`timelineKey` on disk): selected classes, layout owner/view and presentation leaves. */
+  timelineKey?: string;
   /** When this cached page was last written, in milliseconds. */
   updatedAt?: number;
 }
@@ -332,6 +334,7 @@ function buildCachePage(value: FeedCache, start: number, clean: FeedItemCleaner,
     machineID: value.machineID, sessionID: value.sessionID, manager: value.manager,
     items: cleaned, hasMore: value.hasMore || start > 0, history: value.history,
     clearFloorSeq: value.clearFloorSeq, coveredSeq: value.coveredSeq, rev: value.rev, updatedAt: value.updatedAt,
+    timelineKey: value.timelineKey,
   };
   return fits(page) ? page : null;
 }

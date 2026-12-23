@@ -124,18 +124,14 @@ public nonisolated struct ExtensionSurfaceStreamReducer: Equatable, Sendable {
                 items: slot.items.map(\.component)
             )
         }
-        let view = ExtensionView(
+        var view = ExtensionView(
             title: title,
             sections: builtSections,
             fallback: fallback.isEmpty ? nil : fallback,
             model: model.isEmpty ? nil : ExtensionDataModel(additionalProperties: model),
             displayMode: displayMode
         )
-        if bindings.isEmpty {
-            ExtensionV14BindingCache.shared.remove(for: view)
-        } else {
-            ExtensionV14BindingCache.shared.store(bindings, for: view)
-        }
+        view.v14Bindings = bindings
         return view
     }
 

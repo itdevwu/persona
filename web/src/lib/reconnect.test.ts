@@ -56,7 +56,7 @@ describe("retry delay", () => {
 
 describe("event cursor", () => {
   it("adds the resume point to the socket's query only once there is a stream, without any token", () => {
-    const admission = "platform=web&client_protocol=2&min_hub_protocol=1";
+    const admission = "platform=web&client_protocol=3&min_hub_protocol=1";
     expect(wsQuery(NO_CURSOR)).toBe(admission);
     expect(wsQuery({ stream: "s1", seq: 42 })).toBe(`event_stream=s1&event_seq=42&${admission}`);
     expect(wsQuery(NO_CURSOR, ["sessions_delta"])).toBe(`features=sessions_delta&${admission}`);

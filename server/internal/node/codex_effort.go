@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -14,27 +13,6 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// Thinking effort of a Codex thread Persona drives through its app-server (docs/integrations/codex.md "Thinking effort"): a session listed
-// from an app-server (source_kind codex_app_server) or a herdr pane joined on one (codex_daemon.go). The phone's
-// messages are turn/start / turn/steer there, so the effort is the thread's own setting, not keys typed into a TUI:
-//
-//   - Shown: what the app-server says the thread is configured with (thread/read's reasoningEffort, every refresh, and
-//     thread/settings/updated), else what its rollout last ran with, then its model's default from model/list; the
-//     choices are what the thread's model takes (model/list's supportedReasoningEfforts), Codex's whole list when the
-//     model is not listed.
-//   - Set: thread/settings/update, which applies from the next turn whoever starts it (the TUI's too). Only an
-//     app-server that answers it with -32601 (method not found: it is experimental in 0.163) gets the choice kept for
-//     later (codexPending): it goes with the phone's next turn/start (turn/steer takes none) and stays shown as the
-//     session's effort until then. Any other failure (the connection gone, no answer in time, Codex refusing it) is
-//     the phone's error, and nothing is kept for a later turn to carry.
-//
-// Permission modes stay Claude's: a Codex thread's approvals and sandbox are not changed from the phone. A pane on the
-// terminal route takes its model and effort as Codex's own /model typed into its box (codex_terminal_modes.go);
-// subagents and a compatible CLI keep refusing both (modes.go), and the Codex App's own chats go through the App.
-
-// codexEffortLevels are Codex's reasoning efforts, weakest first: the Codex settings page's choices (codexconfig.go)
-// and what a thread offers when its app-server's model/list does not name its model. The canonical list lives in
-// agentexec/codex; this alias keeps the node call sites and integrated tests unchanged.
 var codexEffortLevels = codex.EffortLevels
 
 // codexModelEfforts is what model/list says about a model's efforts.
@@ -64,23 +42,17 @@ func (n *Node) codexEffortThreadCtx(ctx context.Context, id string) (*codexRemot
 	return c, t, true
 }
 
-// efforts are the levels a thread on this app-server may be set to: its model's, from model/list; Codex's whole list
-// when the model is unknown or not listed (or the list could not be read). Empty: the model takes no effort.
-func (c *codexRemote) efforts(model string) []string {
-	c.mu.Lock()
-	e, ok := c.models[model]
-	c.mu.Unlock()
-	if model != "" && ok {
-		return e.levels
-	}
-	return codexEffortLevels
+func (m codexModelEfforts) metadata() codex.ModelEfforts {
+	return codex.NewModelEfforts(m.levels, m.def, m.tiers)
 }
 
-// defaultEffort is what a model runs with when its thread sets no effort; "" unknown.
-func (c *codexRemote) defaultEffort(model string) string {
+func (c *codexRemote) efforts(model string) []string {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.models[model].def
+	if model == "" {
+		return codexEffortLevels
+	}
+	return c.models[model].metadata().Choices()
 }
 
 // loadModels reads model/list once per connection (hidden models too: a thread may run one) for the efforts each model
@@ -114,68 +86,50 @@ func readCodexModels(ctx context.Context, call func(context.Context, string, any
 	return models, nil
 }
 
-// codexModelNow is the model a thread is shown with: the phone's choice still waiting for a turn/start (-32601), else
-// what the app-server says the thread is configured with, else what its rollout last ran with.
+// The configured value never includes a pick still waiting for a Persona turn.
 func (n *Node) codexModelNow(id string, c *codexRemote, t remoteThread, rollout string) string {
-	if m := n.codexPendingModel(id, c, t); m != "" {
-		return m
-	}
 	return firstNonEmpty(t.model, rollout)
 }
 
-// codexEffortNow is the effort a thread is shown with: the phone's choice still waiting for a turn/start, else what
-// the app-server says the thread is configured with, else what its rollout last ran with, then its model's default.
 func (n *Node) codexEffortNow(id string, c *codexRemote, t remoteThread, rollout string) string {
-	if e := n.codexPendingEffort(id, c, t); e != "" {
-		return e
+	if t.model == "" {
+		return cmp.Or(t.effort, rollout)
 	}
-	if t.effort != "" {
-		return t.effort
-	}
-	if rollout != "" {
-		return rollout
-	}
-	if m := n.codexModelNow(id, c, t, ""); m != "" { // an app-server that reports the thread's settings, and it sets no effort
-		if d := c.defaultEffort(m); d != "" {
-			return d
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return cmp.Or(t.effort, rollout, c.models[t.model].def)
+}
+
+type codexPending = codex.Pending
+
+func (n *Node) codexPendingRows(rows []proto.Session) {
+	codex.ProjectPending(rows, func(id string) *codexPending {
+		n.mu.Lock()
+		pending := n.modes[id].Codex
+		n.mu.Unlock()
+		if pending == nil {
+			return nil
 		}
-	}
-	return rollout
+		c, t, ok := n.codexEffortThread(id)
+		if !ok {
+			return nil
+		}
+		return n.pendingCodexSettings(id, c, t, pending)
+	})
 }
 
-// codexPending is the phone's choice of model and/or effort for a thread whose app-server answered
-// thread/settings/update with -32601: the phone's next turn/start on it carries the choice. It holds only for the
-// connection (conn: its generation) and thread it was made on.
-type codexPending struct {
-	model, effort, conn, thread string
-	clearEffort                 bool
-}
-
-func (n *Node) codexPendingTurn(id string, c *codexRemote, t remoteThread) (model, effort string) {
+func (n *Node) pendingCodexSettings(id string, c *codexRemote, t remoteThread, snapshot *codexPending) *codexPending {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	m, ok := n.modes[id]
-	if !ok || m.Codex == nil {
-		return "", ""
+	m := n.modes[id]
+	if snapshot != nil && m.Codex != snapshot {
+		return nil
 	}
-	if p := m.Codex; p.conn == c.generation && p.thread == t.id {
-		return p.model, p.effort
+	if m.Codex != nil && !m.Codex.BelongsTo(c.generation, t.id) {
+		m.Codex = nil
+		n.modes[id] = m
 	}
-	m.Codex = nil
-	n.modes[id] = m
-	return "", ""
-}
-
-func (n *Node) codexPendingModel(id string, c *codexRemote, t remoteThread) string {
-	model, _ := n.codexPendingTurn(id, c, t)
-	return model
-}
-
-// codexPendingEffort is the phone's choice still waiting for a turn/start on thread t of connection c; "" none. A
-// choice made on another connection or thread is stale and dropped here.
-func (n *Node) codexPendingEffort(id string, c *codexRemote, t remoteThread) string {
-	_, effort := n.codexPendingTurn(id, c, t)
-	return effort
+	return m.Codex
 }
 
 // setCodexPending keeps (p) or drops (nil) the phone's choice waiting for a turn/start.
@@ -193,35 +147,14 @@ func (n *Node) setCodexPending(id string, p *codexPending) {
 	n.modes[id] = m
 }
 
-func (n *Node) mergeCodexPending(id, conn, thread, model, effort string, clearEffort bool) {
+func (n *Node) mergeCodexPending(id, conn, thread string, change codex.ModelChange) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.modes == nil {
 		n.modes = map[string]sessionModes{}
 	}
 	m := n.modes[id]
-	var next codexPending
-	if m.Codex != nil && m.Codex.conn == conn && m.Codex.thread == thread {
-		next = *m.Codex
-	} else {
-		next = codexPending{conn: conn, thread: thread}
-	}
-	if model != "" {
-		next.model = model
-		next.clearEffort = false
-	}
-	if clearEffort {
-		next.effort = ""
-		next.clearEffort = true
-	} else if effort != "" {
-		next.effort = effort
-		next.clearEffort = false
-	}
-	if next.model == "" && next.effort == "" {
-		m.Codex = nil
-	} else {
-		m.Codex = &next
-	}
+	m.Codex = m.Codex.Merge(conn, thread, change, time.Now().UTC())
 	n.modes[id] = m
 }
 
@@ -230,7 +163,7 @@ func (n *Node) mergeCodexPending(id, conn, thread, model, effort string, clearEf
 func (n *Node) dropCodexPending(id, conn, thread string) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if m, ok := n.modes[id]; ok && m.Codex != nil && m.Codex.conn == conn && m.Codex.thread == thread {
+	if m, ok := n.modes[id]; ok && m.Codex.BelongsTo(conn, thread) {
 		m.Codex = nil
 		n.modes[id] = m
 	}
@@ -254,68 +187,77 @@ func (n *Node) codexEffortRow(id string, efforts *[]string, effort *string, m qu
 	}
 }
 
-// setCodexEffort sets a thread's effort from the phone (no permission mode: modes.go refuses one first).
-func (n *Node) setCodexEffort(ctx context.Context, id string, c *codexRemote, t remoteThread, effort string) error {
-	return n.setCodexSettings(ctx, id, c, t, "", effort)
-}
-
-// setCodexSettings sets a thread's model and/or effort on its app-server (with -32601 turn/start fallback).
-func (n *Node) setCodexSettings(ctx context.Context, id string, c *codexRemote, t remoteThread, model, effort string) error {
+// Serialize picks with the next turn/start on this connection, not with
+// approvals. Re-read after waiting: another pick may have changed the model.
+func (n *Node) setCodexSettings(ctx context.Context, id string, c *codexRemote, t remoteThread, model, mode, effort string) (queued bool, err error) {
 	model, effort = strings.TrimSpace(model), strings.TrimSpace(effort)
-	if model == "" && effort == "" {
-		return nil
+	if model == "" && mode == "" && effort == "" {
+		return false, nil
 	}
-	if model != "" && !proto.ValidModelID(model) {
-		return fmt.Errorf("invalid model %q", model)
+	if err := n.awaitStateLoaded(ctx); err != nil {
+		return false, err
 	}
-	metaRollout := n.metaOf(id)
-	curModel := n.codexModelNow(id, c, t, metaRollout.model)
-	targetModel := cmp.Or(model, curModel)
-
-	sendEffort := effort
-	clearEffort := false
-	if effort != "" {
-		if err := codexEffortRefusal(c.efforts(targetModel), effort); err != nil {
-			return err
-		}
-	} else if model != "" {
-		c.mu.Lock()
-		meta, known := c.models[model]
-		c.mu.Unlock()
-		if known {
-			if len(meta.levels) == 0 {
-				clearEffort = true
-			} else if curEffort := n.codexEffortNow(id, c, t, metaRollout.effort); curEffort != "" && !slices.Contains(meta.levels, curEffort) {
-				sendEffort = reconcileCodexEffort(meta)
-			}
-		}
+	release, err := c.settings.Enter(ctx, t.id)
+	if err != nil {
+		return false, err
 	}
-
-	params := map[string]any{"threadId": t.id}
-	if model != "" {
-		params["model"] = model
+	defer release()
+	owner, live, ok := n.codexEffortThreadCtx(ctx, id)
+	if !ok || owner != c || live.id != t.id {
+		return false, codexPermissionUnavailable(ctx)
 	}
-	if sendEffort != "" {
-		params["effort"] = sendEffort
+	t = live
+	if err := n.switchingRefusal(id); err != nil {
+		return false, err
 	}
-
+	meta := n.metaOf(id)
+	curModel := n.codexModelNow(id, c, t, meta.model)
+	curEffort := n.codexEffortNow(id, c, t, meta.effort)
+	change, err := codex.PlanChange(model, effort, curModel, curEffort, n.pendingCodexSettings(id, c, t, nil), func(target string) codex.ModelEfforts {
+		return c.startEffortModels(ctx)[target].metadata()
+	})
+	if err != nil {
+		return false, err
+	}
 	what := "思考强度"
 	if model != "" {
 		what = "模型"
 	}
 	call, cancel := context.WithTimeout(ctx, codexEffortTimeout)
-	err := c.wire.call(call, "thread/settings/update", params, nil)
-	cancel()
+	defer cancel()
+	if mode != "" {
+		if err := n.changeCodexPermission(call, id, c, t, mode, change); err != nil {
+			return false, err
+		}
+		if model != "" {
+			n.noteModel(id, model, curModel)
+		}
+		return false, nil
+	}
+	err = c.wire.call(call, "thread/settings/update", change.Params(t.id), nil)
 	var re *codexError
 	isCodex := errors.As(err, &re)
 	switch {
 	case err == nil:
 		n.setCodexPending(id, nil)
-		c.noteThreadSettings(t.id, model, sendEffort, sendEffort != "" || clearEffort)
+		confirmedModel, confirmedEffort, ok := change.Confirm(call, c.wire.call, t.id)
+		if !ok {
+			n.notifyCodex()
+			return false, codexSettingsUnknown(ctx)
+		}
+		c.noteThreadSettings(t.id, confirmedModel, confirmedEffort, true)
+		if model != "" {
+			n.noteModel(id, model, curModel)
+		}
 	case isCodex && re.Code == -32601:
+		c.mu.Lock()
+		c.settingsUnsupported = true
+		c.unmanaged = false
+		c.mu.Unlock()
 		// An app-server without the method: the phone's next turn/start on this thread carries the choice.
 		n.logf("codex %s: thread/settings/update: %v; settings go with the next message from the phone", id, err)
-		n.mergeCodexPending(id, c.generation, t.id, model, sendEffort, clearEffort)
+		n.mergeCodexPending(id, c.generation, t.id, change)
+		queued = true
 	default:
 		// Not set: an earlier choice still waiting is dropped too, so no later turn/start carries what the phone was
 		// just told did not take. What the thread runs with stays what the session shows (its next read).
@@ -324,24 +266,17 @@ func (n *Node) setCodexSettings(ctx context.Context, id string, c *codexRemote, 
 		n.notifyCodex()
 		switch {
 		case isCodex && re.Code == -32602:
-			return refusal("codex_refused", "Codex 没有接受这个"+what+"："+re.Message, nil)
+			return false, refusal("codex_refused", "Codex 没有接受这个"+what+"："+re.Message, nil)
 		case isCodex:
-			return refusal("codex_refused", what+"没有改成：Codex 回复「"+re.Message+"」", nil)
+			return false, refusal("codex_refused", what+"没有改成：Codex 回复「"+re.Message+"」", nil)
 		case errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
-			return fmt.Errorf("%s可能没有改成：Codex app-server 没有及时回应，会话里显示的是它现在的设置", what)
+			return false, fmt.Errorf("%s可能没有改成：Codex app-server 没有及时回应，会话里显示的是它现在的设置", what)
 		default:
-			return fmt.Errorf("%s没有改成：和这个会话的 Codex app-server 断开了，稍后再试", what)
+			return false, fmt.Errorf("%s没有改成：和这个会话的 Codex app-server 断开了，稍后再试", what)
 		}
 	}
 	n.notifyCodex()
-	return nil
-}
-
-// codexEffortRefusal is why effort is not a level a model taking levels can be set to (empty: it takes none), nil when
-// it is one. The app-server route and the terminal route (codex_terminal_modes.go) hold a pick to the same rule. The
-// rule lives in agentexec/codex so the standalone adapter tests cover it.
-func codexEffortRefusal(levels []string, effort string) error {
-	return codex.EffortRefusal(levels, effort)
+	return queued, nil
 }
 
 // codexEffortTimeout bounds thread/settings/update: a settings change answers at once, and the phone waits for it.
@@ -362,17 +297,7 @@ func (n *Node) codexTurnSettingsTaken(id string, c *codexRemote, thread, model, 
 	clearEffort := false
 	n.mu.Lock()
 	if m, ok := n.modes[id]; ok && m.Codex != nil {
-		if model != "" && m.Codex.model == model {
-			clearEffort = m.Codex.clearEffort
-			m.Codex.model = ""
-			m.Codex.clearEffort = false
-		}
-		if effort != "" && m.Codex.effort == effort {
-			m.Codex.effort = ""
-		}
-		if m.Codex.model == "" && m.Codex.effort == "" {
-			m.Codex = nil
-		}
+		m.Codex, clearEffort = m.Codex.Taken(c.generation, thread, model, effort)
 		n.modes[id] = m
 	}
 	n.mu.Unlock()
@@ -380,11 +305,6 @@ func (n *Node) codexTurnSettingsTaken(id string, c *codexRemote, thread, model, 
 		clearEffort = true
 	}
 	c.noteThreadSettings(thread, model, effort, effort != "" || clearEffort)
-}
-
-// codexEffortTaken: a turn/start carried the pending effort; the thread runs with it from now on.
-func (n *Node) codexEffortTaken(id string, c *codexRemote, thread, effort string) {
-	n.codexTurnSettingsTaken(id, c, thread, "", effort)
 }
 
 // noteThreadSettings records a thread's configured model and/or effort as this connection last learned them.
@@ -395,22 +315,8 @@ func (c *codexRemote) noteThreadSettings(thread, model, effort string, setEffort
 	if !ok {
 		return
 	}
-	changed := false
-	if model != "" && t.model != model {
-		t.model = model
-		changed = true
-	}
-	if setEffort && t.effort != effort {
-		t.effort = effort
-		changed = true
-	}
-	if changed {
+	if codex.Record(&t.model, &t.effort, model, effort, setEffort) {
 		t.revision++
 		c.threads[thread] = t
 	}
-}
-
-// noteEffort records a thread's configured effort as this connection last learned it.
-func (c *codexRemote) noteEffort(thread, effort string) {
-	c.noteThreadSettings(thread, "", effort, true)
 }

@@ -433,7 +433,7 @@ const (
 	// snapshotBudget: characters of rendered snapshot one message may carry (#3203). The block stays in the
 	// conversation, so its size is what every message adds to the context until the next compaction; the node sends
 	// only the sections that changed, but after a compaction or a restart it sends all of them again.
-	snapshotBudget = 6000
+	snapshotBudget = livesnapshot.DefaultSnapshotBudget
 )
 
 // takeSnapshot reads the sources and keeps the result for contextSnapshot; done is closed when it is in.

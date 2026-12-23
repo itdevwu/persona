@@ -12,7 +12,7 @@ struct RequestClientMetadataTests {
                 #expect(metadata.value == "\(platform.rawValue)-\(surface.rawValue)/1.2.3+4")
                 #expect(metadata.headers[RequestClientMetadata.headerName] == metadata.value)
                 #expect(metadata.headers[LegacyNames.clientHeader] == metadata.value)
-                #expect(metadata.headers[RequestClientMetadata.clientProtocolHeader] == "2")
+                #expect(metadata.headers[RequestClientMetadata.clientProtocolHeader] == "3")
                 #expect(metadata.headers[RequestClientMetadata.minHubProtocolHeader] == "1")
                 #expect(metadata.headers[RequestClientMetadata.appBuildHeader] == "4")
             }
@@ -20,7 +20,7 @@ struct RequestClientMetadataTests {
         #expect(RequestClientMetadata.minHubProtocol == 1)
         let noBuild = RequestClientMetadata(platform: .iOS, surface: .app, version: "1.2.3")
         #expect(noBuild.headers[RequestClientMetadata.appBuildHeader] == nil)
-        #expect(noBuild.headers[RequestClientMetadata.clientProtocolHeader] == "2")
+        #expect(noBuild.headers[RequestClientMetadata.clientProtocolHeader] == "3")
         #expect(noBuild.headers[RequestClientMetadata.minHubProtocolHeader] == "1")
     }
 
@@ -53,7 +53,7 @@ struct RequestClientMetadataTests {
         for (key, value) in preserved { #expect(request.value(forHTTPHeaderField: key) == value) }
         #expect(request.value(forHTTPHeaderField: RequestClientMetadata.headerName) == metadata.value)
         #expect(request.value(forHTTPHeaderField: LegacyNames.clientHeader) == metadata.value)
-        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(request.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "3")
         #expect(request.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
         #expect(request.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "42")
     }
@@ -67,7 +67,7 @@ struct RequestClientMetadataTests {
         let request = try #require(hub.sent("GET", "/api/v1/todos").first)
         #expect(request.headers[RequestClientMetadata.headerName] == "ios-intent/1.2+9")
         #expect(request.headers[LegacyNames.clientHeader] == "ios-intent/1.2+9")
-        #expect(request.headers[RequestClientMetadata.clientProtocolHeader] == "2")
+        #expect(request.headers[RequestClientMetadata.clientProtocolHeader] == "3")
         #expect(request.headers[RequestClientMetadata.minHubProtocolHeader] == "1")
         #expect(request.headers[RequestClientMetadata.appBuildHeader] == "9")
     }
@@ -95,7 +95,7 @@ struct RequestClientMetadataTests {
         client.authorize(&overrideReq)
         #expect(overrideReq.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.2")
         #expect(overrideReq.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == nil)
-        #expect(overrideReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(overrideReq.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "3")
         #expect(overrideReq.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
 
         // Pre-stamped protocol headers are preserved by default authorize(_:).

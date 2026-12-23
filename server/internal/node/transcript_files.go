@@ -133,6 +133,7 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	}
 	n.mu.Lock()
 	_, claiming := n.codexClaims[id]
+	probeList := n.sessionProbeList
 	n.mu.Unlock()
 	share := n.switches()
 	share.mu.Lock()
@@ -140,6 +141,9 @@ func (n *Node) stopInventoryClear(ctx context.Context, id string, archived bool)
 	share.mu.Unlock()
 	probe, err := n.sessionsExists(ctx, devicewire.SessionsExistsParams{SessionID: wireids.SessionID(id)})
 	if err != nil {
+		if sessionexec.InventoryContains(probeList, id) {
+			return false
+		}
 		return ctx.Err() == nil && archived && !claiming && !resuming
 	}
 	return !claiming && !resuming && !probe.Exists

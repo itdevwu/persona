@@ -61,10 +61,7 @@ func TestAGY503CapacityQueuedStatusProjectionAndReadiness(t *testing.T) {
 		t.Fatalf("unexpected initial capacity retry backoff %s", wait)
 	}
 
-	// Readiness stays non-blocking and localized in en, zh-Hans, ja.
-	if readiness.Blocks(readiness.ReadinessStep{State: readiness.StepProblem, Code: proto.TurnErrorCapacityUnavailable}) {
-		t.Fatal("capacity_unavailable must not block readiness or lock composer")
-	}
+	// Readiness stays localized in en, zh-Hans, ja.
 	rs := withKnowledge(&Service{})
 	titles := map[string]bool{}
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {

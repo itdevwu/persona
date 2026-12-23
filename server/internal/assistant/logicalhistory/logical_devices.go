@@ -15,9 +15,11 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/deeplink"
 	"github.com/nwverse/persona/server/internal/devices"
 	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/identity"
@@ -201,6 +203,38 @@ func (c *Component) PhysicalDevices() ports.Devices {
 		return d.Devices
 	}
 	return c.w.DeviceLayer()
+}
+
+// RootMachine is the id c is registered under when machine names the same computer (conversationhistory.RootMachine).
+func (c *Component) RootMachine(root *db.LogicalConversation, machine, session string) string {
+	return conversationhistory.RootMachine(c.PhysicalDevices(), root, machine, session)
+}
+
+// SessionRoot maps a physical segment on machines to its public root; ordinary or unreadable ids stay as-is.
+func (c *Component) SessionRoot(machines []string, session string) string {
+	d := c.PhysicalDevices()
+	aliases := func(machine string) []string { return conversationhistory.PhysicalAliases(d, machine) }
+	same := func(a, b string) bool { return conversationhistory.SamePhysicalMachine(d, a, b) }
+	if _, index, err := c.ReadLogicalIndex(false); err == nil {
+		root, err := conversationhistory.ResolveLogicalRoot(conversationhistory.IndexLookup(index, aliases), same, machines, session)
+		if err == nil && root != nil {
+			return root.SessionID
+		}
+	}
+	return session
+}
+
+// LinkMachine is the id a link names machine by: the computer's current one. Opening either id reaches the conversation.
+func (c *Component) LinkMachine(machine string) string {
+	if d := c.PhysicalDevices(); d != nil {
+		return d.Canonical(machine)
+	}
+	return machine
+}
+
+// ConversationLink is manager's link to a conversation, by its computer's current id.
+func (c *Component) ConversationLink(session, machine, manager string) string {
+	return deeplink.ConversationOf(session, c.LinkMachine(machine), manager)
 }
 
 func (d *logicalDevices) Has(machine string) bool {
@@ -628,7 +662,7 @@ func (d *logicalDevices) Follow(ctx context.Context, machine, session string, on
 	if c.Deleted {
 		return db.ErrConversationDeleted
 	}
-	if c.MachineID != machine || c.SessionID != session {
+	if conversationhistory.RootMachine(d.Devices, c, machine, session) != c.MachineID || c.SessionID != session {
 		return d.s.host.Refusal(ctx, "private_segment")
 	}
 	a, ok := c.Active()
@@ -719,6 +753,68 @@ func IsMissingTranscriptErr(err error) bool {
 	}
 	code, coded := supervisequeue.ErrorCode(err)
 	return coded && code == codeSessionNotFound
+}
+
+// IdleSwitchTarget reports whether the target can be configured before its first input. The switch stays
+// open for first-turn rollback unless the owner explicitly chooses another target.
+func (s *Component) IdleSwitchTarget(ctx context.Context, c *db.LogicalConversation, book *convswitch.Component) bool {
+	active, ok := c.Active()
+	op := c.Switch
+	if !ok || op == nil || op.Phase != "active" || op.ExpectedEpoch+1 != c.Epoch || op.TargetSegment != active.ID ||
+		ClearIntent(op) != nil || !s.IsZeroTurnPreparedSegment(ctx, c, active) {
+		return false
+	}
+	// A batch owns its own settlement. In particular a usage-limit fallback
+	// must wait for the first real input, even on a pristine target.
+	state, _, err := book.Load(ctx)
+	if err != nil {
+		return false
+	}
+	for _, batch := range state.Batches {
+		for _, item := range batch.Items {
+			if item.Machine == c.MachineID && item.ConversationID == c.SessionID && item.OperationID == op.OperationID {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// CheckSwitchControl runs on the conversation read under the execution lease.
+// An idle mode change keeps the first-turn receipt and rollback path intact.
+func (s *Component) CheckSwitchControl(ctx context.Context, c *db.LogicalConversation, method string, book *convswitch.Component, busy func(string, string, proto.Session) bool) error {
+	switch method {
+	case "session.switch", "session.resume", assistantwire.DeviceAssistantWarm:
+		if c.Switch != nil {
+			return s.host.Refusal(ctx, "busy")
+		}
+	case "session.modes":
+		if c.Switch == nil {
+			return nil
+		}
+		row, known := s.host.Session(ctx, c.MachineID, c.SessionID)
+		queue, ok := s.host.Store().(LogicalSwitchStore)
+		if !ok || !known || busy(c.MachineID, c.SessionID, row) || !s.IdleSwitchTarget(ctx, c, book) {
+			return s.host.Refusal(ctx, "busy")
+		}
+		if pending, err := queue.ConversationInputPending(ctx, c.MachineID, c.SessionID); err != nil {
+			return err
+		} else if pending {
+			return s.host.Refusal(ctx, "busy")
+		}
+	case assistantwire.DeviceSessionRewind:
+		if c.Switch != nil && c.Switch.Phase != "active" {
+			return &rpc.Error{Code: "rewind_busy", Message: "Wait for the conversation switch to finish before rewinding."}
+		}
+		if queue, ok := s.host.Store().(LogicalSwitchStore); ok {
+			if pending, err := queue.ConversationInputPending(ctx, c.MachineID, c.SessionID); err != nil {
+				return err
+			} else if pending {
+				return &rpc.Error{Code: "rewind_busy", Message: "Wait for queued messages before rewinding."}
+			}
+		}
+	}
+	return nil
 }
 
 // Empty runtime generations are not model turns. Recovery needs explicit

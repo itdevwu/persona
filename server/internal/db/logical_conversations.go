@@ -46,6 +46,9 @@ func rowLockedOr(err error) error {
 }
 
 type ConversationSwitch struct {
+	// ReplaceIdleOperation is an admission precondition for an explicit second switch.
+	// It never comes from the wire or becomes part of the durable request.
+	ReplaceIdleOperation string `json:"-"`
 	// ExpectedPickRevision is set only on admission of a conditional return.
 	ExpectedPickRevision *int64          `json:"-"`
 	OperationID          string          `json:"operation_id"`
@@ -574,11 +577,12 @@ func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session strin
 		if err := requireNoLiveExecutionLease(ctx, tx, machine, session); err != nil {
 			return err
 		}
-		var unfinished bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND phase IN ('preparing','prepared','active','in_doubt'))`, machine, session).Scan(&unfinished); err != nil {
+		var unfinished string
+		if err = tx.QueryRow(ctx, `SELECT coalesce((SELECT operation_id FROM conversation_switches
+			WHERE logical_machine=$1 AND logical_session=$2 AND phase IN ('preparing','prepared','active','in_doubt')),'')`, machine, session).Scan(&unfinished); err != nil {
 			return err
 		}
-		if unfinished {
+		if unfinished != op.ReplaceIdleOperation {
 			return ErrConversationSwitchBusy
 		}
 		var pending bool
@@ -600,6 +604,29 @@ func (d *DB) BeginConversationSwitch(ctx context.Context, machine, session strin
 		}
 		if err := checkPickRevision(ctx, tx, machine, session, op.ExpectedPickRevision); err != nil {
 			return err
+		}
+		if unfinished != "" {
+			// The old receipt, its unconsumed handoff and the new operation move together.
+			// An input queued since the manager inspected the target wins this race.
+			var eligible bool
+			err := tx.QueryRow(ctx, `SELECT EXISTS(
+				SELECT 1 FROM conversation_switches w JOIN conversation_segments s ON s.id=w.target_segment
+				WHERE w.logical_machine=$1 AND w.logical_session=$2 AND w.operation_id=$3 AND w.phase='active'
+				AND w.expected_epoch=$4 AND s.id=$5 AND NOT s.dispatched)`,
+				machine, session, op.ReplaceIdleOperation, epoch-1, active).Scan(&eligible)
+			if err != nil {
+				return err
+			}
+			if !eligible {
+				return ErrConversationSwitchBusy
+			}
+			accepted, err := acceptIdleSwitchTx(ctx, tx, machine, session, op.ReplaceIdleOperation)
+			if err != nil {
+				return err
+			}
+			if !accepted {
+				return ErrConversationSwitchBusy
+			}
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO conversation_switches(logical_machine,logical_session,operation_id,expected_epoch,source_segment,request,phase,expected_pick_revision)
 		 VALUES($1,$2,$3,$4,$5,$6,'preparing',$7)`, machine, session, op.OperationID, op.ExpectedEpoch, active, []byte(op.Request), op.ExpectedPickRevision)
@@ -797,18 +824,22 @@ func (d *DB) AcceptIdleConversationSwitch(ctx context.Context, machine, session,
 		if phase != "active" || recordedExpected != expectedEpoch || epoch != expectedEpoch+1 {
 			return ErrConversationEpoch
 		}
-		pending, err := conversationInputPending(ctx, tx, machine, session)
-		if err != nil || pending {
-			return err
-		}
-		// No input carried the handoff: it stays for the conversation's next one (ConversationPendingHandoff, #14488).
-		if err := resolveConversationSwitch(ctx, tx, machine, session, operation, "accepted", "", switchSettlement{keepHandoff: true}); err != nil {
-			return err
-		}
-		accepted = true
-		return nil
+		var settleErr error
+		accepted, settleErr = acceptIdleSwitchTx(ctx, tx, machine, session, operation)
+		return settleErr
 	})
 	return accepted, err
+}
+
+// The caller holds the conversation lock and verified the activated operation and epoch.
+func acceptIdleSwitchTx(ctx context.Context, tx pgx.Tx, machine, session, operation string) (bool, error) {
+	pending, err := conversationInputPending(ctx, tx, machine, session)
+	if err != nil || pending {
+		return false, err
+	}
+	// No input carried the handoff: it stays for the conversation's next one (ConversationPendingHandoff, #14488).
+	err = resolveConversationSwitch(ctx, tx, machine, session, operation, "accepted", "", switchSettlement{keepHandoff: true})
+	return err == nil, err
 }
 
 // ResolveConversationSwitch is a forward-only outcome. The source is marked for

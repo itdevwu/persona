@@ -48,7 +48,7 @@ class HubConnectionLivenessTest {
     @Test fun helloSendsProtocolVersionsAsNumbers() = runBlocking {
         Fixture(appPing = true).use { fixture ->
             val hello = fixture.start().sent.first { it["type"] == JsonPrimitive("client_hello") }
-            assertEquals(JsonPrimitive(2), hello["client_protocol"])
+            assertEquals(JsonPrimitive(3), hello["client_protocol"])
             assertEquals(JsonPrimitive(1), hello["min_hub_protocol"])
         }
     }

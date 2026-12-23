@@ -125,6 +125,8 @@ func TestCompactCallsAndAdvancedRoutes(t *testing.T) {
 		{`{"cron":"*/5 * * * *","stall_policy":"keep_waiting","new_conversation":true}`, true, false},
 		{`{"every":"1h","id":"routine"}`, false, true},
 		{`{"at":"1h","run_if":null}`, false, true},
+		{`{"at":"1h","execution_machine_id":"remote"}`, false, true},
+		{`{"id":"job","execution_machine_id":""}`, false, false},
 		{`{"at":"1h","ack_alert":"failure:1893556800"}`, false, true},
 		{`{"at":"1h","ack_note":"resolved"}`, false, true},
 	} {

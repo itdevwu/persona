@@ -16,6 +16,7 @@
   "busy": "此扩展的并发存储请求过多，请稍后重试。",
   "permission_queues": "也可在这些键下使用有界持久化队列。",
   "permission_blobs": "也可在这些键下保存有界二进制数据。",
+  "permission_records": "仅在这些精确匹配的集合中保存和查询结构化记录：{collections}。",
   "permission_title": "保存声明的扩展业务数据",
   "permission_detail": "仅限声明的键或模式：{keys}。存储按安装实例隔离并设有配额；不能访问文件、SQL、凭据或更多网络地址。"
 }

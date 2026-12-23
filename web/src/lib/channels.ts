@@ -63,6 +63,9 @@ export interface Channel {
   error?: string;
   account?: { id?: string; name: string };
   description?: string;
+  owner_reply?: boolean;
+  default_purpose?: string;
+  send_tools?: string[];
   capabilities: ChannelCapabilities;
   target?: ChannelTarget;
   /** Group/topic routing mode when integrations_v2 is enabled; omitted on older hubs. */

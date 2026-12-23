@@ -151,6 +151,52 @@ func checkShortcut(s ShortcutItem) error {
 			return fmt.Errorf("shortcut %s: param %s: only a choice has choices", s.ID, p.Name)
 		}
 	}
+	if q := s.Quick; q != nil {
+		if s.UI != "" || len(s.Params) > 0 {
+			return fmt.Errorf("shortcut %s: a quick action has no page or legacy params", s.ID)
+		}
+		if !slices.Contains(wire.QuickInputKinds, q.InputKind) {
+			return fmt.Errorf("shortcut %s: quick input_kind is one of %s", s.ID, strings.Join(wire.QuickInputKinds, ", "))
+		}
+		if q.Audience != wire.QuickAudienceFull && q.Audience != wire.QuickAudienceAnswer {
+			return fmt.Errorf("shortcut %s: quick audience is full or answer", s.ID)
+		}
+		if len(q.Sources) == 0 || len(q.Sources) > 3 {
+			return fmt.Errorf("shortcut %s: quick sources list 1 to 3 entries", s.ID)
+		}
+		seenSources := map[string]bool{}
+		for _, source := range q.Sources {
+			if !slices.Contains(wire.QuickSources, source) || seenSources[source] {
+				return fmt.Errorf("shortcut %s: quick source %q is unknown or repeated", s.ID, source)
+			}
+			seenSources[source] = true
+		}
+		if q.Min != nil && (*q.Min < -1_000_000_000 || *q.Min > 1_000_000_000) ||
+			q.Max != nil && (*q.Max < -1_000_000_000 || *q.Max > 1_000_000_000) ||
+			q.Min != nil && q.Max != nil && *q.Min > *q.Max {
+			return fmt.Errorf("shortcut %s: quick integer bounds are ordered and within ±1000000000", s.ID)
+		}
+		switch q.InputKind {
+		case wire.QuickInputKindInteger:
+			if q.MaxTextBytes != 0 {
+				return fmt.Errorf("shortcut %s: max_text_bytes belongs to text input", s.ID)
+			}
+		case wire.QuickInputKindText:
+			if q.MaxTextBytes < 1 || q.MaxTextBytes > 8192 {
+				return fmt.Errorf("shortcut %s: text input needs max_text_bytes from 1 to 8192", s.ID)
+			}
+			if q.Min != nil || q.Max != nil {
+				return fmt.Errorf("shortcut %s: integer bounds belong to integer input", s.ID)
+			}
+		default:
+			if q.Min != nil || q.Max != nil || q.MaxTextBytes != 0 {
+				return fmt.Errorf("shortcut %s: input bounds do not belong to %s", s.ID, q.InputKind)
+			}
+		}
+		if q.RequiresOccurrence && !seenSources[wire.QuickSourceNotification] {
+			return fmt.Errorf("shortcut %s: requires_occurrence needs the notification source", s.ID)
+		}
+	}
 	return nil
 }
 

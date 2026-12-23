@@ -176,7 +176,7 @@ def files_changed(before, after):
 
 def hub_headers(token):
     return {"Authorization": f"Bearer {token}", "X-Persona-Client": "core-smoke/1",
-            "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1"} if token else {}
+            "X-Persona-Client-Protocol": "3", "X-Persona-Min-Hub-Protocol": "1"} if token else {}
 
 
 def http_raw(url, token=None):

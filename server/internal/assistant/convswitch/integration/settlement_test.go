@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -20,6 +21,7 @@ import (
 	"github.com/nwverse/persona/server/internal/db/dbtest"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testhome"
 )
 
@@ -172,5 +174,92 @@ func TestLogicalSwitchReceiptOnReplay(t *testing.T) {
 	check(http.MethodGet, path+"/op?machine_id=server", "", `{"operation_id":"op","phase":"preparing","expected_epoch":1,"error":"","blocked_input":null}`)
 	if ops := store.startedSwitches(); len(ops) != 1 {
 		t.Fatalf("replay started another operation: %+v", ops)
+	}
+}
+
+func TestIdleActivatedConversation(t *testing.T) {
+	const machine, id, op = "server", "chat", "rotate"
+	const first = `{"operation_id":"rotate","expected_epoch":1,"machine_id":"server","carry":"reference"}`
+	const next = `{"operation_id":"next","source_machine_id":"server","expected_epoch":2,"machine_id":"server","launcher":"claude"}`
+	for _, scenario := range []string{"switch again", "change permission", "queued input", "first-turn fallback", "working target"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			d, _, _ := pooltest.OpenObserved(t, pooltest.Migrated(t, db.ManagerSet, true))
+			must := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			hub := newHandoffTestHub()
+			row := proto.Session{MachineID: machine, SessionID: id, Assistant: true, Agent: "codex", Launcher: "codex", Status: proto.StatusIdle}
+			hub.sessions[[2]string{machine, id}] = row
+			svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return d }, Modules: []modapi.Module{}})
+			post := func(path, body string, status int) {
+				t.Helper()
+				w := httptest.NewRecorder()
+				svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations/chat/"+path, strings.NewReader(body)))
+				if w.Code != status {
+					t.Fatalf("%s: HTTP %d %s, want %d", path, w.Code, w.Body, status)
+				}
+			}
+			post("new-segment", first, http.StatusOK)
+			target := logwire.Segment{ID: "second", MachineID: machine, SessionID: "target", Engine: "codex", Launcher: "codex", PermissionMode: "default"}
+			must(d.PutConversationHandoff(ctx, machine, id, op, json.RawMessage(`{"summary":"earlier handoff"}`)))
+			must(d.PrepareConversationSegment(ctx, machine, id, op, target, db.SegmentRoute{}, 2))
+			must(d.ActivateConversationSegment(ctx, machine, id, op, 1))
+			// Reading the target can materialize an empty generation before the first message.
+			must(d.PutSetting(ctx, "node_model.server.target", map[string]bool{"awaiting_first_message": true}))
+			must(d.PutConversationPage(ctx, db.ConversationPage{MachineID: machine, SessionID: "target", History: "empty-generation", Revision: 1, Tail: true}))
+			must(d.ObserveConversationSource(ctx, machine, "target", "empty-generation"))
+			switch scenario {
+			case "queued input":
+				must(d.EnqueueConversationInput(ctx, machine, id, "input", 2, json.RawMessage(`{"text":"hello"}`)))
+			case "first-turn fallback":
+				item := convswitch.ConversationSwitchItem{Machine: machine, ConversationID: id, OperationID: op, Outcome: convswitch.Switching}
+				batch := convswitch.ConversationSwitchBatch{ID: "fallback", FirstTurn: true, Items: []convswitch.ConversationSwitchItem{item}}
+				must(d.PutSetting(ctx, convswitch.SwitchesKey, convswitch.ConversationSwitchState{Batches: []convswitch.ConversationSwitchBatch{batch}}))
+			case "working target":
+				row.Status = proto.StatusWorking
+				hub.sessions[[2]string{machine, id}] = row
+			}
+			if scenario == "switch again" {
+				for range 2 { // Replay after a lost HTTP response.
+					post("switch", next, http.StatusOK)
+				}
+				c, err := d.LogicalConversation(ctx, machine, id)
+				must(err)
+				if c.Switch == nil || c.Switch.OperationID != "next" || c.Switch.SourceSegment != target.ID {
+					t.Fatalf("next switch: %+v", c)
+				}
+				handoff, err := d.ConversationPendingHandoff(ctx, machine, id, target.ID)
+				must(err)
+				if !strings.Contains(string(handoff), "earlier handoff") {
+					t.Fatalf("lost the unused target's handoff: %s", handoff)
+				}
+				return
+			}
+			err := svc.Call(ctx, machine, "session.modes", map[string]any{"session_id": id, "permission_mode": "plan"}, nil)
+			if scenario != "change permission" {
+				var refused *rpc.Error
+				if !errors.As(err, &refused) || refused.Code != assistantwire.CodeConversationBusy {
+					t.Fatalf("mode change: %v", err)
+				}
+				post("switch", next, http.StatusConflict)
+				return
+			}
+			must(err)
+			c, err := d.LogicalConversation(ctx, machine, id)
+			must(err)
+			if a, ok := c.Active(); !ok || a.PermissionMode != "plan" || c.Switch == nil || c.Switch.Phase != "active" || c.Epoch != 2 {
+				t.Fatalf("mode change lost the first-turn rollback: %+v", c)
+			}
+			must(d.ResolveConversationSwitch(ctx, machine, id, op, "rejected", "first input refused"))
+			c, err = d.LogicalConversation(ctx, machine, id)
+			must(err)
+			if a, ok := c.Active(); !ok || a.SessionID != id || a.PermissionMode == "plan" || c.Epoch != 3 {
+				t.Fatalf("permission change leaked to the source: %+v", c)
+			}
+		})
 	}
 }

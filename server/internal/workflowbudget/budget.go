@@ -32,6 +32,8 @@ const (
 	maxPolicySmallInt        = 1_000_000
 	maxDigestPending         = 256
 	maxChargedChildren       = 4096
+	maxShadowWarnEntries     = 1024
+	shadowWarnCooldown       = 10 * time.Minute
 )
 
 type (
@@ -454,6 +456,18 @@ type breakerCacheEntry struct {
 	revision int64
 }
 
+type shadowWarnKey struct {
+	workflow  assistantwire.WorkflowID
+	dimension Dimension
+}
+
+type shadowWarnEntry struct {
+	lastEmitted time.Time
+	lastTouched time.Time
+	suppressed  uint64
+	emitted     bool
+}
+
 type Controller struct {
 	mu              sync.Mutex
 	store           Store
@@ -467,6 +481,7 @@ type Controller struct {
 	breakers        map[assistantwire.WorkflowID]breakerCacheEntry
 	clearedRev      map[assistantwire.WorkflowID]int64
 	chargedChildren map[string]struct{}
+	shadowWarnings  map[shadowWarnKey]shadowWarnEntry
 }
 
 func NewController(store Store, opts ...Option) *Controller {
@@ -476,6 +491,7 @@ func NewController(store Store, opts ...Option) *Controller {
 		breakers:        map[assistantwire.WorkflowID]breakerCacheEntry{},
 		clearedRev:      map[assistantwire.WorkflowID]int64{},
 		chargedChildren: map[string]struct{}{},
+		shadowWarnings:  map[shadowWarnKey]shadowWarnEntry{},
 	}
 	for _, o := range opts {
 		if o != nil {
@@ -668,6 +684,59 @@ func (c *Controller) putBreakerLocked(wf assistantwire.WorkflowID, entry breaker
 	}
 }
 
+func (c *Controller) logShadowBreach(workflow assistantwire.WorkflowID, dim Dimension) {
+	if c == nil {
+		return
+	}
+	now := time.Now().UTC()
+	if c.clock != nil {
+		now = c.clock().UTC()
+	}
+
+	c.mu.Lock()
+	logger := c.log
+	if logger == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.shadowWarnings == nil {
+		c.shadowWarnings = make(map[shadowWarnKey]shadowWarnEntry)
+	}
+	key := shadowWarnKey{workflow: workflow, dimension: dim}
+	entry, exists := c.shadowWarnings[key]
+	if exists && entry.emitted && now.Sub(entry.lastEmitted) < shadowWarnCooldown {
+		entry.suppressed++
+		entry.lastTouched = now
+		c.shadowWarnings[key] = entry
+		c.mu.Unlock()
+		return
+	}
+	if !exists && len(c.shadowWarnings) >= maxShadowWarnEntries {
+		var oldestKey shadowWarnKey
+		var oldest shadowWarnEntry
+		var haveOldest bool
+		for candidate, candidateEntry := range c.shadowWarnings {
+			if !haveOldest || candidateEntry.lastTouched.Before(oldest.lastTouched) ||
+				(candidateEntry.lastTouched.Equal(oldest.lastTouched) && (candidate.workflow < oldestKey.workflow ||
+					(candidate.workflow == oldestKey.workflow && candidate.dimension.String() < oldestKey.dimension.String()))) {
+				oldestKey, oldest, haveOldest = candidate, candidateEntry, true
+			}
+		}
+		if haveOldest {
+			delete(c.shadowWarnings, oldestKey)
+		}
+	}
+	suppressed := entry.suppressed
+	c.shadowWarnings[key] = shadowWarnEntry{lastEmitted: now, lastTouched: now, emitted: true}
+	c.mu.Unlock()
+
+	attrs := []any{"workflow_id", workflow, "dimension", dim.String()}
+	if suppressed > 0 {
+		attrs = append(attrs, "suppressed", suppressed)
+	}
+	logger.Warn("workflow budget shadow breach", attrs...)
+}
+
 func (c *Controller) afterMutation(mode Mode, s assistantwire.WorkflowBudgetSnapshot, dim Dimension, shadowBreached, justPaused bool) {
 	if s.WorkflowID != "" {
 		c.mu.Lock()
@@ -685,8 +754,8 @@ func (c *Controller) afterMutation(mode Mode, s assistantwire.WorkflowBudgetSnap
 		}
 		c.mu.Unlock()
 	}
-	if shadowBreached && c.log != nil {
-		c.log.Warn("workflow budget shadow breach", "workflow_id", s.WorkflowID, "dimension", dim.String())
+	if shadowBreached {
+		c.logShadowBreach(s.WorkflowID, dim)
 	}
 	if justPaused {
 		c.digest.Record(mode, NewDigestEntry(s.WorkflowID, dim, s.PausedReason, cmp.Or(s.PausedAt, c.clock().UTC())))

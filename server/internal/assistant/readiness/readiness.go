@@ -319,7 +319,7 @@ func (c *Component) RoutesOn(r platform.Routes) {
 		// The hub can apply a connection report before the local callback clears the cache.
 		apierr.WriteJSON(w, c.Assess(r.Context(), probe, WaitGet))
 	})
-	c.host.Handle("POST /api/v1/assistant/readiness/dismiss", func(w http.ResponseWriter, r *http.Request) {
+	r.Handle("POST /api/v1/assistant/readiness/dismiss", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Dismissed *bool `json:"dismissed"`
 		}

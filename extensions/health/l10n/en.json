@@ -3,5 +3,14 @@
   "description": "A home for health intake, strength training, archived records and authorized phone sync.",
   "ui": {
     "home": "Health"
+  },
+  "shortcuts": {
+    "water_today": {"title": "Today's water", "description": "A safe summary of today's water progress."},
+    "water_drink": {"title": "Log a glass of water", "description": "Log the cup amount currently set in Health."},
+    "water_amount": {"title": "Log water amount", "description": "Log an explicit amount from 1 to 3000 millilitres."},
+    "health_tell": {"title": "Tell Health", "description": "Send a sentence to your Health inbox and receive a received receipt."},
+    "reminder_drink": {"title": "Drink a glass"},
+    "reminder_log": {"title": "Log water"},
+    "reminder_snooze": {"title": "Remind me later"}
   }
 }

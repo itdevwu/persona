@@ -80,9 +80,8 @@ type devicesState struct {
 	up        map[string]chan struct{}
 	upOpen    map[string]bool
 	warmUntil time.Time
-	// conns counts owner's connections (devicesConnected): the end of one forgets its up state only when no newer one
-	// came meanwhile (upGone).
-	conns map[string]uint64
+	// The last accepted bus epoch survives disconnect until the next manager takes over.
+	conns map[string]int64
 	// fresh: the manager's connection is new (by manager); at its first report the hub asks it to watch what the
 	// apps watch.
 	fresh map[string]bool
@@ -118,7 +117,9 @@ func init() {
 			h.logf("bus: [%s] %s: %v", c.ident.ID, devicewire.EventState, err)
 			return
 		}
-		h.applyDeviceStatesFrom(c.managerID(), st)
+		if h.busCurrent(c) {
+			h.applyDeviceReport(c.managerID(), c.busEpoch.Load(), st)
+		}
 	})
 	handleBusEvent(devicewire.EventNode, func(h *Hub, c *busConn, params json.RawMessage) {
 		var ev devicewire.NodeEvent

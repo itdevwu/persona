@@ -72,6 +72,14 @@ func sessionIDs(m map[string]proto.Session) []string {
 	return out
 }
 
+// Install a synthetic inventory before broadcasting it, as a manager report does.
+func (h *Hub) broadcastTestSessions(m *Machine, rows []proto.Session) {
+	m.mu.Lock()
+	m.sessions = rows
+	m.mu.Unlock()
+	h.broadcastSessions(m, rows)
+}
+
 func TestSessionsDelta(t *testing.T) {
 	h := newTestHub(t)
 	m := newMachine(h, MachineConfig{ID: "box", Name: "Box", Kind: "local"})
@@ -83,7 +91,7 @@ func TestSessionsDelta(t *testing.T) {
 	old := &client{out: make(chan []byte, 64), subs: map[[2]string]bool{}, role: roleFull}
 	app := &client{out: make(chan []byte, 64), subs: map[[2]string]bool{}, role: roleFull, delta: true, have: map[string]map[string][]byte{}}
 	addTestClient(h, old, app)
-	broadcast := func() { h.broadcastSessions(m, h.decorated(m)) }
+	broadcast := func() { h.broadcastSessions(m, m.keptSessions()) }
 
 	// Connected: the whole list, without the Codex history.
 	h.snapshotSessions(app, m)
@@ -155,7 +163,7 @@ func TestSessionsFullListOnlyForOlderApps(t *testing.T) {
 	addTestClient(h, app)
 	h.snapshotSessions(app, m)
 	drainPushed(app)
-	broadcast := func() { h.broadcastSessions(m, h.decorated(m)) }
+	broadcast := func() { h.broadcastSessions(m, m.keptSessions()) }
 	fired := func() bool {
 		select {
 		case <-h.live.signal:
@@ -277,7 +285,7 @@ func TestSessionsDeltaOverTheSocket(t *testing.T) {
 	changed := h.decorated(m)
 	requireThat(t, p.Sessions[0].Manager == changed[0].Manager && len(changed[0].BackgroundEnded()) == 1, "bad manager or lost outcome")
 	changed[0].LastText = "b"
-	h.broadcastSessions(m, changed)
+	h.broadcastTestSessions(m, changed)
 	if p := next(newer, "sessions_delta"); len(p.Upsert) != 1 || p.Upsert[0].LastText != "b" {
 		t.Fatalf("delta %+v", p)
 	}
@@ -562,5 +570,37 @@ func TestEligibilityAttentionPerReader(t *testing.T) {
 		if !strings.Contains(rec.Body.String(), i18n.T(i18n.Ja, key)) {
 			t.Fatalf("reader %s: %s", query, rec.Body)
 		}
+	}
+}
+
+func TestStaleSessionBroadcastAfterDeletion(t *testing.T) {
+	h := newTestHub(t)
+	m := newMachine(h, MachineConfig{ID: "box"})
+	registerMachine(h, m)
+	m.sessions = []proto.Session{{SessionID: "chat", MachineID: m.cfg.ID, Assistant: true, LastText: "private"}}
+	full, delta := appClient(h), appClient(h)
+	delta.delta, delta.have = true, map[string]map[string][]byte{}
+	index := h.sessionListIndex()
+	h.broadcastSessions(m, m.keptSessions())
+	read, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		stale := m.keptSessions()
+		close(read)
+		<-release
+		h.broadcastSessions(m, stale)
+		close(done)
+	}()
+	<-read
+	applyDeletionReply(t, h, m.cfg.ID, "chat")
+	revision := index.Revision()
+	close(release)
+	<-done
+	for _, c := range []*client{full, delta} {
+		if _, ok := applyPushed(map[string]proto.Session{}, drainPushed(c))["chat"]; ok {
+			t.Errorf("deleted conversation returned on socket (delta=%v)", c.delta)
+		}
+	}
+	if len(h.sessionsSent[m.cfg.ID]) != 0 || index.Revision() != revision {
+		t.Error("the late list replaced the deletion in the broadcast cache or paginated index")
 	}
 }

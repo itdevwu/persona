@@ -1565,17 +1565,17 @@ freezes and the rolling-upgrade gates — is recorded in
   cards, and what supervision costs per accepted task, two files moved with the same codemod
   (`server/scripts/assistant_extract/availability.map` has the replay command). Its state (the conversations an input
   was noted for, the inputs, the owner's messages still without a reply and the ids of those seen sent) is the
-  component's; the root reaches it through `s.availability()` (`availability_wire.go`, with its `Host`), which makes
-  it on first use like `s.schedule()`. What the metrics read of the rest of the root stays there behind the `Host`:
-  the acceptance book's answered task cards, the open to-dos, the conversations with system messages waiting, the
-  window's work events and the machine a conversation runs on. The rounds the manager saw stay in the root too
-  (`availBook`, `availRound`), with the four methods the component reaches them through, because
-  `supervise_background_test.go` seeds a round through the `Service` and reads its source back and #19908's lane owns
-  that file; the same reason keeps five one-line forwarders in `availability_wire.go` (`availStartedBy` and the
-  constants `roundEvent`, `roundOther`, `askByOwner`, `taskReviewedEvent`) and the answered task cards' shim
-  `acceptedAsk` / `availabilityAsks` (`supervise_withdraw_needs_user_test.go` reads the cards by those names). All of
-  them go once those files can name the component, and with them the two comments there that still give the old paths
-  (`supervise_background.go`, `supervise_review.go`). The root's integration tests of the metrics stay in the root
+  component's; the root reaches it through `s.availability()`, which makes it on first use like `s.schedule()`.
+  `kernel/assembly` supplies its `Host` over `platform.Base`, `platform.Routes` and `platform.SessionLookup`, and
+  registers the metrics route through `kernel/seam`; no root wire adapter remains. What the metrics read of the rest
+  of the root stays behind narrow callbacks: the acceptance book's answered task cards, the open to-dos, the
+  conversations with system messages waiting, the window's work events and the machine a conversation runs on. The
+  rounds the manager saw stay in `conversations.go` (`availBook`, `availRound`), with the four methods the component
+  reaches them through, because `supervise_background_test.go` seeds a round through the `Service` and reads its
+  source back and #19908's lane owns that file; the same reason keeps the small `availStartedBy` and review-recording
+  entries and the constants `roundEvent`, `roundOther`, `askByOwner`, `taskReviewedEvent`, plus the answered task
+  cards' shim `acceptedAsk` / `availabilityAsks` (`supervise_withdraw_needs_user_test.go` reads the cards by those
+  names). They can be replaced when those callers name the component directly. The root's integration tests of the metrics stay in the root
   while they build a `Service`, reading the waits through its `hooks.go`; the two tests that need no root production
   code (the availability and the supervision read over a window of work events) are the component's own. The weekly
   setup block's tier line joined it later (`server/scripts/assistant_extract/setuptier.map`): the tier below the
@@ -1596,12 +1596,13 @@ freezes and the rolling-upgrade gates — is recorded in
 - **The translation component** is `assistant/inboxtranslate` (#7891): the manager's translation of short texts, of
   a mail by reference and of a reply block by block as it is written, three files moved with the same codemod
   (`server/scripts/assistant_extract/inboxtranslate.map` has the replay command). Its state (the replies being
-  translated and the translations made) is the component's, which the inbox's book holds where the cache was, so
-  `service.go` names nothing of it and the `Service` loses a field; the root reaches it through `s.inboxtranslate()`
-  (`inboxtranslate_wire.go`, with its `Host` of five methods over `platform.Base` and `platform.Routes`), which makes
-  it on first use. The inbox's side of translation stays in that file, because it reads and writes the inbox's book
-  under its lock: the background pass that translates new mail into its item, the translation an item keeps of a
-  mail, which the component asks for through its `Host`, and a mail folder's generation. The root's integration
+  translated and the translations made) is the component's, which the inbox's book holds where the cache was, so no
+  new `Service` field is needed; `s.inboxtranslate()` in `inbox_hub.go` makes it on
+  first use through the narrow function ports in `kernel/assembly/workflows.go`, where its `Host` adapter lives. Its
+  routes register through `kernel/seam` inside the existing inbox module's registration. The inbox's side of translation stays in the root because it reads and writes
+  the inbox's book under its lock: the background pass and its job checks live in `inbox_collect.go`, while the
+  translation an item keeps of a mail and a mail folder's generation are read by the constructor ports in
+  `inbox_hub.go`. The root's integration
   tests of translation stay in the root while they build a `Service`; the one that empties the cache and the stream
   tests that shorten a reply's two waits do it through `hooks.go`, and the busy-wait test, which needs no root
   production code, is the component's own.
@@ -1804,18 +1805,19 @@ freezes and the rolling-upgrade gates — is recorded in
   lines and the `personad assistant north-star` command. `north_star.go` and `north_star_cli.go` moved with the codemod
   (`server/scripts/assistant_extract/northstar.map` has the replay command and the hand edits). Whether recording's
   start is saved is the component's, held by the `Service` in one field in its place; the root reaches it through
-  `s.northStar()` (`northstar_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`), which makes it on
-  first use. The `Host` asks for the build, the history timeout, the id of a session's to-do (not the to-do) and the
-  work-event writes. The readout keeps copies of the few root words it reads (`shared.go`): the settings key and the
+  `s.northStar()`, which makes it on first use. `kernel/assembly` supplies its `Host` over `platform.Base` and
+  `platform.Routes`, and registers the readout route through `kernel/seam`. The `Host` asks for the build, the history
+  timeout, the id of a session's to-do (not the to-do) and the work-event writes. The readout keeps copies of the few
+  root words it reads (`shared.go`): the settings key and the
   fields of a direction, a leader's progress and the leader reports that the proactive-sync gauge reads. The zone lookup,
   whose fallback is the machine's own zone, moved down to `settings.Zone` instead, so the time-zone guard
   (`internal/tzguard`) still allows it in one file; the root's `zoneOf` forwards to it.
   The weekly readout (`north_star_weekly.go`) stays in the root, because it counts the to-do, task and supervise records
   in their own types; the command reaches it, and hub.json's database, through `northstar.CommandHost`. The hub's report
-  of an app's send (`ConversationSent`), which four other parts hear too, and the facts a task's run opens with stay
-  there as well. The to-do, task and supervise files (#19908's lane) did not change: they read the component through
-  one-line forwarders under the names they had (`NorthStar`, `northStarStore`, `percent`, `probeDir`, `errCode`,
-  `recordNotify`). The root's integration tests stay in the root while they record through a `Service`, and reach the
+  of an app's send (`ConversationSent` in `bus.go`), which four other parts hear too, and the facts a task's run opens
+  with (`routine_contributions.go`) stay in the root. The readout/store aliases and pure helpers used by self-check and
+  the task/supervise callers stay beside the weekly command in `north_star_weekly.go`; `recordNotify` stays in `bus.go`
+  for the push-delivery callback. The root's integration tests stay in the root while they record through a `Service`, and reach the
   records' words, the readout's reads and the command's day through `hooks.go`; the tests that need no root production
   code (the readout's rules and the briefing's lines) are the component's own, beside `TestNewTakesNoService`.
 - **The kept owner messages** are `assistant/undelivered` (#7891): an owner's message the hub could not hand a
@@ -1935,15 +1937,17 @@ freezes and the rolling-upgrade gates — is recorded in
   approved sends into style proposals and regression cases), and the review routes of the runs and the proposals.
   `memory_dream.go` and `memory_dream_style.go` moved with the codemod into the package that already held the journal,
   the preferences pass's core and the proposals' and the style's stores
-  (`server/scripts/assistant_extract/memorydream.map` has the replay command and the hand edits). It holds no state, so
-  the `Service` gains no field: the root makes it on each use through `s.memoryDreams()` (`memorydream_wire.go`, with
-  its `Host` over `platform.Base` and `platform.Routes`). The owner's settings reach it as a `Binding`, a value with
+  (`server/scripts/assistant_extract/memorydream.map` has the replay command and the hand edits). Its in-flight
+  operation tracking is shared through the existing background-component field: `s.memoryDreams()` in `memory_rpc.go`
+  makes it on first use through the function ports and `Host` adapter in `kernel/assembly/workflows.go`. Its routes
+  and background loop register through `kernel/seam`. The owner's settings reach it as a `Binding`, a value with
   unexported fields that works out the computer confirmed to hold the main conversation only when a pass asks; the
   rest are narrow questions in its own words, so no root type is in its signatures. The two privacy gates stay in the
   root, each behind one `Host` method, because they read the guests', the origins', the to-dos' and the Inbox's books
   under their locks and the info tags: the origin isolation of a source (`OriginBlocked`) and the knowledge base's
-  write check (`KBWriteAllowed`); both read the settings when they run. `service_run.go`, `profile.go` and
-  `settings_tool.go` compile unchanged through one-line forwarders in the wire file. The root's integration tests run
+  write check (`KBWriteAllowed`); both read the settings when they run and now live in `memory_entity.go`.
+  `settings_tool.go` reads the effective switch through `memoryDreamingOn` in `memory_rpc.go`; the profile's settings
+  view uses the same function. The root's integration tests run
   the passes through a whole `Service` and reach them through `hooks.go`; the tests that need no root production code
   are the component's, on a `platformtest.FakeBase`.
 - **The memory merge report** is `assistant/memorymerge` (#7891, #9440): every ten minutes the assistant's computer is
@@ -2052,14 +2056,15 @@ freezes and the rolling-upgrade gates — is recorded in
   chat or to a new Health conversation. `health_tell.go` moved with the codemod
   (`server/scripts/assistant_extract/healthtell.map` has the replay command and the hand edits). The loop's wake and
   the pointer's lock, once two `Service` fields, are the component's; the root reaches it through `s.healthTell()`
-  (`healthtell_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`), which makes it on first use in
-  one atomic pointer field, so the `Service` has one field fewer. Its `Host` asks in its own words: the settings'
+  which makes it on first use in one atomic pointer field. `kernel/assembly` supplies its `Host` over `platform.Base`
+  and `platform.Routes`; the route registers through `kernel/seam` only while the Health module is on, preserving its
+  previous absence otherwise. Its `Host` asks in its own words: the settings'
   machine as a value rather than the settings, whether a training chat is still open in the Health space (the
   conversations and the schedule's directory check behind one answer), one send, a signed-in start, whether the
-  Health space's start runs in Claude Code, and the watch's answer-only role. The failure push stays in the root
-  (`TellUnconfirmed`), with its card source, where `TestAllAssistantPushesTagCardSource` reads it. `New` binds the
-  component's route itself (`s.healthTell().Routes()`), and the schedule's adapter asks the component for the training
-  chat. The Health module's adapter (`health_layer.go`) stays in the root. The root's integration tests run the delivery
+  Health space's start runs in Claude Code, and the watch's answer-only role. The failure push is assembled with the
+  shared Health card source in `kernel/assembly`, where the root's push ledger and
+  `TestAllAssistantPushesTagCardSource` still see it. The schedule's adapter asks the component for the training chat.
+  The Health module's adapter (`health_layer.go`) and the training-chat read (`health.go`) stay in the root. The root's integration tests run the delivery
   through a whole `Service` and reach it through `hooks.go`; the component's own tests run on a `platformtest.FakeBase`.
 - **The development update** is the leaf package `assistant/devupdate` (#7891): the loop with which a manager that runs
   on its own follows the build its node received (a development or a published one), waits until the manager may stop
@@ -2275,12 +2280,12 @@ freezes and the rolling-upgrade gates — is recorded in
   that keeps a retried or deleted report from coming back, a strength workout's window handed to the Health module
   before the upload is acknowledged, and the strength report's prompt assembled again when the task runs.
   `workouts.go` moved with the codemod (`server/scripts/assistant_extract/workouts.map` has the replay command and the
-  hand edits). It holds no state, so the `Service` gains no field: the root makes it at each use through
-  `s.workouts()` (`healthworkouts_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`; its name keeps
-  clear of the `workouts` prefix movedClusters holds out of the root). Its `Host` asks for the Health module's
-  strength calls (`HealthWorkoutReceived`, `HealthWorkoutReport`) and the schedule's lock and write (`LockedSchedule`,
-  `SaveLocked`), rather than for the schedule component. `New` binds the component's route itself
-  (`s.workouts().Routes()`), and the schedule's adapter has the component keep a task's receipt and assemble its prompt.
+  hand edits). It holds no state, so the `Service` gains no field: `s.workouts()` in `health.go` makes it at each use
+  through the function ports and `Host` adapter in `kernel/assembly/workflows.go`. Those ports ask for the Health
+  module's strength calls (`HealthWorkoutReceived`, `HealthWorkoutReport`) and the schedule's lock and write
+  (`LockedSchedule`, `SaveLocked`), rather than for the schedule component. While Health is enabled, `New` registers
+  the component's `RoutesOn` entry through `kernel/seam`; the schedule's adapter has the component keep a task's
+  receipt and assemble its prompt.
   The Health module's adapter (`health_layer.go`) stays in the root. The root's integration tests run an upload through
   a whole `Service` and reach its write through `hooks.go`; the validation tests, and those of the upload on a
   `platformtest.FakeBase`, are the component's.
@@ -2598,8 +2603,9 @@ freezes and the rolling-upgrade gates — is recorded in
   install or an undo waits for the user's approval on a card first. `skills_import.go` and `skill_import_tool.go`
   moved with the codemod (`server/scripts/assistant_extract/skillimport.map` has the replay command and the hand
   edits). It holds no state, so the root makes it at each use through `s.skillImport()` and the `Service` gains no
-  field; the accessor, the `Host` adapter and the two forwarders `service.go` and `tools.go` call are in
-  `skillimport_wire.go`, and the route stays registered there. Its `Host` is `platform.Base` and methods for a card,
+  field; `s.skillImport()` constructs it through `kernel/assembly`. The route and the `skill_import` tool register
+  through `kernel/seam`; the tool receives the caller machine and conversation from the tagged context. Its `Host` is
+  `platform.Base` and methods for a card,
   the assistant's computer (the one the settings name, and the error when there is none), its directory there and its
   path from the home, the manager's id, and the settings' change lock (the adapter hands out the lock, so no root type
   is in the `Host`). The root's skill import tests stay in the root: they run the import through a whole `Service`,

@@ -37,5 +37,5 @@
     "description": "在 OpenProject 账户页面创建 opapi token；只作为 Bearer 令牌发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

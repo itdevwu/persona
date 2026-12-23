@@ -18,22 +18,21 @@ import { attentionReason, copyableSessionId, externalLink, failureReason, isStop
 import { useHerdrTabName } from "../../../lib/agents-display";
 import { canAutoRename, startAutoRename, useAgentNaming } from "../../../lib/agent-naming";
 import { conversationPage } from "../../../lib/conversation-page";
-import { formerMainMenuItems, useFormerMainChats } from "../../../lib/former-main";
+import type { FormerMainMenuState } from "../../chat/FormerMainMenuLoader";
 import { navigate, subscribeRoute, syncRouteAfterReplace, type SessionView } from "../../../lib/router";
 import { canShowTerminal, composerSlot, otherView, terminalWaits, useSessionView, viewOnlyRow } from "../../../lib/session-view";
 import { invalidateOverviewPanel } from "../../../lib/use-shortcuts";
 import { runShortcut } from "../../../lib/shortcuts";
-import { resumeInTerminal, terminalResume } from "../../../lib/agent-resume";
+import { terminalResume } from "../../../lib/agent-resume";
 import { openLink } from "../../../lib/links";
 import { closePanel, directoryPanelKey, getPanel, openPanel, preloadSidePanel, togglePanel, usePanel, useSidePanelHeader, type Panel } from "../../../lib/panel";
 import { usePhoneNavMode } from "../../../lib/phone-nav";
 import { backgroundPanelOf, isWorkflowsCommand, latestWorkflowRun, openBackgroundPanel, provideBackgroundChat, WORKFLOWS_COMMAND } from "../../../lib/background-panel";
 import { executionMachineId, isSwitchedMachine, machineWithHub } from "../../../lib/mesh";
 import { sidebarRail, sidebarShown, useLayout } from "../../../lib/layout";
-import { hasModes, isMuted, listedModesOf, toggleMute } from "../../../lib/session-actions";
+import { hasModes, isMuted, listedModesOf, nativeCodexModes, toggleMute } from "../../../lib/session-actions";
 import { detectAutoClassifierFailure } from "../../../lib/auto-classifier-failure";
 import { canMarkAgentSeen } from "../../../lib/seen-outbox";
-import { interruptAgent } from "../../../lib/interrupt-agent";
 import { isPinned } from "../../../lib/pins";
 import { acknowledgeLaunch } from "../../../lib/new-agent-open";
 import { useRuntimeSession } from "../../../lib/runtime-session";
@@ -43,6 +42,7 @@ import { canInterruptAgentRow, getSession, getState, hubHas, listenSession, mark
 import type { ChatRecoveryScope, EchoInput } from "../../chat/transcript-catch-up";
 import { useStoreRows } from "../../../lib/store-rows";
 import { usePublicUIPlacements, usePublicUIPlacementsReadOnly } from "../../../lib/ui-placements-client";
+import type { TimelineReadPolicy } from "../../../lib/timeline-policy";
 import { useCodexThread, waitsForFirstMessage } from "../../../lib/codex-waiting";
 import { useManualRead } from "../../../lib/manual-read";
 import { foldRows } from "../../../lib/folded-rows";
@@ -206,6 +206,7 @@ import { dayRowKey, withDayDividers } from "../../chat/day-dividers";
 import type { AutoFreshSection } from "../../chat/AutoFreshSegmentNotice";
 import type { ChatRowWithModes, ModeChanges } from "../../chat/mode-changes";
 import { DeleteSessionDialog, preloadSessionDialogs, RenameDialog, RenameSpaceDialog, SessionInfoDialog, SideChatDialog, useTitleEditor } from "../../chat/SessionDialogs";
+import { SessionChangeStatus } from "../../chat/SessionChangeStatus";
 import { PermissionPicker, usePlanMode } from "../../chat/PermissionPicker";
 import { stoppedClaudeModes } from "../../../lib/model-switch";
 import { permissionsCommand } from "../../../lib/permissions-command";
@@ -341,6 +342,7 @@ const AgyQuotaNotice = lazy(() => import("../../chat/AgyQuotaNotice").then((m) =
 // a conversation that holds one (#10357). Until they are in it shows as the owner's bubble alone, so it never blinks out.
 const SessionReviewMenuItem = lazyPage(() => import("../../chat/SessionReviewMenuItem").then((m) => m.SessionReviewMenuItem));
 const TimelineHighlightsMenuItem = lazyPage(() => import("../../chat/TimelineHighlightsMenuItem").then((m) => m.default));
+const FormerMainMenuLoader = lazyPage(() => import("../../chat/FormerMainMenuLoader").then((m) => m.FormerMainMenuLoader));
 const UndeliveredBubble = lazyPage(() => import("../../chat/UndeliveredBubbles").then((m) => m.UndeliveredBubble));
 const DeliveryBanner = lazyPage(() => import("../../chat/UndeliveredBubbles").then((m) => m.DeliveryBanner));
 const AutoClassifierBanner = lazyPage(() => import("../../chat/AutoClassifierBanner").then((m) => m.AutoClassifierBanner));
@@ -798,7 +800,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const teamOpen = Boolean(leads && panelDrawn && teamPanelOf(panel, mid, sid));
   // its side sessions (#7944, lib/side-fold.ts): in its Side sessions panel, never rows or cards of their own; the panel
   // opens by hand or for a link to one of them (lib/side-panel.ts), never by itself
-  const sideFold = useStore((s) => s.features.includes(SESSIONS_SIDE_FOLD_FEATURE));
+  const hubFeatures = useStore((s) => s.features);
+  const sideFold = hubFeatures.includes(SESSIONS_SIDE_FOLD_FEATURE);
   // a Persona conversation's side chats (lib/side-chat.ts) the same way, on its own page; its button only while it has some
   const asides = useStore((s) => Boolean(assistant) && hubHas(s.features, ASSISTANT_ASIDE_FEATURE));
   const sidesHere = (leads || (asides && !embedded && !inPanel)) && sideFold;
@@ -843,15 +846,35 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const detachBackground = isMain && sid === assistantInfo?.main && assistantInfo.main_background_to_notifications === true;
   const backgroundPlacementFolded = useBackgroundActivityFolded();
   const foldPolicyOn = Boolean(assistantInfo ? foldsBackgroundRounds(sid, assistantInfo, backgroundPlacementFolded) : isMain && backgroundPlacementFolded !== false);
-  const requestFoldBackground = Boolean(
-    foldPolicyOn
-      && (isMain || Boolean(assistant && assistantInfo?.leaders?.includes(sid)))
-      && !fullLog && !detachBackground,
-  );
+  const foldSurface = Boolean((isMain || (assistant && assistantInfo?.leaders?.includes(sid))) && !fullLog && !detachBackground);
+  const timelineCapability = hubFeatures.includes("assistant_timeline_v1");
+  const [timelinePolicy, setTimelinePolicy] = useState<TimelineReadPolicy>();
+  useEffect(() => {
+    let current = true;
+    const effective = timelineCapability ? publicPlacements?.effective_timeline : undefined;
+    if (!effective) {
+      setTimelinePolicy(undefined);
+      return () => { current = false; };
+    }
+    void import("../../../lib/timeline-policy").then(({ timelineReadPolicy }) => {
+      if (current) setTimelinePolicy(timelineReadPolicy(
+        effective, phoneViewport ? "compact" : "regular",
+        publicPlacements?.layout.owner, publicPlacements?.effective !== undefined,
+      ));
+    });
+    return () => { current = false; };
+  }, [timelineCapability, publicPlacements, phoneViewport]);
+  const timelineFold = Boolean(timelinePolicy && foldSurface);
+  const requestFoldBackground = timelineFold || Boolean(foldPolicyOn && foldSurface);
   const live = useTranscript(mid, sid, {
     starting: Boolean(launching), updatedAt: session?.updated_at, rev: session?.rev, clearFloorSeq: session?.clear_floor_seq,
     cache: cache ?? (mainCache ? { ...mainCache, main: true } : undefined), assistant,
-    foldBackground: requestFoldBackground, skipCacheSave: fullLog,
+    foldBackground: requestFoldBackground,
+    timeline: timelineCapability && assistant ? {
+      meta: true,
+      ...(timelineFold && timelinePolicy ? { foldClasses: timelinePolicy.foldClasses, cacheKey: timelinePolicy.key } : {}),
+    } : undefined,
+    skipCacheSave: fullLog,
     idle: idle || state === "needs_you", pendingInput: () => previewInput.current,
     onNewestItemsRequested: isMain ? onMainNewestItemsRequested : onNewestItemsRequested, onFirstItemsRead, isFollowing,
   });
@@ -863,7 +886,6 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
       recoveryScope.recovery?.dispose();
     };
   }, [recoveryScope]);
-  const hubFeatures = useStore((s) => s.features);
   const sessionClearScope = `${mid}/${sid}`;
   const clearTargetOnline = useStore((s) => s.machines.find((m) => m.id === displayMachineId)?.online);
   const clearTargetSupport = useStore((s) => s.machines.find((m) => m.id === displayMachineId)?.session_clear);
@@ -3041,6 +3063,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     const cancelledQueuedIds = pendingRef.current.filter((p) => p.queueAccepted).map((p) => p.id);
     for (const qid of cancelledQueuedIds) queuedRemoving(qid, true);
     try {
+      const { interruptAgent } = await import("../../../lib/interrupt-agent");
       const ack = await interruptAgent(mid, sid);
       if (cancelledQueuedIds.length) queuedRemoved(cancelledQueuedIds);
       toast(t("chat-chatview.interrupted"));
@@ -4770,7 +4793,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const autoClassifierFailure = useMemo(() => detectAutoClassifierFailure(session, live.items), [session, live.items]);
   const [dismissedClassifierId, setDismissedClassifierId] = useState<string | null>(null);
   const showAutoClassifierBanner = Boolean(session && autoClassifierFailure && dismissedClassifierId !== autoClassifierFailure.id);
-  const listedOn = Boolean(session) && !isAssistantChat && Boolean(listedModesOf(session)) && activityOf(session!) !== "offline";
+  const listedOn = Boolean(session) && !isAssistantChat && (Boolean(listedModesOf(session)) || nativeCodexModes(session!)) && activityOf(session!) !== "offline";
   const leading = useMemo(() => (session && (modesOn || listedOn) ? <PermissionPicker session={session} assistant={isAssistantChat} /> : null), [session, modesOn, listedOn, isAssistantChat]);
   const planMode = usePlanMode(modesOn ? session : undefined, isAssistantChat);
   // the model pill: an Agent's (#5032), a Persona conversation's (#5033, its pick kept for the conversation)
@@ -5080,6 +5103,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const compactBlocked = isAssistant ? Boolean(gate.blocked) : agentCompactBlocked;
   const childReadOnly = !footerTakeover && !assistant && !offlineLine && !refusedNoRow && session && !canCompose && childChat;
   const showComposerControls = !readOnlySession && !readOnlyContinue && !childReadOnly;
+  // Move the same controls out of the hidden editor, not the draft or the queue. Respect More, hidden and bottom-bar placements.
+  const foldedSettings = session?.agent === "claude" || session?.agent === "codex";
+  const foldPermission = foldedSettings && composerLayout.inComposer.some(({ id }) => id === "core/composer.permission-mode");
+  const foldModel = foldedSettings && composerLayout.inComposer.some(({ id }) => id === "core/composer.model");
   const statusProps = !stoppedLine && !readOnlyTakeover && session ? {
     session, assistant: isAssistant, items: earlier.liveItems, onJumpToItem: jumpToTopicItem, compactBlocked,
     onCompact: isAssistant || agentCompactBlocked ? undefined : compactSession, showSource: !readOnlyContinue,
@@ -5803,6 +5830,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
         {!picker && reCtl?.readOnlyComposer}
         {/* kept while a call or history view is on (its draft, attachments and quotes stay), the bar in its place */}
         <div ref={composerBox} className="shrink-0" hidden={takeover || Boolean(picker) || composerLockedByHistory}>
+        {session && (session.pending_permission_mode || session.bypass_pending || session.pending_effort || session.pending_model ||
+          (session.model_pick && composerLayout.visibility["core/composer.model"] !== "hidden") ||
+          (leading && nativeCodexModes(session) && !listedModesOf(session) && composerLayout.visibility["core/composer.permission-mode"] !== "hidden")) &&
+          <SessionChangeStatus session={session} />}
         {(commandQueueHeld || docked.some((request) => request.tool_name === "command_input")) && !stoppedLine && canCompose && (
           <Suspense fallback={null}>
             <CommandWaitingNotice interactions={docked} mid={mid} sid={sid} queueHeld={commandQueueHeld} dock={dockAbove}
@@ -5854,7 +5885,9 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           hideTopWhenCollapsed={!hasQueue}
           collapsedAction={!isAssistantMode && foregroundWorking && canStopForeground
             ? <StopButton stopping={stopping} onStop={interrupt} /> : undefined}
-          modelSummary={session && composerLayout.visibility["core/composer.model"] !== "hidden" ? <CollapsedComposerModel session={session} isAssistantChat={isAssistantChat} /> : undefined}
+          foldedPermission={foldPermission ? leading : undefined}
+          foldedModel={foldModel ? trailing : undefined}
+          modelSummary={!foldedSettings && session && composerLayout.visibility["core/composer.model"] !== "hidden" ? <CollapsedComposerModel session={session} isAssistantChat={isAssistantChat} /> : undefined}
         >
           {({ autoFocus, top, collapsed }) => (
             <Composer
@@ -5887,8 +5920,8 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
               carryDraft={Boolean(assistant)}
               onFocusChange={setTyping}
               blocked={composerBlocked}
-              leading={leading}
-              trailing={trailing}
+              leading={collapsed && foldPermission ? null : leading}
+              trailing={collapsed && foldModel ? null : trailing}
               planMode={planMode}
               action={composerAction.action}
               top={top}
@@ -6300,7 +6333,7 @@ export const Header = memo(function Header({
   const resumeOffer = useStore((s) => onTerminal ? terminalResume(session, s.machines.find((m) => m.id === session?.machine_id)) : "hidden");
   const flipPin = (target: Session) => import("../../../lib/agent-actions").then((m) => m.flipPin(target), (e) => toast(errorText(e), "error"));
   const resumeHere = () => {
-    if (session && onTerminal) void resumeInTerminal(session.machine_id, session.session_id, onTerminal);
+    if (session && onTerminal) void import("../../../lib/agent-resume").then(({ resumeInTerminal }) => resumeInTerminal(session.machine_id, session.session_id, onTerminal));
   };
   // a task's or an Agent's side panel leaves the space's other agents out of ⋯
   const others = chrome || !fixed.menu.has("space-agents") ? [] : siblings.filter((s) => s.session_id !== session?.session_id);
@@ -6882,15 +6915,10 @@ export const Header = memo(function Header({
     assistant && main && (s.assistant?.main_context_menu ?? channelChoice(s.assistant, "main_context_menu"))
     && (!session?.manager || !s.assistant?.manager || s.assistant.manager === session.manager),
   ));
-  const { items: priorMainSessions, loading: priorMainsLoading } = useFormerMainChats(
-    Boolean(menu.anchor && mainContextMenuOn),
-    session?.manager,
-    session?.session_id,
-  );
-  const priorMainItems = useMemo(
-    () => formerMainMenuItems(priorMainSessions, session?.manager),
-    [priorMainSessions, session?.manager],
-  );
+  const formerScope = `${session?.manager ?? ""}\0${session?.session_id ?? ""}`;
+  const [formerMainMenu, setFormerMainMenu] = useState<FormerMainMenuState>({ scope: "", items: [], loading: false });
+  const priorMainItems = formerMainMenu.scope === formerScope ? formerMainMenu.items : [];
+  const priorMainsLoading = formerMainMenu.scope === formerScope && formerMainMenu.loading;
   const sessionItems = !menuLayout
     ? menuItems
     : isAgentMenu
@@ -6958,6 +6986,11 @@ export const Header = memo(function Header({
       {menu.anchor && onImportantTurns && fixed.menu.has("important-turns") && (
         <Suspense fallback={null}>
           <TimelineHighlightsMenuItem onItem={setImportantItems} onOpen={onImportantTurns} />
+        </Suspense>
+      )}
+      {menu.anchor && mainContextMenuOn && (
+        <Suspense fallback={null}>
+          <FormerMainMenuLoader manager={session?.manager} currentMainId={session?.session_id} scope={formerScope} onChange={setFormerMainMenu} />
         </Suspense>
       )}
       <header ref={headerRef} data-chat-header className={cx(

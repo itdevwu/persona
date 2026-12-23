@@ -53,7 +53,7 @@ export interface HealthRelayCache {
     snapshotAtMs: number
   ): Promise<void>;
   clearInstallation(origin: DeviceRelayOriginBinding): Promise<void>;
-  clearAccount(accountKey?: string): Promise<void>;
+  clearAccount(accountKey?: string, retiredBacking?: Object): Promise<void>;
 }
 
 function copyRecord(value: Record<string, Object>): Record<string, Object> {
@@ -171,10 +171,10 @@ export class HealthRelayService {
     }
   }
 
-  async clearAccount(accountKey?: string): Promise<void> {
+  async clearAccount(accountKey?: string, retiredBacking?: Object): Promise<void> {
     this.cursors.clearAccount();
     if (this.cache) {
-      try { await this.cache.clearAccount(accountKey); } catch (_) { }
+      try { await this.cache.clearAccount(accountKey, retiredBacking); } catch (_) { }
     }
   }
 

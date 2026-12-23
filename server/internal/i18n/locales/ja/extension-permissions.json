@@ -75,6 +75,8 @@
   "secrets_more_title": "追加のシークレットを使用",
   "node_secrets_more_title": "これらのコンピューターに追加のシークレットを送信",
   "shortcuts_title": "ショートカットと Siri のアクション：",
+  "quick_actions_title": "承認済みの限定クイックアクションを実行",
+  "quick_actions_more_title": "限定クイックアクションを追加または変更",
   "scope_kb_read": "知識ベースを読み取り",
   "scope_kb_write": "知識ベースの項目を編集",
   "scope_kb_put_speaker_turns": "発話者タイムラインを録音に書き込む",

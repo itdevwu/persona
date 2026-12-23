@@ -36,5 +36,5 @@
     {"name": "token_id", "title": "BookStack Token ID", "description": "BookStack 用户资料中创建的 API Token ID", "required": true},
     {"name": "token_secret", "title": "BookStack Token Secret", "description": "BookStack 用户资料中创建的 API Token Secret；只与 Token ID 组合发往配置的实例", "required": true}
   ],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

@@ -1334,7 +1334,8 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 	run := func(st *State, prog SearchProgram) {
 		pending, scan = &prog, st.scanState()
 	}
-	err := a.db().update(func(st *State, now time.Time) error {
+	db := a.db()
+	err := db.update(func(st *State, now time.Time) error {
 		switch r.Action {
 		case "scope":
 			sc := strings.TrimSpace(r.Values["scope"])
@@ -1471,9 +1472,14 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			res.Toast = "已删除常用搜索"
 
 		case "save-sources":
-			st.SessionDirs = splitDirs(r.Values["session_dirs"])
-			st.RepoDirs = splitDirs(r.Values["repo_dirs"])
-			st.ColdTextDirs = splitDirs(r.Values["cold_text_dirs"])
+			a.invalidateBackground()
+			if st.setSources(r.Values["session_dirs"], r.Values["repo_dirs"], r.Values["cold_text_dirs"]) {
+				a.vec.detachIndex()
+				if _, err := db.pruneCache("vectors", ".gob", nil); err != nil {
+					return err
+				}
+				a.vec.configure(db.dir, st.Semantic, st.EmbedURL, st.EmbedModel)
+			}
 			res.Toast = "已保存文件夹，下次搜索就会用上"
 
 		case "open":
@@ -1509,6 +1515,9 @@ func (a *app) action(ctx context.Context, r *ext.UIRequest) (*wire.ActionResult,
 			// the actual mutation. Cancellation after this point does not roll back the committed run.
 			if err := ctx.Err(); err != nil {
 				return err
+			}
+			if !st.sameSources(scan) {
+				return context.Canceled
 			}
 			st.recordRun(execRes, now)
 			return nil

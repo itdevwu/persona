@@ -300,7 +300,7 @@ def free_port():
         return s.getsockname()[1]
 
 
-CLIENT_HEADERS = {"X-Persona-Client": "relay-probe/1", "X-Persona-Client-Protocol": "2",
+CLIENT_HEADERS = {"X-Persona-Client": "relay-probe/1", "X-Persona-Client-Protocol": "3",
                   "X-Persona-Min-Hub-Protocol": "1"}
 
 

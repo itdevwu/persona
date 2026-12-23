@@ -72,7 +72,7 @@ test('a zero build waits for the admission error and close instead of accepting 
 
 test('an incompatible protocol still delivers the diagnostic hello', () => {
   const stream = endpoint('/api/v1/ws', 'expected');
-  const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 3 };
+  const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 4 };
   const messages = [];
   stream.messageCallback = text => messages.push(JSON.parse(text));
   receive(stream, Buffer.concat([upgrade, frame(Buffer.from(JSON.stringify(hello)))]));
@@ -80,7 +80,7 @@ test('an incompatible protocol still delivers the diagnostic hello', () => {
 });
 
 test('a known old build or a definite protocol mismatch still delivers a build-floor diagnostic', () => {
-  for (const [build, hello] of [['9', rejectionHello], ['0', { ...rejectionHello, min_client_protocol: 3 }]]) {
+  for (const [build, hello] of [['9', rejectionHello], ['0', { ...rejectionHello, min_client_protocol: 4 }]]) {
     const stream = endpoint('/api/v1/ws', 'expected');
     stream.clientMetadata = () => ({ build });
     const messages = [];
@@ -163,7 +163,7 @@ test('an unidentified diagnostic hello latches rejection-only mode and never del
   // Definite protocol mismatch diagnostic hello followed by an ordinary event still blocks the event.
   {
     const stream = endpoint('/api/v1/ws', 'expected');
-    const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 3 };
+    const hello = { ...rejectionHello, min_app_build: 0, min_client_protocol: 4 };
     const messages = [], failures = [];
     stream.messageCallback = text => messages.push(JSON.parse(text));
     stream.stateCallback = (state, cause) => failures.push([state, cause.message]);
@@ -179,7 +179,7 @@ test('an unidentified diagnostic hello latches rejection-only mode and never del
 
 test('only a diagnostic rejection may omit the expected Hub identity', () => {
   for (const hello of [
-    { ...rejectionHello, features: [], min_client_protocol: 3 },
+    { ...rejectionHello, features: [], min_client_protocol: 4 },
     { ...rejectionHello, features: ['client_hello'] },
     { ...rejectionHello, min_app_build: 0 },
     { ...rejectionHello, hub_id: 'other' },

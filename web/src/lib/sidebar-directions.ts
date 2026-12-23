@@ -172,7 +172,7 @@ export function partitionVisibleDirections<T extends { id: string }>(
 /** Compact folded state tally across a set of directions, matching the sidebar's priority order. */
 export function directionFoldedCounts(
   entries: readonly SidebarDirectionEntry[],
-  counts: ReadonlyMap<string, Pick<LeaderCounts, "needs_you" | "running">>,
+  counts: ReadonlyMap<string, Pick<LeaderCounts, "needs_you" | "running" | "starting">>,
   isUnread: (s: Session) => boolean,
 ): FoldedCounts {
   const result: FoldedCounts = { needs_you: 0, working: 0, bg_waiting: 0, unread: 0 };
@@ -182,7 +182,7 @@ export function directionFoldedCounts(
     const st = conv ? activityOf(conv) : undefined;
     if (st === "needs_you" || (dc?.needs_you ?? 0) > 0) result.needs_you++;
     else if (conv && backgroundWaiting(conv)) result.bg_waiting++;
-    else if (st === "working" || dc?.running) result.working++;
+    else if (st === "working" || dc?.running || dc?.starting) result.working++;
     else if (conv && isUnread(conv)) result.unread++;
   }
   return result;

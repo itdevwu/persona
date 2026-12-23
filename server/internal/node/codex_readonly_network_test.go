@@ -13,7 +13,9 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/nodeclient"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -22,7 +24,7 @@ import (
 
 var codexCapabilityCases = []struct {
 	mode          string
-	level         codexCapability
+	level         codex.Capability
 	readOnly      bool
 	approval      string
 	threadSandbox string
@@ -33,21 +35,21 @@ var codexCapabilityCases = []struct {
 	{"readonly", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
 	{"read-only", codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
 	{proto.ModePlan, codexCapReadOnly, true, "never", "read-only", "readOnly", true, false},
-	{"workspace", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
-	{"auto", codexCapWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
-	{proto.ModeDefault, codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
-	{"acceptEdits", codexCapWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
-	{"full", codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
-	{proto.ModeBypass, codexCapFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
+	{"workspace", codex.CapabilityWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
+	{"auto", codex.CapabilityWorkspace, false, "on-request", "workspace-write", "workspaceWrite", false, true},
+	{proto.ModeDefault, codex.CapabilityWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
+	{"acceptEdits", codex.CapabilityWorkspace, false, "untrusted", "workspace-write", "workspaceWrite", true, true},
+	{"full", codex.CapabilityFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
+	{proto.ModeBypass, codex.CapabilityFull, false, "never", "danger-full-access", "dangerFullAccess", false, false},
 }
 
 func TestCodexCapabilityMappingCoversUnifiedAndLegacyModes(t *testing.T) {
 	memDir := filepath.Join(t.TempDir(), "memory")
 	for _, tc := range codexCapabilityCases {
 		t.Run(tc.mode, func(t *testing.T) {
-			level, ok := codexCapabilityOfMode(tc.mode)
+			level, ok := codex.CapabilityOfMode(tc.mode)
 			if !ok || level != tc.level {
-				t.Fatalf("codexCapabilityOfMode(%q) = (%q, %v), want (%q, true)", tc.mode, level.Name(), ok, tc.level.Name())
+				t.Fatalf("codex.CapabilityOfMode(%q) = (%q, %v), want (%q, true)", tc.mode, level.Name(), ok, tc.level.Name())
 			}
 			if got := codexModeIsReadOnly(tc.mode); got != tc.readOnly {
 				t.Fatalf("codexModeIsReadOnly(%q) = %v, want %v", tc.mode, got, tc.readOnly)
@@ -74,7 +76,7 @@ func TestCodexCapabilityMappingCoversUnifiedAndLegacyModes(t *testing.T) {
 		})
 	}
 
-	if _, ok := codexCapabilityOfMode("unknown-mode"); ok || codexModeIsReadOnly("unknown-mode") {
+	if _, ok := codex.CapabilityOfMode("unknown-mode"); ok || codexModeIsReadOnly("unknown-mode") {
 		t.Fatal("unknown mode matched a capability")
 	}
 
@@ -362,18 +364,9 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 				return nil, false
 			}
 			if !codexStartHasReadOnlyNetworkConfig(p) {
-				return map[string]any{
-					"thread": map[string]any{"id": remoteRaw}, "model": "example", "reasoningEffort": "low",
-					"sandbox": map[string]any{"type": "workspaceWrite"}, "approvalPolicy": "never",
-				}, true
+				return map[string]any{"thread": map[string]any{"id": remoteRaw}, "model": "example", "reasoningEffort": "low", "sandbox": map[string]any{"type": "workspaceWrite"}, "approvalPolicy": "never"}, true
 			}
-			return map[string]any{
-				"thread":          map[string]any{"id": remoteRaw},
-				"model":           "example",
-				"reasoningEffort": "low",
-				"sandbox":         map[string]any{"type": "readOnly", "networkAccess": true},
-				"approvalPolicy":  "never",
-			}, true
+			return map[string]any{"thread": map[string]any{"id": remoteRaw}, "model": "example", "reasoningEffort": "low", "sandbox": map[string]any{"type": "readOnly", "networkAccess": true}, "approvalPolicy": "never"}, true
 		}
 		rf.mu.Unlock()
 
@@ -424,6 +417,11 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 		if len(tok) != 64 || cfg["shell_environment_policy.set."+nodeclient.ReadonlyReportTokenEnv] != "" || slices.Contains(ran, tok) {
 			t.Fatalf("prepared reporting isolation: cfg=%v token=%d ran=%q", cfg, len(tok), ran)
 		}
+		for _, name := range assistantwire.ReadonlyReportToolNames {
+			if cfg["mcp_servers.persona_reports.tools."+name+".approval_mode"] != "approve" || cfg["mcp_servers.persona_reports.default_tools_approval_mode"] != nil {
+				t.Fatalf("prepared reporting approval_mode for %s: %v", name, cfg)
+			}
+		}
 		if g, ok := n.readonlyRegistry().Grant(tok); !ok || g.Session() != s.SessionID || g.Pane() != "w1:p2" {
 			t.Fatalf("prepared thread grant = %+v ok=%v", g, ok)
 		}
@@ -469,7 +467,7 @@ func TestCodexReadOnlyTerminalAndPreparedTurnOneEnableNetwork(t *testing.T) {
 			}
 		}
 		for _, badArgv := range [][]string{
-			{"codex", "-c", codexReadOnlySandboxConfig},
+			{"codex", "-c", codex.ReadOnlySandboxConfig},
 			{"codex", "-c", `sandbox_mode="danger-full-access"`},
 			append(slices.Clone(roArgv), "--sandbox", "read-only"),
 		} {

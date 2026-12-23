@@ -159,6 +159,7 @@ function pageFromRecord(value: unknown): FeedCache | null {
   if (typeof value.hasMore !== "boolean" || !Array.isArray(value.items) || value.items.length > FEED_CACHE_IDB_MAX_ITEMS || !value.items.every(validItem)) return null;
   if (value.manager !== undefined && typeof value.manager !== "string") return null;
   if (value.history !== undefined && typeof value.history !== "string") return null;
+  if (value.timelineKey !== undefined && typeof value.timelineKey !== "string") return null;
   if (!numbers(value, ["clearFloorSeq", "coveredSeq", "rev", "updatedAt"])) return null;
   const page: FeedCache = {
     machineID: value.machineID,
@@ -172,6 +173,7 @@ function pageFromRecord(value: unknown): FeedCache | null {
   if (value.coveredSeq !== undefined) page.coveredSeq = value.coveredSeq as number;
   if (value.rev !== undefined) page.rev = value.rev as number;
   if (value.updatedAt !== undefined) page.updatedAt = value.updatedAt as number;
+  if (value.timelineKey !== undefined) page.timelineKey = value.timelineKey as string;
   return page;
 }
 
@@ -285,6 +287,7 @@ function pageShapeValid(page: unknown): page is FeedCache {
   if (!numbers(page, ["clearFloorSeq", "coveredSeq", "rev", "updatedAt"])) return false;
   if (page.manager !== undefined && typeof page.manager !== "string") return false;
   if (page.history !== undefined && typeof page.history !== "string") return false;
+  if (page.timelineKey !== undefined && typeof page.timelineKey !== "string") return false;
   return true;
 }
 
@@ -296,6 +299,7 @@ function pageFields(page: FeedCache): FeedCache {
   if (page.coveredSeq !== undefined) clean.coveredSeq = page.coveredSeq;
   if (page.rev !== undefined) clean.rev = page.rev;
   if (page.updatedAt !== undefined) clean.updatedAt = page.updatedAt;
+  if (page.timelineKey !== undefined) clean.timelineKey = page.timelineKey;
   return clean;
 }
 

@@ -28,7 +28,7 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "instance_url": {"type": "string", "title": "Anytype API 地址", "description": "默认 http://127.0.0.1:31009；远程 headless 实例必须使用 HTTPS", "format": "uri", "default": "http://127.0.0.1:31009"}
+      "instance_url": {"type": "string", "title": "Anytype API 地址", "description": "默认 http://127.0.0.1:31009；远程 headless 实例必须使用 HTTPS", "format": "uri"}
     }
   },
   "secrets": [{
@@ -36,5 +36,5 @@
     "description": "在 Anytype 桌面设置的 API Keys 中创建；只作为 Bearer 令牌发往配置的本地或 headless API",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

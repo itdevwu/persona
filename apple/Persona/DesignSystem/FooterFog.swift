@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The chat's last stretch, where the list runs on behind its footer (#3696): the page's own color laid over it, clear
+/// The end of a chat with a nonfloating composer (#3696): the page's own color laid over it, clear
 /// at the top and solid by the bottom of the footer's controls, along the eased curve of the fog under the top bar
 /// (`TopFog`, #2909).
 /// No line cuts a message: what scrolls down dims as it nears the footer, goes on dimming behind the capsules over the

@@ -16,7 +16,7 @@ vi.mock("../../lib/store", async (original) => {
   return {
     ...real,
     useStore: <T,>(select: (s: ReturnType<typeof real.getState>) => T) =>
-      select({ ...real.getState(), machines: [{ id: "m1", name: "M1", online: true }] }),
+      select({ ...real.getState(), machines: [{ id: "m1", name: "M1", online: true, home: "/home/u" }] }),
   };
 });
 
@@ -100,5 +100,35 @@ describe("HtmlFileView", () => {
     await act(async () => reloadBtn.click());
     await flush();
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads only the files directly beside a page in the computer's home folder with scripts and network on", async () => {
+    const html = `<!doctype html><html><head><link rel="stylesheet" href="top.css"><link rel="stylesheet" href="css/a.css"></head><body>hi</body></html>`;
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      asked.push(url);
+      const page = url.includes(encodeURIComponent("/home/u/index.html"));
+      const body = page ? html : "p { color: red }";
+      const type = page ? "text/html" : "text/css";
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Content-Type": type }),
+        blob: async () => new NodeBlob([body], { type }),
+        body: null,
+        clone() { return this; },
+        json: async () => null,
+      } as unknown as Response;
+    }));
+    act(() => root.render(<HtmlFileView mid="m1" path="/home/u/index.html" onToggleSidebar={() => {}} />));
+    await flush();
+    const chip = (label: string) => [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === t(label))!;
+    await act(async () => chip("session-files-htmlpreview.scripts").click());
+    await act(async () => chip("session-files-htmlpreview.network").click());
+    await flush();
+    const confined = asked.filter((u) => u.includes("within="));
+    expect(confined.some((u) => u.includes(encodeURIComponent("/home/u/top.css")))).toBe(true);
+    expect(asked.filter((u) => u.includes(encodeURIComponent("/home/u/css/a.css")) && u.includes("within="))).toEqual([]);
   });
 });

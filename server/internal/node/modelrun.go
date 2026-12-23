@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/modelhttp/sourceproxy"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/agygeminidir"
 	"github.com/nwverse/persona/server/internal/node/agentexec/agy/panebind"

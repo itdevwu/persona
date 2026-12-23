@@ -549,10 +549,13 @@ struct TaskRouteMigrationTests {
         #expect(hub.sent("POST", "/api/v1/tasks/t1/accept").count == 2)
     }
 
-    private func roster(_ managers: [(id: String, write: Bool?, modules: [String]?)]) throws -> ManagerRoster {
+    private func roster(_ managers: [(id: String, write: Bool?, modules: [String]?)],
+                        summaryV2: [String: Bool] = [:], writeAckV2: [String: Bool] = [:]) throws -> ManagerRoster {
         let rows: [[String: Any]] = managers.map { m in
             var row: [String: Any] = ["id": m.id, "name": m.id, "online": true]
             if let write = m.write { row["tasks_write_routes_v1"] = write }
+            if let value = summaryV2[m.id] { row["tasks_summary_v2"] = value }
+            if let value = writeAckV2[m.id] { row["tasks_write_ack_v2"] = value }
             if let modules = m.modules { row["module_features"] = ["modules"] + modules }
             return row
         }
@@ -605,6 +608,71 @@ struct TaskRouteMigrationTests {
         #expect(oldHello.sent("POST", "/api/v1/tasks/t1/accept").count == 1)
         #expect(oldHello.client.manager("work").personalTodosModule)
         #expect(!oldHello.client.personalTodosModule)
+    }
+
+    @Test func rosterMapsSummaryAndWriteAckV2WithDefaultHelloFallback() throws {
+        let hello = TaskRouteFeatures([
+            TaskRouteCapabilities.summaryV2Feature,
+            TaskRouteCapabilities.writeAckV2Feature,
+        ])
+        let modern = try roster([
+            (id: "home", write: true, modules: nil),
+            (id: "work", write: true, modules: nil),
+        ], summaryV2: ["home": true], writeAckV2: ["home": true])
+        let mapped = modern.taskRouteFeatures(hello: hello)
+        #expect(mapped.managers["home"]?.tasksSummaryV2 == true)
+        #expect(mapped.managers["home"]?.tasksWriteAckV2 == true)
+        #expect(mapped.managers["work"]?.tasksSummaryV2 == false)
+        #expect(mapped.managers["work"]?.tasksWriteAckV2 == false)
+
+        // An older roster entry without the per-Manager fields inherits only the default Manager's hello aggregate.
+        let fallback = try roster([
+            (id: "home", write: true, modules: nil),
+            (id: "work", write: true, modules: nil),
+        ])
+        let fallbackMapped = fallback.taskRouteFeatures(hello: hello)
+        #expect(fallbackMapped.managers["home"]?.tasksSummaryV2 == true)
+        #expect(fallbackMapped.managers["home"]?.tasksWriteAckV2 == true)
+        #expect(fallbackMapped.managers["work"]?.tasksSummaryV2 == false)
+        #expect(fallbackMapped.managers["work"]?.tasksWriteAckV2 == false)
+
+        let oldMapped = fallback.taskRouteFeatures(hello: TaskRouteFeatures())
+        #expect(oldMapped.managers["home"]?.tasksSummaryV2 == false)
+        #expect(oldMapped.managers["home"]?.tasksWriteAckV2 == false)
+
+        var previous = TodoItem(id: "t1", title: "Ship",
+                                somedayUntil: Date(timeIntervalSince1970: 1_900_000_000))
+        previous.corePhase = "idle"
+        previous.quiet = true
+        previous.priority = "high"
+        previous.project = "kb"
+        previous.dueAt = Date(timeIntervalSince1970: 300)
+        let summaryWire = try JSONDecoder().decode(CoreTaskSummaryWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle","updated_at":"2026-12-22T08:00:00Z",
+             "idle":{"reason":"stopped"}}
+            """#.utf8))
+        let modernSummary = previous.mergingCoreSummary(summaryWire.todo(),
+                                                         routes: try #require(mapped.managers["home"]))
+        #expect(modernSummary.quiet == false && modernSummary.priority == nil)
+        #expect(modernSummary.somedayUntil == nil)
+        let oldSummary = previous.mergingCoreSummary(summaryWire.todo(),
+                                                     routes: try #require(mapped.managers["work"]))
+        #expect(oldSummary.quiet == true && oldSummary.priority == "high")
+
+        var writePrevious = previous
+        writePrevious.doneAt = Date(timeIntervalSince1970: 400)
+        writePrevious.reopenedAt = Date(timeIntervalSince1970: 350)
+        let writtenWire = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00Z",
+             "reopened_at":"2026-12-22T08:00:00Z","quiet":false}
+            """#.utf8))
+        let modernWrite = writePrevious.mergingCoreWrite(writtenWire.todo(),
+                                                         routes: try #require(mapped.managers["home"]))
+        #expect(modernWrite.project == nil && modernWrite.dueAt == nil)
+        #expect(modernWrite.somedayUntil == nil)
+        let oldWrite = writePrevious.mergingCoreWrite(writtenWire.todo(),
+                                                      routes: try #require(mapped.managers["work"]))
+        #expect(oldWrite.project == "kb" && oldWrite.dueAt == previous.dueAt)
     }
 
     /// A Manager reconnecting with a changed capability (the roster refreshes) changes the route of its next request:

@@ -178,7 +178,7 @@ func TestAssistantHandoverKeepsTheFallbackHold(t *testing.T) {
 
 // A gateway's quota 429 says "usage limit" but its record says throttling: it is recovered. A subscription limit, by
 // its record, and the words without one, are not (#3788).
-func TestAssistantGatewayQuotaIsRecovered(t *testing.T) {
+func TestAssistantGatewayQuotaKeepsTheResetWait(t *testing.T) {
 	const gateway = "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:30 UTC (in 23h45m)"
 	// The pure kinds table moved to assistantrecovery/golden_test.go (TestGoldenGatewayQuotaRecordKinds).
 	n := assistantNode(t)
@@ -190,7 +190,7 @@ func TestAssistantGatewayQuotaIsRecovered(t *testing.T) {
 		t.Fatal(err)
 	}
 	n.paths[id] = path
-	if kinds := n.claudeResultKinds(id); !assistantRecoverable(true, gateway, kinds) {
-		t.Fatalf("the transcript's record did not make the gateway's 429 recoverable: kinds %v", kinds)
+	if kinds := n.claudeResultKinds(id); assistantRecoverable(true, gateway, kinds) {
+		t.Fatalf("the gateway quota started local recovery: kinds %v", kinds)
 	}
 }

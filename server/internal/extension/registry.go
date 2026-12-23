@@ -29,11 +29,15 @@ const SecretMost = 16 << 10
 // Record is a plugin's row (table plugins): what the user installed and chose.
 type Record struct {
 	standardBuiltin bool
-	superseded      *Record  // original installation, immutable while the compiled program serves its slot
-	ID              string   `json:"id"`
-	StorageID       string   `json:"storage_id,omitempty"`
-	PreviousID      string   `json:"previous_id,omitempty"`
-	Aliases         []string `json:"aliases,omitempty"`
+	// memoryOnlyBuiltin marks a compiled standard built-in whose slot had no persisted installation at load.
+	// It is process state only: never stored, marshaled or sent to a client. The first owner write inserts the
+	// row and clears it. Runtime identity uses the nonzero generation below until then.
+	memoryOnlyBuiltin bool
+	superseded        *Record  // original installation, immutable while the compiled program serves its slot
+	ID                string   `json:"id"`
+	StorageID         string   `json:"storage_id,omitempty"`
+	PreviousID        string   `json:"previous_id,omitempty"`
+	Aliases           []string `json:"aliases,omitempty"`
 	// Transaction-only compare-and-swap guards. ExpectedOrigin is a pointer so an expected empty origin is checked
 	// too; nil means the caller does not pin it.
 	ExpectedSource    string          `json:"-"`
@@ -49,10 +53,12 @@ type Record struct {
 	// Unlike BuiltinPredecessor it is never set for a handoff from an in-memory shell without a stored predecessor.
 	LegacyDataOwner bool `json:"-"`
 	// DeleteSecrets removes these sealed rows in the same transaction as the record write.
-	DeleteSecrets   []string `json:"-"`
-	NewInstallation bool     `json:"-"`
-	Source          string   `json:"source"`
-	Origin          string   `json:"origin,omitempty"`
+	DeleteSecrets []string `json:"-"`
+	// PutSecrets seals and saves these names in the same transaction as a first installation insert.
+	PutSecrets      map[string]string `json:"-"`
+	NewInstallation bool              `json:"-"`
+	Source          string            `json:"source"`
+	Origin          string            `json:"origin,omitempty"`
 	// MarketKey is the verified market key (official, or a private market's owner key) captured from this installed package's
 	// catalog entry, never inferred from the market's current mutable identity.
 	MarketKey       string `json:"market_key,omitempty"`
@@ -435,7 +441,13 @@ func (r *Registry) Load(ctx context.Context) error {
 	r.mu.Lock()
 	r.dropStalePreviews()
 	clear(r.dormant)
+	persisted := make(map[string]bool, len(rows))
 	for _, row := range rows {
+		persisted[row.ID] = true
+		persisted[row.StorageKey()] = true
+		for _, name := range row.Aliases {
+			persisted[name] = true
+		}
 		cur := r.extensions[row.ID]
 		if cur != nil && cur.bootstrapFailed {
 			continue
@@ -462,8 +474,31 @@ func (r *Registry) Load(ctx context.Context) error {
 			mutation.finishLocked()
 		}
 	}
+	for id, p := range r.extensions {
+		// A standard built-in with no row under its id, storage key or any alias owns its slot only in memory.
+		if p.Record.Source == SourceBuiltin && p.Record.standardBuiltin && p.Record.InstalledAt.IsZero() &&
+			!persisted[id] && !persisted[p.Record.StorageKey()] {
+			r.markMemoryOnlyLocked(p)
+		}
+	}
 	r.mu.Unlock()
 	return r.prepareStandardBuiltins(ctx, rows)
+}
+
+// markMemoryOnlyLocked gives a rowless compiled standard built-in its stable runtime generation. Called with
+// r.mu held; the marker itself never leaves the process.
+func (r *Registry) markMemoryOnlyLocked(p *Extension) {
+	if p == nil || p.Record.Source != SourceBuiltin || !p.Record.standardBuiltin || !p.Record.InstalledAt.IsZero() {
+		return
+	}
+	p.Record.memoryOnlyBuiltin = true
+	p.Record.InstalledAt = r.now().UTC().Truncate(time.Microsecond)
+	p.Record.UpdatedAt = p.Record.InstalledAt
+	if len(p.Record.Config) == 0 {
+		// A persisted fresh row always carried an empty configuration object; keep the same snapshot and
+		// no-op config comparison without writing that row.
+		p.Record.Config = json.RawMessage(`{}`)
+	}
 }
 
 func (r *Registry) prepareStandardBuiltins(ctx context.Context, rows []Record) error {
@@ -473,14 +508,45 @@ func (r *Registry) prepareStandardBuiltins(ctx context.Context, rows []Record) e
 		if row.Source != SourceBuiltin || !row.standardBuiltin || !row.Enabled || provider.Problem != "" || provider.PendingBuiltin != nil {
 			continue
 		}
-		row.NewInstallation = row.InstalledAt.IsZero()
-		if !row.NewInstallation {
-			index := slices.IndexFunc(rows, func(saved Record) bool { return saved.ID == row.ID })
-			if index < 0 || rows[index].GrantedDigest == row.GrantedDigest && rows[index].Version == row.Version {
-				continue
+		// A memory-only built-in runs on its compiled identity and generation; admission still applies, but there
+		// is no default row to write. Only an existing row whose compiled grants or version moved is refreshed.
+		if row.memoryOnlyBuiltin {
+			if err := r.canEnable(ctx, row, provider.Manifest); err != nil {
+				r.mu.Lock()
+				provider.Problem, provider.problemErr = err.Error(), err
+				r.mu.Unlock()
+				failures = append(failures, fmt.Errorf("plugin %s: %w", row.ID, err))
 			}
-			row.ExpectedID, row.ExpectedVersion, row.ExpectedUpdatedAt = row.ID, rows[index].Version, row.UpdatedAt
+			continue
 		}
+		index := slices.IndexFunc(rows, func(saved Record) bool { return saved.ID == row.ID })
+		if index < 0 {
+			// A row under another public id or alias holds this name: this is an identity conflict, not an empty
+			// slot. Bootstrap usually isolated it already; built-ins without a migration marker are checked here.
+			if slices.ContainsFunc(rows, func(saved Record) bool {
+				return saved.StorageKey() == row.StorageKey() || slices.Contains(saved.Aliases, row.ID)
+			}) {
+				err := ErrIdentity
+				r.mu.Lock()
+				provider.Problem, provider.problemErr = err.Error(), err
+				r.mu.Unlock()
+				failures = append(failures, fmt.Errorf("plugin %s: %w", row.ID, err))
+			}
+			continue
+		}
+		saved := rows[index]
+		if !row.SupersedesPackage() && (saved.Source != SourceBuiltin || saved.StorageKey() != row.StorageKey()) {
+			err := ErrIdentity
+			r.mu.Lock()
+			provider.Problem, provider.problemErr = err.Error(), err
+			r.mu.Unlock()
+			failures = append(failures, fmt.Errorf("plugin %s: %w", row.ID, err))
+			continue
+		}
+		if saved.GrantedDigest == row.GrantedDigest && saved.Version == row.Version {
+			continue
+		}
+		row.ExpectedID, row.ExpectedVersion, row.ExpectedUpdatedAt = row.ID, saved.Version, saved.UpdatedAt
 		err := r.canEnable(ctx, row, provider.Manifest)
 		if err == nil && row.SupersedesPackage() {
 			continue // Only owner edits should write the retained package.
@@ -495,6 +561,9 @@ func (r *Registry) prepareStandardBuiltins(ctx context.Context, rows []Record) e
 			failures = append(failures, fmt.Errorf("plugin %s: %w", row.ID, err))
 		} else {
 			provider.Record.UpdatedAt = revision
+			if row.memoryOnlyBuiltin {
+				provider.Record.memoryOnlyBuiltin = false
+			}
 		}
 		r.mu.Unlock()
 	}
@@ -670,6 +739,7 @@ func snapshotExtension(p *Extension) *Extension {
 		out.Record.ExpectedOrigin = &origin
 	}
 	out.Record.DeleteSecrets = slices.Clone(p.Record.DeleteSecrets)
+	out.Record.PutSecrets = maps.Clone(p.Record.PutSecrets)
 	out.Record.Aliases = slices.Clone(p.Record.Aliases)
 	out.Record.Granted.Network = slices.Clone(p.Record.Granted.Network)
 	out.Record.Granted.Hub = slices.Clone(p.Record.Granted.Hub)
@@ -830,6 +900,18 @@ func (r *Registry) put(ctx context.Context, row Record) (time.Time, error) {
 	return r.write(ctx, row)
 }
 
+// prepareFirstInsert turns a memory-only built-in edit into an insert: no old row may be compared or updated,
+// and no expected configuration guards a row that does not exist. The runtime generation stays fixed while the
+// revision advances once. Called with the operation lock held, on the write copy only.
+func prepareFirstInsert(row *Record) {
+	if !row.memoryOnlyBuiltin {
+		return
+	}
+	row.clearBaseline()
+	row.ExpectedConfig = nil
+	row.NewInstallation = true
+}
+
 func (row Record) freshBuiltinShell() bool {
 	return row.Source == SourceBuiltin && !row.InstalledAt.IsZero() && row.UpdatedAt.IsZero()
 }
@@ -872,6 +954,7 @@ func (r *Registry) write(ctx context.Context, row Record) (time.Time, error) {
 		return r.revisionAfter(row.UpdatedAt), nil // the revision and settings live until restart
 	}
 	row = row.settingsRow()
+	prepareFirstInsert(&row)
 	if row.InstalledAt.IsZero() {
 		row.InstalledAt = r.now()
 	} else if row.freshBuiltinShell() {
@@ -883,7 +966,7 @@ func (r *Registry) write(ctx context.Context, row Record) (time.Time, error) {
 	}
 	row.ExpectedSource = row.Source
 	var err error
-	if len(row.DeleteSecrets) > 0 {
+	if len(row.DeleteSecrets) > 0 || len(row.PutSecrets) > 0 {
 		store, ok := r.store.(PlanStore)
 		if !ok {
 			return time.Time{}, fmt.Errorf("the store cannot delete secrets with the configuration")
@@ -898,8 +981,14 @@ func (r *Registry) write(ctx context.Context, row Record) (time.Time, error) {
 	}
 	if err == nil && row.Source == SourceBuiltin {
 		r.mu.Lock()
-		if current := r.extensions[row.ID]; current != nil && current.Record.Source == SourceBuiltin && current.Record.InstalledAt.IsZero() {
-			current.Record.InstalledAt = row.InstalledAt
+		if current := r.extensions[row.ID]; current != nil && current.Record.Source == SourceBuiltin {
+			if current.Record.InstalledAt.IsZero() {
+				current.Record.InstalledAt = row.InstalledAt
+			}
+			if row.memoryOnlyBuiltin {
+				current.Record.memoryOnlyBuiltin = false
+				current.Record.UpdatedAt = row.UpdatedAt
+			}
 		}
 		r.mu.Unlock()
 	}

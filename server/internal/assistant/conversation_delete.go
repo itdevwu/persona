@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/convpins"
 	"github.com/nwverse/persona/server/internal/assistant/convtags"
 	"github.com/nwverse/persona/server/internal/assistant/logicalhistory"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -523,13 +524,7 @@ func (s *Service) deletedConversationRequest(r *http.Request) error {
 	return s.conversationIDAvailable(r.Context(), id)
 }
 
-func conversationContentEvent(kind string) bool {
-	switch kind {
-	case string(assistantwire.FeedItemChanged), string(assistantwire.ConversationTopicsChanged), "assistant_view", "assistant_view_action", "assistant_view_block":
-		return true
-	}
-	return false
-}
+func conversationContentEvent(kind string) bool { return reconcile.ConversationContentEvent(kind) }
 
 func (s *Service) conversationIDAvailable(ctx context.Context, id string) error {
 	b := &s.deletedConversations

@@ -4,7 +4,8 @@ import { safeWebURL } from "../../lib/format";
 import { defaultManager, MANAGER_HEADER } from "../../lib/manager-choice";
 import { t } from "../../i18n";
 import { lazyPage } from "../../lib/lazy-page";
-import type { Todo, TodoAsk } from "../../lib/todos";
+import type { Todo, TodoAsk, TodoDecisionVisualMetric } from "../../lib/todos";
+import { EvidenceLinks } from "./EvidenceLink";
 
 const ImageViewer = lazyPage(() => import("../chat/ImageViewer").then((m) => m.ImageViewer));
 
@@ -21,7 +22,7 @@ const DECISION_IMAGE_MANAGER_RE = /^[a-z][a-z0-9-]{0,31}$/;
  * (an optional 1–9 digit fraction, always `Z` for UTC) followed by `-<non-negative index>`.
  */
 const DECISION_IMAGE_KEY_RE =
-  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z-(\d+)$/;
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?Z-(0|[1-9]\d*)$/;
 
 export interface ParsedDecisionImagePath {
   /** The domain the URL targets: the new Core `/tasks` read path or the legacy `/todos` twin. */
@@ -91,7 +92,7 @@ export function parseDecisionImagePath(raw: unknown, expectedId?: string): Parse
   const second = Number(secondS);
   const index = Number(indexS);
   if (
-    month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59
+    year < 1970 || month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59
     || !Number.isSafeInteger(index) || index < 0
   ) {
     return null;
@@ -100,24 +101,18 @@ export function parseDecisionImagePath(raw: unknown, expectedId?: string): Parse
   if (day > daysInMonth) return null;
 
   let manager: string | undefined;
-  if (queryPart) {
+  if (queryIndex >= 0) {
+    if (!queryPart) return null;
     let managerOccurrences = 0;
     for (const pair of queryPart.split("&")) {
       const equals = pair.indexOf("=");
-      const rawKey = equals < 0 ? pair : pair.slice(0, equals);
-      const rawValue = equals < 0 ? "" : pair.slice(equals + 1);
-      let queryKey: string;
-      let queryValue: string;
-      try {
-        queryKey = decodeURIComponent(rawKey);
-        queryValue = decodeURIComponent(rawValue);
-      } catch {
-        return null;
-      }
-      if (queryKey !== "manager") return null; // this route carries only the manager selector
+      if (equals < 0) return null;
+      const rawKey = pair.slice(0, equals);
+      const rawValue = pair.slice(equals + 1);
+      if (rawKey !== "manager") return null; // this route carries only the manager selector
       managerOccurrences += 1;
-      if (managerOccurrences > 1 || !DECISION_IMAGE_MANAGER_RE.test(queryValue)) return null;
-      manager = queryValue;
+      if (managerOccurrences > 1 || !DECISION_IMAGE_MANAGER_RE.test(rawValue)) return null;
+      manager = rawValue;
     }
   }
 
@@ -276,7 +271,7 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
     for (const shot of shots?.slice(0, 4) ?? []) {
       const path = shot.image_url;
       // The server marks deterministically rejected images unavailable and sends no URL for them.
-      if (shot.unavailable || !isLoadablePath(path)) continue;
+      if (shot.unavailable || shot.rejected_reason?.trim() || !isLoadablePath(path)) continue;
       wanted.add(path);
       if (blobUrlsRef.current.has(path) || inflightRef.current.has(path) || terminalFailedRef.current.has(path)) continue;
       // A fresh poll supersedes the pending backoff and retries immediately; the shared attempt
@@ -322,44 +317,101 @@ export function DecisionVisualEvidence({ ask, todo }: { ask: TodoAsk; todo: Pick
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [shots, todoId, manager, owner]);
   const screenshots = (ask.visual_evidence?.screenshots ?? []).slice(0, 4);
+  const metrics = (ask.visual_evidence?.metrics ?? []).filter(
+    (m): m is TodoDecisionVisualMetric => Boolean(m && typeof m.metric === "string" && m.metric.trim()),
+  );
+  const links = (ask.visual_evidence?.links ?? []).filter((l) => Boolean(l && typeof l.url === "string" && l.url.trim()));
+  const isRejected = (shot: (typeof screenshots)[number]) =>
+    shot.unavailable === true || Boolean(shot.rejected_reason?.trim());
+  const isUnavailable = (shot: (typeof screenshots)[number]) =>
+    isRejected(shot) || (!!shot.image_url && failed[shot.image_url] === true);
   const images = screenshots.flatMap((shot, index) => {
-    const url = files[shot.image_url ?? ""] || safeWebURL(shot.preview_url);
+    if (isRejected(shot)) return [];
+    const url = shot.image_url ? files[shot.image_url] : safeWebURL(shot.preview_url);
     if (!url) return [];
     const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
     return [{ id: `decision-visual-${index}`, name, url, caption: shot.caption?.trim() }];
   });
-  if (!screenshots.length) return null;
+  if (!screenshots.length && !metrics.length && !links.length) return null;
   const start = images.findIndex((image) => image.id === open);
-  const isUnavailable = (shot: (typeof screenshots)[number]) =>
-    shot.unavailable === true || (!!shot.image_url && failed[shot.image_url] === true);
+  const metricDeltaTone = (status?: string) => {
+    const normalized = status?.trim().toLowerCase();
+    if (normalized === "improved" || normalized === "positive" || normalized === "good" || normalized === "pass") {
+      return "text-green";
+    }
+    if (normalized === "regressed" || normalized === "negative" || normalized === "warn" || normalized === "fail") {
+      return "text-orange";
+    }
+    return "text-ink-2";
+  };
+  const sectionLabel = screenshots.length
+    ? t("todos.images_section", { count: screenshots.length })
+    : t("todos.metrics_section");
   return (
-    <section data-decision-visual-evidence aria-label={t("todos.images_section", { count: screenshots.length })} className="flex min-w-0 flex-col gap-1.5 pt-1">
-      <span className="text-submeta font-medium text-ink-3">{t("todos.images_section", { count: screenshots.length })}</span>
-      <div className="flex min-w-0 flex-wrap gap-2">
-        {images.map((image) => (
-          <button key={image.id} type="button" onClick={() => setOpen(image.id)} className="group flex w-40 min-w-0 flex-col gap-1 text-left" aria-label={t("todos.image_open", { name: image.name })}>
-            <img src={image.url} alt={image.name} className="h-24 w-40 rounded-control object-cover ring-1 ring-inset ring-line transition-shadow group-hover:ring-2 group-hover:ring-accent" />
-            <span className="truncate text-label font-medium text-ink-2">{image.name}</span>
-            {image.caption && <span className="truncate text-submeta text-ink-3">{image.caption}</span>}
-          </button>
-        ))}
-      </div>
-      {screenshots.map((shot, index) => {
-        if (images.some((image) => image.id === `decision-visual-${index}`)) return null;
-        const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
-        return (
-          <span
-            key={`missing-${index}`}
-            data-image-unavailable={isUnavailable(shot) ? "true" : undefined}
-            className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-submeta text-ink-3"
-          >
-            <span className="truncate">{name}</span>
-            {isUnavailable(shot) && (
-              <span className="shrink-0 font-medium text-ink-3">{t("todos.image_unavailable")}</span>
-            )}
-          </span>
-        );
-      })}
+    <section data-decision-visual-evidence aria-label={sectionLabel} className="flex min-w-0 flex-col gap-1.5 pt-1">
+      {screenshots.length > 0 && (
+        <>
+          <span className="text-submeta font-medium text-ink-3">{t("todos.images_section", { count: screenshots.length })}</span>
+          {images.length > 0 && (
+            <div className="flex min-w-0 flex-wrap gap-2">
+              {images.map((image) => (
+                <button key={image.id} type="button" onClick={() => setOpen(image.id)} className="group flex w-40 min-w-0 flex-col gap-1 text-left" aria-label={t("todos.image_open", { name: image.name })}>
+                  <img src={image.url} alt={image.name} className="h-24 w-40 rounded-control object-cover ring-1 ring-inset ring-line transition-shadow group-hover:ring-2 group-hover:ring-accent" />
+                  <span className="truncate text-label font-medium text-ink-2">{image.name}</span>
+                  {image.caption && <span className="truncate text-submeta text-ink-3">{image.caption}</span>}
+                </button>
+              ))}
+            </div>
+          )}
+          {screenshots.map((shot, index) => {
+            if (images.some((image) => image.id === `decision-visual-${index}`)) return null;
+            const name = shot.label?.trim() || t("todos.image_label", { n: index + 1 });
+            const unavailable = isUnavailable(shot);
+            const reason = shot.rejected_reason?.trim();
+            return (
+              <span
+                key={`missing-${index}`}
+                data-image-unavailable={unavailable ? "true" : undefined}
+                className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 text-submeta text-ink-3"
+              >
+                <span className="truncate">{name}</span>
+                {unavailable && (
+                  <span className="shrink-0 font-medium text-ink-3">
+                    {reason ? t("todos.image_rejected", { reason }) : t("todos.image_unavailable")}
+                  </span>
+                )}
+              </span>
+            );
+          })}
+        </>
+      )}
+      {metrics.length > 0 && (
+        <div data-decision-visual-metrics className="flex min-w-0 flex-col gap-1">
+          <span className="text-submeta font-medium text-ink-3">{t("todos.metrics_section")}</span>
+          <div className="flex min-w-0 flex-col gap-1 rounded-control border border-line bg-surface px-2.5 py-1.5">
+            {metrics.map((metric, index) => {
+              const before = metric.before?.trim() ?? "";
+              const after = metric.after?.trim() ?? "";
+              const comparison = before && after ? `${before} → ${after}` : after || before;
+              const delta = metric.delta?.trim();
+              return (
+                <div key={`metric-${index}`} className="flex min-w-0 items-baseline justify-between gap-2 text-submeta">
+                  <span className="min-w-0 truncate text-ink-2">{metric.metric.trim()}</span>
+                  <span className="flex shrink-0 items-baseline gap-1.5">
+                    {comparison && <span className="font-medium text-ink">{comparison}</span>}
+                    {delta && <span className={`font-medium ${metricDeltaTone(metric.status)}`}>{delta}</span>}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+      {links.length > 0 && (
+        <div data-decision-visual-links className="flex min-w-0 flex-wrap gap-1.5">
+          <EvidenceLinks ask={{ links }} todoId={todo.id} />
+        </div>
+      )}
       {start >= 0 && (
         <Suspense fallback={null}>
           <ImageViewer images={images.map((image) => ({ id: image.id, src: image.url, label: image.name, name: image.name }))} start={start} onClose={() => setOpen(undefined)} />

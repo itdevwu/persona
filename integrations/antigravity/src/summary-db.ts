@@ -350,6 +350,10 @@ export function summaryStamp(dbPath: string): string {
   return statSummaryDb(dbPath).stamp;
 }
 
+export function normalizeSummaryStatus(status: RawSummaryRow["status"]): RawSummaryRow["status"] {
+  return status === "IDLE" || status === "DONE" ? "CASCADE_RUN_STATUS_IDLE" : status;
+}
+
 function shapedRow(row: RawSummaryRow): SummaryStateRow {
   let workspaceUris: string[] = [];
   if (typeof row.workspace_uris === "string") {
@@ -365,6 +369,7 @@ function shapedRow(row: RawSummaryRow): SummaryStateRow {
   // A dispatcher envelope carries a run id and named arguments. Keep neither the
   // preview nor any argument in the cache or on the wire. A title is not evidence.
   const { preview, ...summary } = row;
+  summary.status = normalizeSummaryStatus(summary.status);
   const scheduledRun = typeof preview === "string" && SCHEDULED_RUN.test(preview);
   return { ...summary, WorkspaceURIs: workspaceUris, scheduledRun };
 }

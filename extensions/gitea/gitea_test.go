@@ -125,7 +125,7 @@ func TestManifest(t *testing.T) {
 	if len(m.Contributes.Connectors[0].ConfirmAlways) != 2 {
 		t.Fatal("approve and comment must be confirmed")
 	}
-	if !slices.Equal(m.Permissions.Network, []string{}) {
+	if !slices.Equal(m.Permissions.Network, []string{"config:instance_url"}) {
 		t.Fatal(m.Permissions.Network)
 	}
 }

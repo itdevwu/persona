@@ -98,16 +98,40 @@ fun effectiveTodoView(todo: Todo, view: TodoSummary, nowMs: Long): TodoSummary? 
     if (nowMs < boundary) return view
     val nowIso = Instant.ofEpochMilli(nowMs).toString()
     return when {
-        view.section == TodoListSection.NeedsYou && view.reason == TodoReason.FailedStart ->
-            view.copy(
-                phase = TodoPhase.Todo,
-                section = TodoListSection.Todo,
-                reason = TodoReason.Rest,
-                line = null,
-                asks = null,
-                inactive = view.since ?: todo.doneAt ?: nowIso,
-                nextChangeAt = null,
-            )
+        view.section == TodoListSection.NeedsYou && view.reason == TodoReason.FailedStart -> {
+            val asks = view.asks.orEmpty()
+            val isStepRollup = !view.line?.args?.get(TodoLineArg.STEP).isNullOrBlank() ||
+                (view.steps?.total ?: 0) > 0 ||
+                asks.any { it.id.startsWith("step:") }
+            if (isStepRollup || asks.count { it.kind == "retry" } > 1) {
+                null
+            } else {
+                val remainingAsks = asks.filterNot { it.kind == "retry" }
+                if (remainingAsks.isNotEmpty()) {
+                    val nextReason = when {
+                        remainingAsks.any { it.kind == "decision" } -> TodoReason.OwnerDecides
+                        else -> TodoReason.AgentAsks
+                    }
+                    view.copy(
+                        phase = TodoPhase.NeedsYou,
+                        section = TodoListSection.NeedsYou,
+                        reason = nextReason,
+                        asks = remainingAsks,
+                        nextChangeAt = null,
+                    )
+                } else {
+                    view.copy(
+                        phase = TodoPhase.Todo,
+                        section = TodoListSection.Todo,
+                        reason = TodoReason.Rest,
+                        line = null,
+                        asks = null,
+                        inactive = view.since ?: todo.doneAt ?: nowIso,
+                        nextChangeAt = null,
+                    )
+                }
+            }
+        }
         view.section == TodoListSection.Working &&
             view.reason == TodoReason.PersonaWorking &&
             view.line?.key == TodoLineKey.FailedStart.raw ->

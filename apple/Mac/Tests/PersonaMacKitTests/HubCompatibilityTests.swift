@@ -19,12 +19,20 @@ final class HubCompatibilityTests: XCTestCase {
 
     func testDefaultProtocolContractKeepsMinHubProtocolAtOneForNMinusOneHubs() {
         XCTAssertEqual(HubClientIdentity.defaultPlatform, "macos-app")
-        XCTAssertEqual(HubClientIdentity.defaultClientProtocol, 2)
+        XCTAssertEqual(HubClientIdentity.defaultClientProtocol, 3)
         XCTAssertEqual(HubClientIdentity.defaultMinHubProtocol, 1)
         XCTAssertNil(HubCompatibility.evaluate(
-            hello: HubHelloContract(protocolVersion: 2, minClientProtocol: 2),
+            hello: HubHelloContract(protocolVersion: 3, minClientProtocol: 3),
             identity: .current
         ))
+        XCTAssertEqual(HubCompatibility.evaluate(
+            hello: HubHelloContract(protocolVersion: 3, minClientProtocol: 4),
+            identity: .current
+        )?.reason, .appTooOld)
+        XCTAssertNil(HubCompatibility.evaluate(
+            hello: HubHelloContract(protocolVersion: 1, minClientProtocol: nil),
+            identity: .current
+        ), "an N-1 Hub that omits min_client_protocol stays compatible")
     }
 
     func testIdentitySanitizesVersionAndParsesNumericBuild() {
@@ -51,13 +59,13 @@ final class HubCompatibilityTests: XCTestCase {
 
         let httpReq = try client.request(.get, "/api/v1/sessions")
         XCTAssertEqual(httpReq.value(forHTTPHeaderField: "X-Persona-Client"), "macos-app/1.5.0+88")
-        XCTAssertEqual(httpReq.value(forHTTPHeaderField: "X-Persona-Client-Protocol"), "2")
+        XCTAssertEqual(httpReq.value(forHTTPHeaderField: "X-Persona-Client-Protocol"), "3")
         XCTAssertEqual(httpReq.value(forHTTPHeaderField: "X-Persona-Min-Hub-Protocol"), "1")
         XCTAssertEqual(httpReq.value(forHTTPHeaderField: "X-Persona-App-Build"), "88")
 
         let wsReq = try XCTUnwrap(client.socketRequest(features: ["counts_view", "managers"]))
         XCTAssertEqual(wsReq.value(forHTTPHeaderField: "X-Persona-Client"), "macos-app/1.5.0+88")
-        XCTAssertEqual(wsReq.value(forHTTPHeaderField: "X-Persona-Client-Protocol"), "2")
+        XCTAssertEqual(wsReq.value(forHTTPHeaderField: "X-Persona-Client-Protocol"), "3")
         XCTAssertEqual(wsReq.value(forHTTPHeaderField: "X-Persona-Min-Hub-Protocol"), "1")
         XCTAssertEqual(wsReq.value(forHTTPHeaderField: "X-Persona-App-Build"), "88")
         XCTAssertEqual(wsReq.value(forHTTPHeaderField: "Authorization"), "Bearer jd_secret")
@@ -65,7 +73,7 @@ final class HubCompatibilityTests: XCTestCase {
 
         let params = try queryMap(wsReq.url)
         XCTAssertEqual(params["features"], "counts_view,managers")
-        XCTAssertEqual(params["client_protocol"], "2")
+        XCTAssertEqual(params["client_protocol"], "3")
         XCTAssertEqual(params["min_hub_protocol"], "1")
         XCTAssertEqual(params["app_build"], "88")
     }
@@ -78,7 +86,7 @@ final class HubCompatibilityTests: XCTestCase {
         XCTAssertEqual(object["platform"] as? String, "macos-app")
         XCTAssertEqual(object["version"] as? String, "1.5.0+88")
         XCTAssertNil(object["build"], "Apple apps carry build after '+' in version so REST X-Persona-Client matches client_hello")
-        XCTAssertEqual(object["client_protocol"] as? Int, 2)
+        XCTAssertEqual(object["client_protocol"] as? Int, 3)
         XCTAssertEqual(object["min_hub_protocol"] as? Int, 1)
         XCTAssertEqual(object["locale"] as? String, "zh-Hans")
         let os = try XCTUnwrap(object["os"] as? [String: String])
@@ -137,12 +145,23 @@ final class HubCompatibilityTests: XCTestCase {
         )?.reason, .appTooOld, "a positive min_app_build requires a numeric build")
         XCTAssertEqual(HubCompatibility.evaluate(
             hello: HubHelloContract(protocolVersion: 1, minClientProtocol: 0, minAppBuild: 0),
-            identity: HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 2, minHubProtocol: 2)
+            identity: HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 3, minHubProtocol: 2)
         )?.reason, .hubTooOld)
         XCTAssertEqual(HubCompatibility.evaluate(
-            hello: HubHelloContract(protocolVersion: 1, minClientProtocol: 3, minAppBuild: 0),
-            identity: HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 2, minHubProtocol: 2)
+            hello: HubHelloContract(protocolVersion: 1, minClientProtocol: 4, minAppBuild: 0),
+            identity: HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 3, minHubProtocol: 2)
         )?.reason, .appTooOld, "app_too_old takes precedence when both floors fail")
+
+        // Explicit protocol-2 clients keep their independent compatibility coverage.
+        let oldV2 = HubClientIdentity(shortVersion: "1.9.0", build: "70", clientProtocol: 2, minHubProtocol: 1)
+        XCTAssertNil(HubCompatibility.evaluate(
+            hello: HubHelloContract(protocolVersion: 2, minClientProtocol: 2, minAppBuild: 0),
+            identity: oldV2
+        ))
+        XCTAssertEqual(HubCompatibility.evaluate(
+            hello: HubHelloContract(protocolVersion: 3, minClientProtocol: 3, minAppBuild: 0),
+            identity: oldV2
+        )?.reason, .appTooOld)
     }
 
     // MARK: - HTTP 409 Admission Rejection
@@ -220,7 +239,7 @@ final class HubCompatibilityTests: XCTestCase {
         XCTAssertEqual(first["type"] as? String, "client_hello")
         XCTAssertEqual(first["platform"] as? String, "macos-app")
         XCTAssertEqual(first["version"] as? String, "1.5.0+88")
-        XCTAssertEqual(first["client_protocol"] as? Int, 2)
+        XCTAssertEqual(first["client_protocol"] as? Int, 3)
         XCTAssertEqual(first["min_hub_protocol"] as? Int, 1)
 
         let second = try jsonObject(sent[1])
@@ -271,7 +290,7 @@ final class HubCompatibilityTests: XCTestCase {
     }
 
     func testSocketStopsReconnectOnHubTooOldAndDropsSubsequentFrames() {
-        let identity = HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 2, minHubProtocol: 2)
+        let identity = HubClientIdentity(shortVersion: "2.0.0", build: "99", clientProtocol: 3, minHubProtocol: 2)
         let client = HubClient(base: URL(string: "https://hub.example.com")!, token: "t", transport: MockTransport([]), identity: identity)
         let socket = HubSocket(client: client, pin: nil)
         var sent: [String] = []

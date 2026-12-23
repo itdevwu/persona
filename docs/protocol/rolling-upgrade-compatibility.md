@@ -510,6 +510,19 @@ Agent is starting is still `working`.
 | Older hub, new manager | The hub's merged list (`internal/hub/federation`) decodes each manager's rows into its own type, so it drops `working` and `needs` until it is updated: the phase alone, as before. |
 | A new ask kind in the To-dos view | The manager leaves `needs` out until `CoreTaskNeedsKind` lists the kind; a test holds the two lists equal. |
 
+### Who a task's plan names before an Agent works on it (#38647)
+
+`GET /api/v1/tasks/{id}` adds an optional `planned_run: {machine_id, runtime, model?}` to the task
+(`schema/wire/task-core.schema.json`, `TaskPlannedRun`): the launch the manager resolved when it made the plan. Only the
+detail has it. The list would need one more read of the plans, and neither page that says it draws it from a list.
+
+| Pair | Behavior |
+| --- | --- |
+| New manager, new client | A task nobody has started says who will do it: the Agent, its model when the plan names one, and the computer. |
+| New manager, older client | `planned_run` is an unknown optional key and is ignored. |
+| Older manager, new client | It does not arrive: the page says only why the task has not started. The web side panel still reads a plan it has loaded. |
+| An extension's token | It is not sent. |
+
 ### When the owner last looked and whose subtask a task is (#39005)
 
 Core Task summaries add two optional scalars (`schema/wire/task-core.schema.json`, `TaskSummary`): `seen_at`, with the
@@ -1189,6 +1202,50 @@ going offline and a hub restart (D10 and D13 of `docs/plans/plan-derived-counts.
 | Older manager and new node | The older manager ignores `node.update.draining`, `node.info.update_draining`, and the extra fields on `node.restarting`, keeping its existing confirmation flow. Locally, the new node still protects its drain from premature watchdog rollback and arms a fresh post-`exec` deadline at handover. |
 | New node with older backup watchdog (disk drift) | Because the watchdog process is launched from the backup binary on disk, `BeginDrain` both marks `draining: true` in the marker and slides `deadline` forward while the draining resident is alive, so even an older backup binary that ignores `draining` never rolls back a live draining resident. Adopted external binaries (#15708) refresh only their adoption deadline and never create a backup or watchdog. |
 | Older client and new hub | `deploy_phase: "draining"` is an optional string alongside `deploying: true`; clients that do not know `"draining"` keep treating the machine as actively deploying until completion. |
+
+## Which turn runs a third-party message (`session.turn`, `duplicate`, #34444)
+
+Two additive node fields feed the manager's external-data taint (`server/internal/assistant/autonomy/taint`), with no
+capability, protocol version, table or migration. A node event `session.turn` (`nodeproto.EventSessionTurn`) says which
+message a conversation's turn runs, from a runtime that says so (headless Claude Code's `command_lifecycle`):
+`{session_id, client_msg_id?, once_id?, process, turn, joined?}` when turn `turn` of the process `process` opens with an
+input, or takes one in (`joined`), and `{session_id, process, turn, ended: true}` when it ends. The node numbers each
+process's turns in the order the process prints its lines, so an end that arrives late, or comes from another process
+of the same conversation, ends no newer turn's mark; an end that numbers no turn ends none. `{session_id,
+client_msg_id?, once_id?, held: true}` says a message the node held behind a turn for a compaction, or sent after a
+compaction ran, goes in now. `{session_id, client_msg_id?, once_id?, queued: true}` says a runtime took a message sent
+to it (`session.send`, from any runtime and any sender: an app's message too) as queued behind its running turn. For
+an app's message the node answered `queued`, as a node too old to report it would not, the hub tells the machine's
+manager (the one `session.user_spoke` goes to) in a hub → assistant event of its own, `session.input_queued
+{machine_id, session_id, client_msg_id?, once_id?, text?}` (`text` only for a message with neither id), never through
+`devices.notify`, which goes on to the node; the manager takes it as that node's `session.turn`. The
+`assistant.send` answer to a repeat under a `once_id` (made per conversation: the same id sent to another conversation
+is a new message), which replays its first send's receipt, carries `duplicate: true`. Where the node does not report
+which message each turn runs, the manager keeps a place in the line for each input with no third-party content: sent
+while a turn is seen running, when it is sent; sent while none is, when the node answers it `queued: true`
+(`assistant.send`, `session.send_once`, whose answer the hub passes on as the node gave it) or reports it queued,
+where its send stood (an input it knows no send of ahead of the line's first mark). That answer or report comes over
+another connection than the session list, so it may come after turn starts took the marks of messages sent after the
+input: the last mark they took comes back to the head of the line, from the turn that runs still or from one that
+ended. Until it comes, and for good where it never does, a third-party message's own turn can run without its mark.
+Only an answer saying the input was not queued takes a place out before a turn start takes it. A repeat's answer
+(`duplicate`, or the hub's `sent_before` for an id it sent already) is about its first send, which may still wait: the
+place stays unless it says that one was not queued. A held input's place goes to the head of the line when the node
+says it goes in. The same text sent again with no id is another input, and the answers to its sends come in the order
+they went. A place marks
+nothing: it carries no content taint. The queue a session row shows
+(`Session.Queued`) only keeps a mark: a turn end while it shows an input queued (within two hours) gives the mark back,
+and a shorter queue ends only the places behind the line's last mark, never one ahead of a mark.
+
+| Pair | Behavior |
+| --- | --- |
+| New node, new manager | A third-party message's mark goes to the turn the node says runs it, not to the turn at the head of the line, and ends with that turn's reported end; a held message's mark goes to the turn after the node writes it; an input the node reports queued keeps a place ahead of a third-party message sent after it; a repeat answered as a duplicate taints one turn at most. |
+| New node, older manager | The older manager ignores `session.turn` (its node-event switch has no case for it) and `duplicate` (an unknown answer field), and moves marks by the session list as before. |
+| Older node, new manager | No `session.turn` comes from the node and no answer says `duplicate`; the places of inputs sent while a turn is seen running, the `queued` answers the manager's own sends get, the hub's reports of the app's messages answered `queued` and the shown queue still keep a third-party message's mark for its own turn. An input no answer says is queued, sent while no turn is seen running, gets no place. |
+| New node, older hub | The node's own `queued` reports place the app's messages it names by id; one with no id gets no place (an older hub sends no `session.input_queued`). |
+| Older node, older hub, new manager | No word of an app's message or a once-only send answered `queued` reaches the manager (an older hub sends no `session.input_queued` and answers `session.send_once` with `{}`): such an input, sent while no turn is seen running, gets no place, as before. |
+| New hub, older manager | The older manager ignores `session.input_queued` (its hub-event switch has no case for it) and reads no `queued` from a `session.send_once` answer, as before. |
+| Node runtime that does not report its turns (Codex, interactive Claude Code, runtimes on the runtime socket, terminal panes) | Sends only `queued` and `held` reports (a Claude Code pane's send its transcript shows queued, an Antigravity CLI pane's its screen shows queued); its conversations' marks move by the session list, the places and the shown queue. A runtime that queues input without saying so (a Codex in a terminal pane with no app-server route) leaves an input sent while no turn is seen running without a place. |
 
 ## Withdrawn messages (`withdrawn`, #24231)
 

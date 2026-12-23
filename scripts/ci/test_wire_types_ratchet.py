@@ -4,6 +4,7 @@ The cases give the ratchet a counter of their own, so they need no Go; one case 
 throwaway tree when Go is on PATH, and one checks this checkout's committed baseline parses.
 """
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -288,6 +289,41 @@ class MergeGateTests(unittest.TestCase):
         lines = self.m.check(self.root, self.base, self.git("rev-parse", "HEAD"), out=notes.append)
         self.git("checkout", "-q", "main")
         return lines, notes
+
+    def test_trusted_counter_checks_the_selected_worktrees_go_and_baseline(self):
+        target = self.root.parent / "target"
+        self.git("worktree", "add", "-q", "--detach", str(target), self.base)
+        for name in ("wire_types_ratchet.py", "ratchet_base.py"):
+            shutil.copy(ROOT / "scripts/ci" / name, self.root / "scripts/ci")
+        shutil.copy(ROOT / "server/go.mod", self.root / "server")
+        counter = "server/internal/archguard/wirecount"
+        shutil.copytree(ROOT / counter, self.root / counter)
+        command = [sys.executable, "-B", str(self.root / "scripts/ci/wire_types_ratchet.py")]
+        env = dict(os.environ, PERSONA_CI_SOURCE_ROOT=str(target), CI_BASE_SHA=self.base, WIRE_COUNTS_FILE="")
+
+        def run(*args):
+            return subprocess.run([*command, *args], cwd=self.root, env=env, capture_output=True, text=True, timeout=60)
+
+        source = "server/internal/proto/a.go"
+        original = (target / source).read_text()
+        weak = "package proto\ntype Session struct { OwnerID string }\n"
+        (target / source).write_text(weak)
+        with self.subTest(change="new field in target"):
+            result = run()
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("Session.OwnerID (new)", result.stderr)
+        (target / source).write_text(original)
+        (target / w.BASELINE_REL).write_text(baseline({}))
+        with self.subTest(change="lower baseline in target"):
+            result = run()
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertIn("Session.MachineID (new)", result.stderr)
+        (target / w.BASELINE_REL).write_text((self.root / w.BASELINE_REL).read_text())
+        (self.root / source).write_text(weak)
+        with self.subTest(change="violation only in trusted checkout"):
+            result = run()
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(1, run("--root", str(self.root)).returncode)
 
     def assert_cli_verdict(self, branch, code, message):
         command = [sys.executable, "-B", str(ROOT / "scripts/ci/merge_wire_types.py"), "--root", str(self.root)]

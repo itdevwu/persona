@@ -280,6 +280,16 @@ func TestSearchCold(t *testing.T) {
 	}
 }
 
+func TestResumeHintRejectsUnsafeIDs(t *testing.T) {
+	for _, id := range []string{"", "--help", "two words", "a; echo other", "a\nb", "$(other)"} {
+		for _, e := range []ColdEntry{{Tool: "codex", SessionID: id}, {Tool: "claude", ID: id}} {
+			if hint := resumeHint(e); hint != "" {
+				t.Errorf("unexpected command for %q: %q", id, hint)
+			}
+		}
+	}
+}
+
 func TestRestoreCold(t *testing.T) {
 	st, m := coldState(t)
 	var scripts []string

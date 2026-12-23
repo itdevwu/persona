@@ -13,9 +13,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/hub/clientop/clientoptest"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -66,6 +69,13 @@ func (s *clientOpsStore) FinishClientOp(_ context.Context, id, state string, res
 	op.State, op.Result = state, result
 	s.ops[id] = op
 	return nil
+}
+
+func (s *clientOpsStore) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	if reader, ok := s.sharedStore.(clientop.SendReader); ok {
+		return reader.QueryRow(ctx, query, args...)
+	}
+	return clientoptest.SentRow{}
 }
 
 func (s *clientOpsStore) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {

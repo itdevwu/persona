@@ -37,5 +37,5 @@
     "description": "在 Redmine 的「我的账户」中获取；只通过 X-Redmine-API-Key 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

@@ -7,6 +7,8 @@ import {
   conversationTasksEnabled,
   loadConversationHistoryPage,
   loadOlderClosed,
+  scopedTaskIdsForConversation,
+  subscribeScopedConversationMemberships,
   TODO_RELATED_CONVERSATION_FEATURE,
 } from "../../features/tasks/closed-history";
 import { errorText } from "../../lib/api";
@@ -101,6 +103,13 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
   const targetManager = isConversation ? target.conversation.manager || defaultManager() : undefined;
   const targetConversationId = isConversation ? target.conversation.session_id : "";
   const supportsRelatedFilter = useStore((s) => s.features.includes(TODO_RELATED_CONVERSATION_FEATURE));
+  // Scoped history proves memberships the narrow Core summary omits; subscribe so a page arriving after the first
+  // render adds its tasks to this conversation's derived list without rewriting any todo wire field.
+  const scopedTaskIds = useSyncExternalStore(
+    subscribeScopedConversationMemberships,
+    () => scopedTaskIdsForConversation(targetConversationId),
+    () => undefined,
+  );
   // Subscribe to roster changes so the Core capability below reacts to the first snapshot; the loader re-reads it.
   useSyncExternalStore(onRoster, currentRoster, currentRoster);
   // Either generation's server filter makes the conversation-scoped history read possible: the legacy To-dos
@@ -160,6 +169,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
         conversations,
         todos,
         machineNames,
+        scopedTaskIds,
       });
     }
     return resolveTaskDerived({
@@ -174,7 +184,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
         : undefined,
       machineNames,
     });
-  }, [target, cached, summaries, children, conversations, todos, machineNames, assistant]);
+  }, [target, cached, summaries, children, conversations, todos, machineNames, assistant, scopedTaskIds]);
 
   const hasDerived = derivedTotal > 0 || derivedTodos.length > 0;
   const showTodosSection = isConversation && derivedTodos.length > 0;
@@ -336,6 +346,7 @@ export function DerivedChatsPopover({ open, onClose, anchor, target, conversatio
     if (e.key === "Escape") {
       e.preventDefault();
       onClose();
+      if (anchor?.isConnected) anchor.focus({ preventScroll: true });
       return;
     }
     if ((e.target as HTMLElement).closest("button")) return;

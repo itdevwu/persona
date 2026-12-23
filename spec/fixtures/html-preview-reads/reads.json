@@ -1,0 +1,1157 @@
+{
+  "version": 1,
+  "types": [
+    "html",
+    "htm",
+    "css",
+    "js",
+    "mjs",
+    "json",
+    "map",
+    "txt",
+    "csv",
+    "tsv",
+    "md",
+    "xml",
+    "wasm",
+    "svg",
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "avif",
+    "bmp",
+    "ico",
+    "woff",
+    "woff2",
+    "ttf",
+    "otf",
+    "mp3",
+    "wav",
+    "ogg",
+    "oga",
+    "m4a",
+    "aac",
+    "mp4",
+    "m4v",
+    "webm",
+    "mov"
+  ],
+  "cases": [
+    {
+      "name": "same_folder_file",
+      "description": "A file in the page's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "style.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/style.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "file_below_page",
+      "description": "A file below the page's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "img/rain.png"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/img/rain.png",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "parent_sheet_inside_conversation_folder",
+      "description": "../css from a page in a subfolder of the conversation's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "parent_sheet_without_conversation_folder",
+      "description": "With no conversation folder only the page's folder counts, so ../css is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_is_home",
+      "description": "A conversation folder that is the home folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_is_file_system_root",
+      "description": "A conversation folder that is / is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_above_home",
+      "description": "A conversation folder above the home folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "home_unknown",
+      "description": "Without the computer's home folder the conversation folder is not used.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": null,
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_with_tilde",
+      "description": "A conversation folder written with ~ is read against the home folder.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "~/project",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_tilde_alone",
+      "description": "A conversation folder of ~ alone is the home folder: not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "~",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_relative",
+      "description": "A relative conversation folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "project",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_trailing_slash",
+      "description": "A trailing slash on the conversation folder changes nothing.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project/",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_climbs_to_home",
+      "description": "A conversation folder that climbs back to the home folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project/..",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "conversation_folder_is_page_folder",
+      "description": "A conversation folder equal to the page's folder adds nothing.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project/site",
+        "home": "/home/user",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "outside_every_folder",
+      "description": "A file outside both folders is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../../notes/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/notes/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "climb_to_system_folder",
+      "description": "Climbing past the home folder is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../../../../etc/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/etc/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "hidden_folder_below_page",
+      "description": "A hidden folder below the page's folder is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": ".cache/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/.cache/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "hidden_folder_below_conversation",
+      "description": "A hidden folder below the conversation folder is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../.git/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/.git/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "hidden_file",
+      "description": "A hidden file is not read, whatever its type.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": ".theme.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/.theme.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "not_a_web_type",
+      "description": "A file that is not a kind a web page loads is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "notes.docx"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/notes.docx",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "upper_case_extension",
+      "description": "Types compare case-insensitively.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "data.JSON"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/data.JSON",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "percent_encoded_space",
+      "description": "A percent-encoded name is decoded first.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "a%20b.png"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/a b.png",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "encoded_slashes_climb",
+      "description": "Encoded slashes are decoded before the folders are checked.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "..%2F..%2Fsecret.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/secret.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "encoded_dots_climb",
+      "description": "Encoded dots are decoded before the folders are checked.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "%2E%2E/%2E%2E/secret.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/secret.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "query_and_fragment",
+      "description": "A query and a fragment are not part of the file.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "x.css?v=2#top"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/x.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "nested_sheet_reference",
+      "description": "A style sheet's own reference resolves from the sheet's folder.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../fonts/a.woff2",
+        "dir": "/home/user/project/css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/fonts/a.woff2",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "nested_sheet_reference_outside",
+      "description": "A style sheet's reference outside both folders is not read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../../a.png",
+        "dir": "/home/user/project/css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/a.png",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "folder_reference",
+      "description": "A folder is not a file of a web type.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/project/site/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "img/"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user/project/site",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/site/img",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_outside_conversation_folder",
+      "description": "A page outside the conversation folder still reads beside itself, not above it.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/tmp/report/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "../x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/tmp/report",
+            "subfolders": true
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/tmp/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_is_home",
+      "description": "A page in the home folder reads the files beside it.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user",
+            "subfolders": false
+          }
+        ],
+        "path": "/home/user/a.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "page_folder_is_home_subfolder",
+      "description": "A page in the home folder does not read into its subfolders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user",
+            "subfolders": false
+          }
+        ],
+        "path": "/home/user/css/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_is_home_with_conversation_folder",
+      "description": "A page in the home folder still reads inside the conversation folder.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "project/css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user",
+            "subfolders": false
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/project/css/a.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_is_file_system_root",
+      "description": "A page in / reads the files beside it.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/",
+            "subfolders": false
+          }
+        ],
+        "path": "/a.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "page_folder_is_file_system_root_subfolder",
+      "description": "A page in / does not read into its subfolders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/",
+            "subfolders": false
+          }
+        ],
+        "path": "/css/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_above_home",
+      "description": "A page above the home folder does not read into its subfolders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/index.html",
+        "cwd": null,
+        "home": "/home/user",
+        "ref": "user/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home",
+            "subfolders": false
+          }
+        ],
+        "path": "/home/user/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_home_unknown",
+      "description": "Without the computer's home folder only / limits the page's folder.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/index.html",
+        "cwd": null,
+        "home": null,
+        "ref": "css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/css/a.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "windows_same_folder_file",
+      "description": "On a Windows computer a file in the page's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "style.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/site/style.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "windows_parent_sheet_inside_conversation_folder",
+      "description": "On a Windows computer ../css inside the conversation's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_conversation_folder_is_home",
+      "description": "On a Windows computer a conversation folder that is the home folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_conversation_folder_is_drive_root",
+      "description": "On a Windows computer a conversation folder that is a drive's root is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_climb_past_the_drive",
+      "description": "Climbing past a drive's root stays on that drive and outside the folders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "../../../../../x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_page_in_drive_root",
+      "description": "A page in a drive's root reads the files beside it.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/index.html",
+        "cwd": null,
+        "home": "C:/Users/me",
+        "ref": "a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/",
+            "subfolders": false
+          }
+        ],
+        "path": "C:/a.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "windows_page_in_drive_root_subfolder",
+      "description": "A page in a drive's root does not read into its subfolders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/index.html",
+        "cwd": null,
+        "home": "C:/Users/me",
+        "ref": "css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/",
+            "subfolders": false
+          }
+        ],
+        "path": "C:/css/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "page_folder_is_home_documents",
+      "description": "A page in the home folder reads nothing in Documents, read in or asked for by the page.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "/home/user/index.html",
+        "cwd": "/home/user/project",
+        "home": "/home/user",
+        "ref": "Documents/data.png"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "/home/user",
+            "subfolders": false
+          },
+          {
+            "folder": "/home/user/project",
+            "subfolders": true
+          }
+        ],
+        "path": "/home/user/Documents/data.png",
+        "read": false,
+        "script": false
+      }
+    }
+  ]
+}

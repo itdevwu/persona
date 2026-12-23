@@ -345,6 +345,88 @@ class GoPackageFixture(unittest.TestCase):
         self.assertTrue(bool(member.mode & 0o111), f'{path} is not executable: {member.mode:o}')
 
 
+class PackageBoundaryTests(GoPackageFixture):
+    def setUp(self):
+        super().setUp()
+        self.source = {'id': 'reader', 'version': '1.0.0'}
+        self.src = self.write_extension('reader', self.source)
+        self.dist = self.tmp / 'output' / 'dist'
+        self.dist.mkdir(parents=True)
+
+    def test_invalid_ids_cannot_replace_existing_output(self):
+        for invalid in ('../outside', 'bad.name', '-option', 'a' * 33, 'nested/reader'):
+            with self.subTest(invalid=invalid):
+                self.write_extension(invalid, dict(self.source, id=invalid))
+                target = self.dist / invalid
+                target.mkdir(parents=True)
+                marker = target / 'keep'
+                marker.touch()
+                _, result = self.package(invalid, self.source, self.dist, check=False)
+                self.assertTrue(marker.exists())
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_symlinks_and_source_output_overlap_are_rejected(self):
+        outside = self.tmp / 'outside'
+        outside.mkdir()
+        self.src.rename(outside / 'reader')
+        self.src.symlink_to(outside / 'reader', target_is_directory=True)
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.src.unlink()
+        (outside / 'reader').rename(self.src)
+        link = self.dist / 'reader'
+        link.symlink_to(outside, target_is_directory=True)
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(link.is_symlink())
+        _, result = self.package('reader', self.source, self.src.parent, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue((self.src / manifest.NEW).exists())
+
+    def test_supported_id_spellings_still_build(self):
+        for arg in ('reader', 'reader/', 'extensions/reader', 'extensions/reader/'):
+            self.package(arg, self.source, self.dist)
+            self.assertTrue((self.dist / 'reader-1.0.0.tar.gz').is_file())
+
+    def test_output_path_cannot_change_after_validation(self):
+        marker = self.src / 'keep'
+        marker.touch()
+        _, result = self.package('reader', self.source, str(self.src.parent) + '\n', check=False)
+        self.assertTrue(marker.exists())
+        self.assertNotEqual(result.returncode, 0)
+
+    def test_source_build_cannot_replace_the_declared_digest(self):
+        path = self.src / manifest.NEW
+        source = {'bundle': 'build/reader.mjs', 'sha256': '0' * 64}
+        original = json.dumps(dict(self.source, runtime={'mode': 'deno', 'source': source}))
+        path.write_text(original)
+        fake_exe.write(self.tmp / 'fake-bin' / 'npm', fake_exe.PYTHON + """
+import hashlib, json, pathlib, sys
+if 'build:source' in sys.argv:
+    root = pathlib.Path(sys.argv[2])
+    path = root / 'persona-extension.json'
+    manifest = json.loads(path.read_bytes())
+    source = manifest['runtime']['source']
+    bundle = root / source['bundle']
+    bundle.parent.mkdir(exist_ok=True)
+    bundle.write_bytes(b'changed')
+    source['sha256'] = hashlib.sha256(bundle.read_bytes()).hexdigest()
+    path.write_text(json.dumps(manifest))
+""")
+        archive, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertEqual(path.read_text(), original)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(archive.exists())
+        source['sha256'] = hashlib.sha256(b'changed').hexdigest()
+        path.write_text(json.dumps(dict(self.source, runtime={'mode': 'deno', 'source': source})))
+        self.package('reader', self.source, self.dist)
+        self.assertEqual(self.archive_files(archive)[source['bundle']][1], b'changed')
+        (self.src / 'src').mkdir()
+        (self.src / 'src' / 'linked').symlink_to(self.tmp / 'fake-bin', target_is_directory=True)
+        _, result = self.package('reader', self.source, self.dist, check=False)
+        self.assertNotEqual(result.returncode, 0)
+
+
 class ReproduciblePackageTests(GoPackageFixture):
     def reader_manifest(self):
         runtime = {platform: f'bin/reader-{platform}' for platform in MANAGER_PLATFORMS}

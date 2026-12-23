@@ -2,6 +2,7 @@ package docwriter
 
 import (
 	"cmp"
+	"context"
 	"math"
 	"slices"
 	"unicode"
@@ -322,4 +323,40 @@ func transcriptNormTokens(s string) (tokens []string, runeCount int) {
 	}
 	flushWord()
 	return tokens, runeCount
+}
+
+// TranscriptOfRecord returns recording id's merged transcript of record:
+// device segments merged with persisted hub_segments.json in hub mode (the
+// same union speakers and detail projections read).
+func (s *Service) TranscriptOfRecord(ctx context.Context, id string) ([]Segment, error) {
+	did, err := domainID(id)
+	if err != nil {
+		return nil, ErrNotFound
+	}
+	rec, err := s.readRecord(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.hasMeta {
+		return nil, ErrNotFound
+	}
+	device, err := s.loadSegments(ctx, did)
+	if err != nil {
+		return nil, err
+	}
+	if !rec.hubTranscribed() {
+		return transcriptOfRecord(false, device, nil), nil
+	}
+	doc, err := s.ReadHubTranscript(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	hub := make([]Segment, 0, len(doc.Segments))
+	for _, sg := range doc.Segments {
+		hub = append(hub, Segment{
+			Start: sg.Start, End: sg.End, Text: sg.Text, N: sg.N, Source: sg.Source,
+			Echo: sg.Echo, Speaker: SpeakerID(sg.Speaker), SpeakerUnsure: sg.SpeakerUnsure,
+		})
+	}
+	return transcriptOfRecord(true, device, hub), nil
 }

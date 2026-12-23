@@ -537,11 +537,9 @@ export function domainDetailRow(result: Record<string, Object> | undefined | nul
   return undefined;
 }
 
-/**
- * Maximum number of cursor pages a single full-list read follows. Core `/tasks` defaults to 50 rows/page, so 20 pages
- * covers 1000 rows; the bound turns a malformed or looping cursor into a bounded read instead of an infinite loop.
- */
+/** Keep full directory reads bounded even when a faulty peer never repeats its cursor. */
 export const DEFAULT_MAX_CURSOR_PAGES: number = 20;
+const MAX_TASK_DIRECTORY_PAGES: number = 100;
 
 export interface CursorPageReadResult {
   /** Every raw page envelope in request order (the first page carries `counts`/revision metadata). */
@@ -549,7 +547,7 @@ export interface CursorPageReadResult {
   /** Rows decoded from every page via {@link domainListRows} (`tasks`/`items`/`todos`). */
   readonly rows: Record<string, Object>[];
   readonly pageCount: number;
-  /** True when the page cap stopped while the server still advertised a cursor. */
+  /** The server still advertised a cursor when the page limit or a cursor cycle stopped the read. */
   readonly capped: boolean;
 }
 
@@ -559,15 +557,14 @@ function appendCursor(path: string, cursor: string): string {
 
 /**
  * Follow `next_cursor` with the same base query until the collection is exhausted. The reader owns the transport
- * (and its strict N-1 legacy fallback); this helper only handles cursor wiring and loop safety. A repeated cursor is
- * treated as exhaustion, and {@link DEFAULT_MAX_CURSOR_PAGES} caps the number of round trips.
+ * (and its strict N-1 legacy fallback). Only a missing next cursor establishes completeness.
  */
 export async function readAllCursorPages(
   basePath: string,
   readPage: (path: string) => Promise<Record<string, Object>>,
-  maxPages: number = DEFAULT_MAX_CURSOR_PAGES
+  maxPages: number = splitPath(basePath).pathname === TASK_PREFIX ? MAX_TASK_DIRECTORY_PAGES : DEFAULT_MAX_CURSOR_PAGES
 ): Promise<CursorPageReadResult> {
-  const cap = Math.max(1, Math.min(100, Math.trunc(maxPages) || DEFAULT_MAX_CURSOR_PAGES));
+  const cap = Math.max(1, Math.min(MAX_TASK_DIRECTORY_PAGES, Math.trunc(maxPages) || DEFAULT_MAX_CURSOR_PAGES));
   const pages: Record<string, Object>[] = [];
   const rows: Record<string, Object>[] = [];
   const seenCursors = new Set<string>();
@@ -579,15 +576,25 @@ export async function readAllCursorPages(
     pages.push(raw);
     for (const row of domainListRows(raw)) rows.push(row);
     const next = cleanText(raw['next_cursor']);
-    if (!next || next === cursor || seenCursors.has(next)) break;
-    seenCursors.add(next);
-    cursor = next;
-    if (pageIndex === cap - 1) {
+    if (!next) break;
+    if (seenCursors.has(next) || pageIndex === cap - 1) {
       capped = true;
       break;
     }
+    seenCursors.add(next);
+    cursor = next;
   }
   return { pages, rows, pageCount: pages.length, capped };
+}
+
+/** Snapshot consumers must keep their previous data when the directory cannot be exhausted. */
+export async function readCompleteCursorPages(
+  basePath: string,
+  readPage: (path: string) => Promise<Record<string, Object>>
+): Promise<CursorPageReadResult> {
+  const result = await readAllCursorPages(basePath, readPage);
+  if (result.capped) throw new Error('incomplete_todo_list');
+  return result;
 }
 
 /**

@@ -211,7 +211,7 @@ The diagnostics page (next section) showed the same avatar in Settings, the hub 
 
 ## ContentState (`FleetState`)
 
-Go `hub.FleetState` and Swift `FleetState` (`apple/Shared/FleetState.swift`) match field for field. `liveactivity_test.go TestFleetStateJSON` and
+Go `hub.FleetState` and Swift `FleetState` (`apple/Shared/FleetState.swift`) match field for field. `assistantwire/http_fleet_shape_root_test.go TestFleetStateJSON` and
 `FleetStateTests` pin the same JSON on both sides:
 
 ```json
@@ -335,6 +335,10 @@ Each received push redraws both the Dynamic Island and the Lock Screen, so the h
 - `LiveActivityIntent`'s `perform` runs in the App process (the system starts it in the background if needed), so the extension only compiles the types, with empty `perform`
   (`WIDGET_EXTENSION` compilation condition). The App implementation is in `FleetActions`: call resolve, immediately remove this item from the activity (optimistic update; the hub push follows),
   and on failure send a local notification explaining why (410 "already handled" still removes it).
+- **A button answers only a card known to wait for the user** (#38710, `FleetActions.settle`): Allow, Deny and Approve all refuse one its task's supervisor holds.
+  A loaded card that says so is answered at once. When the App has not loaded it, or its copy would refuse (held, or another occurrence), the App reads the pending cards of the request's own hub first:
+  the button often runs in an App just launched in the background, whose cards are none yet or the last run's. Out of reach: nothing is sent. No longer listed: as a 410.
+  Notification buttons keep their own rule (`NotificationActions.answerable`: a card not loaded is left to the hub).
 - Stale content (`isStale`, no hub push for 15 minutes) has no buttons, to avoid tapping Allow on a request already handled. Since
   #12982 the stale Lock Screen draws only the persona and "Waiting for hub…": no counts and no rows, which are no longer known to be true.
 - **Buttons only with context** (#12982): Allow / Deny or Approve appear only when the card can say who asks, what, and what

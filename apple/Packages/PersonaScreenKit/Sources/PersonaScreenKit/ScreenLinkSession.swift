@@ -117,7 +117,7 @@ public actor ScreenLinkSession {
     public static let silentAfter = 1.5
     /// A direct connection or reattaching relay whose attach isn't answered this long after it was added is lost
     /// (#9218). Unattached links are never pinged, so without this a direct redial or reopened relay whose answer went
-    /// missing stayed open indefinitely.
+    /// missing stayed open indefinitely. A new video relay also loses its link if `resumed` doesn't arrive (#39273).
     public static let attachWithin = 3.0
     /// A relay is taken as stuck when its oldest unanswered ping is this old, or four of its round trips if longer, and
     /// at least two pings went unanswered (#8709). It is longer than a direct route's limit because a relay's round
@@ -414,7 +414,7 @@ public actor ScreenLinkSession {
     }
 
     private func handle(_ m: ScreenLinkMessage, from id: Int) {
-        guard !ended else { return }
+        guard !ended, links[id] != nil else { return } // a lost link's last read may hold more messages
         if let l = links[id], l.route != nil, muted.contains(l.kind) { return } // a test's black-holed route
         links[id]?.unanswered = nil
         links[id]?.unansweredPings = 0
@@ -461,7 +461,13 @@ public actor ScreenLinkSession {
             links[id] = l
         case let .resumed(entries):
             // A new video relay's first message names its channel.
-            if let k = pendingVideo.removeValue(forKey: id), let e = entries.first {
+            if let k = pendingVideo.removeValue(forKey: id) {
+                // The node gives an ended channel's number out again; one still open is not replaced.
+                guard let e = entries.first, chans[e.channel]?.ended != false else {
+                    lose(id)
+                    k.resume(throwing: ScreenLinkError.closed)
+                    return
+                }
                 chans[e.channel] = Chan(id: e.channel, sender: LinkSender(window: 64 << 10), active: id,
                                         assembler: VideoMessageAssembler(), home: id)
                 links[id]?.relayFor = e.channel
@@ -694,7 +700,9 @@ public actor ScreenLinkSession {
         let t = now()
         for (id, l) in links {
             if l.route != nil, let since = l.unanswered, t - since >= Self.silentAfter { lose(id) }
-            else if !l.attached, t - l.added >= Self.attachWithin { lose(id) } // its attach went unanswered (#9218)
+            else if (!l.attached || pendingVideo[id] != nil), t - l.added >= Self.attachWithin {
+                lose(id) // its attach went unanswered (#9218, #39273)
+            }
         }
         // A relay gone quiet (#8709): Wi-Fi without a way out, or a network that left without a word. It stays
         // until a new one attaches; a cellular hiccup that ends in time costs nothing.
@@ -1029,6 +1037,10 @@ extension ScreenLinkSession {
             }
             let givenUpBefore = rx.givenUp
             let req = rx.requests(at: t, rtt: (f.meter.srttMs ?? 20) / 1000, jitter: (f.meter.jitterMs ?? 0) / 1000)
+            if req.needsFallback {
+                leaveFlow(route, .degraded)
+                continue
+            }
             f.receiver = rx
             let newGiveUp = rx.givenUp > givenUpBefore
             if newGiveUp {
@@ -1129,7 +1141,8 @@ extension ScreenLinkSession {
         guard let f = flows.values.first(where: { $0.carrying != nil }) else { return nil }
         var overhead = Double(f.recentBlocks.isEmpty ? 0 : f.recentBlocks.map { ScreenUDPLayout.parity(data: $0, ratio: f.parity) }.reduce(0, +))
             / Double(max(1, f.recentBlocks.reduce(0, +)))
-        if let a = f.counters.first, let b = f.counters.last, b.data > a.data + 64 << 10 {
+        if let a = f.counters.first, let b = f.counters.last,
+           b.data >= a.data, b.data - a.data > 64 << 10, b.parity >= a.parity, b.resent >= a.resent {
             overhead = max(overhead, ScreenUDPParity.overhead(dataBytes: b.data - a.data, parityBytes: b.parity - a.parity,
                                                               resentBytes: b.resent - a.resent))
         }

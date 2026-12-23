@@ -104,7 +104,7 @@ func TestPushReplay(t *testing.T) {
 	lastRaw := map[string][]byte{}
 	for i, r := range recs {
 		if r.typ == "sessions" {
-			h.broadcastSessions(machine(r.machine), r.list)
+			h.broadcastTestSessions(machine(r.machine), r.list)
 			sent := false
 			for len(app.out) > 0 {
 				<-app.out

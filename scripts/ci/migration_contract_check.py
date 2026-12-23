@@ -11,8 +11,7 @@ be expand-only:
 - No ALTER COLUMN ... TYPE
 - No RENAME TABLE or RENAME COLUMN
 - No ALTER TABLE ... ADD COLUMN ... NOT NULL without a DEFAULT (GENERATED columns are allowed)
-- No ALTER TABLE ... ALTER COLUMN ... SET NOT NULL unless the column already has a DEFAULT or sets one
-  in the same migration
+- No SET NOT NULL or DROP DEFAULT that leaves a required column without a DEFAULT at migration end
 - No dropping a PRIMARY KEY constraint
 - No narrowing an existing CHECK (col IN (...)) constraint by removing previously allowed values
 
@@ -38,8 +37,9 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import migration_freeze  # noqa: E402
+import ratchet_base  # noqa: E402
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = ratchet_base.source_root(__file__)
 SETS = ("hub", "manager")
 MIGRATIONS = "server/internal/db/migrations"
 VERSION = re.compile(r"^([0-9]+)_")
@@ -395,8 +395,10 @@ class _TableState:
     def __init__(self, name):
         self.name = name
         self.defaults = {}   # col -> bool (has DEFAULT or GENERATED)
+        self.not_null = set()
         self.pk_names = {name + "_pkey"}
         self.check_ins = {}  # constraint_name -> (col, frozenset[str])
+        self.dropped_checks = {}  # (col, constraint_name) -> (values, migration)
         self.fresh = False   # created by a migration the gap rules check: N-1 has never seen the table
 
     def default_check_name(self, col):
@@ -406,6 +408,25 @@ class _TableState:
             name = "{0}{1}".format(base, n)
             n += 1
         return name
+
+    def record_primary_key(self, clause):
+        match = re.match(r"^(?:add\s+)?(?:constraint\s+" + IDENT_RE + r"\s+)?primary\s+key\b",
+                         clause, re.IGNORECASE)
+        if not match:
+            return False
+        if match.group(1):
+            self.pk_names.add(_ident(match.group(1)))
+        columns = re.match(r"\s*\(([^)]+)\)", clause[match.end():])
+        if columns:
+            self.not_null.update(_ident(col) for col in split_top(columns.group(1)))
+        return True
+
+    def take_dropped_check(self, col, cname):
+        """Match a replacement once, preferring its name over the last drop on the same column."""
+        key = (col, cname)
+        if key not in self.dropped_checks:
+            key = next((k for k in reversed(self.dropped_checks) if k[0] == col), None)
+        return self.dropped_checks.pop(key, None)
 
 
 class _ContractChecker:
@@ -426,10 +447,7 @@ class _ContractChecker:
         """Check one file. gap: the gap rules apply (the file is not on the base, so it has not shipped)."""
         findings = []
         temp_tables = set()
-        set_default_cols = set()
-        deferred_set_not_null = []  # (table_name, col_name)
-        dropped_checks = {}  # (table_name, cname) -> (col, values)
-        dropped_checks_by_col = {}  # (table_name, col) -> values
+        required_changes = {}  # (table, col) -> rule to check against the final column definition
         added_cols = set()  # (table_name, col) added by ADD COLUMN in this file: an UPDATE may set them
 
         def add(rule, detail):
@@ -468,28 +486,33 @@ class _ContractChecker:
                     return True
             return False
 
-        def record_column(table, definition, check_not_null):
+        def record_column(table, definition, check_not_null, if_missing=False):
             match = re.match(r"^\s*" + IDENT_RE + r"\s+(.*)$", definition, re.DOTALL)
             if not match:
                 return
             col, rest = _ident(match.group(1)), match.group(2)
+            if if_missing and col in table.defaults:
+                return
             unquoted = blank_quotes(rest)
-            has_default = re.search(r"\bdefault\b", unquoted, re.IGNORECASE) is not None
-            has_generated = re.search(r"\bgenerated\s+always\s+as\s*\(", unquoted, re.IGNORECASE) is not None
+            default = re.search(r"\bdefault\b", unquoted, re.IGNORECASE)
+            has_default = default is not None and not re.match(r"\s*null\b", rest[default.end():], re.IGNORECASE)
+            has_generated = re.search(r"\bgenerated\s+always\s+as\s*(?:\(|identity\b)", unquoted, re.IGNORECASE) is not None
             has_not_null = re.search(r"\bnot\s+null\b", unquoted, re.IGNORECASE) is not None
             table.defaults[col] = has_default or has_generated
+            if has_not_null or re.search(r"\bprimary\s+key\b", unquoted, re.IGNORECASE):
+                table.not_null.add(col)
             if check_not_null:
                 added_cols.add((table.name, col))
                 if gap and not table.fresh and INLINE_CHECK_RE.search(unquoted):
                     add("add_check_constraint",
                         "ALTER TABLE {0} ADD COLUMN {1} with a CHECK can reject N-1 writes".format(table.name, col))
-            if check_not_null and has_not_null and not has_default and not has_generated:
-                add(
-                    "add_not_null_no_default",
-                    "ALTER TABLE {0} ADD COLUMN {1} NOT NULL without DEFAULT breaks N-1 inserts".format(
-                        table.name, col
-                    ),
-                )
+            if check_not_null and has_not_null:
+                if table.defaults[col]:
+                    required_changes[table, col] = "add_not_null_no_default"
+                else:
+                    # A later default cannot populate existing rows at ADD time.
+                    add("add_not_null_no_default",
+                        f"ALTER TABLE {table.name} ADD COLUMN {col} NOT NULL without DEFAULT breaks N-1 inserts")
             for chk in INLINE_CHECK_RE.finditer(unquoted):
                 open_idx = chk.end() - 1
                 close_idx = matching_paren(rest, open_idx)
@@ -537,9 +560,8 @@ class _ContractChecker:
                     for item in split_top(code[open_idx + 1:close_idx]):
                         first = re.match(r"([A-Za-z_]*)", item).group(1).lower()
                         if first in TABLE_CONSTRAINT_WORDS:
-                            pk = re.match(r"constraint\s+" + IDENT_RE + r"\s+primary\s+key\b", item, re.IGNORECASE)
-                            if pk:
-                                table.pk_names.add(_ident(pk.group(1)))
+                            if table.record_primary_key(item):
+                                continue
                             chk = re.match(r"(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", item, re.IGNORECASE)
                             if chk:
                                 op = chk.end() - 1
@@ -642,6 +664,9 @@ class _ContractChecker:
                     )
                     if old_col in table.defaults:
                         table.defaults[new_col] = table.defaults.pop(old_col)
+                    if old_col in table.not_null:
+                        table.not_null.remove(old_col)
+                        table.not_null.add(new_col)
                     continue
                 # DROP CONSTRAINT
                 m = re.match(r"^drop\s+constraint\s+(?:if\s+exists\s+)?" + IDENT_RE, action, re.IGNORECASE)
@@ -656,8 +681,7 @@ class _ContractChecker:
                         )
                     prev = table.check_ins.pop(cname, None)
                     if prev is not None:
-                        dropped_checks[(tname, cname)] = prev
-                        dropped_checks_by_col[(tname, prev[0])] = prev[1]
+                        table.dropped_checks[prev[0], cname] = (prev[1], name)
                     continue
                 # DROP COLUMN
                 m = re.match(r"^drop\s+(?:column\s+)?(?:if\s+exists\s+)?" + IDENT_RE, action, re.IGNORECASE)
@@ -665,6 +689,7 @@ class _ContractChecker:
                     col = _ident(m.group(1))
                     add("drop_column", "ALTER TABLE {0} DROP COLUMN {1} breaks N-1 queries".format(tname, col))
                     table.defaults.pop(col, None)
+                    table.not_null.discard(col)
                     continue
                 # ALTER COLUMN ... TYPE
                 m = re.match(
@@ -679,26 +704,22 @@ class _ContractChecker:
                         "ALTER TABLE {0} ALTER COLUMN {1} TYPE rewrites column type and breaks N-1".format(tname, col),
                     )
                     continue
-                # ALTER COLUMN ... SET DEFAULT
-                m = re.match(r"^alter\s+(?:column\s+)?" + IDENT_RE + r"\s+set\s+default\b", unquoted, re.IGNORECASE)
+                # ALTER COLUMN ... SET/DROP DEFAULT or NOT NULL
+                m = re.match(r"^alter\s+(?:column\s+)?" + IDENT_RE + r"\s+(set|drop)\s+(default|not\s+null)\b",
+                             unquoted, re.IGNORECASE)
                 if m:
                     col = _ident(m.group(1))
-                    table.defaults[col] = True
-                    set_default_cols.add((tname, col))
-                    continue
-                # ALTER COLUMN ... DROP DEFAULT
-                m = re.match(r"^alter\s+(?:column\s+)?" + IDENT_RE + r"\s+drop\s+default\b", unquoted, re.IGNORECASE)
-                if m:
-                    col = _ident(m.group(1))
-                    table.defaults[col] = False
-                    set_default_cols.discard((tname, col))
-                    continue
-                # ALTER COLUMN ... SET NOT NULL
-                m = re.match(r"^alter\s+(?:column\s+)?" + IDENT_RE + r"\s+set\s+not\s+null\b", unquoted, re.IGNORECASE)
-                if m:
-                    col = _ident(m.group(1))
-                    if tname not in temp_tables:
-                        deferred_set_not_null.append((tname, col))
+                    setting = m.group(2).lower() == "set"
+                    if m.group(3).lower() == "default":
+                        has_default = setting and not re.match(r"\s*null\b", action[m.end():], re.IGNORECASE)
+                        if not has_default and table.defaults.get(col) and col in table.not_null:
+                            required_changes.setdefault((table, col), "drop_default_not_null")
+                        table.defaults[col] = has_default
+                    elif setting:
+                        table.not_null.add(col)
+                        required_changes[table, col] = "set_not_null_no_default"
+                    else:
+                        table.not_null.discard(col)
                     continue
                 # ADD [CONSTRAINT name] CHECK (...)
                 m = re.match(r"^add\s+(?:constraint\s+" + IDENT_RE + r"\s+)?check\s*\(", action, re.IGNORECASE)
@@ -711,14 +732,13 @@ class _ContractChecker:
                         if parsed:
                             col, new_vals = parsed
                             cname = _ident(m.group(1)) if m.group(1) else table.default_check_name(col)
-                            prev_entry = dropped_checks.get((tname, cname))
-                            if prev_entry and prev_entry[0] == col:
-                                prev_vals = prev_entry[1]
-                            else:
-                                prev_vals = dropped_checks_by_col.get((tname, col))
-                            if prev_vals:
-                                replaced_check_in = True
+                            previous = table.take_dropped_check(col, cname)
+                            if previous:
+                                prev_vals, dropped_in = previous
                                 removed = sorted(prev_vals - new_vals)
+                                # An earlier file may have shipped with no CHECK. Only a same-file
+                                # widening is exempt from the new-CHECK rule. Report narrowing once.
+                                replaced_check_in = dropped_in == name or bool(removed)
                                 if removed:
                                     add(
                                         "narrow_check_constraint",
@@ -731,10 +751,7 @@ class _ContractChecker:
                         add("add_check_constraint", "ALTER TABLE {0} ADD CHECK can reject N-1 writes".format(tname))
                     continue
                 # ADD CONSTRAINT / PRIMARY KEY / UNIQUE / FOREIGN KEY / EXCLUDE
-                m = re.match(r"^add\s+(?:constraint\s+" + IDENT_RE + r"\s+)?primary\s+key\b", action, re.IGNORECASE)
-                if m:
-                    if m.group(1):
-                        table.pk_names.add(_ident(m.group(1)))
+                if table.record_primary_key(action):
                     continue
                 if re.match(r"^add\s+(?:constraint|unique|foreign|exclude)\b", unquoted, re.IGNORECASE):
                     if old_table(tname):
@@ -742,21 +759,16 @@ class _ContractChecker:
                             "ALTER TABLE {0} {1} can reject N-1 writes".format(tname, " ".join(action.split()[:4])))
                     continue
                 # ADD [COLUMN] [IF NOT EXISTS] <col def>
-                m = re.match(r"^add\s+(?:column\s+)?(?:if\s+not\s+exists\s+)?(.*)$", action, re.IGNORECASE | re.DOTALL)
+                m = re.match(r"^add\s+(?:column\s+)?(if\s+not\s+exists\s+)?(.*)$", action, re.IGNORECASE | re.DOTALL)
                 if m:
-                    record_column(table, m.group(1), check_not_null=True)
+                    record_column(table, m.group(2), check_not_null=True, if_missing=bool(m.group(1)))
 
         for stmt in split_statements(sql):
             handle_statement(stmt)
 
-        for tname, col in deferred_set_not_null:
-            if (tname, col) not in set_default_cols and not self._table(tname).defaults.get(col, False):
-                add(
-                    "set_not_null_no_default",
-                    "ALTER TABLE {0} ALTER COLUMN {1} SET NOT NULL without DEFAULT breaks N-1 inserts".format(
-                        tname, col
-                    ),
-                )
+        for (table, col), rule in required_changes.items():
+            if table.name not in temp_tables and col in table.not_null and not table.defaults.get(col):
+                add(rule, f"ALTER TABLE {table.name} leaves {col} NOT NULL without DEFAULT and breaks N-1 inserts")
 
         # A table is new to N-1 only in the migration that creates it. Freshness must not outlive this file: a later
         # migration altering the table is checked as an ALTER of an existing table (it may have shipped by then).
@@ -885,7 +897,7 @@ def check(root=ROOT, base=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--root", default=str(ROOT), help="repository root (default: this checkout)")
+    parser.add_argument("--root", default=str(ROOT), help="repository root (default: PERSONA_CI_SOURCE_ROOT or this checkout)")
     parser.add_argument("--base", help="base ref (default: CI_BASE_SHA, else origin/HEAD, else origin/main)")
     parser.add_argument("--write-grandfathered", action="store_true",
                         help="regenerate {0} from the base's migrations (a maintainer step, not a check)".format(

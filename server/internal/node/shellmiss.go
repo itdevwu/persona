@@ -10,6 +10,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/lazyre"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -27,54 +28,11 @@ type shellMiss struct {
 	Line  string // the line as printed
 }
 
-// shellMiss.Kind values.
 const (
-	missNotFound   = "not_found"         // no such command
-	missNoSuchFile = "no_such_file"      // a path that is not there, or a script whose interpreter is not
-	missPermission = "permission_denied" // a path that cannot be run
+	missNotFound   = nodekit.ShellMissNotFound
+	missNoSuchFile = nodekit.ShellMissNoSuchFile
+	missPermission = nodekit.ShellMissPermission
 )
-
-// shellMissLines are the whole lines shells print for a command they cannot run, each with its kind. The first group is
-// the line's prefix (a shell, its path, "-bash" for a login shell, a zsh function's name, an rc file), the second the
-// command. Shells checked by hand (bash 3.2 and 5, zsh 5.9, dash, ksh93) and by their documentation (fish 2 and 3,
-// mksh, busybox, Ubuntu's and Fedora's command-not-found handlers).
-var shellMissLines = []struct {
-	re   *lazyre.Regexp
-	kind string
-}{
-	{lazyre.New(`^(pwsh): (.+): command not found$`), missNotFound},
-	// bash (and sh as bash): "bash: x: command not found", "-bash: …", "/bin/bash: …", "bash: line 1: …"; Fedora's
-	// handler adds "...".
-	{lazyre.New(`^([^\s:]+)(?:: line \d+)?: ([^\s:]+): command not found(?:\.\.\.)?$`), missNotFound},
-	// bash's exec builtin: "bash: exec: x: not found".
-	{lazyre.New(`^([^\s:]+)(?:: line \d+)?: exec: ([^\s:]+): not found$`), missNotFound},
-	// zsh: "zsh: command not found: x", "zsh:1: …", a function's "cc:2: command not found: claude", an rc file's.
-	{lazyre.New(`^([^\s:]+)(?::\d+)?: command not found: (\S+)$`), missNotFound},
-	// dash and sh as dash: "sh: 1: x: not found", "/bin/dash: 2: /p: not found".
-	{lazyre.New(`^([^\s:]+): \d+: ([^\s:]+): not found$`), missNotFound},
-	// ksh, mksh, busybox: "ksh: x: not found" (ksh93 may add why).
-	{lazyre.New(`^([^\s:]+): ([^\s:]+): not found(?: \[No such file or directory\])?$`), missNotFound},
-	// fish 3 ("fish: Unknown command: x") and fish 2 ("fish: Unknown command 'x'").
-	{lazyre.New(`^(fish): Unknown command: (\S+)$`), missNotFound},
-	{lazyre.New(`^(fish): Unknown command '([^']+)'$`), missNotFound},
-	// Ubuntu's handler without a suggestion ("x: command not found") and with one ("Command 'x' not found, did you mean:").
-	{lazyre.New(`^()([^\s:]+): command not found$`), missNotFound},
-	{lazyre.New(`^()Command '([^']+)' not found\b.*$`), missNotFound},
-	// personad launch (a Persona-managed launcher) finding no claude to run. It ends through log.Fatal, whose default
-	// flags put the date and time in front: "2026/11/09 02:13:19 personad launch: claude not found in PATH or …".
-	{lazyre.New(`^()(?:\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? )?personad launch: (\S+) not found in PATH\b.*$`), missNotFound},
-	// A path: bash, sh and dash "…: /p: No such file or directory", zsh "zsh: no such file or directory: /p".
-	{lazyre.New(`^([^\s:]+)(?:: line \d+|: \d+)?: ([^\s:]+): No such file or directory$`), missNoSuchFile},
-	{lazyre.New(`^([^\s:]+)(?::\d+)?: no such file or directory: (\S+)$`), missNoSuchFile},
-	// A script whose interpreter is not there: bash "bash: /p: /i: bad interpreter: …", zsh "zsh: /p: bad interpreter: …".
-	{lazyre.New(`^([^\s:]+)(?:: line \d+|:\d+)?: ([^\s:]+): (?:[^\s:]+: )?bad interpreter: .*$`), missNoSuchFile},
-	// A path that cannot be run: bash and dash "…: /p: Permission denied", zsh "zsh: permission denied: /p", ksh
-	// "ksh: /p: cannot execute [Permission denied]", fish "fish: The file '/p' is not executable by this user".
-	{lazyre.New(`^([^\s:]+)(?:: line \d+|: \d+)?: ([^\s:]+): Permission denied$`), missPermission},
-	{lazyre.New(`^([^\s:]+)(?::\d+)?: permission denied: (\S+)$`), missPermission},
-	{lazyre.New(`^([^\s:]+): ([^\s:]+): cannot execute \[Permission denied\]$`), missPermission},
-	{lazyre.New(`^(fish): The file '([^']+)' is not executable by this user$`), missPermission},
-}
 
 // shellMissWords are what any of shellMissLines has in it: a screen without one is not read again for them.
 var shellMissWords = []string{"not found", "No such file", "no such file", "ermission denied", "Unknown command",
@@ -167,30 +125,12 @@ func localShellMiss(line string, known func(string) bool, startFile string) (she
 	return shellMiss{Word: word, Kind: kind, Shell: shell, Line: line}, true
 }
 
-// parseShellMiss reads line as a shell's not-found line: the whole line must be one (a line of Claude's output that
-// quotes one, "⎿ zsh: command not found: x", is not). A path dash, ksh, mksh or busybox says is "not found" is a
-// file that is not there, as bash and zsh word it (a managed launcher's personad the terminal cannot see).
 func parseShellMiss(line string) (shellMiss, bool) {
-	line = strings.TrimSpace(line)
-	if line == "" || len(line) > 512 {
+	word, kind, shell, ok := nodekit.ParseShellMiss(line)
+	if !ok {
 		return shellMiss{}, false
 	}
-	for _, p := range shellMissLines {
-		m := p.re.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		shell := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(m[1]), "-"), ".exe")
-		if m[1] == "" || !shellProgram(shell) && shell != "mksh" {
-			shell = ""
-		}
-		kind := p.kind
-		if kind == missNotFound && strings.Contains(m[2], "/") {
-			kind = missNoSuchFile
-		}
-		return shellMiss{Word: m[2], Kind: kind, Shell: shell, Line: line}, true
-	}
-	return shellMiss{}, false
+	return shellMiss{Word: word, Kind: kind, Shell: shell, Line: strings.TrimSpace(line)}, true
 }
 
 // startFileShellMiss handles Bash errors that name the exact start file. A drive colon or spaces in its path do not

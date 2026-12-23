@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/mcpcatalog"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
@@ -48,6 +49,8 @@ type codexConn struct {
 
 	mu                  sync.Mutex
 	policy              nodekit.CodexPolicy
+	permissions         codex.ThreadPermissions
+	configuredEffort    string
 	pending             map[int64]chan codexReply
 	asks                map[string]context.CancelFunc // server request id → the phone question waiting for it
 	turnID              string                        // the turn running, "" when idle

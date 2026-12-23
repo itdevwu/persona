@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, confirmStage, linuxCommand, machineErrorText, neverConnected, pairCommand, pendingToConfirm, windowsCommand,
+  addBody, addedUnder, addErrorText, addStage, canAddComputer, canConfirmComputer, confirmStage, defaultComputerName, linuxCommand, machineErrorText, neverConnected, pairCommand, pendingToConfirm, windowsCommand,
 } from "./add-computer";
 import { ApiError } from "./api";
 import type { Machine } from "./types";
@@ -13,6 +13,18 @@ describe("canAddComputer", () => {
     expect(canAddComputer(["machine_trust", "machines_add"])).toBe(true);
     expect(canAddComputer(["machine_trust"])).toBe(false);
     expect(canAddComputer([])).toBe(false);
+  });
+});
+
+describe("defaultComputerName", () => {
+  it("returns a localized friendly default name for each supported system within the 40-char limit", () => {
+    expect(defaultComputerName("mac")).toBe("我的 Mac");
+    expect(defaultComputerName("linux")).toBe("我的 Linux 电脑");
+    expect(defaultComputerName("windows")).toBe("我的 Windows 电脑");
+    for (const os of ["mac", "linux", "windows"] as const) {
+      expect(defaultComputerName(os)).not.toContain("machines-addcomputer.");
+      expect(defaultComputerName(os).length).toBeLessThanOrEqual(40);
+    }
   });
 });
 

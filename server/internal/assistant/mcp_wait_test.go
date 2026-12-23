@@ -28,7 +28,8 @@ type mcpWaitElicitExtension struct {
 	call   func(context.Context, string, string, string, json.RawMessage, bool) (proto.ToolResult, bool)
 }
 
-func (e *mcpWaitElicitExtension) ConnectorTool(string) bool { return false }
+func (e *mcpWaitElicitExtension) ConnectorTool(string) bool      { return false }
+func (e *mcpWaitElicitExtension) ToolAccess(string) (bool, bool) { return false, false }
 func (e *mcpWaitElicitExtension) AgentTools(context.Context, bool) ([]proto.Tool, []proto.Tool) {
 	return nil, nil
 }
@@ -41,7 +42,6 @@ func (e *mcpWaitElicitExtension) CallTool(ctx context.Context, machine, session,
 	}
 	return e.call(ctx, machine, session, name, args, assistant)
 }
-
 func assertNoMCPWaitEvent(t *testing.T, events chan devicewire.NodeEvent, what string) {
 	t.Helper()
 	select {

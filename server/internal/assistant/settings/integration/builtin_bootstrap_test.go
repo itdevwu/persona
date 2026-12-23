@@ -31,7 +31,7 @@ func loadBuiltins(t *testing.T, store *db.DB, ids ...string) *extension.Registry
 	reg.Bootstraps = settings.BuiltinBootstraps(reviews.WeeklyBootstrap(time.UTC))
 	var called []string
 	for id, bootstrap := range reg.Bootstraps {
-		reg.Bootstraps[id] = func(ctx context.Context, store extension.Store, row extension.Record, check func() error) error {
+		reg.Bootstraps[id] = func(ctx context.Context, store extension.Store, row extension.Record, check func() error) (bool, bool, error) {
 			called = append(called, id)
 			return bootstrap(ctx, store, row, check)
 		}
@@ -84,13 +84,19 @@ func TestWeeklyBuiltinPermutations(t *testing.T) {
 				loadBuiltins(t, store, id)
 			}
 			rows, err := store.Extensions(t.Context())
-			if err != nil || len(rows) != len(ids) {
-				t.Fatalf("installed %d programs: %v", len(rows), err)
+			if err != nil {
+				t.Fatal(err)
 			}
-			for _, row := range rows {
-				want := row.ID != reviews.WeeklyID && row.ID != "cache-monitor"
-				if row.Enabled != want {
-					t.Errorf("%s enabled=%t, want %t", row.ID, row.Enabled, want)
+			// A pure new installation writes no default rows: every alias stays a verified memory-only built-in.
+			if len(rows) != 0 {
+				t.Fatalf("fresh install persisted %d default programs: %+v", len(rows), rows)
+			}
+			reg := loadBuiltins(t, store, ids...)
+			for _, id := range ids {
+				p := reg.SnapshotExact(id)
+				want := id != reviews.WeeklyID && id != "cache-monitor"
+				if p == nil || p.Record.Enabled != want || !p.Record.MemoryOnlyBuiltin() {
+					t.Errorf("%s: %+v, want enabled %t and memory-only", id, p, want)
 				}
 			}
 		})

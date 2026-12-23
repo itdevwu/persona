@@ -49,6 +49,18 @@ test('Wave 99: the observable façade delegates to both real controllers', () =>
   }
 });
 
+test('task pushes invalidate each task route and notify views once per event', () => {
+  const model = fixture(), invalidated = [], refreshes = [];
+  model.repository = { invalidateInFlightGets: path => invalidated.push(path) };
+  model.queueRefresh = background => refreshes.push(background);
+  const start = model.todoRead.change;
+  for (const type of ['todos', 'task', 'tasks', 'todo']) model.event(JSON.stringify({ type }));
+  assert.equal(model.todoRead.change - start, 4);
+  assert.equal(model.taskChangeRevision, 4);
+  assert.deepEqual(refreshes, [true, true, true, true]);
+  assert.deepEqual(invalidated, Array(4).fill(['/api/v1/todos', '/api/v1/tasks', '/api/v1/modules/personal-todos/items']).flat());
+});
+
 test('Wave 99: public event callbacks retain the owning model as their receiver', () => {
   const model = fixture();
   const received = [];

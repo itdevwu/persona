@@ -114,7 +114,7 @@ func TestPowerShell7ScriptTargets(t *testing.T) {
 			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			want := []string{"one", "a b", "single'quote"}
+			want := []string{"one", "a b", "single'quote", "--append-system-prompt-file", `C:\Users\First Last\prompt.txt`}
 			cmd := shellCLICommand(t.Context(), ps, "& "+powerShellQuote(path), want)
 			cmd.Stdin = strings.NewReader("exact\r\n中文\n")
 			out, err := cmd.CombinedOutput()

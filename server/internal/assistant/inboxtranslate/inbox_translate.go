@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/textfmt"
@@ -35,7 +36,7 @@ import (
 // items whose text is in another script than a target some device asked for (Settings › Translation sent to the hub with the
 // device's prefs, InboxConfig.Translate) get the translation stored on the item. The list shows the translated subject
 // and preview; opening the mail finds the whole translation there (Host.StoredMailTranslation). That pass and the
-// translations the items keep are the inbox's, so they stay in the root package (inboxtranslate_wire.go).
+// translations the items keep are the inbox's, so they stay in the root package (inbox_collect.go).
 
 const (
 	translateBatch    = 30    // texts in one request
@@ -292,9 +293,12 @@ func (c *Component) writeTranslateError(w http.ResponseWriter, route string, err
 	apierr.WriteCode(w, f.status, f.code, f.words)
 }
 
-// Routes are the translation's routes (the root's inboxRoutes serves them).
-func (c *Component) Routes() {
-	c.host.Handle("POST /api/v1/translate/message", func(w http.ResponseWriter, r *http.Request) {
+// Routes are the translation's routes on its Host.
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the translation routes through r.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("POST /api/v1/translate/message", func(w http.ResponseWriter, r *http.Request) {
 		var in translateRequest
 		err := json.NewDecoder(r.Body).Decode(&in)
 		if err == nil && c.serveTranslateStream(w, r, in) { // block by block (inbox_translate_stream.go)
@@ -317,7 +321,7 @@ func (c *Component) Routes() {
 		}
 		apierr.WriteJSON(w, map[string]string{"text": out[0]})
 	})
-	c.host.Handle("POST /api/v1/translate", func(w http.ResponseWriter, r *http.Request) {
+	r.Handle("POST /api/v1/translate", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Texts  []string `json:"texts"`
 			Target string   `json:"target"`
@@ -335,7 +339,7 @@ func (c *Component) Routes() {
 		}
 		apierr.WriteJSON(w, map[string]any{"texts": out})
 	})
-	c.host.Handle("POST /api/v1/translate/mail", func(w http.ResponseWriter, r *http.Request) {
+	r.Handle("POST /api/v1/translate/mail", func(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			AccountID string `json:"account_id"`
 			UID       uint32 `json:"uid"`

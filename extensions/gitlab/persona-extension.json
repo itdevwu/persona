@@ -28,7 +28,7 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "instance_url": {"type": "string", "title": "GitLab 实例地址", "description": "默认 https://gitlab.com；自建实例填 HTTPS 地址，同一台机器上的实例可写 http://127.0.0.1", "format": "uri", "default": "https://gitlab.com"}
+      "instance_url": {"type": "string", "title": "GitLab 实例地址", "description": "默认 https://gitlab.com；自建实例填 HTTPS 地址，同一台机器上的实例可写 http://127.0.0.1", "format": "uri"}
     }
   },
   "secrets": [{
@@ -36,5 +36,5 @@
     "description": "在 GitLab 的个人访问令牌设置中创建，需要 read_api 读取，批准和评论需要 api；只通过 PRIVATE-TOKEN 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["gitlab.com", "config:instance_url"]}
 }

@@ -124,8 +124,8 @@ func program() ext.Program {
 			store.Remember(dir)
 			loc := zoneOf(in.Hub.Timezone)
 			store.RememberZone(dir, loc.String())
-			env := ext.Env()
-			c := hub.NewFromHub(h, env.HubURL, env.HubToken)
+			base, token := hubCredentials(in)
+			c := hub.NewFromHub(h, base, token)
 			a := ui.New(st, bf, c, time.Now, func() *time.Location { return loc })
 			runCtx, runCancel := context.WithCancel(ctx)
 			initMu.Lock()
@@ -166,6 +166,18 @@ func program() ext.Program {
 			},
 		},
 	}
+}
+
+// Pick a single grant. Never complete a partial pair with credentials from another host.
+func hubCredentials(in *ext.Init) (string, string) {
+	if in.Hub.URL != "" || in.Hub.Token != "" || in.Hub.Scopes != nil {
+		return in.Hub.URL, in.Hub.Token
+	}
+	if base, token := os.Getenv("PERSONA_HUB_URL"), os.Getenv("PERSONA_HUB_TOKEN"); base != "" || token != "" {
+		return base, token
+	}
+	env := ext.Env()
+	return env.HubURL, env.HubToken
 }
 
 // zoneOf loads the hub's time zone, falling back to the local one when the name is empty or unknown.

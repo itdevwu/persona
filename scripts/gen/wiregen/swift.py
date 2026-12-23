@@ -110,6 +110,9 @@ def gen_swift(defs: dict[str, Def], header: list[str] | None = None, prefix: str
             lines += comment("    /// ", f.doc)
             typ = stype(ft) + ("" if f.required and not f.nullable else "?")
             lines.append(f"    public var {swift_ident(lower_camel(f.name))}: {typ}")
+        if name == "ExtensionView":
+            lines += ["    /// Client-local bindings participate in view equality and stay off the wire.",
+                      "    public var v14Bindings: ExtensionV14BindingMap = .empty"]
         if d.extra:
             lines += ["    /// Extra keys stay at this object's level on the wire; declared fields always win.",
                       "    public var additionalProperties: [String: JSONValue]"]

@@ -37,5 +37,5 @@
     "description": "在 Gitea 的应用访问令牌设置中创建，需要读取仓库和提交评审的权限；只作为 Authorization: token 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

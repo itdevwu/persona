@@ -3,6 +3,7 @@ package integration_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -83,7 +84,11 @@ func TestAcceptanceThroughServiceAssembly(t *testing.T) {
 		}
 		return out.Todo.ID
 	}
+	// The acceptance is written behind the service, which reads its acceptance book once: the book's first read (when
+	// the created to-do's work is counted) fails, so the digest's read is the one that loads it.
+	store.FailKey("assistant.acceptance", errors.New("not readable yet"))
 	acceptanceID := create("Synthetic accepted work")
+	store.FailKey("assistant.acceptance", nil)
 	if err := store.PutSetting(ctx, "assistant.acceptance", map[string]any{
 		acceptanceID: map[string]any{"asked_at": now.Add(-26 * time.Hour), "no_card": true},
 	}); err != nil {

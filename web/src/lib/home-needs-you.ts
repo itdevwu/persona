@@ -2,7 +2,8 @@ import { isObject } from "./extension-ui-read";
 import { sameManager } from "./manager-choice";
 import { decisionDismissed, reviewState } from "./supervision";
 import { byTime } from "./times";
-import { isCancelled, openAsk, type Todo } from "./todos";
+import { activeDecisionLater, heldDelivery, isCancelled, openAsk, type Todo } from "./todos";
+import { hubNeedsYouSection } from "./todo-triage";
 import type { Interaction } from "./types";
 
 /** Resolve evidence through the hub's projected ask ID, within the to-do's manager. */
@@ -18,7 +19,7 @@ export function linkedDecisionEvidence(todo: Todo, interactions: readonly Intera
 
 /** Open cross-direction to-do decisions waiting on the owner (`needs_user` / decide / cannot), longest waiting first. */
 export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: readonly Interaction[] = []): Todo[] {
-  return todos
+  const decisions = todos
     .filter((t) => {
       if (t.done_at || isCancelled(t) || decisionDismissed(t)) return false;
       const a = openAsk(t);
@@ -30,6 +31,15 @@ export function homeNeedsYouDecisions(todos: readonly Todo[], interactions: read
       return ok || v.reason === "owner_decides";
     })
     .sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id));
+  const visible = decisions.filter((t) =>
+    !activeDecisionLater(t) && (t.view || t.phase === undefined || hubNeedsYouSection(t) === true));
+  // Explicit delivery acceptance is its own owner gate, not the dismissed review round that preceded it.
+  const seen = new Set(visible.map((t) => t.id));
+  const deliveries = todos.filter((t) =>
+    !seen.has(t.id) && !t.done_at && !isCancelled(t) &&
+    heldDelivery(t)?.unblock === "user" &&
+    (hubNeedsYouSection(t) === true || (!t.view && t.phase === undefined)));
+  return [...visible, ...deliveries].sort((a, b) => byTime(decisionSinceAt(a), decisionSinceAt(b)) || a.id.localeCompare(b.id));
 }
 
 /**

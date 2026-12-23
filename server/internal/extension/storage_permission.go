@@ -14,6 +14,7 @@ import (
 type StoragePermission struct {
 	Keys     []string `json:"keys,omitempty"`
 	Patterns []string `json:"patterns,omitempty"`
+	Records  []string `json:"records,omitempty"`
 	Queues   bool     `json:"queues,omitempty"`
 	Blobs    bool     `json:"blobs,omitempty"`
 }
@@ -22,6 +23,7 @@ const (
 	StorageKeyMost      = 128
 	StorageKeysMost     = 128
 	StoragePatternsMost = 32
+	StorageRecordsMost  = 32
 )
 
 // ValidStorageKey rejects ambiguous names before matching the declared scope.
@@ -64,8 +66,9 @@ func (p *StoragePermission) validate() error {
 	if p == nil {
 		return nil
 	}
-	if len(p.Keys)+len(p.Patterns) == 0 || len(p.Keys) > StorageKeysMost || len(p.Patterns) > StoragePatternsMost {
-		return errors.New("permissions.storage: declare bounded keys or literal prefix patterns")
+	if len(p.Keys)+len(p.Patterns)+len(p.Records) == 0 || len(p.Keys) > StorageKeysMost ||
+		len(p.Patterns) > StoragePatternsMost || len(p.Records) > StorageRecordsMost {
+		return errors.New("permissions.storage: declare bounded keys, literal prefix patterns or record collections")
 	}
 	for _, key := range p.Keys {
 		if !ValidStorageKey(key) {
@@ -77,7 +80,24 @@ func (p *StoragePermission) validate() error {
 			return errors.New("permissions.storage: patterns must be a nonempty logical prefix and terminal *")
 		}
 	}
+	seenRecords := make(map[string]struct{}, len(p.Records))
+	for _, collection := range p.Records {
+		name := RecordCollection(collection)
+		if !name.Valid() {
+			return errors.New("permissions.storage: record collections must be exact lowercase logical names")
+		}
+		if _, duplicate := seenRecords[collection]; duplicate {
+			return errors.New("permissions.storage: record collections must not repeat")
+		}
+		seenRecords[collection] = struct{}{}
+	}
 	return nil
+}
+
+// AllowsRecord is default-deny and exact: KV keys, prefixes, wildcards, queues
+// and blobs never imply access to a structured collection.
+func (p *StoragePermission) AllowsRecord(collection RecordCollection) bool {
+	return p != nil && collection.Valid() && slices.Contains(p.Records, string(collection))
 }
 
 // Allows is default-deny and case-sensitive. Even a matched name remains subject
@@ -101,12 +121,18 @@ func (p *StoragePermission) normalized() *StoragePermission {
 	if p == nil {
 		return nil
 	}
-	return &StoragePermission{Keys: slices.Compact(slices.Sorted(slices.Values(p.Keys))), Patterns: slices.Compact(slices.Sorted(slices.Values(p.Patterns))), Queues: p.Queues, Blobs: p.Blobs}
+	return &StoragePermission{Keys: slices.Compact(slices.Sorted(slices.Values(p.Keys))), Patterns: slices.Compact(slices.Sorted(slices.Values(p.Patterns))), Records: slices.Compact(slices.Sorted(slices.Values(p.Records))), Queues: p.Queues, Blobs: p.Blobs}
 }
 
 func storageLine(lang i18n.Lang, grant *StoragePermission) PermissionLine {
 	keys := append(slices.Clone(grant.Keys), grant.Patterns...)
-	details := []string{i18n.T(lang, "extension-storage.permission_detail", i18n.Args{"keys": strings.Join(keys, ", ")})}
+	details := make([]string, 0, 4)
+	if len(keys) > 0 {
+		details = append(details, i18n.T(lang, "extension-storage.permission_detail", i18n.Args{"keys": strings.Join(keys, ", ")}))
+	}
+	if len(grant.Records) > 0 {
+		details = append(details, i18n.T(lang, "extension-storage.permission_records", i18n.Args{"collections": strings.Join(grant.Records, ", ")}))
+	}
 	if grant.Queues {
 		details = append(details, i18n.T(lang, "extension-storage.permission_queues"))
 	}
@@ -122,6 +148,11 @@ func (p *StoragePermission) covers(q *StoragePermission) bool {
 	}
 	if p == nil || q.Queues && !p.Queues || q.Blobs && !p.Blobs {
 		return false
+	}
+	for _, collection := range q.Records {
+		if !p.AllowsRecord(RecordCollection(collection)) {
+			return false
+		}
 	}
 	for _, key := range q.Keys {
 		if !p.Allows(key) {

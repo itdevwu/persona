@@ -6,9 +6,6 @@ import SwiftUI
     var height: CGFloat = 0
     /// The footer's own height (the cards, the composer and what is between them): the conversation has the rest.
     var footer: CGFloat = 0
-    /// The composer's own height at the footer's foot, 0 while it is not shown: over a floating composer the fog lies
-    /// only behind what the footer holds above it (`ChatView.footerFog`, #28095).
-    var composer: CGFloat = 0
     /// How short the conversation's list may get besides what the header covers (its margin and the hairline).
     var listFloor: CGFloat = 0
     /// The header over the list: its height now (the Agents header folds to a slim bar), read only while the keyboard is
@@ -131,6 +128,7 @@ struct PendingCards: View {
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
                         if h > 0, abs(h - countHeight) >= 1 { countHeight = h } // the last one stays: the cap in a call counts it
                     }
+                    .background(Theme.pageBackground)
                     .accessibilityIdentifier("pending-cards-count")
             }
             // One scroll view whether or not they fit: a card keeps what is typed into it in its own state.
@@ -342,6 +340,7 @@ struct CardBlockedLine: View {
                 .accessibilityIdentifier("chat.card.attach")
             }
         }
+        .background(Theme.pageBackground)
         .padding(.horizontal, Theme.Space.l)
         .background { GeometryReader { Color.clear.preference(key: Height.self, value: $0.size.height) } }
         .accessibilityElement(children: .contain)

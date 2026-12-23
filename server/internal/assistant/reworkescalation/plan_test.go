@@ -54,6 +54,24 @@ func TestPlanNextAtTopRetriesTopOrOwners(t *testing.T) {
 	}
 }
 
+// An explicit execution override records candidate=-1 (model_routing of=2, reason execution_override). It must be
+// treated as the top of the ordered ladder: a "next" cell maps to retry-top/owner, never to next=0 which would
+// downgrade the strong explicit model to the weakest candidate.
+func TestPlanNegativeCandidateIndexIsAtTop(t *testing.T) {
+	cfg := enabledCfg()
+	cfg.ladders["dev"] = []string{ActionNext, ActionStay}
+	in := PlanInput("dev", "repeated_error", false, []string{"rework"}, []string{"repeated_error"}, "high", nil, -1, 2)
+	p := PlanForRound(cfg, in)
+	if p.Action != ActionRetry || !p.AtTop {
+		t.Fatalf("override plan = %+v, want retry/atTop", p)
+	}
+	cfg.topAction = TopOwner
+	p = PlanForRound(cfg, in)
+	if p.Action != TopOwner || !p.AtTop {
+		t.Fatalf("override with owner top action = %+v, want owner/atTop", p)
+	}
+}
+
 func TestPlanSwitchOffIsStay(t *testing.T) {
 	p := PlanForRound(DefaultConfig(), PlanInput("dev", "repeated_error", false, nil, nil, "", nil, 0, 2))
 	if p.Action != ActionStay {

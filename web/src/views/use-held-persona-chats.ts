@@ -40,6 +40,7 @@ export function useHeldPersonaChats(
   openId?: string,
   treeRunningIds?: ReadonlySet<string>,
   pinnedIds?: ReadonlySet<string>,
+  treeNeedsYouIds?: ReadonlySet<string>,
 ): HeldPersonaChats {
   const timeSort = useSidebarTimeSort();
   const snapshot = useStabilizedTimeSnapshot(
@@ -52,8 +53,8 @@ export function useHeldPersonaChats(
     },
   );
   const live = useMemo(
-    () => new Map(conversations.map((c): [string, HeldChat] => [c.session_id, { time: c.updated_at, kind: alwaysKind(c, mutes, treeRunningIds?.has(c.session_id)) }])),
-    [conversations, mutes, treeRunningIds],
+    () => new Map(conversations.map((c): [string, HeldChat] => [c.session_id, { time: c.updated_at, kind: alwaysKind(c, mutes, treeRunningIds?.has(c.session_id), treeNeedsYouIds?.has(c.session_id)) }])),
+    [conversations, mutes, treeRunningIds, treeNeedsYouIds],
   );
   const held = useRef(live);
   if (!frozen || held.current.size === 0 || (openId !== undefined && live.has(openId) && !held.current.has(openId))) held.current = live;
@@ -76,8 +77,8 @@ export function useHeldPersonaChats(
     return {
       conversations: shownConversations,
       timeOf: (c) => (order.has(c.session_id) ? order.get(c.session_id)!.time : c.updated_at),
-      kindOf: (c) => (order.has(c.session_id) ? order.get(c.session_id)!.kind : alwaysKind(c, mutes, treeRunningIds?.has(c.session_id))),
+      kindOf: (c) => (order.has(c.session_id) ? order.get(c.session_id)!.kind : alwaysKind(c, mutes, treeRunningIds?.has(c.session_id), treeNeedsYouIds?.has(c.session_id))),
       ...(compare ? { compare } : {}),
     };
-  }, [shownConversations, order, live, mutes, treeRunningIds, snapshot]);
+  }, [shownConversations, order, live, mutes, treeRunningIds, treeNeedsYouIds, snapshot]);
 }

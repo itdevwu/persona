@@ -69,6 +69,7 @@ func TestTaskInputToolCannotChangeApprovedRun(t *testing.T) {
 		{"title", "Updated"},
 		{"time", "13:00"},
 		{"model", "different-model"},
+		{"execution_machine_id", "remote"},
 		{"fresh_each_run", true},
 		{"inbox", "every"},
 	} {

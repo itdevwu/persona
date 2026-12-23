@@ -522,14 +522,16 @@ data class ExtensionSecretsPermission(
 )
 
 /**
- * Default-deny installation-scoped business data, separate from credentials. Only declared logical keys or literal
- * prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and
- * host quotas. Queue and blob methods additionally require their flags.
+ * Default-deny installation-scoped business data, separate from credentials. Declare exact structured record
+ * collections and, separately, logical KV keys or literal prefixes ending in *. No filesystem, SQL, hub or network
+ * access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require
+ * their flags; records never imply KV access.
  */
 @Serializable
 data class ExtensionStoragePermission(
     val keys: List<String>? = null,
     val patterns: List<String>? = null,
+    val records: List<String>? = null,
     val queues: Boolean? = null,
     val blobs: Boolean? = null,
 )
@@ -2619,6 +2621,20 @@ data class ExtensionChannelItem(
     val connector: String? = null,
     val bind: String? = null,
     val description: String? = null,
+    /**
+     * This channel posts the turn's final answer back into the source conversation as the owner themselves, so the
+     * prompt addresses the chat directly and avoids duplicate sends.
+     */
+    @SerialName("owner_reply") val ownerReply: Boolean? = null,
+    /**
+     * Optional model-configuration purpose for newly opened non-main conversations on this channel.
+     */
+    @SerialName("default_purpose") val defaultPurpose: String? = null,
+    /**
+     * Connector send tool names belonging to this channel's chat app that the assistant must not call again for the
+     * same conversation when owner_reply is true.
+     */
+    @SerialName("send_tools") val sendTools: List<String>? = null,
     val capabilities: ExtensionChannelCapabilities = ExtensionChannelCapabilities(),
 )
 
@@ -2654,7 +2670,9 @@ data class ExtensionEventsItem(
 
 /**
  * An action of the extension the system runs (docs "System placements"): Shortcuts and Siri on iPhone, Mac and Apple
- * Watch. The hub asks the extension shortcut.run with the values.
+ * Watch. The hub asks the extension shortcut.run with the values. `quick` opts this action into the scoped
+ * quick-action contract: calls must carry the typed `quick` request and an owner approval bound to this declaration;
+ * the legacy string `values` form is then refused.
  */
 @Serializable
 data class ExtensionShortcutItem(
@@ -2666,7 +2684,64 @@ data class ExtensionShortcutItem(
      * A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result.
      */
     val ui: String? = null,
+    val quick: ExtensionQuickActionSpec? = null,
 )
+
+/**
+ * The narrow declaration of one quick action. `audience=answer` allows approved answer devices and full devices;
+ * `full` allows full devices only. `sources` lists the entry surfaces that may run it. `min`/`max` bound an integer
+ * input and `max_text_bytes` bounds UTF-8 text; the extension still applies its own business validation.
+ * `requires_occurrence` demands a live, single-choice notification occurrence for notification-source calls.
+ */
+@Serializable
+data class ExtensionQuickActionSpec(
+    @SerialName("input_kind") val inputKind: String = "",
+    val audience: String = "",
+    val sources: List<String> = emptyList(),
+    /**
+     * integer input only; inclusive.
+     */
+    val min: Int? = null,
+    /**
+     * integer input only; inclusive.
+     */
+    val max: Int? = null,
+    /**
+     * text input only; maximum UTF-8 bytes.
+     */
+    @SerialName("max_text_bytes") val maxTextBytes: Int? = null,
+    @SerialName("requires_occurrence") val requiresOccurrence: Boolean? = null,
+)
+
+/**
+ * Values of QuickInputKind.
+ */
+object ExtensionQuickInputKind {
+    const val NONE = "none"
+    const val OPTION = "option"
+    const val INTEGER = "integer"
+    const val TEXT = "text"
+    val ALL = listOf("none", "option", "integer", "text")
+}
+
+/**
+ * Values of QuickAudience.
+ */
+object ExtensionQuickAudience {
+    const val FULL = "full"
+    const val ANSWER = "answer"
+    val ALL = listOf("full", "answer")
+}
+
+/**
+ * Values of QuickSource.
+ */
+object ExtensionQuickSource {
+    const val WATCH = "watch"
+    const val SHORTCUT = "shortcut"
+    const val NOTIFICATION = "notification"
+    val ALL = listOf("watch", "shortcut", "notification")
+}
 
 /**
  * A value the shortcut asks for; it reaches the extension as a string (a toggle's "true" / "false").
@@ -2935,7 +3010,9 @@ object ExtensionHubCapability {
     const val MODEL_CANDIDATE_EFFORT = "model_candidate_effort"
     const val APPOINTMENT_CALLS = "appointment_calls"
     const val MODEL_CACHE_SYSTEM = "model_cache_system"
-    val ALL = listOf("inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system")
+    const val QUICK_ACTIONS = "quick_actions"
+    const val STORAGE_RECORDS = "storage_records"
+    val ALL = listOf("inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "quick_actions", "storage_records")
 }
 
 /**
@@ -2988,6 +3065,16 @@ data class ExtensionHubInfo(
     @SerialName("extension_points") val extensionPoints: Map<String, Int> = emptyMap(),
     val role: String? = null,
     val timezone: String? = null,
+    /**
+     * Trusted anonymous pseudonym for this hub's owner, stable across extension installations; present for
+     * record-capable initialization.
+     */
+    @SerialName("owner_ref") val ownerRef: String? = null,
+    /**
+     * Trusted anonymous pseudonym for the extension's stable storage identity; survives explicit data restore and is
+     * never selected by the plugin.
+     */
+    @SerialName("installation_ref") val installationRef: String? = null,
     /**
      * The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans.
      */
@@ -3361,6 +3448,7 @@ data class ExtensionShortcutPlace(
     val description: String? = null,
     val params: List<ExtensionShortcutParam>? = null,
     val ui: String? = null,
+    val quick: ExtensionQuickActionSpec? = null,
 )
 
 @Serializable
@@ -3370,11 +3458,13 @@ data class ExtensionShortcutPlaces(
 
 /**
  * An app's POST …/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale,
- * platform, ui_version).
+ * platform, ui_version). A shortcut declared `quick` must send `quick` instead of `values`; the manager replaces any
+ * caller-supplied identity or source inside it with the authenticated truth.
  */
 @Serializable
 data class ExtensionShortcutRequest(
     val values: Map<String, String>? = null,
+    val quick: ExtensionQuickRequest? = null,
     val context: ExtensionUIContext? = null,
 )
 
@@ -3385,6 +3475,7 @@ data class ExtensionShortcutRequest(
 data class ExtensionShortcutRunParams(
     val contribution: String = "",
     val values: Map<String, String> = emptyMap(),
+    val quick: ExtensionQuickRequest? = null,
     @SerialName("ui_version") val uiVersion: Int = 0,
     val tz: String? = null,
     val locale: String? = null,
@@ -3393,12 +3484,157 @@ data class ExtensionShortcutRunParams(
 
 /**
  * What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's
- * subset (the result card).
+ * subset (the result card). A quick action answers only `quick` (a bounded snapshot, ticket or receipt), never a page
+ * or navigation.
  */
 @Serializable
 data class ExtensionShortcutResult(
     val text: String? = null,
     val view: ExtensionView? = null,
+    val quick: ExtensionQuickResult? = null,
+)
+
+/**
+ * A client-generated idempotency key for one intended operation; reused unchanged across retries and lost responses.
+ * It encodes as the bare string.
+ */
+@Serializable
+@JvmInline
+value class ExtensionQuickOperationID(val raw: String) {
+    override fun toString(): String = raw
+}
+
+/**
+ * One typed call to a quick action. `snapshot` reads bounded current metrics/options, `prepare` validates the
+ * intended input and issues a short-lived ticket, `execute` commits it (with the ticket or a notification
+ * occurrence), and `receipt` looks up the original outcome by operation id. Each mode allows only its documented
+ * fields. `caller` is populated by the manager from authenticated context and is ignored from clients.
+ */
+@Serializable
+data class ExtensionQuickRequest(
+    val mode: String = "",
+    @SerialName("operation_id") val operationId: ExtensionQuickOperationID? = null,
+    val ticket: String? = null,
+    @SerialName("occurrence_ref") val occurrenceRef: String? = null,
+    val input: ExtensionQuickInput? = null,
+    val caller: ExtensionQuickCaller? = null,
+)
+
+/**
+ * Values of QuickMode.
+ */
+object ExtensionQuickMode {
+    const val SNAPSHOT = "snapshot"
+    const val PREPARE = "prepare"
+    const val EXECUTE = "execute"
+    const val RECEIPT = "receipt"
+    val ALL = listOf("snapshot", "prepare", "execute", "receipt")
+}
+
+/**
+ * Exactly one value, matching the declaration's input_kind: option_id for `option`, integer for `integer`, text for
+ * `text`; none sends no input.
+ */
+@Serializable
+data class ExtensionQuickInput(
+    @SerialName("option_id") val optionId: String? = null,
+    val integer: Long? = null,
+    val text: String? = null,
+)
+
+/**
+ * Authenticated execution truth filled by the manager and never accepted from a client: the device identity, its role
+ * and the derived entry source. Extensions may use it for ownership and audit, never for choosing a conversation,
+ * space or manager.
+ */
+@Serializable
+data class ExtensionQuickCaller(
+    @SerialName("device_id") val deviceId: String = "",
+    val role: String = "",
+    val source: String = "",
+    /**
+     * Opaque current extension installation generation resolved by the manager; a reinstall changes it.
+     */
+    val installation: String = "",
+    /**
+     * The authenticated hub/owner partition resolved by the manager.
+     */
+    val owner: String = "",
+)
+
+/**
+ * A bounded, machine-readable read: numeric metrics and selectable options only. The extension owns their meaning,
+ * units, goals and default amounts; no records, notes, pages or navigation.
+ */
+@Serializable
+data class ExtensionQuickSnapshot(
+    @SerialName("observed_at") val observedAt: String = "",
+    @SerialName("valid_until") val validUntil: String = "",
+    @SerialName("day_end") val dayEnd: String? = null,
+    val timezone: String? = null,
+    val metrics: List<ExtensionQuickMetric> = emptyList(),
+    val options: List<ExtensionQuickOption> = emptyList(),
+)
+
+@Serializable
+data class ExtensionQuickMetric(
+    val id: String = "",
+    val value: Long = 0L,
+    val scale: Int = 0,
+    val goal: Long? = null,
+    val unit: String = "",
+)
+
+@Serializable
+data class ExtensionQuickOption(
+    val id: String = "",
+    val label: String = "",
+)
+
+/**
+ * A short-lived manager-issued execution permit bound to this device, action, operation id and prepared input. It is
+ * not the business idempotency key.
+ */
+@Serializable
+data class ExtensionQuickTicket(
+    val token: String = "",
+    @SerialName("expires_at") val expiresAt: String = "",
+)
+
+/**
+ * The durable outcome of one operation. `received` means persistently accepted (for example a tell), `committed`
+ * means the business change and receipt committed, `delivered` and `executed` require their own evidence. A retry
+ * with the same operation and input returns the original receipt with duplicate=true; different input conflicts.
+ */
+@Serializable
+data class ExtensionQuickReceipt(
+    @SerialName("operation_id") val operationId: ExtensionQuickOperationID = ExtensionQuickOperationID(""),
+    @SerialName("receipt_id") val receiptId: String = "",
+    val status: String = "",
+    val duplicate: Boolean = false,
+    @SerialName("confirmed_at") val confirmedAt: String = "",
+    val message: String? = null,
+)
+
+/**
+ * Values of QuickReceiptStatus.
+ */
+object ExtensionQuickReceiptStatus {
+    const val RECEIVED = "received"
+    const val COMMITTED = "committed"
+    const val DELIVERED = "delivered"
+    const val EXECUTED = "executed"
+    val ALL = listOf("received", "committed", "delivered", "executed")
+}
+
+/**
+ * Exactly the field for the requested mode: snapshot for snapshot, ticket for prepare, receipt for execute/receipt.
+ */
+@Serializable
+data class ExtensionQuickResult(
+    val snapshot: ExtensionQuickSnapshot? = null,
+    val ticket: ExtensionQuickTicket? = null,
+    val receipt: ExtensionQuickReceipt? = null,
 )
 
 /**
@@ -3431,8 +3667,10 @@ data class ExtensionNotifyResult(
 )
 
 /**
- * A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the
- * notification's ui with this id; input asks for a line of text first (values.text).
+ * A button on an extension's notification (POST /api/v1/notify actions, at most 3). A traditional button runs
+ * ui.action on the notification's ui with this id and input asks for a line of text first (values.text). A button
+ * with `quick` instead runs only the declared scoped shortcut: it never falls through to ui.action and cannot use the
+ * legacy free-text `input` prompt.
  */
 @Serializable
 data class ExtensionNotifyAction(
@@ -3444,6 +3682,19 @@ data class ExtensionNotifyAction(
      */
     val foreground: Boolean? = null,
     val input: ExtensionNotifyActionInput? = null,
+    val quick: ExtensionNotifyQuickAction? = null,
+)
+
+/**
+ * A restricted notification button target. `shortcut` must be a declared quick action whose sources include
+ * notification; `occurrence_ref` is the unguessable, plugin-issued notification instance that the action consumes
+ * once. The hub validates the reference shape and installation at send time; the Manager rechecks declaration and
+ * approval on the call, and the plugin validates occurrence state, expiry, revision and the allowed action/input.
+ */
+@Serializable
+data class ExtensionNotifyQuickAction(
+    val shortcut: String = "",
+    @SerialName("occurrence_ref") val occurrenceRef: String? = null,
 )
 
 @Serializable

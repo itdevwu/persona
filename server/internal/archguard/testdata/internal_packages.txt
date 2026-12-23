@@ -16,7 +16,6 @@
 internal/acceptloop legacy
 internal/actionbatch legacy
 internal/agentdesc refactor-split extracted the plane-neutral built-in DriverDescriptor table and lookup rules from internal/agentexec/builtin (W10-1a0, #33387) so assistant/models and the device plane share one leaf without linking the execution-named shell
-internal/agentexec legacy
 internal/agentjson legacy
 internal/agentprompt legacy
 internal/agentref legacy
@@ -394,6 +393,7 @@ internal/cliport legacy
 internal/clitext legacy
 internal/cliwire legacy
 internal/closeout legacy
+internal/codemode core-capability issue-39030 domain-neutral leaf JavaScript sandbox executor for session tool orchestration
 internal/codexwake legacy
 internal/collab legacy
 internal/collabport refactor-split narrow extmgr-facing engine port and sentinel vocabulary extracted from the extmgr/collab direct dependency boundary (#34788)
@@ -482,6 +482,7 @@ internal/netproxy legacy
 internal/netshape legacy
 internal/node legacy
 internal/node/actionbatchgate legacy
+internal/node/agentexec refactor-split Wave 10 W10-2l (#33387) re-home the remaining agent execution root and agentutil from internal/agentexec under internal/node; plane-neutral descriptor contracts stay in internal/agentdesc
 internal/node/agysubagent legacy
 internal/node/agyswarm core-capability Live Swarm Board node side from PR 34453
 internal/node/assistantrecovery refactor-split extracted node-free recovery error classification, next-model selection, fallback-hold timing, usage repair and JSON-line scanning from node root assistant_recovery.go, assistant_model_recovery.go, assistant_fallback_hold.go, assistant_fallback_window.go and assistant_usage.go

@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantskills"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -74,8 +75,14 @@ func skillArtifactID(target skillImportTarget, name string) assistantwire.Proven
 	return assistantwire.BuildProvenanceArtifactID(assistantwire.ArtifactKindSharedSkill, skillProvenanceScope(target), name)
 }
 
-// ImportSkill answers POST /api/v1/skills/import, which the root registers: a full-access caller's preview, install,
+// ImportSkill answers POST /api/v1/skills/import, which the skill-import kernel module registers: a full-access caller's preview, install,
 // cancel, undo or status of a skill ZIP on the assistant's computer, in the assistant's directory there.
+// RoutesOn registers the web import route through r. Production supplies the kernel-backed route port; component
+// tests supply their fake Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("POST /api/v1/skills/import", c.ImportSkill)
+}
+
 func (c *Component) ImportSkill(w http.ResponseWriter, r *http.Request) {
 	if !requestrole.Full(r) {
 		apierr.Write(w, http.StatusForbidden, errors.New(http.StatusText(http.StatusForbidden)))

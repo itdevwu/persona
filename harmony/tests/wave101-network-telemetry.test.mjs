@@ -310,6 +310,46 @@ test('request observers see only templated completion metrics and cannot affect 
   assert.doesNotMatch(JSON.stringify(seen), /private|Bearer|cookie/);
 });
 
+for (const status of [304, 200]) {
+  test('assistant cache rejects a late ' + status + ' after another GET replaced the entry', async t => {
+    const client = transport(t);
+    const delayed = Promise.withResolvers(), started = Promise.withResolvers();
+    let calls = 0;
+    rcp.createSession = () => ({ close() {}, async fetch(request) {
+      const index = ++calls;
+      if (index === 2) {
+        started.resolve();
+        await delayed.promise;
+        if (status === 304) return { statusCode: 304, headers: { etag: '"a"' } };
+      }
+      const value = index <= 2 ? 'a' : 'b';
+      request.destination(new TextEncoder().encode(value).buffer);
+      return { statusCode: 200, headers: { etag: '"' + value + '"' } };
+    } });
+    const get = () => client.request('/api/v1/assistant');
+    await get();
+    const old = get();
+    await started.promise;
+    assert.equal(await get(), 'b');
+    delayed.resolve();
+    const result = await old;
+    if (status === 304) assert.equal(result, 'b');
+    const entry = client.assistantEtagCache.get('assistant:');
+    assert.deepEqual([entry.etag, new TextDecoder().decode(entry.bytes)], ['"b"', 'b']);
+  });
+}
+
+test('assistant cache cannot be repopulated by a cold GET invalidated during flight', async t => {
+  const client = transport(t);
+  rcp.createSession = () => ({ close() {}, async fetch(request) {
+    client.assistantEtagCache.clear();
+    request.destination(new TextEncoder().encode('old').buffer);
+    return { statusCode: 200, headers: { etag: '"a"' } };
+  } });
+  await client.request('/api/v1/assistant');
+  assert.equal(client.assistantEtagCache.size(), 0);
+});
+
 test('an invalidated assistant 304 retries once without double-counting the request', async (t) => {
   const client = transport(t), seen = [];
   let fetches = 0;

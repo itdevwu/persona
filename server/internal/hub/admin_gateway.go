@@ -23,12 +23,10 @@ func (h *Hub) adminGateway(ip netip.Addr) bool {
 }
 
 // The network page, its route registration and the access/public edits live in
-// hub/httpauth/admin_handlers_network.go. The root keeps the generic slice/CIDR helpers other root files use, and
+// hub/httpauth/admin_handlers_network.go. The root keeps the generic slice helper other root files use, and
 // the machine-network diagnostic wrapper (which stays Hub-coupled through withMachine/callNode).
 
 func nonNilSlice[T any](s []T) []T { return httpauth.NonNilSlice(s) }
-
-func cidrStrings(cidrs []netip.Prefix) []string { return httpauth.CIDRStrings(cidrs) }
 
 type networkField = httpauth.NetworkField
 

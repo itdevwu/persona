@@ -106,6 +106,9 @@ func TestSessionInfoCheckStopped(t *testing.T) {
 			alias := proto.Session{SessionID: "live"}
 			alias.SetAliases([]string{remoteRaw})
 			n.rememberSessionProbeList([]proto.Session{alias}, false)
+			n.mu.Lock()
+			n.sessionProbeAt = time.Now().Add(-sessionProbeInventoryMaxAge - time.Second)
+			n.mu.Unlock()
 			check(false)
 			n.rememberSessionProbeList(nil, false)
 			n.state.beginLoad()

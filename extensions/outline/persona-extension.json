@@ -28,7 +28,7 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "instance_url": {"type": "string", "title": "Outline 实例地址", "description": "例如 https://app.getoutline.com 或 https://outline.example.com；仅本机允许 HTTP，会自动追加 /api", "format": "uri", "default": "https://app.getoutline.com"}
+      "instance_url": {"type": "string", "title": "Outline 实例地址", "description": "例如 https://app.getoutline.com 或 https://outline.example.com；仅本机允许 HTTP，会自动追加 /api", "format": "uri"}
     }
   },
   "secrets": [{
@@ -36,5 +36,5 @@
     "description": "在 Outline 设置的 API & Apps 中创建；仅作为 Bearer 令牌发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["app.getoutline.com", "config:instance_url"]}
 }

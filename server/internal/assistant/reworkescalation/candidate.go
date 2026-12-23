@@ -5,7 +5,27 @@ import (
 	"fmt"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// MatchCandidateIndex resolves a dispatch's launcher/model to its ordered tier position. A dispatch records the
+// launcher's resolved spelling while the tier keeps the configured alias, so model identity goes through the same
+// resolver models.keepIndex uses. It returns -1 when the pair is not in the list (an explicit override outside the
+// tier's candidates).
+func MatchCandidateIndex(list []models.TierCandidate, launcher, model string) int {
+	same := func(c models.TierCandidate) bool {
+		if c.Launcher != launcher {
+			return false
+		}
+		return c.Model == model || (c.Model != "" && model != "" && proto.SameLauncherModel(c.Model, model))
+	}
+	for i, c := range list {
+		if same(c) {
+			return i
+		}
+	}
+	return -1
+}
 
 // CandidateAt resolves a strict ordered candidate position to its launch fields. It is the one place the ladder
 // turns nextIndex into a concrete start target, so the root adapter stays a thin call. idx<0 or out of range returns

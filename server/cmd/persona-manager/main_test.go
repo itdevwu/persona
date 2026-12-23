@@ -37,8 +37,8 @@ var controlPlaneRoots = []string{
 // TestPersonaManagerDoesNotLinkTheNodeAgentExecRoot pins the Wave 10 (#33387) device-plane boundary. W10-1 sinks the
 // agentexec execution domain under internal/node/<domain>; the descriptor facts themselves live in the plane-neutral
 // Shared leaf internal/agentdesc, which the control plane (assistant/models) links directly. The manager embeds the
-// local node (persona-manager node) and therefore its whole binary still links the legacy top-level internal/agentexec
-// contract and the re-homed internal/node/agentexec execution root through nodecmd -> node. The control plane itself
+// local node (persona-manager node) and therefore its whole binary still links the
+// re-homed internal/node/agentexec execution root through nodecmd -> node. The control plane itself
 // must never link internal/node/agentexec, directly or through a non-Shared leaf, so this guard walks the
 // control-plane package closures on every platform.
 func TestPersonaManagerDoesNotLinkTheNodeAgentExecRoot(t *testing.T) {

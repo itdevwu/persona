@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/acceptloop"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 const (
@@ -104,7 +105,7 @@ func SaveRuntimePipeHandover(handoverDir, pipeName string) error {
 	if !validRuntimePipeName(pipeName) {
 		return fmt.Errorf("invalid runtime pipe name %q", pipeName)
 	}
-	if err := EnsurePrivateDir(handoverDir); err != nil {
+	if err := nodekit.EnsurePrivateDir(handoverDir); err != nil {
 		return err
 	}
 	data, err := json.Marshal(runtimePipeHandoverRecord{Pipe: pipeName})

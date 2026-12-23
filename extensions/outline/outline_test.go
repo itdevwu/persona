@@ -101,6 +101,19 @@ func TestConformance(t *testing.T) {
 	exttest.Check(t, manifest, exttest.Serve(t, program(newFakeOutline(t).app())))
 }
 
+func TestConfiguredInstanceOverridesTheCloudDefault(t *testing.T) {
+	for config, want := range map[string]string{
+		`{}`: "https://app.getoutline.com/api",
+		`{"instance_url":"https://outline.example.com"}`: "https://outline.example.com/api",
+	} {
+		a := newApp()
+		in := &ext.Init{InitializeParams: wire.InitializeParams{Config: json.RawMessage(config), Secrets: map[string]string{"api_token": testToken}}}
+		if _, err := a.init(t.Context(), in, nil); err != nil || a.client.base != want {
+			t.Errorf("base = %q, want %q, err = %v", a.client.base, want, err)
+		}
+	}
+}
+
 func TestManifestAndURL(t *testing.T) {
 	if err := wire.ValidateJSON("Manifest", manifest); err != nil {
 		t.Fatal(err)
@@ -109,7 +122,7 @@ func TestManifestAndURL(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "outline" || len(m.Secrets) != 1 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || !slices.Equal(m.Permissions.Network, []string{}) {
+	if m.ID != "outline" || len(m.Secrets) != 1 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || !slices.Equal(m.Permissions.Network, []string{"app.getoutline.com", "config:instance_url"}) {
 		t.Fatalf("%+v", m)
 	}
 	for _, raw := range []string{"https://app.getoutline.com", "http://127.0.0.1:3000/", "https://[::1]:3000"} {

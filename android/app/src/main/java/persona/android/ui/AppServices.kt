@@ -135,6 +135,7 @@ class AppServices @Inject constructor(
     private val computers: ComputerPairing,
     private val privilegedShell: PrivilegedShellController,
     private val standingAuthorizations: StandingAuthorizationsSource,
+    private val managerRoster: persona.android.di.ManagerRosterSource,
 ) {
     private val app = application as PersonaApp
     /** Terminal, files, chat actions and machine metrics of every hub group (docs/android/android.md "Multiple hubs"). */
@@ -184,7 +185,37 @@ class AppServices @Inject constructor(
                 val phoneTransport = data.credentials.deviceId?.let { HubPhoneToolsTransport(socket) }
                 // Generic device relay channels (device_relay_call / device_relay_cancel) share the same socket hook; a
                 // channel's owner (remote screen control in PhoneToolsRuntime) collects its calls from this transport.
-                val deviceRelayTransport = data.credentials.deviceId?.let { HubDeviceRelayTransport(socket) }
+                val deviceRelayTransport = data.credentials.deviceId?.let { deviceId ->
+                    HubDeviceRelayTransport(
+                        connection = socket,
+                        expectedDeviceId = deviceId,
+                        activeManagerIds = {
+                            // A roster that has not loaded yet leaves the authenticated live hub session authoritative;
+                            // once loaded, a removed or unknown manager is rejected on the phone as well.
+                            managerRoster.roster.value?.installed?.map { it.id }?.toSet()
+                        },
+                    )
+                }
+                // The protected health-read channel is foreground-only and read-only. Its cursor state is isolated by
+                // the host-verified manager/installation/generation and cleared on socket or account teardown.
+                val healthReadBridge = deviceRelayTransport?.let { transport ->
+                    persona.platform.phonetools.createHealthReadBridge(
+                        context = app,
+                        connection = socket,
+                        transport = transport,
+                        scope = data.coroutineScope,
+                        deviceId = checkNotNull(data.credentials.deviceId),
+                        deviceName = android.os.Build.MANUFACTURER.orEmpty().trim() + " " +
+                            android.os.Build.MODEL.orEmpty().trim(),
+                        appVersion = runCatching {
+                            app.packageManager.getPackageInfo(app.packageName, 0).versionName.orEmpty()
+                        }.getOrDefault(""),
+                        foreground = {
+                            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) ||
+                                persona.android.assist.AssistOverlayPresence.visible.value
+                        },
+                    ).also { it.start() }
+                }
                 // A remote screen control task keeps the connection's foreground service while it runs; a service it
                 // started is stopped again afterwards unless Persona is on screen.
                 var controlStartedHubService = false
@@ -274,6 +305,7 @@ class AppServices @Inject constructor(
                     moduleServices.values.forEach { it.close() }
                     knowledgeState.value = null
                     socket.phoneMessageHandler = null
+                    healthReadBridge?.close()
                     phone?.close()
                     deviceRelayTransport?.close()
                     phoneTransport?.close()

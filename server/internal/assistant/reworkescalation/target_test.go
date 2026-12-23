@@ -13,6 +13,11 @@ func TestResolveTargetNext(t *testing.T) {
 	if action != ActionRetry || idx != 1 {
 		t.Fatalf("next past end = %s/%d, want retry/same", action, idx)
 	}
+	// candidate=-1 is an explicit execution override: -1+1 must never become 0 (a downgrade to the weakest candidate).
+	action, idx, _ = ResolveTarget(plan{Action: ActionNext}, -1, 2, nil, "")
+	if action != ActionRetry || idx != -1 {
+		t.Fatalf("next from override -1 = %s/%d, want retry/-1", action, idx)
+	}
 }
 
 func TestResolveTargetEffortUp(t *testing.T) {

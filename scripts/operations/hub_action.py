@@ -39,7 +39,7 @@ def api(path, payload=None):
     request = urllib.request.Request("http://127.0.0.1:" + port + "/api/v1/" + path,
                                     headers={"Authorization": "Bearer " + token,
                                              "X-Persona-Client": "hub-action/1",
-                                             "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1",
+                                             "X-Persona-Client-Protocol": "3", "X-Persona-Min-Hub-Protocol": "1",
                                              "Content-Type": "application/json"},
                                     data=json.dumps(payload).encode() if payload is not None else None)
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

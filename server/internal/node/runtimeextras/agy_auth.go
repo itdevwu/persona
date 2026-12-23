@@ -78,3 +78,42 @@ func NormalizeAgyPreExecError(isAgy bool, err error, launcher string) error {
 		Data:    data,
 	}
 }
+
+// CopyStartLaunchParams mirrors shared launch parameters from turn into start before opening a new runtime session.
+func CopyStartLaunchParams(start, turn map[string]any, mode, system string, includePolicy bool) {
+	for _, key := range []string{"env", "channel", "model", "effort", "orchestrator"} {
+		if v, ok := turn[key]; ok {
+			start[key] = v
+		}
+	}
+	if mode != "" {
+		start["permission_mode"] = mode
+	}
+	if includePolicy && system != "" {
+		start["supervision_instructions"] = system
+	}
+}
+
+// IsUndeliveredAgyMCPUnavailable reports whether err is a confirmed-unsent agy_mcp_unavailable refusal.
+func IsUndeliveredAgyMCPUnavailable(err error) bool {
+	var re *rpc.Error
+	if !errors.As(err, &re) || re.Code != proto.CodeAgyMCPUnavailable || len(re.Data) == 0 {
+		return false
+	}
+	var meta struct {
+		Delivered string `json:"delivered"`
+	}
+	return json.Unmarshal(re.Data, &meta) == nil && meta.Delivered == "none"
+}
+
+// ReclaimFailedNewAgySession invokes reclaim(id) when a brand-new Antigravity session failed its first send with an
+// undelivered agy_mcp_unavailable refusal, preventing retries from accumulating orphan empty sessions.
+func ReclaimFailedNewAgySession(freshNewAgy bool, id string, err error, reclaim func(string)) bool {
+	if !freshNewAgy || id == "" || !IsUndeliveredAgyMCPUnavailable(err) {
+		return false
+	}
+	if reclaim != nil {
+		reclaim(id)
+	}
+	return true
+}

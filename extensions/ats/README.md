@@ -16,7 +16,7 @@ On the home page before setup (see below), or in the extension's settings:
 1. **Computers** (`machines`): the computers tasks run on. The extension's program is installed on each. With none selected, tasks queue and do not run.
 2. **Allowed repository directories** (`repos`): tasks run only in git repositories under these directories (absolute paths or `~/…`). Empty, no task can be queued.
 3. Optional settings include `write_permission_mode` (`acceptEdits` by default), tasks at a time per computer, timeouts, retry count, the quota reserve line and a model per Claude tier.
-4. Read-only session permissions (`readonly_permission_mode`) default to `plan`. If a local gateway stalls on approval for read-only Bash commands, select `bypassPermissions` when 「Bypass 自动允许」 is enabled and read-only tasks run in isolated worktrees.
+4. Read-only sessions always request `plan` mode. A saved `readonly_permission_mode` of `bypassPermissions` is ignored. Leave `acceptance` empty for read-only tasks.
 
 ## How a task runs
 
@@ -66,7 +66,7 @@ The decision's `ref` makes the write idempotent: the same outcome is never writt
 ## Safeguards
 
 - **The user confirms every task.** The assistant reaches the extension through a gated command; `POST /tasks` asks every time, reads pass, everything else is refused. The confirmation says that an agent will run unattended on your computer and shows the command; the skill has the assistant say first what it is about to queue (title, repository, read-only or writing, acceptance command). The credential stays out of the assistant's sight.
-- **Read-only by default.** Read-only tasks use a detached checkout and receive strict read-only instructions in either permission mode. A task can request `permission_profile: "default"` to work on its own writable branch, which the confirmation shows. Writing tasks never push.
+- **Read-only by default.** Read-only tasks use a detached checkout and plan mode. They fail if the checkout or HEAD changed, or if ATS could not verify both. Only tasks explicitly granted `permission_profile: "default"` can run shell acceptance commands and work on their own writable branch. Writing tasks never push.
 - **Repository allowlist.** Checked when the task is queued, and again with real paths (symlinks resolved) by the program on the computer, whose answer counts.
 - **Bounded.** At most `max_queued` queued tasks (`too_many_queued`), 5 unfinished tasks per to-do (`too_many_for_todo`), one task at a time per computer unless set otherwise, a timeout for the agent and for the acceptance command (killed with its process group).
 - **A task always belongs to a to-do.** `todo_id` is required and the caller cannot set the `persona_todo` label itself.

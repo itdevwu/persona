@@ -8,7 +8,7 @@ import { chatLines } from "../../lib/turns";
 import { getState, markConversationDeleted, type listenSession, type ItemsEvent } from "../../lib/store";
 import { chooseManager, resetManagerChoice } from "../../lib/manager-choice";
 import type { Item, ItemsPage } from "../../lib/types";
-import { FEED_CACHE_SAVE_MS, resetStalePullsForTests, useTranscript, type Transcript } from "./useTranscript";
+import { FEED_CACHE_SAVE_MS, resetStalePullsForTests, useTranscript, type Transcript, type TranscriptTimelineRead } from "./useTranscript";
 
 interface Pending {
   path: string;
@@ -40,15 +40,15 @@ const item = (id: string, seq: number, text = id, role: Item["role"] = "assistan
 const saved = (patch: Partial<FeedCache> = {}): FeedCache => ({
   machineID: "m", sessionID: "main", items: [item("question", 10, "Question", "user"), item("answer", 11, "Cached answer")], hasMore: true, history: "v1", ...patch,
 });
-function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, skipCacheSave }: {
+function Probe({ sid = "main", main = true, manager = "", isFollowing, readOnly, updatedAt, rev, clearFloorSeq, cachedAssistant, cacheMain, foldBackground, timeline, skipCacheSave }: {
   sid?: string; main?: boolean; manager?: string; isFollowing?: () => boolean; readOnly?: boolean;
   updatedAt?: string; rev?: number; clearFloorSeq?: number; cachedAssistant?: boolean; cacheMain?: boolean;
-  foldBackground?: boolean; skipCacheSave?: boolean;
+  foldBackground?: boolean; timeline?: TranscriptTimelineRead; skipCacheSave?: boolean;
 }) {
   const cache = cachedAssistant ? { scope, manager, main: false }
     : cacheMain !== undefined ? { scope, manager, main: cacheMain }
     : main ? { scope, manager } : undefined;
-  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, skipCacheSave });
+  shown = useTranscript("m", sid, { cache, isFollowing, readOnly, updatedAt, rev, clearFloorSeq, foldBackground, timeline, skipCacheSave });
   renders.push({ loading: shown.loading, ids: shown.items.map((row) => row.id) });
   return <div>{shown.items.map((row) => row.text).join("|")}</div>;
 }
@@ -1699,6 +1699,38 @@ describe("Phase 2 fold_background=1, background fold lazy expansion, and continu
     // Folded cache was preserved intact because readOnly+skipCacheSave never evicts or overwrites it.
     expect(readMemoryPage(scope, "m", "bg-drawer")?.items[0]?.id).toBe("bg:10:15");
     expect(readFeedCache(scope)?.items[0]?.id).toBe("bg:10:15");
+  });
+
+  it("does not reuse a cached page from another timeline policy and tags the replacement with the new identity", async () => {
+    vi.useFakeTimers();
+    writeMemoryPage(scope, saved({
+      sessionID: "policy-session",
+      timelineKey: "old-policy",
+      items: [item("old-10", 10, "Old policy row", "user"), item("old-11", 11, "Old reply")],
+    }));
+
+    render({
+      sid: "policy-session", cacheMain: false, foldBackground: true,
+      timeline: { meta: true, foldClasses: "mode_change", cacheKey: "hub-a|owner-a|entry|policy-b" },
+    });
+    expect(renders[0]).toEqual({ loading: true, ids: [] });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].path).toContain("timeline_meta=1");
+    expect(calls[0].path).toContain("fold_classes=mode_change");
+    expect(calls[0].path).not.toContain("fold_background=1");
+
+    await answer({
+      items: [item("new-10", 10, "New policy row", "user"), item("new-11", 11, "New reply")],
+      has_more: false, history: "v2", to_seq: 11,
+      timeline_entries: [{
+        id: "feed:new-10" as never, class_id: "mode_change", eligibility: "movable",
+        anchor: { source_kind: "feed", item_id: "new-10" as never },
+      }],
+    });
+    act(() => { vi.advanceTimersByTime(FEED_CACHE_SAVE_MS + 100); });
+    const cached = readMemoryPage(scope, "m", "policy-session");
+    expect(cached?.items.map((row) => row.id)).toEqual(["new-10", "new-11"]);
+    expect(cached?.timelineKey).toContain("hub-a|owner-a|entry|policy-b");
   });
 
   it("preserves inherited ownerAlertAttempt and protectedSpan in saved memory cache across reconciliation (B04)", async () => {

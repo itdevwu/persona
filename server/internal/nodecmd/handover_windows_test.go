@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/sessionhost"
 	"github.com/nwverse/persona/server/internal/sessionhost/handover"
 )
@@ -28,10 +29,10 @@ func TestWindowsResidentStartupPreparesDACLDirsAndDetectsHandover(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(tr.Close)
-	if err := node.VerifyPrivateDirDACL(node.PrivateSocketDir(home)); err != nil {
+	if err := nodekit.VerifyPrivateDirDACL(node.PrivateSocketDir(home)); err != nil {
 		t.Fatalf("VerifyPrivateDirDACL(sock): %v", err)
 	}
-	if err := node.VerifyPrivateDirDACL(node.WindowsHandoverDir(home)); err != nil {
+	if err := nodekit.VerifyPrivateDirDACL(node.WindowsHandoverDir(home)); err != nil {
 		t.Fatalf("VerifyPrivateDirDACL(handover): %v", err)
 	}
 

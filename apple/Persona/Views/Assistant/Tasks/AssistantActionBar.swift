@@ -838,7 +838,7 @@ struct AssistantActionBar: View {
             .padding(.top, Theme.Space.s)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        // No fade of its own: the chat runs on behind the bar and fades out there (`FooterFog`, #3696).
+        // The capsules and tray carry their own backgrounds when the chat scrolls behind them.
         .onChange(of: conversation) {
             open = nil; wrapUpOpen = false; pipelineOpen = false; pipelineSelectedID = nil
             pipelineLingerDeadlines = [:]; pipelineSeenActive = []; pipelinePrevStages = [:]; pipelineHandoffFlash = nil

@@ -89,6 +89,7 @@ export function visibleForBar(
   showHidden: boolean,
   limit?: number,
   exemptFromLimit?: ReadonlySet<string>,
+  adoptedOnly = false,
 ): { exposed: ResolvedWorkbenchItem[]; overflow: ResolvedWorkbenchItem[] } {
   const effectiveLimit = limit !== undefined && limit >= 0 ? limit : undefined;
   const exposed: ResolvedWorkbenchItem[] = [];
@@ -104,12 +105,13 @@ export function visibleForBar(
         exposed.push(entry);
         continue;
       }
-      if (effectiveLimit === undefined || pinnedSeen < effectiveLimit) {
+      const countsTowardLimit = !adoptedOnly || entry.source === "live";
+      if (effectiveLimit === undefined || !countsTowardLimit || pinnedSeen < effectiveLimit) {
         exposed.push(entry);
       } else {
         spilled.push(entry);
       }
-      pinnedSeen += 1;
+      if (countsTowardLimit) pinnedSeen += 1;
     } else if (entry.visibility === "more") {
       more.push(entry);
     } else if (showHidden) {

@@ -156,12 +156,14 @@ function resolveDownwardDerived(
   byKey: ReadonlyMap<string, Session>,
   todos: readonly Todo[],
   machineNames: ReadonlyMap<string, string>,
+  scopedTaskIds?: ReadonlySet<string>,
 ): ConversationDerivedSummary {
   if (!current.assistant) {
     return { derivedTodos: [], derivedTotal: 0, derivedActiveCount: 0, derivedRecentAndActive: [], derivedOlder: [] };
   }
   const directOwned = todos.filter(
-    (td) => td.origin === current.session_id || td.conversation_id === current.session_id || td.supervision?.supervisor === current.session_id,
+    (td) => td.origin === current.session_id || td.conversation_id === current.session_id ||
+      td.supervision?.supervisor === current.session_id || scopedTaskIds?.has(td.id),
   );
   const directOwnedIds = new Set(directOwned.map((td) => td.id));
   const parentIdsFromDirect = new Set(
@@ -224,18 +226,21 @@ export function resolveConversationDerived({
   conversations,
   todos,
   machineNames,
+  scopedTaskIds,
 }: {
   conversation: Session;
   sessions: readonly Session[];
   conversations: readonly Session[];
   todos: readonly Todo[];
   machineNames: ReadonlyMap<string, string>;
+  /** Task IDs a scoped history read proved for this conversation but the narrow wire row does not name. */
+  scopedTaskIds?: ReadonlySet<string>;
 }): ConversationDerivedSummary {
   const normalized = { ...conversation, assistant: true };
   const byKey = buildRelationSessionMap(sessions, conversations, normalized);
   const currentKey = sessionKey(normalized);
   const current = { ...(byKey.get(currentKey) ?? normalized), assistant: true };
-  return resolveDownwardDerived(current, currentKey, byKey, todos, machineNames);
+  return resolveDownwardDerived(current, currentKey, byKey, todos, machineNames, scopedTaskIds);
 }
 
 function directTodoOriginSid(todo: Todo | undefined): string | undefined {

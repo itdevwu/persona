@@ -76,10 +76,39 @@ struct RFBClientTests {
         for (rect, y, h) in [("AAAAOnicYtTQOMH0v4GBgeG/xeM+MDouUwhGo/yRxWcBpgFgSrA5IfLr1y8BEEgAgQ0gcAAESBEDAAAA//8=", 0, 64), ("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", 64, 72 - 64)] {
             let bytes = [UInt8](Data(base64Encoded: rect)!)
             let n = Int(bytes[0]) << 24 | Int(bytes[1]) << 16 | Int(bytes[2]) << 8 | Int(bytes[3])
-            try z.draw(try z.inflate(Array(bytes[4..<(4 + n)])), x: 0, y: y, w: 130, h: h, into: fb)
+            let maxBytes = RFBZRLE.maxTileBytes(width: 130, height: h)
+            let tiles = try z.inflate(Array(bytes[4..<(4 + n)]), maxBytes: maxBytes)
+            try z.draw(tiles, x: 0, y: y, w: 130, h: h, into: fb)
         }
         let digest = SHA256.hash(data: Data(bytes: fb.pixels, count: 130 * 72 * 4)).map { String(format: "%02x", $0) }.joined()
         #expect(digest == "7297662dcde95fa331069915030ec2edd3b6f208103e19afeadc6529d058b119")
+    }
+
+    @Test func zrleRejectsExcessInflatedBytesBeforeDrawing() async throws {
+        // One stored DEFLATE block with a solid 1×1 tile and excess bytes, then the sync flush.
+        var compressed = hex("78010081017efe") // 385 bytes in the block
+        compressed += [1, 40, 40, 200]
+        compressed += [UInt8](repeating: 0, count: 381)
+        compressed += hex("000000ffff")
+        var update: [UInt8] = [0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 1]
+        update += RFBAuth.be32(16)
+        update += RFBAuth.be32(UInt32(compressed.count))
+        update += compressed
+
+        var server: [UInt8] = [0, 1, 0, 1]
+        server += [UInt8](repeating: 0, count: 16)
+        server += RFBAuth.be32(0)
+        let t = ScriptedTransport([Array("RFB 003.008\n".utf8), [1, 1], RFBAuth.be32(0), server, update])
+        let seen = Seen()
+        let client = RFBClient(transport: t) { nil }
+        client.onState = { s in Task { await seen.state(s) } }
+        client.start()
+        defer { client.close() }
+        try await seen.until { $0.ended }
+
+        #expect(await seen.snapshot.states.contains(.failed(String(localized: "Connection lost"))))
+        #expect(client.withFramebuffer { $0.pixel(0, 0) } == [0, 0, 0, 0])
+        #expect(!t.sent.contains { $0.prefix(2) == [3, 1] })
     }
 
     /// A ZRLE rectangle the framebuffer cannot hold (#2373) is refused before any pixel is written, raw tiles included.
@@ -311,7 +340,7 @@ struct RFBClientTests {
         var server: [UInt8] = u16(8) + u16(2); server += [UInt8](repeating: 0, count: 16); server += RFBAuth.be32(0)
         var first: [UInt8] = [0, 0] + u16(2); first += rect(0, 0, 8, 2, -308); first += [2, 0, 0, 0]
         first += screen(7, 0, 4); first += screen(9, 4, 4); first += rect(7, 1, 1, 1, 0); first += [1, 2, 3, 0]
-        var refused: [UInt8] = [0, 0] + u16(1); refused += rect(1, 3, 99, 99, -308); refused += [1, 0, 0, 0]; refused += screen(1, 0, 99)
+        var refused: [UInt8] = [0, 0] + u16(1); refused += rect(1, 3, 65535, 65535, -308); refused += [1, 0, 0, 0]; refused += screen(1, 0, 99)
         var wider: [UInt8] = [0, 0] + u16(1); wider += rect(0, 0, 12, 2, -308); wider += [3, 0, 0, 0]
         wider += screen(7, 0, 4); wider += screen(9, 4, 4); wider += screen(11, 8, 4)
         let t = ScriptedTransport([Array("RFB 003.889\n".utf8), [1, 1], RFBAuth.be32(0), server, first, refused, wider])

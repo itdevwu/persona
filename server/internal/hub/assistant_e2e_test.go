@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 
 	"github.com/nwverse/persona/server/internal/assistant"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -132,8 +134,16 @@ func TestAssistantOverTheBus(t *testing.T) {
 		return false
 	})
 
-	// notify_user: a push to the app (notify.request); P0 qualifies under the default decision-rights gate.
-	if r := mcp("notify_user", map[string]string{"title": "提醒", "body": "早报好了", "push_level": "P0"}); r.IsError {
+	// notify_user: a push to the app (notify.request). A P0 the model sets alone is held by the default decision-rights
+	// gate (#39151); a notice the owner asked for in their own words (owner_quote, ownerAskedNotice) rings.
+	if r := mcp("notify_user", map[string]string{"title": "Unverified P0", "body": "早报好了", "push_level": "P0"}); r.IsError ||
+		!slices.ContainsFunc([]i18n.Lang{"en", "zh-Hans", "ja"}, func(l i18n.Lang) bool { return textOf(r) == i18n.T(l, "assistant-notify.decision_gate_notice") }) {
+		t.Fatalf("notify_user with an unverified P0: %+v", r)
+	}
+	n.mu.Lock()
+	n.items = []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: ownerAskedNotice, TS: time.Now().UTC()}}
+	n.mu.Unlock()
+	if r := mcp("notify_user", map[string]string{"title": "提醒", "body": "早报好了", "owner_quote": ownerAskedNotice}); r.IsError {
 		t.Fatalf("notify_user: %+v", r)
 	}
 	app.wait(t, "the push", func(m map[string]any) bool {

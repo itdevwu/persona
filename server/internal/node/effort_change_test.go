@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -46,7 +47,7 @@ func TestQueuedEffortConfirmationSurvivesReconnect(t *testing.T) {
 	worker, f, _, cwd, _ := switchNode(t, proto.StatusIdle, nil)
 	share := worker.switches()
 	const pane = "w1:p1"
-	share.setEffortChange(sidA, effortChange{target: "high", pane: pane})
+	share.SetEffortChange(sidA, modelpool.NewEffortChange("high", pane, false))
 	readRow := func(n *Node, pane string, m quickMeta) proto.Session {
 		row := proto.Session{SessionID: sidA, PaneID: pane, Agent: "claude"}
 		n.terminalModesRow(&row, m)
@@ -125,7 +126,7 @@ func TestQueuedEffortRechecksIdleBeforeTyping(t *testing.T) {
 		t.Fatal(err)
 	}
 	unlock()
-	if change := n.switches().effortChange(sidA); change.target != "high" || change.failed {
+	if change := n.switches().EffortChange(sidA); change.Target() != "high" || change.Failed() {
 		t.Fatalf("the effort request did not stay pending: %+v", change)
 	}
 	if got := drove(f); len(got) != 0 {
@@ -143,10 +144,10 @@ func sendWaitingForEffort(t *testing.T, n *Node) error {
 
 func TestFailedQueuedEffortClearsWhenPaneCloses(t *testing.T) {
 	n, f, _, _, _ := switchNode(t, proto.StatusBlocked, nil)
-	n.switches().setEffortChange(sidA, effortChange{target: "high", pane: "w1:p1", failed: true})
+	n.switches().SetEffortChange(sidA, modelpool.NewEffortChange("high", "w1:p1", true))
 	f.reply("session.snapshot", snapshot(nil, nil, nil, nil))
 	n.tryEffortChange(sidA)
-	if change := n.switches().effortChange(sidA); change.target != "" || change.failed {
+	if change := n.switches().EffortChange(sidA); change.Target() != "" || change.Failed() {
 		t.Fatalf("closed pane left a failed effort change: %+v", change)
 	}
 }

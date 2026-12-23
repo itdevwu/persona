@@ -1,9 +1,7 @@
 package autonomy
 
 import (
-	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
@@ -135,27 +133,6 @@ func SnapshotBudget(policy string, base int) int {
 		return max(base, AutonomousSnapshotBudget)
 	}
 	return base
-}
-
-// LimitFallbacksAuto reports whether assistant.limit_fallbacks takes its autonomous default, the machine's other
-// launchers (the shared fallback.LimitFallbackOrder rule in models/fallback): only under autonomous, only while the
-// owner has neither named launchers nor turned the setting off by saving an empty list (off).
-func LimitFallbacksAuto(policy string, off bool, saved []string) bool {
-	if off || !autonomous(policy) {
-		return false
-	}
-	for _, name := range saved {
-		if strings.TrimSpace(name) != "" {
-			return false
-		}
-	}
-	return true
-}
-
-// LimitFallbacksOn reports whether a conversation a usage limit stopped may go on with another launcher: the owner
-// named some in assistant.limit_fallbacks, or LimitFallbacksAuto.
-func LimitFallbacksOn(policy string, off bool, saved []string) bool {
-	return LimitFallbacksAuto(policy, off, saved) || slices.ContainsFunc(saved, func(n string) bool { return strings.TrimSpace(n) != "" })
 }
 
 // StallStaysWithSupervisor reports whether a scheduled check's long no-progress streak stays with the supervisor

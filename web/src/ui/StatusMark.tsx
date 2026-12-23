@@ -29,13 +29,20 @@ export function markOf(state: StatusMarkState): { shape: MarkShape; color: strin
 /** The one place an agent's state is drawn: sidebar rows, the session header, the terminal tree, the palette, pane
  *  tabs, subagent cards. Sizes, glow and the arc's speed are tokens (styles.css, "status marks"); `sm` is for the
  *  dense rows. Reduced motion slows the arc (the busy-motion class, lib/busy-motion.ts), it does not stop it. */
-export function StatusMark({ state, size = "md", label = true, awaiting = false, finished = false, waiting = false }: { state: StatusMarkState; size?: "sm" | "md"; label?: boolean; /** Seen and awaiting the user's reply (lib/agent-groups.ts awaitsReply); only drawn on an idle state. */ awaiting?: boolean; /** Just finished (lib/agent-groups.ts justFinished); only drawn on an idle state. */ finished?: boolean; /** Working only because background commands wait (lib/format.ts backgroundWaiting); only drawn on a working state. */ waiting?: boolean }) {
+export function StatusMark({ state, size = "md", label = true, awaiting = false, finished = false, waiting = false, starting = false }: { state: StatusMarkState; size?: "sm" | "md"; label?: boolean; /** Seen and awaiting the user's reply (lib/agent-groups.ts awaitsReply); only drawn on an idle state. */ awaiting?: boolean; /** Just finished (lib/agent-groups.ts justFinished); only drawn on an idle state. */ finished?: boolean; /** Working only because background commands wait (lib/format.ts backgroundWaiting); only drawn on a working state. */ waiting?: boolean; /** A dispatched subtask is starting its agent (hollow orange ring); only drawn on a working state. */ starting?: boolean }) {
   const reply = awaiting && state === "idle";
   const done = finished && state === "idle" && !reply;
+  const start = starting && state === "working" && !waiting;
   const bg = waiting && state === "working";
-  const { shape, color } = reply || done ? { shape: "dot" as const, color: stateColor("unread") } : bg ? { shape: "wait" as const, color: "var(--status-waiting)" } : markOf(state);
+  const { shape, color } = reply || done
+    ? { shape: "dot" as const, color: stateColor("unread") }
+    : bg
+      ? { shape: "wait" as const, color: "var(--status-waiting)" }
+      : start
+        ? { shape: "ring" as const, color: stateColor("working") }
+        : markOf(state);
   const style = { "--mark-color": color } as CSSProperties;
-  const name = reply ? stateName("awaits_reply") : done ? stateName("just_finished") : bg ? stateName("bg_waiting") : STATE_LABEL[state];
+  const name = reply ? stateName("awaits_reply") : done ? stateName("just_finished") : bg ? stateName("bg_waiting") : start ? t("sidebar.subtask_starting") : STATE_LABEL[state];
   const a11y = label ? ({ role: "img", "aria-label": name } as const) : ({ "aria-hidden": true } as const);
   if (shape === "wait") {
     return (
@@ -52,7 +59,7 @@ export function StatusMark({ state, size = "md", label = true, awaiting = false,
       </svg>
     );
   }
-  return <span {...a11y} className="status-mark" data-shape={shape} data-state={reply ? "awaits_reply" : done ? "just_finished" : state} data-size={size} style={style} />;
+  return <span {...a11y} className="status-mark" data-shape={shape} data-state={reply ? "awaits_reply" : done ? "just_finished" : start ? "starting" : state} data-size={size} style={style} />;
 }
 
 /** The working arc that orbits a circular Persona avatar (`circle`) or a concentric rounded-square RPG tile (`tile`). */

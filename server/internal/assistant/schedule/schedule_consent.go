@@ -399,6 +399,11 @@ func scheduleConsentSummary(l i18n.Lang, loc *time.Location, req recurringConsen
 	lines := []string{
 		i18n.T(l, key, i18n.Args{"title": title, "schedule": schedule, "push": pushLabel}),
 	}
+	if id := req.Candidate.ExecutionMachineID; id != "" {
+		lines = append(lines, "execution_machine_id: "+id)
+	} else if req.Previous != nil && req.Previous.ExecutionMachineID != "" {
+		lines = append(lines, `execution_machine_id: "" (inherit)`)
+	}
 	if promptSummary := textfmt.Clip(textfmt.OneLine(req.Candidate.Prompt), 160); promptSummary != "" {
 		lines = append(lines, i18n.T(l, "assistant-schedule.consent_prompt", i18n.Args{"prompt": promptSummary}))
 	}
@@ -410,28 +415,30 @@ func scheduleConsentSummary(l i18n.Lang, loc *time.Location, req recurringConsen
 
 func scheduleConsentToolInput(loc *time.Location, req recurringConsentRequest) json.RawMessage {
 	type taskSummary struct {
-		ID       string        `json:"id,omitempty"`
-		Title    string        `json:"title,omitempty"`
-		Schedule string        `json:"schedule,omitempty"`
-		Enabled  bool          `json:"enabled"`
-		Push     string        `json:"push,omitempty"`
-		Inbox    string        `json:"inbox,omitempty"`
-		Tier     string        `json:"tier,omitempty"`
-		Until    string        `json:"until,omitempty"`
-		Prompt   string        `json:"prompt,omitempty"`
-		RunIf    *RoutineCheck `json:"run_if,omitempty"`
+		ExecutionMachineID string        `json:"execution_machine_id"`
+		ID                 string        `json:"id,omitempty"`
+		Title              string        `json:"title,omitempty"`
+		Schedule           string        `json:"schedule,omitempty"`
+		Enabled            bool          `json:"enabled"`
+		Push               string        `json:"push,omitempty"`
+		Inbox              string        `json:"inbox,omitempty"`
+		Tier               string        `json:"tier,omitempty"`
+		Until              string        `json:"until,omitempty"`
+		Prompt             string        `json:"prompt,omitempty"`
+		RunIf              *RoutineCheck `json:"run_if,omitempty"`
 	}
 	summarize := func(t Task) taskSummary {
 		s := taskSummary{
-			ID:       t.ID,
-			Title:    t.Label(),
-			Schedule: RuleText(t, loc),
-			Enabled:  t.Enabled,
-			Push:     t.Push,
-			Inbox:    t.Inbox,
-			Tier:     t.Tier,
-			Prompt:   t.Prompt,
-			RunIf:    t.RunIf,
+			ExecutionMachineID: t.ExecutionMachineID,
+			ID:                 t.ID,
+			Title:              t.Label(),
+			Schedule:           RuleText(t, loc),
+			Enabled:            t.Enabled,
+			Push:               t.Push,
+			Inbox:              t.Inbox,
+			Tier:               t.Tier,
+			Prompt:             t.Prompt,
+			RunIf:              t.RunIf,
 		}
 		if !t.Until.IsZero() {
 			s.Until = t.Until.In(loc).Format("2006-01-02 15:04")

@@ -12,8 +12,13 @@ func ResolveTarget(p plan, currentIndex, candidateCount int, candidateEfforts []
 	case TopOwner:
 		return TopOwner, currentIndex, ""
 	case ActionNext:
+		// A negative current index is an explicit override without an ordered position: never compute next=0, which
+		// would downgrade the override to the weakest candidate. The planner maps this to retry/owner already.
+		if currentIndex < 0 {
+			return ActionRetry, currentIndex, ""
+		}
 		next := currentIndex + 1
-		if next < 0 || next >= candidateCount {
+		if next >= candidateCount {
 			// The planner maps no-next to retry/owner already; stay safe here too.
 			return ActionRetry, currentIndex, ""
 		}

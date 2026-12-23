@@ -148,10 +148,10 @@ func IsHubOwn(pkg string) bool {
 }
 
 // NodeAgentExecRoot is the Wave 10 (#33387) device-plane home of the agentexec
-// execution domain. W10-1 sinks the top-level internal/agentexec tree into
-// internal/node/<domain>; the descriptor table itself stays plane-neutral in
-// Shared internal/agentdesc. This constant is the boundary the manager's
-// control-plane link guard pins.
+// execution domain. W10-2l moved the remaining top-level execution root here;
+// the descriptor contract itself stays plane-neutral in Shared
+// internal/agentdesc. This constant is the boundary the manager's control-plane
+// link guard pins.
 const NodeAgentExecRoot = "internal/node/agentexec"
 
 // IsNodeAgentExec reports whether pkg is the re-homed device-execution root or a
@@ -169,9 +169,8 @@ func IsNodeAgentExec(pkg string) bool { return Under(pkg, NodeAgentExecRoot) }
 // transitively. The persona-manager program itself embeds the local node
 // (persona-manager node: nodecmd -> node -> internal/node/agentexec/...), so
 // the whole-binary guard cannot forbid this root; the guard applies to the
-// control-plane package closures. The legacy top-level internal/agentexec
-// contract and its thin builtin forwarding shell stay reachable by that
-// embedded node, so only the node-namespaced execution root is forbidden here.
+// control-plane package closures. The descriptor contract stays in Shared
+// internal/agentdesc, which the control plane may link.
 func ManagerForbiddenDeviceDep(pkg string) bool { return IsNodeAgentExec(pkg) }
 
 // DualHostCollectors are device-local collector leaves that run inside BOTH the

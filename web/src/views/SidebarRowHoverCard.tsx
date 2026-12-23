@@ -7,7 +7,9 @@ import { providerLabel, type AgentSession } from "../lib/agents";
 import { fetchMessages, mergeMessages, personalAgentDraftKey } from "../lib/agent-more";
 import { sessionHarnessLabel } from "../lib/agent-chatlist-filter";
 import { agentRef, conversationDirections, DIRECTION_STATE_TONE, directionStateName, hasConversationHomes, hasDirectionChildren, taskAgents, useDirectionTree } from "../lib/direction-tree";
+import { computeConversationSubtaskStatuses, type ConversationSubtaskStatus } from "../lib/conversation-subtask-status";
 import { storedPageDraft } from "../lib/drafts";
+import { useFeed } from "../lib/feed";
 import { backgroundWaiting, sessionCan, sessionPreview, sourceSubtitle, stateOf } from "../lib/format";
 import { executionMachineId, machineWithHub } from "../lib/mesh";
 import { plainMarkdown } from "../lib/plain-markdown";
@@ -17,9 +19,10 @@ import { draftLine, rowLine } from "../lib/row-line";
 import { modelLabel } from "../lib/session-models";
 import { stateName } from "../lib/state-labels";
 import { useSidebarConversationTreeEnabled } from "../lib/sidebar-conversation-tree";
-import { useStore } from "../lib/store";
+import { taskSessionLookup, useStore } from "../lib/store";
 import { rowCards } from "../lib/supervisor-held";
 import type { Session } from "../lib/types";
+import { answeredLookup } from "./assistant/answered-lookup";
 import { usePublicUIPlacements } from "../lib/ui-placements-client";
 import { NARROW, useMedia } from "../lib/viewport";
 import { NAV_RAIL_METRICS } from "../ui/nav-rail-metrics";
@@ -63,14 +66,29 @@ function CardContent({ title, titleDetail, preview, chips, progress, details }: 
   </>;
 }
 
-const PROGRESS_STATES = ["needs_you", "working", "review"] as const;
+const PROGRESS_STATES = ["needs_you", "working", "starting", "review"] as const;
 type ProgressState = (typeof PROGRESS_STATES)[number];
 
 function progressState(states: string[]): ProgressState | undefined {
   return PROGRESS_STATES.find((state) => states.includes(state));
 }
 
-function ConversationProgress({ id }: { id: string }) {
+function progressStateLabel(state: ProgressState): string {
+  return state === "starting" ? t("sidebar.subtask_starting") : directionStateName(state);
+}
+
+function progressStateTone(state: ProgressState): string {
+  return state === "starting" ? "text-orange" : DIRECTION_STATE_TONE[state];
+}
+
+function ProgressStateMark({ state }: { state: ProgressState }) {
+  if (state === "needs_you") return <StatusMark state="needs_you" size="sm" label={false} />;
+  if (state === "working") return <StatusMark state="working" size="sm" label={false} />;
+  if (state === "starting") return <StatusMark state="working" starting size="sm" label={false} />;
+  return null;
+}
+
+function ConversationProgress({ id, initialSubtask }: { id: string; initialSubtask?: ConversationSubtaskStatus }) {
   const tree = useDirectionTree();
   const enabled = useSidebarConversationTreeEnabled();
   const direction = tree?.directions.find((d) => d.id === id);
@@ -78,22 +96,99 @@ function ConversationProgress({ id }: { id: string }) {
   const node = pinned ? direction : enabled && hasConversationHomes(tree)
     ? direction ?? conversationDirections(tree).find((d) => d.id === id)
     : undefined;
-  if (!hasDirectionChildren(node)) return null;
+  const todos = useStore((s) => s.todos);
+  const sessionsMap = useStore((s) => s.sessions);
+  const sessionSummaries = useStore((s) => s.sessionSummaries);
+  const taskRows = useStore((s) => s.taskRows);
+  const interactions = useStore((s) => s.interactions);
+  const answered = useStore((s) => s.answered);
+  const mainId = useStore((s) => s.assistant?.main);
+  const backgroundSupervisor = useStore((s) => s.assistant?.background_supervisor);
+  const plans = useFeed((s) => s.plans);
+  const trays = useFeed((s) => s.trays);
+  const deferred = useFeed((s) => s.later);
 
-  const tasks = node.tasks ?? [];
-  const sessions = node.sessions ?? [];
+  const liveSubtask = useMemo(() => {
+    if (!initialSubtask && !node && !todos.length) return undefined;
+    if (!todos.length && !node) return initialSubtask;
+    const lookup = answeredLookup(
+      taskSessionLookup({ sessions: sessionsMap, sessionSummaries, taskRows }),
+      interactions,
+      answered,
+    );
+    return computeConversationSubtaskStatuses({
+      directionTree: tree,
+      conversationNodes: enabled && hasConversationHomes(tree) ? conversationDirections(tree) : [],
+      todos,
+      interactions,
+      plans,
+      trays,
+      deferred,
+      lookup,
+      knownConversationIds: new Set([id]),
+      mainId,
+      backgroundSupervisor,
+    }).get(id);
+  }, [initialSubtask, node, todos, sessionsMap, sessionSummaries, taskRows, interactions, answered, tree, enabled, plans, trays, deferred, id, mainId, backgroundSupervisor]);
+  const subtask = liveSubtask ?? (node ? undefined : initialSubtask);
+  const hasNode = hasDirectionChildren(node);
+  const hasSubtask = Boolean(subtask && (subtask.activeCount > 0 || subtask.items.length > 0 || subtask.phase !== "idle"));
+  if (!hasNode && !hasSubtask) return null;
+
+  const tasks = node?.tasks ?? [];
+  const sessions = node?.sessions ?? [];
   const taskSessions = new Set(tasks.flatMap(taskAgents).map(agentRef));
   const standalone = sessions.filter((session) => !taskSessions.has(agentRef(session)));
   const agentCount = new Set([...taskSessions, ...standalone.map(agentRef)]).size;
-  const summary = [
+  const phaseSummary = subtask && subtask.phase !== "idle"
+    ? subtask.phase === "needs_you"
+      ? t("sidebar.leader_needs_you", { count: subtask.needsYou })
+      : subtask.phase === "starting"
+        ? `${t("sidebar.subtask_starting")}${subtask.activeCount > 0 ? ` · ${subtask.activeCount}` : ""}`
+        : `${stateName("working")}${subtask.activeCount > 0 ? ` · ${subtask.activeCount}` : ""}`
+    : "";
+  const treeSummary = [
     tasks.length ? t("sidebar-row-hover.task_count", { count: tasks.length }) : "",
     agentCount ? t("sidebar.agent_count", { count: agentCount }) : "",
   ].filter(Boolean).join(" · ");
-  const items = [
-    ...tasks.map((task) => ({ key: task.id, title: task.title, state: progressState([task.state, ...taskAgents(task).map((a) => a.state)]) })),
-    ...standalone.map((session) => ({ key: agentRef(session), title: session.title, state: progressState([session.state]) })),
-  ];
-  const shown = PROGRESS_STATES.flatMap((state) => items.filter((item) => item.state === state).map((item) => ({ ...item, state }))).slice(0, 2);
+  const summary = treeSummary || phaseSummary;
+
+  const subtaskPhaseByKey = new Map(
+    (subtask?.items ?? []).map((item) => [item.key, item.phase === "running" ? "working" as const : item.phase]),
+  );
+  const items: Array<{ key: string; title: string; state?: ProgressState }> = [];
+  const seenKeys = new Set<string>();
+  for (const task of tasks) {
+    const key = `task:${task.id}`;
+    seenKeys.add(key);
+    const classified = subtaskPhaseByKey.get(key);
+    const state = classified ?? progressState([task.state, ...taskAgents(task).map((a) => a.state)]);
+    items.push({ key, title: task.title, state });
+  }
+  for (const session of standalone) {
+    const ref = agentRef(session);
+    const key = `session:${ref}`;
+    seenKeys.add(key);
+    const classified = subtaskPhaseByKey.get(key);
+    items.push({ key, title: session.title, state: classified ?? progressState([session.state]) });
+  }
+  for (const item of subtask?.items ?? []) {
+    if (seenKeys.has(item.key)) continue;
+    seenKeys.add(item.key);
+    items.push({
+      key: item.key,
+      title: item.title,
+      state: item.phase === "running" ? "working" : item.phase,
+    });
+  }
+
+  const activeItems = (["needs_you", "working", "starting"] as const).flatMap((state) =>
+    items.filter((item) => item.state === state).map((item) => ({ ...item, state })),
+  );
+  const reviewItems = items.filter((item) => item.state === "review").map((item) => ({ ...item, state: "review" as const }));
+  const shown = activeItems.length >= 2
+    ? activeItems.slice(0, 4)
+    : [...activeItems, ...reviewItems].slice(0, 2);
   const label = t("sidebar-row-hover.background_work");
   return <section aria-label={label} data-sidebar-hover-progress className="mt-3 border-t border-line pt-3 text-submeta leading-snug">
     <div className="flex items-baseline justify-between gap-2">
@@ -101,9 +196,12 @@ function ConversationProgress({ id }: { id: string }) {
       <span className="text-right text-ink-3 tabular-nums">{summary}</span>
     </div>
     {shown.length > 0 && <ul className="mt-1.5 flex flex-col gap-1">
-      {shown.map(({ key, title, state }) => <li key={key} className="flex min-w-0 items-baseline justify-between gap-2">
-        <span className="min-w-0 truncate text-ink-2">{title || t("lib-format.untitled_session")}</span>
-        <span className={`shrink-0 ${DIRECTION_STATE_TONE[state]}`}>{directionStateName(state)}</span>
+      {shown.map(({ key, title, state }) => <li key={key} className="flex min-w-0 items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center gap-1.5">
+          <ProgressStateMark state={state} />
+          <span className="min-w-0 truncate text-ink-2">{title || t("lib-format.untitled_session")}</span>
+        </span>
+        <span className={`shrink-0 ${progressStateTone(state)}`}>{progressStateLabel(state)}</span>
       </li>)}
     </ul>}
   </section>;
@@ -168,13 +266,14 @@ function SessionDetails({ detail, row, placement }: { detail: Extract<RowHoverDe
       details.push(<Detail key={id} label={t("sidebar-row-hover.todo")} icon="todo" placementId={id}>{s.todo.title}</Detail>);
     }
   }
+  const progressId = detail.directionId ?? (detail.subtask ? s.session_id : undefined);
   return (
     <CardContent
       title={detail.title}
       titleDetail={detail.titleDetail}
       preview={placement.showPreview ? preview : undefined}
       chips={placement.showChips ? chips : undefined}
-      progress={detail.directionId && <ConversationProgress id={detail.directionId} />}
+      progress={progressId && <ConversationProgress id={progressId} initialSubtask={detail.subtask} />}
       details={details}
     />
   );

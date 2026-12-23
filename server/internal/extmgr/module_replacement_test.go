@@ -54,8 +54,9 @@ func loadReplacementManager(t *testing.T, store *db.DB) *Manager {
 func TestModuleReplacementPostgres(t *testing.T) {
 	const mixed = `{"disabled":["glasses"],"enabled":["cache-monitor"]}`
 	for _, scenario := range []string{
-		"commit", "second enable refused", "second write failed", "unchanged alias moved",
-		"alias damaged", "alias switched back", "concurrent ordinary edit", "split stores", "single switch host",
+		"commit", "mixed insert and update", "second enable refused", "second write failed", "unchanged alias moved",
+		"empty slot occupied", "concurrent first write", "alias damaged", "alias switched back", "concurrent ordinary edit",
+		"split stores", "single switch host",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
@@ -100,7 +101,7 @@ func TestModuleReplacementPostgres(t *testing.T) {
 			want := before
 			var wantErr error
 			switch scenario {
-			case "commit":
+			case "commit", "mixed insert and update":
 				want = mixed
 			case "second enable refused":
 				wantErr = errors.New("runtime unavailable")
@@ -120,7 +121,7 @@ func TestModuleReplacementPostgres(t *testing.T) {
 							END IF;
 							RETURN NEW;
 						END $$;
-						CREATE TRIGGER fail_second BEFORE UPDATE ON plugins FOR EACH ROW EXECUTE FUNCTION fail_second()`)
+						CREATE TRIGGER fail_second BEFORE INSERT OR UPDATE ON plugins FOR EACH ROW EXECUTE FUNCTION fail_second()`)
 					return err
 				})
 				if err != nil {
@@ -148,6 +149,30 @@ func TestModuleReplacementPostgres(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				wantErr = approval.ErrStale
+			case "empty slot occupied":
+				// cache-monitor is the expected memory-only slot. Another installation takes its name after the
+				// approval snapshot; the transaction must refuse before writing anything.
+				if err := occupyExtensionName(ctx, store, monitorID); err != nil {
+					t.Fatal(err)
+				}
+				wantErr = approval.ErrStale
+			case "concurrent first write":
+				reached, occupied := make(chan struct{}), make(chan error, 1)
+				reg.CanEnable = func(_ context.Context, row extension.Record, _ *extension.Manifest) error {
+					if row.ID == secondAlias {
+						close(reached)
+						return <-occupied
+					}
+					return nil
+				}
+				go func() {
+					select {
+					case <-reached:
+						occupied <- occupyExtensionName(ctx, store, monitorID)
+					case <-ctx.Done():
+					}
+				}()
 				wantErr = approval.ErrStale
 			case "concurrent ordinary edit":
 				// Let a different writer commit between the approval recheck and the row lock.
@@ -196,9 +221,19 @@ func TestModuleReplacementPostgres(t *testing.T) {
 			} else if !errors.Is(err, wantErr) {
 				t.Errorf("replace: %v, want %v", err, wantErr)
 			}
-			if scenario == "commit" {
+			if scenario == "commit" || scenario == "mixed insert and update" {
 				if published != 1 || !slices.Equal(notified, []string{monitorID, secondAlias}) {
 					t.Errorf("publish %d, aliases %v", published, notified)
+				}
+				if scenario == "mixed insert and update" {
+					rows, err := store.Extensions(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					// cache-monitor inserted on approval; second-opinion keeps its pre-existing row and identity.
+					if len(rows) != 2 {
+						t.Fatalf("mixed batch wrote %d rows: %+v", len(rows), rows)
+					}
 				}
 			} else if published != 0 || len(notified) != 0 || reg.SettingsMoved(monitorID, epoch) {
 				t.Errorf("published failed change: %d, %v", published, notified)
@@ -208,9 +243,25 @@ func TestModuleReplacementPostgres(t *testing.T) {
 					t.Fatalf("wrote to other store: %+v, %v", saved, err)
 				}
 			}
+			if scenario == "empty slot occupied" || scenario == "concurrent first write" {
+				// Remove the squatter before the final reload so the alias is readable again.
+				if err := store.DeleteExtension(ctx, monitorID); err != nil {
+					t.Fatal(err)
+				}
+			}
 			check(want)
 			changes.BindAliases(loadReplacementManager(t, store))
 			check(want)
 		})
 	}
+}
+
+// occupyExtensionName simulates another installation committing a competing physical/public name.
+func occupyExtensionName(ctx context.Context, store *db.DB, id string) error {
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	return store.PutExtension(ctx, extension.Record{
+		ID: id, Source: extension.SourceInstalled, Version: "9.0.0",
+		Manifest: json.RawMessage(`{"manifest_version":1,"id":"` + id + `","name":"Squatter","version":"9.0.0"}`),
+		Enabled:  true, InstalledAt: now, UpdatedAt: now, NewInstallation: true,
+	})
 }

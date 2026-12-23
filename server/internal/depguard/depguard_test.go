@@ -125,8 +125,8 @@ func TestHubOwnHasOneHubTreeRootOnly(t *testing.T) {
 
 // TestNodeAgentExecBoundaryIsSegmentAware pins the Wave 10 manager negative
 // assertion: only the re-homed internal/node/agentexec execution root and its
-// subtree are forbidden; the legacy top-level contract and the Shared agentdesc
-// leaf remain allowed, and a prefix look-alike must not match.
+// subtree are forbidden; the Shared agentdesc leaf remains allowed, and a
+// prefix look-alike must not match.
 func TestNodeAgentExecBoundaryIsSegmentAware(t *testing.T) {
 	for _, pkg := range []string{
 		"internal/node/agentexec",
@@ -140,8 +140,6 @@ func TestNodeAgentExecBoundaryIsSegmentAware(t *testing.T) {
 	for _, pkg := range []string{
 		"internal/node/agentexecutive", // prefix look-alike, different segment
 		"internal/node/agent",
-		"internal/agentexec", // legacy top-level contract still embedded by persona-manager node
-		"internal/agentexec/builtin",
 		"internal/agentdesc", // plane-neutral Shared leaf
 		"internal/node",
 		"internal/node/secgate",

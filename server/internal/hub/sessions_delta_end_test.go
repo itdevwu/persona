@@ -35,7 +35,7 @@ func TestSessionRowEndClearsLiveText(t *testing.T) {
 					h.listCache.Enable()
 				}
 				rows := []proto.Session{{SessionID: "chat", Status: "working"}, {SessionID: "other", Status: "working"}}
-				h.broadcastSessions(m, rows)
+				h.broadcastTestSessions(m, rows)
 				for _, c := range clients {
 					for len(c.out) > 0 {
 						<-c.out
@@ -58,8 +58,9 @@ func TestSessionRowEndClearsLiveText(t *testing.T) {
 						}
 					}
 				}
+				rows = append([]proto.Session(nil), rows...)
 				rows[0].Status = status
-				h.broadcastSessions(m, rows)
+				h.broadcastTestSessions(m, rows)
 				for name, c := range clients {
 					var types []string
 					clears := 0
@@ -123,9 +124,9 @@ func TestSessionRowClearNeedsWorkingToFinished(t *testing.T) {
 				c := &client{out: make(chan []byte, 16), subs: map[[2]string]bool{key: true}, role: roleFull}
 				addTestClient(h, c)
 				if from != "" {
-					h.broadcastSessions(m, []proto.Session{{SessionID: "chat", Status: from}})
+					h.broadcastTestSessions(m, []proto.Session{{SessionID: "chat", Status: from}})
 				}
-				h.broadcastSessions(m, []proto.Session{{SessionID: "chat", Status: to}})
+				h.broadcastTestSessions(m, []proto.Session{{SessionID: "chat", Status: to}})
 				clears := 0
 				for len(c.out) > 0 {
 					var d deltaPush
@@ -154,7 +155,7 @@ func TestSessionRowEndWinsDelayedDelta(t *testing.T) {
 	key := [2]string{"box", "chat"}
 	c := &client{out: make(chan []byte, 8), subs: map[[2]string]bool{key: true}, role: roleFull}
 	addTestClient(h, c)
-	h.broadcastSessions(m, []proto.Session{{SessionID: "chat", Status: "working"}})
+	h.broadcastTestSessions(m, []proto.Session{{SessionID: "chat", Status: "working"}})
 	<-c.out
 	h.rememberLiveText("box", "chat", "unfinished reply")
 	g := h.lockSubscribers(key)
@@ -168,7 +169,7 @@ func TestSessionRowEndWinsDelayedDelta(t *testing.T) {
 	}()
 	publisher := <-id
 	waitFor(t, "publisher on session order", func() bool { return goroutineWaitsOnLockIn(publisher, "lockSubscribers") })
-	h.broadcastSessions(m, []proto.Session{{SessionID: "chat", Status: "done"}})
+	h.broadcastTestSessions(m, []proto.Session{{SessionID: "chat", Status: "done"}})
 	g.order.Unlock()
 	receiveWithin(t, done, time.Second, "publication")
 	requireEqual(t, len(c.out), 2, "row and clearing delta only")

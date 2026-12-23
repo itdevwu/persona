@@ -190,7 +190,7 @@ class HubNoticeRowTest {
         assertEquals(HubNotice.AppTooOld, HubNotice.of(status, HubCompat.AppTooOld))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150))
         assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 200, appBuild = 150, connected = false))
-        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 150, connected = false, minClientProtocol = 3))
+        assertEquals(HubCompat.AppTooOld, HubCompat.of(protocolVersion = 1, minAppBuild = 0, appBuild = 150, connected = false, minClientProtocol = 4))
     }
 
     @Test

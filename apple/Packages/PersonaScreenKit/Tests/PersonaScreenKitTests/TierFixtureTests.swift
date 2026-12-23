@@ -4,9 +4,9 @@ import XCTest
 
 /// The quality tiers' shared cases (spec/fixtures/screen-tiers, #6396 / #6558): the browser's port
 /// (web/src/modules/screen-share/tiers/) must give exactly what these Swift types give. One scenario per file, its input and the
-/// expected output, no internal state. `PERSONA_WRITE_TIER_FIXTURES=1 swift test --filter TierFixtureTests` writes them;
-/// otherwise every committed file must be exactly what the scenarios write now, so a change in behaviour on either side
-/// fails until the files and the other side follow.
+/// expected output, no internal state. On macOS, `PERSONA_WRITE_TIER_FIXTURES=1 swift test --filter TierFixtureTests`
+/// writes them; otherwise every committed file must be exactly what the scenarios write now, so a change in behaviour
+/// on either side fails until the files and the other side follow.
 final class TierFixtureTests: XCTestCase {
     // MARK: Ladder
 
@@ -389,6 +389,10 @@ final class TierFixtureTests: XCTestCase {
     private func check(_ dir: String, _ files: [(String, [String: Any])]) throws {
         let folder = Self.root.appendingPathComponent(dir)
         let write = ProcessInfo.processInfo.environment["PERSONA_WRITE_TIER_FIXTURES"] == "1"
+        #if os(Linux)
+        // Foundation writes some numbers with fewer digits here, which macOS then refuses (#39277).
+        if write { return XCTFail("PERSONA_WRITE_TIER_FIXTURES=1 works on macOS only: write the files there") }
+        #endif
         if write { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
         let committed = Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
         for (name, object) in files {
@@ -403,7 +407,7 @@ final class TierFixtureTests: XCTestCase {
             let dataObj = try JSONSerialization.jsonObject(with: data)
             let diff = Self.firstJSONDiff(haveObj, dataObj, path: "$")
             XCTAssertNil(diff,
-                         "spec/fixtures/screen-tiers/\(dir)/\(name).json mismatch at \(diff ?? ""): run PERSONA_WRITE_TIER_FIXTURES=1 swift test --filter TierFixtureTests, and bring web/src/modules/screen-share/tiers along")
+                         "spec/fixtures/screen-tiers/\(dir)/\(name).json mismatch at \(diff ?? ""): run PERSONA_WRITE_TIER_FIXTURES=1 swift test --filter TierFixtureTests on macOS, and bring web/src/modules/screen-share/tiers along")
             #else
             XCTAssertEqual(String(decoding: have, as: UTF8.self), String(decoding: data, as: UTF8.self),
                            "spec/fixtures/screen-tiers/\(dir)/\(name).json is out of date: run PERSONA_WRITE_TIER_FIXTURES=1 swift test --filter TierFixtureTests, and bring web/src/modules/screen-share/tiers along")

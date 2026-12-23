@@ -32,11 +32,22 @@ type Entry struct {
 	group       string
 	description string
 	schema      []byte
+	// keywords are optional search aliases/tags in addition to the English
+	// description. They carry localized trigger words (e.g. Chinese aggregation
+	// verbs) that a word/description match would miss; they never reach the model
+	// as tool text and stay out of group-index rows.
+	keywords []string
 }
 
 // NewEntry builds a search entry. The schema is retained as given (the caller passes the Portable compact schema).
 func NewEntry(name, group, description string, schema []byte) Entry {
 	return Entry{name: name, group: group, description: description, schema: schema}
+}
+
+// WithKeywords returns a copy of e with extra search aliases/tags appended.
+func (e Entry) WithKeywords(keywords ...string) Entry {
+	e.keywords = append(append([]string{}, e.keywords...), keywords...)
+	return e
 }
 
 // Name is the canonical tool name.
@@ -126,11 +137,36 @@ func rankQuery(e Entry, q string, words []string) int {
 		return 1
 	case allWordsIn(words, name):
 		return 2
+	case keywordsMatch(e.keywords, q, words):
+		// Localized/alias trigger words outrank a generic description word match so
+		// Chinese aggregation queries surface the dedicated tool.
+		return 2
 	case anyWordIn(words, strings.ToLower(e.description)):
 		return 3
 	default:
 		return -1
 	}
+}
+
+// keywordsMatch reports whether any extra trigger keyword occurs in the raw query
+// or one of its words. Matching the whole lower-cased query with substring tests
+// covers Chinese queries, which strings.Fields leaves as one run of characters.
+func keywordsMatch(keywords []string, q string, words []string) bool {
+	for _, keyword := range keywords {
+		k := strings.ToLower(strings.TrimSpace(keyword))
+		if k == "" {
+			continue
+		}
+		if strings.Contains(q, k) {
+			return true
+		}
+		for _, w := range words {
+			if strings.Contains(w, k) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func allWordsIn(words []string, haystack string) bool {
@@ -216,7 +252,7 @@ func compactEntries(entries []Entry) []Entry {
 
 // CompactEntry returns a copy of e with a shortened description and a compact top-level input schema summary.
 func CompactEntry(e Entry) Entry {
-	return NewEntry(e.name, e.group, CompactDescription(e.description), CompactSchema(e.schema))
+	return NewEntry(e.name, e.group, CompactDescription(e.description), CompactSchema(e.schema)).WithKeywords(e.keywords...)
 }
 
 // CompactDescription normalizes whitespace and trims long tool descriptions to a concise single-line summary.

@@ -277,18 +277,52 @@ final class ScreenUDPTests: XCTestCase {
         XCTAssertFalse(r.requests(at: 0.011, rtt: 0.04, jitter: 0.005).nack.isEmpty)
     }
 
-    /// A keyframe is never given up, even when the node marked it droppable (a node before it knew better): its first
-    /// shard says it is one.
-    func testAKeyframeIsNeverGivenUp() {
+    /// A keyframe is never skipped, even when the node marked it droppable (a node before it knew better): its first
+    /// shard says it is one. After the stall deadline, its buffer is released for TLS fallback (#39273).
+    func testStalledKeyframeWaitsForTheAckDeadline() {
         var r = ScreenUDPReceiver(channel: 2, expected: 0)
         var body = [UInt8](repeating: 0, count: 13 + 3000)
         body[12] = 1 // the keyframe flag
         let key = ScreenVideoWire.frame(3, body: Data(body))
-        let p = packets(key, at: 0, ratio: 0, droppable: true)
+        let lead = pattern(300)
+        let p = packets(key, at: UInt64(lead.count), ratio: 0, droppable: true)
         _ = r.fragment(p[0].0, p[0].1, at: 0) // the first shard only
-        for q in packets(pattern(300), at: UInt64(key.count), ratio: 0) { _ = r.fragment(q.0, q.1, at: 0.001) }
-        XCTAssertNil(r.requests(at: 1, rtt: 0.01, jitter: 0).skip)
+        for q in packets(pattern(300), at: UInt64(lead.count + key.count), ratio: 0) { _ = r.fragment(q.0, q.1, at: 0.001) }
+        for q in packets(lead, at: 0, ratio: 0) { _ = r.fragment(q.0, q.1, at: 1) }
+        XCTAssertNil(r.requests(at: 2, rtt: 0.01, jitter: 0).skip)
         XCTAssertEqual(r.givenUp, 0)
+        XCTAssertFalse(r.requests(at: 10.01, rtt: 0.01, jitter: 0).nack.isEmpty)
+        _ = r.fragment(p[1].0, p[1].1, at: 10.99) // Another shard still leaves the keyframe incomplete.
+        XCTAssertTrue(r.requests(at: 11.01, rtt: 0.01, jitter: 0).nack.isEmpty)
+        XCTAssertTrue(r.blockSizes.isEmpty)
+    }
+
+    func testOutstandingMessageCountIsBounded() {
+        var r = ScreenUDPReceiver(channel: 2, expected: 0)
+        let (template, bytes) = packets(pattern(5), at: 0, ratio: 0)[0]
+        var head = template
+        for i in 1...2_049 {
+            head.offset = UInt64(i * bytes.count)
+            _ = r.fragment(head, bytes, at: 0)
+        }
+        XCTAssertEqual(r.blockSizes.count, 2_048)
+    }
+
+    func testOutstandingMessageBytesAreBoundedAndResetReclaimsRoom() {
+        var r = ScreenUDPReceiver(channel: 2, expected: 0)
+        let length = ScreenUDPReceiver.maxMessageLength
+        let blocks = ScreenUDPLayout.blocks(length: length)
+        var head = ScreenUDPFragmentHead(channel: 2, offset: 0, length: UInt32(length), block: 0,
+                                         index: 0, data: UInt8(blocks[0].data), parity: 0, flags: 0)
+        let bytes = Data(count: blocks[0].shardLength)
+        for i in 0..<3 {
+            head.offset = UInt64(i * length)
+            _ = r.fragment(head, bytes, at: 0)
+        }
+        XCTAssertEqual(r.blockSizes.count, 2 * blocks.count)
+        _ = r.reset(to: head.offset, at: 0.01)
+        _ = r.fragment(head, bytes, at: 0.02)
+        XCTAssertEqual(r.blockSizes.count, blocks.count)
     }
 
     /// Even when a multi-block keyframe loses block 0's shard 0 and rebuilds it via Reed-Solomon parity while a later

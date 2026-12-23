@@ -170,7 +170,7 @@ describe("where an agent was opened, as a mark at its row's end (#2526)", () => 
     expect(awaiting).toMatch(new RegExp(`text-green[^"]*">${stateName("awaits_reply")}</span></a>`));
     expect(time(awaiting)).toBeUndefined();
     // nothing waits: the Lark group keeps its mark, a link to its topic, then the time
-    expect(render(lark)).toMatch(/data-source="feishu" role="link"[\s\S]*<time [^>]*>(?:<span[^>]*>[^<]+<\/span>)+<\/time><\/a>/);
+    expect(render(lark)).toMatch(/<\/a>[\s\S]*<span data-source="feishu" role="link"[\s\S]*<time [^>]*>(?:<span[^>]*>[^<]+<\/span>)+<\/time>/);
     expect(render({ pane_id: "w1:p1" })).not.toContain("data-row-age");
   });
   it("draws none for other sources, Persona's conversations and a tab with several panes", () => {

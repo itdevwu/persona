@@ -2,48 +2,18 @@ package node
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/pelletier/go-toml/v2"
 )
 
-// taskInstructionFile keeps stable framework rules outside shell command lines and user messages.
-// It is node state, retained with the session for a later terminal restore.
 func (n *Node) taskInstructionFile(text string) (string, error) {
-	dir := filepath.Join(n.dir, "task-instructions")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256([]byte(text))
-	path := filepath.Join(dir, hex.EncodeToString(sum[:])+".txt")
-	if kept, err := os.ReadFile(path); err == nil && string(kept) == text {
-		return path, nil
-	}
-	f, err := os.CreateTemp(dir, ".instructions-")
-	if err != nil {
-		return "", err
-	}
-	defer os.Remove(f.Name())
-	if _, err = f.WriteString(text); err == nil {
-		err = f.Sync()
-	}
-	closeErr := f.Close()
-	if err != nil {
-		return "", err
-	}
-	if closeErr != nil {
-		return "", closeErr
-	}
-	if err = os.Rename(f.Name(), path); err != nil {
-		return "", err
-	}
-	return path, nil
+	return nodekit.WriteTaskInstructionFile(n.dir, text)
 }
 
 // Only positively identified terminal launchers get CLI flags. Other runtimes and wrappers
@@ -144,17 +114,6 @@ func codexTaskArgs(argv []string, instructions string) []string {
 	return insertBeforeDashDash(argv, []string{"-c", codexTaskConfig(instructions)})
 }
 
-func taskFallback(prompt, rules string) string {
-	if strings.TrimSpace(rules) == "" {
-		return prompt
-	}
-	// Keep an image block at the end so terminal senders still recognize attachments.
-	if i := strings.LastIndex(prompt, "\n\n<attached_images>"); i >= 0 && strings.HasSuffix(strings.TrimSpace(prompt), "</attached_images>") {
-		return strings.TrimSpace(prompt[:i]) + "\n\n" + rules + prompt[i:]
-	}
-	return strings.TrimSpace(prompt) + "\n\n" + rules
-}
-
 func codexKeptTaskInstructions(st sessionState) string {
 	if st.TaskInstructionChannel == "codex" {
 		return st.TaskInstructions
@@ -181,7 +140,7 @@ func codexTaskConfig(text string) string {
 // must enter the explicit continuation once; a bare Resume cannot start a policy-only turn.
 func taskResumeFallback(ctx context.Context, prompt, rules string, resume bool, previousChannel string) (string, error) {
 	if !resume {
-		return taskFallback(prompt, rules), nil
+		return nodekit.TaskFallback(prompt, rules), nil
 	}
 	if previousChannel == "" {
 		return prompt, nil
@@ -189,5 +148,5 @@ func taskResumeFallback(ctx context.Context, prompt, rules string, resume bool, 
 	if strings.TrimSpace(prompt) == "" {
 		return "", refusal("task_instructions_resume", i18n.T(i18n.From(ctx), "rpc-errors.task_instructions_resume"), nil)
 	}
-	return taskFallback(prompt, rules), nil
+	return nodekit.TaskFallback(prompt, rules), nil
 }

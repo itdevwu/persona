@@ -227,12 +227,6 @@ const (
 
 const originUnanswered = sessioncache.OriginUnanswered
 
-// folderName/projectOf are the pure naming rules, now sessioncache implementations under root names.
-func folderName(path string) string { return sessioncache.FolderName(path) }
-func projectOf(path, origin string) (string, string) {
-	return sessioncache.ProjectOf(path, origin)
-}
-
 // repositoryOrigin asks p's computer for the directory's repository identity. Only a network remote is an origin:
 // a remote that is a local path names a directory of that one computer.
 func (h *Hub) repositoryOrigin(p sessionlist.Place) (string, int) {

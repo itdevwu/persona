@@ -87,7 +87,16 @@ struct QuestionDockTests {
 
     // MARK: Non-occlusion & scroll-linked collapse (#22140)
 
-    @MainActor @Test func underFooterIsZeroWheneverDockOrTrayIsShowing() {
+    @MainActor @Test func footerFogDependsOnComposerStyle() {
+        let overlap = ChatView.underDock
+        #expect(ChatView.footerFog(under: overlap, floatsComposer: true) == nil)
+        let fog = ChatView.footerFog(under: overlap, floatsComposer: false)
+        #expect(fog?.height == ChatView.newestGap + overlap)
+        #expect(fog?.solid == ChatView.underDockSolid)
+        #expect(ChatView.footerFog(under: 0, floatsComposer: false)?.solid == 0)
+    }
+
+    @MainActor @Test func nonfloatingUnderFooterIsZeroWheneverDockOrTrayIsShowing() {
         // Plain assistant chat with capsules only keeps the under-dock fade room.
         #expect(ChatView.underFooterHeight(isAssistant: true, backgroundActivity: false, viewing: false,
                                            inVoiceCall: false, dockShowing: false, trayOpen: false) == ChatView.underDock)

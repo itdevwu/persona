@@ -69,10 +69,8 @@ func (h *Hub) replaySubscribedLiveTools(c *client) {
 	}
 }
 
-func (m *Machine) clearLiveTools() {
+func (m *Machine) clearLiveToolsLocked() {
 	h := m.hub
-	h.mu.Lock()
-	defer h.mu.Unlock()
 	m.mu.Lock()
 	cached := m.liveTools
 	m.liveTools = nil

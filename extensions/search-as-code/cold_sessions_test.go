@@ -420,6 +420,34 @@ func TestResumeCommandPerTool(t *testing.T) {
 	}
 }
 
+func TestResumeCommandRejectsShellSyntaxAndFlags(t *testing.T) {
+	for _, id := range []string{"--help", "a b", "foo; true", "$(date)", "id\nother"} {
+		for _, tool := range []string{"claude-code", "codex"} {
+			if got := resumeCommand(tool, id); got != "" {
+				t.Errorf("unsafe command %q", got)
+			}
+		}
+	}
+}
+
+func TestRestoreDoesNotInheritHostSecrets(t *testing.T) {
+	st, _, _ := seedColdFixtures(t)
+	bin := filepath.Join(t.TempDir(), "disklessly")
+	script := `#!/bin/sh
+test -z "$PERSONA_HUB_TOKEN$JARVIS_PLUGIN_SECRETS" || exit 1
+printf '{"ok":true}\n'
+`
+	if err := os.WriteFile(bin, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DISKLESSLY_BIN", bin)
+	t.Setenv("PERSONA_HUB_TOKEN", "fixture")
+	t.Setenv("JARVIS_PLUGIN_SECRETS", "fixture")
+	if _, err := restoreArchived(context.Background(), st, "entry-cold-01", t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRestoreTimeoutKillsWrapperAndLockRefusesTwice(t *testing.T) {
 	st, _, _ := seedColdFixtures(t)
 	fakeDisklessly(t, "ok")

@@ -230,9 +230,13 @@ func digestWithWebBundles(m *Manifest, pages []webBundleCapability) string {
 		// DeploymentVerifierScopes: verifying deployments for these (environment, host/repository) pairs is agreed to
 		// like a permission (nil for any other extension, so every other digest stays byte-identical).
 		DeploymentVerifierScopes []string `json:"deployment_verifier_scopes,omitempty"`
+		// QuickActions: the exact id, input bounds, audience, sources and occurrence requirement of every restricted
+		// shortcut (nil for extensions without one, so every other digest stays byte-identical). The old shortcuts
+		// surface alone never grants these.
+		QuickActions []quickActionConsent `json:"quick_actions,omitempty"`
 	}{m.Runtime != nil, m.Permissions.normalized(), m.Topics(), m.Surfaces(), m.NodeProgram().consent(), m.ToolsConsent(), sendsAsUserIDs(m), outboundSenderIDs(m),
 		hostIntegrationConsent(m), sortedSchemes(m), sortedRepositoryHosts(m), sortedWebShellIDs(m), agentSkillIDs(m), mcpToolConsent(m), scheduleIDs(m), pages, uploadConsent(m),
-		m.LarkTokenKinds(), m.DeploymentVerifierScopes()})
+		m.LarkTokenKinds(), m.DeploymentVerifierScopes(), quickActionConsents(m)})
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -860,6 +864,10 @@ func explainWith(l i18n.Lang, m *Manifest, config json.RawMessage, ts Translatio
 		}
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: title, Detail: surfacesDetail(l, m, surfaces)})
 	}
+	if names := quickActionNames(m, nil); len(names) > 0 {
+		out = append(out, PermissionLine{Key: "quick_actions", Title: permissionText(l, "quick_actions_title"),
+			Detail: permissionText(l, "shortcuts_title") + strings.Join(names, permissionText(l, "list_separator"))})
+	}
 	if pages := webBundleCapabilities(m); len(pages) > 0 {
 		out = append(out, webBundlesLine(l, "web_bundles_title", pages))
 	}
@@ -1078,6 +1086,10 @@ func addedWith(l i18n.Lang, old, m *Manifest, config json.RawMessage, ts Transla
 	if len(surfaces) > 0 {
 		out = append(out, PermissionLine{Key: "ui_surfaces", Title: permissionText(l, "surfaces_more_title"), Detail: surfacesDetail(l, m, surfaces)})
 	}
+	if names := quickActionNames(m, old); len(names) > 0 {
+		out = append(out, PermissionLine{Key: "quick_actions", Title: permissionText(l, "quick_actions_more_title"),
+			Detail: permissionText(l, "shortcuts_title") + strings.Join(names, permissionText(l, "list_separator"))})
+	}
 	if pages := expandedWebBundles(old, m); len(pages) > 0 {
 		out = append(out, webBundlesLine(l, "web_bundles_more_title", pages))
 	}
@@ -1172,6 +1184,30 @@ func newChannels(old, m *Manifest) []channel.Item {
 		}
 	}
 	return out
+}
+
+// quickActionNames lists the titles of new or changed quick actions (old=nil lists every one). A changed input,
+// audience, source or occurrence constraint counts as new consent even when the action id and title stay the same.
+func quickActionNames(m *Manifest, old *Manifest) []string {
+	before := map[string]string{}
+	if old != nil {
+		for _, s := range old.Shortcuts() {
+			if s.Quick != nil {
+				before[s.ID] = QuickActionFingerprint(s)
+			}
+		}
+	}
+	var names []string
+	for _, s := range m.Shortcuts() {
+		if s.Quick == nil {
+			continue
+		}
+		if old != nil && before[s.ID] == QuickActionFingerprint(s) {
+			continue
+		}
+		names = append(names, s.Title)
+	}
+	return names
 }
 
 // surfacesDetail describes consented UI placements while preserving extension-authored titles.

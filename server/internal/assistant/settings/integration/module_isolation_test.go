@@ -21,6 +21,19 @@ func TestModuleDamagedInstallationPostgres(t *testing.T) {
 	const healthy = "cache-monitor"
 	aliases := []string{broken, healthy}
 	service, _, store, stop := startBuiltinSettings(t, db.ModuleSwitch{}, aliases)
+	// Fresh built-ins are memory-only. Make the first valid owner switch so this test can corrupt a real
+	// installation row, which is the case it isolates.
+	for _, state := range []string{"disabled", "enabled"} {
+		req := httptest.NewRequestWithContext(ctx, "PUT", assistantwire.ModulesPath,
+			strings.NewReader(`{"module":"`+broken+`","state":"`+state+`"}`))
+		req.Header.Set(assistantwire.RoleHeader, "full")
+		req.Header.Set(assistantwire.ManagerHeader, assistantwire.AssistantID)
+		out := httptest.NewRecorder()
+		service.ServeHTTP(out, req)
+		if out.Code != http.StatusOK {
+			t.Fatalf("first switch %s: %d %s", state, out.Code, out.Body)
+		}
+	}
 	stop()
 
 	// Corrupt only the manifest identity. The enabled installation and the

@@ -261,6 +261,8 @@ type extensions struct {
 	dir        string      // the hub's data directory
 	root       string      // where the extensions are kept: <dir>/extensions (extensionsRoot)
 	reg        *extension.Registry
+	// quickTickets are the short-lived scoped-action permits issued by this manager process.
+	quickTickets quickTicketVault
 	// loadFailed records that reg.Load failed at startup so installed extension settings cannot be trusted.
 	loadFailed atomic.Bool
 	// logf is the hub's log, each line about an extension kept with its log too; journal only the hub's (the host's
@@ -1690,6 +1692,13 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 			Locale:       current.Locale,
 			Capabilities: append(extension.HubCapabilities(), current.Capabilities...)}, Extension: info,
 			Config: config, InboxVisibility: inboxVisibility, Secrets: secrets, Granted: p.Record.Granted, Active: map[string][]string{}}
+		if p.Record.Granted.Storage != nil && len(p.Record.Granted.Storage.Records) > 0 {
+			managerID := ""
+			if ps.h != nil {
+				managerID = ps.h.opts.ManagerID
+			}
+			params.Hub.OwnerRef, params.Hub.InstallationRef = recordInitializationRefs(managerID, p.Record.StorageKey())
+		}
 		if ps.h != nil && !ps.h.builtin() {
 			params.Hub.Manager = ps.h.opts.ManagerID
 		}
@@ -1761,6 +1770,9 @@ func (ps *extensions) specOf(ctx context.Context, p *extension.Extension, hp *hu
 		}
 		if id == mailID && strings.HasPrefix(method, "mailstore.") {
 			return ps.mailStoreCall(ctx, hp, p, method, params)
+		}
+		if strings.HasPrefix(method, "storage.records.") {
+			return ps.recordsCall(ctx, p, method, params)
 		}
 		if strings.HasPrefix(method, "storage.") {
 			// Keep this process's captured epoch/grants. Re-resolving after the

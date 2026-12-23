@@ -126,9 +126,9 @@ func TestQueuePagePutsWhatNeedsTheUserFirstAndATapNeverChangesATask(t *testing.T
 	p.q.SetMachines([]MachineSlot{{Name: testMachine, Title: "Studio", Online: true, MaxSlots: 4}})
 	p.complete(failed.ID, p.lease(failed.ID, PhaseWorking, ""), CompleteAttemptInput{Outcome: StateFailed, ErrorClass: "config_error",
 		Message: "Agent 这一轮出错：There's an issue with the selected model (example-model). It may not exist or you may not have access to it."})
-	retrying := p.enqueue(EnqueueInput{Title: "Retrying task", Repo: "/srv/code/app", AcceptanceCommand: "go test ./...", MaxRetries: &one})
+	retrying := p.enqueue(EnqueueInput{Title: "Retrying task", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./...", MaxRetries: &one})
 	p.complete(retrying.ID, p.lease(retrying.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateFailed, Verdict: VerdictFail, ErrorClass: "task_failed", ExitCode: &one, Message: "验收命令退出码 1\nFAIL"})
-	passed := p.enqueue(EnqueueInput{Title: "Passed task", Repo: "/srv/code/app", AcceptanceCommand: "go test ./..."})
+	passed := p.enqueue(EnqueueInput{Title: "Passed task", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./..."})
 	p.complete(passed.ID, p.lease(passed.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateSucceeded, Verdict: VerdictPass, ExitCode: &zero, Message: "验收命令退出码 0\nok"})
 
 	view := buildQueueView(p.q, p.a.config(), testStart.Add(2*time.Minute), "UTC")
@@ -650,7 +650,7 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 	}
 
 	// Failed before acceptance: the message that stopped it, whole, and no exit code made up.
-	broken := p.enqueue(EnqueueInput{Title: "Broken task", Repo: "/srv/code/app", AcceptanceCommand: "go test ./...", MaxRetries: &none})
+	broken := p.enqueue(EnqueueInput{Title: "Broken task", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./...", MaxRetries: &none})
 	long := "Agent 这一轮出错：There's an issue with the selected model (example-model). It may not exist or you may not have access to it. Run /model to pick a different model."
 	p.complete(broken.ID, p.lease(broken.ID, PhaseWorking, ""), CompleteAttemptInput{Outcome: StateFailed, ErrorClass: "config_error", Message: long})
 	_, raw = page(broken.ID)
@@ -670,7 +670,7 @@ func TestTaskPageShowsWhatATaskIsDoingAndItsEvidence(t *testing.T) {
 	}
 
 	// Passed: nothing to press.
-	passed := p.enqueue(EnqueueInput{Title: "Passed task", Repo: "/srv/code/app", AcceptanceCommand: "go test ./..."})
+	passed := p.enqueue(EnqueueInput{Title: "Passed task", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./..."})
 	p.complete(passed.ID, p.lease(passed.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateSucceeded, Verdict: VerdictPass, ExitCode: &zero, Message: "验收命令退出码 0\nok  example.com/demo", Summary: "Added Farewell and its test."})
 	v, raw = page(passed.ID)
 	has("passed", raw, "做成了，检查也通过了。", "第 1 次检查：通过了。", "ok  example.com/demo", "Added Farewell and its test.")
@@ -712,7 +712,7 @@ func TestPanelTaskViewShowsFullReply(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := newPageRig(t)
-			task := p.enqueue(EnqueueInput{Title: "Report", Repo: "/srv/code/app", AcceptanceCommand: "make check"})
+			task := p.enqueue(EnqueueInput{Title: "Report", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "make check"})
 			att := p.lease(task.ID, PhaseAccepting, "")
 			exit := 0
 			p.complete(task.ID, att, CompleteAttemptInput{
@@ -880,7 +880,7 @@ func TestOutcomeDecisionSaysWhatHappenedInPlainWords(t *testing.T) {
 	}
 
 	// Failed before the acceptance command ran: the command is not listed as if it had; the message is.
-	broken := p.enqueue(EnqueueInput{Title: strings.Repeat("长", 50), Repo: "/srv/code/app", AcceptanceCommand: "go test ./...", MaxRetries: &none})
+	broken := p.enqueue(EnqueueInput{Title: strings.Repeat("长", 50), Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./...", MaxRetries: &none})
 	p.complete(broken.ID, p.lease(broken.ID, PhaseWorking, ""), CompleteAttemptInput{Outcome: StateFailed, ErrorClass: "config_error", Message: "Agent 这一轮出错：the model is not available\nmore"})
 	d = decision(broken.ID)
 	if d.Choice != "失败：模型或配置不可用（试了 1 次）" || d.Ref != "ats:"+broken.ID+":failed" {
@@ -894,7 +894,7 @@ func TestOutcomeDecisionSaysWhatHappenedInPlainWords(t *testing.T) {
 	}
 
 	// Failed acceptance after a retry: the attempts are counted, the ref keeps its attempt.
-	twice := p.enqueue(EnqueueInput{Title: "Fix the test", Repo: "/srv/code/app", AcceptanceCommand: "go test ./...", MaxRetries: &one})
+	twice := p.enqueue(EnqueueInput{Title: "Fix the test", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./...", MaxRetries: &one})
 	p.complete(twice.ID, p.lease(twice.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateFailed, Verdict: VerdictFail, ErrorClass: "task_failed", ExitCode: &one, Message: "验收命令退出码 1\nFAIL"})
 	if _, ok := BuildOutcomeDecision(mustTask(t, p.q, twice.ID)); ok {
 		t.Fatal("a task that waits for its retry has a decision")
@@ -1167,7 +1167,7 @@ func TestQueueEmptyDetailFilterSearchAndBadge(t *testing.T) {
 	_ = t2
 	t3 := p.enqueue(EnqueueInput{Title: "升级数据库驱动", Repo: "/srv/code/storage", MaxRetries: &none})
 	p.complete(t3.ID, p.lease(t3.ID, PhaseWorking, ""), CompleteAttemptInput{Outcome: StateFailed, ErrorClass: "infra_error"})
-	t4 := p.enqueue(EnqueueInput{Title: "补充缓存测试", Repo: "/srv/code/cache", AcceptanceCommand: "go test ./..."})
+	t4 := p.enqueue(EnqueueInput{Title: "补充缓存测试", Repo: "/srv/code/cache", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./..."})
 	p.complete(t4.ID, p.lease(t4.ID, PhaseAccepting, ""), CompleteAttemptInput{Outcome: StateSucceeded, Verdict: VerdictPass, ExitCode: &zero, Message: "验收命令退出码 0\nok"})
 
 	// Waiting task takes priority on sidebar badge in danger tone.

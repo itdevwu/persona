@@ -134,61 +134,61 @@ func program(a *app) ext.Program {
 func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]any, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if dir := in.Info().DataDir; dir != "" && dir != a.store.dir {
-		a.store = newStore(dir)
-		rememberDataDir(dir)
-	}
-	var cfg configSpec
-	cfgErr := in.Config(&cfg)
-	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
-	a.hub = hub
-	if hub != nil {
-		if a.fleet == nil {
-			a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, a.store.dir, cfg.Machines)
-		} else {
-			a.fleet.setSelected(cfg.Machines)
-		}
-	}
-	if err := cfgErr; err == nil {
-		_ = a.store.update(func(st *State, _ time.Time) error {
-			if s := strings.TrimSpace(cfg.SessionDirs); s != "" {
-				st.SessionDirs = splitDirs(s)
-			}
-			if s := strings.TrimSpace(cfg.RepoDirs); s != "" {
-				st.RepoDirs = splitDirs(s)
-			}
-			if s := strings.TrimSpace(cfg.ColdTextDirs); s != "" {
-				st.ColdTextDirs = splitDirs(s)
-			}
-			if isValidScope(cfg.DefaultScope) {
-				st.DefaultScope = cfg.DefaultScope
-			}
-			st.Semantic, st.EmbedURL, st.EmbedModel = semanticOff, strings.TrimSpace(cfg.EmbedURL), strings.TrimSpace(cfg.EmbedModel)
-			if validSemantic(cfg.Semantic) {
-				st.Semantic = cfg.Semantic
-			}
-			// A restore still marked running was cut off by a restart of this extension.
-			for i := range st.Restores {
-				if st.Restores[i].Running {
-					st.Restores[i].Running, st.Restores[i].At = false, st.Restores[i].StartedAt
-					st.Restores[i].Message = "恢复被中断（扩展已重启），可再次恢复"
-				}
-			}
-			return nil
-		})
-	}
 	a.invalidateBackground()
+	a.vec.detachIndex()
+	if a.fleet != nil {
+		a.fleet.detachCache()
+	}
 	if a.stop != nil {
 		close(a.stop)
+		a.stop = nil
+	}
+	var cfg configSpec
+	if err := in.Config(&cfg); err != nil {
+		return nil, fmt.Errorf("read search settings: %w", err)
+	}
+	db := a.store
+	if dir := in.Info().DataDir; dir != "" && dir != db.dir {
+		db = newStore(dir)
+	}
+	if err := db.update(func(st *State, _ time.Time) error {
+		changed := st.setSources(cfg.SessionDirs, cfg.RepoDirs, cfg.ColdTextDirs)
+		if err := db.pruneIndexes(st, cfg.Machines, changed); err != nil {
+			return err
+		}
+		if isValidScope(cfg.DefaultScope) {
+			st.DefaultScope = cfg.DefaultScope
+		}
+		st.Semantic, st.EmbedURL, st.EmbedModel = semanticOff, strings.TrimSpace(cfg.EmbedURL), strings.TrimSpace(cfg.EmbedModel)
+		if validSemantic(cfg.Semantic) {
+			st.Semantic = cfg.Semantic
+		}
+		// A restore still marked running was cut off by a restart of this extension.
+		for i := range st.Restores {
+			if st.Restores[i].Running {
+				st.Restores[i].Running, st.Restores[i].At = false, st.Restores[i].StartedAt
+				st.Restores[i].Message = "恢复被中断（扩展已重启），可再次恢复"
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("apply search settings: %w", err)
+	}
+	if db != a.store {
+		a.store = db
+		rememberDataDir(db.dir)
+	}
+	a.hubURL, a.token = strings.TrimRight(in.Hub.URL, "/"), in.Hub.Token
+	a.hub, a.fleet = hub, nil
+	if hub != nil {
+		a.fleet = newFleet(rpcNodes{hub: hub}, &hubClient{base: a.hubURL, token: a.token, client: &http.Client{Timeout: 10 * time.Second}}, db.dir, cfg.Machines)
 	}
 	a.stop = make(chan struct{})
 	go watch(a.store, hub, a.stop)
 	if a.fleet != nil {
 		go a.fleet.syncLoop(a.stop)
 	}
-	if cfgErr == nil {
-		a.vec.configure(a.store.dir, cfg.Semantic, cfg.EmbedURL, cfg.EmbedModel)
-	}
+	a.vec.configure(db.dir, cfg.Semantic, cfg.EmbedURL, cfg.EmbedModel)
 	if a.vec.index() != nil {
 		go a.vec.loop(a.stop, a.scanState, a.fleet)
 	}

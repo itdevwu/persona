@@ -2,10 +2,21 @@ package cardpolicy
 
 import (
 	"strings"
+	"time"
 
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// LinkQuestion is the authorization-link question prepended to a work card. It lives with the other pure
+// card-routing rules so the assistant root package does not grow a line for it.
+func LinkQuestion(w *proto.WorkState, loc *time.Location, l i18n.Lang) string {
+	if !w.Link.ExpiresAt.IsZero() {
+		return i18n.T(l, "assistant-agents_work.auth_link_until", i18n.Args{"url": w.Link.URL, "time": w.Link.ExpiresAt.In(loc).Format("15:04")})
+	}
+	return i18n.T(l, "assistant-agents_work.auth_link", i18n.Args{"url": w.Link.URL})
+}
 
 // authLinkURLRe matches an http(s) URL without trailing punctuation. The character
 // class mirrors the shared assistant URL scanner, including CJK punctuation that

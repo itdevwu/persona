@@ -25,7 +25,7 @@ func (n *Node) readFileChunk(p proto.FileChunkRequest) (*proto.FileChunk, error)
 		return nil, err
 	}
 	defer f.Close()
-	if !workspace.InsideVisible(absPath(path), p.Within, n.realPath) {
+	if !workspace.InsideVisible(absPath(path), p.Within, n.home, n.realPath) {
 		return nil, readMissing(os.ErrNotExist)
 	}
 	revision := fileRevision(st)

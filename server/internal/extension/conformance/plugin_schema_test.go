@@ -391,6 +391,13 @@ var goTypes = map[string]any{
 	"StorageBlobFinishResult":  wire.StorageBlobFinishResult{},
 	"StorageBlobReadParams":    storage.ReadBlob{},
 	"StorageBlobReadResult":    wire.StorageBlobReadResult{},
+
+	"RecordsGetParams":    wire.RecordsGetParams{},
+	"RecordsGetResult":    wire.RecordsGetResult{},
+	"RecordsScanParams":   wire.RecordsScanParams{},
+	"RecordsScanResult":   wire.RecordsScanResult{},
+	"RecordsCommitParams": wire.RecordsCommitParams{},
+	"RecordsCommitResult": wire.RecordsCommitResult{},
 }
 
 // The calls of the server the schemas must list: the connector methods connector/serve answers and calls (the bare
@@ -481,6 +488,7 @@ var codeIntelCalls = []string{ext.CodeIntelNamespace + ".status", ext.CodeIntelN
 	ext.CodeIntelNamespace + ".symbols"}
 
 var storageCalls = []string{"storage.request", "storage.get", "storage.list", "storage.transaction",
+	"storage.records.get", "storage.records.scan", "storage.records.commit",
 	"storage.queue.list", "storage.queue.enqueue", "storage.queue.claim", "storage.queue.renew", "storage.queue.ack", "storage.queue.forget", "storage.queue.retry",
 	"storage.blob.create", "storage.blob.write", "storage.blob.finish", "storage.blob.delete", "storage.blob.read"}
 

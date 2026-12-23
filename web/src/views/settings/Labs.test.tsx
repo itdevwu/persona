@@ -970,6 +970,15 @@ describe("Settings › Labs", () => {
       });
       await settle();
       expect(toggle().getAttribute("aria-checked")).toBe("false");
+      // An inherited layout choice wins over Labs, including when a more specific bucket only sets a limit.
+      snapshot.layout.overrides = [
+        { scope: uIPlacementScope("global"), region_id, variant: "three-column" as never },
+        { scope: uIPlacementScope("web:compact"), region_id, limit: 5 },
+      ];
+      await act(async () => { mediaListeners.forEach((fn) => fn()); });
+      await settle();
+      expect(toggle().getAttribute("aria-checked")).toBe("true");
+      expect(toggle().disabled).toBe(true);
     } finally {
       act(() => chooseManager(null));
     }

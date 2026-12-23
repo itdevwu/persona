@@ -27,10 +27,7 @@ const managerBuiltinNameCustomKey = "managers.builtin_name_custom"
 // (hub-managers.builtin_assistant_name). Every other name — an owner-chosen name (including an explicit choice of the
 // seed literal), or a non-built-in manager — is returned as stored.
 func managerDisplayName(l i18n.Lang, builtin bool, name string, explicitlyRenamed bool) string {
-	if builtin && !explicitlyRenamed && name == defaultBuiltinMgrName {
-		return i18n.T(l, "hub-managers.builtin_assistant_name")
-	}
-	return name
+	return i18n.ManagerDisplayName(l, builtin, name, explicitlyRenamed)
 }
 
 // builtinNameCustom reports whether the owner explicitly renamed the built-in manager (the marker written by the

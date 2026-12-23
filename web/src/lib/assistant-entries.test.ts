@@ -4,7 +4,7 @@ import { assistantEntries, decisionLaterKey, needsYouBySupervisor, taskRequestRo
 import { buildRowSteps } from "./assistant-overview";
 import { parkedTaskRoots } from "./parked-task-roots";
 import { backgroundSupervisorTitle } from "./background-supervisor";
-import { directUserWaiting } from "./direct-waiting";
+import { directUserWaiting, projectDirectWaiting } from "./direct-waiting";
 import { ownerBadge, triageTodos } from "./todo-triage";
 import { isAgentTask, makeSessionLookup } from "./todos";
 import type { FeedItem, TaskPlan } from "./feed";
@@ -227,6 +227,33 @@ describe("steps carried by an open request", () => {
     conversation: "direction", main: "main", todos, sessions: [], interactions, plans: {}, feed: [], now: Date.parse(at), deferred,
   });
 
+  it.each(["main", "direction"])("counts a folded question from %s once under its parent", (origin) => {
+    const question = { ...interaction, kind: "question" as const, folded_under: "main" };
+    const result = assistantEntries({
+      conversation: "main", main: "main", conversationMachine: "box", todos: [parent, { ...confirmation, origin }],
+      sessions: [], interactions: [question], plans: {}, feed: [], now: Date.parse(at),
+    });
+    const waiting = directUserWaiting(result.needsYou);
+    expect(waiting).toMatchObject([{ key: "task:request", steps: [{ asks: [question] }] }]);
+    expect(projectDirectWaiting(waiting, [question])).toEqual({ ownAsks: [], count: 1 });
+  });
+
+  it("keeps a hub owner decision under its parent before details arrive", () => {
+    const step = { ...confirmation, agents: [], view: { ...view, reason: "owner_decides" as const } };
+    expect(directUserWaiting(entries([parent, step]).needsYou)).toMatchObject([
+      { key: "task:request", steps: [{ key: "task:confirm", asks: [] }] },
+    ]);
+  });
+
+  it("filters step permissions just like standalone requests and drops an empty wrapper", () => {
+    const quiet = { ...confirmation, quiet: true };
+    expect(directUserWaiting(entries([parent, quiet], [interaction]).needsYou)).toEqual([]);
+    const decision = { ...confirmation, view: { ...view, reason: "owner_decides" as const } };
+    expect(directUserWaiting(entries([parent, decision], [interaction]).needsYou)).toMatchObject([
+      { key: "task:request", steps: [{ key: "task:confirm", asks: [] }] },
+    ]);
+  });
+
   it("keeps a verification and a live confirmation under the same counted parent", () => {
     const result = entries([{ ...parent, view: { ...view, reason: "verify", steps: { done: 0, total: 2 } } }, verification, confirmation], [interaction]);
     expect(result.needsYou).toHaveLength(1);
@@ -411,6 +438,10 @@ describe("a parked external event linked to an existing owner prompt (#10527)", 
   const entries = (td: Todo, interactions: Interaction[]) => assistantEntries({
     conversation: "main", main: "main", todos: [td], sessions: [idle], interactions, plans: {}, feed: [], now: Date.parse("2026-11-10T09:00:00Z"),
     cards: [{ id: "plan:plan_1:0", todo_id: td.id, plan_id: "plan_1", index: 0, at, updated_at: at, state: "working" }],
+  });
+
+  it("does not surface a linked parked prompt held by a supervisor", () => {
+    expect(entries(todo(interactionID), [{ ...prompt, delegating: true }]).needsYou).toEqual([]);
   });
 
   it("shows the exact pending prompt once after its worker is released, without duplicating an active worker's card", () => {
@@ -1069,5 +1100,43 @@ describe("expired ask_user todo stays in its asking conversation's Needs you (#1
     expect(run("c1")).toEqual({ keys: [], waiting: [] });
     expect(run(supervisor)).toEqual({ keys: ["task:todo_quiet_handoff"], waiting: ["task:todo_quiet_handoff"] });
     expect(run("main")).toEqual({ keys: ["task:todo_quiet_handoff"], waiting: ["task:todo_quiet_handoff"] });
+  });
+});
+
+describe("quiet Core task rows without a legacy view", () => {
+  const at = "2026-12-18T08:00:00Z";
+  const coreQuiet = (id: string, patch: Partial<Todo> = {}): Todo => ({
+    id, title: id, origin: "main", quiet: true, phase: "needs_you",
+    created_at: at, updated_at: at, agents: [], ...patch,
+  } as Todo);
+  const run = (todo: Todo, conversation = "main", main = "main") => {
+    const got = assistantEntries({ conversation, main, todos: [todo], sessions: [], interactions: [], plans: {}, feed: [], now: Date.parse(at) });
+    return { keys: got.needsYou.map((i) => i.key), waiting: directUserWaiting(got.needsYou).map((i) => i.key), got };
+  };
+
+  it("surfaces an owner decision on a quiet main-chat Core row", () => {
+    const decide = coreQuiet("core-quiet-decide", { ask: { outcome: "decide", verdict: "Ship the release?", asked_at: at } });
+    expect(run(decide)).toMatchObject({
+      keys: ["task:core-quiet-decide"],
+      waiting: ["task:core-quiet-decide"],
+    });
+  });
+
+  it("keeps a briefing-held Core decision out of the tray and direct waiting", () => {
+    const held = coreQuiet("core-quiet-briefing", {
+      ask: { outcome: "decide", verdict: "Wait for the briefing", asked_at: at, for_briefing: true },
+    });
+    expect(run(held)).toMatchObject({ keys: [], waiting: [] });
+  });
+
+  it("routes a quiet Core handoff to its current supervisor, not its origin (#34324)", () => {
+    const handedOff = coreQuiet("core-quiet-handoff", {
+      origin: "c1",
+      ask: { outcome: "decide", verdict: "Pick the launch date", asked_at: at },
+      supervision: { supervisor: "other", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+    });
+    expect(run(handedOff, "c1")).toMatchObject({ keys: [], waiting: [] });
+    expect(run(handedOff, "other", "main")).toMatchObject({ keys: ["task:core-quiet-handoff"], waiting: ["task:core-quiet-handoff"] });
+    expect(run(handedOff, "main", "main")).toMatchObject({ keys: ["task:core-quiet-handoff"], waiting: ["task:core-quiet-handoff"] });
   });
 });

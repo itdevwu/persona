@@ -46,8 +46,9 @@ func Execute(ctx context.Context, h Host, cfg Config, in input, todoID, machine,
 		if resolvedAction == ActionStay {
 			return ActionStay, false, nil
 		}
-		if resolvedAction == ActionRetry && action == ActionNext && candidate >= of-1 {
-			// No next candidate: the planner maps this to retry-top/owner; let the ordinary send handle retry.
+		if resolvedAction == ActionRetry && action == ActionNext && (candidate < 0 || candidate >= of-1) {
+			// No next candidate, or an explicit override outside the ordered list (candidate=-1): the planner maps
+			// this to retry-top/owner; let the ordinary send handle retry on the current explicit model.
 			return ActionRetry, false, nil
 		}
 		toModel, toEffort, e := h.ReworkContinuation(ctx, todoID, machine, launcher, model, nextEffort, tier, reworkText,

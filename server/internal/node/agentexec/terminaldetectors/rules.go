@@ -3,8 +3,8 @@ package terminaldetectors
 import (
 	"strings"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex/traex"
 )
 

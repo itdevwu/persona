@@ -64,11 +64,8 @@ function combine(region: UIPlacementRegion, scope: string, buckets: UIPlacementB
     if (bucket.variant !== undefined && region.variants.includes(bucket.variant)) result.variant = bucket.variant;
   }
 
-  let ids = Array.from(byId.keys());
-  for (const bucket of buckets) {
-    if (Array.isArray(bucket.order)) ids = applyOrder(ids, bucket.order);
-  }
-  result.entries = ids.map((id: UIPlacementID) => byId.get(id)!);
+  const ids = overallAcceptedOrder(Array.from(byId.keys()), buckets);
+  result.entries = ids.filter((id: UIPlacementID) => byId.has(id)).map((id: UIPlacementID) => byId.get(id)!);
   return result;
 }
 
@@ -166,17 +163,14 @@ export function nativePlacementActions(read: UIPlacementRead | undefined, region
   }
   const scopes = ['global', formFactor, harmonyPlacementScope(formFactor)];
   for (const bucket of [...layers(read.layout.baseline, region.id, scopes), ...layers(read.layout.overrides, region.id, scopes)]) {
-    if (Array.isArray(bucket.order)) {
-      const available = bucket.order.filter((id: UIPlacementID) => entryIn(projected, id) !== undefined);
-      if (available.length > 1) orders.push(available);
-    }
+    if (Array.isArray(bucket.order) && bucket.order.length) orders.push(bucket.order);
   }
   return { visibility, edited, orders, presentation: read.entryPresentation ? projected : undefined };
 }
 
 export function nativeActionOrder(ids: string[], layout: NativePlacementActions): string[] {
-  for (const order of layout.orders) ids = applyOrder(ids, order);
-  return ids;
+  const visible = new Set(ids);
+  return orderWithAnchors(ids, layout.orders).filter((id: string) => visible.has(id));
 }
 
 function hasHarmonyBinding(entry: UIPlacementEntry | undefined): boolean {
@@ -738,35 +732,19 @@ function overallMergeEntries(buckets: readonly UIPlacementBucket[]): Map<UIPlace
   return result;
 }
 
-// Exact mirror of server combine(): membership first, dormant order IDs appended, then each order permutes only
-// the positions it names. Unknown order IDs do not consume a position.
 function overallAcceptedOrder(entryIds: readonly UIPlacementID[], buckets: readonly UIPlacementBucket[]): UIPlacementID[] {
-  const ids: UIPlacementID[] = [];
-  const seen = new Set<UIPlacementID>();
-  for (const id of entryIds) {
-    if (!seen.has(id)) { seen.add(id); ids.push(id); }
+  return orderWithAnchors(entryIds, buckets.map((bucket: UIPlacementBucket) => Array.isArray(bucket.order) ? bucket.order : []));
+}
+
+// The server appends dormant anchors before the first permutation. Only the caller knows which entries to show.
+function orderWithAnchors(entryIds: readonly UIPlacementID[], orders: readonly UIPlacementID[][]): UIPlacementID[] {
+  const members = new Set(entryIds);
+  for (const order of orders) {
+    for (const id of order) members.add(id);
   }
-  for (const bucket of buckets) {
-    for (const id of Array.isArray(bucket.order) ? bucket.order : []) {
-      if (!seen.has(id)) { seen.add(id); ids.push(id); }
-    }
-  }
-  for (const bucket of buckets) {
-    const order = Array.isArray(bucket.order) ? bucket.order : [];
-    if (order.length === 0) continue;
-    const available = new Set(ids);
-    const ranked = new Set<UIPlacementID>();
-    const ordered: UIPlacementID[] = [];
-    for (const id of order) {
-      if (available.has(id) && !ranked.has(id)) {
-        ranked.add(id);
-        ordered.push(id);
-      }
-    }
-    let index = 0;
-    for (let i = 0; i < ids.length; i++) {
-      if (ranked.has(ids[i])) ids[i] = ordered[index++];
-    }
+  let ids = Array.from(members);
+  for (const order of orders) {
+    if (order.length > 1) ids = applyOrder(ids, order);
   }
   return ids;
 }

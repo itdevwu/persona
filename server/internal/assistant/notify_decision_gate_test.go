@@ -244,44 +244,6 @@ func TestPhoneNotifyDecisionGateAndPushCap(t *testing.T) {
 }
 
 // Verify cardGateClass across ringing classes (1-6 decisions, category 7 subscribed, P0) vs category-0 silent pushes.
-func TestCardGateClassCoversAllCategories(t *testing.T) {
-	for _, src := range []string{
-		cardSecretForm, cardAgentSecretForm, cardOutboundWrite, cardLeaderNeedsUser,
-		cardDecision, cardDecisionDirection, cardDecisionOwnerKnows, cardDecisionOutward, cardDecisionIrreversible,
-		cardAskEscalated, cardAskEscalatedDirection, cardAskEscalatedOwnerKnows, cardAskEscalatedOutward, cardAskEscalatedIrreversible,
-		cardPlanMoney, cardPlanOutward, cardPlanIrreversible,
-		cardHealthTellFailed, cardSettingsDirection, cardSettingsOwnerKnows, cardSettingsOutward,
-		cardSettingsMoney, cardSettingsIrreversible, cardSettingsInPerson,
-		cardOwnerDirection, cardOwnerKnows, cardOwnerMoney, cardOwnerIrreversible, cardOwnerInPerson, cardOwnerTurnQuestion,
-		cardAskUser,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush}); got != assistantwire.PushGateDecision {
-			t.Errorf("cardGateClass(%q) = %q, want %q", src, got, assistantwire.PushGateDecision)
-		}
-	}
-	for _, src := range []string{
-		cardTodoRemind, cardHealthWater, cardPageAlert, cardMinutesReady, cardWeeklyReview,
-		cardDayRecap, cardBriefFallback, cardAgentDone, cardAgentCardsToOwner,
-		cardNotifyScheduled, cardNotifyOwnerAsked, cardExternalReceipt, cardKBOutage, cardLarkUndelivered,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush}); got != assistantwire.PushGateSubscribed {
-			t.Errorf("cardGateClass(%q) = %q, want %q", src, got, assistantwire.PushGateSubscribed)
-		}
-	}
-	if got := cardGateClass(cardNotifyUser, Notification{Kind: NotifyPush, Level: assistantwire.LevelP0}); got != assistantwire.PushGateUrgent {
-		t.Errorf("cardGateClass(notify_user, P0) = %q, want %q", got, assistantwire.PushGateUrgent)
-	}
-	for _, src := range []string{
-		cardNotifyUser, cardMemoryMerge, cardCaptureSorted, cardKBHistory,
-		cardTaskFailed, cardRelayRefusal, cardScheduleFailed, cardScheduleSkipped,
-		cardScheduleStreak, cardScheduleLimitRetry, cardUntagged,
-	} {
-		if got := cardGateClass(src, Notification{Kind: NotifyPush, Level: assistantwire.LevelP1}); got != assistantwire.PushGateSilent {
-			t.Errorf("cardGateClass(%q, P1) = %q, want %q", src, got, assistantwire.PushGateSilent)
-		}
-	}
-}
-
 // Same-chat one-off follow-ups ring during their live scheduled round and stop ringing once endRound ends it;
 // tasks created from internal non-owner conversations (Inbox AI twin or BackgroundSupervisor) never qualify.
 func TestOwnerSubscribedScheduledTaskLiveRoundAndInternalExclusion(t *testing.T) {

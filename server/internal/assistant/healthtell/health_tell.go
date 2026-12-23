@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/conversationhistory"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -32,8 +33,12 @@ type healthTellStore interface {
 var _ healthTellStore = (*db.DB)(nil)
 
 // Routes serves POST /api/v1/assistant/health/tell, the owner's sentence from the Shortcut or the watch.
-func (c *Component) Routes() {
-	c.host.Handle("POST /api/v1/assistant/health/tell", c.healthTellCreate)
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the receipt route through r. Production supplies the kernel-backed route port; component tests
+// supply their fake Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("POST /api/v1/assistant/health/tell", c.healthTellCreate)
 }
 
 func (c *Component) healthTellCreate(w http.ResponseWriter, r *http.Request) {

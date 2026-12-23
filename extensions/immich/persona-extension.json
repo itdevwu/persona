@@ -36,5 +36,5 @@
     "description": "在 Immich 账户设置的 API Keys 中创建，授予资产和相册读取及资产更新权限；仅作为 x-api-key 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

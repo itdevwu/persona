@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/modapi"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -74,4 +75,12 @@ func (s *Service) writeRoutineContributionNotice(run schedule.ScheduleRun, task 
 	if err != nil {
 		s.logf("routine %s: could not write extension contributions: %v", run.RefID, err)
 	}
+}
+
+// northStarRunFacts is the north star's lines as a daily report's run is given them; "" without a database.
+func (s *Service) northStarRunFacts(ctx context.Context, now time.Time) string {
+	if _, ok := s.store().(northstar.ReadoutStore); !ok {
+		return ""
+	}
+	return prompts.RenderNorthStarFacts(s.northStar().BriefAt(ctx, now, s.location(ctx)).Lines(s.botLang(ctx)))
 }

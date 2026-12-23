@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -53,10 +54,19 @@ func (svc *service) render(ctx context.Context, req *ext.UIRequest) (*wire.View,
 	if err != nil {
 		return nil, err
 	}
-	if view.Title == "" {
-		view.Title = text(lang, presentation(route.Area).titleKey)
+	return prepareAreaView(view, lang, route.Area, req.State)
+}
+
+// prepareAreaView is the single render/open outlet. Check nil before reading
+// Title, then apply the default title and all state/cache invariants together.
+func prepareAreaView(view *wire.View, lang string, area healthapi.AreaID, state string) (*wire.View, error) {
+	if view == nil {
+		return nil, errors.New("health: feature returned a nil view")
 	}
-	return finalizeView(view, req.State)
+	if view.Title == "" {
+		view.Title = text(lang, presentation(area).titleKey)
+	}
+	return finalizeView(view, state)
 }
 
 func (svc *service) action(ctx context.Context, req *ext.UIRequest) (*wire.ActionResult, error) {
@@ -69,7 +79,7 @@ func (svc *service) action(ctx context.Context, req *ext.UIRequest) (*wire.Actio
 		}
 		return &wire.ActionResult{View: view}, nil
 	}
-	if req.Action == "home" || req.Action == "back" {
+	if req.Action == "home" {
 		return &wire.ActionResult{View: svc.homeView(ctx, lang)}, nil
 	}
 	if area, ok := openAction(req.Action); ok {
@@ -87,10 +97,7 @@ func (svc *service) action(ctx context.Context, req *ext.UIRequest) (*wire.Actio
 		if err != nil {
 			return nil, err
 		}
-		if view.Title == "" {
-			view.Title = text(lang, presentation(area).titleKey)
-		}
-		view, err = finalizeView(view, target.State)
+		view, err = prepareAreaView(view, lang, area, target.State)
 		if err != nil {
 			return nil, err
 		}
@@ -102,10 +109,16 @@ func (svc *service) action(ctx context.Context, req *ext.UIRequest) (*wire.Actio
 		return &wire.ActionResult{View: svc.unavailableView(lang, true)}, nil
 	}
 	if route.Area == healthapi.AreaHome {
+		if req.Action == "back" {
+			return &wire.ActionResult{View: svc.homeView(ctx, lang)}, nil
+		}
 		return &wire.ActionResult{
 			View:  svc.homeView(ctx, lang),
 			Toast: text(lang, "toast.unknown_action"),
 		}, nil
+	}
+	if req.Action == "back" && areaAtRoot(route, req.State) {
+		return &wire.ActionResult{View: svc.homeView(ctx, lang)}, nil
 	}
 	feature, ok := svc.registry.Feature(route.Area)
 	if !ok || feature.Page == nil {
@@ -145,6 +158,32 @@ func (svc *service) action(ctx context.Context, req *ext.UIRequest) (*wire.Actio
 	return result, nil
 }
 
+// areaAtRoot distinguishes a true area root from an editor, panel or detail
+// that keeps the same top-level page. Child back actions belong to the feature.
+func areaAtRoot(route healthapi.Route, state string) bool {
+	switch route.Area {
+	case healthapi.AreaIntake:
+		if route.Page != "" && route.Page != "intake" {
+			return false
+		}
+		if strings.TrimSpace(state) == "" {
+			return true
+		}
+		var local struct {
+			Edit  bool   `json:"edit"`
+			Panel string `json:"panel"`
+		}
+		if err := json.Unmarshal([]byte(state), &local); err != nil {
+			return false
+		}
+		return !local.Edit && local.Panel == ""
+	case healthapi.AreaArchive:
+		return route.Page == "" || route.Page == "archive" || route.Page == "archive.overview"
+	default:
+		return route.Page == "" || route.Page == string(route.Area)
+	}
+}
+
 func openAction(action string) (healthapi.AreaID, bool) {
 	const prefix = "open:"
 	if !strings.HasPrefix(action, prefix) {
@@ -174,7 +213,7 @@ func (svc *service) homeView(ctx context.Context, lang string) *wire.View {
 		case feature.Status == nil:
 			row.Value = text(lang, "status.unavailable")
 		default:
-			status, err := feature.Status.HealthStatus(ctx, healthapi.StatusRequest{Locale: lang, Now: now, Access: svc.access})
+			status, err := feature.Status.HealthStatus(ctx, healthapi.StatusRequest{Locale: lang, Now: now, Location: svc.currentLocation(), Access: svc.access})
 			switch {
 			case err != nil:
 				row.Value = text(lang, "status.unavailable")

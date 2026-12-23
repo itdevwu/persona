@@ -1,7 +1,7 @@
 import type { TaskStartRecovery } from './TaskStartRecovery';
 import { ClientModel } from './ClientModel';
 import { HubRepository, segment } from './HubRepository';
-import { taskAckRow, domainDetailRow, readAllCursorPages, taskRowToWide } from './TaskRouteCompat';
+import { taskAckRow, domainDetailRow, readCompleteCursorPages, taskRowToWide } from './TaskRouteCompat';
 import { HttpFailure } from '../platform/HubTransport';
 import { todoDetailPatchAccepted } from './PhoneTodoDetailEditor';
 import { ResourceRow, Wire } from './Wire';
@@ -13,6 +13,7 @@ import {
   calendarDisplayTime,
   calendarSlotInstant,
   formatStoredCivilDay,
+  localTodoDayMs,
   matchesPersonalTodoSearch,
   normalizeRememberedTodoFilter,
   PERSONAL_TODOS_CALENDAR_DAY_STORAGE_KEY,
@@ -187,6 +188,11 @@ const TODO_STATES: string[] = ['needs_you', 'checking', 'working', 'followup', '
 const TODO_STATUS_ORDER: string[] = ['needs_you', 'checking', 'working', 'followup', 'not_started', 'done'];
 
 interface TodoSeenChange { id:string; manager:string; stamp:string; otherOpen:boolean; }
+
+interface TodoDraft {
+  readonly title: string;
+  readonly notes: string;
+}
 
 interface TodoOwnerSnapshot extends TodoDetachedOwner {
   revision: number;
@@ -524,11 +530,12 @@ export class TodoWorkspaceItem implements PrerequisiteTodoInput {
     this.activeBlockers = parseActiveTodoBlockers(data['active_blockers']);
     this.dueAt=Wire.text(data,'due_at'); this.dueDate=Wire.text(data,'due_date');
     this.due=Date.parse(this.dueAt); this.dueBy=this.due;
-    if (!Number.isFinite(this.due) && /^\d{4}-\d{2}-\d{2}$/.test(this.dueDate)) {
-      const parts=this.dueDate.split('-').map((n:string) => Number(n));
-      const day=new Date(0); day.setFullYear(parts[0],parts[1]-1,parts[2]); day.setHours(0,0,0,0);
-      if (day.getFullYear() === parts[0] && day.getMonth() === parts[1]-1 && day.getDate() === parts[2]) {
-        this.due=day.getTime(); day.setDate(day.getDate()+1); this.dueBy=day.getTime()-1000;
+    if (!Number.isFinite(this.due)) {
+      const start = localTodoDayMs(this.dueDate);
+      if (start !== null) {
+        this.due = start;
+        const day = new Date(start);
+        this.dueBy = day.setHours(24, 0, 0, 0) - 1000;
       }
     }
     this.createdAt = Wire.text(data, 'created_at');
@@ -1001,6 +1008,7 @@ export class TodoWorkspace {
   private managerId: string = '';
   private draftWrites: Promise<void> = Promise.resolve();
   private draftTimer: number = -1;
+  private editVersion: number = 0;
   private draftDirty: boolean = false;
   private readonly backgroundFlusher: () => Promise<void> = (): Promise<void> => this.flushSelectedDraft();
   private initialRow: ResourceRow | undefined;
@@ -1698,7 +1706,7 @@ export class TodoWorkspace {
         // are folded to the wide vocabulary; the board projection is loaded independently via
         // refreshBoard() from the task-workspace board endpoint rather than the legacy inline board.
         const tasksPath = '/api/v1/tasks' + managerQuery(owner.managerId);
-        const pages = await readAllCursorPages(tasksPath, (path: string): Promise<Record<string, Object>> =>
+        const pages = await readCompleteCursorPages(tasksPath, (path: string): Promise<Record<string, Object>> =>
           owner.repo.call(path));
         if (!this.ownsListRequest(owner, revision)) return;
         const result = pages.pages[0] || {};
@@ -1709,7 +1717,7 @@ export class TodoWorkspace {
         this.boardDue = undefined;
       } else {
         const widePath = '/api/v1/todos' + managerQuery(owner.managerId);
-        const pages = await readAllCursorPages(widePath, (path: string): Promise<Record<string, Object>> =>
+        const pages = await readCompleteCursorPages(widePath, (path: string): Promise<Record<string, Object>> =>
           owner.repo.call(path));
         if (!this.ownsListRequest(owner, revision)) return;
         const result = pages.pages[0] || {};
@@ -1836,6 +1844,7 @@ export class TodoWorkspace {
     this.targetGone = false;
     this.titleDraft = todo.title;
     this.notesDraft = todo.notes;
+    const edits = ++this.editVersion;
     this.draftReady = false;
     this.error = '';
     const snapshot = this.capture(todo);
@@ -1860,9 +1869,13 @@ export class TodoWorkspace {
     try {
       const saved = Wire.parse(await snapshot.client.loadView(this.draftStorageKey(snapshot, todo)));
       if (!this.owns(snapshot)) return;
+      this.draftReady = true;
+      if (edits !== this.editVersion) {
+        this.persistSelectedDraft();
+        return;
+      }
       this.titleDraft = Wire.text(saved, 'title', detail.title);
       this.notesDraft = Wire.text(saved, 'notes', detail.notes);
-      this.draftReady = true;
     } catch (_) { if (this.owns(snapshot)) { this.draftReady = true; this.error = 'draft_restore_failed'; } }
   }
 
@@ -1880,7 +1893,7 @@ export class TodoWorkspace {
     this.draftReady = true;
     this.editorOpen = true;
     this.writeState = '';
-    this.restoreDraft(snapshot, this.selected).catch(() => undefined);
+    void this.restoreDraft(snapshot, this.selected, ++this.editVersion);
   }
 
   beginEdit(todo: TodoWorkspaceItem): void {
@@ -1889,12 +1902,16 @@ export class TodoWorkspace {
 
   closeEditor(): void { this.flushSelectedDraft().catch(() => undefined); this.editorOpen = false; }
 
-  setTitleDraft(value: string): void { this.titleDraft = value; this.persistSelectedDraft(); }
-  setNotesDraft(value: string): void { this.notesDraft = value; this.persistSelectedDraft(); }
+  setTitleDraft(value: string): void { this.editVersion++; this.titleDraft = value; this.persistSelectedDraft(); }
+  setNotesDraft(value: string): void { this.editVersion++; this.notesDraft = value; this.persistSelectedDraft(); }
 
   applyNlpPrefill(dueDate: string, dueAt: string, location: string, locationPrefix: string = ''): void {
-    let changed = false;
-    if (!this.selected.id && (dueAt || dueDate)) {
+    const updateDue = !this.selected.id && !!(dueAt || dueDate);
+    const loc = (location || '').trim();
+    const appendLocation = !!loc && !this.notesDraft.includes(loc);
+    if (!updateDue && !appendLocation) return;
+    this.editVersion++;
+    if (updateDue) {
       const previous = this.selected;
       const owner = this.capture(undefined);
       this.selected = new TodoWorkspaceItem(
@@ -1902,20 +1919,15 @@ export class TodoWorkspace {
         this.managerId
       );
       if (owner) {
-        this.clearDraft(owner, previous, this.titleDraft, this.notesDraft).catch(() => undefined);
+        this.clearDraft(owner, previous, this.currentDraft()).catch(() => undefined);
       }
-      changed = true;
     }
-    const loc = (location || '').trim();
-    if (loc && !this.notesDraft.includes(loc)) {
+    if (appendLocation) {
       const prefix = this.notesDraft.trim() ? (this.notesDraft.trimEnd() + '\n') : '';
       const label = locationPrefix.trim() ? (locationPrefix.trim() + ' ') : '';
       this.notesDraft = prefix + label + loc;
-      changed = true;
     }
-    if (changed) {
-      this.persistSelectedDraft();
-    }
+    this.persistSelectedDraft();
   }
 
   private cancelSelectedDraftTimer(): void {
@@ -1935,16 +1947,16 @@ export class TodoWorkspace {
     return 'todo:draft:' + JSON.stringify(this.draftIdentity(owner.groupId,owner.managerId,todo));
   }
 
-  private async restoreDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem): Promise<void> {
+  private async restoreDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, edits: number): Promise<void> {
+    const current = (): boolean => this.owns(owner, false) && this.editVersion === edits;
     try {
-      await this.draftWrites.catch(() => undefined);
-      if (!this.owns(owner, false)) return;
+      await this.draftWrites;
+      if (!current()) return;
       const saved = Wire.parse(await owner.client.loadView(this.draftStorageKey(owner, todo)));
-      if (!this.owns(owner, false)) return;
+      if (!current()) return;
       this.titleDraft = Wire.text(saved, 'title', this.titleDraft);
       this.notesDraft = Wire.text(saved, 'notes', this.notesDraft);
-      this.draftReady = true;
-    } catch (_) { if (this.owns(owner, false)) { this.draftReady = true; this.error = 'draft_restore_failed'; } }
+    } catch (_) { if (current()) this.error = 'draft_restore_failed'; }
   }
 
   private persistSelectedDraft(): void {
@@ -1975,12 +1987,20 @@ export class TodoWorkspace {
     return this.draftWrites;
   }
 
-  private async clearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, title: string, notes: string): Promise<void> {
-    if (!this.ownsScope(owner)) return;
-    const key = this.draftStorageKey(owner, todo);
-    const saved = Wire.parse(await owner.client.loadView(key));
-    if (!this.ownsScope(owner)) return;
-    if (Wire.text(saved, 'title') === title && Wire.text(saved, 'notes') === notes) await owner.client.saveView(key, '');
+  private currentDraft(): TodoDraft {
+    return { title: this.titleDraft, notes: this.notesDraft };
+  }
+
+  private async clearDraft(owner: TodoOwnerSnapshot, todo: TodoWorkspaceItem, submitted: TodoDraft, moved?: TodoDraft): Promise<void> {
+    if (!this.owns(owner, false)) return;
+    const edits = this.editVersion;
+    const lease = owner.client.captureView(this.draftStorageKey(owner, todo));
+    const raw = await lease.read();
+    if (!raw || edits !== this.editVersion || !this.owns(owner, false)) return;
+    const saved = Wire.parse(raw);
+    const matches = (draft: TodoDraft): boolean =>
+      Wire.text(saved, 'title') === draft.title && Wire.text(saved, 'notes') === draft.notes;
+    if (matches(submitted) || (moved && matches(moved))) await lease.clearIfUnchanged(raw);
   }
 
   private async write(request: TodoWorkspaceRequest, todo: TodoWorkspaceItem | undefined, listRow:boolean=false,
@@ -2117,14 +2137,16 @@ export class TodoWorkspace {
   }
 
   async save(): Promise<boolean> {
-    if (this.selected.scheduleOnly || (this.selected.id && this.rejectGoneTarget(this.selected))) return false;
+    if (this.saving || this.selected.scheduleOnly || (this.selected.id && this.rejectGoneTarget(this.selected))) return false;
     const title = this.titleDraft.trim();
     if (!title) { this.error = 'todo_title_required'; return false; }
     const todo = this.selected, manager = this.managerId;
     const creating = !todo.id;
     const owner = this.capture(creating ? undefined : todo);
     if (!owner) { this.error = 'offline'; return false; }
-    const body = Wire.payload(['title', 'notes'], [title, this.notesDraft]);
+    const edits = ++this.editVersion;
+    const submitted = this.currentDraft();
+    const body = Wire.payload(['title', 'notes'], [title, submitted.notes]);
     if (creating && Number.isFinite(todo.due)) {
       if (todo.dueAt) body['due_at']=todo.dueAt;
       else if (todo.dueDate) body['due_date']=todo.dueDate;
@@ -2136,6 +2158,18 @@ export class TodoWorkspace {
     const updated = this.upsert(data, manager);
     this.recordOutOfScopeIfNeeded(updated);
     this.selected = updated;
+    if (edits !== this.editVersion) {
+      if (creating) {
+        // A later save must edit the created item, even if the new draft already flushed under "new".
+        const moved = this.currentDraft();
+        this.persistSelectedDraft();
+        await this.flushSelectedDraft();
+        if (this.error !== 'draft_save_failed') {
+          try { await this.clearDraft(owner, todo, submitted, moved); } catch (_) { this.error = 'draft_save_failed'; }
+        }
+      }
+      return true;
+    }
     this.editorOpen = false;
     this.titleDraft = updated.title;
     this.notesDraft = updated.notes;
@@ -2143,7 +2177,9 @@ export class TodoWorkspace {
     this.cancelSelectedDraftTimer();
     this.draftDirty = false;
     await this.draftWrites;
-    try { await this.clearDraft(owner, todo, title, this.notesDraft); } catch (_) { this.error = 'draft_save_failed'; }
+    if (edits === this.editVersion) {
+      try { await this.clearDraft(owner, todo, submitted); } catch (_) { this.error = 'draft_save_failed'; }
+    }
     return true;
   }
 

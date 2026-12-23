@@ -110,7 +110,7 @@ func TestTheHubKeepsWhatEachManagerReported(t *testing.T) {
 	// m-0a0a0a goes away (lap seen until then); the hub stops without handing over (a crash). Meanwhile a manager
 	// left the roster and a machine left hub.json: the next hub reads neither.
 	gone := time.Now().UTC().Add(-time.Second)
-	h.devicesGone("m-0a0a0a")
+	h.devicesGone("m-0a0a0a", h.deviceGeneration("m-0a0a0a"))
 	waitFor(t, "the first hub's writes done", func() bool { return entriesSettled(h) })
 	r = keptEntries(t, st)
 	r["x-left"] = map[string]reportedEntry{"box": {Cfg: json.RawMessage(`{"id":"box"}`)}}
@@ -292,7 +292,7 @@ func TestRecordReachIsTheOwnersReport(t *testing.T) {
 		t.Fatalf("the record: %+v", got)
 	}
 	// m-0a0a0a goes away: the hub cannot reach lap through it now.
-	h.devicesGone("m-0a0a0a")
+	h.devicesGone("m-0a0a0a", h.deviceGeneration("m-0a0a0a"))
 	got = map[string]recMachine{}
 	for _, r := range h.recordEntries() {
 		got[r.ID] = r

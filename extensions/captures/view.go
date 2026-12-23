@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/ext"
@@ -33,11 +34,23 @@ type pageState struct {
 
 type page struct {
 	service     *Service
+	services    *atomic.Pointer[Service]
 	operationID func() (string, error)
 }
 
 func newPage(service *Service) *page {
 	return &page{service: service, operationID: newPageOperationID}
+}
+
+func newPageFromPointer(services *atomic.Pointer[Service]) *page {
+	return &page{services: services, operationID: newPageOperationID}
+}
+
+func (p *page) currentService() *Service {
+	if p.services != nil {
+		return p.services.Load()
+	}
+	return p.service
 }
 
 func (p *page) renderInbox(ctx context.Context, request *ext.UIRequest) (*wire.View, error) {
@@ -59,7 +72,8 @@ func (p *page) actionInbox(ctx context.Context, request *ext.UIRequest) (*wire.A
 		view, err := p.inboxView(ctx, request.Locale, state, note, link, "")
 		return &wire.ActionResult{View: view}, err
 	}
-	if p.service == nil || !p.service.Available() {
+	service := p.currentService()
+	if service == nil || !service.Available() {
 		view, err := p.inboxView(ctx, request.Locale, state, note, link, "unavailable")
 		return &wire.ActionResult{View: view}, err
 	}
@@ -67,7 +81,7 @@ func (p *page) actionInbox(ctx context.Context, request *ext.UIRequest) (*wire.A
 	if strings.TrimSpace(note) == "" && strings.TrimSpace(link) != "" {
 		kind = KindURL
 	}
-	receipt, createErr := p.service.Create(ctx, CreateInput{
+	receipt, createErr := service.Create(ctx, CreateInput{
 		ClientOperationID: state.Operation,
 		Source:            string(SourceWeb),
 		Kind:              string(kind),
@@ -123,7 +137,8 @@ func (p *page) state(raw string) (pageState, error) {
 func (p *page) inboxView(ctx context.Context, locale string, state pageState, note, link, problem string) (*wire.View, error) {
 	words := wordsFor(locale)
 	view := &wire.View{Title: words.text("title"), State: ext.EncodeState(state), NoCache: true}
-	if p.service == nil || !p.service.Available() {
+	service := p.currentService()
+	if service == nil || !service.Available() {
 		view.Sections = []wire.Section{{Items: []wire.Component{{Type: wire.ComponentText, Text: words.text("unavailable")}}}}
 		return view, nil
 	}
@@ -163,7 +178,7 @@ func (p *page) inboxView(ctx context.Context, locale string, state pageState, no
 	}
 	view.Sections = append(view.Sections, wire.Section{Key: "capture-compose", Items: formItems})
 
-	active, err := p.service.Active(ctx)
+	active, err := service.Active(ctx)
 	if err != nil {
 		view.Sections = append(view.Sections, wire.Section{Items: []wire.Component{{
 			Type: wire.ComponentText, Text: words.text("list_failed"),
@@ -245,11 +260,12 @@ func joinFooter(first, second string) string {
 func (p *page) renderCard(ctx context.Context, request *ext.UIRequest) (*wire.View, error) {
 	words := wordsFor(request.Locale)
 	view := &wire.View{Title: words.text("title"), NoCache: true}
-	if p.service == nil || !p.service.Available() {
+	service := p.currentService()
+	if service == nil || !service.Available() {
 		view.Sections = []wire.Section{{Items: []wire.Component{{Type: wire.ComponentText, Text: words.text("unavailable")}}}}
 		return view, nil
 	}
-	active, err := p.service.Active(ctx)
+	active, err := service.Active(ctx)
 	if err != nil {
 		view.Sections = []wire.Section{{Items: []wire.Component{{Type: wire.ComponentText, Text: words.text("list_failed")}}}}
 		return view, nil

@@ -395,7 +395,8 @@ def summary(metrics):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--base", help="base ref (default: CI_BASE_SHA); the baseline may not rise against its merge base")
-    parser.add_argument("--root", default=str(Path(__file__).resolve().parents[2]), help="repository root")
+    parser.add_argument("--root", default=str(ratchet_base.source_root(__file__)),
+                        help="repository root (default: PERSONA_CI_SOURCE_ROOT or this checkout)")
     parser.add_argument("--update", action="store_true", help="lower the baseline; refuses to raise or add a name")
     parser.add_argument("--print", action="store_true", help="print the current counts per metric and exit")
     parser.add_argument("--counts-file",

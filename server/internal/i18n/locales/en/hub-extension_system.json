@@ -14,5 +14,16 @@
   "value_too_long": "is too long",
   "use_widget": "Widgets are drawn with /api/v1/extensions/{id}/-/widget/{ui}",
   "widget_unsupported": "This Persona server can’t draw the extension’s widget: {err}",
-  "result_unsupported": "This Persona server can’t draw the extension’s result: {err}"
+  "result_unsupported": "This Persona server can’t draw the extension’s result: {err}",
+  "quick_denied": "This action isn’t allowed on this device",
+  "quick_source": "This action can’t be started from this entry point",
+  "quick_request": "This quick action request isn’t valid",
+  "quick_operation": "The operation id isn’t valid",
+  "quick_occurrence": "The notification reference isn’t valid",
+  "quick_ticket": "This confirmation expired or doesn’t match the request",
+  "quick_input": "The value isn’t allowed for this action",
+  "quick_fields": "This request includes fields that its mode doesn’t allow",
+  "quick_conflict": "This operation was already confirmed with different content",
+  "quick_not_found": "No confirmed receipt exists for this operation",
+  "quick_undeclared": "This isn’t a limited quick action"
 }

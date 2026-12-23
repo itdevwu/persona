@@ -40,6 +40,8 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
     /// Whether this manager advertises the Core Task write routes (`tasks_write_routes_v1`).
     var tasksWriteRoutes: Bool? = nil
     var tasksContracts: Bool?
+    var tasksSummaryV2: Bool? = nil
+    var tasksWriteAckV2: Bool? = nil
     /// Whether this manager advertises `capabilities_catalog_v1` (`GET /api/v1/assistant/capabilities`).
     var capabilitiesCatalogV1: Bool?
     var moduleFeatures: [String]?
@@ -62,6 +64,8 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
         case tasksInbox = "tasks_inbox_v1"
         case tasksWriteRoutes = "tasks_write_routes_v1"
         case tasksContracts = "tasks_contracts_v1"
+        case tasksSummaryV2 = "tasks_summary_v2"
+        case tasksWriteAckV2 = "tasks_write_ack_v2"
         case capabilitiesCatalogV1 = "capabilities_catalog_v1"
         case moduleFeatures = "module_features"
     }
@@ -97,6 +101,8 @@ nonisolated struct HubManager: Codable, Hashable, Identifiable, Sendable {
         tasksInbox = try c.decodeIfPresent(Bool.self, forKey: .tasksInbox)
         tasksWriteRoutes = try c.decodeIfPresent(Bool.self, forKey: .tasksWriteRoutes)
         tasksContracts = try c.decodeIfPresent(Bool.self, forKey: .tasksContracts)
+        tasksSummaryV2 = try c.decodeIfPresent(Bool.self, forKey: .tasksSummaryV2)
+        tasksWriteAckV2 = try c.decodeIfPresent(Bool.self, forKey: .tasksWriteAckV2)
         capabilitiesCatalogV1 = try c.decodeIfPresent(Bool.self, forKey: .capabilitiesCatalogV1)
         moduleFeatures = try c.decodeIfPresent([String].self, forKey: .moduleFeatures)
         // Both are left out while false.

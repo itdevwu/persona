@@ -295,27 +295,65 @@ const (
 // PendingReminder is the durable notification text and stable occurrence ID.
 // Retries reuse OccurrenceID so the host notification outbox can deduplicate.
 type PendingReminder struct {
-	OccurrenceID string
-	Title        string
-	Body         string
-	RetryAt      time.Time
+	OccurrenceID  string
+	OccurrenceRef string
+	Title         string
+	Body          string
+	RetryAt       time.Time
 }
 
-// ReminderState is the water reminder's last send, snooze and pending outbox
-// entry. Time values are compared as instants by the storage port.
+// ReminderOccurrenceState is the one-way choice state of a notification instance.
+type ReminderOccurrenceState string
+
+const (
+	OccurrencePending    ReminderOccurrenceState = "pending"
+	OccurrenceConsuming  ReminderOccurrenceState = "consuming"
+	OccurrenceConsumed   ReminderOccurrenceState = "consumed"
+	OccurrenceSuperseded ReminderOccurrenceState = "superseded"
+	OccurrenceRevoked    ReminderOccurrenceState = "revoked"
+)
+
+// ReminderOccurrence is one issued notification and the single choice allowed for it. SettingsHash, ItemsRevision
+// and the reminder's last/snooze values are the plugin's settings and reminder revisions at issuance.
+type ReminderOccurrence struct {
+	Ref              string
+	LegacyID         string
+	Installation     string
+	IssuedAt         time.Time
+	ExpiresAt        time.Time
+	SettingsHash     string
+	ItemsRevision    int64
+	ReminderLast     time.Time
+	ReminderSnooze   time.Time
+	AllowedActions   []ReminderAction
+	PresetAmount     Amount
+	State            ReminderOccurrenceState
+	WinningOperation string
+	WinningAction    ReminderAction
+	EntryID          EntryID
+	SnoozeUntil      time.Time
+	ConfirmedAt      time.Time
+}
+
+// ReminderState is the water reminder's last send, snooze and pending outbox entry plus the bounded notification
+// instances and quick-operation receipts. Time values are compared as instants by the storage port.
 type ReminderState struct {
-	Last    time.Time
-	Snooze  time.Time
-	Reason  ReminderReason
-	Pending *PendingReminder
+	Last          time.Time
+	Snooze        time.Time
+	Reason        ReminderReason
+	Pending       *PendingReminder
+	Installation  string
+	Occurrences   map[string]ReminderOccurrence
+	QuickReceipts map[string]QuickReceiptRecord
 }
 
 // ReminderNotification is the package-neutral delivery request. The integration
 // adapter translates it to ext.NotifyRequest; no map payload crosses this port.
 type ReminderNotification struct {
-	OccurrenceID string
-	Title        string
-	Body         string
+	OccurrenceID  string
+	OccurrenceRef string
+	Title         string
+	Body          string
 }
 
 // DeliveryResult is the subset of the host notification receipt needed here.
@@ -370,9 +408,10 @@ type LegacyWater interface {
 // database adapter arrives with the storage integration.
 type Store interface {
 	// AddEntry inserts ID once. A retry returns the original row and false even
-	// after undo. When Operation is nonempty, reusing it for a different
-	// measurement returns ErrOperationConflict. Explicit reminder identities
-	// intentionally return the original notification action row. New rows
+	// after undo. When Operation is nonempty, reusing it for a different kind,
+	// amount or note returns ErrOperationConflict; the server-assigned At/Zone
+	// may differ between retries and must not make the same operation conflict.
+	// Explicit reminder identities intentionally return the original notification action row. New rows
 	// receive Seq and CreatedAt from the store.
 	AddEntry(context.Context, AddEntry) (Entry, bool, error)
 	// UndoEntry marks an active row once. Repeated undo returns the existing
@@ -393,8 +432,9 @@ type Store interface {
 
 	LoadReminder(context.Context) (ReminderState, error)
 	// CompareAndSetReminder replaces expected only when the current state has
-	// the same Last, Snooze, Reason and pending occurrence. It prevents two
-	// scheduler processes from claiming the same occurrence.
+	// the same Last, Snooze, Reason, pending occurrence, installation generation,
+	// occurrence map and quick-receipt map. It prevents two scheduler processes
+	// from claiming the same occurrence and two devices from winning one notification.
 	CompareAndSetReminder(context.Context, ReminderState, ReminderState) (bool, error)
 
 	// ImportEntries inserts missing explicit IDs and returns the number newly

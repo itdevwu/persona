@@ -147,7 +147,7 @@ Filesystem     Type          1-blocks          Used     Available Capacity Mount
 /dev/vda1      ext4      107374182400   53687091200   53687091200      50% /
 @@SECTION:CACHES
 @@TIMEOUT	cache-gobuild	Go 编译缓存	/home/dev/.cache/go-build
-cache-npm	node-python-cache	npm 下载的包	/home/dev/.npm	204800	safe	npm 下载过的包，删了下次安装时会重新下载
+cache-npm	node-python-cache	npm 下载的包	/home/dev/.npm	204800	safe	npm 下载过的包，删了下次安装时会重新下载	501:1:3
 @@SECTION:TMP_LOGS
 @@TIMEOUT	tmp-stale	临时文件夹里的旧文件和编译剩下的文件	/tmp
 logs-rotated	tmp-logs	系统换下来的旧日志	/var/log	10240	safe	/var/log 里换下来的旧日志文件
@@ -189,6 +189,7 @@ func TestProbeScriptPerDirTimeoutSkipsSlowDirInRealShell(t *testing.T) {
 	helper := ProbeScript[start:end]
 
 	tmp := t.TempDir()
+	t.Setenv("HOME", tmp)
 	binDir := filepath.Join(tmp, "bin")
 	slowDir := filepath.Join(tmp, "slow-cache")
 	fastDir := filepath.Join(tmp, "fast-cache")

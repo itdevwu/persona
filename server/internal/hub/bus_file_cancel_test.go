@@ -155,18 +155,6 @@ func TestBusFileCallFallsBackOnlyForOldManager(t *testing.T) {
 	}
 }
 
-func TestDeviceBusMethod(t *testing.T) {
-	for method, want := range map[string]string{
-		"file.copy":          devicewire.MethodFileCall,
-		"file.zip":           devicewire.MethodFileCall,
-		"file.move":          devicewire.MethodCall,
-		"session.send":       devicewire.MethodCall,
-		nodeproto.StopIfIdle: devicewire.MethodRetireCall,
-	} {
-		checkEqual(t, deviceBusMethod(method).Name, want, "response")
-	}
-}
-
 // Cancel an admitted session read at the manager (#18578).
 func TestBusReadCallCancelPropagatesToManager(t *testing.T) {
 	checkBusCancellation(t, devicewire.MethodReadCall, "session.items", `{"session_id":"s1"}`, false)

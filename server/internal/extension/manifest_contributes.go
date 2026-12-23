@@ -1,8 +1,11 @@
 package extension
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -111,6 +114,45 @@ func (m *Manifest) Shortcuts() []ShortcutItem {
 	var out []ShortcutItem
 	_ = json.Unmarshal(m.Contributes["shortcuts"], &out)
 	return out
+}
+
+// quickActionConsent is the exact approved scope of one restricted shortcut: its id and every input, audience,
+// source and occurrence constraint. It enters the install/upgrade digest separately from the old shortcuts surface,
+// so adding or widening a quick action always asks again even when the extension already had ordinary shortcuts.
+type quickActionConsent struct {
+	ID    string               `json:"id"`
+	Quick wire.QuickActionSpec `json:"quick"`
+}
+
+// quickActionConsents returns the approved action scopes in stable id order. Source order is normalized because it
+// does not change what the action may do.
+func quickActionConsents(m *Manifest) []quickActionConsent {
+	var out []quickActionConsent
+	for _, s := range m.Shortcuts() {
+		if s.Quick == nil {
+			continue
+		}
+		q := *s.Quick
+		q.Sources = append([]string(nil), q.Sources...)
+		slices.Sort(q.Sources)
+		out = append(out, quickActionConsent{ID: s.ID, Quick: q})
+	}
+	slices.SortFunc(out, func(a, b quickActionConsent) int { return strings.Compare(a.ID, b.ID) })
+	return out
+}
+
+// QuickActionFingerprint identifies one action declaration for the lifetime of a manager ticket. It covers the id
+// and all constraints that the approval digest covers, so a changed declaration cannot reuse an old ticket.
+func QuickActionFingerprint(s ShortcutItem) string {
+	q := quickActionConsent{ID: s.ID}
+	if s.Quick != nil {
+		q.Quick = *s.Quick
+		q.Quick.Sources = append([]string(nil), s.Quick.Sources...)
+		slices.Sort(q.Quick.Sources)
+	}
+	raw, _ := json.Marshal(q)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:16])
 }
 
 // SurfaceShortcuts is the surface of an extension with shortcuts: its actions in Shortcuts and Siri.

@@ -57,6 +57,8 @@ func NotifyPayload(r extwire.NotifyRequest, machine, extID string) map[string]an
 			extNotif["state"] = string(r.State)
 		}
 		if len(r.Actions) > 0 {
+			// The typed actions carry NotifyAction.quick unchanged. Quick-only alerts have no ui/state, so clients
+			// that do not understand the restricted reference cannot fall back to a traditional ui.action.
 			extNotif["actions"] = r.Actions
 		}
 		payload["extension_notification"] = extNotif

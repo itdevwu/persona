@@ -64,11 +64,11 @@
       },
       "readonly_permission_mode": {
         "type": "string",
-        "title": "只看不改的事，运行命令要不要问你",
-        "description": "默认用计划模式。有些本地网关会在运行命令时卡在等你同意。如果启用了「Bypass 自动允许」，并确认任务在独立的工作目录里做，可以选自动放行。它会跳过权限确认，ATS 仍会要求只看不改，并检查文件有没有改动。",
+        "title": "只看不改的事使用计划模式",
+        "description": "只看不改的事始终使用计划模式，不能运行验收命令。若无法确认文件和提交保持不变，任务会失败。",
         "oneOf": [
           {"const": "plan", "title": "计划模式（默认）"},
-          {"const": "bypassPermissions", "title": "自动放行，跳过权限确认（有风险）"}
+          {"const": "bypassPermissions", "title": "旧设置（仍使用计划模式）"}
         ],
         "default": "plan"
       },

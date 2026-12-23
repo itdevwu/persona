@@ -71,7 +71,8 @@ type app struct {
 	marksMu        sync.Mutex       // the queued marks' file (marks.go)
 	rerunsMu       sync.Mutex       // the queued reruns' file (rerun_queue.go)
 	rerunsApplyMu  sync.Mutex       // one applyReruns at a time: it releases the store lock while saving
-	done           []doneWrite      // the last actions.do answers by request id (tools.go doOnce)
+	writes         map[string]*writeResult
+	done           []string         // completed actions.do request IDs in eviction order
 	ov             *overview.Holder // the periodic overview's state (overview_app.go); nil: off
 	ovRefreshMu    sync.Mutex       // protects ovRefreshValid/ovRefreshKey for immutable-snapshot dedup
 	ovRefreshValid bool
@@ -373,7 +374,7 @@ func (a *app) init(ctx context.Context, in *ext.Init, hub *ext.Hub) (map[string]
 		withConversations := convsrc.With(kbsrc.Hub{H: hub, Ext: info.ID}, convsrc.Hub{H: hub}, loc)
 		withConversations.Logf = func(f string, args ...any) { log.Printf("enkeep-memory: "+f, args...) }
 		var h hubapi.Hub = hubapi.None{}
-		if hh := hubapi.FromEnv(); hh != nil {
+		if hh := hubapi.FromInit(in); hh != nil {
 			hh.Call = hub.Call // assistant.memory is an RPC, not a route
 			h = hh
 		}

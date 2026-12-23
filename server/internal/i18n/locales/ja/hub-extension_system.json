@@ -14,5 +14,16 @@
   "value_too_long": "が長すぎます",
   "use_widget": "ウィジェットは /api/v1/extensions/{id}/-/widget/{ui} で描画します",
   "widget_unsupported": "この Persona サーバーでは拡張機能のウィジェットを描画できません：{err}",
-  "result_unsupported": "この Persona サーバーでは拡張機能の結果を描画できません：{err}"
+  "result_unsupported": "この Persona サーバーでは拡張機能の結果を描画できません：{err}",
+  "quick_denied": "このデバイスではこの操作を実行できません",
+  "quick_source": "この入口からはこの操作を開始できません",
+  "quick_request": "このクイック操作のリクエストは無効です",
+  "quick_operation": "操作 ID が無効です",
+  "quick_occurrence": "通知の参照が無効です",
+  "quick_ticket": "確認の有効期限が切れたか、リクエストと一致しません",
+  "quick_input": "この操作ではその値を使用できません",
+  "quick_fields": "このリクエストには現在のモードで許可されていない項目があります",
+  "quick_conflict": "この操作 ID は別の内容で確認済みです",
+  "quick_not_found": "この操作の確認レシートが見つかりません",
+  "quick_undeclared": "これは限定クイック操作ではありません"
 }

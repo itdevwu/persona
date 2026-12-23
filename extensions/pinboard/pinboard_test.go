@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +21,33 @@ import (
 )
 
 const testToken = "reader:synthetic-token"
+
+type failingTransport struct{ cause error }
+
+func (f failingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return nil, fmt.Errorf("%w for %s", f.cause, req.URL)
+}
+
+func TestRequestFailuresKeepPrivateQueryOutOfErrorsAndStatus(t *testing.T) {
+	for _, cause := range []error{context.DeadlineExceeded, errors.New("connection refused"), http.ErrNotSupported} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			a := newApp()
+			a.client = newClient("https://example.com", testToken)
+			a.client.http.Transport = failingTransport{cause}
+			_, err := a.connector(t.Context(), "tools.call", json.RawMessage(`{"name":"pinboard_recent","args":{"tags":"private-tag"}}`))
+			if !errors.Is(err, errUnavailable) || err.Error() != errUnavailable.Error() {
+				t.Error("connector returned an unsanitized network error")
+			}
+			if status := a.status(); status["state"] != "error" || status["error"] != errUnavailable.Error() {
+				t.Error("connector retained request details in status")
+			}
+			err = a.client.add(t.Context(), "https://example.com/private", "private-title", "private-notes", "")
+			if !errors.Is(err, errUnavailable) || err.Error() != errUnavailable.Error() {
+				t.Error("add returned an unsanitized network error")
+			}
+		})
+	}
+}
 
 type fakePinboard struct {
 	srv       *httptest.Server

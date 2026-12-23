@@ -8,7 +8,6 @@ import { StatusMark } from "../../../../ui/StatusMark";
 import {
   HOVER_CARD_SURFACE_CLASS,
   HoverCardChipVisual,
-  HoverCardDetailVisual,
   MenuRowFace,
   UsageSegmentedVisual,
   menuRowClass,
@@ -134,19 +133,22 @@ export function PreviewSidebarOverlays({
               data-testid="uil-preview-hover-details"
             >
               {hoverDetailEntries.map((entry) => (
-                <button
-                  key={entry.item.id}
-                  type="button"
-                  className="w-full rounded-chip text-left hover:bg-hover"
-                  data-ui-placement={entry.item.id}
-                  data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
-                  data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
-                  onClick={pickItem("core/navigation.sidebar-hover-card", entry.item.id)}
-                >
-                  <HoverCardDetailVisual label={t(entry.item.titleKey)} icon={entry.item.icon}>
-                    {hoverDetailSampleText(entry.item.id)}
-                  </HoverCardDetailVisual>
-                </button>
+                <div key={entry.item.id}>
+                  <dt className="sr-only">{t(entry.item.titleKey)}</dt>
+                  <dd className="min-w-0">
+                    <button
+                      type="button"
+                      className="flex w-full min-w-0 items-start gap-2 rounded-chip text-left hover:bg-hover"
+                      data-ui-placement={entry.item.id}
+                      data-ui-focused={focusedItemId === entry.item.id ? "true" : undefined}
+                      data-ui-ghost={showHidden && entry.visibility === "hidden" ? "true" : undefined}
+                      onClick={pickItem("core/navigation.sidebar-hover-card", entry.item.id)}
+                    >
+                      <Icon name={entry.item.icon} size={13} className="mt-0.5 shrink-0 text-ink-3" />
+                      <span className="min-w-0 wrap-anywhere text-ink-2">{hoverDetailSampleText(entry.item.id)}</span>
+                    </button>
+                  </dd>
+                </div>
               ))}
             </dl>
           )}

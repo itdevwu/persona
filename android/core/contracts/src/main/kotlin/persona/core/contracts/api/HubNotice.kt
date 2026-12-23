@@ -13,7 +13,7 @@ enum class HubCompat {
 
     companion object {
         /** The protocol level this client implements. */
-        const val ClientProtocol = 2
+        const val ClientProtocol = 3
         /** The lowest hub protocol this client supports (kept at 1 for N-1 hub compatibility). */
         const val MinHubProtocol = 1
         const val ClientProtocolHeader = "X-Persona-Client-Protocol"

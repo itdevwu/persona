@@ -6,13 +6,12 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
+	"github.com/nwverse/persona/server/internal/assistant/reconcile/relayrows"
 	"github.com/nwverse/persona/server/internal/assistant/relaypriority"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 )
 
 const maxSettingCASAttempts = 16
-
-var errRelayCASConflict = errors.New("conversation relay update kept conflicting")
 
 func marshalCanonicalJSON(v any) []byte { return reconcile.MarshalCanonicalJSON(v) }
 func settingJSONEqual(a, b any) bool    { return reconcile.SettingJSONEqual(a, b) }
@@ -138,6 +137,7 @@ func (s *Service) commitRelayWithLocked(ctx context.Context, savedLater map[stri
 	}
 	finish := func(cur relayState) relayState {
 		b.persisted = cloneRelayState(cur)
+		b.rows.SyncInFlight(&b.persisted)
 		if ls != nil {
 			cur.Later, cur.LaterSends = savedLater, savedLaterSends
 		}
@@ -145,6 +145,9 @@ func (s *Service) commitRelayWithLocked(ctx context.Context, savedLater map[stri
 		return cur
 	}
 	cas, ok := st.(reconcile.SettingCASStore)
+	if b.rows.Engaged() {
+		cas, ok = &b.rows, true
+	}
 	if !ok {
 		if err := st.PutSetting(ctx, relayKey, initial); err != nil {
 			s.observeStoreWriteErr(err)
@@ -154,6 +157,7 @@ func (s *Service) commitRelayWithLocked(ctx context.Context, savedLater map[stri
 	}
 	saved, newRev, err := reconcile.RunSettingCAS(ctx, cas, relayKey, maxSettingCASAttempts, b.rev, initial, s.observeStoreWriteErr, func(fresh relayState) (relayState, error) {
 		normalizeRelayStateMaps(&fresh)
+		fresh = relayrows.KeepInFlight(&b.rows, fresh, b.st, b.mergeDelta)
 		if ls != nil {
 			if len(fresh.Later) > 0 || len(fresh.LaterSends) > 0 {
 				var err error
@@ -168,10 +172,71 @@ func (s *Service) commitRelayWithLocked(ctx context.Context, savedLater map[stri
 			next.Later, next.LaterSends = nil, nil
 		}
 		return next, nil
-	}, errRelayCASConflict)
+	}, relayrows.ErrConflict)
 	if err != nil {
 		return relayState{}, err
 	}
 	b.rev = newRev
 	return finish(saved), nil
+}
+
+// flushRelayLocked writes only the named conversations' rows, releasing relays.mu over the I/O.
+// ErrNotReady means the caller still owes a whole-state save.
+func (s *Service) flushRelayLocked(ids ...string) error {
+	b := &s.relays
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.runCtx()), relayWriteTimeout)
+	defer cancel()
+	err := b.rows.Unlocked(ctx, &b.mu, &b.st, &b.persisted, &b.loaded, ids...)
+	if err != nil && !errors.Is(err, relayrows.ErrNotReady) {
+		s.observeStoreWriteErr(err)
+		s.logf("save conversation relay rows: %v", err)
+	}
+	return err
+}
+
+// saveRelayRowsLocked is saveRelayBestEffortLocked for a change confined to these conversations.
+func (s *Service) saveRelayRowsLocked(ids ...string) {
+	bound := s.boundWriterLease()
+	switch err := s.flushRelayLocked(ids...); {
+	case errors.Is(err, relayrows.ErrNotReady):
+		s.saveRelayBestEffortLocked()
+	case err != nil:
+		s.scheduleRelayRetryLocked(bound, err)
+	}
+}
+
+func (b *relayBook) mergeDelta(base, target, cur relayState) relayState {
+	return mergeRelayStateDelta(base, target, cur, b.draining)
+}
+
+// admitRelayRowsLocked queues a conversation_send and persists it without holding up other conversations.
+func (s *Service) admitRelayRowsLocked(to, from string, durable bool, apply func(*relayState)) (int, error) {
+	b, bound := &s.relays, s.boundWriterLease()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(s.runCtx()), relayWriteTimeout)
+	defer cancel()
+	staged := 0
+	err := relayrows.AdmitUnlocked(ctx, &b.rows, &b.mu, &b.st, &b.persisted, &b.loaded, to, durable,
+		cloneRelayState, func(rs *relayState) { apply(rs); staged = len(rs.Queue[to]) }, b.mergeDelta,
+		func(ctx context.Context) error {
+			_, err := s.commitRelayUpdateLocked(ctx, apply)
+			if err == nil {
+				b.retry.Clear()
+			}
+			return err
+		},
+		func(ferr error) { s.observeStoreWriteErr(ferr); s.scheduleRelayRetryLocked(bound, ferr) })
+	if err == nil {
+		if from != "" && from != to {
+			s.saveRelayRowsLocked(from) // the message is stored: the sender's wake time can follow
+		}
+		return max(staged, len(b.st.Queue[to])), nil
+	}
+	s.observeStoreWriteErr(err)
+	s.logf("save conversation relay rows: %v", err)
+	if !durable {
+		apply(&b.st)
+		s.scheduleRelayRetryLocked(bound, err)
+		return len(b.st.Queue[to]), nil
+	}
+	return 0, err
 }

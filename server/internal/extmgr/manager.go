@@ -366,8 +366,9 @@ type Manager struct {
 	// cuaSessions is what is known of the Cua Driver session labels the computer tools call under (computer_session.go).
 	cuaSessions cuaSessionBook
 
-	started chan struct{} // closed once Run started everything
-	stopped chan struct{}
+	starting atomic.Bool
+	started  chan struct{} // closed once Run started everything
+	stopped  chan struct{}
 
 	// schedules is the extension job arm/pause loop (#13402, schedules.go); created in New and started from Run.
 	schedules *scheduler

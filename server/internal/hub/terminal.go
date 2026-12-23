@@ -76,7 +76,7 @@ type termRelay struct {
 	fitFor   *client
 	fitForID string
 
-	// Done when the machine's connection ends with the relay on it (terminalsEnded): a watch still on its way to that
+	// Done when the machine's connection ends with the relay on it (terminalsEndedIf): a watch still on its way to that
 	// connection stops waiting, so it does not hold the session's call lock, and the next subscribe's watch goes to the
 	// node's new connection at once instead of after the old call's deadline (#6327). Nil in tests that make a relay
 	// by hand.
@@ -791,12 +791,16 @@ func (c *client) sendTerm(v any) {
 	c.queue(b)
 }
 
-// terminalsEnded ends every terminal stream of the machine, saying why: its connection is gone (connectionEnded). A
+// terminalsEndedIf ends the terminal streams of the machine while the departing connection is still current. A
 // watch still on its way went with that connection; it stops waiting for it, so the next subscribe's watch goes to the
 // node's new connection now, not after the old call's deadline (#6327).
-func (h *Hub) terminalsEnded(machineID, why string) {
+func (h *Hub) terminalsEndedIf(machineID, why string, current func() bool) {
 	t := &h.terms
 	t.mu.Lock()
+	if !current() {
+		t.mu.Unlock()
+		return
+	}
 	var ids []string
 	var relays []*termRelay
 	for k, r := range t.relays {

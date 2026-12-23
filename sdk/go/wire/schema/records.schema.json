@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "records.schema.json",
+  "title": "Extension structured record storage",
+  "description": "Installation-scoped collections of bounded structured records. Collection names are exact grants, never SQL, paths or client-selected partitions. Revisions and sequences are canonical nonnegative decimal strings; zero expected revision requires absence. All operations in one commit are atomic. Base64 fields use standard encoding and decoded byte limits. See docs/extensions/extensions.md (Structured records).",
+  "x-side": "plugin",
+  "x-methods": {
+    "storage.records.get": {
+      "from": "program",
+      "params": "RecordsGetParams",
+      "result": "RecordsGetResult"
+    },
+    "storage.records.scan": {
+      "from": "program",
+      "params": "RecordsScanParams",
+      "result": "RecordsScanResult"
+    },
+    "storage.records.commit": {
+      "from": "program",
+      "params": "RecordsCommitParams",
+      "result": "RecordsCommitResult"
+    }
+  },
+  "$defs": {
+    "RecordSequence": {
+      "type": "string",
+      "maxLength": 20,
+      "pattern": "^(0|[1-9][0-9]{0,18})$",
+      "description": "A nonnegative int64 storage sequence or revision in canonical decimal form."
+    },
+    "RecordCollectionName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9._-]*$"
+    },
+    "RecordKeyName": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 192
+    },
+    "RecordSortKey": {
+      "type": "string",
+      "maxLength": 344,
+      "description": "Standard base64 for at most 256 decoded bytes; the manager orders decoded bytes."
+    },
+    "RecordData": {
+      "type": "string",
+      "maxLength": 131072,
+      "description": "Standard base64 for at most 96 KiB decoded bytes."
+    },
+    "Record": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {"$ref": "#/$defs/RecordKeyName"},
+        "revision": {"$ref": "#/$defs/RecordSequence"},
+        "seq": {"$ref": "#/$defs/RecordSequence"},
+        "sort_key_b64": {"$ref": "#/$defs/RecordSortKey"},
+        "data_b64": {"$ref": "#/$defs/RecordData"}
+      },
+      "required": ["key", "revision", "seq", "sort_key_b64", "data_b64"]
+    },
+    "RecordLookup": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "key": {"$ref": "#/$defs/RecordKeyName"},
+        "found": {"type": "boolean"},
+        "record": {"$ref": "#/$defs/Record"}
+      },
+      "required": ["key", "found"]
+    },
+    "RecordsGetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection": {"$ref": "#/$defs/RecordCollectionName"},
+        "keys": {"type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": true, "items": {"$ref": "#/$defs/RecordKeyName"}}
+      },
+      "required": ["collection", "keys"]
+    },
+    "RecordsGetResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "high_seq": {"$ref": "#/$defs/RecordSequence"},
+        "results": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/RecordLookup"}},
+        "consumed": {"type": "integer", "minimum": 0, "maximum": 128}
+      },
+      "required": ["high_seq", "results", "consumed"]
+    },
+    "RecordsScanParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection": {"$ref": "#/$defs/RecordCollectionName"},
+        "order": {"type": "string", "enum": ["sort_asc", "sort_desc", "seq_asc"]},
+        "lower_b64": {"$ref": "#/$defs/RecordSortKey"},
+        "upper_b64": {"$ref": "#/$defs/RecordSortKey"},
+        "after_seq": {"$ref": "#/$defs/RecordSequence"},
+        "cursor": {"type": "string", "maxLength": 2048},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 256}
+      },
+      "required": ["collection", "order", "limit"]
+    },
+    "RecordsScanResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "high_seq": {"$ref": "#/$defs/RecordSequence"},
+        "records": {"type": "array", "maxItems": 256, "items": {"$ref": "#/$defs/Record"}},
+        "next_cursor": {"type": "string", "maxLength": 2048},
+        "has_more": {"type": "boolean"}
+      },
+      "required": ["high_seq", "records", "has_more"]
+    },
+    "RecordGuard": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection": {"$ref": "#/$defs/RecordCollectionName"},
+        "expected_high_seq": {"$ref": "#/$defs/RecordSequence"}
+      },
+      "required": ["collection", "expected_high_seq"]
+    },
+    "RecordOperation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "op": {"type": "string", "enum": ["check", "put", "remove"]},
+        "collection": {"$ref": "#/$defs/RecordCollectionName"},
+        "key": {"$ref": "#/$defs/RecordKeyName"},
+        "expected_revision": {"$ref": "#/$defs/RecordSequence"},
+        "sort_key_b64": {"$ref": "#/$defs/RecordSortKey", "x-go-pointer": true},
+        "data_b64": {"$ref": "#/$defs/RecordData", "x-go-pointer": true}
+      },
+      "required": ["op", "collection", "key", "expected_revision"],
+      "description": "check validates only expected_revision; put requires sort_key_b64 and data_b64; remove requires an existing matching revision. Unconditional writes are not supported."
+    },
+    "RecordsCommitParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "minLength": 1, "maxLength": 80},
+        "fingerprint": {"type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$"},
+        "part_index": {"type": "integer", "minimum": 0, "maximum": 1023},
+        "part_count": {"type": "integer", "minimum": 1, "maximum": 1024},
+        "op_count": {"type": "integer", "minimum": 1, "maximum": 32768},
+        "total_bytes": {"type": "integer", "minimum": 1, "maximum": 67108864, "x-go-type": "int64"},
+        "guards": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/RecordGuard"}},
+        "ops": {"type": "array", "minItems": 1, "maxItems": 128, "items": {"$ref": "#/$defs/RecordOperation"}}
+      },
+      "required": ["request_id", "fingerprint", "part_index", "part_count", "op_count", "total_bytes", "guards", "ops"]
+    },
+    "RecordCommitHead": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collection": {"$ref": "#/$defs/RecordCollectionName"},
+        "first_seq": {"$ref": "#/$defs/RecordSequence"},
+        "high_seq": {"$ref": "#/$defs/RecordSequence"},
+        "changed": {"type": "integer", "minimum": 0, "maximum": 32768}
+      },
+      "required": ["collection", "high_seq", "changed"]
+    },
+    "RecordsCommitResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "request_id": {"type": "string", "maxLength": 80},
+        "state": {"type": "string", "enum": ["staging", "committed"]},
+        "next_part": {"type": "integer", "minimum": 0, "maximum": 1024},
+        "heads": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/RecordCommitHead"}}
+      },
+      "required": ["request_id", "state", "next_part"]
+    }
+  }
+}

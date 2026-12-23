@@ -57,7 +57,11 @@ func (s *MemoryStore) CreateTell(ctx context.Context, tell Tell) (Tell, bool, er
 	defer s.mu.Unlock()
 	key := tellIdempotencyKey(tell.InstallationID, tell.ClientID)
 	if id, ok := s.byClient[key]; ok {
-		return s.tells[id], false, nil
+		existing := s.tells[id]
+		if existing.Text != tell.Text || existing.Source != tell.Source {
+			return Tell{}, false, ErrConflict
+		}
+		return existing, false, nil
 	}
 	if _, exists := s.tells[tell.ID]; exists {
 		return Tell{}, false, ErrConflict
@@ -76,6 +80,21 @@ func (s *MemoryStore) GetTell(ctx context.Context, id string) (Tell, bool, error
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	tell, ok := s.tells[id]
+	return tell, ok, nil
+}
+
+// GetTellByClient returns the operation behind a stable client id inside one installation.
+func (s *MemoryStore) GetTellByClient(ctx context.Context, installationID, clientID string) (Tell, bool, error) {
+	if err := contextErr(ctx); err != nil {
+		return Tell{}, false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	id, ok := s.byClient[tellIdempotencyKey(installationID, clientID)]
+	if !ok {
+		return Tell{}, false, nil
+	}
 	tell, ok := s.tells[id]
 	return tell, ok, nil
 }

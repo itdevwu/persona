@@ -72,6 +72,18 @@ func (f *fixtureStore) Insert(_ context.Context, scope Scope, capture Capture) (
 	return cloneCapture(capture), true, nil
 }
 
+func (f *fixtureStore) GetByOperation(_ context.Context, scope Scope, operation OperationID) (Capture, bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	key := keyOf(scope)
+	id, ok := f.operations[key][operation]
+	if !ok {
+		return Capture{}, false, nil
+	}
+	row, ok := f.records[key][id]
+	return cloneCapture(row), ok, nil
+}
+
 func (f *fixtureStore) List(_ context.Context, scope Scope, filter Filter) ([]Capture, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

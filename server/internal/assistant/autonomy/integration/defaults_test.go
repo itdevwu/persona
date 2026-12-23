@@ -9,10 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
-	"github.com/nwverse/persona/server/internal/assistant/models/fallback"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/proto"
 )
 
 var allPolicies = []string{"", settings.OrchestrationGuided, settings.LegacyOrchestrationModelLed, settings.OrchestrationAutonomous, "unknown_future_value"}
@@ -110,51 +108,6 @@ func TestRelayHopsAndSnapshotBudgetByTier(t *testing.T) {
 	}
 	if got := autonomy.SnapshotBudget(settings.OrchestrationAutonomous, 12000); got != 12000 {
 		t.Fatalf("autonomous budget with base 12000 = %d", got)
-	}
-}
-
-func TestLimitFallbacksByTier(t *testing.T) {
-	for _, policy := range allPolicies {
-		auto := isAutonomous(policy)
-		if got := autonomy.LimitFallbacksAuto(policy, false, nil); got != auto {
-			t.Errorf("%q unset auto = %v, want %v", policy, got, auto)
-		}
-		if got := autonomy.LimitFallbacksOn(policy, false, nil); got != auto {
-			t.Errorf("%q unset on = %v, want %v", policy, got, auto)
-		}
-		// Blanks are not a choice: they read as unset.
-		if got := autonomy.LimitFallbacksAuto(policy, false, []string{" ", ""}); got != auto {
-			t.Errorf("%q blank list auto = %v, want %v", policy, got, auto)
-		}
-		// The owner turned it off with []: never forced on.
-		if autonomy.LimitFallbacksAuto(policy, true, nil) || autonomy.LimitFallbacksOn(policy, true, nil) {
-			t.Errorf("%q: an explicit [] was turned back on", policy)
-		}
-		// A list the owner named is theirs in every tier.
-		if autonomy.LimitFallbacksAuto(policy, false, []string{"backup"}) || !autonomy.LimitFallbacksOn(policy, false, []string{"backup"}) {
-			t.Errorf("%q: a named list did not win", policy)
-		}
-	}
-}
-
-func TestLimitFallbackOrder(t *testing.T) {
-	ls := []proto.Launcher{{Name: "claude"}, {Name: " "}, {Name: "codex"}, {Name: proto.ExternalLauncherName("adapter", "tool")},
-		{Name: "codex"}, {Name: "glm"}, {Name: "kimi"}}
-	if got, want := fallback.LimitFallbackOrder(ls, "claude", 8), []string{"codex", "glm", "kimi"}; !slices.Equal(got, want) {
-		t.Fatalf("order = %v, want %v", got, want)
-	}
-	if got, want := fallback.LimitFallbackOrder(ls, "glm", 2), []string{"claude", "codex"}; !slices.Equal(got, want) {
-		t.Fatalf("capped order = %v, want %v", got, want)
-	}
-	if got := fallback.LimitFallbackOrder([]proto.Launcher{{Name: "claude"}}, "claude", 8); len(got) != 0 {
-		t.Fatalf("no other launcher: %v", got)
-	}
-	// A non-positive cap yields an empty result while still excluding the current launcher.
-	if got := fallback.LimitFallbackOrder(ls, "claude", 0); len(got) != 0 {
-		t.Fatalf("zero limit = %v, want empty", got)
-	}
-	if got := fallback.LimitFallbackOrder(ls, "claude", -1); len(got) != 0 {
-		t.Fatalf("negative limit = %v, want empty", got)
 	}
 }
 

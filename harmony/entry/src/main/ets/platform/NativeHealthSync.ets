@@ -42,6 +42,8 @@ export interface HealthSnapshotBacking {
   get: (key: string) => Promise<string>;
   put: (key: string, value: string) => Promise<void>;
   remove: (key: string) => Promise<void>;
+  /** Explicit old-account cleanup: validates the key/epoch but not the retired live scope. */
+  removeForCleanup?: (key: string) => Promise<void>;
 }
 
 interface DailyRefresh {
@@ -322,9 +324,12 @@ class NativeHealthSyncController {
     }
   }
 
-  private async removeBacking(backing: HealthSnapshotBacking | undefined, key: string): Promise<void> {
+  private async removeBacking(backing: HealthSnapshotBacking | undefined, key: string, retiredScope: boolean = false): Promise<void> {
     if (backing) {
-      try { await backing.remove(key); } catch (_) { }
+      try {
+        if (retiredScope && backing.removeForCleanup) await backing.removeForCleanup(key);
+        else await backing.remove(key);
+      } catch (_) { }
     }
   }
 
@@ -505,11 +510,12 @@ class NativeHealthSyncController {
   async removeWatchedSampleSnapshot(
     backing: HealthSnapshotBacking | undefined,
     typeName: string,
-    scope: string = 'default'
+    scope: string = 'default',
+    retiredScope: boolean = false
   ): Promise<void> {
     const normScope = normalizeScope(scope);
     await this.runSerializedForScope<void>(normScope, async (): Promise<void> => {
-      await this.removeBacking(backing, watchedSampleKeyFor(normScope, typeName));
+      await this.removeBacking(backing, watchedSampleKeyFor(normScope, typeName), retiredScope);
     });
   }
 

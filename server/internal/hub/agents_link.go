@@ -301,12 +301,12 @@ func (e *startRefused) Error() string { return e.msg }
 // applyResumeLauncher adds "New agent"'s launcher and model to p, a message that resumes sid on m (the manager's
 // agents.resume_params: asked with no params, what it answers goes over p's). Without the manager nothing is added:
 // the send that follows goes through it too and is answered 503 assistant_offline.
-func (h *Hub) applyResumeLauncher(ctx context.Context, m *Machine, sid string, p map[string]any) {
+func (h *Hub) applyResumeLauncher(ctx context.Context, owner string, m *Machine, sid string, p map[string]any) {
 	var res struct {
 		Params map[string]any `json:"params"`
 	}
 	err := errBusOffline
-	if owner := h.sessionOwner(m.cfg.ID, sid); h.waitManagerOf(ctx, owner) {
+	if h.waitManagerOf(ctx, owner) {
 		err = h.asstOf(owner).call(ctx, assistantwire.MethodAgentResumeParams, assistantwire.AgentResumeParams{MachineID: m.cfg.ID,
 			SessionID: sid, Params: map[string]any{}}, &res)
 	}

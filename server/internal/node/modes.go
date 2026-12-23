@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"strings"
+	"time"
+
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -12,9 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/runtimeextras"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
-	"os"
-	"strings"
-	"time"
 )
 
 const effortAuto = modelpool.EffortAuto
@@ -337,9 +338,9 @@ func (n *Node) modesOf(id string) (mode, effort string) {
 	a := n.agents[id]
 	n.mu.Unlock()
 	if a.Agent == "claude" && a.PaneID != "" {
-		_, confirmed := n.switches().terminalEfforts(id)
-		if confirmed.pane == a.PaneID {
-			return n.currentModesWithEffort(id, m, confirmed.value, confirmed.at)
+		confirmed, at := n.switches().EffortSnapshot(id, a.PaneID)
+		if !at.IsZero() {
+			return n.currentModesWithEffort(id, m, confirmed, at)
 		}
 		return n.currentModes(id, m)
 	}
@@ -366,6 +367,137 @@ func (n *Node) updateModesWithInput(ctx context.Context, id, mode, effort string
 
 type updateDeps struct{ n *Node }
 
+func (d updateDeps) EditAgent(ctx context.Context, id string) string {
+	st, _ := d.n.state.get(id)
+	return d.n.assistantConversationAgent(ctx, id, st)
+}
+
+func (d updateDeps) ReportModeRestart(id, mode, outcome, reason string) {
+	d.n.reportModeRestart(id, mode, outcome, reason)
+}
+
+func (d updateDeps) EditConversationModes(ctx context.Context, id, mode, effort string) (string, error) {
+	return d.n.assistantExec().EditConversationModes(ctx, d, id, mode, effort)
+}
+
+func (n *Node) flushConversationEdit(ctx context.Context, id string) error {
+	return n.assistantExec().FlushConversationEdit(ctx, updateDeps{n}, id)
+}
+
+func (n *Node) settleConversationEdit(p *assistantProc) {
+	if err := n.assistantExec().SettleConversationEdit(updateDeps{n}, p.id, func() { n.settleSoon(p) }); err != nil {
+		n.logf("assistant %s: deferred settings refused: %v", short(p.id), err)
+	}
+}
+
+func (n *Node) conversationEditBlocked(id string, p *assistantProc) bool {
+	if n.segmentHasInteraction(id) {
+		return true
+	}
+	n.mu.Lock()
+	blocked := n.hookFlights.active(id) || n.recoveryReg().Lookup(id) != nil
+	n.mu.Unlock()
+	if blocked || p == nil {
+		return blocked
+	}
+	p.mu.Lock()
+	blocked = p.workingLocked() || p.releaseCompaction || len(p.controls) > 0
+	p.mu.Unlock()
+	return blocked || p.agent == "claude" && n.hasRunningSubagent(id)
+}
+
+// Called with Writes held. Never put a future mode into AppMode: approval,
+// source authority and write-boundary checks read it during the current turn.
+func (d updateDeps) ApplyConversationEdit(ctx context.Context, id, mode, effort string) (string, error) {
+	n := d.n
+	st, _ := n.state.get(id)
+	if st.SegmentRetired || st.IsSubagent || st.Guest != nil || st.GuestKind != "" || st.RuntimeAssistant || st.Origin == originInbox || st.DispatchReadonly && mode != "" || n.assistantOrigin(id) == originInbox {
+		return "", refusal(proto.CodeModesUnsupported, i18n.T(i18n.From(ctx), "rpc-errors.session_modes_unavailable"), map[string]any{"delivered": "none"})
+	}
+	if err := n.validAssistantSessionModes(ctx, id, mode, effort); err != nil {
+		return "", err
+	}
+	n.mu.Lock()
+	p := n.processes.Session(id)
+	n.mu.Unlock()
+	if p != nil {
+		if err := checkFixedAssistantEffort(p.fixedEffort, effort); err != nil {
+			return "", err
+		}
+		p.settingsMu.Lock()
+		defer p.settingsMu.Unlock()
+	}
+	// checkCodexAssistantPick may write live thread settings. Only its pure
+	// admission checks are safe before the current turn and asks have ended.
+	codex := n.conversationAgent(id) == "codex"
+	if codex && p != nil && p.cx != nil {
+		p.mu.Lock()
+		execution := p.model
+		p.mu.Unlock()
+		if err := p.cx.checkModelEffort(execution.Model, effort); err != nil {
+			return "", err
+		}
+		if mode != "" && (p.guest || p.origin == originInbox || mode == proto.ModeBypass && codexModeIsReadOnly(st.AppMode) || (execution.IsMain || st.IsMain) && n.codexBoundaryApplies(ctx, p.writeLaunchPolicy)) {
+			return "", codexPermissionUnavailable(ctx)
+		}
+	}
+	return n.assistantExec().ApplyAtBoundary(ctx, conversationRuntime{d, p}, id, mode, effort, codex)
+}
+
+// conversationRuntime pins the process selected under the settings lock.
+// A replacement cannot inherit a control request sent to the previous process.
+type conversationRuntime struct {
+	updateDeps
+	proc *assistantProc
+}
+
+func (r conversationRuntime) EditBlocked(id string) bool {
+	r.n.mu.Lock()
+	same := r.proc == r.n.processes.Session(id)
+	r.n.mu.Unlock()
+	return !same || r.n.conversationEditBlocked(id, r.proc)
+}
+
+func (r conversationRuntime) RetryEdit() {
+	if r.proc != nil && r.proc.alive() {
+		r.n.settleSoon(r.proc)
+	}
+}
+
+func (r conversationRuntime) ApplyCodexPick(ctx context.Context, id, mode, effort string) error {
+	return r.n.checkCodexAssistantPick(ctx, id, mode, effort)
+}
+
+func (r conversationRuntime) LiveAgent() string {
+	if r.proc == nil || !r.proc.alive() {
+		return ""
+	}
+	return r.proc.agent
+}
+
+func (r conversationRuntime) EditNeedsRestart(mode, effort string) bool {
+	p := r.proc
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.needsRestartForLocked(mode) || p.effortNeedsRestartLocked(effort)
+}
+
+func (r conversationRuntime) ApplyLive(ctx context.Context, mode, effort string) error {
+	return r.n.setAssistantModes(ctx, r.proc, mode, effort, true)
+}
+
+func (r conversationRuntime) StopIdle(id string) bool {
+	if !r.n.stopIdleAssistant(id, r.proc) {
+		return false
+	}
+	r.n.forgetCacheWarm(id)
+	return true
+}
+
+func (r conversationRuntime) RecordEffort(effort string) {
+	r.n.setProcModelEffort(r.proc, effort, false)
+}
+
 func (d updateDeps) AwaitStateLoaded(ctx context.Context) error { return d.n.awaitStateLoaded(ctx) }
 func (d updateDeps) GuestInfo(id string) modelpool.GuestInfo {
 	g, room, kind, tools, cwd := d.n.guestSessionInfo(id, "")
@@ -384,20 +516,18 @@ func (d updateDeps) GuestToolsRefusal(kind string, tools []string, isRoom bool) 
 func (d updateDeps) IsAssistantSession(id string) bool { return d.n.isAssistantSession(id) }
 func (d updateDeps) SwitchingRefusal(id string) error  { return d.n.switchingRefusal(id) }
 func (d updateDeps) TryCodexEffort(ctx context.Context, id, mode, effort string) (bool, bool, error) {
-	c, t, ok := d.n.codexEffortThread(id)
+	if d.n.isAssistantSession(id) {
+		if err := d.n.checkCodexAssistantPick(ctx, id, mode, effort); err != nil {
+			return true, false, err
+		}
+		return false, false, nil
+	}
+	c, t, ok := d.n.codexEffortThreadCtx(ctx, id)
 	if !ok {
 		return false, false, nil
 	}
-	if mode != "" {
-		return true, false, refusal(proto.CodeModesUnsupported, "Codex 的会话在手机上只能改思考强度和模型，权限模式要在电脑上改", map[string]any{"delivered": "none"})
-	}
-	if effort == "" {
-		return true, false, nil
-	}
-	if err := d.n.setCodexEffort(ctx, id, c, t, effort); err != nil {
-		return true, false, err
-	}
-	return true, true, nil
+	wait, err := d.n.setCodexSettings(ctx, id, c, t, "", mode, effort)
+	return true, err == nil && !wait, err
 }
 func (d updateDeps) ValidAssistantSessionModes(ctx context.Context, id, mode, effort string) error {
 	return d.n.validAssistantSessionModes(ctx, id, mode, effort)
@@ -508,7 +638,7 @@ func (d updateDeps) PreservePlanThen(id, prevMode, newMode string) {
 }
 func (d updateDeps) FollowResumeMode(id, mode string) { d.n.followClaudeResumeMode(id, mode, true) }
 func (d updateDeps) QueuedModelInputReady(ctx context.Context, id, pane string, queued any) error {
-	_, err := d.n.queuedModelInputReady(ctx, id, pane, queued.(*queuedModel))
+	_, err := d.n.terminalEdits().InputReady(ctx, id, pane, queued.(*queuedModel))
 	return err
 }
 func (d updateDeps) OutsideStatus(id string) (string, bool) {
@@ -516,7 +646,7 @@ func (d updateDeps) OutsideStatus(id string) (string, bool) {
 	return c.Status, ok
 }
 func (d updateDeps) SetTerminalEffort(ctx context.Context, id, pane, effort string, pending *bool, queued bool) error {
-	return d.n.setTerminalEffort(ctx, id, pane, effort, pending, queued)
+	return d.n.terminalEdits().SetTerminalEffort(ctx, id, pane, effort, pending, queued)
 }
 func (d updateDeps) Belongs(id string) (any, string) {
 	h, label, _ := d.n.runtimes.belongs(id)
@@ -999,4 +1129,19 @@ func (n *Node) recordAssistantMode(p *assistantProc, field, value string, explic
 		n.noteModes(p.id, "", value)
 		n.persistModesWithModelEffort(p.id, p.cwd, "", value, false)
 	}
+}
+
+func (n *Node) terminalAwaitingInput(id string) bool {
+	return n.waitsForInput(id) || n.hasPendingInteraction(id)
+}
+
+func (d modesPaneDriver) AwaitingInput(pane string) bool {
+	d.n.mu.Lock()
+	id := d.n.panes[pane]
+	d.n.mu.Unlock()
+	return id != "" && d.n.terminalAwaitingInput(id)
+}
+
+func (d updateDeps) DeferTerminalMode(ctx context.Context, id, pane, mode string, cancelled bool) (string, error) {
+	return d.n.terminalEdits().DeferTerminalMode(ctx, id, pane, mode, cancelled)
 }

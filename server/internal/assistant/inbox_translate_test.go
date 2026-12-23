@@ -45,11 +45,7 @@ func (h *inboxHub) translateModelAs(t *testing.T, name string) string {
 	c.Model = name
 	h.in.models[models.PurposeTranslate] = ai.New(c)
 	h.in.mu.Unlock()
-	fp, err := h.Service.inboxtranslate().Fingerprint(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	return fp
+	return mustFingerprint(t, h)
 }
 
 func TestNewMailIsTranslatedBeforeItIsOpened(t *testing.T) {
@@ -58,11 +54,9 @@ func TestNewMailIsTranslatedBeforeItIsOpened(t *testing.T) {
 	fp1, _ := h.Service.inboxtranslate().Fingerprint(ctx)
 	h.translateNow(ctx)
 	tr := en.Translations["zh-Hans"]
-	if tr == nil || tr.Subject != "设计评审能改期吗？" || tr.Of != "7" || tr.ModelFingerprint != fp1 {
-		t.Fatalf("not translated: %+v", tr)
-	}
-	if zh.Translations != nil || translated() != 1 {
-		t.Fatalf("Chinese mail translated into Chinese (%d asked)", translated())
+	if tr == nil || tr.Subject != "设计评审能改期吗？" || tr.Of != "7" || tr.ModelFingerprint != fp1 ||
+		zh.Translations != nil || translated() != 1 {
+		t.Fatalf("English translation %+v, Chinese translations %+v (%d asked)", tr, zh.Translations, translated())
 	}
 	// The list carries subject and preview, not the body.
 	h.Service.inbox.mu.Lock()
@@ -87,20 +81,21 @@ func TestNewMailIsTranslatedBeforeItIsOpened(t *testing.T) {
 	}
 	// Translated already: the next pass asks nothing; another model: translated again.
 	h.translateNow(ctx)
-	if translated() != 2 {
-		t.Fatalf("translated again: %d", translated())
-	}
+	sameModelCalls := translated()
 	h.translateModelAs(t, "m3")
 	h.translateNow(ctx)
-	if translated() != 3 {
-		t.Fatalf("not translated for the new model: %d", translated())
+	if sameModelCalls != 2 || translated() != 3 {
+		t.Fatalf("translation calls with unchanged and new models = %d, %d; want 2, 3", sameModelCalls, translated())
 	}
-	// No device wants it: nothing to do.
+	// No device wants it, or translation is off: nothing to do, and with it off nothing is asked.
 	h.setConfig(func(c *assistantwire.InboxConfig) { c.Translate = nil })
-	en.Translations = nil
+	h.translateModelAs(t, "m4")
 	h.translateNow(ctx)
-	if translated() != 3 {
-		t.Fatal("translated with no target")
+	_, err := h.Service.updateSettings(ctx, func(v *Settings) error { v.InboxTranslateEnabled = new(false); return nil })
+	mustDo(t, err)
+	h.translateNow(ctx)
+	if translated() != 3 || h.in.translateReads != 4 {
+		t.Fatalf("translated %d mails, read the languages %d times; want 3 and once for each of the 4 passes before", translated(), h.in.translateReads)
 	}
 }
 
@@ -245,7 +240,6 @@ func TestInboxTranslationRechecksVersionAndVisibility(t *testing.T) {
 		{"closed", false, false, func(h *inboxHub, en *InboxItem) { replace(h, en, func(it *InboxItem) { it.DoneAt = new(time.Time) }) }}, {"deleted", false, false, func(h *inboxHub, en *InboxItem) { forget(h, en, false) }},
 		{"exclude before model", true, false, exclude}, {"exclude before commit", false, false, exclude},
 		{"forgotten during visibility read", true, false, func(h *inboxHub, en *InboxItem) {
-			h.Service.inboxConfig(context.Background()) // cache the pass's target read; the next is visibility's fresh read
 			h.in.configHook = func() { forget(h, en, true) }
 		}}, {"configuration before model", true, true, config}, {"configuration before commit", false, true, config},
 	}

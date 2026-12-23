@@ -115,8 +115,51 @@ func TestTodoAttachOutcomeIsVisibleAfterQueueReload(t *testing.T) {
 	}
 }
 
+func TestReadonlyLegacyAcceptanceCannotRun(t *testing.T) {
+	r := newRigWithTodoServer(t, nil)
+	task := r.enqueue(EnqueueInput{})
+	r.q.mu.Lock()
+	r.q.tasks[task.ID].Acceptance = &AcceptanceSpec{Command: "touch marker"}
+	r.q.mu.Unlock()
+	r.tick()
+	if got := r.task(task.ID); got.State != StateFailed || len(r.hub.created) != 0 || slices.Contains(r.nodes.calls, "ats.accept") {
+		t.Fatalf("legacy task reached execution: state=%s, calls=%v", got.State, r.nodes.calls)
+	}
+}
+
+func TestReadonlyReleaseNeedsCleanInspectionAndMatchingHead(t *testing.T) {
+	for _, scenario := range []string{"inspection unavailable", "missing head", "changed head"} {
+		t.Run(scenario, func(t *testing.T) {
+			r := newRigWithTodoServer(t, nil)
+			zero := 0
+			task := r.enqueue(EnqueueInput{MaxRetries: &zero})
+			r.tick()
+			r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
+				if method != "ats.release" {
+					return r.nodes.Call(ctx, machine, method, params, out)
+				}
+				if scenario == "inspection unavailable" {
+					return errors.New("node unavailable")
+				}
+				res := out.(*releaseResult)
+				res.Dirty = boolPtr(false)
+				if scenario == "changed head" {
+					res.HeadSHA = "unexpected"
+				}
+				return nil
+			})
+			r.hub.turnEnds("session-1", "u1", "Checked everything.")
+			r.tick()
+			r.tick()
+			if got := r.task(task.ID); got.State != StateFailed || got.Verdict == VerdictPass {
+				t.Fatalf("unverified workspace was accepted: %s/%s", got.State, got.Verdict)
+			}
+		})
+	}
+}
+
 func TestReadonlyWithoutAcceptanceStillReportsAndKeepsSourceChanges(t *testing.T) {
-	for _, stage := range []string{"untracked", "modified", "committed", "tool configuration"} {
+	for _, stage := range []string{"untracked", "modified", "committed", "tool configuration", "ignored"} {
 		t.Run(stage, func(t *testing.T) {
 			r := newRig(t)
 			task := r.enqueue(EnqueueInput{Title: "Inspect source"})
@@ -126,6 +169,11 @@ func TestReadonlyWithoutAcceptanceStillReportsAndKeepsSourceChanges(t *testing.T
 			runGit(t, wt, "config", "status.showUntrackedFiles", "no")
 			name := "README.md"
 			switch stage {
+			case "ignored":
+				name = "ignored.txt"
+				if err := os.WriteFile(filepath.Join(r.repo, ".git", "info", "exclude"), []byte(name+"\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
 			case "untracked":
 				name = "new-source.go"
 			case "tool configuration":
@@ -145,6 +193,9 @@ func TestReadonlyWithoutAcceptanceStillReportsAndKeepsSourceChanges(t *testing.T
 			r.tick()
 			r.tick()
 			got := r.task(task.ID)
+			if got.State != StateFailed || got.Verdict != VerdictFail || got.FailureReason != "readonly_dirty" {
+				t.Errorf("unauthorized edit accepted: %s/%s %q", got.State, got.Verdict, got.FailureReason)
+			}
 			if len(got.Reports) != 1 || got.Reports[0].Dirty == nil || !*got.Reports[0].Dirty || !slices.Contains(artifactKinds(got), "worktree") {
 				t.Fatalf("missing dirty worktree evidence: %+v", got.Reports)
 			}
@@ -513,7 +564,7 @@ func TestReadonlyPermissionModeReachesSessionCreation(t *testing.T) {
 	}{
 		{"empty setting", "", PermissionReadonly, "auto", "plan"},
 		{"explicit plan", "plan", PermissionReadonly, "auto", "plan"},
-		{"explicit bypass", "bypassPermissions", PermissionReadonly, "auto", "bypassPermissions"},
+		{"legacy bypass cannot grant writes", "bypassPermissions", PermissionReadonly, "auto", "plan"},
 		{"invalid setting", "bypassPermissions ", PermissionReadonly, "auto", "plan"},
 		{"write mode stays independent", "bypassPermissions", PermissionDefault, "auto", "auto"},
 		{"default write mode stays independent", "bypassPermissions", PermissionDefault, "", "acceptEdits"},
@@ -537,6 +588,17 @@ func TestReadonlyPermissionModeReachesSessionCreation(t *testing.T) {
 			req := r.hub.created[0]
 			if req.PermissionMode != tc.wantMode {
 				t.Fatalf("permission mode = %q, want %q", req.PermissionMode, tc.wantMode)
+			}
+			body, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var wire map[string]any
+			if err := json.Unmarshal(body, &wire); err != nil {
+				t.Fatal(err)
+			}
+			if tc.profile == PermissionReadonly && wire["capability"] != PermissionReadonly || tc.profile == PermissionDefault && wire["capability"] != nil {
+				t.Fatalf("unexpected session capability for %s: %v", tc.profile, wire["capability"])
 			}
 			if tc.profile == PermissionReadonly {
 				if !strings.Contains(req.Prompt, "do not change, create or delete files") || !strings.Contains(req.Prompt, "ExitPlanMode") {
@@ -677,7 +739,7 @@ func TestDispatcherGuardsAcceptanceForCloseout(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newRig(t)
-			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionReadonly, AcceptanceCommand: "true"})
+			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
 			r.tick()
 			r.hub.turnEnds("session-1", "u1", tc.reply)
 			r.tick()
@@ -751,7 +813,7 @@ func TestDispatcherGuardsAcceptanceForSeparateCloseoutItem(t *testing.T) {
 			}))
 			t.Cleanup(srv.Close)
 			r.d.api = &hubWithTurnItems{r.hub, newHubClient(srv.URL, "test-token")}
-			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionReadonly, AcceptanceCommand: "true"})
+			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
 			r.tick()
 			r.hub.turnEnds("session-1", "u1", "")
 			r.tick()
@@ -1068,7 +1130,7 @@ func TestDispatcherHonorsTrailingCloseoutAfterRecoveredHookError(t *testing.T) {
 		{"kind":"text","role":"assistant","text":"<closeout status=\"not_done\">\nmissing: Check the rollback path\n</closeout>"}
 	]}`, "")}
 	zero := 0
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "true", MaxRetries: &zero})
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true", MaxRetries: &zero})
 	r.tick()
 	r.hub.turnEnds("session-1", "u1", "")
 	r.tick()
@@ -1152,7 +1214,7 @@ func TestDispatcherKeepsLegitimateQuestionAboutHookFailure(t *testing.T) {
 func TestFailedAcceptanceIsRetriedAsANewAttemptThenFails(t *testing.T) {
 	r := newRig(t)
 	one := 1
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "echo broken >&2; exit 3", MaxRetries: &one})
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "echo broken >&2; exit 3", MaxRetries: &one})
 
 	for attempt := 1; attempt <= 2; attempt++ {
 		r.tick()
@@ -1199,7 +1261,7 @@ func TestFailedAcceptanceIsRetriedAsANewAttemptThenFails(t *testing.T) {
 func TestRetryKeepsTheSuccessfulSessionAttached(t *testing.T) {
 	r := newRig(t)
 	one := 1
-	task := r.enqueue(EnqueueInput{MaxRetries: &one, AcceptanceCommand: "true"})
+	task := r.enqueue(EnqueueInput{MaxRetries: &one, PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
 	r.tick()
 	r.hub.set("session-1", func(s *hubSession) { s.StartError = "agent failed to start" })
 	r.tick()
@@ -1292,7 +1354,7 @@ func TestRepositoryOutsideTheAllowlistFailsWithoutRetry(t *testing.T) {
 
 func TestRestartPicksTheAttemptUpWhereItWas(t *testing.T) {
 	r := newRig(t)
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "true"})
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
 	r.tick()
 
 	// Simulate a queue written before agent_type existed: the active attempt has no engine fields either.
@@ -1604,7 +1666,7 @@ func TestDispatcherOfflineWaitsWithoutEligibleAlternate(t *testing.T) {
 
 func TestDispatcherOfflineRecoveryKeepsCloseoutWaiting(t *testing.T) {
 	r := newRigWithTodoServer(t, nil)
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "true"})
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true"})
 	r.tick()
 	r.hub.turnEnds("session-1", "blocked", "<closeout status=\"blocked\">\nmissing: Repository access\n</closeout>")
 	r.tick()
@@ -1655,7 +1717,7 @@ func TestDispatcherOfflineDuringAcceptance(t *testing.T) {
 			r.cfg.Machines = append(r.cfg.Machines, alternate)
 			r.hub.machines = append(r.hub.machines, hubMachine{ID: alternate, Online: true})
 			zero := 0
-			task := r.enqueue(EnqueueInput{AcceptanceCommand: "true", MaxRetries: &zero})
+			task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "true", MaxRetries: &zero})
 			result := acceptResult{TaskID: task.ID, Attempt: 1, ExitCode: 0}
 			r.d.nodes = nodeCallFunc(func(ctx context.Context, machine, method string, params, out any) error {
 				if method == "ats.accept" || method == "ats.accept_status" {
@@ -2934,13 +2996,12 @@ func TestReadonlyTaskAutoDeclinesExitPlanMode(t *testing.T) {
 	})
 }
 
-func TestReadonlyEmptyReplyFailsInsteadOfPassingAcceptance(t *testing.T) {
+func TestReadonlyEmptyReplyFailsUntilSubstantiveReply(t *testing.T) {
 	r := newRig(t)
 	one := 1
 	task := r.enqueue(EnqueueInput{
 		Title:             "Readonly empty reply guard",
 		PermissionProfile: PermissionReadonly,
-		AcceptanceCommand: "true",
 		MaxRetries:        &one,
 	})
 	r.tick()
@@ -2961,18 +3022,16 @@ func TestReadonlyEmptyReplyFailsInsteadOfPassingAcceptance(t *testing.T) {
 	r.hub.turnEnds("session-2", "u1", "Substantive review completed.\n<closeout>done</closeout>")
 	r.tick()
 	r.tick()
-	r.waitAccepted(task.ID, 2)
-	r.tick()
 
 	got = r.task(task.ID)
-	if got.State != StateSucceeded || got.Verdict != VerdictPass {
-		t.Fatalf("expected retry with substantive reply to pass, got %s %s", got.State, got.Verdict)
+	if got.State != StateSucceeded || got.Verdict != VerdictUnverified {
+		t.Fatalf("expected retry to finish without acceptance, got %s %s", got.State, got.Verdict)
 	}
 }
 
 func TestEmptyCloseoutOnlyReplyRejected(t *testing.T) {
 	for _, tc := range []struct{ name, permission, command string }{
-		{"readonly with acceptance", PermissionReadonly, "true"},
+		{"readonly without acceptance", PermissionReadonly, ""},
 		{"writable without acceptance", PermissionDefault, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3020,7 +3079,6 @@ func TestReadonlyDirtyFailsVerification(t *testing.T) {
 	task := r.enqueue(EnqueueInput{
 		Title:             "Readonly dirty worktree guard",
 		PermissionProfile: PermissionReadonly,
-		AcceptanceCommand: "true",
 		MaxRetries:        &one,
 	})
 	r.tick()
@@ -3030,8 +3088,6 @@ func TestReadonlyDirtyFailsVerification(t *testing.T) {
 	}
 	r.hub.turnEnds("session-1", "u1", "Checked everything.")
 	r.tick()
-	r.tick()
-	r.waitAccepted(task.ID, 1)
 	r.tick()
 
 	got := r.task(task.ID)

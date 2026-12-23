@@ -438,7 +438,7 @@ func sessionLocation(s *SessionRecord) string {
 
 // resumeCommand is how the user continues a restored session in its tool; "" for a tool without a known command.
 func resumeCommand(harness, sessionID string) string {
-	if sessionID == "" {
+	if !validEntryID.MatchString(sessionID) {
 		return ""
 	}
 	switch harness {

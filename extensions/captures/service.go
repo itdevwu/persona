@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -34,6 +35,9 @@ type Service struct {
 	newID      func() (CaptureID, error)
 	poll       time.Duration
 	wake       chan struct{}
+
+	quickKnown     atomic.Bool
+	quickSupported atomic.Bool
 }
 
 // Option customizes the clock, IDs or classifier in tests and the future manager adapter.
@@ -144,6 +148,17 @@ func (s *Service) Create(ctx context.Context, in CreateInput) (Receipt, error) {
 		s.Kick()
 	}
 	return Receipt{ID: stored.ID, Status: stored.Status, Duplicate: !created}, nil
+}
+
+// Operation returns one committed capture by its client operation id for the trusted scope.
+func (s *Service) Operation(ctx context.Context, operation OperationID) (Capture, bool, error) {
+	if !s.Available() {
+		return Capture{}, false, ErrStoreUnavailable
+	}
+	if !clientOperationIDPattern.MatchString(string(operation)) {
+		return Capture{}, false, invalidCapture("client_operation_id")
+	}
+	return s.store.GetByOperation(ctx, s.scope, operation)
 }
 
 // Kick wakes the classification loop without waiting for it. It is safe to call after a commit and never blocks the

@@ -758,6 +758,15 @@ var managerCatalog = sync.OnceValue(func() map[string]assistantwire.Setting {
 				"sent their new tool list",
 			Value: "true or false",
 		},
+		"assistant.code_mode": {
+			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_code_mode"),
+			About: "off (the default): no code_exec aggregation tool is advertised. on: the owner assistant conversation " +
+				"exposes a local code_exec tool that runs a short script against the session's read-only tools in a sandbox " +
+				"(concurrent reads, in-script filtering and aggregation); write tools are never batched and stay on the " +
+				"existing approval path. Only an owner, non-guest conversation on the full tool set gets it; restricted " +
+				"tool sets and guests do not. Applies from the next tool discovery.",
+			Value: "true or false",
+		},
 		"assistant.tool_folding_sensitive": {
 			Title: i18n.T(i18n.Default, "assistant-settings_tool.title_tool_folding_sensitive"),
 			About: "exclude (the default): high-sensitivity tools (privileged execution, credential stores, network operations, " +
@@ -1439,6 +1448,7 @@ var CardTitleKeys = map[string]string{
 	PromptDirectKey:                                 "title_prompt_direct",
 	"assistant.load_all_tools":                      "title_load_all_tools",
 	"assistant.tool_folding":                        "title_tool_folding",
+	"assistant.code_mode":                           "title_code_mode",
 	"assistant.tool_folding_sensitive":              "title_tool_folding_sensitive",
 	"assistant.meeting_transcription_default":       "title_meeting_transcription_default",
 	"assistant.meeting_attendance_default":          "title_meeting_attendance_default",

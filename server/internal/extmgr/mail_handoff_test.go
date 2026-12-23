@@ -195,6 +195,14 @@ func TestMailStandardHandoffPostgres(t *testing.T) {
 	if builtin == nil || !reg.CanHandoffBuiltin(id) || !builtin.Record.Enabled || builtin.Problem != "" {
 		t.Fatal("missing enabled builtin")
 	}
+	// The legacy mail account belongs to a real predecessor installation. Create that row before the
+	// verified handoff; a pure fresh memory-only slot has no persisted owner and cannot inherit it.
+	if err := reg.SetEnabled(ctx, id, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetEnabled(ctx, id, true, "test"); err != nil {
+		t.Fatal(err)
+	}
 	var subID, attachment string
 	cursor := `{"acc1":3,"previous":19,"previous#v":7}`
 	check := func(source, version string) {

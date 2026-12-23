@@ -3,6 +3,7 @@ package node
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -273,6 +274,22 @@ func TestLauncherEnvEffort(t *testing.T) {
 	}
 	if !foundPin {
 		t.Fatalf("p-pinned missing CLAUDE_CODE_EFFORT_LEVEL=xhigh in env: %v", e3["env"])
+	}
+}
+
+func TestManagedClaudeLaunchKeepsPromptFile(t *testing.T) {
+	path := `C:\Users\First Last\.persona\task-instructions\prompt.txt`
+	if runtime.GOOS == "windows" {
+		if _, err := interactiveShell(); err != nil {
+			t.Skip(err)
+		}
+	}
+	resp := launcherEnvResponse{Args: []string{"--append-system-prompt", "launcher prompt"}, Effort: "high"}
+	caller := []string{"-p", "--append-system-prompt-file", path}
+	got, err := resp.claudeArgs(caller, t.TempDir(), func(msg string) { t.Log(msg) })
+	want := append([]string{"claude", "--append-system-prompt", "launcher prompt", "--effort", "high"}, caller...)
+	if err != nil || len(got) < len(want) || !slices.Equal(got[:len(want)], want) {
+		t.Fatalf("managed launch = %q, %v, want prefix %q", got, err, want)
 	}
 }
 

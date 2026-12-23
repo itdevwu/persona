@@ -800,7 +800,7 @@ func opEnv(env []string, goos string, uid int, exists func(string) bool) []strin
 		case "OP_SERVICE_ACCOUNT_TOKEN", "OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SESSION", "OP_FORMAT":
 			continue
 		}
-		if strings.HasPrefix(k, "OP_SESSION_") {
+		if strings.HasPrefix(k, "OP_SESSION_") || strings.HasPrefix(k, "PERSONA_") || strings.HasPrefix(k, "JARVIS_") {
 			continue
 		}
 		have[k] = true

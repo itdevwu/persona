@@ -2,27 +2,10 @@ package assistant
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 )
-
-func TestOwnConfigReadsWithTheSupervisionBatchBound(t *testing.T) {
-	file := filepath.Join(t.TempDir(), "manager.json")
-	for _, minutes := range []int{maxSupervisionBatchMinutes, maxSupervisionBatchMinutes + 1} {
-		if err := os.WriteFile(file, []byte(fmt.Sprintf(`{"assistant":{"supervision_batch_minutes":%d}}`, minutes)), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		_, err := ownconfig.Read(file, maxSupervisionBatchMinutes)
-		_, gateErr := ownconfig.ReadCommandGatePolicy(file, maxSupervisionBatchMinutes)
-		if want := minutes <= maxSupervisionBatchMinutes; (err == nil) != want || (gateErr == nil) != want {
-			t.Fatalf("supervision_batch_minutes %d: %v, %v", minutes, err, gateErr)
-		}
-	}
-}
 
 // A manager.json that stops reading while the manager runs keeps the sections it last read: the next hello does not
 // fall back to the bare defaults. And a manager does not start with one whose hello sections do not fit.

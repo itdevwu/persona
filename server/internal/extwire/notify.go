@@ -79,6 +79,21 @@ type NotifyRequest struct {
 }
 
 var notifyCategoryIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`) })
+var notifyShortcutPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`) })
+var notifyQuickOccurrencePattern = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^[A-Za-z0-9._:-]{8,192}$`)
+})
+
+// HasQuickActions reports whether any button targets a restricted shortcut instead of ui.action.
+func HasQuickActions(actions []wire.NotifyAction) bool {
+	for i := range actions {
+		if actions[i].Quick != nil {
+			return true
+		}
+	}
+	return false
+}
+
 var occurrencePattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-zA-Z0-9._:+-]{1,192}$`) })
 
 const (
@@ -150,6 +165,8 @@ func (r *NotifyRequest) Validate() error {
 		return errors.New("actions cannot have more than 3 buttons")
 	}
 	seen := make(map[string]bool, len(r.Actions))
+	quickActions := 0
+	quickOccurrences := 0
 	for i := range r.Actions {
 		a := &r.Actions[i]
 		a.ID, a.Title = strings.TrimSpace(a.ID), strings.TrimSpace(a.Title)
@@ -176,6 +193,32 @@ func (r *NotifyRequest) Validate() error {
 		}
 		if a.Input != nil && utf8.RuneCountInString(a.Input.Placeholder) > notifyActionInputPlaceholderMost {
 			return errors.New("action input placeholder is too long")
+		}
+		if a.Quick == nil {
+			continue
+		}
+		quickActions++
+		if a.Input != nil {
+			return errors.New("a quick action cannot use the legacy text input")
+		}
+		if !notifyShortcutPattern().MatchString(a.Quick.Shortcut) {
+			return errors.New("quick action shortcut is not a shortcut id")
+		}
+		if a.Quick.OccurrenceRef != "" && !notifyQuickOccurrencePattern().MatchString(a.Quick.OccurrenceRef) {
+			return errors.New("quick action occurrence reference is invalid")
+		}
+		if a.Quick.OccurrenceRef != "" {
+			quickOccurrences++
+		}
+	}
+	if quickOccurrences > 0 && r.OccurrenceKey == "" {
+		return errors.New("quick action occurrences need a notification occurrence key")
+	}
+	if quickActions > 0 {
+		// A quick button never falls through to ui.action. Keeping the alert free of a legacy page/state also makes
+		// older clients fail closed instead of running the old button behavior without the new authorization.
+		if quickActions != len(r.Actions) || r.UI != "" || r.State != "" || r.Destination != nil {
+			return errors.New("quick actions are notification-only and cannot be mixed with ui.action or a destination")
 		}
 	}
 	if r.Destination != nil {

@@ -89,10 +89,7 @@ export function OverviewScene({
                 >
                   <Icon name={entry.item.icon} size={isArrange ? 14 : 13} />
                   {isArrange ? (
-                    <OverviewArrangeLabel
-                      title={t(entry.item.titleKey)}
-                      subtitle={t("home.arrange_guide")}
-                    />
+                    <OverviewArrangeLabel title={t(entry.item.titleKey)} />
                   ) : (
                     <span>{t(entry.item.titleKey)}</span>
                   )}

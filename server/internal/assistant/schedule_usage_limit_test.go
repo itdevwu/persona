@@ -56,19 +56,6 @@ func TestUsageLimitScheduledRunThatResumesByItselfIsNotRetried(t *testing.T) {
 	}
 }
 
-// Without a stand-in, the retry goes a minute or so after the reset, and from now when the reset is already past.
-func TestLimitRetryWait(t *testing.T) {
-	h := newStorelessService(t, newFakeHub())
-	now := time.Now()
-	for _, reset := range []time.Time{now.Add(2 * time.Hour), now.Add(-time.Hour)} {
-		d := h.schedule().LimitRetryWait(reset, now)
-		from := max(reset.Sub(now), 0)
-		if d < from+limitContinueAfter || d >= from+limitContinueAfter+limitContinueSpread {
-			t.Errorf("reset %v from now: waits %v", reset.Sub(now), d)
-		}
-	}
-}
-
 // The wait for the reset is long: a conversation that went on meanwhile (the user said "go on" after the reset) is not
 // retried, so what the run does is not done twice.
 func TestUsageLimitScheduledRunThatWentOnIsNotRetried(t *testing.T) {

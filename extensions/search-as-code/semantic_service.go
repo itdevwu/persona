@@ -28,6 +28,19 @@ const vecRefreshEvery = 5 * time.Minute
 
 func newVecService() *vecService { return &vecService{refreshEveryLocal: 2 * time.Minute} }
 
+// Detach any in-flight refresh before removing indexes. A refresh that finishes
+// later must not write the previous sources back to the same file.
+func (v *vecService) detachIndex() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if idx := v.idx; idx != nil {
+		idx.saveMu.Lock()
+		idx.path = ""
+		idx.saveMu.Unlock()
+		v.idx = nil
+	}
+}
+
 // configure applies the settings; a change of embedder opens that embedder's index (each has its own file).
 func (v *vecService) configure(dir, mode, url, model string) {
 	v.mu.Lock()
@@ -128,7 +141,9 @@ func (v *vecService) refresh(ctx context.Context, st *State, f *fleet) error {
 		v.beforeLastRefresh()
 	}
 	v.mu.Lock()
-	v.lastRefresh = time.Now()
+	if v.idx == idx {
+		v.lastRefresh = time.Now()
+	}
 	v.mu.Unlock()
 	return err
 }

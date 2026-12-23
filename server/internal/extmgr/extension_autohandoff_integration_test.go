@@ -19,7 +19,9 @@ import (
 // standard fixture built-in registered with the automatic handoff policy.
 // marketHub already started the manager against an empty standard set; the
 // helper replaces the registry with one carrying the fixture and starts its
-// runtime. When persist is false Load is skipped (memory-only registration).
+// runtime. Load always runs. With persist true (the default) the helper makes
+// the first owner switch so the fixture has a real finalized row; false keeps
+// the fresh memory-only slot.
 func autoHandoffHub(t *testing.T, auto bool, persist ...bool) (*Manager, string, *extension.Registry, *extensionStore) {
 	t.Helper()
 	h, phone, _ := marketHub(t)
@@ -44,12 +46,20 @@ func autoHandoffHub(t *testing.T, auto bool, persist ...bool) (*Manager, string,
 	if err := h.addStandardBuiltin(reg, desc); err != nil {
 		t.Fatal(err)
 	}
+	ctx := t.Context()
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if len(persist) == 0 || persist[0] {
-		if err := reg.Load(t.Context()); err != nil {
+		// A fresh standard built-in writes no default row; an owner switch is the first valid modification.
+		if err := reg.SetEnabled(ctx, standardID, false, "test"); err != nil {
+			t.Fatal(err)
+		}
+		if err := reg.SetEnabled(ctx, standardID, true, "test"); err != nil {
 			t.Fatal(err)
 		}
 	}
-	h.startExtensions(t.Context())
+	h.startExtensions(ctx)
 	return h, phone, reg, storeBase
 }
 

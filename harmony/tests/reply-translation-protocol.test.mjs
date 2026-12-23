@@ -444,7 +444,7 @@ test('Settings › Translation payload stays isolated to { translate } across al
 });
 
 test('#21232 HubTransport hello constants, HubCompat evaluation, and ClientModel hello compat banner state work accurately', () => {
-  assert.equal(CLIENT_PROTOCOL, 2);
+  assert.equal(CLIENT_PROTOCOL, 3);
   assert.equal(MIN_HUB_PROTOCOL, 1);
   const transportSrc = readEts('platform/HubTransport.ets');
   assert.match(transportSrc, /identity\['client_protocol'\]\s*=\s*CLIENT_PROTOCOL/);
@@ -457,6 +457,9 @@ test('#21232 HubTransport hello constants, HubCompat evaluation, and ClientModel
   assert.equal(evaluateHubCompat({ protocol: 1, min_app_build: 120 }, 100), 'appTooOld');
   assert.equal(evaluateHubCompat({ protocol: 1, min_app_build: 120 }, 0), 'appTooOld');
   assert.equal(evaluateHubCompat({ protocol: 2, min_app_build: 100 }, 100), 'ok');
+  // Protocol 3 is admitted by a Hub floor of 3; floor 4 rejects this client.
+  assert.equal(evaluateHubCompat({ protocol: 3, min_client_protocol: 3, min_app_build: 0 }, 100), 'ok');
+  assert.equal(evaluateHubCompat({ protocol: 3, min_client_protocol: 4, min_app_build: 0 }, 100), 'appTooOld');
 
   globalThis.rtpAppBuild = 100;
   const model = createClient();

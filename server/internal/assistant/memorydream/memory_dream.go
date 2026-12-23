@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols"
 	"github.com/nwverse/persona/server/internal/assistant/memorycontrols/provenance"
 	"github.com/nwverse/persona/server/internal/assistant/memoryquality"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
@@ -575,12 +576,18 @@ func (c *Component) memoryDreamOutcome(ctx context.Context, run Run) (memoryDrea
 	return result, reason, applyErr
 }
 
-// Routes registers the memory dreaming's review routes: the runs' status and undo, and the proposals' list, approval
-// and rejection.
-func (c *Component) Routes() {
-	memorycontrols.Serve(c.host)
-	memoryquality.Serve(c.host.Handle)
-	Serve(c.host.Handle, requestrole.Full, c.writeMemoryDreamStatus, func(ctx context.Context, id string) (assistantwire.MemoryDreamUndo, error) {
+// Routes registers the memory dreaming's review routes on its Host.
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the review routes through r. Production supplies the kernel-backed route port; component tests
+// supply their fake Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	memorycontrols.Serve(struct {
+		platform.Base
+		platform.Routes
+	}{c.host, r})
+	memoryquality.Serve(r.Handle)
+	Serve(r.Handle, requestrole.Full, c.writeMemoryDreamStatus, func(ctx context.Context, id string) (assistantwire.MemoryDreamUndo, error) {
 		if c.host.Hello(ctx).Assistant.Standby {
 			return "", ErrUnavailable
 		}
@@ -593,7 +600,7 @@ func (c *Component) Routes() {
 		return c.finishMemoryDreamUndo(ctx, entry)
 	})
 	ServeProposals(
-		c.host.Handle,
+		r.Handle,
 		requestrole.Full,
 		func(ctx context.Context) (assistantwire.MemoryDreamProposalsResponse, error) {
 			return c.listMemoryDreamProposals(ctx)

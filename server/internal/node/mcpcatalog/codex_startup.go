@@ -101,8 +101,9 @@ func (s *CodexStartup) StartTurn(ctx context.Context, thread string, call Caller
 		if logf != nil {
 			logf("%s", u.Event("codex", space))
 		}
-		// Nothing was sent, so the Hub may offer the message again.
-		data, _ := json.Marshal(map[string]any{"delivered": deliveredNone, "reason": u.reason, "missing": u.missing})
+		// Nothing was sent, so the Hub may offer the message again when the failure is transient.
+		retryable := u.reason == "startup_timeout" || u.reason == "startup_failed"
+		data, _ := json.Marshal(map[string]any{"delivered": deliveredNone, "retryable": retryable, "reason": u.reason, "missing": u.missing})
 		return time.Time{}, &rpc.Error{Code: "persona_tools_" + u.reason, Data: data,
 			Message: i18n.T(i18n.From(ctx), "node-codex-assistant.persona_tools_unavailable", i18n.Args{"reason": u.Error()})}
 	}

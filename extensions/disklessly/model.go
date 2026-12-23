@@ -167,6 +167,8 @@ type ScanItem struct {
 	// RealPath is Path with symlinks resolved on the target machine (cold-session items), the form
 	// the disklessly CLI reports transcript paths in.
 	RealPath string `json:"real_path,omitempty"`
+	// CacheID binds cleanup to the owner, device and inode seen by the probe.
+	CacheID string `json:"cache_id,omitempty"`
 }
 
 // AgentToolSessions holds hot/cold session counts and bytes for one coding agent tool.

@@ -162,6 +162,7 @@
   "sidebar_derived_nav_title": "サイドバーで会話と作業を分ける",
   "sidebar_derived_nav_hint": "メインチャットを上部に固定し、サイドバーを「チャット」「タスク」「ローカル」の3タブに分けて派生ポップオーバーや戻るリンクを表示します。新規レイアウトでは3タブが既定となり、既存のレイアウトはそのまま保持されます。",
   "sidebar_derived_nav_scope": "すべてのデバイスの、現在選択中のアシスタントに適用されます。",
+  "sidebar_derived_nav_layout": "サイドバーのレイアウトは「インターフェイスのレイアウト」で変更できます。",
   "sidebar_derived_nav_activation": "サイドバー、ToDoの詳細、開いているチャットにすぐ反映されます。",
   "sidebar_derived_nav_rollback": "オフにするか画面レイアウトで「標準」「コンパクト」を選ぶと従来の1列サイドバーに戻ります。会話や ToDo、セッションは変更されません。",
   "sidebar_derived_nav_saved": "保存しました。接続中のブラウザーにすぐ反映されます。",

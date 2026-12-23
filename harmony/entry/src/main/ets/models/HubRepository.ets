@@ -23,7 +23,7 @@ import {
   legacyPathForTaskPath,
   mayRetryLegacyPrefix,
   PERSONAL_ITEMS_PREFIX,
-  readAllCursorPages,
+  readCompleteCursorPages,
   taskRowToWide,
   type RouteAbsenceEvidence
 } from './TaskRouteCompat';
@@ -43,7 +43,12 @@ function personalItemRowWide(item: Record<string, Object>, manager: string): Rec
   }
   if (!Wire.text(out, 'manager')) out['manager'] = manager;
   if (!Wire.text(out, 'item_type')) out['item_type'] = 'personal';
-  if (!Wire.text(out, 'status')) out['status'] = Wire.bool(out, 'done_at') ? 'done' : 'open';
+  let status = Wire.text(out, 'status').trim().toLowerCase();
+  if (status !== 'done' && status !== 'cancelled' && status !== 'archived') {
+    if (Wire.text(out, 'done_at').trim() || Wire.bool(out, 'done_at')) status = 'done';
+    else if (Date.parse(Wire.text(out, 'someday_until')) > Date.now()) status = 'someday';
+  }
+  out['status'] = status || 'open';
   return out;
 }
 
@@ -502,7 +507,7 @@ export class HubRepository {
    * list; a Core failure still throws so callers keep their error path.
    */
   async todos(): Promise<ResourceRow[]> {
-    const tasksRead = await readAllCursorPages('/api/v1/tasks', (path: string): Promise<Record<string, Object>> =>
+    const tasksRead = await readCompleteCursorPages('/api/v1/tasks', (path: string): Promise<Record<string, Object>> =>
       this.call(path));
     const coreEnvelopeIsTasks = tasksRead.pages.length > 0 && Wire.has(tasksRead.pages[0], 'tasks');
     const coreRows = tasksRead.rows.map((row: Record<string, Object>): Record<string, Object> =>
@@ -524,7 +529,7 @@ export class HubRepository {
     for (const row of coreRows) putIfAbsent(row, false);
     if (this.personalModuleProbe?.() === true) {
       try {
-        const personalRead = await readAllCursorPages(PERSONAL_ITEMS_PREFIX, (path: string): Promise<Record<string, Object>> =>
+        const personalRead = await readCompleteCursorPages(PERSONAL_ITEMS_PREFIX, (path: string): Promise<Record<string, Object>> =>
           this.call(path));
         const firstPersonal = personalRead.pages[0];
         if (firstPersonal && Wire.has(firstPersonal, 'items')) {

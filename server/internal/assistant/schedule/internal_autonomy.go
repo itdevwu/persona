@@ -45,7 +45,7 @@ func (c *Component) purelyInternalSchedule(ctx context.Context, t Task) bool {
 	if t.PromptSelections {
 		return false
 	}
-	if t.ExecutionMachineID != "" && t.MachineID != "" && t.ExecutionMachineID != t.MachineID {
+	if t.ExecutionMachineID != "" && t.ExecutionMachineID != t.MachineID {
 		return false // a second computer is not this conversation's own ground
 	}
 	if !c.launcherFreeOrLocal(ctx, t.Launcher) {

@@ -156,7 +156,7 @@ func tokFixture(t *testing.T) (a *atsApp, mainID, postBody string) {
 	for i := range 22 {
 		tick(time.Minute)
 		id := mustEnqueue(t, q, EnqueueInput{Title: fmt.Sprintf("整理第 %d 批日志告警并给出 root cause", i+1), Prompt: tokPrompt(100 + i),
-			Repo: "~/code/app", AcceptanceCommand: "make check", Priority: []string{"p1", "p2", "p2", "p3"}[i%4],
+			Repo: "~/code/app", Priority: []string{"p1", "p2", "p2", "p3"}[i%4],
 			Labels: map[string]string{PersonaTodoLabel: fmt.Sprintf("todo_%06x", 0xa1b2c3+i)}, Now: clock}).ID
 		switch states[i%len(states)] {
 		case StateSucceeded:
@@ -189,10 +189,10 @@ func tokFixture(t *testing.T) (a *atsApp, mainID, postBody string) {
 	}
 	_ = q.markDecisionWritten(mainID, BuildDecisionRef(mainID, 3, StateSucceeded, VerdictPass))
 	run(post(2, "给 /login 加 Playwright 回归用例", PermissionDefault, "npx playwright test login"), 2)
-	post(4, "复查 auth 模块其他 nil 解引用", PermissionReadonly, "go vet ./internal/auth/...")
+	post(4, "复查 auth 模块其他 nil 解引用", PermissionReadonly, "")
 
 	tick(time.Minute)
-	postBody = fmt.Sprintf(`{"todo_id":%q,"title":"调查 /login 偶发 502","prompt":%q,"repo":"~/code/app","acceptance":"make check","priority":"p1","difficulty":"medium"}`, todo, tokPrompt(3))
+	postBody = fmt.Sprintf(`{"todo_id":%q,"title":"调查 /login 偶发 502","prompt":%q,"repo":"~/code/app","permission_profile":"default","acceptance":"make check","priority":"p1","difficulty":"medium"}`, todo, tokPrompt(3))
 	return a, mainID, postBody
 }
 

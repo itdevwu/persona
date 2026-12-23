@@ -15,6 +15,15 @@ import (
 	"github.com/nwverse/persona/server/internal/rpc"
 )
 
+// ConversationContentEvent reports whether kind changes conversation content for deletion gating.
+func ConversationContentEvent(kind string) bool {
+	switch kind {
+	case string(assistantwire.FeedItemChanged), string(assistantwire.ConversationTopicsChanged), "assistant_view", "assistant_view_action", "assistant_view_block":
+		return true
+	}
+	return false
+}
+
 // DRQuarantineReader reads the singleton manager_dr_quarantine row.
 type DRQuarantineReader interface {
 	GetManagerDRQuarantine(ctx context.Context) (db.DRQuarantine, error)

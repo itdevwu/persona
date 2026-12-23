@@ -2,12 +2,17 @@ package clientop
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/db"
+	"github.com/nwverse/persona/server/internal/devicewire"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 )
 
 var reservedSendFields = []string{
@@ -151,4 +156,65 @@ func ensureDeliveredUnknown(body []byte) []byte {
 		return body
 	}
 	return []byte(`{"code":"delivery_unknown","delivered":"unknown","error":"delivery outcome unknown"}` + "\n")
+}
+
+// WithoutControls drops what acts on a terminal rather than being read: line breaks and tabs stay.
+func WithoutControls(s string) string {
+	return strings.Map(func(c rune) rune {
+		if unicode.IsControl(c) && c != '\n' && c != '\t' {
+			return -1
+		}
+		return c
+	}, s)
+}
+
+func SendReturnedQueued(out json.RawMessage) bool {
+	if len(out) == 0 {
+		return false
+	}
+	var flag struct {
+		Queued bool `json:"queued"`
+	}
+	return json.Unmarshal(out, &flag) == nil && flag.Queued
+}
+
+// ResumesWithoutLauncher: a message to this session resumes it (it is not running) and nothing on its machine says
+// which launcher it ran with (started outside Persona, no launcher matches its base URL and model). The node would
+// fall back to plain claude, which may not be signed in there (node/sendsafe.go resumeLauncher).
+func ResumesWithoutLauncher(s proto.Session) bool {
+	return s.Status == proto.StatusOffline && s.Launcher == "" && !s.Assistant && s.SourceKind == "" &&
+		(s.Agent == "" || s.Agent == "claude")
+}
+
+// KeepableMessage is the app's message as it came, for keepUndelivered: what a later send runs SendParams on again.
+func KeepableMessage(p map[string]any) map[string]any {
+	out := map[string]any{}
+	for _, k := range []string{"text", "images", "launcher", "model", "effort", "client_msg_id"} {
+		if v, ok := p[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// LaterBody is the answer to a message its manager keeps to send later; kept is nil for a retry answered from the
+// send record (the row's undelivered list says the rest).
+func LaterBody(kept *proto.UndeliveredMessage) (int, []byte) {
+	out := map[string]any{"delivered": db.SendStateLater}
+	if kept != nil {
+		out["undelivered"] = kept
+	}
+	b, _ := json.Marshal(out)
+	return http.StatusAccepted, append(b, '\n')
+}
+
+// HeldBody is the answer to a message the machine's manager holds (devicewire.CodeHeld): LaterBody with the held
+// message as its row shows it.
+func HeldBody(err error) (int, []byte) {
+	var held devicewire.HeldAnswer
+	var re *rpc.Error
+	if errors.As(err, &re) {
+		_ = json.Unmarshal(re.Data, &held)
+	}
+	return LaterBody(held.Undelivered)
 }

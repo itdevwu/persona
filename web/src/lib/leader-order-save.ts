@@ -4,15 +4,12 @@
 import { t } from "../i18n";
 import { toast } from "../ui/atoms";
 import { api, errorText } from "./api";
+import { sameManager, shownManager, stampedHeaders } from "./manager-choice";
 import { PINNED_ORDER_EVENT, pinnedOrderKey } from "./sidebar-directions";
 import { getState, patchAssistant, refreshAssistant } from "./store";
 import type { AssistantInfo } from "./types";
 
-let writes: Promise<unknown> = Promise.resolve();
-let pending = 0;
-let latest = 0;
-let confirmed: string[] | undefined;
-let confirmedManager: string | undefined;
+const queues = new Map<string, { tail: Promise<void>; confirmed?: string[] }>();
 
 const same = (a: readonly string[] | undefined, b: readonly string[]) =>
   !!a && a.length === b.length && a.every((id, i) => id === b[i]);
@@ -82,41 +79,40 @@ export function savePinnedOrder(manager: string | undefined, order: readonly str
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PINNED_ORDER_EVENT));
 }
 
-export async function saveLeaderOrder(order: string[]): Promise<void> {
+export async function saveLeaderOrder(visibleOrder: string[], origin?: string): Promise<void> {
   const assistant = getState().assistant;
-  const manager = assistant?.manager;
-  if (pending === 0 || confirmedManager !== manager) {
-    confirmed = assistant?.leaders;
-    confirmedManager = manager;
-  }
-  const seq = ++latest;
-  pending++;
+  const manager = origin ?? assistant?.manager ?? shownManager();
+  if (!assistant || !manager || !sameManager(assistant.manager, manager)) return;
+  const order = mergeHiddenLeaders(visibleOrder, assistant.leaders);
+  const queue = queues.get(manager) ?? { tail: Promise.resolve(), confirmed: assistant.leaders };
+  queues.set(manager, queue);
   patchAssistant({ leaders: order });
   // Keep rapid drags in invocation order. An older response must not overwrite a newer optimistic move.
-  const write = writes.then(async () => {
+  const write = queue.tail.then(async () => {
     try {
-      const answer = await api<AssistantInfo>("/assistant", { method: "PUT", json: { leader_order: order } });
+      const answer = await api<AssistantInfo>("/assistant", { method: "PUT", headers: stampedHeaders(manager), json: { leader_order: order } });
       // Calibrate with the server's authoritative leaders (handles older hubs and concurrent pin/unpin changes).
       const saved = answer.leaders ?? [];
-      if (confirmedManager === manager) confirmed = saved;
+      queue.confirmed = saved;
       const cur = getState().assistant;
-      if (seq === latest && cur?.manager === manager && same(cur?.leaders, order)) {
+      if (queue.tail === tail && cur && sameManager(cur.manager, manager) && same(cur.leaders, order)) {
         patchAssistant({ leaders: saved });
       }
     } catch (error) {
       const cur = getState().assistant;
-      if (seq === latest && cur?.manager === manager) {
-        if (same(cur?.leaders, order)) {
-          patchAssistant({ leaders: confirmedManager === manager ? confirmed : undefined });
+      if (queue.tail === tail && cur && sameManager(cur.manager, manager)) {
+        if (same(cur.leaders, order)) {
+          patchAssistant({ leaders: queue.confirmed });
           await refreshAssistant().catch(() => {});
         }
         toast(t("conversation-order.leader_order_save_failed", { error: errorText(error) }), "error");
       }
       throw error;
     } finally {
-      pending--;
+      if (queue.tail === tail) queues.delete(manager);
     }
   });
-  writes = write.catch(() => {});
+  const tail = write.catch(() => {});
+  queue.tail = tail;
   return write;
 }

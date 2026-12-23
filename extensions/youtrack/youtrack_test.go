@@ -116,7 +116,7 @@ func TestManifest(t *testing.T) {
 	if len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || m.Contributes.Connectors[0].ConfirmAlways[0] != "youtrack_create_issue" {
 		t.Fatal("create must be confirmed")
 	}
-	if !slices.Equal(m.Permissions.Network, []string{}) {
+	if !slices.Equal(m.Permissions.Network, []string{"config:instance_url"}) {
 		t.Fatal(m.Permissions.Network)
 	}
 }

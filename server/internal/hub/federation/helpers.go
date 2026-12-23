@@ -40,6 +40,13 @@ func itoa(n int) string { return strconv.Itoa(n) }
 
 func isPlainEndpoint(e string) bool { return strings.HasPrefix(e, "http://") }
 
+// A loopback-only listener cannot accept the connections its LAN advertisement would invite.
+func loopbackOnly(listen string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
+	ip, _ := netip.ParseAddr(host)
+	return err == nil && (strings.EqualFold(host, "localhost") || ip.Unmap().IsLoopback())
+}
+
 func nonNilSlice[T any](s []T) []T {
 	if s == nil {
 		return []T{}

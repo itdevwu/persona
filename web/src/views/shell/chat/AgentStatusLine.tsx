@@ -172,9 +172,9 @@ function LegacyAgentStatusLine({ session, showSource, assistant, items, onCompac
     "core/composer.context-meter": contextNode,
     "core/composer.permission-mode": leading,
     "core/composer.model": trailing,
-    [COMPOSER_VOICE_CALL]: hasAction && setBottomActionEl ? (
+    [COMPOSER_VOICE_CALL]: hasAction && setBottomActionEl && (
       <span ref={setBottomActionEl} className="inline-flex items-center" />
-    ) : null,
+    ),
   };
   if (entry) return controls[entry.id];
   const visible = entries.filter(({ id }) => controls[id]);

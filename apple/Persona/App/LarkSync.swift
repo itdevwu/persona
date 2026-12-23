@@ -129,6 +129,9 @@ final class LarkSync {
     /// group's reply previews, `displayStale`).
     func displayChanged() {
         StateCache.removeAll(prefix: "lark-chat-")
+        // Older writes may still be queued behind the immediate purge.
+        CacheWrites.enqueue { StateCache.removeAll(prefix: "lark-chat-") }
+        saver.cancel()
         fetched = [:]
         StateCache.save(Self.stateName, fetched)
         NotificationCenter.default.post(name: Self.displayStale, object: nil)

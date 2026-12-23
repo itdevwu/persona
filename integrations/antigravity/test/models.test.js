@@ -1547,6 +1547,24 @@ test('session.modes clears stale effort on orchestrator rollback when prior mode
   )
 })
 
+for (const [source, reply] of [
+  ['currentModeId', { modeResult: { currentModeId: 'default' } }],
+  ['modes', { modeResult: { modes: { currentModeId: 'accept-edits' } } }],
+  ['config option', { modeResult: { currentModeId: 'plan', configOptions: [{ id: 'mode', currentValue: 'default' }] } }],
+  ['mode category', { modeResult: { configOptions: [{ id: 'agent_mode', category: 'mode', currentValue: 'auto' }] } }],
+  ['mode notification', { modeUpdateBeforeResponse: { mode: 'default' } }],
+]) {
+  test(`readonly plan rejects a conflicting ${source} before the first prompt`, async t => {
+    const { n, home, calls } = await fixture(t, { noStart: true, initialCatalog: { models: entries, ...reply } })
+    await assert.rejects(n.peer.call('session.start', {
+      cwd: home, permission_mode: 'plan', readonly: true, prompt: 'Review this change',
+    }), { code: 'readonly_unsupported' })
+    assert.ok(calls().some(call => call.method === 'session/set_mode' && call.params.modeId === 'plan'))
+    assert.ok(calls().some(call => call.method === 'session/close'))
+    assert.ok(!calls().some(call => call.method === 'session/prompt'))
+  })
+}
+
 test('same-value current_mode_update during set_mode confirms the request instead of downgrading bypassPermissions', async (t) => {
   const f = await modePermissionFixture(t, {}, { permission_mode: 'acceptEdits' })
   const rawId = toAgyId(f.sessionId)

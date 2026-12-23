@@ -118,7 +118,7 @@ func (r *Registry) checkAutoHandoffPreview(ctx context.Context, old *Extension, 
 		return err
 	}
 	id := old.Record.ID
-	if !r.autoHandoffs[id] || !old.Record.Enabled || old.bootstrapFailed || old.PendingBuiltin != nil ||
+	if !r.autoHandoffs[id] || old.Record.MemoryOnlyBuiltin() || !old.Record.Enabled || old.bootstrapFailed || old.PendingBuiltin != nil ||
 		old.Record.SupersedesPackage() || old.Record.InstalledAt.IsZero() || old.Record.UpdatedAt.IsZero() {
 		return ErrIdentity
 	}
@@ -203,14 +203,22 @@ func (r *Registry) guardHandoff(ctx context.Context, old *Extension, row *Record
 		row.InstalledAt = saved.InstalledAt
 		return nil
 	}
-	if want.Source != SourceBuiltin || !want.InstalledAt.IsZero() {
+	if want.Source != SourceBuiltin || !want.InstalledAt.IsZero() && !want.MemoryOnlyBuiltin() {
 		return ErrIdentity
 	}
 	// No stored predecessor: this is a new installation even when a compiled built-in is serving the slot.
 	row.LegacyDataOwner = false
 	row.ExpectedID, row.ExpectedVersion = "", ""
+	row.ExpectedSource, row.ExpectedOrigin = "", nil
+	row.ExpectedConfig = nil
 	row.NewInstallation = true
-	row.InstalledAt = r.now()
+	if want.InstalledAt.IsZero() {
+		row.InstalledAt = r.now()
+	} else {
+		// A memory-only built-in keeps the runtime generation it started with; the signed package is inserted
+		// as the first real installation row, never as an update to a row that is not there.
+		row.InstalledAt = want.InstalledAt
+	}
 	return nil
 }
 

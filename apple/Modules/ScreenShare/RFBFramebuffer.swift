@@ -5,6 +5,12 @@ import Foundation
 /// pixel format the client asks for (32 bits, depth 24, little-endian, red at bit 16) and what CVPixelBuffer's
 /// 32BGRA takes as is. The encodings write into it: Raw, CopyRect, ZRLE.
 nonisolated final class RFBFramebuffer: @unchecked Sendable {
+    /// Three 6K displays side by side fit: 256 MiB of pixels.
+    private static let maxPixels = 64 << 20
+
+    /// Whether a size the server names (two 16-bit numbers) may be allocated or read.
+    static func allowsSize(width: Int, height: Int) -> Bool { width * height <= maxPixels }
+
     private(set) var width: Int
     private(set) var height: Int
     private(set) var pixels: UnsafeMutablePointer<UInt8>
@@ -28,7 +34,7 @@ nonisolated final class RFBFramebuffer: @unchecked Sendable {
         pixels.initialize(repeating: 0, count: max(1, width * height * 4))
     }
 
-    private func inside(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> Bool {
+    func inside(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> Bool {
         x >= 0 && y >= 0 && w >= 0 && h >= 0 && x + w <= width && y + h <= height
     }
 
@@ -84,7 +90,7 @@ nonisolated final class RFBInflater {
     deinit { if started { compression_stream_destroy(&stream) } }
 
     /// The inflated bytes of one rectangle's compressed part.
-    func inflate(_ compressed: [UInt8]) throws -> [UInt8] {
+    func inflate(_ compressed: [UInt8], maxBytes: Int) throws -> [UInt8] {
         if !started {
             guard compression_stream_init(&stream, COMPRESSION_STREAM_DECODE, COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK else { throw RFBZRLE.Failure.inflate }
             started = true
@@ -98,15 +104,20 @@ nonisolated final class RFBInflater {
             stream.src_ptr = src.baseAddress ?? UnsafePointer<UInt8>(bitPattern: 1)!
             stream.src_size = src.count
             repeat {
-                let produced = try out.withUnsafeMutableBufferPointer { dst -> Int in
+                let remaining = maxBytes - result.count
+                // Leave room to detect excess output while consuming the rectangle's flush marker.
+                let capacity = min(out.count, remaining + 1)
+                let (produced, ended) = try out.withUnsafeMutableBufferPointer { dst -> (Int, Bool) in
                     stream.dst_ptr = dst.baseAddress!
-                    stream.dst_size = dst.count
+                    stream.dst_size = capacity
                     let status = compression_stream_process(&stream, 0)
-                    guard status != COMPRESSION_STATUS_ERROR else { throw RFBZRLE.Failure.inflate }
-                    return dst.count - stream.dst_size
+                    guard status != COMPRESSION_STATUS_ERROR,
+                          status != COMPRESSION_STATUS_END || stream.src_size == 0 else { throw RFBZRLE.Failure.inflate }
+                    return (capacity - stream.dst_size, status == COMPRESSION_STATUS_END)
                 }
+                guard produced <= remaining else { throw RFBZRLE.Failure.inflate }
                 result.append(contentsOf: out[0..<produced])
-                if produced < out.count && stream.src_size == 0 { break }
+                if ended || (produced < capacity && stream.src_size == 0) { break }
             } while true
         }
         return result
@@ -121,8 +132,22 @@ nonisolated final class RFBZRLE {
 
     private let stream = RFBInflater()
 
+    static func maxTileBytes(width: Int, height: Int) -> Int {
+        var total = 0
+        for y in stride(from: 0, to: height, by: 64) {
+            let rows = min(64, height - y)
+            for x in stride(from: 0, to: width, by: 64) {
+                let pixels = min(64, width - x) * rows
+                // Plain RLE can use four bytes per pixel. Palettes can add 127 colours and up to
+                // two bytes per pixel for indices and run lengths. Each tile has a subencoding byte.
+                total += 1 + max(4 * pixels, 3 * 127 + 2 * pixels)
+            }
+        }
+        return total
+    }
+
     /// The inflated bytes of one rectangle's compressed part.
-    func inflate(_ compressed: [UInt8]) throws -> [UInt8] { try stream.inflate(compressed) }
+    func inflate(_ compressed: [UInt8], maxBytes: Int) throws -> [UInt8] { try stream.inflate(compressed, maxBytes: maxBytes) }
 
     /// Draws a rectangle's inflated tiles. A rectangle that does not fit the framebuffer is the server's error; so
     /// is data that ends inside a tile or a palette index past the palette. Pixels are written straight into the

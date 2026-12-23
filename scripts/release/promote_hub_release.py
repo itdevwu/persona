@@ -59,7 +59,7 @@ def api(root, path, method='GET', body=None):
     port = address.rsplit(':', 1)[1]
     headers = {'Authorization': 'Bearer ' + cfg['token'], 'Content-Type': 'application/json'}
     if path != 'health':
-        headers.update({'X-Persona-Client': 'hub-release/1', 'X-Persona-Client-Protocol': '2',
+        headers.update({'X-Persona-Client': 'hub-release/1', 'X-Persona-Client-Protocol': '3',
                         'X-Persona-Min-Hub-Protocol': '1'})
     req = urllib.request.Request(f'http://127.0.0.1:{port}/api/v1/{path}',
                                  method=method, data=(json.dumps(body).encode() if body is not None

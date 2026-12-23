@@ -66,7 +66,7 @@ func taskOf(t *testing.T, ans apiAnswer) map[string]any {
 	return task
 }
 
-const validTask = `{"todo_id":"todo_1","title":"Fix the login page","prompt":"Fix it","repo":"/srv/code/app","acceptance":"go test ./..."}`
+const validTask = `{"todo_id":"todo_1","title":"Review the login page","prompt":"Review it","repo":"/srv/code/app"}`
 
 func TestPostTaskQueuesAReadOnlyTaskForTheTodo(t *testing.T) {
 	a := newTestApp(t)
@@ -77,7 +77,7 @@ func TestPostTaskQueuesAReadOnlyTaskForTheTodo(t *testing.T) {
 	task := taskOf(t, ans)
 	if task["state"] != StateQueued || task["permission_profile"] != PermissionReadonly || task["todo_id"] != "todo_1" ||
 		task["priority"] != PriorityP2 || task["repo"] != "/srv/code/app" || task["ref"] != "HEAD" ||
-		task["acceptance"] != "go test ./..." || task["agent_type"] != AgentClaude {
+		task["acceptance"] != nil || task["agent_type"] != AgentClaude {
 		t.Fatalf("task: %v", task)
 	}
 	stored, err := a.queue.GetTask(task["id"].(string))
@@ -85,15 +85,18 @@ func TestPostTaskQueuesAReadOnlyTaskForTheTodo(t *testing.T) {
 		t.Fatalf("stored: %+v %v", stored, err)
 	}
 
+	if rejected := call(t, a, "POST", "/tasks", strings.TrimSuffix(validTask, "}")+`,"acceptance":"touch marker"}`); rejected.Status != http.StatusBadRequest {
+		t.Fatalf("read-only shell acceptance was not rejected: %d", rejected.Status)
+	}
 	// The same idempotency key: the same task, not a second one.
-	keyed := `{"todo_id":"todo_1","prompt":"Again","repo":"~/work/site","permission_profile":"default","priority":"p0","difficulty":"hard","idempotency_key":"k1"}`
+	keyed := `{"todo_id":"todo_1","prompt":"Again","repo":"~/work/site","permission_profile":"default","acceptance":"go test ./...","priority":"p0","difficulty":"hard","idempotency_key":"k1"}`
 	first := call(t, a, "POST", "/tasks", keyed)
 	second := call(t, a, "POST", "/tasks", keyed)
 	if first.Status != http.StatusCreated || second.Status != http.StatusOK || second.Body["created"] != false ||
 		taskOf(t, first)["id"] != taskOf(t, second)["id"] {
 		t.Fatalf("replay: %d then %d %v", first.Status, second.Status, second.Body)
 	}
-	if w := taskOf(t, first); w["permission_profile"] != PermissionDefault || w["priority"] != PriorityP0 || w["model_tier"] != TierStrong {
+	if w := taskOf(t, first); w["permission_profile"] != PermissionDefault || w["acceptance"] != "go test ./..." || w["priority"] != PriorityP0 || w["model_tier"] != TierStrong {
 		t.Fatalf("a writing task: %v", w)
 	}
 }
@@ -446,7 +449,8 @@ func TestTaskAPIReportsDirtyOnlyAfterInspection(t *testing.T) {
 		edit, failPrepare            bool
 		wantDirty                    *bool
 	}{
-		{name: "clean readonly", acceptance: "true", wantDirty: &clean},
+		{name: "clean readonly", wantDirty: &clean},
+		{name: "clean writable with acceptance", permission: PermissionDefault, acceptance: "true", wantDirty: &clean},
 		{name: "dirty readonly", edit: true, wantDirty: &dirty},
 		{name: "clean writable without acceptance", permission: PermissionDefault, wantDirty: &clean},
 		{name: "uninspected failure", failPrepare: true},
@@ -467,6 +471,7 @@ func TestTaskAPIReportsDirtyOnlyAfterInspection(t *testing.T) {
 					t.Fatalf("task did not start: %+v", e)
 				}
 				if tc.edit {
+					wantState, wantVerdict = StateFailed, VerdictFail
 					if err := os.WriteFile(filepath.Join(e.Worktree, "draft.txt"), []byte("draft\n"), 0o644); err != nil {
 						t.Fatal(err)
 					}
@@ -713,7 +718,7 @@ func TestReadingTasksAndEvidence(t *testing.T) {
 	a := newTestApp(t)
 	q := a.queue
 	zero := 0
-	done := mustEnqueue(t, q, EnqueueInput{Title: "done", Prompt: "Do it well", AcceptanceCommand: "make check", Labels: map[string]string{PersonaTodoLabel: "todo_1"}})
+	done := mustEnqueue(t, q, EnqueueInput{Title: "done", Prompt: "Do it well", PermissionProfile: PermissionDefault, AcceptanceCommand: "make check", Labels: map[string]string{PersonaTodoLabel: "todo_1"}})
 	_, att, err := q.LeaseTask(done.ID, "dispatcher", testMachine, testStart)
 	if err != nil {
 		t.Fatal(err)
@@ -1058,7 +1063,7 @@ func TestAcceptanceResultArrivesAsANodeEventOrByAsking(t *testing.T) {
 		}
 	}
 	r.nodes.fail["ats.accept_status"] = errors.New("not asked in this test")
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "echo by event"})
+	task := r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "echo by event"})
 	r.tick()
 	r.hub.turnEnds("session-1", "u1", "done")
 	r.tick()
@@ -1075,7 +1080,7 @@ func TestAcceptanceResultArrivesAsANodeEventOrByAsking(t *testing.T) {
 	// The event is lost (the hub program was restarting): the dispatcher asks.
 	r = newRig(t)
 	r.worker.notify = nil
-	task = r.enqueue(EnqueueInput{AcceptanceCommand: "echo by asking"})
+	task = r.enqueue(EnqueueInput{PermissionProfile: PermissionDefault, AcceptanceCommand: "echo by asking"})
 	r.tick()
 	r.hub.turnEnds("session-1", "u1", "done")
 	r.tick()
@@ -1148,7 +1153,7 @@ func TestEvidencePutsTheConclusionFirstAndCutsTheOutput(t *testing.T) {
 	q := a.queue
 	one := 1
 	output := "验收命令退出码 1\n" + strings.Repeat("ok  \tpkg\t0.1s\n", 200) + "--- FAIL: TestLogin\nFAIL"
-	task := mustEnqueue(t, q, EnqueueInput{Title: "t", Prompt: "p", Repo: "/srv/code/app", AcceptanceCommand: "make check", Now: testStart})
+	task := mustEnqueue(t, q, EnqueueInput{Title: "t", Prompt: "p", Repo: "/srv/code/app", PermissionProfile: PermissionDefault, AcceptanceCommand: "make check", Now: testStart})
 	for i := range 2 {
 		_, att, err := q.LeaseTask(task.ID, "dispatcher", testMachine, testStart.Add(time.Duration(i)*time.Hour))
 		if err != nil {
@@ -1233,10 +1238,10 @@ func TestOutputEnd(t *testing.T) {
 func TestListShowsTasksInShortUnlessAskedForAll(t *testing.T) {
 	a := newTestApp(t)
 	q := a.queue
-	plain := mustEnqueue(t, q, EnqueueInput{Title: "plain", Repo: "/srv/code/app", AcceptanceCommand: "make check",
+	plain := mustEnqueue(t, q, EnqueueInput{Title: "plain", Repo: "/srv/code/app",
 		Labels: map[string]string{PersonaTodoLabel: "todo_1"}, Now: testStart})
 	special := mustEnqueue(t, q, EnqueueInput{Title: "special", Repo: "/srv/code/app", Priority: PriorityP0, PermissionProfile: PermissionDefault,
-		AgentType: "codex", Labels: map[string]string{PersonaTodoLabel: "todo_1"}, Now: testStart.Add(time.Second)})
+		AgentType: "codex", AcceptanceCommand: "make check", Labels: map[string]string{PersonaTodoLabel: "todo_1"}, Now: testStart.Add(time.Second)})
 	zero := 0
 	for i := range 2 { // fails once, then passes on its second attempt
 		_, att, err := q.LeaseTask(special.ID, "dispatcher", testMachine, testStart.Add(time.Duration(i)*time.Hour))
@@ -1279,9 +1284,10 @@ func TestListShowsTasksInShortUnlessAskedForAll(t *testing.T) {
 		t.Fatalf("a task in its to-do's list: %v", p)
 	}
 
-	p := byID("/tasks?view=full")[plain.ID]
+	full := byID("/tasks?view=full")
+	p := full[plain.ID]
 	if p["priority"] != PriorityP2 || p["permission_profile"] != PermissionReadonly || p["agent_type"] != AgentClaude || p["verdict"] != VerdictUnverified ||
-		p["repo"] != "/srv/code/app" || p["acceptance"] != "make check" || p["todo_id"] != "todo_1" || p["attempt_no"] != float64(0) {
+		p["repo"] != "/srv/code/app" || full[special.ID]["acceptance"] != "make check" || p["todo_id"] != "todo_1" || p["attempt_no"] != float64(0) {
 		t.Fatalf("view=full: %v", p)
 	}
 	if ans := call(t, a, "GET", "/tasks?view=short", ""); ans.Status != 400 || ans.Code != "invalid_view" {

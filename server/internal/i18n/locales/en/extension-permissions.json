@@ -75,6 +75,8 @@
   "secrets_more_title": "Use more secrets",
   "node_secrets_more_title": "Send more secrets to these computers",
   "shortcuts_title": "Actions in Shortcuts and Siri: ",
+  "quick_actions_title": "Run approved limited quick actions",
+  "quick_actions_more_title": "Add or change limited quick actions",
   "scope_kb_read": "Read the knowledge base",
   "scope_kb_write": "Edit knowledge base entries",
   "scope_kb_put_speaker_turns": "Write speaker timelines to recordings",

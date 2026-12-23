@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -100,6 +101,86 @@ func (st *State) scanState() *State {
 		RepoDirs:     slices.Clone(st.RepoDirs),
 		ColdTextDirs: slices.Clone(st.ColdTextDirs),
 	}
+}
+
+func (st *State) sameSources(other *State) bool {
+	return slices.Equal(st.SessionDirs, other.SessionDirs) && slices.Equal(st.RepoDirs, other.RepoDirs) &&
+		slices.Equal(st.ColdTextDirs, other.ColdTextDirs)
+}
+
+// setSources reports whether a previous transcript or archive directory was replaced.
+func (st *State) setSources(sessions, repos, cold string) bool {
+	next := State{SessionDirs: splitDirs(sessions), RepoDirs: splitDirs(repos), ColdTextDirs: splitDirs(cold)}
+	if st.sameSources(&next) {
+		return false
+	}
+	replaced := len(st.SessionDirs) > 0 && !slices.Equal(st.SessionDirs, next.SessionDirs) ||
+		len(st.ColdTextDirs) > 0 && !slices.Equal(st.ColdTextDirs, next.ColdTextDirs)
+	st.SessionDirs, st.RepoDirs, st.ColdTextDirs = next.SessionDirs, next.RepoDirs, next.ColdTextDirs
+	st.LastRun = nil
+	return replaced
+}
+
+var indexFile = regexp.MustCompile(`^[0-9a-f]{16}$`)
+
+// The compact copies and vector indexes cannot identify the source directory of each
+// record. Discard those derived files on scope changes, leaving unrelated files alone.
+func (s *store) pruneIndexes(st *State, machines []string, changed bool) error {
+	selected := cleanMachines(machines)
+	keep := map[string]bool{}
+	if !changed {
+		for _, id := range selected {
+			keep[cacheFileName(id)] = true
+		}
+	}
+	removed, err := s.pruneCache("machines", ".json", keep)
+	if err != nil {
+		return err
+	}
+	if st.LastRun != nil {
+		for _, m := range st.LastRun.Machines {
+			if m.ID != "" && !slices.Contains(selected, m.ID) {
+				st.LastRun = nil
+				removed = true
+				break
+			}
+		}
+	}
+	if removed || changed {
+		_, err = s.pruneCache("vectors", ".gob", nil)
+	}
+	return err
+}
+
+func (s *store) pruneCache(dir, suffix string, keep map[string]bool) (bool, error) {
+	if s.dir == "" {
+		return false, nil
+	}
+	root, err := os.OpenRoot(s.dir)
+	if err != nil {
+		return false, err
+	}
+	defer root.Close()
+	entries, err := fs.ReadDir(root.FS(), dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	removed := false
+	for _, entry := range entries {
+		name := entry.Name()
+		stem, ok := strings.CutSuffix(name, suffix)
+		if !ok || !indexFile.MatchString(stem) || !entry.Type().IsRegular() || keep[name] {
+			continue
+		}
+		if err := root.Remove(filepath.Join(dir, name)); err != nil {
+			return false, err
+		}
+		removed = true
+	}
+	return removed, nil
 }
 
 const maxRestoreNotices = 5

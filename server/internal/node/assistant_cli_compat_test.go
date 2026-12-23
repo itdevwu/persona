@@ -12,7 +12,120 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/modelhttp"
+	"github.com/nwverse/persona/server/internal/proto"
 )
+
+func TestAssistantResumesTranscriptInItsUndiscoveredProfile(t *testing.T) {
+	f := cliTestBash(t)
+	n := f.n
+	f.fakeLaunch(t)
+	n.cdirs = newClaudeDirs()
+	n.cdirs.scan = func() map[int]procEnv { return nil }
+	n.setManaged([]proto.ManagedLauncher{{Name: "gateway", Kind: "api", API: "messages", Model: "gateway-model"}})
+	cwd := t.TempDir()
+	id := prepareClearSegment(t, n, "gateway", cwd, "gateway-model")
+	if _, err := sendPreparedClear(t, n, id, true); err != nil {
+		t.Fatal(err)
+	}
+	f.idle(t, id)
+	n.stopAllAssistants()
+	profile := filepath.Join(n.dir, "profiles", "gateway")
+	if st, _ := n.state.get(id); st.ConfigDir != profile {
+		t.Fatalf("saved profile = %q, want %q", st.ConfigDir, profile)
+	}
+	blockDirProbeFor(t, n, profile)
+	writeProfileTranscript(t, profile, cwd, id)
+	if path := n.transcriptPath(id); path != "" {
+		t.Fatalf("discovery unexpectedly found %q", path)
+	}
+	starts := f.file("cli-argv")
+	if _, err := nodeCall(t, n, "assistant.send", map[string]any{
+		"session_id": id, "segment_epoch": 2, "text": "Second real input.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if args := strings.TrimPrefix(f.file("cli-argv"), starts); !strings.Contains(args, "--resume "+id) || strings.Contains(args, "--session-id") {
+		t.Fatalf("cold start args: %s", args)
+	}
+	if got := strings.TrimSpace(f.file("cli-profile")); got != profile {
+		t.Fatalf("CLI started in %q, want %q", got, profile)
+	}
+}
+
+func TestAssistantSessionIDRefusal(t *testing.T) {
+	const id = "a5500000-0000-4000-8000-000000000501"
+	const collision = "Error: Session ID " + id + " is already in use."
+	const resumeError = "Error: Could not resume this session."
+	for _, tc := range []struct {
+		name      string
+		idParam   string
+		profile   string
+		resumeErr string
+		wantErr   string
+		starts    int
+	}{
+		{name: "existing conversation", idParam: "session_id", starts: 2},
+		{name: "new conversation with chosen id", idParam: "new_session_id", wantErr: collision, starts: 1},
+		{name: "resume also refused", idParam: "session_id", resumeErr: resumeError, wantErr: resumeError, starts: 2},
+		{name: "blocked profile", idParam: "session_id", profile: "blocked", wantErr: collision, starts: 1},
+		{name: "another Persona's profile", idParam: "session_id", profile: "foreign", wantErr: collision, starts: 1},
+		{name: "out-of-scope transcript", idParam: "session_id", profile: "scoped", wantErr: collision, starts: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := cliTestBash(t)
+			cwd := t.TempDir()
+			profile, recordedCwd := "default", cwd
+			switch tc.profile {
+			case "blocked":
+				profile = filepath.Join(f.n.dir, "profiles", "claude")
+				f.n.cdirs = newClaudeDirs()
+				f.n.cdirs.scan = func() map[int]procEnv { return nil }
+				f.n.setBlockedClaudeDirs([]string{profile})
+			case "foreign":
+				profile = filepath.Join(t.TempDir(), ".persona", "profiles", "claude")
+			case "scoped":
+				profile, recordedCwd = filepath.Join(f.dir, "profile"), t.TempDir()
+				f.n.sessionScope = &nodeSessionScope{dir: cwd, claude: profile}
+			}
+			if tc.idParam == "session_id" {
+				f.n.state.put(id, sessionState{Launcher: "claude", Cwd: cwd, ConfigDir: profile})
+			}
+			if tc.profile != "" {
+				writeProfileTranscript(t, profile, recordedCwd, id)
+				if path := f.n.transcriptPath(id); path != "" {
+					t.Fatalf("discovery unexpectedly found %q", path)
+				}
+			}
+			writeFile(t, filepath.Join(f.dir, "refuse-session-id"), "  "+collision+"  \r\n")
+			if tc.resumeErr != "" {
+				writeFile(t, filepath.Join(f.dir, "refuse-resume"), tc.resumeErr+"\n")
+			}
+			_, err := nodeCall(t, f.n, "assistant.send", map[string]any{
+				tc.idParam: id, "launcher": "claude", "cwd": cwd, "text": "deliver once", "permission_mode": "acceptEdits", "effort": "high",
+			})
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				f.idle(t, id)
+				if p := f.proc(id); p == nil || p.runner == nil {
+					t.Fatal("replacement is not runner-hosted")
+				}
+				if in := f.file("stdin.jsonl"); strings.Count(in, `"type":"user"`) != 1 || !strings.Contains(in, "deliver once") ||
+					!strings.Contains(in, `"mode":"acceptEdits"`) || !strings.Contains(in, `"effortLevel":"high"`) {
+					t.Fatalf("replacement input: %s", in)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) || strings.Contains(f.file("stdin.jsonl"), `"type":"user"`) {
+				t.Fatalf("send error = %v, want %q and no user input", err, tc.wantErr)
+			}
+			starts := strings.Split(strings.TrimSpace(f.file("cli-argv")), "\n")
+			if len(starts) != tc.starts || !strings.Contains(starts[0], "--session-id "+id) ||
+				(tc.starts == 2 && !strings.Contains(starts[1], "--resume "+id)) {
+				t.Fatalf("starts: %q", starts)
+			}
+		})
+	}
+}
 
 // An older hub still names a runtime (assistant.warm, assistant.send, session.send, a guest's start and a meeting's
 // room): the node ignores it. Every conversation starts on the CLI command (claude -p through the launcher), a message

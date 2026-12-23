@@ -140,10 +140,10 @@ func (h *Hub) reportedEntryOf(owner, mid string) (reportedEntry, bool) {
 	return e, ok
 }
 
-// takeMachineEntries keeps what manager owner reports of its own machines (applyDeviceStatesFrom): every entry it
+// takeMachineEntriesFor keeps what manager owner reports of its own machines (applyDeviceReport): every entry it
 // has, from the report's entries and, for one it connects, its state; an id the hub does not hand it is refused and
 // logged the first time it names it.
-func (h *Hub) takeMachineEntries(owner string, st devicewire.States) {
+func (h *Hub) takeMachineEntriesFor(owner string, generation int64, st devicewire.States) {
 	states := map[string]devicewire.State{}
 	cfgs := map[string]json.RawMessage{}
 	var ids []string
@@ -196,7 +196,7 @@ func (h *Hub) takeMachineEntries(owner string, st devicewire.States) {
 
 	d := &h.devices
 	d.mu.Lock()
-	if d.reportedForgot[owner] { // removed from the roster: a report it sent before it was hung up
+	if d.conns[owner] != generation || d.reportedForgot[owner] {
 		d.mu.Unlock()
 		return
 	}

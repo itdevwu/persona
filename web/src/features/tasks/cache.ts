@@ -4,6 +4,7 @@
 
 import { onCredentialChange } from "../../lib/api";
 import { defaultManager } from "../../lib/manager-choice";
+import { forgetScopedTaskMembership } from "../../lib/task-conversation-memberships";
 import type {
   CoreTaskPhase,
   CoreTaskWait,
@@ -283,6 +284,8 @@ export function applyTaskWrittenToCache(written: TaskWritten): void {
 }
 
 export function removeTaskFromCache(manager: string | undefined, id: string): void {
+  // This is the task-detail delete path; the derived-conversation overlay is keyed by task ID, not manager.
+  forgetScopedTaskMembership(id);
   const key = taskCompositeKey(manager, id);
   detailCache.delete(key);
   const affectedManager = manager?.trim() || "";

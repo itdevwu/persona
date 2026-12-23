@@ -40,5 +40,5 @@
     "description": "FreshRSS API 页面重置的专用 API 密码，不是普通登录密码；只通过 POST 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

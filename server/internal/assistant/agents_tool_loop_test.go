@@ -17,7 +17,6 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -424,8 +423,4 @@ func TestToolLoopSettingOldClient(t *testing.T) {
 	if w := serve(s, "PUT", "/api/v1/agents/triage", `{"enabled":true,"tool_loop":false}`); w.Code != 200 || s.triageSwitches(context.Background()).ToolLoop {
 		t.Fatal("explicitly disabling tool_loop failed")
 	}
-}
-
-func TestGoldenToolLoop(t *testing.T) {
-	golden(t, "agent_tool_loop.system", prompts.RenderJSONOnly(prompts.RenderAgentToolLoop()))
 }

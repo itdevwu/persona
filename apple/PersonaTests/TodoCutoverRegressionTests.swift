@@ -25,6 +25,18 @@ struct TodoCutoverRegressionTests {
                          v1: v1, pushes: .immediate)
     }
 
+    /// StateCache's production writer uses `.iso8601`, which drops fractional seconds; loading uses the shared
+    /// fractional-or-whole-second date decoder.
+    private func cachedThroughStateCache(_ item: TodoItem, name: String) async throws -> TodoItem {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("persona-someday-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        StateCache.saveIfChanged(name, [item], in: folder)
+        await CacheWrites.drain()
+        let rows = try #require(StateCache.load(name, as: [TodoItem].self, in: folder))
+        return try #require(rows.first)
+    }
+
     private func taskSummary(_ id: String, title: String = "Ship", phase: String = "idle",
                              updatedAt: String = "2026-12-21T08:00:00Z", extra: String = "") -> String {
         let extraPart = extra.isEmpty ? "" : "," + extra
@@ -736,5 +748,217 @@ struct TodoCutoverRegressionTests {
         #expect(cleared.somedayUntil == nil)
         #expect(hub.sent("DELETE", "/api/v1/todos/t1/someday").count == 1)
         #expect(hub.sent("DELETE", "/api/v1/modules/personal-todos/items/t1/someday").isEmpty)
+    }
+
+    @Test func coreSomedayReconcilesFromIdleEvidenceAndReopenTransitions() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let oldReopen = Date(timeIntervalSince1970: 1_700_000_000)
+        let future = now.addingTimeInterval(86_400)
+        let noDate = try #require(JSON.parseDate("9999-12-31T00:00:00Z"))
+
+        func cached(until: Date) -> TodoItem {
+            var item = TodoItem(id: "t1", title: "Ship", reopenedAt: oldReopen, somedayUntil: until)
+            item.itemType = .task
+            item.corePhase = "idle"
+            return item
+        }
+
+        for until in [future, noDate] {
+            let previous = cached(until: until)
+            let activeSummary = try JSONDecoder().decode(CoreTaskSummaryWire.self, from: Data(
+                taskSummary("t1", phase: "idle", extra: #""idle":{"reason":"stopped"}"#).utf8))
+            let summaryMerged = previous.mergingCoreSummary(activeSummary.todo(), routes: TaskRouteFeatures(features))
+            #expect(summaryMerged.somedayUntil == nil)
+            #expect(CoreTaskViewBuilder.view(for: summaryMerged, now: now).section == .todo)
+
+            let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+                {"id":"t1","title":"Ship","phase":"idle","idle":{"reason":"stopped"},
+                 "updated_at":"2026-12-21T08:00:00Z","reopened_at":"2023-11-14T22:13:20Z"}
+                """#.utf8))
+            let detailMerged = previous.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+            #expect(detailMerged.somedayUntil == nil)
+            #expect(CoreTaskViewBuilder.view(for: detailMerged, now: now).section == .todo)
+
+            let workingSummary = try JSONDecoder().decode(CoreTaskSummaryWire.self, from: Data(
+                taskSummary("t1", phase: "working").utf8))
+            let working = previous.mergingCoreSummary(workingSummary.todo(), routes: TaskRouteFeatures(features))
+            #expect(working.somedayUntil == nil)
+        }
+
+        // No idle reason is ambiguous: it is what a current Someday row and an older Manager both send.
+        let deferredSummary = try JSONDecoder().decode(CoreTaskSummaryWire.self, from: Data(
+            taskSummary("t1", phase: "idle").utf8))
+        let stillDeferred = cached(until: noDate).mergingCoreSummary(deferredSummary.todo(),
+                                                                      routes: TaskRouteFeatures(features))
+        #expect(stillDeferred.somedayUntil == noDate)
+        #expect(CoreTaskViewBuilder.view(for: stillDeferred, now: now).section == .someday)
+
+        var reopenedPrevious = cached(until: noDate)
+        reopenedPrevious.doneAt = Date(timeIntervalSince1970: 1_750_000_000)
+        let reopenReceipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00Z",
+             "reopened_at":"2026-12-22T08:00:00Z","quiet":false}
+            """#.utf8))
+        let reopened = reopenedPrevious.mergingCoreWrite(reopenReceipt.todo(),
+                                                         routes: TaskRouteFeatures(features))
+        #expect(reopened.somedayUntil == nil)
+        #expect(CoreTaskViewBuilder.view(for: reopened, now: now).section == .todo)
+
+        var narrowReopenPrevious = TodoItem(id: "t1", title: "Ship", updatedAt: oldReopen,
+                                            somedayUntil: noDate)
+        narrowReopenPrevious.itemType = .task
+        let narrowReopened = narrowReopenPrevious.mergingCoreWrite(reopenReceipt.todo(),
+                                                                   routes: TaskRouteFeatures(features))
+        #expect(narrowReopened.somedayUntil == nil, "an older updated_at proves the receipt's reopen is new")
+
+        let unrelatedReceipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00Z",
+             "reopened_at":"2023-11-14T22:13:20Z","quiet":false}
+            """#.utf8))
+        let unrelated = cached(until: noDate).mergingCoreWrite(unrelatedReceipt.todo(),
+                                                               routes: TaskRouteFeatures(features))
+        #expect(unrelated.somedayUntil == noDate, "an unrelated write must not cancel a valid deferral")
+    }
+
+    @Test func coreSomedaySurvivesMillisecondReopenAfterStateCacheRoundTrip() async throws {
+        let until = try #require(JSON.parseDate("2027-01-01T00:00:00Z"))
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let originalReopen = try #require(original.reopenedAt)
+        let cached = try await cachedThroughStateCache(original, name: "someday-reopened")
+        let cachedReopen = try #require(cached.reopenedAt)
+        #expect(cached.somedayUntil == until)
+        #expect(cachedReopen != originalReopen, "the cache should have discarded the milliseconds")
+        #expect(cachedReopen.timeIntervalSince1970 == floor(cachedReopen.timeIntervalSince1970))
+
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z"}
+            """#.utf8))
+        let detailMerged = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(detailMerged.somedayUntil == until)
+
+        let receipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z","quiet":false}
+            """#.utf8))
+        let writeMerged = cached.mergingCoreWrite(receipt.todo(), routes: TaskRouteFeatures(features))
+        #expect(writeMerged.somedayUntil == until)
+    }
+
+    @Test func coreSomedayCacheWithoutReopenedAtUsesSecondPrecisionUpdatedAt() async throws {
+        let until = try #require(JSON.parseDate("2027-01-01T00:00:00Z"))
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let cached = try await cachedThroughStateCache(original, name: "someday-updated")
+        #expect(cached.reopenedAt == nil)
+        #expect(cached.somedayUntil == until)
+        let cachedUpdatedAt = try #require(cached.updatedAt)
+        #expect(cachedUpdatedAt.timeIntervalSince1970 == floor(cachedUpdatedAt.timeIntervalSince1970))
+
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z"}
+            """#.utf8))
+        let merged = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(merged.somedayUntil == until, "the same whole second is not a later reopen")
+    }
+
+    @Test func coreSomedayClearsWhenReopenMovesToNextSecondAfterCacheRoundTrip() async throws {
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let cached = try await cachedThroughStateCache(original, name: "someday-next-second")
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:01.000Z",
+             "reopened_at":"2026-12-22T08:00:01.000Z"}
+            """#.utf8))
+        let nextSecond = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(nextSecond.somedayUntil == nil)
+
+        var missingReopen = original
+        missingReopen.reopenedAt = nil
+        let cachedMissingReopen = try await cachedThroughStateCache(missingReopen,
+                                                                    name: "someday-next-second-updated")
+        let receipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:01.000Z",
+             "reopened_at":"2026-12-22T08:00:01.000Z","quiet":false}
+            """#.utf8))
+        let laterWrite = cachedMissingReopen.mergingCoreWrite(receipt.todo(),
+                                                              routes: TaskRouteFeatures(features))
+        #expect(laterWrite.somedayUntil == nil)
+
+        var noPreviousClock = cached
+        noPreviousClock.reopenedAt = nil
+        noPreviousClock.updatedAt = nil
+        let sameSecondReceipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z","quiet":false}
+            """#.utf8))
+        let missingClock = noPreviousClock.mergingCoreWrite(sameSecondReceipt.todo(),
+                                                           routes: TaskRouteFeatures(features))
+        #expect(missingClock.somedayUntil == nil, "a missing previous updated_at remains reopen evidence")
+    }
+
+    @Test func runtimeAskPrefersTheSessionsOwnCardOverAnEarlierPersonaWorkCard() {
+        var item = TodoItem(id: "t1", title: "Ship", agents: [
+            .init(machineID: "m1", sessionID: "s1", title: "Agent"),
+        ])
+        item.itemType = .task
+        item.corePhase = "idle"
+        let earlier = Date(timeIntervalSince1970: 100)
+        let newer = Date(timeIntervalSince1970: 200)
+        let work = Interaction(id: "ix-persona-triage", machineID: "m1", sessionID: "s1", kind: .question,
+                               createdAt: earlier, toolName: "persona_triage", summary: "Earlier Persona work card")
+        let own = Interaction(id: "ix-own-permission", machineID: "m1", sessionID: "s1", kind: .permission,
+                              createdAt: newer, toolName: "Bash", summary: "Run the tests")
+
+        let view = CoreTaskViewBuilder.view(for: item, interactions: [work, own])
+        #expect(view.asks?.first?.interaction?.rawValue == "ix-own-permission")
+        #expect(view.asks?.first?.kind == OwnerAskKind.tool)
+    }
+
+    @Test func releasedWorkerAskSurvivesOnlyWhileAnExternalParkNamesItsCard() throws {
+        let json = #"""
+        {"id":"t1","title":"Ship","phase":"idle",
+         "agents":[{"machine_id":"m1","session_id":"s1","title":"Agent","released_at":"2026-12-21T08:00:00Z"}],
+         "supervision":{"supervisor":"conv1","state":"parked","done_when":[],
+           "parked":{"reason":"CI","evidence":{"kind":"external_event","interaction_id":"ix-parked"}}}}
+        """#
+        var item = try JSON.decoder.decode(TodoItem.self, from: Data(json.utf8))
+        let parked = Interaction(id: "ix-parked", machineID: "m1", sessionID: "s1", kind: .question,
+                                 createdAt: Date(timeIntervalSince1970: 200), summary: "Park question")
+        let other = Interaction(id: "ix-other", machineID: "m1", sessionID: "s1", kind: .permission,
+                                createdAt: Date(timeIntervalSince1970: 100), toolName: "Bash", summary: "Other ask")
+
+        let retained = CoreTaskViewBuilder.view(for: item, interactions: [other, parked])
+        #expect(retained.asks?.first?.interaction?.rawValue == "ix-parked")
+
+        item.supervision?.parked?.evidence?.interactionID = nil
+        let unlinked = CoreTaskViewBuilder.view(for: item, interactions: [other, parked])
+        #expect(unlinked.asks == nil, "a released link without the exact park reference stays filtered")
+
+        item.supervision?.parked?.evidence?.interactionID = "ix-parked"
+        item.agents[0].startError = "launch failed"
+        let failedStart = CoreTaskViewBuilder.view(for: item, interactions: [other, parked])
+        #expect(failedStart.asks == nil, "a failed-start link never qualifies for the park exception")
+
+        item.agents[0].startError = nil
+        item.agents[0].dismissedAt = Date(timeIntervalSince1970: 300)
+        let dismissed = CoreTaskViewBuilder.view(for: item, interactions: [other, parked])
+        #expect(dismissed.asks == nil, "a dismissed link never qualifies for the park exception")
     }
 }

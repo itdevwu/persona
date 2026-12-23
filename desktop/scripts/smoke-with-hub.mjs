@@ -109,7 +109,7 @@ async function scenario(name, { prefix, token, starting }) {
     // The pairing code opens the hub until the page trades it: pick the waiting card the session screenshot shows.
     const pending = await (await fetch(`${direct}/interactions`, {
       headers: { Authorization: `Bearer ${token}`, "X-Persona-Client": "desktop-smoke/1",
-        "X-Persona-Client-Protocol": "2", "X-Persona-Min-Hub-Protocol": "1" },
+        "X-Persona-Client-Protocol": "3", "X-Persona-Min-Hub-Protocol": "1" },
       signal: AbortSignal.timeout(5000),
     })).json();
     const card = (Array.isArray(pending) ? pending : pending.interactions ?? []).find(ix => ix.session_id && (ix.kind === "permission" || ix.kind === "question"));

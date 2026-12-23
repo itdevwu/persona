@@ -10,6 +10,7 @@ import (
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
+	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/modapi"
@@ -143,10 +144,8 @@ func (s *Service) writeInboxScoped(w http.ResponseWriter, r *http.Request, all b
 	if !ok {
 		return
 	}
-	var presence *assistantwire.InboxStoredSources
-	if stored, known := s.inboxStoredSources(r.Context()); known {
-		presence = &stored
-	}
+	presence := s.inboxPresence(r)
+	r, collected := inboxview.StartList(r)
 	matchScope := inboxread.NewScopeMatcher(scope.Channels)
 	items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
 		channelID := ""
@@ -158,6 +157,7 @@ func (s *Service) writeInboxScoped(w http.ResponseWriter, r *http.Request, all b
 		}
 		return !aiVisible || inboxVisibilityAllowedLocked(&s.inbox, it, visCfg, providerAllowed)
 	})
+	collected(len(items))
 	if s.projectInboxItems(w, r, items) {
 		apierr.WriteJSON(w, inboxScopedResponse{
 			AsOf: asOf, Items: items, Scope: scope,

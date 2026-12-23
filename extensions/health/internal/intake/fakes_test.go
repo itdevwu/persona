@@ -3,6 +3,7 @@ package intake
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -50,12 +51,7 @@ func newFakeStore(clock *testClock) *fakeStore {
 }
 
 func cloneReminder(state ReminderState) ReminderState {
-	out := state
-	if state.Pending != nil {
-		pending := *state.Pending
-		out.Pending = &pending
-	}
-	return out
+	return cloneReminderState(state)
 }
 
 func cloneItems(state ItemState) ItemState {
@@ -69,7 +65,7 @@ func (s *fakeStore) AddEntry(_ context.Context, command AddEntry) (Entry, bool, 
 	defer s.mu.Unlock()
 	if existing, ok := s.entries[command.ID]; ok {
 		if command.Operation != "" && (existing.Kind != command.Kind || existing.Amount != command.Amount ||
-			!existing.At.Equal(command.At) || existing.Note != command.Note) {
+			existing.Note != command.Note) {
 			return existing, false, ErrOperationConflict
 		}
 		return existing, false, nil
@@ -152,15 +148,39 @@ func (s *fakeStore) SaveItems(_ context.Context, expected int64, next ItemState)
 }
 
 func sameReminder(a, b ReminderState) bool {
-	if !a.Last.Equal(b.Last) || !a.Snooze.Equal(b.Snooze) || a.Reason != b.Reason {
+	if !a.Last.Equal(b.Last) || !a.Snooze.Equal(b.Snooze) || a.Reason != b.Reason || a.Installation != b.Installation ||
+		len(a.Occurrences) != len(b.Occurrences) || len(a.QuickReceipts) != len(b.QuickReceipts) {
 		return false
 	}
 	if a.Pending == nil || b.Pending == nil {
-		return a.Pending == nil && b.Pending == nil
+		if (a.Pending == nil) != (b.Pending == nil) {
+			return false
+		}
+	} else if a.Pending.OccurrenceID != b.Pending.OccurrenceID || a.Pending.OccurrenceRef != b.Pending.OccurrenceRef ||
+		a.Pending.Title != b.Pending.Title || a.Pending.Body != b.Pending.Body || !a.Pending.RetryAt.Equal(b.Pending.RetryAt) {
+		return false
 	}
-	return a.Pending.OccurrenceID == b.Pending.OccurrenceID &&
-		a.Pending.Title == b.Pending.Title && a.Pending.Body == b.Pending.Body &&
-		a.Pending.RetryAt.Equal(b.Pending.RetryAt)
+	for ref, ao := range a.Occurrences {
+		bo, ok := b.Occurrences[ref]
+		if !ok || ao.Ref != bo.Ref || ao.LegacyID != bo.LegacyID || ao.Installation != bo.Installation ||
+			!ao.IssuedAt.Equal(bo.IssuedAt) || !ao.ExpiresAt.Equal(bo.ExpiresAt) ||
+			ao.SettingsHash != bo.SettingsHash || ao.ItemsRevision != bo.ItemsRevision ||
+			!ao.ReminderLast.Equal(bo.ReminderLast) || !ao.ReminderSnooze.Equal(bo.ReminderSnooze) ||
+			!slices.Equal(ao.AllowedActions, bo.AllowedActions) || ao.PresetAmount != bo.PresetAmount ||
+			ao.State != bo.State || ao.WinningOperation != bo.WinningOperation || ao.WinningAction != bo.WinningAction ||
+			ao.EntryID != bo.EntryID || !ao.SnoozeUntil.Equal(bo.SnoozeUntil) || !ao.ConfirmedAt.Equal(bo.ConfirmedAt) {
+			return false
+		}
+	}
+	for op, ar := range a.QuickReceipts {
+		br, ok := b.QuickReceipts[op]
+		if !ok || ar.DeviceID != br.DeviceID || ar.InputHash != br.InputHash || ar.Action != br.Action ||
+			ar.ReceiptID != br.ReceiptID ||
+			ar.Status != br.Status || !ar.ConfirmedAt.Equal(br.ConfirmedAt) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *fakeStore) LoadReminder(_ context.Context) (ReminderState, error) {

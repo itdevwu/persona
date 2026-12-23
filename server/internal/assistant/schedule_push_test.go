@@ -334,13 +334,6 @@ func TestExistingTasksWithoutPushFieldPreserveEveryRunBehavior(t *testing.T) {
 	if got, _ := taskByID(h, "legacy_interval"); got.Push != schedule.PushEvery {
 		t.Fatalf("scheduleOwn without push changed legacy_interval push: %+v", got)
 	}
-
-	// 8. Built-in default morning/evening briefings still push every run.
-	for _, def := range schedule.TasksFrom(schedule.DefaultRoutines("zh-Hans"), nil) {
-		if def.Push != schedule.PushEvery {
-			t.Fatalf("default routine %s push = %q, want %q", def.ID, def.Push, schedule.PushEvery)
-		}
-	}
 }
 
 // A follow-up a task's own run schedules for itself reschedules that task (scheduleOwn): it keeps the task's push

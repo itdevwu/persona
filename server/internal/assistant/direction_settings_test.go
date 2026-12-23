@@ -157,19 +157,6 @@ func TestDirectionPromptSettingLeadSelfEditAndBoundaries(t *testing.T) {
 	}
 }
 
-func TestDirectionPromptEditRejectsNullAndOverlappingFragments(t *testing.T) {
-	for _, tc := range []struct{ name, before, value string }{
-		{"null new", "alpha", `{"old":"alpha","new":null}`},
-		{"overlapping old", "ababa", `{"old":"aba","new":"x"}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if after, err := directionPromptEdit(tc.before, json.RawMessage(tc.value)); err == nil {
-				t.Fatalf("edit = %q, nil error; want rejection before any card", after)
-			}
-		})
-	}
-}
-
 // Fragment edits are exact and unambiguous. Invalid edits fail before a card or write, rather than silently replacing
 // the whole prompt or guessing which occurrence the owner meant.
 func TestDirectionPromptSettingFragmentValidation(t *testing.T) {

@@ -3,7 +3,13 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t } from "../../i18n";
-import { loadOlderClosed } from "../../features/tasks/closed-history";
+import {
+  loadOlderClosed,
+  noteScopedConversationTasks,
+  forgetScopedTaskMembership,
+  resetScopedConversationMemberships,
+  TODO_RELATED_CONVERSATION_FEATURE,
+} from "../../features/tasks/closed-history";
 import { resetRoster, setRoster } from "../../lib/managers";
 import { applyCompleteSessions, getState, refreshTodos, reset, updateTodoCache } from "../../lib/store";
 import type { Todo } from "../../lib/todos";
@@ -61,6 +67,7 @@ describe("DerivedChatsPopover", () => {
 
   beforeEach(() => {
     reset();
+    resetScopedConversationMemberships();
     api.mockReset();
     host = document.createElement("div");
     anchor = document.createElement("button");
@@ -75,6 +82,7 @@ describe("DerivedChatsPopover", () => {
     anchor.remove();
     reset();
     resetRoster();
+    resetScopedConversationMemberships();
   });
 
   const dialog = () => document.body.querySelector<HTMLElement>("[data-derived-chats]");
@@ -128,6 +136,29 @@ describe("DerivedChatsPopover", () => {
     const tabs = dialog()?.querySelector<HTMLElement>("[data-derived-filter-tabs]");
     expect(tabs?.className).toContain("overflow-x-auto");
     expect(tabs?.className).toContain("min-w-0");
+  });
+
+  it("removes a stale scoped todo from an open popover as soon as its membership is invalidated", async () => {
+    const conv = conversation("conv_scoped");
+    const todo: Todo = {
+      id: "scoped-todo", title: "Scoped to-do", created_at: date, updated_at: date,
+    };
+    updateTodoCache(() => ({ todos: [todo] }));
+    noteScopedConversationTasks(conv.session_id, [todo.id]);
+    getState().features = [TODO_RELATED_CONVERSATION_FEATURE];
+
+    await render(conv);
+    await act(async () => dialog()?.querySelector<HTMLButtonElement>("[data-derived-show-all]")?.click());
+    expect(dialog()?.querySelector(`[data-derived-todo="${todo.id}"]`)).not.toBeNull();
+
+    await act(async () => {
+      forgetScopedTaskMembership(todo.id);
+    });
+
+    expect(dialog()?.querySelector(`[data-derived-todo="${todo.id}"]`)).toBeNull();
+    expect(dialog()?.textContent).toContain(t("assistant-history.derived_empty"));
+    // Invalidation only drops the stale proof; it does not force a redundant history request for this open panel.
+    expect(api).not.toHaveBeenCalled();
   });
 
   it("defaults to active tab even for historical-only derived work, reveals history on Show all, and auto-loads older closed todos when empty", async () => {

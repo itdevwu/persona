@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nwverse/persona-extensions/extensions/enkeep-memory/internal/curate"
@@ -114,6 +115,53 @@ func TestRerunTool(t *testing.T) {
 			t.Fatalf("status lacks %q: %q", w, status)
 		}
 	}
+}
+
+func TestWriteRequiresRequestID(t *testing.T) {
+	a, st := toolApp(t)
+	for _, id := range []string{"", "  "} {
+		raw, err := json.Marshal(map[string]any{
+			"name": "enkeep_rerun", "request_id": id,
+			"args": map[string]string{"from": "2026-11-02", "to": "2026-11-02"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = a.connector(t.Context(), "actions.do", raw)
+		if err == nil || len(st.S.RerunQueue) != 0 {
+			t.Fatalf("write with request_id %q returned %v, queue %v", id, err, st.S.RerunQueue)
+		}
+	}
+}
+
+func TestConcurrentWritesShareFirstResult(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		a := newApp()
+		release := make(chan struct{})
+		results := make(chan string, 2)
+		go func() {
+			text, _ := a.doOnce(t.Context(), "same", func() (string, error) {
+				<-release
+				return "first", nil
+			})
+			results <- text
+		}()
+		synctest.Wait()
+		go func() {
+			text, _ := a.doOnce(t.Context(), "same", func() (string, error) {
+				t.Error("concurrent duplicate executed the write")
+				return "second", nil
+			})
+			results <- text
+		}()
+		synctest.Wait()
+		close(release)
+		for range 2 {
+			if text := <-results; text != "first" {
+				t.Errorf("duplicate returned %q", text)
+			}
+		}
+	})
 }
 
 // Days the tool queued run like rerun_range's, once each, and the status says they are done.
@@ -376,9 +424,9 @@ func TestToolSplit(t *testing.T) {
 
 	runs := 0
 	for i := 0; i < 3; i++ {
-		_, _ = a.doOnce("same", func() (string, error) { runs++; return "done", nil })
+		_, _ = a.doOnce(t.Context(), "same", func() (string, error) { runs++; return "done", nil })
 	}
-	if text, _ := a.doOnce("same", nil); runs != 1 || text != "done" {
+	if text, _ := a.doOnce(t.Context(), "same", nil); runs != 1 || text != "done" {
 		t.Fatalf("one request id ran %d time(s)", runs)
 	}
 

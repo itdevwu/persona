@@ -34,7 +34,7 @@ export function OverviewArrangeButton({ on, onClick }: { on: boolean; onClick: (
   return (
     <label className={OVERVIEW_ARRANGE_CLASS}>
       <IconButton icon="grid" label={t("home.arrange")} title={null} pressed={on} onClick={onClick} />
-      <OverviewArrangeLabel title={t("home.arrange_label")} subtitle={t("home.arrange_guide")} />
+      <OverviewArrangeLabel title={t("home.arrange_label")} />
     </label>
   );
 }

@@ -137,7 +137,7 @@ func TestManifest(t *testing.T) {
 	if len(m.Contributes.Connectors[0].ConfirmAlways) != 2 {
 		t.Fatal("create and update must be confirmed")
 	}
-	if !slices.Equal(m.Permissions.Network, []string{}) {
+	if !slices.Equal(m.Permissions.Network, []string{"api.plane.so", "config:instance_url"}) {
 		t.Fatal(m.Permissions.Network)
 	}
 }

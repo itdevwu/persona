@@ -224,7 +224,7 @@ import Testing
         let data = try #require(hub.firstClientFrame)
         let frame = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         #expect(frame?["type"] as? String == "client_hello")
-        #expect(frame?["client_protocol"] as? Int == 2)
+        #expect(frame?["client_protocol"] as? Int == 3)
         #expect(frame?["min_hub_protocol"] as? Int == 1)
     }
 

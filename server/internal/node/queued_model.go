@@ -3,56 +3,34 @@ package node
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
-	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelswitch"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/screen"
 )
 
-const queuedModelAttemptWait = 15 * time.Second
+type queuedModel = modelswitch.QueuedModel
 
-var errQueuedModelGone = i18n.ErrEnglish("model-queue.offline")
+var errQueuedModelGone = modelpool.ErrQueuedModelGone
+var modelAtRest = modelpool.ModelAtRest
 
-// errQueuedModelBusy is built where it is returned: the node package must not translate during package
-// initialization (launchagent_language_test.go).
-func errQueuedModelBusy() error {
-	return refusal("agent_busy", i18n.T(i18n.En, "model-queue.busy"), nil)
+func terminalInputHeld(text string) bool {
+	hint, _ := nodekit.SendNowOffer(text)
+	return hint != "" || strings.Contains(text, "Press up to edit queued messages") || screen.Choosing(text) || screen.ParseDialog(text) != nil
 }
 
-// queuedModel belongs to the process that was running when the model was picked.
-// Only the embedded value leaves the node as part of a session row.
-type queuedModel struct {
-	proto.QueuedModel
-	Pane         string `json:"pane"`
-	PID          int    `json:"pid,omitempty"`
-	ProcessStart string `json:"process_start,omitempty"`
-	ModelApplied bool   `json:"model_applied,omitempty"`
-}
-
-func (q *queuedModel) failed(reason string) *queuedModel {
-	if q.Error != "" {
-		return q
-	}
-	failed := *q
-	failed.Error = reason
-	return &failed
-}
+func (updateDeps) TerminalInputHeld(text string) bool { return terminalInputHeld(text) }
 
 type queuedModelRetry struct {
 	at, retryAt time.Time
 	delay       time.Duration
 	status      string
-}
-
-func modelAtRest(status string) bool {
-	return status == proto.StatusIdle || status == proto.StatusDone || status == proto.StatusInterrupted
 }
 
 func (n *Node) queuedModelOf(id string) *queuedModel {
@@ -114,86 +92,20 @@ func (n *Node) queuedModelModes(ctx context.Context, id, model, effort string, c
 	}
 	defer n.execution().Writes().Take(id)()
 	defer n.switches().modesInput.Take(id)()
-	pending := n.queuedModelOf(id)
-	if cancel {
-		return n.cancelQueuedModel(id, pending), nil
-	}
-	// The apply path refuses guests (model_switch.go): never queue a pick that can only be dropped.
-	if isGuest, _, _, _, _ := n.guestSessionInfo(id, ""); isGuest {
-		return nil, errors.New("guest sessions cannot switch models")
-	}
-	model = strings.TrimSpace(model)
-	if _, err := modelCommand(model); err != nil {
-		return nil, err
-	}
-	if err := validModes("", effort); err != nil {
-		return nil, err
-	}
-	if err := n.switchingRefusal(id); err != nil {
-		return nil, err
-	}
-	if err := n.agentsListRefusal(id); err != nil {
-		return nil, err
-	}
-	a, live := n.agent(id)
-	if !live || !n.modelQueuePane(id, a.PaneID, a.Agent) {
-		return nil, n.noPaneForModes(id)
-	}
-	if route, ok := sessionRouteFrom(ctx); ok {
-		if pane, err := n.paneForRoute(id, route); err != nil || pane != a.PaneID {
-			return nil, routeUnavailable(route)
-		}
-	}
-	a, err := n.refreshQueuedModelAgent(ctx, id, a.PaneID)
+	result, err := n.terminalEdits().QueueModel(ctx, id, model, effort, cancel)
 	if err != nil {
 		return nil, err
 	}
-	st, _ := n.state.get(id)
-	current := cmp.Or(n.shownModel(id, n.transcriptModel(id)), st.Model)
-	if current != "" && (current == model || current == n.claudeModelArg(st.Launcher, model)) {
-		return n.cancelQueuedModel(id, pending), nil
+	if result.Status() == "ok" {
+		answer := n.modesAnswer(id, "", result.Applied())
+		answer["changed"] = result.Changed()
+		return answer, nil
 	}
-	q := &queuedModel{QueuedModel: proto.QueuedModel{Model: model, Effort: effort, At: time.Now().UTC()}, Pane: a.PaneID}
-	q.PID, q.ProcessStart = n.liveClaudeProcess(ctx, id)
-	if modelAtRest(a.AgentStatus) && !n.isDriving(id) && !n.restarting(id) {
-		_, changed, applied, err := n.setModelAndModes(ctx, id, model, "", effort, false, q)
-		if changed || err == nil {
-			n.putQueuedModel(id, nil)
-			n.clearQueuedModelRetry(id)
-			n.notifySessionsSoon()
-		}
-		if err == nil {
-			answer := n.modesAnswer(id, "", applied)
-			answer["changed"] = changed
-			return answer, nil
-		}
-		if changed || rpcCode(err) != "agent_busy" {
-			return nil, err
-		}
+	reply := map[string]any{result.Status(): true}
+	if result.Effort() != "" {
+		reply["pending_effort"] = result.Effort()
 	}
-	n.putQueuedModel(id, q)
-	s := n.switches()
-	s.mu.Lock()
-	if s.modelRetries == nil {
-		s.modelRetries = make(map[string]queuedModelRetry)
-	}
-	s.modelRetries[id] = queuedModelRetry{at: q.At, status: a.AgentStatus}
-	s.mu.Unlock()
-	n.notifySessionsSoon()
-	return map[string]any{"queued": true}, nil
-}
-
-func (n *Node) cancelQueuedModel(id string, pending *queuedModel) map[string]any {
-	if pending == nil {
-		return map[string]any{"applied": true}
-	}
-	n.putQueuedModel(id, nil)
-	n.clearQueuedModelRetry(id)
-	n.notifySessionsSoon()
-	if time.Since(pending.At) > switchMaxAge {
-		return map[string]any{"applied": true}
-	}
-	return map[string]any{"cancelled": true}
+	return reply, nil
 }
 
 // atRest checks every list refresh, including rows already at rest when the node
@@ -269,131 +181,91 @@ func (n *Node) checkMissingQueuedModels(agents map[string]host.Agent) {
 	}
 }
 
-// refreshQueuedModelAgent verifies the current host snapshot. A failed read does
-// not establish either an idle or a vanished Agent.
-func (n *Node) refreshQueuedModelAgent(ctx context.Context, id, pane string) (host.Agent, error) {
-	h, _, err := n.paneHost(pane)
-	if err != nil {
-		return host.Agent{}, errQueuedModelGone
-	}
-	if err := n.refreshHosts(ctx, h); err != nil {
-		return host.Agent{}, err
-	}
-	a, live := n.agent(id)
-	if !live || a.Agent != "claude" || a.PaneID != pane || a.AgentStatus == proto.StatusOffline {
-		return host.Agent{}, errQueuedModelGone
-	}
-	return a, nil
-}
-
-func (n *Node) queuedModelInputReady(ctx context.Context, id, pane string, q *queuedModel) (string, error) {
-	if q.Pane != pane || q.PID > 0 && !processAlive(q.PID, q.ProcessStart) {
-		return "", errQueuedModelGone
-	}
-	text, err := n.readPane(ctx, pane, "visible", 60)
-	if errors.Is(err, errTerminalFinished) {
-		return "", errQueuedModelGone
-	}
-	if err != nil {
-		return "", unreadBoxRefusal()
-	}
-	if screen.Choosing(text) {
-		return "", dialogRefusal(text)
-	}
-	a, live := n.agent(id)
-	if pid, start := n.hooks.Process(id); !live || a.Agent != "claude" || a.PaneID != pane || a.AgentStatus == proto.StatusOffline ||
-		pid > 0 && q.PID > 0 && (pid != q.PID || q.ProcessStart != "" && start != "" && start != q.ProcessStart) {
-		return "", errQueuedModelGone
-	}
-	hint, _ := nodekit.SendNowOffer(text)
-	if !modelAtRest(a.AgentStatus) || n.isDriving(id) || n.restarting(id) || n.agentsListRefusal(id) != nil || hint != "" ||
-		strings.Contains(text, "Press up to edit queued messages") {
-		return "", errQueuedModelBusy()
-	}
-	return text, ctx.Err()
-}
-
-// applyQueuedModelLocked is shared by list refreshes and sends. Sends check even
-// during a retry delay because the box may have just become available.
 func (n *Node) applyQueuedModelLocked(ctx context.Context, id string) error {
-	if ctx.Err() != nil {
-		return nil
-	}
-	defer n.switches().modesInput.Take(id)()
-	q := n.queuedModelOf(id)
-	if q == nil || ctx.Err() != nil {
-		return nil
-	}
-	if time.Since(q.At) > switchMaxAge {
-		n.putQueuedModel(id, nil)
-		n.clearQueuedModelRetry(id)
-		return nil
-	}
-	if q.Error != "" || n.isDriving(id) || n.restarting(id) {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(ctx, queuedModelAttemptWait)
-	defer cancel()
-	if q.PID > 0 && !processAlive(q.PID, q.ProcessStart) {
-		n.settleQueuedModel(id, q, false, errQueuedModelGone)
-		return nil
-	}
-	a, err := n.refreshQueuedModelAgent(ctx, id, q.Pane)
-	if errors.Is(err, errQueuedModelGone) {
-		n.settleQueuedModel(id, q, false, err)
-		return nil
-	}
-	if err != nil {
-		n.backoffQueuedModel(id, q)
-		return nil
-	}
-	if !modelAtRest(a.AgentStatus) || n.agentsListRefusal(id) != nil {
-		n.backoffQueuedModel(id, q)
-		return nil
-	}
-	// Claim the pick before typing. A cancel that acquires the lock after a
-	// successful application sees no queued change.
-	n.putQueuedModel(id, nil)
-	model := q.Model
-	if q.ModelApplied {
-		model = ""
-	}
-	_, changed, _, err := n.setModelAndModes(ctx, id, model, "", q.Effort, false, q)
-	n.settleQueuedModel(id, q, changed, err)
-	return err
+	return n.terminalEdits().ApplyQueuedModelLocked(ctx, id)
 }
 
-func (n *Node) settleQueuedModel(id string, q *queuedModel, changed bool, err error) {
-	if queuedModelWaits(err) {
-		retry := *q
-		retry.ModelApplied = q.ModelApplied || changed
-		n.putQueuedModel(id, &retry)
-		n.backoffQueuedModel(id, q)
-	} else {
-		if err != nil {
-			n.putQueuedModel(id, q.failed(err.Error()))
+// Bind the live pane and switch-store effects; the modelpool engine owns
+// validation, merging, confirmation, retry decisions and audit outcomes.
+type terminalEditPort struct {
+	updateDeps
+	modePort
+}
+
+func (n *Node) terminalEdits() modelpool.TerminalEdits {
+	return modelpool.NewTerminalEdits(terminalEditPort{updateDeps{n}, modePort{n}}, &n.switches().TerminalPicks, switchMaxAge)
+}
+
+func (p terminalEditPort) NoteModes(id, mode, effort string) {
+	p.updateDeps.NoteModes(id, mode, effort)
+}
+func (p terminalEditPort) ReportModeRestart(id, mode, outcome, reason string) {
+	p.modePort.ReportModeRestart(id, mode, outcome, reason)
+}
+func (d updateDeps) RefreshHost(ctx context.Context, h host.Host) error {
+	return d.n.refreshHosts(ctx, h)
+}
+func (d updateDeps) ModelQueuePane(id, pane, agent string) bool {
+	return d.n.modelQueuePane(id, pane, agent)
+}
+func (d updateDeps) AgentsListRefusal(id string) error { return d.n.agentsListRefusal(id) }
+func (d updateDeps) AwaitingInput(id string) bool      { return d.n.terminalAwaitingInput(id) }
+func (d updateDeps) DialogRefusal(text string) error   { return dialogRefusal(text) }
+func (d updateDeps) PaneGone(err error) bool           { return (modesPaneDriver{n: d.n}).PaneGone(err) }
+func (d updateDeps) Finished(err error) bool           { return errors.Is(err, errTerminalFinished) }
+func (d updateDeps) UnreadBox() error                  { return unreadBoxRefusal() }
+func (d updateDeps) TryWrite(id string) (func(), bool) { return d.n.execution().Writes().TryTake(id) }
+func (d updateDeps) TryModesInput(id string) (func(), bool) {
+	return d.n.switches().modesInput.TryTake(id)
+}
+func (d updateDeps) InFlight(id string) bool             { return d.n.switches().inFlight(id) }
+func (d updateDeps) Restarting(id string) bool           { return d.n.restarting(id) }
+func (d updateDeps) Driving(id string) bool              { return d.n.isDriving(id) }
+func (d updateDeps) NeedsRestart(id, mode string) bool   { return d.n.needsModeRestart(id, mode) }
+func (d updateDeps) NotifySoon()                         { d.n.notifySessionsSoon() }
+func (d updateDeps) HookProcess(id string) (int, string) { return d.n.hooks.Process(id) }
+func (d updateDeps) ValidateRoute(ctx context.Context, id, want string) error {
+	if route, ok := sessionRouteFrom(ctx); ok {
+		if pane, err := d.n.paneForRoute(id, route); err != nil || pane != want {
+			return routeUnavailable(route)
 		}
-		n.clearQueuedModelRetry(id)
 	}
-	n.notifySessionsSoon()
+	return nil
+}
+func (d updateDeps) Launcher(id string) string {
+	st, _ := d.n.state.get(id)
+	return st.Launcher
+}
+func (d updateDeps) CurrentModel(id string) (string, string) {
+	n := d.n
+	st, _ := n.state.get(id)
+	return st.Launcher, cmp.Or(n.shownModel(id, n.transcriptModel(id)), st.Model)
+}
+func (d updateDeps) ResolveModel(ctx context.Context, launcher, model string) (string, error) {
+	return d.n.resolveClaudeModelArg(ctx, launcher, model)
+}
+func (d updateDeps) LiveProcess(ctx context.Context, id string) (int, string) {
+	return d.n.liveClaudeProcess(ctx, id)
+}
+func (d updateDeps) QueuedModel(id string) *queuedModel       { return d.n.queuedModelOf(id) }
+func (d updateDeps) PutQueuedModel(id string, q *queuedModel) { d.n.putQueuedModel(id, q) }
+func (d updateDeps) StartRetry(id string, at time.Time, status string) {
+	s := d.n.switches()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.modelRetries == nil {
+		s.modelRetries = make(map[string]queuedModelRetry)
+	}
+	s.modelRetries[id] = queuedModelRetry{at: at, status: status}
+}
+func (d updateDeps) ClearRetry(id string) { d.n.clearQueuedModelRetry(id) }
+func (d updateDeps) ApplyModel(ctx context.Context, id, model, effort string, q *queuedModel) (bool, string, error) {
+	_, changed, applied, err := d.n.setModelAndModes(ctx, id, model, "", effort, false, q)
+	return changed, applied, err
 }
 
-func queuedModelWaits(err error) bool {
-	switch rpcCode(err) {
-	case screen.InputDraft, screen.DialogOpen, "agent_busy":
-		return true
-	case notDelivered:
-		var e *rpc.Error
-		var detail struct {
-			Reason string `json:"reason"`
-		}
-		return errors.As(err, &e) && json.Unmarshal(e.Data, &detail) == nil && detail.Reason == "screen_unreadable"
-	}
-	return false
-}
-
-func (n *Node) backoffQueuedModel(id string, q *queuedModel) {
-	s := n.switches()
+func (d updateDeps) Backoff(id string, q *queuedModel) {
+	s := d.n.switches()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	r := s.modelRetries[id]

@@ -210,3 +210,78 @@ describe("partitionDecisionTodos", () => {
     expect(partitionDecisionTodos([], NOW)).toEqual({ current: [], recheck: [], recheckReasons: {} });
   });
 });
+
+describe("homeNeedsYouDecisions Core rows without a view", () => {
+  it("includes quiet delivery acceptance and ask decisions, excludes Later and dismissed decisions", () => {
+    const delivery = makeTodo("core-delivery", {
+      quiet: true,
+      phase: "needs_you",
+      ask: { verdict: "Approve the release", asked_at: t2 },
+      delivery: { state: "pr", unblock: "user", gate: "Merge the release" },
+      supervision: { supervisor: "dir-a", state: "user_check", reviews: [{ at: t2, verdict: "accepted" }] },
+    });
+    const decide = makeTodo("core-decide", {
+      quiet: true,
+      phase: "needs_you",
+      ask: { outcome: "decide", verdict: "Choose", asked_at: t2 },
+    });
+    const later = makeTodo("core-later", {
+      quiet: true,
+      phase: "needs_you",
+      ask: { outcome: "decide", verdict: "Later", asked_at: t2 },
+      decision_later: { round_at: t2, later_until: "2099-01-01T00:00:00Z", receipt: "dl" } as Todo["decision_later"],
+    });
+    const dismissed = makeTodo("core-dismissed", {
+      quiet: true,
+      phase: "needs_you",
+      ask: { outcome: "decide", verdict: "Dismissed", asked_at: t2 },
+      decision_review: { review_at: t2, dismissal_id: "d1" },
+      supervision: { supervisor: "dir-a", state: "needs_user", reviews: [{ at: t2, verdict: "needs_user" }] },
+    });
+    expect(homeNeedsYouDecisions([delivery, decide, later, dismissed]).map((t) => t.id)).toEqual([
+      "core-decide",
+      "core-delivery",
+    ]);
+  });
+});
+
+describe("homeNeedsYouDecisions delivery acceptance and Core phase boundaries", () => {
+  it("keeps explicit delivery acceptance after a dismissed or Later review", () => {
+    const base: Partial<Todo> = {
+      quiet: true,
+      phase: "needs_you",
+      ask: { verdict: "Approve the release", asked_at: t2 },
+      delivery: { state: "pr", unblock: "user", gate: "Merge the release" },
+      supervision: { supervisor: "dir-a", state: "user_check", reviews: [{ at: t2, verdict: "accepted" }] },
+    };
+    const dismissed = makeTodo("delivery-dismissed", {
+      ...base,
+      decision_review: { review_at: t2, dismissal_id: "d1" },
+    });
+    const later = makeTodo("delivery-later", {
+      ...base,
+      decision_later: { round_at: t2, later_until: "2099-01-01T00:00:00Z", receipt: "dl" } as Todo["decision_later"],
+    });
+    const legacyDismissed = makeTodo("delivery-legacy-dismissed", {
+      ...base,
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+      decision_review: { review_at: t2, dismissal_id: "d2" },
+    });
+    expect(homeNeedsYouDecisions([dismissed, later, legacyDismissed]).map((t) => t.id)).toEqual([
+      "delivery-dismissed",
+      "delivery-later",
+      "delivery-legacy-dismissed",
+    ]);
+  });
+
+  it("excludes Core rows whose phase is not needs_you even with residual needs_user review", () => {
+    const residual: Partial<Todo> = {
+      supervision: { supervisor: "dir-a", state: "needs_user", reviews: [{ at: t2, verdict: "needs_user" }] },
+      ask: { outcome: "decide", verdict: "Stale decision", asked_at: t2 },
+    };
+    const working = makeTodo("core-working", { ...residual, phase: "working" });
+    const waiting = makeTodo("core-waiting", { ...residual, phase: "waiting" });
+    const needsYou = makeTodo("core-needs-you", { ...residual, phase: "needs_you" });
+    expect(homeNeedsYouDecisions([working, waiting, needsYou]).map((t) => t.id)).toEqual(["core-needs-you"]);
+  });
+});

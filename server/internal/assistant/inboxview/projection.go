@@ -133,6 +133,8 @@ func Project(ctx context.Context, lang i18n.Lang, ids []string, hints Hints,
 	if len(ids) == 0 || len(hints) == 0 && links == nil {
 		return nil, nil
 	}
+	ctx, projected := projecting(ctx)
+	defer projected(len(ids))
 	var rows []db.InboxTodoLink
 	var err error
 	if links != nil {

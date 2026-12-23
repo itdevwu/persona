@@ -10,6 +10,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.booleanOrNull
 import persona.core.contracts.JsonCodec
 import persona.core.contracts.Todo
+import persona.core.contracts.generated.CoreTaskPhase
+import persona.core.contracts.generated.CoreTaskPriority
 import persona.core.contracts.generated.TodoBoardDue
 import persona.core.contracts.generated.TodoBoardDueGroup
 import persona.core.contracts.generated.TodoBoardDueKey
@@ -52,7 +54,7 @@ internal data class CoreTaskRowWire(
     val id: String,
     val manager: String? = null,
     val title: String = "",
-    val phase: String = "",
+    val phase: CoreTaskPhase = CoreTaskPhase.Idle,
     @SerialName("created_at") val createdAt: String? = null,
     @SerialName("updated_at") val updatedAt: String? = null,
     @SerialName("done_at") val doneAt: String? = null,
@@ -61,19 +63,19 @@ internal data class CoreTaskRowWire(
     val project: String? = null,
     val quiet: Boolean = false,
     @SerialName("ask_pending") val askPending: Boolean? = null,
-    val priority: String? = null,
+    val priority: CoreTaskPriority? = null,
     @SerialName("direction_id") val directionId: String? = null,
     @SerialName("effective_direction_id") val effectiveDirectionId: String? = null,
 )
 
 internal fun CoreTaskRowWire.phaseValue(): TodoPhase = when (phase) {
-    "needs_you" -> TodoPhase.NeedsYou
-    "working" -> TodoPhase.Working
-    "waiting" -> TodoPhase.Waiting
-    "pending_review" -> TodoPhase.Ready
-    "done" -> TodoPhase.Done
-    "cancelled" -> TodoPhase.Done
-    else -> TodoPhase.Todo
+    CoreTaskPhase.NeedsYou -> TodoPhase.NeedsYou
+    CoreTaskPhase.Working -> TodoPhase.Working
+    CoreTaskPhase.Waiting -> TodoPhase.Waiting
+    CoreTaskPhase.PendingReview -> TodoPhase.Ready
+    CoreTaskPhase.Done, CoreTaskPhase.Cancelled -> TodoPhase.Done
+    CoreTaskPhase.Idle -> TodoPhase.Todo
+    is CoreTaskPhase.Unknown -> TodoPhase.Unknown(phase.raw)
 }
 
 internal fun CoreTaskRowWire.sectionValue(previous: Todo?): TodoListSection {
@@ -86,7 +88,7 @@ internal fun CoreTaskRowWire.sectionValue(previous: Todo?): TodoListSection {
         TodoPhase.Waiting -> TodoListSection.Waiting
         TodoPhase.Ready -> TodoListSection.JustFinished
         TodoPhase.Done -> when {
-            this.phase == "cancelled" || cancelledAt != null || previous?.isCancelled == true && wasClosed == true ->
+            this.phase == CoreTaskPhase.Cancelled || cancelledAt != null || previous?.isCancelled == true && wasClosed == true ->
                 TodoListSection.Done
             wasClosed == false -> TodoListSection.JustFinished
             previous?.view?.section == TodoListSection.JustFinished -> TodoListSection.JustFinished
@@ -123,7 +125,7 @@ internal fun CoreTaskRowWire.mergeInto(previous: Todo?, owner: String?): Todo {
     }
     val base = previous ?: Todo(id = id)
     val closed = phase == TodoPhase.Done
-    val cancelled = this.phase == "cancelled" || cancelledAt != null
+    val cancelled = this.phase == CoreTaskPhase.Cancelled || cancelledAt != null
     val staleCancellation = !cancelled && base.doneBy == "cancelled"
     return base.copy(
         id = id,
@@ -138,7 +140,7 @@ internal fun CoreTaskRowWire.mergeInto(previous: Todo?, owner: String?): Todo {
         dueAt = dueAt,
         project = project,
         quiet = quiet,
-        priority = priority?.takeUnless { it.isEmpty() || it == "normal" },
+        priority = priority?.raw?.takeUnless { it.isEmpty() || it == "normal" },
         directionId = base.directionId,
         effectiveDirectionId = effectiveDirectionId,
         manager = owner ?: base.manager,

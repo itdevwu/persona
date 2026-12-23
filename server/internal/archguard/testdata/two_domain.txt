@@ -12,3 +12,12 @@ sdk/go/ext/ext.go sdk:ext.Program.Drain extensions/outbound-style/program.go ext
 schema/extension/manifest.schema.json Contributes.deployment_verifiers extensions/deploy-health-check/persona-extension.json extensions/deploy-release-file/persona-extension.json
 schema/extension/deployment.schema.json rpc:hub.deploy.check extensions/deploy-health-check/verifier.go extensions/deploy-release-file/verifier.go
 server/internal/extension/scopes.go scope:models.catalog.read extensions/second-opinion/persona-extension.json extensions/weekly-review/persona-extension.json
+schema/extension/protocol.schema.json HubCapability.quick_actions extensions/health/quick_actions.go extensions/captures/quick_actions.go
+schema/extension/records.schema.json rpc:program.storage.records.get extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+schema/extension/records.schema.json rpc:program.storage.records.scan extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+schema/extension/records.schema.json rpc:program.storage.records.commit extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+sdk/go/ext/records.go sdk:ext.Hub.RecordsGet extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+sdk/go/ext/records.go sdk:ext.Hub.RecordsScan extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+sdk/go/ext/records.go sdk:ext.Hub.RecordsCommit extensions/health/internal/intake/record_store.go extensions/captures/record_store.go
+schema/extension/manifest.schema.json StoragePermission.records extensions/health/persona-extension.json extensions/captures/persona-extension.json
+schema/extension/protocol.schema.json HubCapability.storage_records extensions/health/program.go extensions/captures/program.go

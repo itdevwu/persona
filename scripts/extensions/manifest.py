@@ -56,8 +56,14 @@ def ids():
 
 
 def path(id):
-    p = os.path.join(ROOT, "extensions", id, NEW)
-    if not os.path.exists(p):
+    if not catalog.valid_extension_id(id):
+        sys.exit("invalid extension id: %r" % id)
+    root = os.path.join(ROOT, "extensions")
+    src = os.path.join(root, id)
+    p = os.path.join(src, NEW)
+    if any(os.path.islink(part) for part in (root, src, p)):
+        sys.exit("extension source and manifest must not be symlinks: %s" % id)
+    if not os.path.isfile(p):
         sys.exit("extensions/%s has no %s" % (id, NEW))
     return p
 
@@ -437,7 +443,10 @@ if __name__ == "__main__":
     if cmd == "path":
         print(path(sys.argv[2]))
     elif cmd == "version":
-        print(load(sys.argv[2])["version"])
+        source = load(sys.argv[2])
+        if source.get("id") != sys.argv[2] or not catalog.valid_version(source.get("version")):
+            sys.exit("extension id mismatch or invalid version: %s" % sys.argv[2])
+        print(source["version"])
     elif cmd == "packaged":
         sys.stdout.write(dumps(packaged(sys.argv[2])))
     elif cmd == "ids":

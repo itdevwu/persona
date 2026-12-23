@@ -38,6 +38,12 @@ export type DeviceRelaySend = (frame: Record<string, Object>) => boolean;
 
 interface PendingCall {
   call: DeviceRelayCall;
+  timer: number;
+}
+
+export interface RelayTimerHost {
+  set: (callback: () => void, delayMs: number) => number;
+  clear: (timer: number) => void;
 }
 
 interface ChannelEntry {
@@ -82,6 +88,7 @@ export class DeviceRelaySession {
   private readonly trust: DeviceRelayInstallationTrust;
   private readonly sendFrame: DeviceRelaySend;
   private readonly now: () => number;
+  private readonly timers: RelayTimerHost;
   private identity: DeviceRelayActiveIdentity;
   private closed: boolean = false;
   readonly rejections: DeviceRelayRejection[] = [];
@@ -90,12 +97,17 @@ export class DeviceRelaySession {
     identity: DeviceRelayActiveIdentity,
     sendFrame: DeviceRelaySend,
     trust?: DeviceRelayInstallationTrust,
-    now?: () => number
+    now?: () => number,
+    timers?: RelayTimerHost
   ) {
     this.identity = identity;
     this.sendFrame = sendFrame;
     this.trust = trust || new DeviceRelayInstallationTrust();
     this.now = now || ((): number => Date.now());
+    this.timers = timers || {
+      set: (callback: () => void, delayMs: number): number => setTimeout(callback, delayMs),
+      clear: (timer: number): void => clearTimeout(timer)
+    };
   }
 
   registerChannel(channel: string, handler: DeviceRelayCallHandler): void {
@@ -232,8 +244,11 @@ export class DeviceRelaySession {
       origin: origin,
       control: control
     };
-    const pending: PendingCall = { call: call };
+    const pending: PendingCall = { call: call, timer: -1 };
     this.pending.set(callKey(channel, callId), pending);
+    // The hub normally sends an unbound timeout cancel. This local guard also releases the
+    // per-device concurrency slot if that frame is lost or the socket is already half-closed.
+    pending.timer = this.timers.set((): void => this.expirePending(pending), call.deadlineMs);
     void this.run(pending, entry.handler);
   }
 
@@ -242,7 +257,7 @@ export class DeviceRelaySession {
     try {
       const result = await handler(call);
       if (!this.isCurrent(pending)) return;
-      this.pending.delete(callKey(call.channel, call.callId));
+      this.finishPending(pending);
       if (!isRecord(result)) {
         this.sendError(call.channel, call.callId, 'unavailable', 'relay handler returned an invalid result');
         return;
@@ -250,16 +265,36 @@ export class DeviceRelaySession {
       this.sendFrame(this.resultFrame(call.channel, call.callId, true, result));
     } catch (error) {
       if (!this.isCurrent(pending)) return;
-      this.pending.delete(callKey(call.channel, call.callId));
+      this.finishPending(pending);
       const failure = toRelayFailure(error as Object);
       this.sendError(call.channel, call.callId, failure.code, failure.message);
     }
   }
 
   private acceptCancel(frame: Record<string, Object>, channel: string, callId: string): void {
+    const key = callKey(channel, callId);
+    const pending = this.pending.get(key);
+    const rawOrigin = frame['origin_binding'];
+    const reason = typeof frame['reason'] === 'string' ? (frame['reason'] as string).trim() : '';
+
+    // hubDeviceRelayCall sends its own timeout/caller-cancel frame without an origin binding
+    // (server/internal/hub/device_relay.go). It is accepted only for an existing in-flight call
+    // and only with the two reasons the hub emits. Explicit extension cancels still require and
+    // verify the normal origin below; a malformed present binding never falls back to this path.
+    if (rawOrigin === undefined || rawOrigin === null) {
+      if (!pending) return;
+      if (reason !== 'timeout' && reason !== 'caller_cancelled') {
+        this.reject(channel, callId, 'origin_binding_required');
+        return;
+      }
+      this.pending.delete(key);
+      this.cancelPending(pending, reason === 'timeout' ? 'timeout' : 'cancelled');
+      return;
+    }
+
     let origin: DeviceRelayOriginBinding;
     try {
-      origin = parseDeviceRelayOrigin(frame['origin_binding'], DEVICE_RELAY_CANCEL_OPERATION,
+      origin = parseDeviceRelayOrigin(rawOrigin, DEVICE_RELAY_CANCEL_OPERATION,
         channel, this.identity, this.now());
       this.trust.verify(origin, this.identity);
     } catch (error) {
@@ -267,8 +302,6 @@ export class DeviceRelaySession {
       this.reject(channel, callId, failure.code);
       return;
     }
-    const key = callKey(channel, callId);
-    const pending = this.pending.get(key);
     if (!pending) return;
     if (pending.call.origin.installation_id !== origin.installation_id ||
       pending.call.origin.installation_generation !== origin.installation_generation) {
@@ -276,7 +309,7 @@ export class DeviceRelaySession {
       return;
     }
     this.pending.delete(key);
-    this.cancelPending(pending, 'cancelled');
+    this.cancelPending(pending, reason === 'timeout' ? 'timeout' : 'cancelled');
   }
 
   private isCurrent(pending: PendingCall): boolean {
@@ -284,7 +317,25 @@ export class DeviceRelaySession {
     return current === pending;
   }
 
+  private finishPending(pending: PendingCall): void {
+    this.pending.delete(callKey(pending.call.channel, pending.call.callId));
+    this.clearTimer(pending);
+  }
+
+  private expirePending(pending: PendingCall): void {
+    if (!this.isCurrent(pending)) return;
+    this.pending.delete(callKey(pending.call.channel, pending.call.callId));
+    this.cancelPending(pending, 'timeout');
+  }
+
+  private clearTimer(pending: PendingCall): void {
+    if (pending.timer < 0) return;
+    this.timers.clear(pending.timer);
+    pending.timer = -1;
+  }
+
   private cancelPending(pending: PendingCall, reason: string): void {
+    this.clearTimer(pending);
     pending.call.control.cancelled = true;
     pending.call.control.reason = reason;
     const callback = pending.call.control.onCancel;

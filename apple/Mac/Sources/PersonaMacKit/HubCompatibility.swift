@@ -5,7 +5,7 @@ import Foundation
 /// host names, credentials or account details.
 public struct HubClientIdentity: Equatable, Sendable {
     public static let defaultPlatform = "macos-app"
-    public static let defaultClientProtocol = 2
+    public static let defaultClientProtocol = 3
     /// Keep at 1 so this Mac app stays compatible with N-1 Hubs during rolling upgrades.
     public static let defaultMinHubProtocol = 1
 

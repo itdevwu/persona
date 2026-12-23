@@ -111,6 +111,12 @@ func (d *DB) putExtensionPlan(ctx context.Context, records []extension.Record, b
 				return err
 			}
 		}
+		for name, sealed := range record.PutSecrets {
+			if _, err = tx.Exec(ctx, `INSERT INTO plugin_secrets (plugin, name, sealed, updated_at) VALUES ($1, $2, $3, now())
+				ON CONFLICT (plugin, name) DO UPDATE SET sealed = EXCLUDED.sealed, updated_at = now()`, record.StorageKey(), name, sealed); err != nil {
+				return err
+			}
+		}
 	}
 	return extensionCommitResult(tx.Commit(ctx))
 }

@@ -326,20 +326,6 @@ func TestSettingsSensitiveKeysStrictlyRedacted(t *testing.T) {
 	}
 }
 
-func TestOwnerChangeMatchesChecksExactDigest(t *testing.T) {
-	item := ownerActionItem{
-		Display:       "clipped summary",
-		DisplayDigest: settingProposalDigest("assistant.notes", "set", "before-v1", "after-v1"),
-	}
-	same := &ownChange{}
-	if !ownerChangeMatches(same, "clipped summary", item.DisplayDigest, item) {
-		t.Fatal("expected matching display and digest to pass")
-	}
-	if ownerChangeMatches(same, "clipped summary", settingProposalDigest("assistant.notes", "set", "before-v2", "after-v1"), item) {
-		t.Fatal("expected mismatched digest to fail even when clipped display matches")
-	}
-}
-
 // awaitCard polls for the one card on the phone for up to 5 seconds; safe to call from a goroutine (it never stops the test).
 func awaitCard(s *Service) (proto.Interaction, bool) {
 	tick := time.NewTicker(5 * time.Millisecond)

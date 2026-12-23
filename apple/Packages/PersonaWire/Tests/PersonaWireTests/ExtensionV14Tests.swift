@@ -534,11 +534,11 @@ struct ExtensionV14Tests {
         try reducer.applyJSON(Data(#"{"op":"patch_section","protocol":2,"surface_id":"surf_act_prune","seq":2,"section_key":"s1","title":"S1"}"#.utf8))
         try reducer.applyJSON(Data(#"{"op":"patch_section","protocol":2,"surface_id":"surf_act_prune","seq":3,"section_key":"s2","title":"S2"}"#.utf8))
 
-        // Insert button with two $expr keys in action.values, and populate the shared binding cache via buildView().
+        // Insert a button with two $expr keys in action.values.
         try reducer.applyJSON(Data(#"{"op":"patch_item","protocol":2,"surface_id":"surf_act_prune","seq":4,"section_key":"s1","item_key":"btn1","item":{"type":"button","label":"Submit","action":{"id":"submit_act","reply":"go","values":{"k1":{"$expr":["get","a"]},"k2":{"$expr":["get","b"]}}}}}"#.utf8))
         let viewWithExpr = reducer.buildView()
         #expect(reducer.bindings.actionValues["submit_act"]?.count == 2)
-        #expect(ExtensionV14BindingCache.shared.bindings(for: viewWithExpr).actionValues["submit_act"]?.count == 2)
+        #expect(viewWithExpr.v14Bindings.actionValues["submit_act"]?.count == 2)
 
         // 1) Replace item reusing the same action.id but dropping k1 and keeping only a new $expr key k3.
         try reducer.applyJSON(Data(#"{"op":"patch_item","protocol":2,"surface_id":"surf_act_prune","seq":5,"section_key":"s1","item_key":"btn1","item":{"type":"button","label":"Submit","action":{"id":"submit_act","reply":"go","values":{"k3":{"$expr":["get","c"]}}}}}"#.utf8))
@@ -548,12 +548,12 @@ struct ExtensionV14Tests {
         #expect(updatedVals["k2"] == nil)
 
         // 2) Replace item reusing the same action.id with a literal-only action (empty/no $expr values)
-        //    and verify both reducer.bindings and ExtensionV14BindingCache are cleared (no stale cache hit).
+        //    and verify both the reducer and its new view have no bindings.
         try reducer.applyJSON(Data(#"{"op":"patch_item","protocol":2,"surface_id":"surf_act_prune","seq":6,"section_key":"s1","item_key":"btn1","item":{"type":"button","label":"Submit","action":{"id":"submit_act","reply":"go"}}}"#.utf8))
         #expect(reducer.bindings.actionValues["submit_act"] == nil)
         #expect(reducer.bindings.isEmpty)
         let viewWithoutExpr = reducer.buildView()
-        #expect(ExtensionV14BindingCache.shared.bindings(for: viewWithoutExpr).actionValues["submit_act"] == nil)
+        #expect(viewWithoutExpr.v14Bindings.actionValues["submit_act"] == nil)
 
         // Also test literal-only action.values map with the same action.id after an $expr binding.
         try reducer.applyJSON(Data(#"{"op":"patch_item","protocol":2,"surface_id":"surf_act_prune","seq":7,"section_key":"s1","item_key":"btn1","item":{"type":"button","label":"Submit","action":{"id":"submit_act","reply":"go","values":{"k1":{"$expr":["get","a"]}}}}}"#.utf8))
@@ -634,5 +634,20 @@ struct ExtensionV14Tests {
             ])
         ])
         #expect(ExtensionV14Expr.evalString(expr, model: model) == "0.00001|100000000000000000000|-0")
+    }
+
+    @Test func viewsWithEqualFieldsKeepTheirOwnBindings() throws {
+        func view(_ values: String) throws -> ExtensionView {
+            let json = #"{"sections":[{"items":[{"type":"button","title":"Send","action":{"id":"send","reply":"Send"\#(values)}}]}]}"#
+            return try #require(ExtensionV14Bindings.decodeView(from: Data(json.utf8))).view
+        }
+        let first = try view(#","values":{"choice":{"$expr":["get","a"]}}"#)
+        let second = try view(#","values":{"choice":{"$expr":["get","b"]}}"#)
+        let updated = try view("")
+        #expect(first.sections == second.sections && second.sections == updated.sections)
+        #expect(first != second)
+        #expect(updated.v14Bindings.isEmpty)
+        #expect(first.v14Bindings.actionValues["send"] != second.v14Bindings.actionValues["send"])
+        #expect(first.v14Bindings.actionValues["send"]?.count == 1 && second.v14Bindings.actionValues["send"]?.count == 1)
     }
 }

@@ -9,6 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -58,15 +60,15 @@ const (
 const inboxConfigFor = 30 * time.Second
 
 func (s *Service) queryInboxConfig(ctx context.Context) (assistantwire.InboxConfig, error) {
-	return s.fetchInboxConfig(ctx, false)
+	return s.fetchInboxConfig(ctx, assistantwire.InboxConfigParams{})
 }
 
 // Authorization requires an actual object, even when empty.
-func (s *Service) fetchInboxConfig(ctx context.Context, cached bool) (assistantwire.InboxConfig, error) {
+func (s *Service) fetchInboxConfig(ctx context.Context, options assistantwire.InboxConfigParams) (assistantwire.InboxConfig, error) {
 	if err := ctx.Err(); err != nil {
 		return assistantwire.InboxConfig{}, err
 	}
-	params, _ := json.Marshal(map[string]bool{"cached": cached})
+	params, _ := json.Marshal(options)
 	p := AppCall{AppID: AppInbox, Method: assistantwire.InboxConfigMethod, Params: params}
 	res, ok, err := s.localFleetAppCall(ctx, p)
 	if !ok {
@@ -104,7 +106,7 @@ func (s *Service) readInboxConfig(ctx context.Context, cached bool) (assistantwi
 	if cached && (ctx.Err() != nil || time.Since(at) < inboxConfigFor) {
 		return last, nil
 	}
-	cfg, err := s.fetchInboxConfig(ctx, cached)
+	cfg, err := s.fetchInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: cached})
 	if err != nil && (!cached || !errors.Is(ctx.Err(), context.Canceled)) {
 		s.logf("inbox: configuration read failed (fresh=%t): %v", !cached, err)
 	}
@@ -124,6 +126,45 @@ func (s *Service) inboxMailBody(ctx context.Context, ref assistantwire.InboxMail
 	var m assistantwire.InboxMailMessage
 	err := s.appCall(ctx, AppInbox, assistantwire.InboxMailBody, ref, &m)
 	return m, err
+}
+
+// inboxtranslate makes the translation component on first use, sharing its cache through the inbox book. The
+// constructor ports adapt the inbox's locked book reads and the model component without a root Host type.
+func (s *Service) inboxtranslate() *inboxtranslate.Component {
+	if c := s.inbox.translation.Load(); c != nil {
+		return c
+	}
+	s.inbox.translation.CompareAndSwap(nil, assembly.NewInboxTranslate(s, s, assembly.InboxTranslatePorts{
+		MailBody:  s.inboxMailBody,
+		ModelJSON: s.inboxModelJSON,
+		Models:    s.models,
+		MailGeneration: func(folder string) uint32 {
+			s.inbox.mu.Lock()
+			defer s.inbox.mu.Unlock()
+			return s.inbox.mailBaselines[folder+"#e"]
+		},
+		StoredMailTranslation: s.storedMailTranslation,
+	}))
+	return s.inbox.translation.Load()
+}
+
+// storedMailTranslation returns the translation the matching inbox item keeps for this mail UID, made by the model
+// fingerprint names. It reads the inbox book under its lock.
+func (s *Service) storedMailTranslation(ctx context.Context, ref assistantwire.InboxMailRef, target, fingerprint string) (inboxtranslate.MailTranslation, bool) {
+	if s.inboxReady(ctx) != nil {
+		return inboxtranslate.MailTranslation{}, false
+	}
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, it := range b.items {
+		m := it.Mail
+		if t := it.Translations[target]; m != nil && m.folderKey() == assistantwire.MailFolderKey(ref.AccountID, ref.Mailbox) && len(m.UIDs) > 0 &&
+			m.UIDs[len(m.UIDs)-1] == ref.UID && t != nil && t.Of == it.Last && t.Text != "" && t.ModelFingerprint == fingerprint {
+			return inboxtranslate.MailTranslation{Subject: t.Subject, Text: t.Text, Clipped: t.Clipped, ModelFingerprint: fingerprint}, true
+		}
+	}
+	return inboxtranslate.MailTranslation{}, false
 }
 
 type inboxExpectedSenderKey struct{}

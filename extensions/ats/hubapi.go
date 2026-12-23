@@ -65,6 +65,7 @@ type sessionRequest struct {
 	AgentType      string `json:"agent_type"`
 	Launcher       string `json:"launcher,omitempty"`
 	Prompt         string `json:"prompt"`
+	Capability     string `json:"capability,omitempty"`
 	PermissionMode string `json:"permission_mode"`
 	Model          string `json:"model,omitempty"`
 	TabName        string `json:"tab_name,omitempty"`

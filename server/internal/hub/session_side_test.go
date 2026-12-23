@@ -166,9 +166,7 @@ func TestAWaitingCodexsThreadIsHeldAsTheOwnersStart(t *testing.T) {
 					requireThat(t, err == nil, "the manager's message: %v", err)
 					return
 				}
-				h.sends.mu.Lock()
-				h.sends.flights = nil // the messages being sent, forgotten as after a restart
-				h.sends.mu.Unlock()
+				h.sends = sendLog{} // Only the persistent receipt survives a restart.
 				code, body := call(t, h.routes(), "POST", "/api/v1/sessions/box/s1/messages", h.cfg.Token, `{"text":"go","client_msg_id":"`+id+`"}`)
 				requireThat(t, code == 200, "the phone's message: %d %v", code, body)
 			}

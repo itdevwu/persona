@@ -6,8 +6,7 @@
 // `personad assistant north-star` command. It moved out of the root package as one component (#7891): it reaches the
 // rest of the assistant only through its Host, and the root reaches it only through its exported methods. The root
 // keeps the hub's report of an app's send, which four other parts hear too, the facts a task's run opens with, and the
-// command's weekly readout, which counts the to-do, task and supervise records in their own types (northstar_wire.go
-// and north_star_weekly.go).
+// command's weekly readout, which counts the to-do, task and supervise records in their own types (north_star_weekly.go and bus.go).
 //
 //persona:layer application
 package northstar
@@ -22,7 +21,7 @@ import (
 
 // Host is what the north star takes from the rest of the assistant: the platform's base and routes, and what it asks
 // of the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root
-// package"). The root's northstar_wire.go implements it.
+// package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -45,7 +44,7 @@ type Host interface {
 }
 
 // Component is the north star on a Host, with the state the Service held before the move: whether recording's start
-// is saved. A Service gets it at its first use (the root's northstar_wire.go).
+// is saved. A Service gets it at its first use; kernel/assembly constructs its Host.
 type Component struct {
 	host Host
 	// northStarOn: the north star's recording start is saved (RecordingStarted).

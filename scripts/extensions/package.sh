@@ -11,11 +11,28 @@ src="extensions/$id"
 # output directory for isolated verification builds; relative paths stay anchored at the checkout.
 dist="${PERSONA_PACKAGE_DIST:-dist}"
 case "$dist" in /*) ;; *) dist="$PWD/$dist" ;; esac
-if [ "$dist" = "/" ]; then echo "refusing to use / as the package dist directory" >&2; exit 2; fi
 manifest=$(scripts/extensions/manifest.py path "$id")
 version=$(scripts/extensions/manifest.py version "$id")
+dist=$(python3 -I - "$src" "$dist" "$version" <<'PY'
+import pathlib, sys
+
+src, dist = map(pathlib.Path, sys.argv[1:3])
+if dist.is_symlink():
+    raise SystemExit("refusing a symlink as the package dist directory")
+src, dist = src.resolve(strict=True), dist.resolve()
+out = dist / src.name
+if "\n" in str(dist) or dist == dist.parent or out == src or out in src.parents or src in out.parents:
+    raise SystemExit("unsafe package output directory")
+archive = f"{src.name}-{sys.argv[3]}.tar.gz"
+for name in (src.name, archive, archive + ".tmp", archive + ".sha256"):
+    if (dist / name).is_symlink():
+        raise SystemExit(f"refusing a symlink as package output: {name}")
+print(dist)
+PY
+)
 out="$dist/$id"
-rm -rf "${out:?}" && mkdir -p "$out/bin"
+rm -rf "${out:?}"
+mkdir -p "$out/bin"
 # The manifest goes in under both names, without source-only tags/replaces/icon (scripts/extensions/manifest.py packaged).
 # Hubs from before the rename to extensions (nwverse/persona#1844) read only persona-plugin.json, newer ones
 # prefer persona-extension.json, and
@@ -270,19 +287,34 @@ if python3 -I -c 'import json,sys; sys.exit(0 if json.load(open(sys.argv[1])).ge
     npm --prefix sdk/ts ci --ignore-scripts --registry=https://registry.npmjs.org --no-audit --no-fund
     npm --prefix "$src" ci --ignore-scripts --registry=https://registry.npmjs.org --no-audit --no-fund
   fi
-  npm --prefix "$src" run build:source
   python3 -I - "$src" "$out" <<'PY'
-import hashlib, json, pathlib, sys
+import hashlib, json, pathlib, shutil, subprocess, sys, tempfile
 src, out = map(pathlib.Path, sys.argv[1:])
-m = json.loads((src / "persona-extension.json").read_text())
+m = json.loads((out / "persona-extension.json").read_text())
 source = m["runtime"]["source"]
-bundle = src / source["bundle"]
-data = bundle.read_bytes()
+relative = pathlib.Path(source["bundle"])
+if relative.is_absolute() or ".." in relative.parts:
+    raise SystemExit("invalid source bundle path")
+
+def exclude_outputs(directory, names):
+    ignored = {"build", "node_modules"}
+    for name in set(names) - ignored:
+        if (pathlib.Path(directory) / name).is_symlink():
+            raise SystemExit("source symlinks are forbidden")
+    return ignored
+
+# Development builds update their own manifest. Give them a private copy at
+# the same depth as extensions/<id> so relative SDK imports still resolve.
+with tempfile.TemporaryDirectory(dir=".") as tmp:
+    work = pathlib.Path(tmp) / src.name
+    shutil.copytree(src, work, ignore=exclude_outputs)
+    if (src / "node_modules").is_dir():
+        (work / "node_modules").symlink_to((src / "node_modules").resolve(), target_is_directory=True)
+    subprocess.run(["npm", "--prefix", str(work), "run", "build:source"], check=True)
+    data = (work / relative).read_bytes()
 if not data or hashlib.sha256(data).hexdigest() != source["sha256"]:
     raise SystemExit("source bundle digest does not match the manifest")
-for name in ("persona-extension.json", "persona-plugin.json"):
-    (out / name).write_bytes((out / name).read_bytes())
-target = out / source["bundle"]
+target = out / relative
 target.parent.mkdir(parents=True, exist_ok=True)
 target.write_bytes(data)
 PY

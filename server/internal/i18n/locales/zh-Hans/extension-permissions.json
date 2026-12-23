@@ -75,6 +75,8 @@
   "secrets_more_title": "使用更多密钥",
   "node_secrets_more_title": "把更多密钥发给这些电脑",
   "shortcuts_title": "快捷指令和 Siri 里的动作：",
+  "quick_actions_title": "运行已批准的受限快捷动作",
+  "quick_actions_more_title": "新增或调整受限快捷动作",
   "scope_kb_read": "读知识库",
   "scope_kb_write": "改知识库里的条目",
   "scope_kb_put_speaker_turns": "把说话人时间轴写回录音",

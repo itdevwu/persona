@@ -203,7 +203,7 @@ function deviceHeaders(token) {
   return {
     Authorization: `Bearer ${token}`,
     "X-Persona-Client": EXTENSION_CLIENT_HEADER,
-    "X-Persona-Client-Protocol": "2",
+    "X-Persona-Client-Protocol": "3",
     "X-Persona-Min-Hub-Protocol": "1",
   };
 }

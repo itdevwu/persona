@@ -1,8 +1,8 @@
 // Command captures runs the standalone quick-capture inbox over the extension protocol.
 //
-// This staging change deliberately has no production record-store implementation. The manager's installation-scoped
-// record store (contract D) is not available yet, so the running package reports saving as unavailable instead of
-// acknowledging a write into process memory. Tests exercise the complete flow against the private RecordStore seam.
+// When the hub advertises structured records and grants the five exact collections, initialization publishes the
+// durable RecordStore adapter. Without that capability or consent the running package reports saving as unavailable
+// rather than acknowledging a write into process memory.
 //
 //persona:layer application
 package main

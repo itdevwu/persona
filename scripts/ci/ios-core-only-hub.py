@@ -108,7 +108,7 @@ def request(base, path, token, method="GET", body=None):
     data = None if body is None else json.dumps(body).encode()
     headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
     if path != "/api/v1/health":
-        headers.update({"X-Persona-Client": "ios-smoke/1", "X-Persona-Client-Protocol": "2",
+        headers.update({"X-Persona-Client": "ios-smoke/1", "X-Persona-Client-Protocol": "3",
                         "X-Persona-Min-Hub-Protocol": "1"})
     req = urllib.request.Request(base + path, data=data, method=method, headers=headers)
     try:

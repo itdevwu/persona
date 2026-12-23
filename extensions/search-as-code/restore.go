@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -123,6 +124,11 @@ func restoreArchived(ctx context.Context, st *State, entryID, lockDir string) (*
 	ctx, cancel := context.WithTimeout(ctx, restoreTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+		key, _, _ := strings.Cut(kv, "=")
+		key = strings.ToUpper(key)
+		return strings.HasPrefix(key, "PERSONA_") || strings.HasPrefix(key, "JARVIS_")
+	})
 	// The CLI may be a wrapper script: on timeout kill its whole process group, and stop waiting for pipes
 	// that a stray grandchild still holds once restoreKillGrace has passed.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

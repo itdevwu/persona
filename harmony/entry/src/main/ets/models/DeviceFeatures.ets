@@ -476,6 +476,11 @@ export class DeviceFeatures {
   bind(model: ClientModel, context: common.UIAbilityContext, confirm: ConfirmAction): void {
     const previousModel = this.model;
     const previousScope = this.scopeKey;
+    const nextScope = model.scope();
+    if (previousScope && (previousModel !== model || previousScope !== nextScope)) {
+      // Capture the old backing before this.bind swaps in the new account's LocalStore view.
+      this.deviceRelay?.prepareAccountSwitch(previousScope);
+    }
     if (previousModel && previousModel !== model) {
       previousModel.setDeviceEvents(undefined); this.unregisterPhone(); this.cancelAll('scope_changed');
     }
@@ -483,7 +488,6 @@ export class DeviceFeatures {
     this.healthStoreBacking = this.healthStoreOverride ?? (!model.isDetached() && !model.profile?.debugMock &&
       typeof model.healthSnapshotBacking === 'function' ? model.healthSnapshotBacking() : undefined);
     model.setDeviceEvents((payload: string): void => this.receive(payload, model));
-    const nextScope = model.scope();
     this.scopeKey = nextScope; this.targetKey = model.target();
     if (previousModel && previousModel !== model) {
       this.stopVoice('voice_ready', true).catch(() => undefined);
@@ -508,6 +512,7 @@ export class DeviceFeatures {
     if (!model) return;
     const nextScope = model.scope(), nextTarget = model.target();
     if (nextScope !== this.scopeKey) {
+      this.deviceRelay?.prepareAccountSwitch(this.scopeKey);
       this.deviceRelay?.unregisterHealthChannel();
       this.deviceRelay?.detach('scope_changed');
       this.cancelAll('scope_changed');

@@ -72,6 +72,40 @@ afterEach(async () => {
 });
 
 describe("sidebar waiting counts and cross-surface agreement", () => {
+  it("shows a direction beyond Recent in three-column Waiting and returns its badge to Main on other tabs", async () => {
+    const chats = Array.from({ length: 5 }, (_, i) => conv(`chat-${i}`, `Chat ${i}`));
+    const todo: Todo = {
+      id: "booking", title: "Book tickets", origin: "trip", created_at: AT, updated_at: AT,
+      ask: { outcome: "decide", verdict: "Choose a date", asked_at: AT },
+      view: { phase: "needs_you", section: "needs_you", reason: "owner_decides", rank: 0 },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      const path = new URL(url, "http://hub.example.com").pathname;
+      if (path === "/api/v1/assistant") return Response.json({
+        machine_id: "hub", main: "main", sidebar_derived_nav: true, conversation_pins_orthogonal: true, leaders: ["trip"],
+        conversations: [conv("main", "Persona"), ...chats, conv("trip", "Trip", "2026-11-01T00:00:00Z")],
+      });
+      if (path === "/api/v1/assistant/directions/tree") return Response.json({
+        directions: [{ id: "trip", name: "Trip", counts: { needs_you: 1 }, tasks: [{ id: todo.id, title: todo.title, state: "needs_you" }] }],
+        conversations: [],
+      });
+      if (path === "/api/v1/todos") return Response.json({ todos: [todo] });
+      if (path === "/api/v1/machines") return Response.json({ machines: [{ id: "hub", online: true }] });
+      return Response.json({});
+    }));
+    await act(async () => { await refresh(); await refreshTodos(); });
+    const props = { route: { name: "home" } as const, onSearch() {}, onNewAgent() {} };
+    await act(async () => root.render(<><Sidebar {...props} /><SidebarRail {...props} /></>));
+    await flush();
+    expect(host.querySelector('[data-waiting-chats] a[href="/persona/trip"]')).not.toBeNull();
+    expect(host.querySelector("[data-main-waiting]")).toBeNull();
+    expect(host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label")).toBe(t("sidebar.main_chat"));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-primary-tab="local"]')!.click());
+    expect(host.querySelector("[data-main-waiting]")?.getAttribute("data-main-waiting")).toBe("1");
+    await act(async () => root.render(<SidebarRail {...props} />));
+    expect(host.querySelector('[data-sidebar-rail] a[href="/"]')?.getAttribute("aria-label")).toBe(t("sidebar.main_waiting_badge_title", { count: 1 }));
+  });
+
   it.each([
     { derived: false, grouped: false },
     { derived: true, grouped: false },

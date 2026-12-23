@@ -239,7 +239,8 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
   }
   if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
   if ((this.inbox || this.guest) && INBOX_ATTESTED_METHODS.has(method)) this._assertInboxAttested();
-  const child = this.proc, recovery = this.authRecovery, generation = recovery.generation;
+  const child = this.proc, credential = this.credential;
+  let recovery = this.authRecovery, generation = recovery.generation;
   const loaded = this.loadedSessions.get(params?.sessionId);
   const model = method === "session/set_model" && this.availableModels?.some(entry => entry?.id === params.modelId || entry?.modelId === params.modelId)
     ? params.modelId : loaded?.acpModel;
@@ -269,7 +270,8 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
           if (selected) loaded.acpModel = selected;
         }
         // A completed model turn confirms native OAuth recovery (#21466).
-        if (method === "session/prompt" && !opts?.detached?.() && this.authRecovery?.resume) this.authRecovery.resume("prompt-completed");
+        if (method === "session/prompt" && !opts?.detached?.() && this.proc === child &&
+            (!credential || credential.current)) this.authRecovery.resume("prompt-completed");
         return result;
       } catch (error) {
         const { resourceError, rejectedBeforeDispatch, sessionId } = acpResourceError(error);
@@ -311,6 +313,15 @@ notify(method,params,path=""){if(method==="session/cancel"){this.log(`agy acp: s
           throw nativeAuthError("prompt_started");
         }
         if (retry) throw recovery.fail("retry_exhausted", this.log);
+        if (credential?.ready) {
+          await credential.ready;
+          if (signal?.aborted || opts?.cancelled?.()) throw abortError(signal);
+          if (this.proc !== child || !credential.current) throw nativeAuthError("connection_changed");
+          if (recovery !== this.authRecovery) {
+            recovery = this.authRecovery;
+            generation = recovery.generation;
+          }
+        }
         await recovery.refresh(generation, async limit => {
           if (this.closed || this.proc !== child) throw nativeAuthError("connection_changed");
           // Authentication stderr may contain sign-in URLs or delayed provider diagnostics.
@@ -452,10 +463,12 @@ _recordLoadedSession(id, proc, seq, started, patch) {
 }
 _mcpUnavailable(method, reason) {
   this.log(JSON.stringify({ event: "agy_mcp_preload", method, outcome: "failed", reason }));
+  const retryable = reason === "preload_timeout" || reason === "discovery_unconfirmed" || reason === "google_unreachable";
+  const data = reason ? { delivered: "none", retryable, reason } : { delivered: "none", retryable };
   // The hub words google_unreachable by its reason (apierr reasonKeys); this English is the fallback.
   return reason === "google_unreachable"
-    ? new RpcError("Antigravity can’t reach Google right now. Check the network connection, then try again.", "agy_mcp_unavailable", { delivered: "none", retryable: true, reason })
-    : new RpcError("Antigravity could not load Persona tools. Try again.", "agy_mcp_unavailable", { delivered: "none", retryable: true });
+    ? new RpcError("Antigravity can’t reach Google right now. Check the network connection, then try again.", "agy_mcp_unavailable", data)
+    : new RpcError("Antigravity could not load Persona tools. Try again.", "agy_mcp_unavailable", data);
 }
 _prepareMcp(params, child, probe) {
   // A retry re-prepares the same probe/receipt. Do not unlink it here: the reset at the receipt path truncates in

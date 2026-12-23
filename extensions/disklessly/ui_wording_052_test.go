@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -138,20 +137,28 @@ func TestKindRowNamesItsReviewItems(t *testing.T) {
 func TestKindConfirmNamesAFewReviewItemsThenCounts(t *testing.T) {
 	m := &Machine{ID: "build-box", Name: "build-box", Host: "build-box"}
 	sc := &Scan{RemoteHome: "/home/wren"}
-	for i := range 5 {
+	for i, id := range []string{"cache-clang", "cache-swiftpm", "cache-gradle", "cache-xcode-derived", "cache-playwright"} {
 		sc.Items = append(sc.Items, ScanItem{
-			ID: fmt.Sprintf("big-%d", i), Category: CatRustXcodeBuild, Title: fmt.Sprintf("大东西 %d", i),
-			Path: fmt.Sprintf("/home/wren/.cache/big-%d", i), Bytes: uint64(i+1) << 30, Safety: SafetyReview, Reason: "重新下载很慢。",
+			ID: id, Category: CatRustXcodeBuild, Path: sc.RemoteHome + "/" + cachePaths[id], CacheID: "501:1:3",
+			Bytes: uint64(i+1) << 30, Safety: SafetyReview,
 		})
 	}
 	plan := categoryCleanPlan(m, sc, CatRustXcodeBuild)
+	if plan == nil {
+		t.Fatal("review items were refused")
+	}
 	c := categoryConfirm(m, sc, CatRustXcodeBuild, plan)
-	for _, want := range []string{"这 5 项都是「建议先看」的", "大东西 0（1.0 GiB），重新下载很慢；", "大东西 2（3.0 GiB），重新下载很慢等 5 项。", "点这一行，它们也会一起删掉；不想删它们，就先别点。"} {
+	for _, want := range []string{
+		"这 5 项都是「建议先看」的",
+		"Clang 编译缓存（1.0 GiB），" + itemReason(sc.Items[0]) + "；",
+		"Gradle 编译和下载缓存（3.0 GiB），" + itemReason(sc.Items[2]) + "等 5 项。",
+		"点这一行，它们也会一起删掉；不想删它们，就先别点。",
+	} {
 		if !strings.Contains(c, want) {
 			t.Errorf("confirm lacks %q: %s", want, c)
 		}
 	}
-	if strings.Contains(c, "大东西 3") || strings.Contains(c, "放心删") {
+	if strings.Contains(c, "Xcode 编译缓存") || strings.Contains(c, "放心删") {
 		t.Errorf("confirm: %s", c)
 	}
 }

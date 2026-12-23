@@ -9,6 +9,8 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/exttest"
 	"github.com/nwverse/persona/sdk/go/wire"
+
+	"github.com/nwverse/persona-extensions/extensions/health/internal/healthapi"
 )
 
 func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
@@ -20,12 +22,27 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 		t.Fatalf("identity fields: %+v", source)
 	}
 	permissions, _ := source["permissions"].(map[string]any)
-	if len(permissions) != 0 {
-		t.Fatalf("package root requests permissions: %+v", permissions)
+	storage, _ := permissions["storage"].(map[string]any)
+	records, _ := storage["records"].([]any)
+	wantRecords := []string{
+		"entries", "operations", "state",
+		"archive_samples", "archive_observations", "archive_progress", "archive_batches",
+		"archive_settings", "archive_refs", "archive_parts", "archive_sweeps",
+		"strength_exercises", "strength_sets", "strength_workouts",
+		"strength_plans", "strength_drafts", "strength_receipts",
+		"devices_tells", "devices_clients", "devices_workouts",
+	}
+	if len(permissions) != 1 || len(records) != len(wantRecords) {
+		t.Fatalf("package root record grants = %+v, want %v", permissions, wantRecords)
+	}
+	for i, want := range wantRecords {
+		if records[i] != want {
+			t.Fatalf("record grant %d = %v, want %s (%+v)", i, records[i], want, records)
+		}
 	}
 	contributes, _ := source["contributes"].(map[string]any)
-	if len(contributes) != 1 {
-		t.Fatalf("contributions = %+v, want only ui.home", contributes)
+	if len(contributes) != 2 {
+		t.Fatalf("contributions = %+v, want ui.home and scoped shortcuts", contributes)
 	}
 	ui, _ := contributes["ui"].([]any)
 	if len(ui) != 1 {
@@ -35,7 +52,11 @@ func TestManifestIsReadOnlyAndDeclaresOnlyTheHomePage(t *testing.T) {
 	if page["id"] != homeUI || page["placement"] != "nav_page" {
 		t.Fatalf("home contribution = %+v", page)
 	}
-	for _, point := range []string{"mcp_tools", "shortcuts", "schedules", "tools", "device_relay", "app_endpoints"} {
+	shortcuts, _ := contributes["shortcuts"].([]any)
+	if len(shortcuts) != 7 {
+		t.Fatalf("shortcut contributions = %+v", shortcuts)
+	}
+	for _, point := range []string{"mcp_tools", "schedules", "tools", "device_relay", "app_endpoints"} {
 		if _, exists := contributes[point]; exists {
 			t.Fatalf("package root declares executable contribution %q", point)
 		}
@@ -117,6 +138,55 @@ func TestProtocolConformanceAndInstallRender(t *testing.T) {
 	}
 }
 
+func TestInitializeWiresEveryAuthorizedRecordFeature(t *testing.T) {
+	svc := newService(Options{Clock: fixedNowClock{}})
+	exttest.StartWith(t, manifest, exttest.Serve(t, svc.program()), func(params *wire.InitializeParams) {
+		params.Hub.OwnerRef = "owner-test"
+		params.Hub.InstallationRef = "installation-test"
+		params.Hub.Capabilities = []string{wire.HubCapabilityStorageRecords}
+	})
+	for _, area := range []healthapi.AreaID{healthapi.AreaIntake, healthapi.AreaStrength, healthapi.AreaArchive, healthapi.AreaDevices} {
+		feature, ok := svc.registry.Feature(area)
+		if !ok || feature.Page == nil || feature.Status == nil {
+			t.Fatalf("area %s was not wired with a real feature: %+v", area, feature)
+		}
+	}
+	for _, capability := range []healthapi.Capability{
+		healthapi.CapabilityIntakeWrite, healthapi.CapabilityStrengthWrite,
+		healthapi.CapabilityArchiveWrite, healthapi.CapabilityDeviceWrite,
+	} {
+		if !svc.access.Allows(capability) {
+			t.Fatalf("authorized records did not allow %s", capability)
+		}
+	}
+}
+
+func TestInitializeWithoutRecordBindingStaysUnavailable(t *testing.T) {
+	svc := newService(Options{Clock: fixedNowClock{}})
+	exttest.StartWith(t, manifest, exttest.Serve(t, svc.program()), func(params *wire.InitializeParams) {
+		params.Hub.OwnerRef = ""
+		params.Hub.InstallationRef = ""
+		params.Hub.Capabilities = []string{wire.HubCapabilityStorageRecords}
+	})
+	for _, area := range []healthapi.AreaID{healthapi.AreaIntake, healthapi.AreaStrength, healthapi.AreaArchive, healthapi.AreaDevices} {
+		if _, ok := svc.registry.Feature(area); ok {
+			t.Fatalf("area %s registered without a trusted installation binding", area)
+		}
+	}
+	for _, capability := range []healthapi.Capability{
+		healthapi.CapabilityIntakeWrite, healthapi.CapabilityStrengthWrite,
+		healthapi.CapabilityArchiveWrite, healthapi.CapabilityDeviceWrite,
+	} {
+		if svc.access.Allows(capability) {
+			t.Fatalf("missing binding unexpectedly allowed %s", capability)
+		}
+	}
+}
+
+type fixedNowClock struct{}
+
+func (fixedNowClock) Now() time.Time { return fixedNow }
+
 func TestDisableAndUninstallStopWithoutPackageState(t *testing.T) {
 	dataDir := t.TempDir()
 	run := exttest.Serve(t, Program())
@@ -131,8 +201,8 @@ func TestDisableAndUninstallStopWithoutPackageState(t *testing.T) {
 	})
 
 	// The hub closes stdin when it disables or stops an extension. Uninstall
-	// then removes the package; this root requested no storage, so neither
-	// transition may leave files behind.
+	// then removes the package; this test never enables record capabilities or
+	// performs a write, so neither transition may leave local files behind.
 	if err := run.ToProgram.Close(); err != nil {
 		t.Fatalf("close stdin: %v", err)
 	}

@@ -151,7 +151,7 @@ func HubHeaders(token string) http.Header {
 	return http.Header{
 		"Authorization":              {"Bearer " + token},
 		"X-Persona-Client":           {"go-sdk/1"},
-		"X-Persona-Client-Protocol":  {"2"},
+		"X-Persona-Client-Protocol":  {"3"},
 		"X-Persona-Min-Hub-Protocol": {"1"},
 	}
 }
@@ -438,10 +438,13 @@ type NotifyRequest struct {
 	// Category is one of the manifest's notification_categories ids for this alert (#13402). Check
 	// Init.On("notification_categories", category) first and skip a category the owner switched off; a hub without
 	// the extension_notify_categories feature ignores the field and delivers the alert uncategorized.
-	Category string              `json:"category,omitempty"`
-	UI       string              `json:"ui,omitempty"`
-	State    string              `json:"state,omitempty"`
-	Actions  []wire.NotifyAction `json:"actions,omitempty"`
+	Category string `json:"category,omitempty"`
+	UI       string `json:"ui,omitempty"`
+	State    string `json:"state,omitempty"`
+	// Actions are at most three buttons. A traditional action runs the notification's ui.action; an action with
+	// Quick set instead runs that declared shortcut and must not carry the legacy Input prompt. Quick-only alerts
+	// cannot name UI/State: older clients then fail closed rather than invoking the unapproved ui.action fallback.
+	Actions []wire.NotifyAction `json:"actions,omitempty"`
 }
 
 // NotifyResult is the response of POST /api/v1/notify.

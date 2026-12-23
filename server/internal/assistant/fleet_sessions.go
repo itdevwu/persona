@@ -64,7 +64,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 		list[i].Title = transcript.Title(list[i].Title)
 	}
 	for _, sess := range list {
-		if sess.Compaction.Running() {
+		if roundbind.IsStandaloneCompactionRow(sess.Compaction, sess.Status, sess.UpdatedAt) {
 			continue // standalone maintenance has no work edge
 		}
 		// Any agent (herdr or headless, started by Persona or not) finishing a turn may notify the phone.
@@ -103,7 +103,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			s.suggestNext().Drop(machine, sess.SessionID) // a new turn: the last one's suggestion goes, a call on its way is cancelled
 			s.turnsBook().Working(key, now)
 			s.replyWorked(machine, sess.SessionID) // answered: a question it asks next is a new one (agents_reply.go)
-			ref, row := SessionRef{MachineID: machine, SessionID: sess.SessionID}, startRow{Rev: sess.Rev, At: sess.UpdatedAt, NativeLoop: sess.Loop != nil || was.NativeLoop, GoalTurn: sess.GoalTurn() || was.GoalTurn}
+			ref, row := SessionRef{MachineID: machine, SessionID: sess.SessionID}, startRow{Rev: sess.Rev, At: sess.UpdatedAt, NativeLoop: sess.Loop != nil || was.NativeLoop, GoalTurn: sess.GoalTurn() || was.GoalTurn, FromList: true}
 			// Every non-working -> working edge except unblocking an interactive blocked turn (StatusBlocked) or recovering from a transient Unknown blip during the same turn (wasWorking) starts a new clarification answer turn, including reaped/stopped/reopened StatusOffline sessions.
 			approvalStart := prev != proto.StatusBlocked && !wasWorking
 			if approvalStart {
@@ -129,6 +129,7 @@ func (s *Service) setSessions(machine string, list []proto.Session) {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { s.scheduleTaskTurnSettle(context.Background(), ref.MachineID, ref.SessionID) })
 		}
+		s.autonomyEngine().NoteExternalDataQueue(s.canonical(machine), sess.SessionID, sess.Status, len(sess.Queued)-int(sess.QueuedRelayed)) // autonomy/taint
 		if !wasWorking && prev != "" && fleetstate.TurnEnded(&sess) && !was.LateRecovery && lateRecovery {
 			ref := SessionRef{MachineID: machine, SessionID: sess.SessionID}
 			s.inOrder(func() { go s.workTurnEnded(context.Background(), ref.MachineID, ref.SessionID) })
@@ -379,7 +380,7 @@ func (s *Service) fleetKeep(machine string, list []proto.Session, conn time.Time
 	next := make(map[string]turnPrev, len(list))
 	for i := range list { // by index: a range value copies every (large) session it passes
 		sess := &list[i]
-		if sess.Compaction.Running() {
+		if roundbind.IsStandaloneCompactionRow(sess.Compaction, sess.Status, sess.UpdatedAt) {
 			p := before[sess.SessionID]
 			p.A2AIdle = false // clear so compaction completion triggers a2aRecipientIdle (#33727)
 			next[sess.SessionID] = p
@@ -940,9 +941,10 @@ func todoWorkSource(todos map[string]*Todo, held func(string) (bool, time.Time))
 }
 
 func (s *Service) withTodoWorkSource(fn func(uint64, convworkapply.TodoSource)) {
+	held := s.briefingHolds()
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	fn(s.todos.gen.Load(), todoWorkSource(s.todos.todos, s.waitsForBriefing))
+	fn(s.todos.gen.Load(), todoWorkSource(s.todos.todos, held))
 }
 
 func (s *Service) buildTodoIndexSnapshotLocked() fleetinventory.TodoIndexSnapshot {

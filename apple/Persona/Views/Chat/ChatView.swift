@@ -3310,8 +3310,8 @@ struct ChatView: View {
                     // Run on under the home indicator past the footer (`floatsComposer`) without taking its inset: safe
                     // areas land on the wrong end of the flipped list, which keeps its own room (`underFooter`).
                     .ignoresSafeArea(.container, edges: floatsComposer ? .bottom : [])
-                    // What reaches the footer fades out behind it, under everything drawn over the list (#3696).
-                    .overlay(alignment: .bottom) { footerFog(under: under) }
+                    // Only nonfloating footers fade the transcript (#3696).
+                    .overlay(alignment: .bottom) { Self.footerFog(under: under, floatsComposer: floatsComposer) }
                     // The navigator and the arrow keep to the part of the list over the footer.
                     .overlay { if layout.on { EdgeScrubOverlay(state: scrub).padding(.bottom, under) } }
                     .modifier(EdgeScrubbing(on: layout.on, band: scrubBand, changed: scrubbed))
@@ -4027,6 +4027,7 @@ struct ChatView: View {
         }
         if earlierFeedFailed && store.showingEarlierHistory {
             Button("Retry Earlier Cards") { earlierFeedRequest += 1 }
+                .background(floatsComposer ? Theme.pageBackground : .clear)
                 .tapTargetHeight()
         }
     }
@@ -4236,7 +4237,7 @@ struct ChatView: View {
                     if viewing == nil, let stalledSince = session?.backgroundCommandStallSince {
                         footerStallLine(stalledSince)
                     }
-                    footerMeasuredComposer()
+                    footerComposer()
                 }
             }
             return AnyView(column.frame(maxWidth: .infinity, alignment: .leading))
@@ -4283,12 +4284,15 @@ struct ChatView: View {
 
     @inline(never) private func footerStallLine(_ since: Date) -> AnyView {
         BackgroundStallLine(since: since)
+            .background(floatsComposer ? Theme.pageBackground : .clear)
             .frame(maxWidth: .infinity, alignment: .leading)
             .stackSegment()
     }
 
     @inline(never) private func footerMissingReason(_ reason: String) -> AnyView {
-        Text(reason).font(Theme.Font.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+        Text(reason).font(Theme.Font.caption).foregroundStyle(.secondary)
+            .background(floatsComposer ? Theme.pageBackground : .clear)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .stackSegment()
     }
 
@@ -4342,7 +4346,9 @@ struct ChatView: View {
             #if os(iOS)
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: Theme.Space.s) {
-                    Text(reason).foregroundStyle(.secondary).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+                    Text(reason).foregroundStyle(.secondary).lineLimit(2)
+                        .background(floatsComposer ? Theme.pageBackground : .clear)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     CodexTakeoverControl(session: s, coordinator: takeoverCoordinator) { adopted in
                         model.adopt(adopted)
                         switchTo(adopted.key)
@@ -4350,6 +4356,7 @@ struct ChatView: View {
                 }
                 VStack(alignment: .leading, spacing: Theme.Space.xs) {
                     Text(reason).foregroundStyle(.secondary)
+                        .background(floatsComposer ? Theme.pageBackground : .clear)
                     CodexTakeoverControl(session: s, coordinator: takeoverCoordinator) { adopted in
                         model.adopt(adopted)
                         switchTo(adopted.key)
@@ -4373,14 +4380,6 @@ struct ChatView: View {
                    canDeliverRelays: viewing == nil && model.canDeliverQueuedRelays(key),
                    persona: session?.assistant == true ? model.assistantShownName : nil,
                    agentName: session?.agentLabel ?? "Claude")
-            .stackSegment()
-    }
-
-    /// The composer with the footer's measure of its height (for the @ list's room).
-    @inline(never) private func footerMeasuredComposer() -> AnyView {
-        footerComposer()
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { if abs(footerRoom.composer - $0) >= 1 { footerRoom.composer = $0 } }
-            .onDisappear { footerRoom.composer = 0 }
             .stackSegment()
     }
 
@@ -6125,7 +6124,7 @@ struct ChatView: View {
     /// The last of it, between the capsules and the composer: solid page in the fog, so nothing shows faintly there.
     static let underDockSolid: CGFloat = Theme.Space.m
 
-    /// How far the list runs on behind the top of the footer (#3696). In Persona's chats, behind the capsule row over the
+    /// List overlap for a nonfloating footer (#3696). In Persona's chats, behind the capsule row over the
     /// composer, so the chat fades out behind the capsules instead of ending in a band of page above them; the newest end
     /// has that much more room, so at rest nothing is behind them. Returns 0 whenever `QuestionDock` or an expanded
     /// action-bar tray is showing (#22140), or where the footer starts with the composer itself (Agents chats, a
@@ -6155,25 +6154,11 @@ struct ChatView: View {
                                trayOpen: dock.trayOpen)
     }
 
-    /// The fog over the list's end: clear `newestGap` above the footer, where the newest message rests, and solid from
-    /// the bottom of the capsules behind the footer down to the list's bottom edge. A fixed size at the list's bottom:
-    /// scrolling and typing do not draw it again.
-    ///
-    /// Over a floating composer the list runs on under the glass, so the fog stops at the composer's top: it is solid
-    /// behind what the footer holds above the composer (the capsule row, cards, the queue) and the gap down to it, and
-    /// fades out over `newestGap` above them, so scrolled messages do not read through between those (#28095). With
-    /// nothing over the composer there is no fog at all.
-    @ViewBuilder private func footerFog(under: CGFloat) -> some View {
-        if !floatsComposer {
-            FooterFog(height: Self.newestGap + under, solid: under > 0 ? Self.underDockSolid : 0)
-        } else if footerRoom.composer > 0 {
-            // The footer: what is over the composer, `Space.m` (the column's spacing), the composer, `Space.s` (its padding).
-            let above = footerRoom.footer - footerRoom.composer - Theme.Space.s - Theme.Space.m
-            if above > 1 {
-                FooterFog(height: above + Theme.Space.m + Self.newestGap, solid: above + Theme.Space.m)
-                    .padding(.bottom, footerRoom.composer + Theme.Space.s + paneSafeBottom)
-            }
-        }
+    /// Floating controls have their own surfaces. A full-width fade above the glass would hide messages
+    /// only for them to reappear below the composer.
+    static func footerFog(under: CGFloat, floatsComposer: Bool) -> FooterFog? {
+        guard !floatsComposer else { return nil }
+        return FooterFog(height: newestGap + under, solid: under > 0 ? underDockSolid : 0)
     }
 
     /// An Agents chat whose actions are in the system's side column (no header of its own).

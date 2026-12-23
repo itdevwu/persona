@@ -1,7 +1,7 @@
 // Package hubapi is how the curator reads the hub beyond the knowledge base: other agents'
 // sessions and ask_user questions (agents.read), to-dos and their decisions (todos.read), "about me"
 // (assistant.ask), the assistant's hand-written memory (assistant.memory.read) and the phone alert
-// (notify). HTTP uses PERSONA_HUB_URL and PERSONA_HUB_TOKEN (Bearer); Offline answers from local copies (replays).
+// (notify). HTTP uses the host's scoped bearer token. Offline answers from local copies (replays).
 //
 // A source the hub cannot give yet returns ErrWaitingHub (with the hub change it waits for); a scope the user did
 // not grant returns ErrNoScope; a source with no copy (offline) returns ErrNotConnected. None is a failure: the

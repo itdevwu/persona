@@ -313,6 +313,7 @@ jobs:
             scripts/ci
             scripts/test
             docs/server
+            extensions
       - uses: actions/setup-go@v5
         with:
           go-version-file: server/go.mod

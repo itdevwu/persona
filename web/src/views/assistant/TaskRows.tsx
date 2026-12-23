@@ -15,7 +15,7 @@ import type { NeedsYouItem, RunningTask } from "../../lib/assistant-entries";
 import { field, hasDeferredPlanTasks, startFailure, startInFlight, useFeed, type FeedItem, type TaskPlan } from "../../lib/feed";
 import { removeTask, retryKey, retryTask } from "../../lib/feed-actions";
 import { backgroundWorkLine, type BackgroundWork } from "../../lib/background-work";
-import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
+import { acceptedAtRest, awaitsReview, dockAgents, type DockAgent, heldDelivery, isRemovable, mostUrgentAgent, openAsk, orphanedLine, personalVerificationAsk, type SessionLookup, stoppedReason, todoSupervisorLabel, TODO_STATUS_INFO, updateTodo, waitingLine, type Todo, type TodoStatus, updateTodoReply } from "../../lib/todos";
 import { sayStillRunning } from "../../lib/still-running";
 import { ApiError, errorText } from "../../lib/api";
 import { usageLimitLabel } from "../../lib/usage-limit";
@@ -400,6 +400,7 @@ function TaskProgressMeter({ meter: { value, total }, label, blocked, title, lab
 /** The task's line in Needs you when no card of its agent stands for it: what it waits for (a waiting one's, `wait`,
  *  #11090). */
 export function waitsLabel(todo: Todo, status: TodoStatus, wait?: WaitReason): string {
+  if (todo.view?.reason === "owner_decides" && !openAsk(todo) && !isDecision(todo) && !heldDelivery(todo)) return t("common.loading");
   if (todo.view?.reason === "stopped_unfinished") return t("assistant-tasks.stopped_unfinished_status");
   if (todo.wait != null) return waitSummary(todo.wait);
   if (todo.supervision?.state === "pending_review") return t("assistant-tasks.review_pending");

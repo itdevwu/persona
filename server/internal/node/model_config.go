@@ -25,6 +25,7 @@ type modelExecution struct {
 	startEcho       *echoRecord
 	taskSpace       *taskSpace
 	launcherGuessed bool
+	supervision     bool // one turn on the manager-selected supervision model
 }
 
 // supervisionDeliveryKey marks a send that is the manager's own supervision message (message_source "supervision").
@@ -273,7 +274,7 @@ func (n *Node) assistantModelDecision(ctx context.Context, id string) (string, m
 
 // strictProtectedExecution identifies owner-facing conversations without changing worker/task retry policy.
 func strictProtectedExecution(m modelExecution) bool {
-	return m.IsMain || m.FollowsSetting
+	return m.supervision || modelswitch.StrictProtectedExecution(m.Execution)
 }
 
 // --- modelswitch compatibility aliases ---
@@ -284,7 +285,6 @@ var (
 	modelCommand  = modelswitch.ModelCommand
 	modelOutcome  = modelswitch.ModelOutcome
 	modelRecorded = modelswitch.ModelRecorded
-	modelRecordIn = modelswitch.ModelRecordIn
 )
 
 type (

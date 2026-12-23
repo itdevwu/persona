@@ -227,6 +227,16 @@ function makeHarness(options = {}) {
       return state.views.get(state.scope + ':' + key) || '';
     },
     viewRevision(){return state.epoch||0;},
+    captureView(key) {
+      const path = state.scope + ':' + key;
+      return {
+        read: () => client.loadView(key),
+        write: async value => { state.views.set(path, value); },
+        async clearIfUnchanged(raw) {
+          if (state.views.get(path) === raw) state.views.delete(path);
+        }
+      };
+    },
     async saveView(key, value) { state.views.set(state.scope + ':' + key, value); },
     async viewFor(row) {
       if (row.manager === state.manager) return client;
@@ -893,6 +903,83 @@ test('calendar periods honor local month boundaries and the configured first wee
   const week=todoCalendarDays('week',today,1);
   assert.deepEqual([new Date(week[0]).getDay(), week.length, todoDayKey(new Date(week.at(-1)))],[1,7,'2026-02-01']);
   assert.equal(todoDayKey(new Date(todoCalendarDays('day',today,1)[0])),'2026-02-01');
+});
+
+test('draft restore cannot replace typing after create opens', async () => {
+  const { workspace, state } = await opened();
+  const read = deferred(), started = deferred();
+  state.viewLoad = () => { started.resolve(); return read.promise; };
+  workspace.startCreate();
+  await started.promise;
+  workspace.setTitleDraft('New');
+  workspace.setNotesDraft('Typed');
+  read.resolve(JSON.stringify({ title: 'Old', notes: 'Saved' }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([workspace.titleDraft, workspace.notesDraft], ['New', 'Typed']);
+});
+
+test('draft save preserves edits during create and continues with PATCH on the created item', async () => {
+  const { workspace, state } = await opened();
+  const ack = deferred();
+  workspace.startCreate();
+  workspace.setTitleDraft('Submitted');
+  state.request = () => ack.promise;
+  const saving = workspace.save();
+  workspace.setNotesDraft('More typing');
+  ack.resolve({ todo: todo('t1', { title: 'Submitted' }) });
+  assert.equal(await saving, true);
+  assert.deepEqual([workspace.selected.id, workspace.editorOpen, workspace.notesDraft], ['t1', true, 'More typing']);
+  await workspace.flushSelectedDraft();
+  assert.equal(JSON.parse(state.views.get('hub:work:todo:draft:["profile-1","work","t1"]')).notes, 'More typing');
+  state.request = undefined;
+  await workspace.save();
+  assert.equal(state.calls.at(-1).method, 'PATCH');
+});
+
+test('draft save keeps a newer edit even if flushed before the acknowledgement', async () => {
+  const { workspace, state } = await opened({ todos: [todo('t1')] });
+  await workspace.openRow(workspace.items[0]);
+  workspace.editorOpen = true;
+  workspace.setTitleDraft('Submitted');
+  const ack = deferred();
+  state.request = () => ack.promise;
+  const saving = workspace.save();
+  workspace.setTitleDraft('Newer');
+  await workspace.flushSelectedDraft();
+  ack.resolve({ task: todo('t1', { title: 'Submitted' }) });
+  await saving;
+  assert.deepEqual([workspace.editorOpen, workspace.titleDraft, workspace.items[0].title], [true, 'Newer', 'Submitted']);
+});
+
+test('draft migration clears only the submitted create draft when newer typing is still debounced', async () => {
+  const { workspace, state } = await opened();
+  const ack = deferred();
+  workspace.startCreate();
+  workspace.setTitleDraft('Submitted');
+  await workspace.flushSelectedDraft();
+  state.request = () => ack.promise;
+  const saving = workspace.save();
+  workspace.setTitleDraft('Later');
+  ack.resolve({ todo: todo('t1', { title: 'Submitted' }) });
+  await saving;
+  assert.equal(state.views.has('hub:work:todo:draft:["profile-1","work","new"]'), false);
+  assert.equal(JSON.parse(state.views.get('hub:work:todo:draft:["profile-1","work","t1"]')).title, 'Later');
+});
+
+test('draft clear compares stored bytes atomically with a concurrent window', async () => {
+  const { workspace, state } = await opened();
+  workspace.startCreate();
+  workspace.setTitleDraft('Saved');
+  await workspace.flushSelectedDraft();
+  const key = 'hub:work:todo:draft:["profile-1","work","new"]';
+  const replacement = JSON.stringify({ title: 'Other window' });
+  state.viewLoad = () => {
+    const before = state.views.get(key);
+    state.views.set(key, replacement);
+    return before;
+  };
+  await workspace.save();
+  assert.equal(state.views.get(key), replacement);
 });
 
 test('new drafts are scoped to group and manager, and successful create needs no follow-up read', async () => {

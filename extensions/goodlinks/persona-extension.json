@@ -28,7 +28,7 @@
   "configuration": {
     "type": "object",
     "properties": {
-      "instance_url": {"type": "string", "title": "GoodLinks API 地址", "description": "默认 http://127.0.0.1:9428；只允许本机或 localhost API 地址", "format": "uri", "default": "http://127.0.0.1:9428"}
+      "instance_url": {"type": "string", "title": "GoodLinks API 地址", "description": "默认 http://127.0.0.1:9428；只允许本机或 localhost API 地址", "format": "uri"}
     }
   },
   "secrets": [{
@@ -36,5 +36,5 @@
     "description": "在 GoodLinks 设置的 API 中复制；只作为 Bearer 令牌发往本机 API",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

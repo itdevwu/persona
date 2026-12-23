@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/herdr"
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/i18n"
@@ -231,7 +231,7 @@ func processMark(pid int) string { return strconv.Itoa(pid) + "@" + procStartMar
 // agentProductName is an agent kind as people know it; product names are not translated. The four built-in drivers take
 // their branded display name from the DriverDescriptor table; external runtimes without one keep their own label.
 func agentProductName(kind string) string {
-	if d, ok := builtin.DescriptorForFamily(kind); ok {
+	if d, ok := agentdesc.DescriptorForFamily(kind); ok {
 		return d.Presentation.DisplayName
 	}
 	if kind == "opencode" {

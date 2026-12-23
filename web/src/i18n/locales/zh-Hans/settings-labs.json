@@ -162,6 +162,7 @@
   "sidebar_derived_nav_title": "在侧栏分开显示对话和任务",
   "sidebar_derived_nav_hint": "主对话固定在顶部；下方侧栏分为「对话」「派发任务」「本机会话」三栏，并在旁侧浮窗与顶部关系栏中联动。新助手工作台默认启用三栏布局，升级保留既有布局不自动覆盖。",
   "sidebar_derived_nav_scope": "适用于所有设备上的当前助手。",
+  "sidebar_derived_nav_layout": "请在「界面布局」中更改侧栏布局。",
   "sidebar_derived_nav_activation": "立即生效，作用于侧栏、任务详情与当前打开的对话。",
   "sidebar_derived_nav_rollback": "关闭此开关（或在界面布局中选择「标准」「紧凑」）即可切回非三栏单列经典侧栏，不会修改任何对话、待办或会话数据。",
   "sidebar_derived_nav_saved": "已保存，已连接的浏览器将立即同步更新。",

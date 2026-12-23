@@ -238,6 +238,7 @@ func (s *Service) decisionReplyTurnEnded(ctx context.Context, t Todo, last proto
 		return false
 	}
 	b.mu.Unlock()
+	s.askChanged(ctx) // handled in the Agent chat: no longer held for a briefing
 	s.handBackAgentDecision(ctx, id, a)
 	go func() {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
@@ -293,6 +294,7 @@ func (s *Service) keepPriorDecisionReply(ctx context.Context, t Todo, decision r
 		return "", err
 	}
 	b.mu.Unlock()
+	s.askChanged(ctx) // the Agent conversation's reply ends any hold for a briefing
 	// A letter typed before the card cannot refer to the card's displayed order.
 	label := matchDecisionOption(reply.Text, decision.Options, false)
 	if label != "" {

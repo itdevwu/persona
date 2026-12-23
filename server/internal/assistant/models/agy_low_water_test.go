@@ -114,7 +114,7 @@ func TestAgyPoolFallbackAvoidsLowWaterAccounts(t *testing.T) {
 		devices.mu.Lock()
 		devices.accounts = []proto.UsageAccount{reading("spare", test.spare), reading("home", test.home)}
 		devices.mu.Unlock()
-		got := component.LimitFallbackOrder(t.Context(), current, configured, true, false, 8, nil)
+		got := component.LimitFallbackOrder(t.Context(), current, configured, true)
 		if !slices.Equal(got, test.want) {
 			t.Errorf("%s: order %v, want %v", test.name, got, test.want)
 		}

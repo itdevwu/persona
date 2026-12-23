@@ -470,18 +470,6 @@ func TestCallHTTPInlineUsesAppendedParams(t *testing.T) {
 	requireThat(t, err == nil && res.Status == http.StatusCreated, "inline fallback: response %+v, error %v", res, err)
 }
 
-// The appended base64 body must remain the final optional request field.
-func TestHTTPRequestBodyIsLast(t *testing.T) {
-	typ := reflect.TypeFor[assistantwire.HTTPRequest]()
-	last := typ.Field(typ.NumField() - 1)
-	if last.Name != "Body" || last.Tag.Get("json") != "body,omitempty" || last.Type != reflect.TypeFor[[]byte]() {
-		t.Fatalf("HTTPRequest's last field is %s %s `%s`", last.Name, last.Type, last.Tag)
-	}
-	if b, _ := json.Marshal(assistantwire.HTTPRequest{}); !bytes.HasPrefix(b, []byte(`{"method":"","path":""`)) {
-		t.Fatalf("an empty HTTPRequest is %s", b)
-	}
-}
-
 // Budget both peak allocations and retained heap for a large inline upload.
 func TestRelayCopiesALargeBodyOnce(t *testing.T) {
 	if raceEnabled {

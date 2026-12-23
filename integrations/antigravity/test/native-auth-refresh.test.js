@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { AgyAcpClient } from '../lib/acp.js'
+import { createOAuthAccount } from '../lib/oauth-account.js'
 import { isAuthenticationRequired } from '../lib/errors.js'
 import { AgyAcpPool, NativeOAuthRecovery, isNativeOAuthChannel, normalizeChannel } from '../lib/pool.js'
 
@@ -53,6 +54,52 @@ for (const method of ['session/new', 'session/resume', 'session/load', 'session/
     assert.ok(!f.logs.join().includes('test-tier'))
   })
 }
+
+test('a late OAuth failure cannot pause recovery for a different sign-in', async () => {
+  let stamp = 'first'
+  const worker = { proc: {}, sequence: 1 }
+  const account = createOAuthAccount({
+    read: async () => stamp, workers: () => [worker], stopped: () => false,
+    changed() {}, log() {}, graceMs: 1000, guardMs: 1000,
+  })
+  account.noteProcess(worker)
+  await account.check(true)
+  const late = deferred(), log = () => {}
+  const first = account.recovery.refresh(0, () => late.promise, log)
+  stamp = 'second'
+  await account.check(true)
+  late.reject(new Error('failed for first account'))
+  await assert.rejects(first, { authRecovery: 'failed' })
+  let authenticated = false
+  await account.recovery.refresh(0, async () => { authenticated = true }, log)
+  assert.equal(authenticated, true)
+})
+
+test('a worker started on a reverted stamp cannot resume the current account', async t => {
+  let stamp = 'first'
+  const workers = []
+  const account = createOAuthAccount({
+    read: async () => stamp, workers: () => workers, stopped: () => false,
+    changed() {}, log() {}, graceMs: 1000, guardMs: 60_000,
+  })
+  async function startWorker() {
+    const { client } = fixture(t, { recovery: account.recovery, handle: ({ reply }) => reply({ stopReason: 'end_turn' }) })
+    await client.ensureStarted()
+    client.sequence = workers.push(client)
+    account.noteProcess(client)
+    await client.credential.ready
+    return client
+  }
+  await startWorker()
+  stamp = 'second'
+  await account.check(true)
+  await startWorker()
+  account.recovery.fail('failed', () => {})
+  stamp = 'first'
+  const reverted = await startWorker()
+  await reverted.call('session/prompt', { sessionId: 'retired' })
+  assert.equal(account.recovery.paused, true)
+})
 
 test('parallel requests on one connection singleflight authentication', async t => {
   const release = deferred(), entered = deferred()

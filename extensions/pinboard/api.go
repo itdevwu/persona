@@ -41,13 +41,14 @@ func (c *client) do(ctx context.Context, path string, query url.Values, out any)
 	query.Set("format", "json")
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
 	if err != nil {
-		return err
+		return errUnavailable
 	}
 	req.Header.Set("Accept", "application/json")
 	req.URL.RawQuery = query.Encode()
 	res, err := c.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: %v", errUnavailable, err)
+		// Transport errors can include the entire URL, including the token and private notes.
+		return errUnavailable
 	}
 	defer res.Body.Close()
 	data, err := io.ReadAll(io.LimitReader(res.Body, 4<<20+1))

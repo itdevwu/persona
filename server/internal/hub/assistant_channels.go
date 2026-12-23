@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/extwire"
+	"github.com/nwverse/persona/server/internal/hub/clientop"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -65,8 +66,9 @@ func (h *Hub) channelsDeviceCall(ctx context.Context, m *Machine, p assistantwir
 }
 
 // sendOnce sends with the same once-only guard as the app (send.go): a message id is sent at most once, answered as its
-// node answers (the thread a waiting Codex's first message began: larkxdm FirstMessage), or sent_before. A clarification
-// proof is consumed only after that guard agrees to send, and is valid for its exact card, manager, destination, text and client_msg_id.
+// node answers (queued: autonomy/taint; the thread a waiting Codex's first message began: larkxdm FirstMessage), or
+// sent_before. A clarification proof is consumed only after that guard agrees to send, and is valid for its exact card,
+// manager, destination, text and client_msg_id.
 func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[string]any, manager string) (json.RawMessage, error) {
 	id, _ := p["client_msg_id"].(string)
 	sid, _ := p["session_id"].(string)
@@ -79,8 +81,10 @@ func (h *Hub) sendOnce(ctx context.Context, m *Machine, method string, p map[str
 			return nil, i18n.Err("hub-selfupdate.err_quiesced")
 		}
 		defer h.quiesce.end()
-		state, err := h.store.ClaimSend(ctx, id, m.cfg.ID, sid)
+		state, err := clientop.SendReceipt(ctx, h.store, id, m.cfg.ID, sid, true)
 		switch {
+		case errors.Is(err, clientop.ErrSendTarget):
+			return nil, &rpc.Error{Code: "client_msg_id_reused", Message: err.Error(), Data: json.RawMessage(`{"delivered":"none"}`)}
 		case err != nil:
 			return nil, err
 		case state == sendDelivered: // sent before, nothing now

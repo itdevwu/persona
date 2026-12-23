@@ -10,13 +10,15 @@ import { webUIPlacementScope, type UIPlacementFormFactor } from "./ui-placements
 import {
   uIPlacementManagerID, uIPlacementScope, type UIPlacementBucket, type UIPlacementLayout, type UIPlacementOp, type UIPlacementOwnerRef,
   type UIPlacementPatch, type UIPlacementPresetID, type UIPlacementProtectedUndo, type UIPlacementReceipt, type UIPlacementRecommendation,
-  type UIPlacementRevision, type UIPlacementScope,
+  type UIPlacementRevision, type UIPlacementScope, type UIPlacementTimelineBucket,
 } from "./ui-placements-wire";
 
 export type PublicPlacements = {
   layout: UIPlacementLayout;
   recommendation: UIPlacementRecommendation;
   effective?: UIPlacementBucket[];
+  /** Already-resolved timeline scopes, present only after ?timeline=1 and a supporting owner. */
+  effective_timeline?: UIPlacementTimelineBucket[];
   protected_undo?: UIPlacementProtectedUndo;
 };
 export type PrivatePlacements = PublicPlacements;
@@ -137,8 +139,9 @@ function createPlacementStore(config: PlacementStoreConfig) {
         signal, priority: "low", skipManagerSelection: true, isAuthContextCurrent: current,
       });
       if (!current()) return;
+      const entryView = connection.view.startsWith("?view=");
       if (!boundLayout(answer.layout, key) || !Array.isArray(answer.recommendation?.baseline)
-        || (connection.view && !Array.isArray(answer.effective))
+        || (entryView && !Array.isArray(answer.effective))
         || typeof answer.recommendation.digest !== "string" || answer.recommendation.digest === "") {
         throw new Error(`Invalid ${config.label} UI placements response`);
       }
@@ -147,7 +150,8 @@ function createPlacementStore(config: PlacementStoreConfig) {
       const next: PublicPlacements = {
         layout: answer.layout,
         recommendation: answer.recommendation,
-        effective: connection.view ? answer.effective : undefined,
+        effective: entryView ? answer.effective : undefined,
+        effective_timeline: answer.effective_timeline,
         ...(undo?.revision === answer.layout.revision
           ? {
               protected_undo: {
@@ -227,7 +231,7 @@ function createPlacementStore(config: PlacementStoreConfig) {
     if (readOnly || !connection || !base || !snapshot) return blocked(readOnly ?? "not_ready");
     const baseOwner = config.parseOwner(base.layout.owner);
     if (!isCurrent(connection) || !baseOwner || ownerKey(baseOwner) !== ownerKey(connection.owner)) return blocked("owner_changed");
-    if (Boolean(base.effective) !== Boolean(connection.view)) return blocked("owner_changed");
+    if (Boolean(base.effective) !== connection.view.startsWith("?view=")) return blocked("owner_changed");
 
     const target = scope === undefined ? webUIPlacementScope(formFactor) : uIPlacementScope(scope);
     const scoped: UIPlacementOp[] = operations.map((edit) =>

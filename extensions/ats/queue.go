@@ -957,6 +957,8 @@ func (q *Queue) activeQueuedCountLocked() int {
 	return n
 }
 
+var errReadonlyAcceptance = errors.New("read-only tasks cannot run shell acceptance commands")
+
 // Enqueue validates and adds a task to the queue, enforcing readonly defaults and max_queued admission control.
 func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 	q.mu.Lock()
@@ -976,6 +978,9 @@ func (q *Queue) Enqueue(in EnqueueInput) (EnqueueResult, error) {
 	perm, err := NormalizePermissionProfile(in.PermissionProfile)
 	if err != nil {
 		return EnqueueResult{}, err
+	}
+	if perm != PermissionDefault && strings.TrimSpace(in.AcceptanceCommand) != "" {
+		return EnqueueResult{}, errReadonlyAcceptance
 	}
 	agentType, err := NormalizeAgentType(in.AgentType)
 	if err != nil {

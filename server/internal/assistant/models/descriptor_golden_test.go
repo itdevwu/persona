@@ -4,8 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/assistant/dispatchcap"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -25,15 +24,15 @@ func stringsOf[E ~string](in []E) []string {
 // facts the legacy tables already define — AgentDisplayName, the
 // ValidModelRunEffort vocabulary, dispatchcap's launcher profile and
 // BuiltinRuntimeCaps. This test lives in the control plane (assistant/models)
-// on purpose: agentexec/builtin must never import an assistant package, while
-// the control plane may compare its tables against the contract.
+// on purpose: agentdesc must never import an assistant package, while the
+// control plane may compare its tables against the contract.
 func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 	caps := map[string]proto.RuntimeCapability{}
 	for _, c := range BuiltinRuntimeCaps() {
 		caps[c.Runtime] = c
 	}
 
-	for _, d := range builtin.Descriptors() {
+	for _, d := range agentdesc.Descriptors() {
 		family := string(d.Identity.Family)
 		t.Run(family, func(t *testing.T) {
 			// Display name matches the server display-name table, traex included.
@@ -167,15 +166,10 @@ func TestBuiltinDescriptorsMatchLegacyFactTables(t *testing.T) {
 }
 
 // TestBuiltinDescriptorAliasesResolve pins the alias contract: every declared
-// alias resolves to the canonical descriptor through the registry table, and
-// the mandated TRAE spellings are present.
+// alias resolves to the canonical descriptor through the shared lookup table,
+// and the mandated TRAE spellings are present.
 func TestBuiltinDescriptorAliasesResolve(t *testing.T) {
-	r := &agentexec.Registry{}
-	if err := builtin.Register(r); err != nil {
-		t.Fatalf("register builtins: %v", err)
-	}
-
-	traex, ok := r.DescriptorByFamily("traex")
+	traex, ok := agentdesc.DescriptorForFamily("traex")
 	if !ok {
 		t.Fatal("traex descriptor missing")
 	}
@@ -191,18 +185,18 @@ func TestBuiltinDescriptorAliasesResolve(t *testing.T) {
 		}
 	}
 	for _, alias := range traex.Presentation.Aliases {
-		got, ok := r.DescriptorByFamily(alias)
+		got, ok := agentdesc.DescriptorForFamily(alias)
 		if !ok {
 			t.Errorf("alias %q did not resolve", alias)
 			continue
 		}
-		if got.Identity.Family != agentexec.FamilyTraex {
+		if got.Identity.Family != agentdesc.FamilyTraex {
 			t.Errorf("alias %q resolved to %q, want traex", alias, got.Identity.Family)
 		}
 	}
 
 	// Unknown families miss gracefully.
-	if _, ok := r.DescriptorByFamily("not-a-driver"); ok {
+	if _, ok := agentdesc.DescriptorForFamily("not-a-driver"); ok {
 		t.Fatal("unknown family resolved")
 	}
 }
@@ -271,13 +265,13 @@ func TestModelRunAgentSupportedUsesDescriptorBehavior(t *testing.T) {
 // single strongly typed takeover kind per driver, matching the routes that
 // exist today (Claude and Codex); Antigravity and TRAE have no takeover route.
 func TestBuiltinTakeoverCapabilityIsUnified(t *testing.T) {
-	want := map[string]agentexec.TakeoverCapability{
-		"claude": {Supported: true, Kind: agentexec.TakeoverClaude},
-		"codex":  {Supported: true, Kind: agentexec.TakeoverCodex},
+	want := map[string]agentdesc.TakeoverCapability{
+		"claude": {Supported: true, Kind: agentdesc.TakeoverClaude},
+		"codex":  {Supported: true, Kind: agentdesc.TakeoverCodex},
 		"agy":    {},
 		"traex":  {},
 	}
-	for _, d := range builtin.Descriptors() {
+	for _, d := range agentdesc.Descriptors() {
 		family := string(d.Identity.Family)
 		if got, want := d.Takeover, want[family]; got != want {
 			t.Errorf("%s Takeover = %+v, want %+v", family, got, want)

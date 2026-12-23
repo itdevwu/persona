@@ -241,12 +241,17 @@ test('task actions always enter the native confirmation path and a late menu can
   const current = secondaryAction('core/tasks.delete', 'Delete', true, 'task-a');
   const task = { task: { id: 'task-a', manager: 'example-manager' } };
   const view = Object.assign(new View(), {
-    visible: true, detail: task, taskActions: () => [current], taskActionTarget: id => id,
+    visible: true, detail: task, selectedTaskId: 'task-a', selectedTaskManager: 'example-manager',
+    taskActions: () => [current], taskActionTarget: id => id,
     detailCapability: () => ({ known: true, canWrite: true }),
     confirmDeleteTask: value => calls.push(value),
   });
   view.runTaskAction(current, 'more');
   assert.deepEqual(calls, [task]);
+  view.selectedTaskId = 'task-b';
+  view.runTaskAction(current, 'more');
+  assert.deepEqual(calls, [task]);
+  view.selectedTaskId = 'task-a';
   view.detail = { task: { ...task.task, id: 'task-b' } };
   view.runTaskAction(current, 'more');
   view.detail = task;

@@ -34,7 +34,7 @@ nonisolated struct RequestClientMetadata: Equatable, Sendable {
     static let minHubProtocolHeader = "X-Persona-Min-Hub-Protocol"
     static let appBuildHeader = "X-Persona-App-Build"
     /// The protocol level this client implements.
-    static let clientProtocol = 2
+    static let clientProtocol = 3
     /// The oldest Hub protocol this client works with (kept at 1 for N-1 Hub compatibility).
     static let minHubProtocol = 1
     static let current = RequestClientMetadata()

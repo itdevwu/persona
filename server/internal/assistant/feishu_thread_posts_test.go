@@ -312,15 +312,6 @@ func TestThreadPostsNeedsYouNotHiddenByAnotherTopicsRun(t *testing.T) {
 
 // An agent with no name is "an agent", not two spaces: a bare directory mark is no name (the line's wording is the lark
 // module's, TestThreadPostTextWithoutAnAgentName there).
-func TestThreadNameOfAnAgentWithoutOne(t *testing.T) {
-	needsLarkLayer(t) // the chat is the lark module's
-	for _, name := range []string{"", ".", "/", "  "} {
-		if got := threadName(name); got != "" {
-			t.Fatalf("threadName(%q) = %q", name, got)
-		}
-	}
-}
-
 // A card asked in the topic itself (its run was asked there) is right there already: no line about it. One of an agent
 // whose todo has no thread is not said anywhere.
 func TestThreadPostsNoLineForACardInTheTopicItself(t *testing.T) {

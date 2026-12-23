@@ -12,6 +12,7 @@ import (
 	"golang.org/x/sys/windows"
 
 	"github.com/nwverse/persona/server/internal/managerconf"
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 func publishRuntimePipe(path, name string) error {
@@ -141,7 +142,7 @@ func privateRuntimePipePath(path string) (string, error) {
 	if attrs&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		return "", fmt.Errorf("runtime pipe state directory %s is still a reparse point", dir)
 	}
-	if err := EnsurePrivateDir(dir); err != nil {
+	if err := nodekit.EnsurePrivateDir(dir); err != nil {
 		return "", err
 	}
 	return filepath.Join(dir, filepath.Base(path)), nil

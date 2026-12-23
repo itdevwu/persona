@@ -18,6 +18,9 @@ import (
 // "Start" and the failed scheduled runs (no tool lists them), the calendar and the chats that @ the user. Finished
 // agents and the other unread chats are counts with their lookup in every snapshot (#16606), so there is nothing of
 // theirs to leave out.
+// DefaultSnapshotBudget is the default number of rendered characters kept in a conversation context snapshot.
+const DefaultSnapshotBudget = 6000
+
 var snapshotOmits = []func(*prompts.SnapshotOmit){
 	func(o *prompts.SnapshotOmit) { o.Notified = true },    // only a reminder not to repeat: the first to go, as a short count
 	func(o *prompts.SnapshotOmit) { o.NotifiedAll = true }, // not even the count: it may not push out what waits for the owner

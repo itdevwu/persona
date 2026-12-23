@@ -997,6 +997,7 @@ func (n *Node) runtimeHandle(ctx context.Context, h *runtimeConn, method string,
 			res, err := n.handOver(ctx, h, p.SessionID, params)
 			return res, err, true
 		}
+		runtimeextras.QueuedAnswer(n.peer, p.SessionID, runtimeextras.InputNamed(opts.ClientMsgID, opts.OnceID), said, err) // autonomy/taint
 		if err == nil && compactGeneration != "" && !runtimeAnswerFlag(said, "queued") {
 			return map[string]any{"ok": true, "compacted": true}, nil, true
 		}

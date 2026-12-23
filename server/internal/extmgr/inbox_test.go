@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/connector"
+	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/mailwire"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -657,6 +658,58 @@ func TestInboxMailReply(t *testing.T) {
 	}
 	if mailReply(i18n.Default, "a1", &mailwire.MailMessage{MailSummary: mailwire.MailSummary{Subject: "RE: x"}}, "y").Subject != "RE: x" {
 		t.Fatal("kept an existing Re:")
+	}
+}
+
+func TestInboxConfigMailTargetsAreOptIn(t *testing.T) {
+	targets := []string{"ja", "zh-Hans"}
+	for _, tc := range []struct {
+		name   string
+		params string
+		hubErr error
+		want   []string
+		calls  int
+	}{
+		{name: "omitted", params: `{"cached":true}`},
+		{name: "false", params: `{"translate":false}`},
+		{name: "requested", params: `{"translate":true}`, want: targets, calls: 1},
+		{name: "hub error", params: `{"translate":true}`, hubErr: errors.New("hub unavailable"), calls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newTestManager(t)
+			h.cfg.Inbox.Rules = "Sort mail"
+			h.mail = testMail(t)
+			registerMailFixture(t, h)
+			if !h.mailAvailable() {
+				t.Fatal("mail fixture is unavailable")
+			}
+			hub := hubOf(h)
+			hub.mu.Lock()
+			before := len(hub.calls)
+			hub.app = func(method string, _ json.RawMessage) (any, error) {
+				if method != extwire.HubMailTargets {
+					t.Errorf("unexpected hub app call %q", method)
+				}
+				return map[string][]string{"targets": targets}, tc.hubErr
+			}
+			hub.mu.Unlock()
+			raw, handled, err := h.AppCall(t.Context(), assistantwire.AppCall{
+				AppID: assistantwire.AppInbox, Method: assistantwire.InboxConfigMethod, Params: json.RawMessage(tc.params),
+			})
+			if !handled || err != nil {
+				t.Fatalf("inbox.config: handled=%v, err=%v", handled, err)
+			}
+			var cfg assistantwire.InboxConfig
+			if err := json.Unmarshal(raw, &cfg); err != nil || cfg.Rules != "Sort mail" {
+				t.Fatalf("inbox.config: %s, err=%v", raw, err)
+			}
+			hub.mu.Lock()
+			calls := len(hub.calls) - before
+			hub.mu.Unlock()
+			if calls != tc.calls || !slices.Equal(cfg.Translate, tc.want) {
+				t.Fatalf("hub calls=%d, languages=%v; want %d, %v", calls, cfg.Translate, tc.calls, tc.want)
+			}
+		})
 	}
 }
 

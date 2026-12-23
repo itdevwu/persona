@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/nwverse/persona/server/internal/assistant"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
@@ -17,6 +19,10 @@ import (
 type quietRelayHubStore struct {
 	*settingsStore
 	sends *sentStore
+}
+
+func (s *quietRelayHubStore) QueryRow(ctx context.Context, query string, args ...any) pgx.Row {
+	return s.sends.QueryRow(ctx, query, args...)
 }
 
 func (s *quietRelayHubStore) ClaimSend(ctx context.Context, id, machine, session string) (string, error) {

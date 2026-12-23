@@ -20,6 +20,7 @@ import type {
   ResourcesQuotaTileSummary
 } from './ResourcesCore';
 import { evaluateResourcesTodaySummary } from './TokenUsage';
+import { localTodoDayMs, todoStatus } from './TodoDueBuckets.ts';
 import type {
   ResourcesTodaySummary,
   UsageHoursResponse
@@ -887,12 +888,14 @@ export function parseOverviewTodosList(raw: Object | null | undefined): Overview
       else if (phase === 'needs_you' || phase === 'pending_review') status = 'pending_review';
       else status = 'open';
     }
+    status = todoStatus(status, obj['done_at'], asText(obj['someday_until']));
     const needsYou = obj['needs_you'] === true || obj['waiting_user'] === true ||
       obj['ask_pending'] === true || status === 'waiting_user' || status === 'pending_review' ||
       status === 'needs_you';
-    const dueAtMs = parseTimeMsOrNull(obj['due_at'] ?? obj['due_date'] ?? obj['scheduled_at']);
-    const dueDateStr = asText(obj['due_date']).trim();
-    const allDay = obj['all_day'] === true || (/^\d{4}-\d{2}-\d{2}$/.test(dueDateStr) && obj['due_at'] === undefined);
+    const instant = parseTimeMsOrNull(obj['due_at']);
+    const day = instant === null ? localTodoDayMs(asText(obj['due_date'])) : null;
+    const dueAtMs = instant ?? day ?? parseTimeMsOrNull(obj['scheduled_at']);
+    const allDay = obj['all_day'] === true || day !== null;
     const updatedAtMs = parseTimeMsOrNull(obj['updated_at'] ?? obj['created_at']) ?? 0;
     const priority = asText(obj['priority']).trim().toLowerCase();
     out.push({

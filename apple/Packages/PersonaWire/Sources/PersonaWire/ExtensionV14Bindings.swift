@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(os)
-import os
-#endif
 
 /// Extracted UI v14 `$expr` bindings on `x-legacy-type` fields (`text`, `metric`, `progress`, `row`, `badge`,
 /// `stat_grid`, `cell_strip`, `matrix_grid`, `formula`, `action.values`) whose Swift generated properties remain
@@ -112,15 +109,11 @@ public nonisolated struct ExtensionV14BindingMap: Equatable, Hashable, Sendable 
 
 /// Decodes UI v14 views/components from raw JSON while preserving all `$expr` bindings on `x-legacy-type` fields.
 public nonisolated enum ExtensionV14Bindings {
-    /// Decodes an `ExtensionView` from JSON bytes, extracts all `$expr` bindings, and registers them in `ExtensionV14BindingCache`.
+    /// Decodes a view with its extracted bindings.
     public static func decodeView(from data: Data) -> (view: ExtensionView, bindings: ExtensionV14BindingMap)? {
-        guard let view = try? JSON.decoder.decode(ExtensionView.self, from: data) else { return nil }
+        guard var view = try? JSON.decoder.decode(ExtensionView.self, from: data) else { return nil }
         let bindings = extractViewBindings(from: data)
-        if bindings.isEmpty {
-            ExtensionV14BindingCache.shared.remove(for: view)
-        } else {
-            ExtensionV14BindingCache.shared.store(bindings, for: view)
-        }
+        view.v14Bindings = bindings
         return (view, bindings)
     }
 
@@ -394,49 +387,5 @@ public nonisolated enum ExtensionV14Bindings {
         let hasExpr = vals.values.contains(where: ExtensionV14Expr.isExprCall)
         guard hasExpr else { return }
         map.actionValues[actionID] = vals
-    }
-}
-
-/// Bounded thread-safe cache associating JSON-decoded `ExtensionView` values with their extracted UI v14 `$expr` bindings.
-public final class ExtensionV14BindingCache: Sendable {
-    public static let shared = ExtensionV14BindingCache()
-    private static let maxEntries = 256
-
-    private struct Storage: Sendable {
-        var map: [ExtensionView: ExtensionV14BindingMap] = [:]
-        var order: [ExtensionView] = []
-    }
-
-    #if canImport(os)
-    private let state = OSAllocatedUnfairLock(initialState: Storage())
-    #else
-    private let state = LinuxStateLock(initialState: Storage())
-    #endif
-
-    public init() {}
-
-    public func store(_ bindings: ExtensionV14BindingMap, for view: ExtensionView) {
-        guard !bindings.isEmpty else { return }
-        state.withLock { s in
-            if s.map[view] == nil {
-                s.order.append(view)
-                if s.order.count > Self.maxEntries {
-                    let evicted = s.order.removeFirst()
-                    s.map.removeValue(forKey: evicted)
-                }
-            }
-            s.map[view] = bindings
-        }
-    }
-
-    public func remove(for view: ExtensionView) {
-        state.withLock { s in
-            guard s.map.removeValue(forKey: view) != nil else { return }
-            s.order.removeAll { $0 == view }
-        }
-    }
-
-    public func bindings(for view: ExtensionView) -> ExtensionV14BindingMap {
-        state.withLock { $0.map[view] ?? .empty }
     }
 }

@@ -1030,7 +1030,8 @@ export function parseCoreTasksListResponse(
 }
 
 export function parseCoreTaskDetailResponse(
-  raw: Record<string, Object> | undefined
+  raw: Record<string, Object> | undefined,
+  requestManager: string = ''
 ): TasksKernelDetailResponse | undefined {
   // Canonical Core detail answers {task}; the strict N-1 /tasks/{id} absence retry answers the wide
   // legacy {todo} envelope (#38498 MA P2 #7). Decode both so the kernel detail view keeps working on N-1 Hubs.
@@ -1251,7 +1252,7 @@ export function parseCoreTaskDetailResponse(
   return {
     task: {
       id,
-      manager: asStr(taskObj, 'manager').trim(),
+      manager: asStr(taskObj, 'manager').trim() || requestManager,
       title: asStr(taskObj, 'title'),
       notes: asStr(taskObj, 'notes'),
       phase: detailPhase,
@@ -1302,7 +1303,7 @@ export function matchesCoreTaskFilter(
 ): boolean {
   const terminal = isTerminalCoreTaskPhase(task.phase);
   if (filter === 'active' && terminal) return false;
-  if (filter === 'needs_you' && task.phase !== 'needs_you') return false;
+  if (filter === 'needs_you' && task.phase !== 'needs_you' && task.phase !== 'pending_review') return false;
   if (filter === 'closed' && !terminal) return false;
 
   const q = query.trim().toLocaleLowerCase();
@@ -1353,13 +1354,13 @@ export function shouldContinueCoreTaskPaging(opts: {
   nextCursor?: string;
 }): boolean {
   if (!opts.nextCursor || !opts.nextCursor.trim()) return false;
-  if (opts.filter === 'active') {
-    return opts.tasks.filter((t: TasksKernelItemSummary) => !isTerminalCoreTaskPhase(t.phase)).length < opts.counts.open;
-  }
+  const matched = filterCoreTaskSummaries(opts.tasks, opts.filter).length;
+  // Only mixed pages prove the manager ignored the filter. Otherwise trust its cursor, even on an empty page.
+  if (matched === opts.tasks.length) return true;
   if (opts.filter === 'needs_you') {
-    return opts.tasks.filter((t: TasksKernelItemSummary) => t.phase === 'needs_you').length < opts.counts.needs_you;
+    return filterCoreTaskSummaries(opts.tasks, 'active').length < opts.counts.open;
   }
-  return opts.tasks.filter((t: TasksKernelItemSummary) => isTerminalCoreTaskPhase(t.phase)).length < opts.counts.closed;
+  return matched < (opts.filter === 'active' ? opts.counts.open : opts.counts.closed);
 }
 
 // ── Inbox linked-task progress projection, follow targets & TaskInboxRoutes (#23350 Stage 1/2/3) ──

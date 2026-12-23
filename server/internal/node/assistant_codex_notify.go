@@ -6,6 +6,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/transcript"
@@ -80,18 +81,11 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 	c.startup.Observe(method, params)
 	n, p := c.p.ownerOr(c.n), c.p
 	var ev struct {
-		ThreadID string `json:"threadId"`
-		Settings struct {
-			Approval      json.RawMessage `json:"approvalPolicy"`
-			SandboxPolicy json.RawMessage `json:"sandboxPolicy"`
-			SandboxRaw    json.RawMessage `json:"sandbox"`
-			Permissions   json.RawMessage `json:"permissions"`
-			Model         string          `json:"model"`
-			ServiceTier   json.RawMessage `json:"serviceTier"`
-		} `json:"threadSettings"`
-		TurnID string `json:"turnId"`
-		Delta  string `json:"delta"`
-		Turn   struct {
+		ThreadID string              `json:"threadId"`
+		Settings codex.SettingsEvent `json:"threadSettings"`
+		TurnID   string              `json:"turnId"`
+		Delta    string              `json:"delta"`
+		Turn     struct {
 			ID     string          `json:"id"`
 			Status string          `json:"status"`
 			Error  json.RawMessage `json:"error"`
@@ -145,15 +139,26 @@ func (c *codexConn) notification(method string, params json.RawMessage) {
 		c.checklist = codexChecklist{}
 		c.mu.Unlock()
 		n.notifyCodex()
+	case "thread/closed", "thread/archived":
+		c.mu.Lock()
+		if ev.ThreadID != "" && ev.ThreadID == c.threadID {
+			c.policy = nodekit.CodexPolicy{}
+			c.permissions.Invalidate()
+		}
+		c.mu.Unlock()
+		n.notifyCodex()
 	case "thread/settings/updated":
 		c.mu.Lock()
 		// An out-of-band policy change invalidates the thread acknowledgement.
-		hasAny := ev.Settings.Approval != nil || ev.Settings.SandboxPolicy != nil || ev.Settings.SandboxRaw != nil || ev.Settings.Permissions != nil
-		if hasAny {
+		if ev.Settings.HasPolicy() {
 			c.policy = nodekit.CodexPolicy{}
+			if ev.ThreadID != "" && ev.ThreadID == c.threadID {
+				c.permissions.ApplySettings(ev.Settings)
+				c.configuredEffort = ev.Settings.Effort()
+			}
 		}
-		c.speedModel = firstNonEmpty(ev.Settings.Model, c.speedModel)
-		if tier := codexServiceTier(ev.Settings.ServiceTier); tier != "" {
+		c.speedModel = ev.Settings.ModelOr(c.speedModel)
+		if tier := codexServiceTier(ev.Settings.ServiceTier()); tier != "" {
 			c.serviceTier = tier
 			c.serviceTierRevision++
 		}

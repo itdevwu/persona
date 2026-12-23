@@ -14,15 +14,18 @@ export interface RelayTransportLike {
  * replaced on rebind; every call from an older socket generation is cancelled.
  */
 export class HarmonyDeviceRelay {
+  private readonly environment: HealthRelayEnvironment;
   private readonly native: HealthRelayNativeSource;
   private readonly health: HealthRelayService;
   private readonly session: DeviceRelaySession;
+  private accountCleanup: Promise<void> | undefined;
   private transport: RelayTransportLike | undefined;
   private identity: DeviceRelayActiveIdentity = { accountKey: '', managerId: '', deviceId: '' };
   private deviceName: string = '';
   private appVersion: string = '';
 
   constructor(environment: HealthRelayEnvironment) {
+    this.environment = environment;
     this.native = new HealthRelayNativeSource(environment);
     const cache = new HealthRelaySnapshotCache(environment);
     this.health = new HealthRelayService(this.native, cache);
@@ -50,7 +53,10 @@ export class HarmonyDeviceRelay {
     const accountChanged = previousAccount !== identity.accountKey;
     if (accountChanged) {
       this.native.resetAccount();
-      if (previousAccount) void this.health.clearAccount(previousAccount);
+      const prepared = this.accountCleanup;
+      this.accountCleanup = undefined;
+      if (prepared) void prepared;
+      else if (previousAccount) void this.health.clearAccount(previousAccount);
     }
     this.transport = transport;
     this.deviceName = deviceName;
@@ -58,6 +64,18 @@ export class HarmonyDeviceRelay {
     this.session.setIdentity(identity);
     this.identity = identity;
     this.session.reopen();
+  }
+
+  /**
+   * Must run before DeviceFeatures replaces its HealthSnapshotBacking. The captured old backing
+   * can still remove exactly the retired scope even after its live-current check turns false.
+   */
+  prepareAccountSwitch(previousAccount: string): void {
+    if (!previousAccount) return;
+    const backing = this.environment.backing();
+    this.accountCleanup = backing
+      ? this.health.clearAccount(previousAccount, backing as Object)
+      : this.health.clearAccount(previousAccount);
   }
 
   registerHealthChannel(): boolean {

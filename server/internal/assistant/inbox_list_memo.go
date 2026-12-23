@@ -11,7 +11,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/telemetry"
 )
 
 // Under inboxBook.mu, publishItem covers membership and replacement. Mutations forget
@@ -249,11 +248,11 @@ type inboxListResponse struct {
 // them and a newline at the end, with each item's kept bytes in place.
 func (s *Service) writeInboxList(w http.ResponseWriter, r *http.Request, all, omitFolded bool) {
 	presence := s.inboxPresence(r)
+	r, collected := inboxview.StartList(r)
 	if inboxListMemoOn {
 		var hints inboxview.Hints
 		owner := fullRole(r)
 		shape := inboxShape{all: all, owner: owner, omitFolded: omitFolded}
-		_, collected := telemetry.ListPhase(r.Context(), telemetry.ListInbox, telemetry.PhaseCollect)
 		items, ids, asOf, ok := s.inboxListBytes(shape, owner && s.inboxTodoLinkReader() != nil, &hints)
 		collected(len(items))
 		if ok {
@@ -281,9 +280,7 @@ func (s *Service) projectInboxBytes(w http.ResponseWriter, r *http.Request, ids 
 	if len(ids) == 0 || !fullRole(r) {
 		return true
 	}
-	ctx, projectedSpan := telemetry.ListPhase(r.Context(), telemetry.ListInbox, telemetry.PhaseProject)
-	projected, ok := s.readInboxProjection(w, r.WithContext(ctx), ids, hints)
-	projectedSpan(len(ids))
+	projected, ok := s.readInboxProjection(w, r, ids, hints)
 	inboxview.AppendProjections(raws, ids, projected)
 	return ok
 }

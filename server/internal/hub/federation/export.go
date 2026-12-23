@@ -56,6 +56,7 @@ var (
 	IsLinkTunnelRequest = isLinkTunnelRequest
 	JoinTunnel          = joinTunnel
 	RelayCall           = relayCall
+	LoopbackOnly        = loopbackOnly
 )
 
 // NodePipe exposes the tunnel byte pipe to root.

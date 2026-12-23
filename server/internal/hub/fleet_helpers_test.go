@@ -60,6 +60,34 @@ func reportLive(t *testing.T, h *Hub, st FleetState, stats FleetStats) {
 // applyDeviceStates is applyDeviceStatesFrom the manager that carries hub.json's machines.
 func (h *Hub) applyDeviceStates(st devicewire.States) { h.applyDeviceStatesFrom(devicesOwner, st) }
 
+func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
+	h.applyDeviceReport(owner, h.deviceGeneration(owner), st)
+}
+
+func (h *Hub) takeMachineEntries(owner string, st devicewire.States) {
+	h.takeMachineEntriesFor(owner, h.deviceGeneration(owner), st)
+}
+
+func (h *Hub) devicesConnected(owner string) {
+	generation := h.deviceGeneration(owner) + 1
+	h.beginDeviceConnection(owner, generation)
+	h.resetDeviceStreams(owner, generation)
+}
+
+func (h *Hub) forgetLiveText(mid string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.forgetLiveTextLocked(mid)
+}
+
+func (h *Hub) terminalsEnded(mid, why string) {
+	h.terminalsEndedIf(mid, why, func() bool { return true })
+}
+
+func (h *Hub) fullsOffline(mid string) {
+	h.fullsOfflineIf(mid, func() bool { return true })
+}
+
 // testAsks plays the manager for the hub's own cards in the hub's tests (Hub.askVia): a card is shown to the apps
 // (fleet.interaction) and waits for h.resolve.
 type testAsks struct {

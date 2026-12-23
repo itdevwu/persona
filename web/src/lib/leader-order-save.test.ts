@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MANAGER_HEADER } from "./manager-choice";
 
 const { request, refreshAssistant, toast, state } = vi.hoisted(() => ({
   request: vi.fn(),
@@ -55,7 +56,7 @@ describe("saveLeaderOrder", () => {
     const saving = saveLeaderOrder(["b", "a", "c"]);
     expect(state.assistant?.leaders).toEqual(["b", "a", "c"]);
     await saving;
-    expect(request).toHaveBeenCalledWith("/assistant", { method: "PUT", json: { leader_order: ["b", "a", "c"] } });
+    expect(request).toHaveBeenCalledWith("/assistant", { method: "PUT", headers: { [MANAGER_HEADER]: "m-1" }, json: { leader_order: ["b", "a", "c"] } });
     // Concurrently pinned "d" returned by the server is kept.
     expect(state.assistant?.leaders).toEqual(["b", "a", "c", "d"]);
     expect(toast).not.toHaveBeenCalled();
@@ -108,6 +109,31 @@ describe("saveLeaderOrder", () => {
     expect(state.assistant?.leaders).toEqual(["c", "b", "a"]);
     expect(refreshAssistant).not.toHaveBeenCalled();
     expect(toast).not.toHaveBeenCalled();
+  });
+
+  it("keeps both queued moves addressed to the original manager and lets another manager save independently", async () => {
+    let finish!: (value: unknown) => void;
+    request.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }))
+      .mockImplementation(async (_, { json }) => ({ leaders: json.leader_order }));
+    const first = saveLeaderOrder(["b", "a", "c"]);
+    const next = saveLeaderOrder(["c", "a", "b"]);
+    await Promise.resolve();
+    state.assistant = { manager: "m-2", leaders: ["x", "y"] };
+    const other = saveLeaderOrder(["y", "x"]);
+    await Promise.resolve();
+    const beforeFinish = request.mock.calls.length;
+    finish({ leaders: ["b", "a", "c"] });
+    await Promise.all([first, next, other]);
+    expect(beforeFinish).toBe(2);
+    expect(request.mock.calls.map(([, opts]) => opts.headers[MANAGER_HEADER])).toEqual(["m-1", "m-2", "m-1"]);
+    expect(state.assistant).toEqual({ manager: "m-2", leaders: ["y", "x"] });
+  });
+
+  it("discards a drop if the lazy reorder module loads after switching managers", async () => {
+    state.assistant = { manager: "m-2", leaders: ["x", "y"] };
+    await saveLeaderOrder(["b", "a"], "m-1");
+    expect(request).not.toHaveBeenCalled();
+    expect(state.assistant.leaders).toEqual(["x", "y"]);
   });
 
   it("does not leak an old manager's answer or rollback onto another manager", async () => {

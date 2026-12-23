@@ -58,14 +58,9 @@ export function OverviewHeadlineAtom({
   );
 }
 
-/** Two-line label face inside the real Overview Arrange control (shared by OverviewArrangeButton and OverviewScene). */
-export function OverviewArrangeLabel({ title, subtitle }: { title: string; subtitle: string }) {
-  return (
-    <span className="flex flex-col text-left">
-      {title}
-      <span className="text-submeta font-normal text-ink-2">{subtitle}</span>
-    </span>
-  );
+/** One-line label face inside the real Overview Arrange control (shared by OverviewArrangeButton and OverviewScene). */
+export function OverviewArrangeLabel({ title }: { title: string }) {
+  return <span className="whitespace-nowrap">{title}</span>;
 }
 
 /** Pure presentational face of an Overview section summary card. */

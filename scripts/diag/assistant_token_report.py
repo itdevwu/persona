@@ -94,9 +94,13 @@ def first_record(path):
     return {}
 
 
+def codex_home():
+    return os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")
+
+
 def default_codex_files():
     """Select the assistant's rollouts by their recorded working directory, never all Codex sessions."""
-    home = os.path.expanduser(os.environ.get("CODEX_HOME", "~/.codex"))
+    home = codex_home()
     assistant = os.path.realpath(os.path.expanduser("~/.persona/assistant"))
     for directory in ("sessions", "archived_sessions"):
         for path in jsonl_files(os.path.join(home, directory), "rollout-*.jsonl"):

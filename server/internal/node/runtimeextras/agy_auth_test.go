@@ -142,3 +142,68 @@ func TestNormalizeAgyAuthError(t *testing.T) {
 		}
 	})
 }
+
+func TestReclaimFailedNewAgySessionAndCopyStartLaunchParams(t *testing.T) {
+	t.Run("CopyStartLaunchParams copies shared keys and optional mode/policy", func(t *testing.T) {
+		turn := map[string]any{
+			"env":          map[string]string{"K": "V"},
+			"channel":      "default",
+			"model":        "m1",
+			"effort":       "high",
+			"orchestrator": "orch-1",
+			"extra":        "ignored",
+		}
+		start := map[string]any{}
+		CopyStartLaunchParams(start, turn, "bypass", "policy text", true)
+		for _, key := range []string{"env", "channel", "model", "effort", "orchestrator"} {
+			if _, ok := start[key]; !ok {
+				t.Fatalf("missing copied key %q in %v", key, start)
+			}
+		}
+		if start["permission_mode"] != "bypass" || start["supervision_instructions"] != "policy text" {
+			t.Fatalf("mode/policy = %v", start)
+		}
+		if _, leaked := start["extra"]; leaked {
+			t.Fatalf("unexpected non-launch key copied: %v", start)
+		}
+		noPolicy := map[string]any{}
+		CopyStartLaunchParams(noPolicy, map[string]any{}, "", "policy text", false)
+		if _, has := noPolicy["supervision_instructions"]; has {
+			t.Fatalf("supervision_instructions must be omitted when includePolicy=false: %v", noPolicy)
+		}
+	})
+
+	t.Run("ReclaimFailedNewAgySession reclaims only fresh undelivered agy_mcp_unavailable", func(t *testing.T) {
+		undelivered := &rpc.Error{
+			Code:    proto.CodeAgyMCPUnavailable,
+			Message: "Antigravity could not load Persona tools.",
+			Data:    json.RawMessage(`{"delivered":"none","retryable":true,"reason":"preload_timeout"}`),
+		}
+		var reclaimed []string
+		if !ReclaimFailedNewAgySession(true, "agy-new-1", undelivered, func(id string) { reclaimed = append(reclaimed, id) }) {
+			t.Fatal("expected fresh undelivered agy_mcp_unavailable to be reclaimed")
+		}
+		if len(reclaimed) != 1 || reclaimed[0] != "agy-new-1" {
+			t.Fatalf("reclaimed = %v, want [agy-new-1]", reclaimed)
+		}
+
+		for _, tc := range []struct {
+			name  string
+			fresh bool
+			id    string
+			err   error
+		}{
+			{"existing session", false, "agy-1", undelivered},
+			{"empty id", true, "", undelivered},
+			{"delivered unknown", true, "agy-2", &rpc.Error{Code: proto.CodeAgyMCPUnavailable, Data: json.RawMessage(`{"delivered":"unknown"}`)}},
+			{"missing data", true, "agy-3", &rpc.Error{Code: proto.CodeAgyMCPUnavailable}},
+			{"other rpc code", true, "agy-4", &rpc.Error{Code: "busy", Data: json.RawMessage(`{"delivered":"none"}`)}},
+			{"plain error", true, "agy-5", io.EOF},
+		} {
+			called := false
+			if ReclaimFailedNewAgySession(tc.fresh, tc.id, tc.err, func(string) { called = true }) || called {
+				t.Errorf("%s: must not reclaim", tc.name)
+			}
+		}
+	})
+}

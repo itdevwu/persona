@@ -10,6 +10,8 @@ import persona.core.contracts.JsonCodec
 import persona.core.contracts.Todo
 import persona.core.contracts.TodoAgent
 import persona.core.contracts.TodoAsk
+import persona.core.contracts.generated.CoreTaskPhase
+import persona.core.contracts.generated.CoreTaskPriority
 import persona.core.contracts.generated.OwnerAsk
 import persona.core.contracts.generated.TodoBoardDue
 import persona.core.contracts.generated.TodoBoardDueGroup
@@ -54,11 +56,11 @@ class TaskDomainSupportTest {
             id = "t1",
             manager = "work",
             title = "new title",
-            phase = "needs_you",
+            phase = CoreTaskPhase.NeedsYou,
             doneAt = null,
             dueAt = null,
             project = null,
-            priority = "normal",
+            priority = CoreTaskPriority.Normal,
             quiet = false,
             effectiveDirectionId = null,
         )
@@ -86,7 +88,7 @@ class TaskDomainSupportTest {
 
     @Test fun summaryAskPendingFalseClearsOnlyTheOpenAsk() {
         val previous = richRow()
-        val merged = CoreTaskRowWire(id = "t1", phase = "working", askPending = false)
+        val merged = CoreTaskRowWire(id = "t1", phase = CoreTaskPhase.Working, askPending = false)
             .mergeInto(previous, null)
 
         assertNull(merged.ask)
@@ -95,7 +97,7 @@ class TaskDomainSupportTest {
     }
 
     @Test fun pendingReviewIsJustFinishedAndSomedaySurvivesASummaryRefresh() {
-        val review = CoreTaskRowWire(id = "review", phase = "pending_review")
+        val review = CoreTaskRowWire(id = "review", phase = CoreTaskPhase.PendingReview)
             .mergeInto(null, null)
         assertEquals(TodoPhase.Ready, review.view?.phase)
         assertEquals(TodoListSection.JustFinished, review.view?.section)
@@ -105,9 +107,21 @@ class TaskDomainSupportTest {
             somedayUntil = "2026-12-30T00:00:00Z",
             view = TodoSummary(phase = TodoPhase.Todo, section = TodoListSection.Todo),
         )
-        val someday = CoreTaskRowWire(id = "later", phase = "idle")
+        val someday = CoreTaskRowWire(id = "later", phase = CoreTaskPhase.Idle)
             .mergeInto(somedayPrevious, null)
         assertEquals(TodoListSection.Someday, someday.view?.section)
+    }
+
+    @Test fun unknownCorePhaseAndPriorityRemainVisible() {
+        val wire = JsonCodec.decodeFromJsonElement(
+            CoreTaskRowWire.serializer(),
+            raw("""{"id":"future","phase":"future_phase","priority":"urgent"}"""),
+        )
+
+        val merged = wire.mergeInto(null, null)
+
+        assertEquals(TodoPhase.Unknown("future_phase"), merged.view?.phase)
+        assertEquals("urgent", merged.priority)
     }
 
     @Test fun writeReceiptPreservesRichStateAndClearsAuthoritativeScalars() {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
+	"github.com/nwverse/persona/server/internal/node/hooks"
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/screen"
@@ -63,7 +64,7 @@ func (n *Node) outsideAskCard(c claudeProc) (proto.Interaction, bool) {
 		return proto.Interaction{}, false
 	}
 	var ix proto.Interaction
-	if !questionInteraction(hookInput{ToolInput: hookwire.Payload(call.ToolInput)}, &ix) || proto.HasDuplicateQuestionText(ix.Questions) {
+	if !hooks.QuestionInteraction(hookInput{ToolInput: hookwire.Payload(call.ToolInput)}, &ix) || proto.HasDuplicateQuestionText(ix.Questions) {
 		return proto.Interaction{}, false // alike-worded questions are answered with a reply
 	}
 	var metaTitle, metaCwd string

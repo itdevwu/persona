@@ -72,15 +72,36 @@ async function waitFor(predicate) {
   assert.fail('condition did not become true');
 }
 
-function harness(handler = async () => ({ accepted: true })) {
+function harness(handler = async () => ({ accepted: true }), timers) {
   const sent = [];
   const trust = new DeviceRelayInstallationTrust();
   const session = new DeviceRelaySession(identity, (frame) => {
     sent.push(frame);
     return true;
-  }, trust, () => NOW);
+  }, trust, () => NOW, timers);
   session.registerChannel('health-read', handler);
   return { session, sent, trust };
+}
+
+function fakeTimers() {
+  const entries = new Map();
+  let next = 1;
+  return {
+    entries,
+    host: {
+      set(callback, _delayMs) {
+        const id = next++;
+        entries.set(id, callback);
+        return id;
+      },
+      clear(id) { entries.delete(id); }
+    },
+    fireAll() {
+      const callbacks = Array.from(entries.values());
+      entries.clear();
+      for (const callback of callbacks) callback();
+    }
+  };
 }
 
 function errorResult(sent, callId) {
@@ -207,6 +228,62 @@ test('cancel must match operation and installation and aborts the in-flight hand
   assert.equal(control.cancelled, true);
   assert.equal(control.reason, 'cancelled');
   assert.equal(sent.filter((frame) => frame.call_id === 'inflight' && frame.type === 'device_relay_result').length, 0);
+});
+
+test('hub timeout cancel without origin releases only an existing matching call', async () => {
+  let control;
+  const { session } = harness(async (call) => {
+    control = call.control;
+    return await new Promise(() => {});
+  });
+  session.handleFrame(callFrame('hub-timeout'));
+  await waitFor(() => control !== undefined);
+
+  session.handleFrame({
+    type: 'device_relay_cancel', channel: 'health-read', call_id: 'hub-timeout', reason: 'timeout'
+  });
+  await waitFor(() => session.inFlightCount === 0);
+  assert.equal(control.cancelled, true);
+  assert.equal(control.reason, 'timeout');
+
+  // A present but malformed binding never gets the unbound-hub fallback.
+  let secondControl;
+  const second = harness(async (call) => {
+    secondControl = call.control;
+    return await new Promise(() => {});
+  });
+  second.session.handleFrame(callFrame('bad-present-origin'));
+  await waitFor(() => secondControl !== undefined);
+  second.session.handleFrame({
+    type: 'device_relay_cancel', channel: 'health-read', call_id: 'bad-present-origin',
+    reason: 'timeout', origin_binding: { version: 2 }
+  });
+  await settle();
+  assert.equal(second.session.inFlightCount, 1);
+  assert.equal(second.session.rejections.at(-1).code, 'origin_binding_invalid');
+  second.session.cancelAll('test_done');
+});
+
+test('local deadline timer frees the busy slot and permits the same call id again', async () => {
+  const timers = fakeTimers();
+  const controls = [];
+  const { session, sent } = harness(async (call) => {
+    controls.push(call.control);
+    if (controls.length === 1) return await new Promise(() => {});
+    return { accepted: true };
+  }, timers.host);
+
+  session.handleFrame(callFrame('deadline-call'));
+  await waitFor(() => controls.length === 1);
+  assert.equal(timers.entries.size, 1);
+  timers.fireAll();
+  await waitFor(() => session.inFlightCount === 0);
+  assert.equal(controls[0].cancelled, true);
+  assert.equal(controls[0].reason, 'timeout');
+
+  session.handleFrame(callFrame('deadline-call'));
+  await waitFor(() => sent.some((frame) => frame.call_id === 'deadline-call' && frame.ok === true));
+  assert.equal(session.inFlightCount, 0);
 });
 
 test('disconnect and account switch cancel all in-flight calls and clear installation pins', async () => {

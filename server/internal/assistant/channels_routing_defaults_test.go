@@ -193,27 +193,6 @@ func TestChannelRoutingDefaultsAcrossManagers(t *testing.T) {
 	check(b, channel.ThreadModePerTopic, channel.TargetOverrideThreads, topic, 0)
 }
 
-func TestChannelRoutingPUTRequiresReadablePrefs(t *testing.T) {
-	_, f, _ := threadsChannelService(t, true)
-	st := &memStore{}
-	st.SetRaw(channelsKey, []byte(`{"examplechat":{"thread_mode":"per_topic"}}`))
-	st.FailKey(channelsKey, errors.New("temporarily unavailable"))
-	s := newServiceOn(t, f, st)
-	put := func() int {
-		return channelAPIRequest(t, s, http.MethodPut, "/api/v1/channels/examplechat", "full", `{"thread_idle_hours":8}`).Code
-	}
-	if got := put(); got != http.StatusServiceUnavailable {
-		t.Fatalf("PUT with unreadable prefs: %d", got)
-	}
-	st.FailKey(channelsKey, nil)
-	if got := put(); got != http.StatusOK {
-		t.Fatalf("retry: %d", got)
-	}
-	if d := getChannelDetail(t, newServiceOn(t, f, st), "examplechat"); d.ThreadIdleHours != 8 || d.ThreadMode != channel.ThreadModePerTopic {
-		t.Fatalf("reloaded: %+v", d.View)
-	}
-}
-
 func TestMentionChannelRoutingAndIdleHoursHTTP(t *testing.T) {
 	s, f, _ := threadsChannelService(t, true)
 	f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {

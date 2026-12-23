@@ -14,6 +14,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/assistant/task/permconfirm"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
+	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 )
@@ -626,29 +627,29 @@ func (s *Service) recordBriefCompletion(ctx context.Context, t Todo, source stri
 		return // a late report from a superseded leg is not this brief's completion
 	}
 	roundID, start, ok := tb.RoundFor(t.ID, t.ReopenedAt)
-	if !ok || tb.CompletionFor(roundID, t.ID) != nil {
+	if !ok {
 		return
 	}
-	if now.IsZero() {
-		now = time.Now().UTC()
+	var prevAt *time.Time
+	if prev := tb.CompletionFor(roundID, t.ID); prev != nil {
+		prevAt = &prev.At
 	}
-	actual := 1 // sub-minute work and an equal timestamp both remain a real, nonzero sample
-	if elapsed := now.Sub(start); elapsed > 0 {
-		actual = int((elapsed + time.Minute - 1) / time.Minute)
+	now = cmp.Or(now, time.Now().UTC())
+	var skip bool
+	if roundID, start, skip = roundbind.BriefCompletionRoundLazy(roundID, start, prevAt, source, t.Supervision.ResumedAt, func() bool { _, u := unconfirmedStart(ctx, s, t.ID, "", false, false); return u }, now); skip || tb.CompletionFor(roundID, t.ID) != nil {
+		return
 	}
+	actual := max(1, int((now.Sub(start)+time.Minute-1)/time.Minute)) // sub-minute work and an equal timestamp both remain a real, nonzero sample
 	ev := BriefEvent{At: now.UTC(), Kind: briefEventCompletion, Todo: t.ID, Source: source, RoundID: roundID, ActualMinutes: actual}
-	_, changed, err := s.changeBrief(ctx, brief.ID, func(current *taskBrief) bool {
+	if _, changed, err := s.changeBrief(ctx, brief.ID, func(current *taskBrief) bool {
 		if current.CompletionFor(roundID, t.ID) != nil {
 			return false
 		}
 		current.st.Log = append(current.st.Log, ev)
 		return true
-	})
-	if err != nil {
+	}); err != nil {
 		s.logf("task %s: completion duration: %v", t.ID, err)
-		return
-	}
-	if changed {
+	} else if changed {
 		s.clearEstimateDue(t.ID) // a queued deadline must not arrive after the active done report
 		s.todosChanged(ctx)
 		s.learnAcceptedEstimate(ctx, t.ID)

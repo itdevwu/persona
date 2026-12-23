@@ -276,10 +276,8 @@ func (n *Node) discoverClaudeDirState(resolve func(string) (string, error)) clau
 		}
 		if i == 0 {
 			defaultReal = real
-		} else if n.blockedBy(dir, real, snapshot.candidates[0].dir, defaultReal, snapshot.blocked) {
+		} else if n.claudeProfileExcluded(dir, real, snapshot.candidates[0].dir, defaultReal, snapshot.blocked, own, candidate.sources["profile"]) {
 			continue
-		} else if !candidate.sources["profile"] && (otherPersonaProfile(dir, own) || otherPersonaProfile(real, own)) {
-			continue // another Persona's private profile, found through its claudes or remembered by the hub (#22961)
 		}
 		if snapshot.fresh && n.expiredTemporaryClaudeDir(candidate.dir, real, candidate.sources, snapshot.explicit,
 			snapshot.explicitKnown, live, snapshot.scanComplete) {
@@ -806,6 +804,15 @@ func (n *Node) blockedBy(dir, real, def, defReal string, patterns []string) bool
 	homeReal := realHome(n.home)
 	return proto.DirPatternMatchedOn(dir, n.home, homeReal, patterns) != "" ||
 		(real != "" && proto.DirPatternMatchedOn(real, n.home, homeReal, patterns) != "")
+}
+
+func (n *Node) claudeProfileExcluded(dir, real, def, defReal string, blocked []string, own func() ownPersona, localProfile bool) bool {
+	if dir == def || (real != "" && real == defReal) {
+		return false
+	}
+	// Another Persona's private profile may be found through its claudes or remembered by the hub (#22961).
+	return n.blockedBy(dir, real, def, defReal, blocked) ||
+		!localProfile && (otherPersonaProfile(dir, own) || otherPersonaProfile(real, own))
 }
 
 // reportableDirs: the found directories the hub may remember, those patterns do not block.

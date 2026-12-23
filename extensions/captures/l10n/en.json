@@ -4,5 +4,9 @@
   "ui": {
     "inbox": "Quick capture",
     "active": "Quick capture"
+  },
+  "shortcuts": {
+    "capture_quick_save": {"title": "Save a quick note", "description": "Save one text note to your capture inbox and get a durable receipt."},
+    "capture_active_summary": {"title": "Active capture count", "description": "Show only safe counts from the active capture inbox."}
   }
 }

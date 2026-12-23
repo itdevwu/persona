@@ -2,7 +2,12 @@ package intake
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -267,6 +272,7 @@ func cloneReminderState(state ReminderState) ReminderState {
 		pending := *state.Pending
 		out.Pending = &pending
 	}
+	cloneReminderMaps(&out)
 	return out
 }
 
@@ -337,15 +343,49 @@ func (in *Intake) dueLocked(ctx context.Context, now time.Time) error {
 			"today", today.String(), "goal", settings.Water.Goal, "cups", cups)
 	}
 	occurrence := "water-" + strconv.FormatInt(now.UTC().UnixMilli(), 10)
-	claim := reminder
+	ref, err := newReminderOccurrenceRef()
+	if err != nil {
+		return err
+	}
+	claim := cloneReminderState(reminder)
+	if claim.Installation == "" {
+		claim.Installation = in.installation
+	}
 	claim.Last = now
 	claim.Snooze = time.Time{}
 	claim.Reason = ReasonNone
 	claim.Pending = &PendingReminder{
-		OccurrenceID: occurrence,
-		Title:        tr(lang, "reminder.title"),
-		Body:         body,
+		OccurrenceID:  occurrence,
+		OccurrenceRef: ref,
+		Title:         tr(lang, "reminder.title"),
+		Body:          body,
 	}
+	if claim.Occurrences == nil {
+		claim.Occurrences = map[string]ReminderOccurrence{}
+	}
+	for oldRef, old := range claim.Occurrences {
+		if old.State == OccurrencePending {
+			old.State = OccurrenceSuperseded
+			claim.Occurrences[oldRef] = old
+		}
+	}
+	expires := now.Add(2 * time.Hour)
+	if end, ok := waterClock(settings.Water.End); ok {
+		if dayEnd := waterAt(now, end); dayEnd.After(now) && dayEnd.Before(expires) {
+			expires = dayEnd
+		}
+	}
+	if next := scheduleWater(settings.Water, claim, entries, now, in.location).Next; next.After(now) && next.Before(expires) {
+		expires = next
+	}
+	claim.Occurrences[ref] = ReminderOccurrence{
+		Ref: ref, LegacyID: occurrence, Installation: claim.Installation, IssuedAt: now.UTC(), ExpiresAt: expires.UTC(),
+		SettingsHash: waterSettingsRevision(settings.Water), ItemsRevision: items.Revision,
+		ReminderLast: claim.Last, ReminderSnooze: claim.Snooze,
+		AllowedActions: []ReminderAction{ReminderDrink, ReminderLog, ReminderSnooze},
+		PresetAmount:   AmountFromTenths(int64(settings.Water.Cup) * 10), State: OccurrencePending,
+	}
+	pruneReminderOccurrences(claim.Occurrences, now)
 	ok, err := in.store.CompareAndSetReminder(ctx, reminder, claim)
 	if err != nil || !ok {
 		return err
@@ -353,12 +393,44 @@ func (in *Intake) dueLocked(ctx context.Context, now time.Time) error {
 	return in.deliverPending(ctx, *claim.Pending)
 }
 
+func newReminderOccurrenceRef() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+func waterSettingsRevision(c WaterSettings) string {
+	raw := fmt.Sprintf("%d|%d|%t|%s|%s|%d|%t|%t", c.Goal, c.Cup, c.Remind, c.Start, c.End, c.Interval, c.Weekends, c.StopWhenDone)
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:16])
+}
+
+// pruneReminderOccurrences keeps the persisted map bounded without dropping an in-flight choice.
+func pruneReminderOccurrences(occurrences map[string]ReminderOccurrence, now time.Time) {
+	const keep = 32
+	if len(occurrences) <= keep {
+		return
+	}
+	for ref, occ := range occurrences {
+		if len(occurrences) <= keep {
+			return
+		}
+		if occ.State == OccurrenceConsumed || occ.State == OccurrenceSuperseded || occ.State == OccurrenceRevoked ||
+			!occ.ExpiresAt.After(now) {
+			delete(occurrences, ref)
+		}
+	}
+}
+
 func (in *Intake) deliverPending(ctx context.Context, pending PendingReminder) error {
 	deliveryCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	result, notifyErr := in.notifier.SendWaterReminder(deliveryCtx, ReminderNotification{
-		OccurrenceID: pending.OccurrenceID,
-		Title:        pending.Title,
-		Body:         pending.Body,
+		OccurrenceID:  pending.OccurrenceID,
+		OccurrenceRef: pending.OccurrenceRef,
+		Title:         pending.Title,
+		Body:          pending.Body,
 	})
 	cancel()
 

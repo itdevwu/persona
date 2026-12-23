@@ -184,6 +184,10 @@ describe("the leader conversations in the sidebar", () => {
   });
 
   it("spin the one working mark while anything under them runs, even when their own conversation is idle (#6230, #6626)", async () => {
+    named = { leaders: [
+      { id: "lead-a", name: "Product", counts: { working: 2, needs_you: 0 }, running: true },
+      { id: "lead-b", name: "Infrastructure", counts: { working: 1, needs_you: 0 }, running: false },
+    ] };
     await renderSidebar();
     // lead-a's own session is idle but Agents under it work (the tree's running): the row carries the working arc
     const leadA = row("lead-a");
@@ -193,13 +197,13 @@ describe("the leader conversations in the sidebar", () => {
     expect(leadB.querySelector('[data-shape="arc"]')).toBeNull();
   });
 
-  it("spin on what runs, not on the working count: a task that waits on you with an Agent still at work spins", async () => {
+  it("prioritizes needs_you over running when a direction has tasks waiting on you alongside running work", async () => {
     named = { leaders: [
       { id: "lead-a", name: "Product", counts: { working: 0, needs_you: 1 }, running: true },
       { id: "lead-b", name: "Infrastructure", counts: { working: 2, needs_you: 0 }, running: false },
     ] };
     await renderSidebar();
-    expect(row("lead-a").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
+    expect(row("lead-a").querySelector('[data-shape="alert"][data-state="needs_you"]')).not.toBeNull();
     expect(row("lead-a").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
     expect(row("lead-b").querySelector('[data-shape="arc"]')).toBeNull();
     expect(row("lead-b").textContent).not.toContain(t("sidebar.leader_needs_you", { count: 0 }));

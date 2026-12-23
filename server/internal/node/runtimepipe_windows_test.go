@@ -15,6 +15,8 @@ import (
 
 	"github.com/tailscale/go-winio"
 	"golang.org/x/sys/windows"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 // Node.js on Windows cannot reach the Unix socket, so the host also listens on a named pipe, tells the runtimes it
@@ -71,7 +73,7 @@ func TestRuntimePipeOnlyThisAccount(t *testing.T) {
 func TestRuntimePipeHandoverCleanRebuild(t *testing.T) {
 	root := shortTempDir(t) // its runtime socket, <root>\run\sock\runtime.sock, stays under 108 bytes (#32723)
 	sockDir := PrivateSocketDir(root)
-	if err := EnsurePrivateDir(sockDir); err != nil {
+	if err := nodekit.EnsurePrivateDir(sockDir); err != nil {
 		t.Fatal(err)
 	}
 	handoverDir := WindowsHandoverDir(root)
@@ -148,7 +150,7 @@ func TestRuntimePipeHandoverRejectsInvalidPipeNames(t *testing.T) {
 	if err := SaveRuntimePipeHandover(dir, `\\.\pipe\evil`); err == nil {
 		t.Fatal("SaveRuntimePipeHandover accepted an invalid pipe name")
 	}
-	if err := EnsurePrivateDir(dir); err != nil {
+	if err := nodekit.EnsurePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, runtimePipeHandoverFile), []byte(`{"pipe":"\\\\.\\pipe\\evil"}`), 0o600); err != nil {

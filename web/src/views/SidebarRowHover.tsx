@@ -1,5 +1,6 @@
 import { useEffect, useSyncExternalStore } from "react";
 import type { AgentSession } from "../lib/agents";
+import type { ConversationSubtaskStatus } from "../lib/conversation-subtask-status";
 import { subscribeRoute } from "../lib/router";
 import type { draftLine } from "../lib/row-line";
 import type { Session } from "../lib/types";
@@ -10,7 +11,7 @@ import { lazyOverlay } from "./LazyOverlay";
 import { projectSidebarConversations } from "./sidebar-placements";
 
 export type RowHoverDetail = { title: string } & (
-  | { session: Session; titleDetail?: string; draft?: ReturnType<typeof draftLine>; working?: boolean; tab?: string; directionId?: string }
+  | { session: Session; titleDetail?: string; draft?: ReturnType<typeof draftLine>; working?: boolean; tab?: string; directionId?: string; subtask?: ConversationSubtaskStatus }
   | { agent: AgentSession }
 );
 export type RowHover = { row: HTMLElement; sidebar: HTMLElement; detail: RowHoverDetail };
@@ -20,6 +21,25 @@ const listeners = new Set<() => void>();
 let open: RowHover | null = null;
 let anchor: HTMLElement | null = null;
 let stop: (() => void) | undefined;
+let lastModality: "keyboard" | "pointer" = "keyboard";
+let modalityTracked = false;
+
+function ensureModalityTracking() {
+  if (modalityTracked || typeof window === "undefined") return;
+  modalityTracked = true;
+  window.addEventListener("pointerdown", () => { lastModality = "pointer"; }, { capture: true, passive: true });
+  window.addEventListener("keydown", () => { lastModality = "keyboard"; }, { capture: true, passive: true });
+}
+
+function isKeyboardFocus(row: HTMLElement): boolean {
+  if (lastModality === "pointer") return false;
+  try {
+    if (typeof row.matches === "function" && row.matches(":focus-visible")) return true;
+  } catch {
+    // Environments without :focus-visible fall back to tracked input modality.
+  }
+  return lastModality === "keyboard";
+}
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
@@ -41,43 +61,55 @@ function dismiss() {
   listeners.forEach((listener) => listener());
 }
 
+function scheduleOpen(row: HTMLElement, read: () => RowHoverDetail, requireFinePointer: boolean) {
+  const sidebar = row.closest<HTMLElement>("[data-sidebar-root]");
+  if (!sidebar || sidebar.dataset.sidebarHoverCard === "off") return;
+  const formFactor = window.matchMedia?.(NARROW)?.matches ? "compact" : "regular";
+  if (!projectSidebarConversations(publicPlacementsSnapshot(), formFactor).showHoverCard) return;
+  const media = requireFinePointer ? window.matchMedia?.("(hover: hover) and (pointer: fine)") : null;
+  if (requireFinePointer && !media?.matches) return;
+  dismiss();
+  anchor = row;
+
+  const controller = new AbortController();
+  const { signal } = controller;
+  const capture = { capture: true, signal };
+  for (const event of ["pointerdown", "click", "contextmenu"]) window.addEventListener(event, dismiss, capture);
+  sidebar.addEventListener("scroll", dismiss, capture);
+  window.addEventListener("resize", dismiss, { signal });
+  window.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" || isContextKey(event)) dismiss();
+  }, capture);
+  media?.addEventListener("change", dismiss, { signal });
+  const unroute = subscribeRoute(dismiss);
+  const timer = window.setTimeout(() => {
+    // not over a group's editor beside the rows (#25940), which may have opened after the pointer came in
+    if (!row.isConnected || (requireFinePointer && !media?.matches) || document.querySelector("[data-conversation-group-editor]")) return dismiss();
+    open = { row, sidebar, detail: read() };
+    listeners.forEach((listener) => listener());
+  }, 250);
+  stop = () => {
+    window.clearTimeout(timer);
+    controller.abort();
+    unroute();
+  };
+}
+
 export function sidebarRowHover(read: () => RowHoverDetail) {
+  ensureModalityTracking();
   return {
     onPointerEnter(e: React.PointerEvent<HTMLElement>) {
-      const row = e.currentTarget;
-      const sidebar = row.closest<HTMLElement>("[data-sidebar-root]");
-      if (!sidebar || sidebar.dataset.sidebarHoverCard === "off" || e.pointerType === "touch" || e.buttons) return;
-      const formFactor = window.matchMedia?.(NARROW)?.matches ? "compact" : "regular";
-      if (!projectSidebarConversations(publicPlacementsSnapshot(), formFactor).showHoverCard) return;
-      const media = window.matchMedia?.("(hover: hover) and (pointer: fine)");
-      if (!media?.matches) return;
-      dismiss();
-      anchor = row;
-
-      const controller = new AbortController();
-      const { signal } = controller;
-      const capture = { capture: true, signal };
-      for (const event of ["pointerdown", "click", "contextmenu"]) window.addEventListener(event, dismiss, capture);
-      sidebar.addEventListener("scroll", dismiss, capture);
-      window.addEventListener("resize", dismiss, { signal });
-      window.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" || isContextKey(event)) dismiss();
-      }, capture);
-      media.addEventListener("change", dismiss, { signal });
-      const unroute = subscribeRoute(dismiss);
-      const timer = window.setTimeout(() => {
-        // not over a group's editor beside the rows (#25940), which may have opened after the pointer came in
-        if (!row.isConnected || !media.matches || document.querySelector("[data-conversation-group-editor]")) return dismiss();
-        open = { row, sidebar, detail: read() };
-        listeners.forEach((listener) => listener());
-      }, 250);
-      stop = () => {
-        window.clearTimeout(timer);
-        controller.abort();
-        unroute();
-      };
+      if (e.pointerType === "touch" || e.buttons) return;
+      scheduleOpen(e.currentTarget, read, true);
     },
     onPointerLeave(e: React.PointerEvent<HTMLElement>) {
+      if (anchor === e.currentTarget) dismiss();
+    },
+    onFocus(e: React.FocusEvent<HTMLElement>) {
+      if (e.target !== e.currentTarget || !isKeyboardFocus(e.currentTarget)) return;
+      scheduleOpen(e.currentTarget, read, false);
+    },
+    onBlur(e: React.FocusEvent<HTMLElement>) {
       if (anchor === e.currentTarget) dismiss();
     },
   };

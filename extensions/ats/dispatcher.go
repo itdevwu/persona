@@ -292,6 +292,14 @@ func (d *dispatcher) advance(ctx context.Context, t *Task, refreshSlots func() b
 		}
 		e = t.Exec
 	}
+	// Older queues could contain a shell command even for a read-only task.
+	if t.PermissionProfile != PermissionDefault && (e.Phase == PhaseAccepting || (t.Acceptance != nil && strings.TrimSpace(t.Acceptance.Command) != "")) {
+		if e.Phase == PhaseWorking && e.SessionID != "" {
+			d.interruptSession(ctx, e)
+		}
+		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "rejected", message: errReadonlyAcceptance.Error()})
+		return true
+	}
 	switch e.Phase {
 	case PhasePreparing:
 		if waiting, changed := d.waitIfOffline(ctx, t, att, false, d.cfg().taskTimeout(), refreshSlots); waiting {
@@ -740,14 +748,14 @@ func (d *dispatcher) prepare(ctx context.Context, t *Task, att Attempt) bool {
 	t = updated
 	e = t.Exec
 
-	mode := cfg.readonlyMode()
-	if !readonly {
-		mode = cfg.writeMode()
+	mode, capability := cfg.writeMode(), ""
+	if readonly {
+		mode, capability = cfg.readonlyMode(), PermissionReadonly
 	}
 	cctx, cancel := context.WithTimeout(ctx, sessionStartTimeout(agentType))
 	sid, err := d.api.CreateSession(cctx, sessionRequest{
 		MachineID: e.MachineID, Cwd: ws.Path, AgentType: agentType, Launcher: launcher, Prompt: buildPrompt(t, ws, readonly, prev, resume != ""),
-		PermissionMode: mode, Model: model, TabName: "ATS · " + firstLinePreview(t.Title, 40), Async: true,
+		Capability: capability, PermissionMode: mode, Model: model, TabName: "ATS · " + firstLinePreview(t.Title, 40), Async: true,
 	})
 	cancel()
 	if err != nil {
@@ -1857,6 +1865,7 @@ func (d *dispatcher) startAcceptance(ctx context.Context, t *Task, att Attempt, 
 	d.mu.Unlock()
 	err := d.nodeCall(ctx, t.Exec.MachineID, "ats.accept", acceptParams{
 		TaskID: t.ID, Attempt: att.AttemptNo, Command: t.Acceptance.Command, TimeoutSeconds: int(d.cfg().acceptTimeout().Seconds()),
+		PermissionProfile: t.PermissionProfile,
 	}, nil)
 	if err != nil {
 		d.finish(ctx, t, att, outcome{state: StateFailed, errClass: "infra_error", message: "验收命令没有跑起来：" + err.Error()})
@@ -1971,11 +1980,15 @@ func (d *dispatcher) finish(ctx context.Context, t *Task, att Attempt, out outco
 	if relDirty != nil && (out.dirty == nil || *relDirty) {
 		out.dirty = boolPtr(*relDirty)
 	}
-	if out.state == StateSucceeded && out.verdict == VerdictPass && t.PermissionProfile != PermissionDefault && out.dirty != nil && *out.dirty {
-		out.state = StateFailed
-		out.verdict = VerdictFail
-		out.errClass = "readonly_dirty"
-		out.message = strings.TrimSpace("只读任务修改了工作区，拒绝判为通过；已保留工作区证据。\n" + out.message)
+	if out.state == StateSucceeded && t.PermissionProfile != PermissionDefault {
+		switch {
+		case relDirty == nil || releasedHeadSHA == "" || t.Exec == nil || t.Exec.BaseSHA == "":
+			out.state, out.verdict, out.errClass = StateFailed, VerdictUnverified, "infra_error"
+			out.message = "无法确认只读任务的工作区和提交是否保持不变。"
+		case *relDirty || releasedHeadSHA != t.Exec.BaseSHA:
+			out.state, out.verdict, out.errClass = StateFailed, VerdictFail, "readonly_dirty"
+			out.message = strings.TrimSpace("只读任务修改了工作区，拒绝判为通过；已保留工作区证据。\n" + out.message)
+		}
 	}
 	todoDetachPending := false
 	if out.state != StateSucceeded && t.Exec != nil {

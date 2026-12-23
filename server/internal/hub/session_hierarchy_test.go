@@ -33,7 +33,7 @@ func TestCodexHierarchySurvivesSessionAPI(t *testing.T) {
 	// A metadata-only change must reach clients through the delta path too.
 	child.ParentSessionID = "intermediate"
 	m.sessions = []proto.Session{root, child}
-	h.broadcastSessions(m, h.decorated(m))
+	h.broadcastSessions(m, m.keptSessions())
 	state = applyPushed(state, drainPushed(app))
 	check(state["child"])
 

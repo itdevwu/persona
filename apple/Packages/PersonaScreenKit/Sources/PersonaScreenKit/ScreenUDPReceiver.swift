@@ -10,6 +10,12 @@ public struct ScreenUDPReceiver: Sendable {
     /// Prevents a forged `UInt32` header length from triggering multi-GB reservations or millions of NACK entries.
     public static let maxMessageLength = 4 + ScreenVideoWire.maxMessageBytes
 
+    // The node's 512 KiB window can overshoot by one message. Allow both windows when data beats a reset.
+    private static let maxBufferedBytes = 2 * ((512 << 10) + maxMessageLength)
+    // At 60 fps over the node's 10 s stall limit, two windows leave room for 1,200 frames plus control messages.
+    private static let maxBufferedMessages = 2_048
+    private static let stallAfter = 10.0 // screenlink.DefaultLimits.StallAfter
+
     public struct Config: Sendable {
         /// A message gone this long without a fragment is taken as fully sent (the node paces its packets); at least
         /// twice the flow's jitter, so a link that delivers in bursts doesn't read as loss.
@@ -48,6 +54,11 @@ public struct ScreenUDPReceiver: Sendable {
     }
 
     private var messages: [UInt64: Message] = [:]
+    // Count full message lengths up front. Stored shards add at most one shard's padding per message.
+    private var bufferedBytes = 0
+    private var limitReached = false
+    /// Time waiting for the cumulative offset to advance, as in the sender's stall check (#39273).
+    private var outstandingSince: Double?
     private var wantAt = -Double.infinity
     /// Since when a later message is there while the one at `expected` isn't whole.
     private var blockedSince: Double?
@@ -85,15 +96,25 @@ public struct ScreenUDPReceiver: Sendable {
         guard Int(h.block) < layout.count,
               layout[Int(h.block)].data == Int(h.data),
               fragment.count <= layout[Int(h.block)].shardLength else { return Delivery() }
-        var m = messages[h.offset] ?? Message(length: length, droppable: h.droppable, lastAt: now)
-        guard m.length == length else { return Delivery() }
+        var m: Message
+        if let existing = messages[h.offset] {
+            guard existing.length == length else { return Delivery() }
+            m = existing
+        } else {
+            guard messages.count < Self.maxBufferedMessages, length <= Self.maxBufferedBytes - bufferedBytes else {
+                limitReached = true
+                return Delivery()
+            }
+            bufferedBytes += length
+            m = Message(length: length, droppable: h.droppable, lastAt: now)
+        }
         m.lastAt = now
         var b = m.blocks[Int(h.block)] ?? Block(data: Int(h.data))
         b.parity = max(b.parity, Int(h.parity))
         if b.whole == nil, b.shards[Int(h.index)] == nil {
             let shard = [UInt8](fragment)
             b.shards[Int(h.index)] = shard
-            // A keyframe is never given up (giving one up asks for another as large): its first shard says so, even
+            // A keyframe is never skipped (giving one up asks for another as large): its first shard says so, even
             // from a node that marks every frame droppable, whether shard 0 arrived directly or was rebuilt by parity.
             if h.block == 0, h.index == 0, Self.isKeyframeHeader(shard) { m.droppable = false }
             if b.shards.count >= b.data {
@@ -103,6 +124,7 @@ public struct ScreenUDPReceiver: Sendable {
         }
         m.blocks[Int(h.block)] = b
         messages[h.offset] = m
+        if outstandingSince == nil { outstandingSince = now }
         if h.offset > expected, blockedSince == nil { blockedSince = now }
         return deliver(at: now)
     }
@@ -128,6 +150,7 @@ public struct ScreenUDPReceiver: Sendable {
         guard (try? ReedSolomon.reconstruct(&shards, data: b.data)) != nil else { return }
         rebuilt += missing
         b.whole = shards[0 ..< b.data].map { $0 ?? [] }
+        b.shards.removeAll()
     }
 
     private func bytes(_ m: Message) -> Data? {
@@ -149,12 +172,14 @@ public struct ScreenUDPReceiver: Sendable {
         while let m = messages[expected], let b = bytes(m) {
             d.messages.append((expected, b))
             messages[expected] = nil
+            bufferedBytes -= m.length
             let (nextExpected, overflow) = expected.addingReportingOverflow(UInt64(m.length))
             expected = overflow ? .max : nextExpected
             blockedSince = messages.keys.contains { $0 > expected } ? now : nil
         }
         if !d.messages.isEmpty {
             d.ack = true
+            outstandingSince = messages.isEmpty ? nil : now
             if let s = skipped, expected > s.offset { skipped = nil }
         }
         return d
@@ -163,8 +188,12 @@ public struct ScreenUDPReceiver: Sendable {
     /// The node's reset: the stream goes on at `offset`; what lies before it is dropped.
     public mutating func reset(to offset: UInt64, at now: Double) -> Delivery {
         guard offset >= expected else { return Delivery(ack: true) }
-        expected = offset
         messages = messages.filter { $0.key >= offset }
+        if messages.isEmpty { outstandingSince = nil }
+        else if offset > expected { outstandingSince = now }
+        expected = offset
+        bufferedBytes = messages.values.reduce(0) { $0 + $1.length }
+        limitReached = false
         skipped = nil
         blockedSince = messages.keys.contains { $0 > expected } ? now : nil
         var d = deliver(at: now)
@@ -177,15 +206,24 @@ public struct ScreenUDPReceiver: Sendable {
         public var want: (from: UInt64, to: UInt64)?
         /// Give the message at this offset up (send `skip`).
         public var skip: UInt64?
+        var needsFallback = false
 
         public static func == (a: Requests, b: Requests) -> Bool {
             a.nack == b.nack && a.want?.from == b.want?.from && a.want?.to == b.want?.to && a.skip == b.skip
+                && a.needsFallback == b.needsFallback
         }
     }
 
     /// What to ask the node for at `now`, with the flow's round trip and jitter in seconds.
     public mutating func requests(at now: Double, rtt: Double, jitter: Double) -> Requests {
         var r = Requests()
+        if limitReached || outstandingSince.map({ now - $0 >= Self.stallAfter }) == true {
+            messages.removeAll()
+            bufferedBytes = 0
+            outstandingSince = nil
+            r.needsFallback = true
+            return r
+        }
         let again = max(config.againRtts * rtt, config.againMin)
         let quiet = max(config.quiet, 2 * jitter)
         let offsets = messages.keys.sorted()

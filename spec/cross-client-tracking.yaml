@@ -902,7 +902,7 @@ items:
       paths:
         - server/internal/assistant/integrationscompat/integrations_compat.go
         - server/internal/assistant/capability_routes.go
-        - server/internal/assistant/channels_revision_test.go
+        - server/internal/assistant/channelroute/integration/revision_root_test.go
         - server/internal/extmgr/extension_compat.go
         - web/src/lib/integrations-projection.ts
         - web/src/lib/extensions.ts

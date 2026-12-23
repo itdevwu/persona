@@ -16,7 +16,6 @@ import (
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/kb"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/rpc"
 )
@@ -698,8 +697,4 @@ func TestTaskSpawnCodexEffortSkipsParentRouteNotice(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestGoldenTaskHandoff(t *testing.T) {
-	golden(t, "task_handoff", prompts.RenderTaskHandoff(prompts.TaskHandoff{MCP: true}))
 }

@@ -35,7 +35,7 @@ def _sha256_file(path):
 
 def hub_headers(cfg):
     return {'Authorization': 'Bearer ' + cfg['token'], 'X-Persona-Client': 'node-release/1',
-            'X-Persona-Client-Protocol': '2', 'X-Persona-Min-Hub-Protocol': '1'}
+            'X-Persona-Client-Protocol': '3', 'X-Persona-Min-Hub-Protocol': '1'}
 
 
 def relay(root, target, action, params=None, timeout=50):

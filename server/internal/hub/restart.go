@@ -90,9 +90,7 @@ func (h *Hub) sendLiveText(c *client, machineID, sessionID string) {
 	}
 }
 
-func (h *Hub) forgetLiveText(machineID string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
+func (h *Hub) forgetLiveTextLocked(machineID string) {
 	for k := range h.deltas {
 		if k[0] == machineID {
 			delete(h.deltas, k)

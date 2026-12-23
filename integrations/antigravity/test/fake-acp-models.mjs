@@ -229,6 +229,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       mode = 'default'
       result = { modes: { currentModeId: mode }, configOptions: configuration() }
     } else mode = params.modeId
+    if (settings().modeResult) result = settings().modeResult
     const modeUpdate = settings().modeUpdateBeforeResponse
     if (modeUpdate && modeUpdatesSent < (modeUpdate.times ?? 1)) {
       modeUpdatesSent++

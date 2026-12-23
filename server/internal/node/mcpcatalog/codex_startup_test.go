@@ -323,3 +323,56 @@ func TestCodexStartupRefusalIsCodedAndNothingWasSent(t *testing.T) {
 		t.Fatal("the Hub must read the refusal as not delivered, safe to send again")
 	}
 }
+
+func TestCodexStartupRefusalRetryableMetadata(t *testing.T) {
+	decode := func(t *testing.T, err error) (code string, data struct {
+		Delivered string `json:"delivered"`
+		Retryable bool   `json:"retryable"`
+		Reason    string `json:"reason"`
+	}) {
+		t.Helper()
+		var re *rpc.Error
+		if !errors.As(err, &re) {
+			t.Fatalf("expected *rpc.Error, got %#v", err)
+		}
+		if uerr := json.Unmarshal(re.Data, &data); uerr != nil {
+			t.Fatalf("unmarshal rpc error data %q: %v", string(re.Data), uerr)
+		}
+		return re.Code, data
+	}
+
+	t.Run("startup_timeout_is_retryable", func(t *testing.T) {
+		var events []string
+		f := &fakeAppServer{statuses: []string{serverStatus("starting", "")}}
+		s := armed(false, &events)
+		s.wait = 15 * time.Millisecond
+		_, err := s.StartTurn(context.Background(), "thread", f.call, nil, nil)
+		code, data := decode(t, err)
+		if code != "persona_tools_startup_timeout" || data.Delivered != "none" || !data.Retryable || data.Reason != "startup_timeout" {
+			t.Fatalf("got code=%q data=%+v", code, data)
+		}
+	})
+
+	t.Run("startup_failed_is_retryable", func(t *testing.T) {
+		var events []string
+		f := &fakeAppServer{statuses: []string{serverStatus("failed", "mcp server exited")}}
+		s := armed(false, &events)
+		s.wait = time.Second
+		s.reloadWait = time.Second
+		_, err := s.StartTurn(context.Background(), "thread", f.call, nil, nil)
+		code, data := decode(t, err)
+		if code != "persona_tools_startup_failed" || data.Delivered != "none" || !data.Retryable || data.Reason != "startup_failed" {
+			t.Fatalf("got code=%q data=%+v", code, data)
+		}
+	})
+
+	t.Run("missing_tools_is_not_retryable", func(t *testing.T) {
+		var events []string
+		f := &fakeAppServer{statuses: []string{serverStatus("connected", "", "kb_search")}}
+		_, err := armed(true, &events).StartTurn(context.Background(), "thread", f.call, nil, nil)
+		code, data := decode(t, err)
+		if code != "persona_tools_missing_tools" || data.Delivered != "none" || data.Retryable || data.Reason != "missing_tools" {
+			t.Fatalf("got code=%q data=%+v", code, data)
+		}
+	})
+}

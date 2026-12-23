@@ -28,7 +28,7 @@ const (
 	signInIdentityPath     = "/api/v1/auth/identity"
 	signInAvatarPathPrefix = "/api/v1/auth/identity/avatar/"
 	defaultBrandName       = "Persona"
-	defaultBuiltinMgrName  = "助手" // i18n-ignore: seed name created by assistant_process.go / setup_manager.go when unrenamed
+	defaultBuiltinMgrName  = i18n.BuiltinAssistantSeedName
 	signInAvatarTargetPx   = 256
 	meshSignInTimeout      = 2 * time.Second
 )

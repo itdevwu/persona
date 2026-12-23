@@ -351,6 +351,9 @@ func TestWrapperScriptBranches(t *testing.T) {
 			t.Errorf("%s: ok %v branch %v model %q", c.name, ok, w.branch, w.model())
 		}
 	}
+	if !fixedClaudeArgs([]string{"--append-system-prompt-file", "/path with spaces/prompt.txt", "$@"}) {
+		t.Error("prompt file path with spaces was rejected")
+	}
 	// env in the command's place only; env - drops what the script exported.
 	w, ok := wrapperScript("#!/bin/sh\nexport ANTHROPIC_AUTH_TOKEN=" + scriptKey + "\nANTHROPIC_BASE_URL=https://gw.example.com/env exec /usr/bin/env claude --settings \"$HOME/.claude/env\" \"$@\"")
 	if !ok || w.settings != "$HOME/.claude/env" || w.env["ANTHROPIC_BASE_URL"] != "https://gw.example.com/env" || w.env["ANTHROPIC_AUTH_TOKEN"] != scriptKey {

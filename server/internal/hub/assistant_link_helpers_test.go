@@ -49,5 +49,20 @@ func (l assistantLink) Snapshot(ctx context.Context, s assistantwire.Snapshot) (
 }
 
 func (l assistantLink) snapshotFrom(_ context.Context, id string, s assistantwire.Snapshot) (assistantwire.SnapshotResult, error) {
-	return l.keepSnapshot(&busConn{ident: db.BusIdentity{ID: id}}, s)
+	b := &l.h.bus
+	b.mu.Lock()
+	c := b.current[id]
+	if c == nil {
+		c = &busConn{ident: db.BusIdentity{ID: id}}
+		putEntry(&b.current, id, c)
+		defer func() {
+			b.mu.Lock()
+			if b.current[id] == c {
+				delete(b.current, id)
+			}
+			b.mu.Unlock()
+		}()
+	}
+	b.mu.Unlock()
+	return l.keepSnapshot(c, s)
 }

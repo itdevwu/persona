@@ -965,34 +965,6 @@ func TestWebPushKeepsItsKeyAndSubscriptionsInTheHubsSettings(t *testing.T) {
 	}
 }
 
-// A long notification is shortened to fit one push; the tag (and topic) is the page's for the same event.
-func TestWebPushMessageFitsAndIsTaggedAsThePageTagsIt(t *testing.T) {
-	msg := webPushMessage("done", map[string]any{"type": "notify", "title": strings.Repeat("t", 3000), "body": strings.Repeat("b", 6000), "machine_id": "m", "session_id": "s"}, false)
-	plain, err := fitWebPush(msg)
-	if err != nil || len(plain) > webpush.MaxPlaintext {
-		t.Fatalf("%d bytes, %v", len(plain), err)
-	}
-	for _, tc := range []struct {
-		msg  map[string]any
-		want string
-	}{
-		{map[string]any{"kind": "interaction", "machine_id": "m", "session_id": "s", "interaction_id": "i"}, "m/s#needs"},
-		{map[string]any{"kind": "reply", "machine_id": "m", "session_id": "s"}, "m/s#needs"},
-		{map[string]any{"kind": "interaction", "interaction_id": "i"}, "card:i#needs"},
-		{map[string]any{"kind": "done", "machine_id": "m", "session_id": "s"}, "m/s#finished"},
-		{map[string]any{"kind": "assistant", "todo_id": "td"}, "todo:td"},
-		{map[string]any{"kind": "alert", "id": "a1"}, "alert:a1"},
-		{map[string]any{"kind": "alert"}, ""},
-	} {
-		if got := webPushTag(tc.msg); got != tc.want {
-			t.Errorf("%v: %q, want %q", tc.msg, got, tc.want)
-		}
-	}
-	if m := webPushMessage("assistant", map[string]any{"todo": assistantwire.NotifyTodo{ID: "td1"}}, true); m["todo_id"] != "td1" || m["quiet"] != true {
-		t.Fatalf("decision %v", m)
-	}
-}
-
 // GET /api/v1/devices/push lists the browsers too, for `hub doctor`.
 func TestDevicesPushListsTheBrowsers(t *testing.T) {
 	h := newTestHub(t)

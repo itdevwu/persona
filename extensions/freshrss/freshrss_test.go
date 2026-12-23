@@ -140,7 +140,7 @@ func TestManifestAndURL(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "freshrss" || len(m.Secrets) != 2 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || !slices.Equal(m.Permissions.Network, []string{}) {
+	if m.ID != "freshrss" || len(m.Secrets) != 2 || len(m.Contributes.Connectors[0].ConfirmAlways) != 1 || !slices.Equal(m.Permissions.Network, []string{"config:instance_url"}) {
 		t.Fatalf("%+v", m)
 	}
 	for _, raw := range []string{"https://freshrss.example.com/api/greader.php", "http://127.0.0.1:8080/api/greader.php"} {

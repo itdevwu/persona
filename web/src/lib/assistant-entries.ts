@@ -5,7 +5,7 @@ import { cardDismissed, cardFiled, cardSent, hasDeferredPlanTasks, startFailure,
 import { cardBucket, taskCardSlots, type TaskCardMetadata } from "./task-cards";
 import { decisionDismissed, linkedParkInteraction, reviewState, withoutParkInteraction } from "./supervision";
 import { isFinishedCleared } from "./finished-cleared";
-import { finishedAt, hubNeedsYou, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
+import { finishedAt, hubNeedsYou, hubNeedsYouSection, JUST_DONE_MS, openByView, supersededFailedStarts, triage } from "./todo-triage";
 import { activeDecisionLater, activeSubtaskStatus, awaitsReview, dockAgents, heldDelivery, heldForBriefing, heldForSupervisor, isAgentTask, isCancelled, isClosedForHistory, isSupersededFailedStart, makeSessionLookup, openAsk, taskReviewDecisionAsk, todoRank, todoStatus, withInteractionLookup, type SessionLookup, type Todo, type TodoStatus } from "./todos";
 import { byTime } from "./times";
 import { homeKey } from "./folded-rows";
@@ -109,6 +109,12 @@ export interface AssistantEntriesInput {
 
 /** Task states that wait on the user: an agent asks, or its turn broke off on an error (a failed start is below). */
 const WAITS_ON_YOU: ReadonlySet<TodoStatus> = new Set(["needs_you", "interrupted"]);
+
+/** A wrapper for carried steps has no request of its own just because its view includes theirs. */
+export function hasOwnWait(item: NeedsYouTask): boolean {
+  return item.asks.length > 0 || taskAwaitsDecision(item.todo) || heldDelivery(item.todo)?.unblock === "user" ||
+    WAITS_ON_YOU.has(item.status) || item.todo.view?.reason === "owner_decides";
+}
 
 const sessionKey = (mid: string, sid: string) => `${mid}/${sid}`;
 
@@ -417,11 +423,12 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const supervisedElsewhere = Boolean(todo.supervision?.supervisor && !supervisesHere);
     const ownsHere = isMain || supervisesHere || (!supervisedElsewhere && (todo.origin === conversation || todo.effective_direction_id === conversation || todo.direction_id === conversation));
     const ownerActionDeferred = Boolean(activeDecisionLater(todo) || input.deferred?.[decisionLaterKey(todo)] || decisionDismissed(todo));
-    const quietDeliveryDecision = Boolean(todo.view?.section === "needs_you" && deliveryApproval);
+    const hubNeedsYouHere = hubNeedsYouSection(todo) === true;
+    const quietDeliveryDecision = Boolean(hubNeedsYouHere && deliveryApproval);
     const quietOwnerDecision = quietDeliveryDecision || (!ownerActionDeferred && (
       reviewState(todo) === "user_check" ||
       openSupervisorNeedsUser(todo) ||
-      (todo.view?.section === "needs_you" && (decision || todo.view.reason === "owner_decides"))
+      (hubNeedsYouHere && (decision || todo.view?.reason === "owner_decides"))
     ));
     const quietOwnerAskHere = Boolean(todo.quiet && ownsHere && quietOwnerDecision);
     // The hub's view decides when there is one, so this tray, the To-dos badge and the hub's needs_you agree.
@@ -435,7 +442,8 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
       (decisionDismissed(todo) || later);
     const parentSteps = carried.get(todo.id);
     if (parentSteps) {
-      if (asks.length || (!hiddenDecision && (waits || decision || deliveryApproval || userCheck))) {
+      // The hub can project an owner decision before the detailed ask reaches the client.
+      if (asks.length || (!hiddenDecision && (waits || decision || deliveryApproval || userCheck || todo.view?.reason === "owner_decides"))) {
         parentSteps.push({ item, rank: todoRank(todo, status), at: card.at });
       }
     } else if (asks.length && !isClosedForHistory(todo)) asking.push(item);
@@ -578,8 +586,7 @@ export function assistantEntries(input: AssistantEntriesInput): AssistantEntries
     const steps = stepRows.get(item.todo.id);
     if (!steps) return true;
     item.steps = steps.map(({ item }) => item);
-    return steps.length > 0 || item.asks.length > 0 || taskAwaitsDecision(item.todo) ||
-      heldDelivery(item.todo)?.unblock === "user" || WAITS_ON_YOU.has(item.status);
+    return steps.length > 0 || hasOwnWait(item);
   });
   const running = [...open.sort(newest).map((row) => row.item), ...agentsRunning];
   const shelvedItems = shelved.sort(newest).map((row) => row.item);

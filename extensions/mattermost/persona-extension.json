@@ -35,5 +35,5 @@
     "description": "在 Mattermost 个人访问令牌中创建；仅作为 Bearer 令牌发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

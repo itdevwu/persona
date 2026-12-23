@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,7 +21,9 @@ import (
 // #8268 over the bus: notify_user's copy to the Feishu bot follows what the hub's low-distraction mode decided for the
 // same push. The hub's whole HTTP stack and push grading, the assistant manager over the bus with its state in
 // Postgres, a fake node for the assistant's machine, and the Feishu bot faked where the manager reaches it (app.call).
-// Ordinary and unverified P0 notices are held and not copied with the switch on, and held by the decision gate with it off.
+// Ordinary notices are held and not copied with the switch on, and held by the decision gate with it off; a P0 the model
+// sets alone is held by the decision gate either way (#39151); a notice the owner asked for in their own words
+// (owner_quote) rings and is copied either way.
 func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	h, srv, hubDB := newBusHub(t)
 	store := managerDB(t, h)
@@ -46,6 +49,7 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 			{SessionID: "side-2", Cwd: convDir, Title: "side", Status: proto.StatusIdle, UpdatedAt: now}}
 	})
 	n.known["main-1"], n.known["side-2"] = true, true
+	n.items = []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: ownerAskedNotice, TS: now}} // once per conversation
 	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-1", Timezone: "UTC"}); err != nil {
 		t.Fatal(err)
 	}
@@ -106,15 +110,15 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	}
 	held := func(title string) string {
 		for _, e := range h.push.heldPushesView("", 0) {
-			if e.Title == title {
+			if e.Title == title || slices.Contains(e.Also, title) { // a held push can fold into a recent one's row
 				return e.Reason
 			}
 		}
 		return ""
 	}
-	notify := func(session, title, level, key string) string {
+	notify := func(session, title, level, key, quote string) string {
 		t.Helper()
-		args := map[string]any{"title": title, "body": "details of " + title}
+		args := map[string]any{"title": title, "body": "details of " + title, "owner_quote": quote}
 		if level != "" {
 			args["push_level"] = level
 		}
@@ -135,19 +139,21 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 	}
 
 	steps := []struct {
-		grading                  bool
-		session, title, lvl, key string
-		copied                   bool
-		reason                   string // the hub's intercept reason when it held the push
+		grading                         bool
+		session, title, lvl, key, quote string
+		copied                          bool
+		reason                          string // the hub's intercept reason when it held the push
 	}{
-		{true, "side-2", "side ordinary", "", "", false, "ln_p1_held"},
-		{true, "side-2", "side P0", "P0", "pr-1", false, "ln_p1_held"},
-		{true, "main-1", "main ordinary", "", "", false, "ln_p1_held"}, // held like any unrequested notice since #22529
-		{true, "side-2", "side repeat of pr-1", "", "pr-1", false, "ln_p1_held"},
-		{true, "main-1", "main P1 repeat of pr-1", "P1", "pr-1", false, "ln_p1_held"},
-		{false, "side-2", "side ordinary, switch off", "", "", false, ""},
-		{false, "side-2", "side pr-2, switch off", "P0", "pr-2", false, ""},
-		{false, "side-2", "side pr-2 again, switch off", "P0", "pr-2", false, ""},
+		{true, "side-2", "side ordinary", "", "", "", false, "ln_p1_held"},
+		{true, "side-2", "side P0", "P0", "pr-1", "", false, assistantwire.PushHeldDecisionGate},
+		{true, "main-1", "main ordinary", "", "", "", false, "ln_p1_held"}, // held like any unrequested notice since #22529
+		{true, "side-2", "side repeat of pr-1", "", "pr-1", "", false, "ln_p1_held"},
+		{true, "main-1", "main P1 repeat of pr-1", "P1", "pr-1", "", false, "ln_p1_held"},
+		{true, "main-1", "main asked by the owner", "", "", ownerAskedNotice, true, ""},
+		{false, "side-2", "side ordinary, switch off", "", "", "", false, ""},
+		{false, "side-2", "side pr-2, switch off", "P0", "pr-2", "", false, ""},
+		{false, "side-2", "side pr-2 again, switch off", "P0", "pr-2", "", false, ""},
+		{false, "side-2", "side asked by the owner, switch off", "", "", ownerAskedNotice, true, ""},
 	}
 	gradingOn := false
 	// A core-only build has no Lark provider. Its absent copies are correct; the hub's grading, hold and
@@ -160,7 +166,7 @@ func TestNotifyUserFeishuCopyFollowsPushGradingOverTheBus(t *testing.T) {
 		}
 		// notify_user answers only after the copies it sent landed or their wait ran out (copies.wait(notifyCopyWait),
 		// tools.go), so a copy sent anyway is already among the posts here.
-		answer := notify(st.session, st.title, st.lvl, st.key)
+		answer := notify(st.session, st.title, st.lvl, st.key, st.quote)
 		got, reason := posted(st.title), held(st.title)
 		t.Logf("grading=%v %s %q level=%q key=%q: Feishu copies %d, hub held %q; answer: %s", st.grading, st.session, st.title, st.lvl, st.key, got, reason, answer)
 		switch {

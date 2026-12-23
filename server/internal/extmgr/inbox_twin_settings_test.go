@@ -34,7 +34,7 @@ func TestInboxTwinSettingsHTTP(t *testing.T) {
 		if err := json.Unmarshal(raw, &change); err != nil {
 			t.Fatal(err)
 		}
-		cfg, err := h.readInboxConfig(ctx, true)
+		cfg, err := h.readInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: true})
 		if err != nil || cfg.Agent.Enabled != change.Enabled {
 			t.Fatalf("notification before commit: config %v, change %v, error %v", cfg.Agent.Enabled, change.Enabled, err)
 		}
@@ -49,7 +49,7 @@ func TestInboxTwinSettingsHTTP(t *testing.T) {
 			out["writable"] != writable || out["restart_required"] != false {
 			t.Fatalf("%s %s: %d %v", method, body, code, out)
 		}
-		cfg, err := h.readInboxConfig(ctx, true)
+		cfg, err := h.readInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: true})
 		if err != nil || cfg.Agent.Enabled != enabled || cfg.Agent.Concurrency != 3 || !h.cfg.Inbox.Agent.Enabled {
 			t.Fatalf("live config: %+v, file config: %+v, error: %v", cfg.Agent, h.cfg.Inbox.Agent, err)
 		}
@@ -62,7 +62,7 @@ func TestInboxTwinSettingsHTTP(t *testing.T) {
 	}
 	check(http.MethodGet, "", true, "config", true)
 	before := store.calls.Load()
-	if _, err := h.readInboxConfig(ctx, true); err != nil || store.calls.Load() != before || before == 0 {
+	if _, err := h.readInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: true}); err != nil || store.calls.Load() != before || before == 0 {
 		t.Fatal("expected cached batch")
 	}
 	change, err := h.textSetting(ctx, json.RawMessage(`"Updated"`), "Rules", h.inboxRules, "inbox.rules")
@@ -72,7 +72,7 @@ func TestInboxTwinSettingsHTTP(t *testing.T) {
 	if _, err := change.apply(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if cfg, err := h.readInboxConfig(ctx, true); err != nil || cfg.Rules != "Updated" {
+	if cfg, err := h.readInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: true}); err != nil || cfg.Rules != "Updated" {
 		t.Fatalf("stale rules: %q %v", cfg.Rules, err)
 	}
 	check(http.MethodPut, `{"enabled":false}`, false, "database", true)

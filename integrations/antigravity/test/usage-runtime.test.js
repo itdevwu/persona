@@ -512,6 +512,63 @@ test('refreshUsageWindows and launchers.check never poll non-native OAuth wrappe
   }
 })
 
+test('a quota without GetUserStatus expires on sign-in change after worker exit', async t => {
+  let stamp = 'first'
+  const { home, node, starts, calls } = await fixture(t, ['usage_windows'], {
+    sharedAcpIdleMs: 150, credentialCheckMs: 60_000, readCredentialStamp: async () => stamp,
+  })
+  const check = () => node.peer.call('launchers.check', { cwd: home, prompt: 'Reply OK', refresh_quota: true })
+  assert.equal((await check()).quota_refreshed, true)
+  await waitForWorkerExit(starts().at(-1))
+  stamp = 'second'
+  writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'second@example.com' } }))
+  assert.equal((await check()).quota_refreshed, true)
+  assert.equal(calls().filter(c => c.method === 'RetrieveUserQuotaSummary').length, 2)
+  assert.equal(node.last('usage.windows').account_label, 'second@example.com')
+})
+
+test('hub reconnect checks the sign-in before replaying a fresh quota', async t => {
+  let stamp = 'first'
+  const { home, node } = await fixture(t, ['usage_windows'], {
+    credentialCheckMs: 60_000, readCredentialStamp: async () => stamp,
+  })
+  writeFileSync(join(home, 'user-status.json'), JSON.stringify({ userStatus: { email: 'first@example.com' } }))
+  await node.peer.call('launchers.check', { cwd: home, prompt: 'Reply OK', refresh_quota: true })
+  assert.equal(node.last('usage.windows').account_label, 'first@example.com')
+  stamp = 'second'
+  await refreshOnHubReconnect(node)
+  assert.equal(node.all('usage.windows').length, 1)
+})
+
+test('a sign-in change during the quota request discards the result without a credential poll', async t => {
+  let stamp = 'first'
+  const { home, node } = await fixture(t, ['usage_windows'], {
+    credentialCheckMs: 0, readCredentialStamp: async () => stamp,
+  })
+  writeFileSync(join(home, 'quota-hold'), '1')
+  const check = node.peer.call('launchers.check', { cwd: home, prompt: 'Reply OK', refresh_quota: true })
+  await until('first quota is pending', () => existsSync(join(home, 'quota-held')))
+  stamp = 'second'
+  rmSync(join(home, 'quota-hold'))
+  assert.equal((await check).quota_refreshed, false)
+  assert.equal(node.last('usage.windows'), undefined)
+})
+
+test('quota_refreshed cannot acknowledge an earlier sign-in after the check prompt returns', async t => {
+  let stamp = 'first'
+  const { home, node, runtime } = await fixture(t, ['usage_windows'], {
+    credentialCheckMs: 0, readCredentialStamp: async () => stamp,
+  })
+  writeFileSync(join(home, 'prompt-hold'), '1')
+  const check = node.peer.call('launchers.check', { cwd: home, prompt: 'Reply OK', refresh_quota: true })
+  await until('prompt after quota', () => existsSync(join(home, 'prompt-held')))
+  assert.ok(node.last('usage.windows'))
+  stamp = 'second'
+  await runtime._checkCredentials(true)
+  rmSync(join(home, 'prompt-hold'))
+  assert.equal((await check).quota_refreshed, false)
+})
+
 test('account switch invalidates cached usage windows within 30s for both live and idle workers', async (t) => {
   const stamp = { value: 'file:account:a keychain:off' }
   const { home, node, quotaFile, starts } = await fixture(t, ['usage_windows'], {

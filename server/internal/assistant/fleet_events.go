@@ -32,6 +32,9 @@ import (
 // nodeEventCheckWait bounds the tombstone check of a node's event (#18578: never hold the node's read loop).
 const nodeEventCheckWait = 3 * time.Second
 
+// InputQueued takes the hub's report of a queued send as the node's own, less NodeEvent's segment check: it names a logical conversation.
+func (s *Service) InputQueued(raw json.RawMessage) { s.nodeEvent(assistantwire.QueuedTurn(raw)) }
+
 // NodeEvent takes a node's event before the hub does (devices.Options.Event); false: the hub does not get it.
 func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool {
 	if event == "launchers.changed" {
@@ -84,6 +87,9 @@ func (s *Service) nodeEvent(machine, event string, params json.RawMessage) bool 
 			s.setSessions(machine, p.Sessions)
 		}
 		return false // the hub gets the list as the apps do (fleet.sessions)
+	case nodeproto.EventSessionTurn: // which message a turn runs: its third-party mark is that turn's (autonomy/taint)
+		s.autonomyEngine().NoteNodeTurnJSON(s.canonical(machine), params)
+		return false
 	case "sessions.revs":
 		s.syncPlanInteractions(machine)
 	case "session.items": // the channels' (fleet_follow.go); the apps get them from the hub
@@ -518,7 +524,7 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 				}
 				return out, true, nil
 			}
-			out := map[string]any{"tools": decision.Filter(s.runtimeLeaderTools(ctx, machine, session, p.Guest), compat.MCPToolIdentity), "op_id_dedup": true}
+			out := map[string]any{"tools": exttools.ProjectTools(decision.Filter(s.runtimeLeaderTools(ctx, machine, session, p.Guest), compat.MCPToolIdentity), s.ext), "op_id_dedup": true}
 			if p.WithVisibility && (session != "" || decision.Mode != assistantwire.ToolVisibilityOpen) {
 				out["tool_visibility"] = decision
 			}
@@ -534,11 +540,10 @@ func (s *Service) nodeRequest(ctx context.Context, machine, method string, param
 			delete(out, "tools")
 			return out, true, nil
 		}
+		tools, full, guest := exttools.DiscoveryTools(out, out["tools"], s.ext, exttools.CodeModeEnabled(s.settings(ctx).CodeMode), p.Assistant, p.Guest || s.isGuest(ctx, machine, session), toolSetOf(ctx))
 		if p.ToolSet == assistantwire.ToolSetDesktop || p.ToolSet == assistantwire.ReadonlyReportsToolSet {
 			return out, true, nil
 		}
-		tools, full := out["tools"].([]proto.Tool)
-		guest := p.Guest || s.isGuest(ctx, machine, session)
 		folding := s.ToolFoldingOn(ctx)
 		// A side chat lists its source's tools, so it is folded as its source too (#33555).
 		listCtx, listed, side := s.toolListingSource(ctx, machine, session, p.Assistant && !guest)

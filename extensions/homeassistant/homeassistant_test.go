@@ -19,6 +19,16 @@ import (
 	"github.com/nwverse/persona/sdk/go/wire"
 )
 
+func TestManifestAllowsOnlyTheConfiguredHomeAssistant(t *testing.T) {
+	var m wire.Manifest
+	if err := json.Unmarshal(manifest, &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Permissions.Network; len(got) != 1 || got[0] != "config:url:http" {
+		t.Fatalf("unexpected network permissions: %v", got)
+	}
+}
+
 func TestMain(m *testing.M) {
 	settle = 0
 	os.Exit(m.Run())

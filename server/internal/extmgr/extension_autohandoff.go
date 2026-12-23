@@ -31,6 +31,9 @@ func (h *Manager) autoHandoffEligible(p *extension.Extension) bool {
 	}
 	r := p.Record
 	reg := h.extensions.reg
+	if r.MemoryOnlyBuiltin() {
+		return false // no persisted installation to continue; the first owner edit creates it
+	}
 	if !reg.AutoBuiltinHandoffOptedIn(r.ID) {
 		return false
 	}

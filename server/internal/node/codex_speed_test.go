@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -31,7 +32,7 @@ func TestCodexSpeedNativeSettings(t *testing.T) {
 	if row.ServiceTier != "" || len(row.ServiceTiers) != 2 {
 		t.Fatalf("unknown speed: %+v", row)
 	}
-	n.setCodexPending(remoteRaw, &codexPending{effort: "low", conn: c.generation, thread: remoteRaw})
+	n.mergeCodexPending(remoteRaw, c.generation, remoteRaw, codex.EffortChange("", "low"))
 	_, err := n.handle(context.Background(), "session.speed", json.RawMessage(`{"session_id":"`+remoteRaw+`","service_tier":"priority"}`))
 	if err != nil {
 		t.Fatal(err)

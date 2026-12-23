@@ -20,7 +20,7 @@ the UI can omit their unsupported affordances. Swift projection types are genera
 [the shared schema](../../schema/wire/integrations-projection.schema.json) by `scripts/gen/extension_schema.py`.
 
 Protocol sources are [the assistant routes](../../server/internal/assistant/integration_routes.go),
-[channel revision tests](../../server/internal/assistant/channels_revision_test.go),
+[channel revision tests](../../server/internal/assistant/channelroute/integration/revision_root_test.go),
 [extension compatibility](../../server/internal/extmgr/extension_compat.go),
 [extension configuration routes](../../server/internal/extmgr/extension_routes.go),
 [Web projection decoding](../../web/src/lib/integrations-projection.ts) and

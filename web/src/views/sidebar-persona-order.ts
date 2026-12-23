@@ -7,7 +7,9 @@ import { awaitsReply, type AgentMutes } from "../lib/agent-groups";
 import { conversationPinsOrthogonal, matchesDisplayedPinnedConversation, resolveSidebarPinnedConversations } from "../lib/assistant-conversation-pins";
 import { isBackgroundSupervisor } from "../lib/background-supervisor";
 import { conversationGroups, groupConversations, withPendingTags, type ConversationTagGroup, type GroupPreview } from "../lib/conversation-groups";
-import { recentConversations, type TaskChatFallback } from "../lib/conversation-origin-reads";
+import { autoOrigin, recentConversations, type TaskChatFallback } from "../lib/conversation-origin-reads";
+import { isContinuation } from "../lib/conversation-origins";
+import { firstAndCurrent } from "../lib/persona-nav";
 import { directionExternal } from "../lib/direction-names";
 import type { DirectionFiledSession, DirectionTree } from "../lib/direction-tree";
 import { activityOf } from "../lib/format";
@@ -31,6 +33,37 @@ export const alwaysKind = (c: Session, mutes: AgentMutes, treeRunning = false, t
 
 const NO_SESSIONS: Session[] = [];
 export const NO_PLAN: RecentPlan<Session> = { waiting: NO_SESSIONS, recent: NO_SESSIONS, folded: { waiting: 0, running: 0, unread: 0 }, foldAt: null };
+
+export const SIDEBAR_PRIMARY_TAB_KEY = "persona.sidebarPrimaryTab";
+
+export function derivedChatTab(chat: Session, leader: boolean, background?: string, taskChats?: TaskChatFallback) {
+  const origin = leader ? undefined : autoOrigin(chat, background, taskChats);
+  if (origin !== "task" && isContinuation(chat)) return "continuations";
+  return origin ? "tasks" : "mine";
+}
+
+/** Three-column Recent also reveals the selected chat. Hidden Waiting rows stay in Recent. */
+export function derivedRecent(chats: Session[], limit: number, current: string, separateWaiting: boolean, kindOf: (c: Session) => AlwaysKind | undefined) {
+  const waiting = separateWaiting ? chats.filter((c) => kindOf(c) === "waiting") : [];
+  const pool = separateWaiting ? chats.filter((c) => kindOf(c) !== "waiting") : chats;
+  const window = new Set(firstAndCurrent(pool, limit, (c) => current === `j:${c.session_id}`));
+  const recent = pool.filter((c) => window.has(c) || kindOf(c) === "running" || kindOf(c) === "waiting");
+  return { ...NO_PLAN, waiting, recent };
+}
+
+export function visibleChatIds(
+  directions: readonly SidebarDirectionEntry[], pins: readonly Session[], groups: readonly ConversationTagGroup<Session>[],
+  isFolded: (tag: string) => boolean, waiting: readonly Session[], recent: readonly Session[], recentFolded: boolean,
+) {
+  const hasHeading = directions.length || pins.length || groups.length || waiting.length;
+  return new Set([
+    ...directions.map((d) => d.id),
+    ...pins.map((c) => c.session_id),
+    ...groups.flatMap((g) => isFolded(g.tag) ? [] : g.items.map((c) => c.session_id)),
+    ...waiting.map((c) => c.session_id),
+    ...(hasHeading && recentFolded ? [] : recent.map((c) => c.session_id)),
+  ]);
+}
 
 /** The leaders the sidebar lists as Directions (#4331): never the main chat or the built-in background supervisor. */
 export function sidebarLeaders(assistant: Pick<AssistantInfo, "leaders" | "main" | "background_supervisor"> | null | undefined): string[] {
@@ -91,6 +124,7 @@ export function personaChatOrder(o: {
   conversations: readonly Session[];
   preview: GroupPreview;
   recentCount: number;
+  derivedKey?: string;
   mutes: AgentMutes;
   alwaysOpen?: boolean;
   codeProjects?: boolean;
@@ -136,12 +170,13 @@ export function personaChatOrder(o: {
   // If the user hid `core/navigation.conversation-pinned-section`, pinned chats fall back cleanly to their normal groups/Recent.
   const displayedPins = showPinnedSection ? pinned : NO_SESSIONS;
   const displayedPinIds = displayedPins.map((c) => c.session_id);
+  const derived = o.derivedKey !== undefined;
   const own = recentConversations(
-    o.conversations,
+    derived ? o.conversations.filter((c) => derivedChatTab(c, leaders.includes(c.session_id), a?.background_supervisor, o.taskChats) === "mine") : o.conversations,
     a?.main,
     orthogonal ? [] : leaders,
     a?.background_supervisor,
-    a?.recent_task_chats === true,
+    derived || a?.recent_task_chats === true,
     o.compareRecent ? undefined : a?.conversation_order,
     o.timeOf,
     displayedPinIds,
@@ -173,7 +208,9 @@ export function personaChatOrder(o: {
       if (!entries?.some((f) => matchesDisplayedPinnedConversation(f, [c], a?.machine_id))) return true;
       return kindOf(c) === "waiting";
     });
-  const plan = o.codeProjects ? NO_PLAN : planRecent(recentPool, o.recentCount, ALWAYS_SHOWN_CAP, kindOf, o.alwaysOpen ?? false, showWaiting);
+  const plan = o.codeProjects ? NO_PLAN : o.derivedKey !== undefined
+    ? derivedRecent(recentPool, o.recentCount, o.derivedKey, showWaiting, kindOf)
+    : planRecent(recentPool, o.recentCount, ALWAYS_SHOWN_CAP, kindOf, o.alwaysOpen ?? false, showWaiting);
   return {
     orthogonal,
     directions,

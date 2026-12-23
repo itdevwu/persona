@@ -41,6 +41,10 @@ func (r *Registry) HoldModule(id string, off bool) bool {
 		} else {
 			if row.Source == SourceBuiltin {
 				r.loadBuiltinRow(hold.builtin, row)
+			} else if row.InstalledAt.IsZero() && hold.builtin.Record.InstalledAt.IsZero() {
+				// The module was off during Load, so no row was read for this fresh slot and the startup pass
+				// could not mark it. It still has no persisted owner when the module is switched back on.
+				r.markMemoryOnlyLocked(hold.builtin)
 			}
 			r.extensions[id] = hold.builtin
 		}

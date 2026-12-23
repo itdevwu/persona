@@ -318,6 +318,19 @@ export function parseStoredCivilDay(raw: string | undefined | null): ParsedCivil
   return { year, month, day };
 }
 
+export function localTodoDayMs(raw: string): number | null {
+  const date = parseStoredCivilDay(raw);
+  return date ? new Date(date.year, date.month - 1, date.day).getTime() : null;
+}
+
+export function todoStatus(status: string, doneAt: Object | undefined, somedayUntil: string, now: number = Date.now()): string {
+  const state = status.trim().toLowerCase();
+  if (state === 'done' || state === 'cancelled' || state === 'archived') return state;
+  if (doneAt === true || (typeof doneAt === 'string' && doneAt.trim())) return 'done';
+  if (Date.parse(somedayUntil) > now) return 'someday';
+  return state || 'open';
+}
+
 export function formatStoredCivilDay(dateOrMs: Date | number): string {
   const date = typeof dateOrMs === 'number' ? new Date(dateOrMs) : dateOrMs;
   if (!Number.isFinite(date.getTime())) return '';

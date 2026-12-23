@@ -203,6 +203,7 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 	if c.Deleted {
 		return nil, true, db.ErrConversationDeleted
 	}
+	machine = s.logicalHistory().RootMachine(c, machine, id)
 	if c.MachineID != machine || c.SessionID != id {
 		return nil, true, logicalRefusal(ctx, "private_segment")
 	}
@@ -315,19 +316,9 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 		if logicalhistory.ClearIntent(current.Switch) != nil && method == "session.interrupt" {
 			return logicalSwitchingRefusal(ctx, current)
 		}
-		if current.Switch != nil && (method == "session.modes" || method == "session.switch" || method == "session.resume" || method == DeviceAssistantWarm) {
-			return logicalRefusal(ctx, "busy")
-		}
-		if method == assistantwire.DeviceSessionRewind {
-			if current.Switch != nil && current.Switch.Phase != "active" {
-				return &rpc.Error{Code: "rewind_busy", Message: "Wait for the conversation switch to finish before rewinding."}
-			}
-			if queue, queued := s.store().(logicalhistory.LogicalSwitchStore); queued {
-				if pending, err := queue.ConversationInputPending(ctx, machine, id); err != nil {
-					return err
-				} else if pending {
-					return &rpc.Error{Code: "rewind_busy", Message: "Wait for queued messages before rewinding."}
-				}
+		if current.Switch != nil || method == assistantwire.DeviceSessionRewind {
+			if err := s.logicalHistory().CheckSwitchControl(ctx, current, method, s.convswitch(), s.conversationSwitchBusy); err != nil {
+				return err
 			}
 		}
 		var activeCarry *notesCarry

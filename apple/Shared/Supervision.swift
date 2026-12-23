@@ -253,6 +253,21 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         }
     }
 
+    /// The external-event park's exact pending interaction. The server keeps this only on the to-do that owns the card.
+    nonisolated struct Parked: Codable, Hashable, Sendable {
+        nonisolated struct Evidence: Codable, Hashable, Sendable {
+            var kind: String?
+            var interactionID: String?
+
+            enum CodingKeys: String, CodingKey {
+                case kind
+                case interactionID = "interaction_id"
+            }
+        }
+
+        var evidence: Evidence?
+    }
+
     var supervisor: String
     var doneWhen: [String]
     /// Per-criterion latest state, typed artifacts, and review actions (`supervision.criteria`); empty on older hubs.
@@ -273,18 +288,21 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
     var autoReviewRunning: Bool?
     /// Durable acceptance recheck waiting on the assigned supervisor; nil when none is pending.
     var acceptanceRecheck: AcceptanceRecheck?
+    /// Present while the task is parked; runtime asks read only the exact external-event card it names.
+    var parked: Parked?
 
     enum CodingKeys: String, CodingKey {
         case supervisor, criteria, state, round, reviews, progress
         case doneWhen = "done_when", expectMinutes = "expect_minutes", updatedAt = "updated_at", pendingSince = "pending_since"
         case autoReview = "auto_review", autoReviewRunning = "auto_review_running"
         case acceptanceRecheck = "acceptance_recheck"
+        case parked
     }
 
     init(supervisor: String = "", doneWhen: [String] = [], expectMinutes: Int? = nil, state: String = "", round: Int = 0,
          reviews: [Review] = [], updatedAt: Date? = nil, pendingSince: Date? = nil, progress: Progress? = nil,
          autoReview: AutoReview? = nil, autoReviewRunning: Bool? = nil, criteria: [Criterion] = [],
-         acceptanceRecheck: AcceptanceRecheck? = nil) {
+         acceptanceRecheck: AcceptanceRecheck? = nil, parked: Parked? = nil) {
         self.supervisor = supervisor
         self.doneWhen = doneWhen
         self.criteria = criteria
@@ -298,6 +316,7 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         self.autoReview = autoReview
         self.autoReviewRunning = autoReviewRunning
         self.acceptanceRecheck = acceptanceRecheck
+        self.parked = parked
     }
 
     init(from decoder: Decoder) throws {
@@ -315,6 +334,7 @@ nonisolated struct TaskSupervision: Codable, Hashable, Sendable {
         autoReview = (try? c.decodeIfPresent(AutoReview.self, forKey: .autoReview)) ?? nil
         autoReviewRunning = try? c.decodeIfPresent(Bool.self, forKey: .autoReviewRunning)
         acceptanceRecheck = (try? c.decodeIfPresent(AcceptanceRecheck.self, forKey: .acceptanceRecheck)) ?? nil
+        parked = (try? c.decodeIfPresent(Parked.self, forKey: .parked)) ?? nil
     }
 
     /// The latest review, if any.

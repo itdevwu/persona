@@ -4,5 +4,9 @@
   "ui": {
     "inbox": "クイックメモ",
     "active": "クイックメモ"
+  },
+  "shortcuts": {
+    "capture_quick_save": {"title": "クイックメモを保存", "description": "1件のテキストを受信トレイに保存し、永続レシートを受け取ります。"},
+    "capture_active_summary": {"title": "未完了メモの件数", "description": "未完了のクイックメモの安全な件数だけを表示します。"}
   }
 }

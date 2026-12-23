@@ -3,29 +3,31 @@ package agentdesc
 import (
 	"cmp"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-// defaultRegistry is the assembly-time table of the four built-in descriptors.
-// It is built once and read-only afterwards; every lookup returns a deep copy
-// via the registry/descriptor boundary.
-var defaultRegistry = newDefaultRegistry()
-
-func newDefaultRegistry() *agentexec.Registry {
-	r := &agentexec.Registry{}
-	if err := Register(r); err != nil {
-		panic("agentdesc: " + err.Error())
-	}
-	return r
+// builtinDescriptors is the read-only source for family lookup. Its entries
+// are clones of the exported descriptive values taken at initialization, so
+// later mutation of a package variable cannot change lookup results.
+var builtinDescriptors = [...]DriverDescriptor{
+	AGY.Clone(),
+	Claude.Clone(),
+	Codex.Clone(),
+	TraeX.Clone(),
 }
 
 // DescriptorForFamily resolves a canonical family id or one of its declared
 // aliases to the built-in descriptor. A miss (an extension or a family this
 // build does not ship) returns false; callers render it generically or fall
-// back to the legacy vocabulary rather than failing identification.
-func DescriptorForFamily(family string) (agentexec.DriverDescriptor, bool) {
-	return defaultRegistry.DescriptorByFamily(family)
+// back to the legacy vocabulary rather than failing identification. Every hit
+// is a deep copy.
+func DescriptorForFamily(family string) (DriverDescriptor, bool) {
+	for _, d := range builtinDescriptors {
+		if d.MatchesFamily(family) {
+			return d.Clone(), true
+		}
+	}
+	return DriverDescriptor{}, false
 }
 
 // WireForFamily projects the matching built-in descriptor onto the additive

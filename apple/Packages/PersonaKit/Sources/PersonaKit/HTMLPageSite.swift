@@ -40,7 +40,9 @@ public nonisolated enum HTMLPageSite {
     /// The file on the computer a request from the page is for, or nil when the page may not have it: another scheme or
     /// host, not below `folder` (the page's folder, absolute), a hidden name (`.git`, `.env`) below it, or not one of
     /// `types`. Each segment is decoded on its own, so an encoded slash or dot (`..%2F`, `%2E%2E`) cannot climb out.
-    public static func file(for url: URL, folder: String) -> String? {
+    /// `scope` (scripts and network both on): the file must also be one it reads, the same check as the files read in
+    /// first (`HTMLReadScope.reads`), so a page in `/` or the home folder gets nothing from a subfolder either way.
+    public static func file(for url: URL, folder: String, scope: HTMLReadScope? = nil) -> String? {
         guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host,
               let encoded = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return nil }
         var parts: [String] = []
@@ -53,6 +55,9 @@ public nonisolated enum HTMLPageSite {
         guard parts.count > root.count, Array(parts.prefix(root.count)) == root,
               parts.dropFirst(root.count).allSatisfy({ !$0.hasPrefix(".") }),
               types.contains((parts[parts.count - 1] as NSString).pathExtension.lowercased()) else { return nil }
-        return "/" + parts.joined(separator: "/")
+        let joined = parts.joined(separator: "/")
+        let path = HTMLReadScope.drive(of: joined).isEmpty ? "/" + joined : joined // a Windows file keeps its drive (C:/…)
+        if let scope, !scope.reads(path) { return nil }
+        return path
     }
 }

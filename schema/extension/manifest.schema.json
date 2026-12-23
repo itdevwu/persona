@@ -419,12 +419,13 @@
       "required": ["keys"]
     },
     "StoragePermission": {
-      "description": "Default-deny installation-scoped business data, separate from credentials. Only declared logical keys or literal prefixes ending in *; no filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags.",
+      "description": "Default-deny installation-scoped business data, separate from credentials. Declare exact structured record collections and, separately, logical KV keys or literal prefixes ending in *. No filesystem, SQL, hub or network access. CAS and transactions use existing RPC limits and host quotas. Queue and blob methods additionally require their flags; records never imply KV access.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "keys": {"type": "array", "maxItems": 128, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
         "patterns": {"type": "array", "maxItems": 32, "items": {"type": "string", "minLength": 2, "maxLength": 128}},
+        "records": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z][a-z0-9._-]*$"}},
         "queues": {"type": "boolean"},
         "blobs": {"type": "boolean"}
       }
@@ -1710,6 +1711,9 @@
         "connector": {"type": "string"},
         "bind": {"type": "string", "enum": ["qr", "code", "fields"]},
         "description": {"type": "string"},
+        "owner_reply": {"type": "boolean", "description": "This channel posts the turn's final answer back into the source conversation as the owner themselves, so the prompt addresses the chat directly and avoids duplicate sends."},
+        "default_purpose": {"type": "string", "enum": ["lark.agent", "assistant"], "description": "Optional model-configuration purpose for newly opened non-main conversations on this channel."},
+        "send_tools": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 64}, "description": "Connector send tool names belonging to this channel's chat app that the assistant must not call again for the same conversation when owner_reply is true."},
         "capabilities": {"$ref": "#/$defs/ChannelCapabilities"}
       },
       "required": ["id", "name", "kind", "capabilities"]
@@ -1742,7 +1746,7 @@
       "required": ["id", "subscribe"]
     },
     "ShortcutItem": {
-      "description": "An action of the extension the system runs (docs \"System placements\"): Shortcuts and Siri on iPhone, Mac and Apple Watch. The hub asks the extension shortcut.run with the values.",
+      "description": "An action of the extension the system runs (docs \"System placements\"): Shortcuts and Siri on iPhone, Mac and Apple Watch. The hub asks the extension shortcut.run with the values. `quick` opts this action into the scoped quick-action contract: calls must carry the typed `quick` request and an owner approval bound to this declaration; the legacy string `values` form is then refused.",
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -1750,10 +1754,29 @@
         "title": {"type": "string", "minLength": 1, "maxLength": 40},
         "description": {"type": "string", "maxLength": 200},
         "params": {"type": "array", "maxItems": 8, "items": {"$ref": "#/$defs/ShortcutParam"}},
-        "ui": {"type": "string", "description": "A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result."}
+        "ui": {"type": "string", "description": "A whole page of the same extension (nav_page or extension_page) the app opens to show more of the result."},
+        "quick": {"$ref": "#/$defs/QuickActionSpec"}
       },
       "required": ["id", "title"]
     },
+    "QuickActionSpec": {
+      "description": "The narrow declaration of one quick action. `audience=answer` allows approved answer devices and full devices; `full` allows full devices only. `sources` lists the entry surfaces that may run it. `min`/`max` bound an integer input and `max_text_bytes` bounds UTF-8 text; the extension still applies its own business validation. `requires_occurrence` demands a live, single-choice notification occurrence for notification-source calls.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "input_kind": {"$ref": "#/$defs/QuickInputKind"},
+        "audience": {"$ref": "#/$defs/QuickAudience"},
+        "sources": {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": true, "items": {"$ref": "#/$defs/QuickSource"}},
+        "min": {"type": "integer", "x-go-pointer": true, "description": "integer input only; inclusive."},
+        "max": {"type": "integer", "x-go-pointer": true, "description": "integer input only; inclusive."},
+        "max_text_bytes": {"type": "integer", "minimum": 1, "maximum": 8192, "description": "text input only; maximum UTF-8 bytes."},
+        "requires_occurrence": {"type": "boolean"}
+      },
+      "required": ["input_kind", "audience", "sources"]
+    },
+    "QuickInputKind": {"type": "string", "enum": ["none", "option", "integer", "text"]},
+    "QuickAudience": {"type": "string", "enum": ["full", "answer"]},
+    "QuickSource": {"type": "string", "enum": ["watch", "shortcut", "notification"]},
     "ShortcutParam": {
       "description": "A value the shortcut asks for; it reaches the extension as a string (a toggle's \"true\" / \"false\").",
       "type": "object",

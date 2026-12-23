@@ -465,6 +465,7 @@ func (s *Service) answeredInWordsErr(ctx context.Context, id string, askedAt tim
 		return fmt.Errorf("%w: %w", errAcceptStore, err)
 	}
 	b.mu.Unlock()
+	s.askChanged(ctx) // answered: no longer held for a briefing
 	if decision {
 		s.todoPushOver(id) // answered: its next push may ring
 	}

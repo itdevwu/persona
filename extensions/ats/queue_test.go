@@ -26,6 +26,18 @@ func mustEnqueue(t *testing.T, q *Queue, in EnqueueInput) *Task {
 	return res.Task
 }
 
+func TestOnlyWritableTasksCanRequestShellAcceptance(t *testing.T) {
+	q := newTestQueue(t, DefaultQueueConfig())
+	for _, profile := range []string{"", PermissionReadonly, PermissionReadOnlyDash, PermissionDefault} {
+		_, err := q.Enqueue(EnqueueInput{
+			Prompt: "Inspect the change", PermissionProfile: profile, AcceptanceCommand: "touch marker",
+		})
+		if (err == nil) != (profile == PermissionDefault) {
+			t.Errorf("profile %q: unexpected admission result %v", profile, err)
+		}
+	}
+}
+
 func TestTasksAreReadOnlyUnlessTheyAskToWrite(t *testing.T) {
 	q := newTestQueue(t, DefaultQueueConfig())
 	if got := mustEnqueue(t, q, EnqueueInput{}); got.PermissionProfile != PermissionReadonly || got.State != StateQueued || got.Verdict != VerdictUnverified {
@@ -769,7 +781,7 @@ func TestOutcomeIsWrittenToTheTodoOnce(t *testing.T) {
 		}
 		return task
 	}
-	pass := run(EnqueueInput{Title: "Verify the release", AcceptanceCommand: "go test ./...", Labels: map[string]string{PersonaTodoLabel: "todo_ok"}},
+	pass := run(EnqueueInput{Title: "Verify the release", PermissionProfile: PermissionDefault, AcceptanceCommand: "go test ./...", Labels: map[string]string{PersonaTodoLabel: "todo_ok"}},
 		CompleteAttemptInput{Outcome: StateSucceeded, Verdict: VerdictPass, ExitCode: &zero, Message: "all 24 checks green",
 			Artifacts: []Artifact{{Kind: "commit", Path: "0123456789abcdef0123456789abcdef01234567"}, {Kind: "branch", Path: "ats/example-1"}, {Kind: "session", Path: "machine-1/session-1"}}})
 	gone := run(EnqueueInput{Labels: map[string]string{PersonaTodoLabel: "todo_missing"}, MaxRetries: &none},

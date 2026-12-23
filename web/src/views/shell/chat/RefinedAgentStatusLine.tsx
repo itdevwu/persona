@@ -1,7 +1,7 @@
 // Refined one-line chat status bar (Settings › Labs: session-insights, #30151).
 // Loaded lazily from AgentStatusLine only when the browser-local lab toggle is on,
 // keeping session-insights and status-line preference code off the cold path when off.
-import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
+import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { t } from "../../../i18n";
 import { currentContextTokens } from "../../../lib/context-usage";
@@ -26,7 +26,8 @@ import { cx, EASE, Switch, useNow } from "../../../ui/atoms";
 import { Icon } from "../../../ui/icons";
 import { placeMenu, useEscapeClose, useModalFocus } from "../../../ui/overlay";
 import { gitPanelCwd, sessionQuota, useStatusControls, workingLocation, type AgentStatusLineProps } from "./AgentStatusLine";
-import { meterVariant } from "../../chat/composer-layout/resolve";
+import { ComposerBottomActionSlot } from "./composer-layout/host";
+import { COMPOSER_VOICE_CALL, meterVariant } from "../../chat/composer-layout/resolve";
 import {
   COMPOSER_STATUS_QUOTA,
   COMPOSER_STATUS_SOURCE,
@@ -37,6 +38,7 @@ import { ContextMeter, hasSessionTokenUsage } from "../../chat/ContextMeter";
 const EMPTY_ITEMS: readonly Item[] = [];
 const MENU_WIDTH = 272;
 const MENU_MAX_HEIGHT = "min(70vh, 360px)";
+const STATUS_LINE_CLASS = "@container/agent-status min-w-0 px-2 pt-0.5 [@media(pointer:coarse)]:[clip-path:inset(0_-100vw_-100vh)]";
 
 interface RuntimeDisplay {
   label: string;
@@ -258,9 +260,14 @@ export function RefinedAgentStatusLine({
   onCompact,
   compactBlocked,
   onJumpToItem,
+  hasAction,
 }: AgentStatusLineProps) {
   const isAssistant = Boolean(assistant || session.assistant);
   const { entries, variants, wants } = useStatusControls();
+  const setBottomActionEl = useContext(ComposerBottomActionSlot)?.[1];
+  const voiceAction = wants(COMPOSER_VOICE_CALL) && hasAction && setBottomActionEl ? (
+    <span ref={setBottomActionEl} className="inline-flex items-center" />
+  ) : null;
   const placeVariant = variants[COMPOSER_STATUS_WORKSPACE];
   const percentOnly = variants[COMPOSER_STATUS_QUOTA] === "percent";
   const model = wants("core/composer.model") && trailing;
@@ -294,9 +301,10 @@ export function RefinedAgentStatusLine({
   const speedSource = streamRate !== null ? "stream" : turnRate ? "turn" : null;
   const hasSpeedData = Boolean(speedSource && formattedSpeed);
 
-  const externalTrigger = Boolean(session.botmux_external_trigger);
+  const botmuxNote = Boolean(session.botmux_external_trigger);
+  // A bottom-bar voice action also needs the line mounted when there is no other status surface.
+  const externalTrigger = botmuxNote || voiceAction !== null;
   const hasBaseSurface = Boolean(place || showContextInline || hasSpeedData || runtime || quotaAllowed || model || permission);
-
   const applicableItems = useMemo(() => {
     if (!hasBaseSurface) return [] as StatusLineItemId[];
     return prefs.order.filter((id) => {
@@ -441,7 +449,7 @@ export function RefinedAgentStatusLine({
   // the DOM, take its toolbar's taps (#34781). Clip hit-testing and painting at this line's own top edge only; the
   // touch areas still reach down and sideways, and pt-0.5 keeps room for the focus rings.
   return (
-    <div data-composer-usage data-refined-status-line className="@container/agent-status min-w-0 px-2 pt-0.5 [@media(pointer:coarse)]:[clip-path:inset(0_-100vw_-100vh)]">
+    <div data-composer-usage data-refined-status-line className={STATUS_LINE_CLASS}>
       {hasBaseSurface ? (
         <div className="flex min-w-0 items-center gap-1.5 @min-[30rem]/agent-status:gap-2">
           <div className="scrollbar-none -mx-1.5 -my-1 flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto overflow-y-hidden px-1.5 py-1 @min-[30rem]/agent-status:gap-2 [@media(pointer:coarse)]:-my-4 [@media(pointer:coarse)]:py-4">
@@ -458,6 +466,7 @@ export function RefinedAgentStatusLine({
               </span>
             )}
           </div>
+          {voiceAction}
           <button
             ref={menuBtnRef}
             type="button"
@@ -487,7 +496,8 @@ export function RefinedAgentStatusLine({
           )}
         </div>
       ) : null}
-      {externalTrigger && (
+      {!hasBaseSurface && voiceAction}
+      {botmuxNote && (
         <div role="status" data-testid="botmux-external-trigger-note" className="truncate pt-0.5 text-submeta text-ink-3">
           {t(session.botmux_external_trigger_reason === "owner_unset" ? "chat-botmux.owner_unset_notice" : "chat-botmux.external_trigger_notice")}
         </div>

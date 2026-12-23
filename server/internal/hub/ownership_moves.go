@@ -242,11 +242,14 @@ func (h *Hub) machineHandedOver(mid, to string) {
 	defer h.pinsChanged()
 	defer h.deletedSessionsChanged()
 	if m := h.localMachine(mid); m != nil {
+		why := i18n.Localize(errAssistantOffline, h.userLang())
 		m.mu.Lock()
 		m.owner = to
+		mux := m.offlineLocked(why)
 		m.mu.Unlock()
-		why := i18n.Localize(errAssistantOffline, h.userLang())
-		h.offlineLocal(m, why)
+		if mux != nil {
+			mux.CloseAll()
+		}
 		h.connectionEnded(m, why)
 		h.broadcastMachines()
 		h.sessionsChanged(m)

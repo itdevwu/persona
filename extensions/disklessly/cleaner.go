@@ -110,60 +110,66 @@ func BuildCleanPlan(m *Machine, scan *Scan, categories []string, itemIDs []strin
 	}, nil
 }
 
-var forbiddenExactPaths = map[string]bool{
-	"": true, "/": true, "/bin": true, "/boot": true, "/dev": true, "/etc": true,
-	"/home": true, "/lib": true, "/lib64": true, "/opt": true, "/proc": true,
-	"/root": true, "/run": true, "/sbin": true, "/srv": true, "/sys": true,
-	"/usr": true, "/var": true, "/System": true, "/Applications": true,
-	"/Library": true, "/Users": true, "/System/Volumes/Data": true,
+var cachePaths = map[string]string{
+	"cache-gobuild":        ".cache/go-build",
+	"cache-gomod":          "go/pkg/mod",
+	"cache-npm":            ".npm",
+	"cache-pnpm":           ".local/share/pnpm/store",
+	"cache-pnpm-cache":     ".cache/pnpm",
+	"cache-yarn":           ".cache/yarn",
+	"cache-pip":            ".cache/pip",
+	"cache-uv":             ".cache/uv",
+	"cache-cargo-registry": ".cargo/registry",
+	"cache-cargo-git":      ".cargo/git",
+	"cache-xcode-derived":  "Library/Developer/Xcode/DerivedData",
+	"cache-swiftpm":        ".cache/org.swift.swiftpm",
+	"cache-clang":          ".cache/clang",
+	"cache-gradle":         ".gradle/caches",
+	"cache-playwright":     ".cache/ms-playwright",
 }
 
-// CheckSafeCleanTarget enforces the safety redlines before any clean or session archive runs:
-// - Never touch running containers (only dangling images & unused buildx cache are permitted for docker://).
-// - Never touch credentials (~/.ssh, ~/.gnupg, ~/.aws, ~/.persona, ~/.config/gh, Keychain).
-// - Never touch root/system directories or top-level user home directories.
+func cachePath(item ScanItem) string {
+	if item.ID == "cache-gobuild" && strings.HasSuffix(item.Path, "/Library/Caches/go-build") {
+		return "Library/Caches/go-build"
+	}
+	return cachePaths[item.ID]
+}
+
+// CheckSafeCleanTarget binds each action to the exact path the probe can report.
+// The machine independently verifies the physical cache directory at execution.
 func CheckSafeCleanTarget(item ScanItem, remoteHome string) error {
-	p := strings.TrimSpace(item.Path)
-	if p == "" {
-		return errors.New("清理路径不能为空")
-	}
-	if strings.HasPrefix(p, "docker://") {
-		if p == "docker://dangling-images" || p == "docker://build-cache" {
-			return nil
+	var want string
+	switch item.ID {
+	case "docker-dangling":
+		want = "docker://dangling-images"
+	case "docker-buildx":
+		want = "docker://build-cache"
+	case "journalctl-vacuum":
+		want = "/var/log/journal"
+	case "logs-rotated":
+		want = "/var/log"
+	case "tmp-stale":
+		want = "/tmp"
+	default:
+		if !validPath(remoteHome) {
+			return errors.New("清理前请重新检查这台电脑的主目录")
 		}
-		return fmt.Errorf("安全红线拦截：禁止直接清理容器或非悬空镜像 (%s)", p)
-	}
-	if !strings.HasPrefix(p, "/") {
-		return fmt.Errorf("安全红线拦截：路径必须为绝对路径 (%s)", p)
-	}
-	for _, seg := range strings.Split(p, "/") {
-		if seg == ".." || seg == "." {
-			return fmt.Errorf("安全红线拦截：路径包含非法相对跳转 (%s)", p)
-		}
-	}
-	clean := path.Clean(p)
-	if forbiddenExactPaths[clean] {
-		return fmt.Errorf("安全红线拦截：禁止清理系统根目录 (%s)", clean)
-	}
-	for _, prefix := range []string{"/proc/", "/sys/", "/dev/", "/boot/", "/etc/", "/usr/", "/bin/", "/sbin/", "/lib/", "/lib64/"} {
-		if strings.HasPrefix(clean, prefix) {
-			return fmt.Errorf("安全红线拦截：禁止触碰系统关键目录 (%s)", clean)
-		}
-	}
-	parts := strings.Split(strings.TrimPrefix(clean, "/"), "/")
-	if len(parts) == 2 && (parts[0] == "home" || parts[0] == "Users") {
-		return fmt.Errorf("安全红线拦截：禁止直接清理用户主目录 (%s)", clean)
-	}
-	if remoteHome != "" {
-		ch := path.Clean(remoteHome)
-		if clean == ch || strings.HasPrefix(ch, clean+"/") {
-			return fmt.Errorf("安全红线拦截：禁止清理用户主目录或其上级目录 (%s)", clean)
+		switch item.ID {
+		case "sessions-cold-claude":
+			want = remoteHome + "/.claude/projects"
+		case "sessions-cold-codex":
+			want = remoteHome + "/.codex/sessions"
+		default:
+			if rel := cachePath(item); rel != "" {
+				if item.CacheID == "" {
+					return errors.New("清理前请重新检查这台电脑的缓存目录")
+				}
+				want = remoteHome + "/" + rel
+			}
 		}
 	}
-	for _, secretMarker := range []string{"/.ssh", "/.gnupg", "/.aws", "/.persona", "/.disklessly/bin", "/.disklessly/keys"} {
-		if strings.HasSuffix(clean, secretMarker) || strings.Contains(clean, secretMarker+"/") {
-			return fmt.Errorf("安全红线拦截：禁止触碰凭据与密钥目录 (%s)", clean)
-		}
+	if want == "" || item.Path != want {
+		return fmt.Errorf("安全红线拦截：清理路径与检查项目不符 (%s)", item.Path)
 	}
 	return nil
 }
@@ -172,22 +178,22 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// guardedChildDeleteScript deletes children of $P unless a live process maps or executes a file under it.
-// Matches Disklessly #54 RemoteCleanCommand.guardedChildDelete.
-const guardedChildDeleteScript = `if [ -d "$P" ]; then
-  S=""; [ -w "$P" ] || S="sudo -n"
-  busy=$( { sudo -n sh -c 'ls -l /proc/[0-9]*/exe; cat /proc/[0-9]*/maps' || sh -c 'ls -l /proc/[0-9]*/exe; cat /proc/[0-9]*/maps'; } 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if (substr($i, 1, 1) == "/") print $i }' | sort -u )
-  for c in "$P"/* "$P"/.[!.]* "$P"/..?*; do
-    [ -e "$c" ] || [ -L "$c" ] || continue
-    r=$(readlink -f "$c" 2>/dev/null || printf '%s' "$c")
-    if printf '%s\n' "$busy" | awk -v r="$r" 'index($0, r "/") == 1 || $0 == r { f = 1 } END { exit !f }'; then
-      printf '@@BUSY %s\n' "$c"
-      continue
-    fi
-    $S chmod -R u+w "$c" 2>/dev/null || true
-    $S rm -rf "$c" 2>/dev/null || true
-  done
-fi`
+// Only operate relative to the verified directory, including when it is renamed.
+const guardedChildDeleteScript = cacheDirectoryScript + `
+[ -n "$REL" ] && [ "$P" = "$HOME/$REL" ] && enter_cache "$P" && [ "$cache_id" = "$SCANNED" ] || exit 1
+busy=$( { ls -l /proc/[0-9]*/exe; cat /proc/[0-9]*/maps; } 2>/dev/null | awk '{ for (i = 1; i <= NF; i++) if (substr($i, 1, 1) == "/") print $i }' | sort -u )
+for c in ./* ./.[!.]* ./..?*; do
+  [ -e "$c" ] || [ -L "$c" ] || continue
+  r="$PWD/${c#./}"
+  if printf '%s\n' "$busy" | awk -v r="$r" 'index($0, r "/") == 1 || $0 == r { f = 1 } END { exit !f }'; then
+    printf '@@BUSY %s\n' "$r"
+    continue
+  fi
+  if [ "$REL" = go/pkg/mod ] && [ -d "$c" ] && [ ! -L "$c" ]; then
+    (cd -P "$c" && [ "$PWD" = "$r" ] && chmod -R u+w .) || exit 1
+  fi
+  rm -rf "$c" || exit 1
+done`
 
 func toolchainGuardPattern(id string) string {
 	switch id {
@@ -217,23 +223,26 @@ func BuildItemCleanScript(item ScanItem, sessionExcludes []string) string {
 	var body string
 	switch item.ID {
 	case "journalctl-vacuum":
-		body = "sudo -n journalctl --vacuum-time=7d 2>/dev/null || journalctl --vacuum-time=7d 2>/dev/null || true"
+		body = "journalctl --vacuum-time=7d"
 	case "logs-rotated":
-		findCmd := `find /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -delete`
-		body = "sudo -n " + findCmd + " 2>/dev/null || " + findCmd + " 2>/dev/null || true"
+		body = `cd -P /var/log || exit 1
+case "$PWD" in /var/log|/private/var/log) ;; *) exit 1 ;; esac
+find . -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -delete`
 	case "tmp-stale":
-		body = `find /tmp -mindepth 1 -maxdepth 1 \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec rm -rf {} + 2>/dev/null || true`
+		body = `cd -P /tmp || exit 1
+case "$PWD" in /tmp|/private/tmp) ;; *) exit 1 ;; esac
+find . -mindepth 1 -maxdepth 1 -user "$(id -u)" \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec rm -rf {} +`
 	case "docker-dangling":
-		body = "docker image prune -f 2>/dev/null || true"
+		body = "docker image prune -f"
 	case "docker-buildx":
-		body = "docker builder prune -af 2>/dev/null || true"
+		body = "docker builder prune -af"
 	case "sessions-cold-claude", "sessions-cold-codex":
 		// Only the disklessly CLI archives sessions: it uploads first and deletes a transcript
 		// only after the upload is committed. There is deliberately no local fallback.
 		body = buildSessionArchiveScript(sessionExcludes)
 	default:
 		qPath := shellQuote(item.Path)
-		core := "P=" + qPath + "\n" + guardedChildDeleteScript
+		core := "P=" + qPath + "\nREL=" + shellQuote(cachePath(item)) + "\nSCANNED=" + shellQuote(item.CacheID) + "\n" + guardedChildDeleteScript
 		if guard := toolchainGuardPattern(item.ID); guard != "" {
 			body = fmt.Sprintf("if %s >/dev/null 2>&1; then printf '@@BUSY %%s\\n' %s; else\n%s\nfi", guard, qPath, core)
 		} else {
@@ -252,9 +261,9 @@ func BuildItemCleanScript(item ScanItem, sessionExcludes []string) string {
 	return fmt.Sprintf(`export LC_ALL=C
 __dkl_avail() {
   if [ -d "/System/Volumes/Data" ]; then
-    df -kP /System/Volumes/Data 2>/dev/null | awk 'NR==2 { print $4 * 1024 }'
+    df -kP /System/Volumes/Data 2>/dev/null | awk 'NR==2 { printf "%%.0f\n", $4 * 1024 }'
   else
-    df -B1 "$1" 2>/dev/null | awk 'NR==2 { print $4 }' || df -kP "$1" 2>/dev/null | awk 'NR==2 { print $4 * 1024 }'
+    df -kP "$1" 2>/dev/null | awk 'NR==2 { printf "%%.0f\n", $4 * 1024 }'
   fi
 }
 __dkl_fs=%s
@@ -266,8 +275,8 @@ __dkl_b=$(__dkl_avail "$__dkl_fs")
 __dkl_rc=$?
 __dkl_a=$(__dkl_avail "$__dkl_fs")
 echo "@@RC $__dkl_rc"
-echo "@@BEFORE_B ${__dkl_b:-0}"
-echo "@@AFTER_B ${__dkl_a:-0}"
+echo "@@BEFORE_B $__dkl_b"
+echo "@@AFTER_B $__dkl_a"
 `, shellQuote(dfTarget), body)
 }
 
@@ -275,29 +284,31 @@ type cleanScriptOutcome struct {
 	beforeBytes uint64
 	afterBytes  uint64
 	freedBytes  uint64
-	hasDF       bool
 	busy        []string
 	exitCode    int
 }
 
 func parseCleanScriptOutput(out string) cleanScriptOutcome {
-	var res cleanScriptOutcome
+	res := cleanScriptOutcome{exitCode: -1}
+	var beforeOK, afterOK bool
 	for _, raw := range strings.Split(out, "\n") {
 		line := strings.TrimSpace(raw)
 		switch {
 		case strings.HasPrefix(line, "@@RC "):
-			res.exitCode, _ = strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "@@RC ")))
+			if code, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "@@RC "))); err == nil {
+				res.exitCode = code
+			}
 		case strings.HasPrefix(line, "@@BEFORE_B "):
 			v, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(line, "@@BEFORE_B ")), 10, 64)
-			if err == nil && v > 0 {
+			if err == nil {
 				res.beforeBytes = v
-				res.hasDF = true
+				beforeOK = true
 			}
 		case strings.HasPrefix(line, "@@AFTER_B "):
 			v, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(line, "@@AFTER_B ")), 10, 64)
-			if err == nil && v > 0 {
+			if err == nil {
 				res.afterBytes = v
-				res.hasDF = true
+				afterOK = true
 			}
 		case strings.HasPrefix(line, "@@BUSY "):
 			if p := strings.TrimSpace(strings.TrimPrefix(line, "@@BUSY ")); p != "" {
@@ -305,7 +316,7 @@ func parseCleanScriptOutput(out string) cleanScriptOutcome {
 			}
 		}
 	}
-	if res.hasDF && res.afterBytes > res.beforeBytes {
+	if beforeOK && afterOK && res.afterBytes > res.beforeBytes {
 		res.freedBytes = res.afterBytes - res.beforeBytes
 	}
 	return res
@@ -402,17 +413,20 @@ func ExecuteClean(
 			return plan, nil, err
 		}
 		outcome := parseCleanScriptOutput(out)
-		freed := outcome.freedBytes
-		if len(outcome.busy) == 0 && freed == 0 {
-			// When df resolution or mock script didn't report a delta, fall back to scanned size.
-			freed = it.Bytes
+		if outcome.exitCode != 0 {
+			err := fmt.Errorf("%s 清理失败（%d），请重新检查后再试", it.Title, outcome.exitCode)
+			res.Error = err.Error()
+			firstErr = cmp.Or(firstErr, err)
+			failed++
+			itemResults = append(itemResults, res)
+			continue
 		}
 		if len(outcome.busy) > 0 {
 			res.Note = fmt.Sprintf("跳过 %d 个正在用的", len(outcome.busy))
 		}
-		res.FreedBytes = freed
+		res.FreedBytes = outcome.freedBytes
 		res.SkippedInUse = outcome.busy
-		totalFreed += freed
+		totalFreed += res.FreedBytes
 		itemResults = append(itemResults, res)
 	}
 	if sessionRun != nil && sessionRun.err() == nil {
@@ -437,28 +451,10 @@ func ExecuteClean(
 		return plan, nil, firstErr
 	}
 
-	// Re-scan machine to get post-clean df watermark; if re-scan is mocked or unchanged, compute synthetic delta.
-	afterAvail := beforeAvail + totalFreed
-	if postScan, err := ScanMachine(ctx, runner, st, m, now); err == nil && postScan != nil {
-		if postScan.Mount.AvailableBytes > beforeAvail {
-			afterAvail = postScan.Mount.AvailableBytes
-			totalFreed = afterAvail - beforeAvail
-		} else {
-			// Update cached scan mount and remove cleaned items when running against a static probe fixture.
-			cleanedIDs := map[string]bool{}
-			for _, res := range itemResults {
-				if len(res.SkippedInUse) == 0 && res.Error == "" {
-					cleanedIDs[res.ID] = true
-				}
-			}
-			postScan.Mount.AvailableBytes = min(postScan.Mount.TotalBytes, beforeAvail+totalFreed)
-			if postScan.Mount.TotalBytes >= postScan.Mount.AvailableBytes {
-				postScan.Mount.UsedBytes = postScan.Mount.TotalBytes - postScan.Mount.AvailableBytes
-			}
-			postScan.Items = slices.DeleteFunc(postScan.Items, func(x ScanItem) bool { return cleanedIDs[x.ID] })
-			recomputeScanTotals(postScan, cleanedIDs)
-			afterAvail = postScan.Mount.AvailableBytes
-		}
+	// Keep the new scan intact even when space usage did not decrease.
+	afterAvail := beforeAvail
+	if postScan, err := ScanMachine(ctx, runner, st, m, now); err == nil {
+		afterAvail = postScan.Mount.AvailableBytes
 	}
 
 	recID := fmt.Sprintf("clean-%s-%d", m.ID, now.UnixNano()/1e6)
@@ -498,43 +494,4 @@ func ExecuteClean(
 	}
 	plan.DryRun = false
 	return plan, rec, nil
-}
-
-// recomputeScanTotals refreshes a scan's totals after the items in cleaned were cleaned.
-func recomputeScanTotals(sc *Scan, cleaned map[string]bool) {
-	var reclaim, safe, rev uint64
-	for _, it := range sc.Items {
-		if it.InUse {
-			continue
-		}
-		reclaim += it.Bytes
-		if it.Category == CatColdAgentSession {
-			continue
-		}
-		if it.Safety == SafetySafe {
-			safe += it.Bytes
-		} else {
-			rev += it.Bytes
-		}
-	}
-	sc.ReclaimableBytes = reclaim
-	sc.SafeBytes = safe
-	sc.ReviewBytes = rev
-	var coldCount int
-	var coldBytes uint64
-	for i := range sc.Sessions.Tools {
-		tl := &sc.Sessions.Tools[i]
-		// Only a session item archived in this run moves its cold sessions to archived; cold
-		// sessions without an item (no CLI, backend unreachable) stay where they are.
-		if cleaned["sessions-cold-"+tl.Tool] && tl.ColdCount > 0 {
-			tl.ArchivedCount += tl.ColdCount
-			tl.ArchivedBytes += tl.ColdBytes
-			tl.ColdCount = 0
-			tl.ColdBytes = 0
-		}
-		coldCount += tl.ColdCount
-		coldBytes += tl.ColdBytes
-	}
-	sc.Sessions.ColdCount = coldCount
-	sc.Sessions.ColdBytes = coldBytes
 }

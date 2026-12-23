@@ -18,6 +18,22 @@ struct StateCacheTests {
         #expect(StateCache.load(name, as: [String].self, in: folder) == ["current"])
     }
 
+    @Test func savesAndRemovalsReachTheDiskInOrder() async {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        for round in 1...20 {
+            StateCache.save("cache", Array(repeating: 0, count: 20_000), in: folder) // slow to write, so easily overtaken
+            StateCache.save("cache", [round], in: folder)
+            await CacheWrites.drain()
+            #expect(StateCache.load("cache", as: [Int].self, in: folder) == [round])
+
+            StateCache.save("cache", Array(repeating: 0, count: 20_000), in: folder)
+            StateCache.remove("cache", in: folder)
+            await CacheWrites.drain()
+            #expect(StateCache.load("cache", as: [Int].self, in: folder) == nil)
+        }
+    }
+
     @Test func orderedSavesKeepTheLatestValueAndSkipIdenticalJSON() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

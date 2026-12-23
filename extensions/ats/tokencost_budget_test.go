@@ -31,7 +31,7 @@ var tokenBudgets = map[string]struct{ Bytes, Tokens int }{
 	// HTTP API answers.
 	"list.todo":        {982, 269},
 	"list.all":         {5018, 1432},
-	"list.full":        {9439, 2537},
+	"list.full":        {8955, 2416},
 	"list.page2":       {1637, 467},
 	"task.get":         {1617, 498},
 	"task.full":        {3353, 1080},

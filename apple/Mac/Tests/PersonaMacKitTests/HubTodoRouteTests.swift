@@ -248,6 +248,20 @@ final class HubTodoRouteTests: XCTestCase {
         }
     }
 
+    func testPipelineListContractsGateRetriesTheLegacyListOnce() async throws {
+        let (client, transport) = client(modern, [
+            (409, #"{"code":"tasks_contracts_unavailable","error":"unavailable"}"#),
+            (200, #"{"todos":[{"id":"p1","origin":"main-1"}]}"#),
+        ])
+        let data = try await client.get("/api/v1/tasks?include=owner_rows")
+        let tasks = try object(data)
+        XCTAssertEqual((tasks["tasks"] as? [[String: Any]])?.first?["id"] as? String, "p1")
+        XCTAssertNil(tasks["todos"])
+        XCTAssertEqual(transport.requests.map { $0.url?.path }, ["/api/v1/tasks", "/api/v1/todos"])
+        XCTAssertEqual(transport.requests[0].url?.query, "include=owner_rows")
+        XCTAssertNil(transport.requests[1].url?.query)
+    }
+
     func testModuleOffReturnsEmptyListAndRefusesEveryWriteWithoutLegacyCall() async throws {
         let (client, transport) = client(modulesOnly, [])
         let list = try object(try await client.get("/api/v1/modules/personal-todos/items"))

@@ -24,6 +24,9 @@ export interface HealthRelayEnvironment {
   scope: () => string;
   deviceLocked: () => Promise<boolean>;
   online?: () => boolean;
+  capable?: () => boolean;
+  initialize?: (context: common.Context) => Promise<boolean>;
+  now?: () => number;
 }
 
 interface HealthTypeBinding {
@@ -55,7 +58,7 @@ interface NormalizedSample {
   endIso: string;
 }
 
-interface HealthTools {
+export interface HealthTools {
   queryHealthAccessMap(context: common.Context, entries: HealthCatalogEntry[]): Promise<Map<string, string>>;
   readLiveHealthSamplesForEntry(
     context: common.Context,
@@ -210,10 +213,12 @@ function unavailable(message: string): DeviceRelayError {
 
 export class HealthRelayNativeSource implements HealthRelayDataSource {
   private readonly environment: HealthRelayEnvironment;
+  private readonly toolsLoader: () => Promise<HealthTools>;
   private everGranted: boolean = false;
 
-  constructor(environment: HealthRelayEnvironment) {
+  constructor(environment: HealthRelayEnvironment, toolsLoader?: () => Promise<HealthTools>) {
     this.environment = environment;
+    this.toolsLoader = toolsLoader || loadHealthTools;
   }
 
   resetAccount(): void {
@@ -222,13 +227,13 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
 
   async capabilities(): Promise<HealthRelayCapabilities> {
     const context = this.environment.context();
-    if (!context || !nativeHealthSync.isCapable()) {
+    if (!context || !this.capable()) {
       return { permission: 'unknown', availability: 'unavailable', types: this.typeRows(new Map<string, string>()) };
     }
     const entries = this.entries(ALL_BINDINGS);
     let access: Map<string, string>;
     try {
-      const tools = await loadHealthTools();
+      const tools = await this.toolsLoader();
       access = await tools.queryHealthAccessMap(context, entries);
     } catch (_) {
       return { permission: 'unknown', availability: 'unavailable', types: this.typeRows(new Map<string, string>()) };
@@ -260,7 +265,7 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
   async read(query: HealthRelayQuery, isCancelled?: () => boolean): Promise<HealthRelayNativePage> {
     if (isCancelled && isCancelled()) throw relayError('cancelled', 'relay call cancelled');
     const context = this.environment.context();
-    if (!context || !nativeHealthSync.isCapable()) {
+    if (!context || !this.capable()) {
       throw unavailable('Health Service Kit is unavailable on this phone');
     }
     if (this.environment.online && !this.environment.online()) {
@@ -274,7 +279,7 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
     const entries = this.entries(requested);
     let tools: HealthTools;
     try {
-      tools = await loadHealthTools();
+      tools = await this.toolsLoader();
     } catch (_) {
       throw unavailable('Health native reader is unavailable');
     }
@@ -300,7 +305,7 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
       throw this.permissionError(this.everGranted);
     }
 
-    const snapshotAtMs = Date.now();
+    const snapshotAtMs = this.now();
     const rows: HealthRelayRow[] = [];
     for (const binding of granted) {
       if (isCancelled && isCancelled()) throw relayError('cancelled', 'relay call cancelled');
@@ -327,7 +332,9 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
             if (query.op === 'changes') {
               rows.push({
                 id: sample.id,
-                endMs: snapshotAtMs,
+                // Stable record position: using snapshotAtMs here advances every page reread and
+                // can repeat the same bounded page forever. changed_at remains the read time.
+                endMs: sample.endMs,
                 source: sample.source,
                 value: {
                   op: 'upsert',
@@ -401,8 +408,22 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
   ): Promise<healthStore.ExerciseSequence[]> {
     // The existing helper chunks long windows and performs the same initialization as the
     // foreground workout tools. Keep the requested [start, end) window authoritative.
-    await nativeHealthSync.ensureInitialized(context);
+    await this.initialize(context);
     return await tools.readChunkedWorkouts(query.startMs, query.endMs, null, false);
+  }
+
+  private capable(): boolean {
+    return this.environment.capable ? this.environment.capable() : nativeHealthSync.isCapable();
+  }
+
+  private now(): number {
+    return this.environment.now ? this.environment.now() : Date.now();
+  }
+
+  private async initialize(context: common.Context): Promise<boolean> {
+    return this.environment.initialize
+      ? await this.environment.initialize(context)
+      : await nativeHealthSync.ensureInitialized(context);
   }
 
   private appendWorkoutRows(
@@ -416,8 +437,10 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
     if (query.op === 'summaries') {
       let seconds = 0;
       for (const seq of sequences) {
+        // ExerciseSequence.duration is milliseconds; workoutRow converts it to seconds for the
+        // report, so the aggregate must do the same before converting to protocol minutes.
         seconds += typeof seq.duration === 'number' && seq.duration > 0
-          ? seq.duration : Math.max(0, seq.endTime - seq.startTime) / 1000;
+          ? seq.duration / 1000 : Math.max(0, seq.endTime - seq.startTime) / 1000;
       }
       const sample: NormalizedSample = {
         id: 'workout-total', endMs: query.endMs, source: '', value: seconds / 60,
@@ -471,7 +494,7 @@ export class HealthRelayNativeSource implements HealthRelayDataSource {
         if (query.op === 'changes') {
           rows.push({
             id: id,
-            endMs: snapshotAtMs,
+            endMs: seq.endTime || seq.startTime,
             source: source,
             value: { op: 'upsert', record: record, changed_at: new Date(snapshotAtMs).toISOString() }
           });
@@ -530,15 +553,19 @@ export class HealthRelaySnapshotCache implements HealthRelayCache {
     this.knownKeys.delete(typeName);
   }
 
-  async clearAccount(accountKey?: string): Promise<void> {
-    const backing = this.environment.backing();
+  async clearAccount(accountKey?: string, retiredBacking?: Object): Promise<void> {
+    const backing = retiredBacking
+      ? retiredBacking as HealthSnapshotBacking
+      : this.environment.backing();
     if (!backing) {
       this.knownKeys.clear();
       return;
     }
     const scope = accountKey || this.environment.scope();
     for (const typeName of Array.from(this.knownKeys)) {
-      await nativeHealthSync.removeWatchedSampleSnapshot(backing, typeName, scope);
+      // The captured backing belongs to the retiring account. Its cleanup method bypasses the
+      // already-false live-scope check while retaining exact key and epoch validation.
+      await nativeHealthSync.removeWatchedSampleSnapshot(backing, typeName, scope, true);
     }
     this.knownKeys.clear();
   }

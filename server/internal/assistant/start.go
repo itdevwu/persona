@@ -2172,55 +2172,15 @@ func (s *Service) resolveSendModel(ctx context.Context, machine, sid string, p m
 	purpose := s.conversationModelPurpose(ctx, machine, sid)
 	def := s.models().DefaultOf(purpose)
 	if l == "" {
-		c, known := s.session(ctx, machine, sid)
-		if known && c.SourceKind == proto.SourceRuntime {
-			// Preserve existing runtime inheritance unless the main chat has its
-			// own binding, or its inherited binding already targets this runtime
-			// launcher with a configured model or effort.
-			if p["is_main"] != true || handedOff {
-				return nil
+		row, known := s.session(ctx, machine, sid)
+		if known {
+			if followsSetting && s.isConfirmedVisitor(ctx, machine, sid) && s.models().DefaultChangesLauncher(ctx, def, row.Launcher) {
+				followsSetting = false
 			}
-			record, err := s.models().ModelRecord(ctx, models.PurposeMain)
-			if err != nil {
+			var inherited bool
+			l, inherited, err = s.models().InheritSendModel(ctx, machine, def, row, p, followsSetting, handedOff)
+			if err != nil || inherited {
 				return err
-			}
-			if record.Binding == (ModelBinding{}) {
-				resolved, err := s.models().ResolveModel(ctx, models.PurposeMain)
-				if err != nil {
-					return err
-				}
-				if c.Launcher == "" || resolved.Provider != models.LauncherProvider(c.Launcher) || (resolved.Model == "" && resolved.Effort == "") {
-					return nil
-				}
-			}
-		}
-		// Following a default that would leave the managed profile the session runs in keeps its connection instead.
-		followsSetting = followsSetting && !(known && s.models().DefaultLeavesProfile(ctx, machine, def, c.Launcher))
-		if followsSetting && known && s.isConfirmedVisitor(ctx, machine, sid) && s.models().DefaultChangesLauncher(ctx, def, c.Launcher) {
-			followsSetting = false
-		}
-		if known && !followsSetting {
-			l = c.Launcher // no launcher picked: the one this conversation runs
-			if l != "" {
-				p["launcher"] = l
-			} else if handedOff {
-				return nil
-			}
-			// And the model it runs, so no pick keeps it; one that is no model id (Claude's "<synthetic>") is not.
-			if _, asked := p["model"]; !asked {
-				model := c.Model // older nodes only report the transcript name
-				if c.RequestedModel != nil {
-					model = *c.RequestedModel
-				}
-				if proto.ValidModelID(model) {
-					p["model"] = model
-				}
-			}
-			// And the effort it runs, so follow-up turns do not silently clear it to "".
-			if e, _ := p["effort"].(string); strings.TrimSpace(e) == "" {
-				if effort := strings.TrimSpace(c.Effort); effort != "" {
-					p["effort"] = effort
-				}
 			}
 		}
 	}

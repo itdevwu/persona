@@ -32,6 +32,9 @@ func sotaCatalog(ctx context.Context, snapshot toolSnapshot, scene toolfold.Scen
 	for _, tool := range catalog.meta {
 		catalog.reserved += definitionSize(tool)
 	}
+	if snapshot.CodeMode {
+		catalog.reserved += definitionSize(codeExecToolDef())
+	}
 	hints := make(map[string]assistantwire.SOTALoadingHint, len(loading))
 	for _, hint := range loading {
 		hints[hint.Name] = hint
@@ -90,6 +93,10 @@ func (s toolSnapshot) withPromotion(clientBytes int, requested []string, startup
 	})
 	if plan.HasMeta() {
 		s.Tools = append(s.Tools, s.SOTA.meta...)
+	}
+	if s.CodeMode {
+		s.Tools = append(s.Tools, codeExecToolDef())
+		folded = append(folded, codeExecEntry())
 	}
 	// The compatibility envelope remains valid for promoted entries, as a peer
 	// might receive search results but never issue a fresh tools/list.

@@ -29,7 +29,7 @@
     "type": "object",
     "required": ["workspace_slug"],
     "properties": {
-      "instance_url": {"type": "string", "title": "Plane API 地址", "description": "默认 https://api.plane.so；自建实例填 API 根地址或实例地址，自动补 /api/v1。远程实例必须使用 HTTPS", "format": "uri", "default": "https://api.plane.so"},
+      "instance_url": {"type": "string", "title": "Plane API 地址", "description": "默认 https://api.plane.so；自建实例填 API 根地址或实例地址，自动补 /api/v1。远程实例必须使用 HTTPS", "format": "uri"},
       "workspace_slug": {"type": "string", "title": "Plane 工作区 slug", "description": "Plane 项目链接中 /workspaces/ 后的工作区标识"}
     }
   },
@@ -38,5 +38,5 @@
     "description": "在 Plane 的 API token 设置中创建；只通过 X-API-Key 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["api.plane.so", "config:instance_url"]}
 }

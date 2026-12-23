@@ -99,7 +99,7 @@
     }
   ],
   "permissions": {
-    "network": [],
+    "network": ["config:url:http"],
     "hub": [
       "notify",
       "assistant.ask"

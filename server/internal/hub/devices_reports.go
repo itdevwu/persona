@@ -234,11 +234,17 @@ func (h *Hub) awaitManagerFor(ctx context.Context, owner string, limit time.Dura
 	return h.waitDevicesFor(ctx, owner) == nil
 }
 
-// applyDeviceStatesFrom takes devices.state from manager owner: every machine it carries, in the apps' order. The
+// applyDeviceReport takes devices.state from manager owner: every machine it carries, in the apps' order. The
 // other managers' machines stay as they were, and only the machines owner carries are taken (ownership.go
 // machineOwner: another manager's, and a mesh member's from any manager but the carrier, are dropped). The apps get
 // the managers' machines grouped: devicesOwner's first, then the others' by id.
-func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
+func (h *Hub) applyDeviceReport(owner string, generation int64, st devicewire.States) {
+	// Serialize the complete inventory, including removals and transport aliases.
+	h.fleet.mu.Lock()
+	if h.deviceGeneration(owner) != generation {
+		h.fleet.mu.Unlock()
+		return
+	}
 	// A transport alias cannot take a configured or another manager's identity.
 	// The manager owns all session resolution; this only retains a bus destination.
 	validAliases := map[string]bool{}
@@ -280,7 +286,6 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 		oldMux         *streams.Mux
 	}
 	var changes []change
-	h.fleet.mu.Lock()
 	prev := h.byID
 	order := make([]*Machine, 0, len(st.Machines))
 	byID := map[string]*Machine{}
@@ -308,13 +313,18 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 			// Its entry stays as it was made (it is read without m.mu everywhere, as when the hub connected it).
 			m = newMachine(h, h.mirrorConfig(s))
 			m.managed, m.peer = true, &busNode{h: h, id: id, done: make(chan struct{})}
-		} else if kindName(kind) != kindName(m.kind()) {
+		}
+		m.mu.Lock()
+		if h.deviceGeneration(owner) != generation {
+			m.mu.Unlock()
+			break
+		}
+		if kindName(kind) != kindName(m.kind()) {
 			// Switched to Persona Link, or back (link_switch.go): the same computer, reached another way. What ran
 			// through the old way ends as when its connection ends.
 			m.setKind(kind)
 			kindChanged = true
 		}
-		m.mu.Lock()
 		m.owner = owner
 		was := m.online || m.warmLocked(now)
 		wasConn, wasAt := m.connected, m.connectedAt
@@ -384,11 +394,19 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 	for _, m := range all {
 		byID[m.cfg.ID] = m
 	}
-	h.machines, h.byID = all, byID
-	h.fleet.mu.Unlock()
-
 	d := &h.devices
 	d.mu.Lock()
+	if d.conns[owner] != generation {
+		d.mu.Unlock()
+		h.fleet.mu.Unlock()
+		for _, c := range changes {
+			if c.oldMux != nil {
+				c.oldMux.CloseAll()
+			}
+		}
+		return
+	}
+	h.machines, h.byID = all, byID
 	if d.recEntries == nil {
 		d.recEntries = map[string][]devicewire.RecMachine{}
 	}
@@ -410,7 +428,23 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 	fresh := d.fresh[owner]
 	delete(d.fresh, owner)
 	d.mu.Unlock()
-	h.takeMachineEntries(owner, st) // kept for when it is away (machine_entries.go)
+	for _, m := range gone {
+		m.mu.Lock()
+		if h.deviceGeneration(owner) == generation && cmp.Or(m.owner, h.devicesOwner()) == owner {
+			changes = append(changes, change{m: m, ended: true, oldMux: m.streams})
+			m.streams = nil
+		}
+		m.mu.Unlock()
+	}
+	h.fleet.mu.Unlock()
+	// Closing a detached stream can block past a reconnect. Finish closing
+	// only the old muxes before doing any cleanup keyed by machine ID.
+	for _, c := range changes {
+		if c.oldMux != nil {
+			c.oldMux.CloseAll()
+		}
+	}
+	h.takeMachineEntriesFor(owner, generation, st) // kept for when it is away (machine_entries.go)
 	named := map[string]bool{}
 	for _, e := range st.Entries {
 		named[e.ID] = true
@@ -420,6 +454,10 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 		d.ownListHeld, d.lastNamed = map[string]bool{}, map[string]map[string]bool{}
 	}
 	heldBefore := d.ownListHeld[owner]
+	if d.conns[owner] != generation {
+		d.mu.Unlock()
+		return
+	}
 	d.ownListHeld[owner], d.lastNamed[owner] = st.OwnList, named
 	d.mu.Unlock()
 	if heldBefore != st.OwnList {
@@ -429,31 +467,22 @@ func (h *Hub) applyDeviceStatesFrom(owner string, st devicewire.States) {
 		go h.settleOwnList(owner) // hub.json's machines it keeps now move out (machines_kept.go)
 	}
 	// The rejected computers the manager let go are not kept out any more (machine_trust.go).
-	h.fleetLeft(func(id string) bool { return byID[id] != nil || st.Absorbed[id] != "" })
+	current := func() bool { return h.deviceGeneration(owner) == generation }
+	h.fleetLeft(func(id string) bool { return !current() || byID[id] != nil || st.Absorbed[id] != "" })
 	if fresh {
 		go h.watchAgain(order)
 	}
 
 	for _, c := range changes {
-		if c.oldMux != nil {
-			c.oldMux.CloseAll()
-		}
 		if c.ended {
-			h.connectionEnded(c.m, i18n.T(h.userLang(), "hub-devices_link.computer_offline"))
-		}
-	}
-	for _, m := range gone {
-		h.connectionEnded(m, i18n.T(h.userLang(), "hub-devices_link.computer_offline"))
-		m.mu.Lock()
-		mux := m.streams
-		m.streams = nil
-		m.mu.Unlock()
-		if mux != nil {
-			mux.CloseAll()
+			h.connectionEndedIf(c.m, i18n.T(h.userLang(), "hub-devices_link.computer_offline"), current)
 		}
 	}
 	h.broadcastMachines()
 	for _, c := range changes {
+		if !current() {
+			return
+		}
 		if c.offline {
 			h.sessionsChanged(c.m)
 		}
@@ -478,10 +507,14 @@ func (h *Hub) mirrorConfig(s devicewire.State) MachineConfig {
 	return mc
 }
 
-// devicesConnected: the manager that carries the machines connected (its handshake). The port streams and terminals
-// that ran through its last connection ended with it, as they do when a node's own connection ends (the manager ends
-// them on the nodes: internal/devices hubopen.go); a terminal whose first watch waits for this connection stays.
-func (h *Hub) devicesConnected(owner string) {
+func (h *Hub) deviceGeneration(owner string) int64 {
+	h.devices.mu.Lock()
+	defer h.devices.mu.Unlock()
+	return h.devices.conns[owner]
+}
+
+// Called at the active connection swap, before the asynchronous handshake work.
+func (h *Hub) beginDeviceConnection(owner string, generation int64) {
 	d := &h.devices
 	d.mu.Lock()
 	delete(d.reportedForgot, owner) // a manager in the roster again: what it reports is kept
@@ -494,12 +527,20 @@ func (h *Hub) devicesConnected(owner string) {
 	}
 	d.fresh[owner] = true
 	if d.conns == nil {
-		d.conns = map[string]uint64{}
+		d.conns = map[string]int64{}
 	}
-	d.conns[owner]++
+	d.conns[owner] = generation
 	d.mu.Unlock()
+}
+
+// End streams from the previous connection, preserving a terminal waiting for its first watch.
+func (h *Hub) resetDeviceStreams(owner string, generation int64) {
 	for _, m := range h.machinesNow() {
 		m.mu.Lock()
+		if h.deviceGeneration(owner) != generation {
+			m.mu.Unlock()
+			return
+		}
 		mux := m.streams
 		if !m.managed || mux == nil || cmp.Or(m.owner, h.devicesOwner()) != owner {
 			m.mu.Unlock()
@@ -519,7 +560,7 @@ func (h *Hub) devicesConnected(owner string) {
 	}
 	t.mu.Unlock()
 	for k, r := range ran {
-		if m := h.machineByID(k[0]); m != nil && m.managed && m.ownerOrCarrier() == owner {
+		if m := h.machineByID(k[0]); m != nil && m.managed && m.ownerOrCarrier() == owner && h.deviceGeneration(owner) == generation {
 			h.terminalEnded(k[0], k[1], errAssistantOffline.Error(), r)
 		}
 	}
@@ -564,21 +605,27 @@ func (h *Hub) watchAgain(list []*Machine) {
 
 // connectionEnded ends what ran on a node's connection that is gone: its terminals, the text being generated.
 func (h *Hub) connectionEnded(m *Machine, why string) {
-	m.clearLiveTools()
-	h.forgetLiveText(m.cfg.ID) // the node that was generating it is gone: the transcript has what was finished
-	h.terminalsEnded(m.cfg.ID, why)
-	h.fullsOffline(m.cfg.ID) // the full herdr views ran on that connection too
-	// The questions waiting on it are the manager's (assistant/fleet_ix.go NodeDetached).
+	h.connectionEndedIf(m, why, func() bool { return true })
+}
+
+// Check the generation under each resource's lock. Captured relays are
+// subsequently closed by identity, never by looking up the machine again.
+func (h *Hub) connectionEndedIf(m *Machine, why string, current func() bool) {
+	h.mu.Lock()
+	if current() {
+		m.clearLiveToolsLocked()
+		h.forgetLiveTextLocked(m.cfg.ID)
+	}
+	h.mu.Unlock()
+	h.terminalsEndedIf(m.cfg.ID, why, current)
+	h.fullsOfflineIf(m.cfg.ID, current)
 }
 
 // devicesGone: the manager that carries the machines disconnected. The machines show offline (why: it is not
 // there), their terminals and streams close, their questions end; when it is back it reports them again.
-func (h *Hub) devicesGone(owner string) {
+func (h *Hub) devicesGone(owner string, generation int64) {
 	d := &h.devices
-	d.mu.Lock()
-	conns := d.conns[owner]
-	d.mu.Unlock()
-	h.upGone(owner, conns)
+	h.upGone(owner, generation)
 	// The hub's own stop (the manager gets its SIGTERM at the same time): the next hub shows them as they were
 	// (startDevices). A moment's wait lets the hub's stop begin first.
 	time.Sleep(500 * time.Millisecond)
@@ -586,24 +633,33 @@ func (h *Hub) devicesGone(owner string) {
 		return
 	}
 	d.mu.Lock()
+	if d.conns[owner] != generation {
+		d.mu.Unlock()
+		return
+	}
 	delete(d.recEntries, owner) // it reaches none of them now (the mesh record says so)
 	d.mu.Unlock()
 	var off []*Machine
+	why := i18n.Localize(errAssistantOffline, h.userLang())
 	for _, m := range h.machinesNow() {
 		m.mu.Lock()
-		if !m.managed || cmp.Or(m.owner, h.devicesOwner()) != owner {
+		if !m.managed || cmp.Or(m.owner, h.devicesOwner()) != owner || h.deviceGeneration(owner) != generation {
 			m.mu.Unlock()
 			continue
 		}
+		mux := m.offlineLocked(why)
 		m.mu.Unlock()
-		h.offlineLocal(m, i18n.Localize(errAssistantOffline, h.userLang()))
+		if mux != nil {
+			mux.CloseAll()
+		}
 		off = append(off, m)
 	}
+	current := func() bool { return h.deviceGeneration(owner) == generation }
 	for _, m := range off {
-		h.connectionEnded(m, i18n.Localize(errAssistantOffline, h.userLang()))
+		h.connectionEndedIf(m, why, current)
 	}
-	if len(off) > 0 {
-		h.machineEntriesChanged() // seen until now (offlineLocal)
+	if len(off) > 0 && current() {
+		h.machineEntriesChanged() // seen until now (offlineLocked)
 		h.logf("devices: [%s] the manager is gone: %d machines offline until it is back", owner, len(off))
 		h.broadcastMachines()
 		for _, m := range off {
@@ -612,10 +668,8 @@ func (h *Hub) devicesGone(owner string) {
 	}
 }
 
-// upGone forgets owner's up state with the connection that ended, unless a newer one is there already: current now, or
-// connected (devicesConnected) since conns was read. A manager reports only after its handshake, so an up state found
-// with no newer connection is the old connection's; one found after a newer handshake is that connection's and stays.
-func (h *Hub) upGone(owner string, conns uint64) {
+// upGone forgets only the up state of the connection that ended.
+func (h *Hub) upGone(owner string, conns int64) {
 	if h.busConnOf(owner) != nil {
 		return
 	}
@@ -629,10 +683,8 @@ func (h *Hub) upGone(owner string, conns uint64) {
 	delete(d.upOpen, owner)
 }
 
-// offlineLocal shows m offline with error why until its manager reports it again: its streams close, its sessions'
-// states are unknown (the caller ends what ran on its connection and tells the apps).
-func (h *Hub) offlineLocal(m *Machine, why string) {
-	m.mu.Lock()
+// Detach the mux under the same lock as the owner check. Close only that mux after unlocking.
+func (m *Machine) offlineLocked(why string) *streams.Mux {
 	if m.connected { // seen until now
 		m.lastSeen = time.Now().UTC()
 	}
@@ -646,10 +698,7 @@ func (h *Hub) offlineLocal(m *Machine, why string) {
 		m.snap = &s
 	}
 	m.markUnknownLocked()
-	m.mu.Unlock()
-	if mux != nil {
-		mux.CloseAll()
-	}
+	return mux
 }
 
 // machineConnected is the hub's part of a node's new connection (devices.connected): what it adds to the node's

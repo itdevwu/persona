@@ -57,9 +57,7 @@ func defaultExtConfig() ExtConfig {
 func (c ExtConfig) parallel() int { return min(max(c.ParallelPerMachine, 1), 4) }
 
 func (c ExtConfig) readonlyMode() string {
-	if c.ReadonlyPermissionMode == "bypassPermissions" {
-		return "bypassPermissions"
-	}
+	// Never let a saved bypass setting elevate a read-only task.
 	return "plan"
 }
 
@@ -345,8 +343,8 @@ func (a *atsApp) refreshQuota(ctx context.Context) {
 }
 
 // assistant answers assistant.credentials: what the assistant's gated command needs to reach this program's HTTP
-// API. The token is the extension's own, whose scopes include calling this extension and nothing wider of the
-// API; the gate keeps it out of the agent's sight.
+// API. The gate is trusted with the extension's full hub scopes. Its route rules limit what the assistant can ask
+// it to do, and the secret stays out of the agent's sight.
 func (a *atsApp) assistant(ctx context.Context, method string, params json.RawMessage) (any, error) {
 	if method != "credentials" {
 		return nil, ext.UnknownMethod("assistant." + method)

@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
+	"github.com/nwverse/persona/server/internal/assistant/ownercard"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
 )
 
@@ -105,13 +106,7 @@ func (s *Service) prepareOwnerBuiltin(ctx context.Context, machine, session, too
 }
 
 func ownerChangeMatches(change *ownChange, display, digest string, item ownerActionItem) bool {
-	if item.Display == "" || display != item.Display {
-		return false
-	}
-	if item.DisplayDigest != "" && digest != item.DisplayDigest {
-		return false
-	}
-	return item.Revision == nil || change.revision != nil && *change.revision == *item.Revision
+	return ownercard.DisplayMatches(item, display, digest, change.revision)
 }
 
 func (s *Service) consumeOwnerBuiltin(ctx context.Context, machine, session, tool string, input json.RawMessage) (*ownerActionExecution, error) {

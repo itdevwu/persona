@@ -76,12 +76,6 @@ func TestConversationTopicsPagedHistoryBudgetRewindsCoverage(t *testing.T) {
 	}
 }
 
-func TestConversationTopicsInvalidationIsConversationContent(t *testing.T) {
-	if !conversationContentEvent(string(assistantwire.ConversationTopicsChanged)) {
-		t.Fatal("a deleted conversation could replay its review invalidation")
-	}
-}
-
 type fakeTopicContextStore struct {
 	Store
 	logicals   map[[2]string]*db.LogicalConversation

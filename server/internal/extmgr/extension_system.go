@@ -90,8 +90,9 @@ func (ps *extensions) widgetPlaces(platform string) []WidgetPlace {
 	return out
 }
 
-// shortcutPlaces are the shortcuts of the extensions that are on and running, localized in l.
-func (ps *extensions) shortcutPlaces(l i18n.Lang) []ShortcutPlace {
+// shortcutPlaces are the shortcuts of the extensions that are on and running, localized in l. Quick actions are
+// listed only to the role whose audience and current approval allow them, exactly as shortcutCall checks.
+func (ps *extensions) shortcutPlaces(l i18n.Lang, role string, includeQuick bool) []ShortcutPlace {
 	out := []ShortcutPlace{}
 	if ps == nil {
 		return out
@@ -105,9 +106,14 @@ func (ps *extensions) shortcutPlaces(l i18n.Lang) []ShortcutPlace {
 		}
 		extName := p.L10n.Name(l, p.Manifest.Name)
 		for _, s := range p.Manifest.Shortcuts() {
+			// Legacy clients send only string values. They must not discover quick-only actions until they opt in
+			// with ?quick=1 and implement the typed envelope; the direct call path rejects their values anyway.
+			if s.Quick != nil && (!includeQuick || !quickAllowed(p, s, role)) {
+				continue
+			}
 			s = p.L10n.Shortcut(l, s)
 			out = append(out, ShortcutPlace{Extension: p.Record.ID, ExtensionName: extName, ID: s.ID, Title: s.Title,
-				Description: s.Description, Params: s.Params, UI: s.UI})
+				Description: s.Description, Params: s.Params, UI: s.UI, Quick: s.Quick})
 		}
 	}
 	return out
@@ -252,6 +258,16 @@ func (h *Manager) shortcutCall(ctx context.Context, id, sid string, in wire.Shor
 		return out, errNoShortcut
 	}
 	sc := p.Manifest.Shortcuts()[i]
+	if sc.Quick != nil {
+		identity, authErr := quickCallerFromContext(ctx)
+		if authErr != nil {
+			return out, localizedKind(errQuickDenied, "hub-extension_system.quick_denied", nil)
+		}
+		return h.quickCall(ctx, p, hp, sc, in, identity)
+	}
+	if in.Quick != nil {
+		return out, localizedKind(errQuickDenied, "hub-extension_system.quick_undeclared", nil)
+	}
 	values := map[string]string{}
 	for name, v := range in.Values {
 		j := slices.IndexFunc(sc.Params, func(p extension.ShortcutParam) bool { return p.Name == name })
@@ -453,7 +469,12 @@ func (h *Manager) extensionSystemRoutes(api *http.ServeMux) {
 		}
 	})
 	api.HandleFunc("GET /api/v1/extensions/-/shortcuts", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, wire.ShortcutPlaces{Shortcuts: h.extensions.shortcutPlaces(h.requestLang(r))})
+		role := ""
+		if p, ok := r.Context().Value(principalKey{}).(principal); ok {
+			role = p.Role
+		}
+		includeQuick := r.URL.Query().Get("quick") == "1"
+		writeJSON(w, wire.ShortcutPlaces{Shortcuts: h.extensions.shortcutPlaces(h.requestLang(r), role, includeQuick)})
 	})
 	api.HandleFunc("POST /api/v1/extensions/{id}/-/shortcut/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		var in wire.ShortcutRequest
@@ -462,9 +483,18 @@ func (h *Manager) extensionSystemRoutes(api *http.ServeMux) {
 		}
 		res, err := h.shortcutCall(r.Context(), r.PathValue("id"), r.PathValue("sid"), in)
 		switch {
-		case errors.Is(err, errNoExtension), errors.Is(err, errNoShortcut):
-			writeErrCode(w, http.StatusNotFound, "not_found", err)
-		case errors.Is(err, errShortcutArg):
+		case errors.Is(err, errNoExtension), errors.Is(err, errNoShortcut), errors.Is(err, errQuickNotFound):
+			status := http.StatusNotFound
+			code := "not_found"
+			if errors.Is(err, errQuickNotFound) {
+				status, code = http.StatusNotFound, "receipt_not_found"
+			}
+			writeErrCode(w, status, code, err)
+		case errors.Is(err, errQuickDenied), errors.Is(err, errQuickTicket):
+			writeErrCode(w, http.StatusForbidden, "forbidden", err)
+		case errors.Is(err, errQuickConflict):
+			writeErrCode(w, http.StatusConflict, "conflict", err)
+		case errors.Is(err, errQuickRequest), errors.Is(err, errShortcutArg):
 			writeErrCode(w, http.StatusBadRequest, "bad_request", err)
 		case err != nil:
 			writeErrCode(w, http.StatusBadGateway, "plugin_failed", err)

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -121,7 +122,7 @@ type availWait struct {
 }
 
 // waitBook is what the metrics need between two events, in memory: a restart loses the waits under way. The rounds
-// are the root's book beside it (the root's availability_wire.go).
+// are the root's book beside it (availBook in conversations.go).
 type waitBook struct {
 	mu     sync.Mutex
 	known  map[[2]string]bool       // the conversations an input was noted for: assistant conversations
@@ -633,7 +634,7 @@ const (
 	AskWhoExpired    = "expired"   // ended because nobody answered it in time
 )
 
-// TaskAsk is one answered task card of the acceptance book (availAsks, availability_wire.go), for
+// TaskAsk is one answered task card of the acceptance book (availAsks in conversations.go), for
 // SummarizeAvailability.
 type TaskAsk struct {
 	Kind, Who string  `json:"-"`
@@ -827,9 +828,13 @@ func SummarizeAvailability(hours int, since time.Time, events []db.WorkEvent, lo
 	return out
 }
 
-func (c *Component) AvailabilityRoutes() {
+func (c *Component) AvailabilityRoutes() { c.AvailabilityRoutesOn(c.host) }
+
+// AvailabilityRoutesOn registers the metrics route through r. Production supplies the kernel-backed route port;
+// component tests supply their fake Host.
+func (c *Component) AvailabilityRoutesOn(r platform.Routes) {
 	// ?hours=168 (the default: a week; at most 30 days, as long as the events are kept).
-	c.host.Handle("GET /api/v1/assistant/availability", func(w http.ResponseWriter, r *http.Request) {
+	r.Handle("GET /api/v1/assistant/availability", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, http.StatusForbidden, errors.New("only a full device reads the availability metrics"))
 			return

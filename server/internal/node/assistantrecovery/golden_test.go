@@ -147,7 +147,7 @@ func TestGoldenNextModelResolvesAnUnreportedDefault(t *testing.T) {
 	}
 }
 
-// Golden: the gateway quota table from TestAssistantGatewayQuotaIsRecovered
+// Golden: the gateway quota table from TestAssistantGatewayQuotaKeepsTheResetWait
 // (assistant_fallback_hold_test.go). The transcript half of that test stays in the root package.
 func TestGoldenGatewayQuotaRecordKinds(t *testing.T) {
 	const gateway = "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:30 UTC (in 23h45m)"

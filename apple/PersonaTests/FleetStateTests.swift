@@ -38,7 +38,7 @@ struct FleetStateTests {
         #expect(empty == FleetState())
     }
 
-    /// A background workflow's item exactly as hub/liveactivity_test.go TestFleetBackgroundItemJSON pins it (#3437): it
+    /// A background workflow's item exactly as assistantwire/http_fleet_shape_root_test.go TestFleetBackgroundItemJSON pins it (#3437): it
     /// says 「后台」 where the place goes, its line is the workflow, and the bar has the line's counts.
     @Test func decodesABackgroundItem() throws {
         let json = #"{"phase":"working","needsYou":0,"working":1,"unread":0,"items":[{"id":"m/s","title":"audit","place":"","kind":"working","detail":"parity-audit · Verify · 169/185","background":true,"progress":{"done":169,"started":185},"since":1761700000}],"workingSince":1761700000,"details":false}"#

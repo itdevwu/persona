@@ -366,6 +366,51 @@ describe('verdict', () => {
 describe('once per agy version', () => {
   const fake = (text) => ({ agentVersion: '1.5.18', proc: {}, readyPromise: Promise.resolve(), ensureStarted: async () => {}, nativeLog: () => text })
 
+  it('a late verdict cannot replace a newer version or remain visible during its probe', async t => {
+    const agyDir = scratch(t)
+    summaries(agyDir)
+    transcript(agyDir, 'a', [STEP])
+    const logs = []
+    const probe = createCompatProbe({ agyDir, log: line => logs.push(line), portWaitMs: 0 })
+    const entered = Promise.withResolvers(), release = Promise.withResolvers()
+    const old = fake('random port at 1234 for HTTP\n')
+    old.nativeRequest = async () => {
+      entered.resolve()
+      await release.promise
+      throw Object.assign(new Error('obsolete method'), { code: INCOMPATIBLE })
+    }
+    const slow = probe.observe(old)
+    await entered.promise
+    const fresh = { ...old, proc: {}, agentVersion: '1.5.19', nativeRequest: async () => ({}) }
+    const current = await probe.observe(fresh)
+    release.resolve()
+    await slow
+    assert.equal(current.ok, true)
+    assert.equal(probe.currentVerdict(), current)
+    assert.deepEqual(logs, [current.line])
+    await probe.observe({ ...fake(''), agentVersion: '1.5.20' })
+    assert.equal(probe.currentVerdict(), undefined, 'an unverified version cannot reuse an earlier verdict')
+  })
+
+  it('reset during ensureStarted excludes the old binary even when its version is reused', async t => {
+    const agyDir = scratch(t)
+    summaries(agyDir)
+    transcript(agyDir, 'a', [STEP])
+    const probe = createCompatProbe({ agyDir, portWaitMs: 0 })
+    const ready = Promise.withResolvers()
+    const old = { ...fake('no port\n'), binaryGen: 0, ensureStarted: () => ready.promise }
+    const pending = probe.verdict(old)
+    probe.reset(1)
+    ready.resolve()
+    assert.equal(await pending, undefined)
+    assert.equal(await probe.observe(old), undefined)
+    const current = await probe.observe({
+      ...fake('random port at 1234 for HTTP\n'), binaryGen: 1, nativeRequest: async () => ({}),
+    })
+    assert.equal(current.ok, true)
+    assert.equal(probe.currentVerdict(), current)
+  })
+
   it('keeps a conclusive verdict for its version and probes a new version again', async (t) => {
     const agyDir = scratch(t)
     summaries(agyDir)
@@ -561,6 +606,17 @@ test('without the option the runtime never probes', async (t) => {
   assert.equal((await f.check()).ok, true)
   assert.deepEqual(f.nativeCalls(), [])
   assert.deepEqual(f.logs.filter((line) => /compatib/.test(line)), [])
+})
+
+test('session.start checks the worker version after the binary changes in place', async t => {
+  const f = await runtimeFixture(t, { mode: 'missing' })
+  await assert.rejects(f.check(), { code: INCOMPATIBLE })
+  await until('old worker exits', () => f.logs.some(line => line.includes('exited')))
+  writeFileSync(join(f.home, 'version'), '1.5.19')
+  writeFileSync(join(f.home, 'native-mode'), 'served')
+  const { session } = await f.node.peer.call('session.start', { cwd: f.home })
+  assert.ok(session.session_id)
+  assert.equal(f.starts().length, 2)
 })
 
 test('session.start fails fast with agy_incompatible once compatibility probe concludes an incompatible agy', async (t) => {

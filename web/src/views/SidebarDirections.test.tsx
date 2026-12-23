@@ -126,10 +126,10 @@ describe("the 常驻 rows' disclosure", () => {
     expect(rows).toEqual(["lead-a", "lead-b"]);
     const lead = direction("lead-a")!;
     expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).toContain("Product");
-    // its tasks waiting on you in words, what runs under it as the arc alone (#6626)
-    expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).toContain("待处理 1");
+    // Needs-you subtasks take priority: blue alert ring-dot and "等你 1" badge
+    expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).toContain("等你 1");
     expect(lead.querySelector('a[href="/persona/lead-a"]')!.textContent).not.toContain("进行中");
-    expect(lead.querySelector('a[href="/persona/lead-a"] [data-shape="arc"][data-state="working"]')).not.toBeNull();
+    expect(lead.querySelector('a[href="/persona/lead-a"] [data-shape="alert"][data-state="needs_you"]')).not.toBeNull();
     expect(host.textContent).not.toContain("书记官");
     expect(disclosure("lead-a").getAttribute("aria-expanded")).toBe("false");
     // #6214: the fold says the action in words, and flips to "collapse" once open
@@ -781,7 +781,7 @@ describe("ordinary conversation disclosure", () => {
     await renderSidebar();
     expect(slot("other")).toBe("disclosure");
     expect(slot("plain")).toBe("spacer");
-    expect(chatLink("other").querySelector('[data-shape="arc"][data-state="working"]')).not.toBeNull();
+    expect(chatLink("other").querySelector('[data-shape="alert"][data-state="needs_you"]')).not.toBeNull();
     expect(chatLink("other").textContent).toContain(t("sidebar.leader_needs_you", { count: 1 }));
     expect(direction("other")?.querySelector("[data-conversation-children]")).toBeNull();
 

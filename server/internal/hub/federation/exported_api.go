@@ -187,8 +187,3 @@ func (h Hello) CheckIdentity(expected string) error { return h.checkIdentity(exp
 func (p *peer) PeerRequest(ctx context.Context, l *Link, method string, params []byte) (any, error) {
 	return p.peerRequest(ctx, l, method, params)
 }
-
-// RaceEndpoints is the generic endpoint racer exported for root white-box tests.
-func RaceEndpoints[T any](ctx context.Context, eps []string, try func(context.Context, string) (T, error), drop func(T)) (T, string, error) {
-	return raceEndpoints(ctx, eps, try, drop)
-}

@@ -94,3 +94,25 @@ func TestUsageLimitReset(t *testing.T) {
 		}
 	}
 }
+
+// A gateway names when an exhausted account is back; the bare clock form is the next such moment in UTC, the dated
+// form is read as written. Other words name no time.
+func TestGatewayAvailableAgain(t *testing.T) {
+	at := time.Date(2026, 11, 14, 15, 16, 0, 0, time.UTC)
+	for _, c := range []struct {
+		text string
+		want time.Time
+		ok   bool
+	}{
+		{"an account becomes available again at 15:48 UTC (in 32m)", time.Date(2026, 11, 14, 15, 48, 0, 0, time.UTC), true},
+		{"an account becomes available again at 09:00 UTC (in 17h44m)", time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), true},
+		{"available again at 2026-11-17 04:03 UTC (in 2d12h)", time.Date(2026, 11, 17, 4, 3, 0, 0, time.UTC), true},
+		{"API Error: Rate limit reached", time.Time{}, false},
+		{"available again at 25:00 UTC", time.Time{}, false},
+	} {
+		got, ok := GatewayAvailableAgain(c.text, at)
+		if ok != c.ok || !got.Equal(c.want) {
+			t.Errorf("%q: %v %v, want %v %v", c.text, got, ok, c.want, c.ok)
+		}
+	}
+}

@@ -738,7 +738,7 @@ func (s *Service) allOwnSettings(ctx context.Context) []ownSetting {
 	own = append(own, intOwnSettings(s, getSet, settings.BudgetIntNames, settings.BudgetCatalogKey, settings.BudgetIntRange, settings.BudgetIntKeys,
 		func(v Settings, name string) int { return settings.BudgetIntValue(v.ToolBudgets, name) },
 		func(v *Settings, name string) **int { return settings.BudgetIntField(&v.ToolBudgets, name) })...) // compact tool and pinned skill budgets
-	return append(own, communicationSetting)
+	return append(own, s.offByDefaultBoolSetting("assistant.code_mode", "assistant-settings_tool.change_code_mode", getSet, func(v *Settings) **bool { return &v.CodeMode }), communicationSetting)
 }
 
 // intOwnSettings binds a component's bounded whole-number settings by short name: their catalog key, the range they

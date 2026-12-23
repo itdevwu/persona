@@ -16,13 +16,16 @@ import (
 // mutations rather than inventing local state. Notifier and LegacyWater are
 // optional so status and read-only pages can be wired before those hosts.
 type Options struct {
-	Store        Store
-	Notifier     ReminderNotifier
-	LegacyWater  LegacyWater
-	Clock        healthapi.Clock
-	Location     *time.Location
-	Locale       string
-	DefaultItems []ItemID
+	Store       Store
+	Notifier    ReminderNotifier
+	LegacyWater LegacyWater
+	Clock       healthapi.Clock
+	Location    *time.Location
+	Locale      string
+	// InstallationID optionally pins notification instances at startup. The quick-action adapter also binds the
+	// manager-resolved installation on every call; a different generation revokes old occurrences.
+	InstallationID string
+	DefaultItems   []ItemID
 }
 
 // Intake is one Health intake feature. It implements healthapi.Page,
@@ -34,6 +37,7 @@ type Intake struct {
 	clock        healthapi.Clock
 	location     *time.Location
 	locale       string
+	installation string
 	defaultItems []ItemID
 
 	commandMu sync.Mutex
@@ -75,6 +79,7 @@ func New(options Options) (*Intake, error) {
 		clock:        clock,
 		location:     locationOrUTC(location),
 		locale:       locale,
+		installation: options.InstallationID,
 		defaultItems: cloneIDs(defaults),
 		wake:         make(chan struct{}, 1),
 	}, nil

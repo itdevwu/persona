@@ -130,9 +130,7 @@ func TestSendToAnAssistantThatCannotStartIsKept(t *testing.T) {
 		!strings.Contains(again.Body.String(), `"delivered":"later"`) {
 		t.Fatalf("retry: %d %s", again.Code, again.Body)
 	}
-	h.sends.mu.Lock()
-	clear(h.sends.flights) // a hub that restarted remembers only its Postgres record
-	h.sends.mu.Unlock()
+	h.sends = sendLog{} // Only the persistent receipt survives a restart.
 	if again := sendAs(h, m, `{"text":"check the backup job","client_msg_id":"keep-1"}`); again.Code != http.StatusAccepted {
 		t.Fatalf("retry after a restart: %d %s", again.Code, again.Body)
 	}

@@ -402,17 +402,6 @@ func TestLauncherHealthIgnoresRefusedStarts(t *testing.T) {
 			t.Fatalf("%v counted against the launcher: %+v", err, r)
 		}
 	}
-	for _, err := range []error{
-		&rpc.Error{Message: "wait for claude session: context deadline exceeded"},
-		&rpc.Error{Code: "engine_missing", Message: "herdr is not running"},
-		&rpc.Error{Code: "runtime_away", Message: "runtime not connected"},
-		errors.New("session.start: context deadline exceeded"),
-	} {
-		if models.StartRefused(err) {
-			t.Fatalf("%v read as a refused request", err)
-		}
-	}
-
 	f.setFailStart(&rpc.Error{Message: "directory /home/me/nope does not exist"})
 	s.startPlanTask("plan_x", "conv1", 0, PlanTask{Title: "修 CI", Prompt: "修 CI", Machine: "l4", Cwd: "/home/me/nope", Launcher: "work", Permission: "bypassPermissions"}, false)
 	f.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -798,10 +799,15 @@ func mergeDeepSearch(st *State, query, machine string, limit int, now time.Time,
 	return hits, errs
 }
 
+var resumeID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+
 // resumeHint is the command that resumes a restored session.
 // It is empty for agents without a known resume-by-id command (pi, Gemini, Qwen, …).
 func resumeHint(e ColdEntry) string {
 	id := cmp.Or(e.SessionID, e.ID)
+	if !resumeID.MatchString(id) {
+		return ""
+	}
 	switch cmp.Or(e.Tool, toolFromPath(e.Path)) {
 	case "codex":
 		return "codex resume " + id

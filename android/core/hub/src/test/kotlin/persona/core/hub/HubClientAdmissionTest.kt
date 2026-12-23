@@ -43,14 +43,14 @@ class HubClientAdmissionTest {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
                         httpRequests += request
-                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
+                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":4}""")
                     }
                     if (path.startsWith("/api/v1/ws")) {
                         wsRequests += request
                         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                             override fun onOpen(webSocket: WebSocket, response: Response) {
                                 webSocket.send(
-                                    """{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":3,"min_app_build":0}""",
+                                    """{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":4,"min_app_build":0}""",
                                 )
                                 webSocket.send("""{"type":"error","code":"app_too_old","error":"Update your Android app"}""")
                                 webSocket.close(1008, "app_too_old")
@@ -60,7 +60,7 @@ class HubClientAdmissionTest {
                     if (path.startsWith("/api/v1/app/android/latest")) {
                         httpRequests += request
                         return MockResponse().setBody(
-                            """{"version_code":200,"version_name":"0.18.0","sha256":"$apkSha","download_url":"/api/v1/app/android/apk?sha256=$apkSha","notes":"Protocol 3 release"}""",
+                            """{"version_code":200,"version_name":"0.18.0","sha256":"$apkSha","download_url":"/api/v1/app/android/apk?sha256=$apkSha","notes":"Protocol 4 release"}""",
                         )
                     }
                     if (path.startsWith("/api/v1/app/android/apk")) {
@@ -100,7 +100,7 @@ class HubClientAdmissionTest {
                 assertNotEquals(ConnectionState.Online, connection.state.value)
                 assertNotEquals(ConnectionState.CertificateMismatch, connection.state.value)
                 assertEquals(HubCompat.AppTooOld, connection.compatibility.value)
-                assertEquals(3, connection.lastHello?.minClientProtocol)
+                assertEquals(4, connection.lastHello?.minClientProtocol)
 
                 // Losing network switches to WaitingForNetwork; regaining network restores AppTooOld without WS reconnect.
                 connection.updateNetwork(HubNetwork("offline-1", available = false))
@@ -112,11 +112,11 @@ class HubClientAdmissionTest {
 
                 // Verify WS upgrade & HTTP requests carried PR 04 protocol declaration headers.
                 val wsReq = wsRequests.single()
-                assertEquals("2", wsReq.getHeader(HubCompat.ClientProtocolHeader))
+                assertEquals("3", wsReq.getHeader(HubCompat.ClientProtocolHeader))
                 assertEquals("1", wsReq.getHeader(HubCompat.MinHubProtocolHeader))
                 assertEquals("170", wsReq.getHeader(HubCompat.AppBuildHeader))
                 val healthReq = httpRequests.first { it.path?.startsWith("/api/v1/health") == true }
-                assertEquals("2", healthReq.getHeader(HubCompat.ClientProtocolHeader))
+                assertEquals("3", healthReq.getHeader(HubCompat.ClientProtocolHeader))
                 assertEquals("1", healthReq.getHeader(HubCompat.MinHubProtocolHeader))
                 assertEquals("170", healthReq.getHeader(HubCompat.AppBuildHeader))
 
@@ -282,13 +282,13 @@ class HubClientAdmissionTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
-                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                     }
                     if (path.startsWith("/api/v1/ws")) {
                         wsCount.incrementAndGet()
                         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                             override fun onOpen(webSocket: WebSocket, response: Response) {
-                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":2,"min_app_build":0}""")
+                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":3,"min_app_build":0}""")
                                 webSocket.send("""{"type":"error","code":"app_too_old","error":"Update your Android app"}""")
                                 webSocket.close(1008, "app_too_old")
                             }
@@ -303,7 +303,7 @@ class HubClientAdmissionTest {
                     if (path.startsWith("/api/v1/health")) {
                         newServerHealthCount.incrementAndGet()
                         return if (newServerHealthy.get()) {
-                            MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                            MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                         } else {
                             MockResponse().setResponseCode(503)
                         }
@@ -383,12 +383,12 @@ class HubClientAdmissionTest {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
                         oldHealthCalls.incrementAndGet()
-                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                     }
                     if (path.startsWith("/api/v1/ws")) {
                         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                             override fun onOpen(webSocket: WebSocket, response: Response) {
-                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":2,"min_app_build":0}""")
+                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":3,"min_app_build":0}""")
                                 webSocket.send("""{"type":"error","code":"app_too_old","error":"Update your Android app"}""")
                                 webSocket.close(1008, "app_too_old")
                             }
@@ -406,7 +406,7 @@ class HubClientAdmissionTest {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
                         return if (newServerHealthy.get()) {
-                            MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                            MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                         } else {
                             MockResponse().setResponseCode(503)
                         }
@@ -497,12 +497,12 @@ class HubClientAdmissionTest {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
                         firstHealthCalls.incrementAndGet()
-                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                     }
                     if (path.startsWith("/api/v1/ws")) {
                         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                             override fun onOpen(webSocket: WebSocket, response: Response) {
-                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":2,"min_app_build":0}""")
+                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":3,"min_app_build":0}""")
                                 webSocket.send("""{"type":"error","code":"app_too_old","error":"Update your Android app"}""")
                                 webSocket.close(1008, "app_too_old")
                             }
@@ -515,12 +515,12 @@ class HubClientAdmissionTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val path = request.path.orEmpty()
                     if (path.startsWith("/api/v1/health")) {
-                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":2}""")
+                        return MockResponse().setBody("""{"ok":true,"hub_id":"hub-1","protocol":1,"min_client_protocol":3}""")
                     }
                     if (path.startsWith("/api/v1/ws")) {
                         return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                             override fun onOpen(webSocket: WebSocket, response: Response) {
-                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":2,"min_app_build":0}""")
+                                webSocket.send("""{"type":"hello","server_version":"0.18.0","build":180,"protocol":1,"min_client_protocol":3,"min_app_build":0}""")
                                 webSocket.send("""{"type":"error","code":"app_too_old","error":"Update your Android app"}""")
                                 webSocket.close(1008, "app_too_old")
                             }

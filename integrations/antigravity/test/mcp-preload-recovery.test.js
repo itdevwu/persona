@@ -192,10 +192,10 @@ function proxiedMcp(dir, tools) {
 const preloadLogs = (logs) => logs.filter((line) => line.startsWith('{"event":"agy_mcp_preload"')).map(JSON.parse)
 
 describe('required Persona MCP discovery', () => {
-  for (const [name, config, reason] of [
-    ['server never started', {}, 'discovery_unconfirmed'],
-    ['discovery returned an empty catalog', { preload: true }, 'empty_catalog'],
-    ['discovery returned an error', { preload: true, failList: true }, 'discovery_failed'],
+  for (const [name, config, reason, retryable] of [
+    ['server never started', {}, 'discovery_unconfirmed', true],
+    ['discovery returned an empty catalog', { preload: true }, 'empty_catalog', false],
+    ['discovery returned an error', { preload: true, failList: true }, 'discovery_failed', false],
   ]) {
     it(`rejects a successful ACP resume when ${name}`, TIMEOUT, async (t) => {
       const { dir, client, calls, logs } = makeHarness(t, config, { verifyPersonaMcp: true })
@@ -203,12 +203,23 @@ describe('required Persona MCP discovery', () => {
       await assert.rejects(async () => {
         await client.ensureSessionLoaded('s-required', dir, servers)
         await client.prompt('s-required', [{ type: 'text', text: 'First input' }])
-      }, { code: 'agy_mcp_unavailable' })
+      }, (error) => {
+        assert.equal(error.code, 'agy_mcp_unavailable')
+        assert.deepEqual(error.data, { delivered: 'none', retryable, reason })
+        return true
+      })
       assert.equal(calls().filter((call) => call.method === 'session/resume').length, 3)
       assert.equal(calls().some((call) => call.method === 'session/prompt'), false)
       assert.equal(preloadLogs(logs).at(-1)?.reason, reason)
     })
   }
+
+  it('marks preload_timeout retryable with structured reason in error data', TIMEOUT, async (t) => {
+    const { client } = makeHarness(t, {}, { verifyPersonaMcp: true })
+    const err = client._mcpUnavailable('session/resume', 'preload_timeout')
+    assert.equal(err.code, 'agy_mcp_unavailable')
+    assert.deepEqual(err.data, { delivered: 'none', retryable: true, reason: 'preload_timeout' })
+  })
 
   it('waits for agy to reach Google again before retrying, then recovers', TIMEOUT, async (t) => {
     const { dir, client, calls, logs } = makeHarness(
@@ -280,7 +291,7 @@ describe('required Persona MCP discovery', () => {
     }, (error) => {
       assert.equal(error.code, 'agy_mcp_unavailable')
       assert.equal(error.message, 'Antigravity could not load Persona tools. Try again.')
-      assert.deepEqual(error.data, { delivered: 'none', retryable: true })
+      assert.deepEqual(error.data, { delivered: 'none', retryable: false, reason: 'retry_timeout' })
       return true
     })
     assert.equal(preloadLogs(logs).at(-1)?.reason, 'retry_timeout')

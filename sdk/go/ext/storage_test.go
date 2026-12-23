@@ -335,7 +335,30 @@ func TestStorageAllMethodsWireContract(t *testing.T) {
 			})
 		}, delRes)
 
-	// Confirm every storage.* method declared in schema/extension/storage.schema.json (wire.Calls) is covered.
+	record := wire.Record{Key: "entry-1", Revision: "1", Seq: "1", SortKeyB64: "AQ==", DataB64: "eA=="}
+	getRes := wire.RecordsGetResult{HighSeq: "1", Results: []wire.RecordLookup{{Key: "entry-1", Found: true, Record: &record}}, Consumed: 1}
+	check(t, "storage.records.get", getRes,
+		func() (any, error) {
+			return h.RecordsGet(ctx, wire.RecordsGetParams{Collection: "entries", Keys: []string{"entry-1"}})
+		}, getRes)
+
+	scanRes := wire.RecordsScanResult{HighSeq: "1", Records: []wire.Record{record}, HasMore: false}
+	check(t, "storage.records.scan", scanRes,
+		func() (any, error) {
+			return h.RecordsScan(ctx, wire.RecordsScanParams{Collection: "entries", Order: "sort_asc", Limit: 32})
+		}, scanRes)
+
+	put, err := RecordPut("entries", "entry-1", 0, []byte{1}, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commitRes := wire.RecordsCommitResult{RequestID: reqRes.RequestID, State: "committed", NextPart: 1}
+	check(t, "storage.records.commit", commitRes,
+		func() (any, error) {
+			return h.RecordsCommit(ctx, RecordBatch{RequestID: reqRes.RequestID, Ops: []wire.RecordOperation{put}})
+		}, commitRes)
+
+	// Confirm every storage.* method declared in schema/extension/*.schema.json (wire.Calls) is covered.
 	schemaStorageMethods := 0
 	for name := range wire.Calls {
 		if strings.HasPrefix(name, "storage.") {
@@ -345,8 +368,8 @@ func TestStorageAllMethodsWireContract(t *testing.T) {
 			}
 		}
 	}
-	if schemaStorageMethods != 16 {
-		t.Fatalf("expected 16 storage.* methods in wire.Calls, got %d", schemaStorageMethods)
+	if schemaStorageMethods != 19 {
+		t.Fatalf("expected 19 storage.* methods in wire.Calls, got %d", schemaStorageMethods)
 	}
 }
 

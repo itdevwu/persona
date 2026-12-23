@@ -10,7 +10,6 @@ import (
 	"github.com/nwverse/persona/server/internal/node/agentexec/claude"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/proto"
-	"github.com/nwverse/persona/server/internal/screen"
 )
 
 // Plugin question classification and orchestration live in node/agentexec/claude
@@ -19,8 +18,6 @@ import (
 
 // pluginAskBody is the question body word for word; node tests pin it.
 const pluginAskBody = claude.PluginAskBody
-
-func pluginAskKeys(d *screen.Dialog, id string) []string { return claude.PluginAskKeys(d, id) }
 
 // pluginAskKeeper is an alias of the sink seam so fake keepers and method values line up.
 type pluginAskKeeper = claude.PluginAskKeeper

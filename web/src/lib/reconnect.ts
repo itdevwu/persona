@@ -74,7 +74,7 @@ export function wsQuery(c: EventCursor, features: string[] = []): string {
   const parts: string[] = [];
   if (c.stream) parts.push(`event_stream=${encodeURIComponent(c.stream)}`, `event_seq=${c.seq}`);
   if (features.length) parts.push(`features=${features.map(encodeURIComponent).join(",")}`);
-  parts.push(`platform=${CLIENT_PLATFORM}`, `client_protocol=${CLIENT_PROTOCOL}`, `min_hub_protocol=${MIN_HUB_PROTOCOL}`);
+  parts.push(`platform=${CLIENT_PLATFORM}&client_protocol=${CLIENT_PROTOCOL}&min_hub_protocol=${MIN_HUB_PROTOCOL}`);
   return parts.join("&");
 }
 

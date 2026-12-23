@@ -4,5 +4,9 @@
   "ui": {
     "inbox": "速记",
     "active": "速记"
+  },
+  "shortcuts": {
+    "capture_quick_save": {"title": "保存一条速记", "description": "保存一条文字到速记收件箱，并获得持久化回执。"},
+    "capture_active_summary": {"title": "活跃速记数量", "description": "仅显示活跃速记的安全数量摘要。"}
   }
 }

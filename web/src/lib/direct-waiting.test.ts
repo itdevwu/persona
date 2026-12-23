@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { decisionLaterKey, type NeedsYouItem } from "./assistant-entries";
-import { directUserInteraction, directUserWaiting, directWaitingCount } from "./direct-waiting";
+import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting } from "./direct-waiting";
 import type { FeedItem } from "./feed";
 import { hubNeedsYou } from "./todo-triage";
 import { interactionID } from "./ids-wire";
@@ -17,6 +17,22 @@ const message: Extract<NeedsYouItem, { kind: "message" }> = { kind: "message", k
 const plan: NeedsYouItem = { kind: "plan", key: "plan:unstarted", plan: { id: "unstarted", conversation: "main", tasks: [], state: "open" } };
 
 describe("main conversation direct-user waiting", () => {
+  it("coalesces mirrored requests within a manager, preserving the original card", () => {
+    const original = card("question", "question", { manager: "a" });
+    const mirror = card("copy", "question", { manager: "a", mirror_of: original.id, session_id: "main" });
+    const other = { ...original, manager: "b" };
+    expect(projectDirectWaiting([], [original, mirror, other])).toEqual({ ownAsks: [original, other], count: 2 });
+    expect(projectDirectWaiting([agent([original])], [mirror])).toEqual({ ownAsks: [], count: 1 });
+  });
+
+  it("keeps live direct questions while the hub still reports work in progress", () => {
+    const question = card("q", "question");
+    const row = task("lag", "working", [question, card("held", "question", { delegating: true }), card("p", "permission")], {
+      view: { phase: "working", section: "working", reason: "persona_working", rank: 0 },
+    });
+    expect(directUserWaiting([row])).toEqual([{ ...row, asks: [question] }]);
+  });
+
   it("keeps current direct questions and user-only authorization, not Agent permissions or terminal dialogs", () => {
     expect(directUserInteraction(card("question", "question"))).toBe(true);
     expect(directUserInteraction(card("form", "elicitation"))).toBe(true);
@@ -266,6 +282,76 @@ describe("main conversation direct-user waiting", () => {
     expect(directUserWaiting([quietAskDecide, quietDeliveryAfterDismissedReview]).map((item) => item.key)).toEqual([
       "task:quiet-ask-decide",
       "task:quiet-delivery-after-dismissed",
+    ]);
+  });
+});
+
+describe("quiet Core task rows without a legacy view", () => {
+  const coreQuiet = (id: string, status: TodoStatus = "follow_up", asks: Interaction[] = [], extra: Partial<Todo> = {}) =>
+    task(id, status, asks, { quiet: true, phase: "needs_you", ...extra });
+
+  it("surfaces needs_user, ask decision and delivery acceptance while excluding briefing, dismissed and Later", () => {
+    const decide = coreQuiet("core-quiet-decide", "needs_you", [], {
+      ask: { outcome: "decide", verdict: "Ship it?", asked_at: at },
+    });
+    const review = coreQuiet("core-quiet-review", "follow_up", [], {
+      supervision: { supervisor: "main", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+    });
+    const delivery = coreQuiet("core-quiet-delivery", "not_started", [], {
+      delivery: { state: "pr", unblock: "user", gate: "Merge the release" },
+    });
+    const briefing = coreQuiet("core-quiet-briefing", "needs_you", [], {
+      ask: { outcome: "decide", verdict: "Wait for the briefing", asked_at: at, for_briefing: true },
+    });
+    const dismissed = coreQuiet("core-quiet-dismissed", "needs_you", [], {
+      ask: { outcome: "decide", verdict: "Old decision", asked_at: at },
+      decision_review: { dismissal_id: "dis_1", review_at: at },
+      supervision: { supervisor: "main", state: "needs_user", reviews: [{ at, verdict: "needs_user" }] },
+    });
+    const later = coreQuiet("core-quiet-later", "needs_you", [], {
+      ask: { outcome: "decide", verdict: "Later", asked_at: at },
+      decision_later: { round_at: at, later_until: "2099-01-01T00:00:00Z" } as Todo["decision_later"],
+    });
+    const deferredByUI = coreQuiet("core-quiet-ui-later", "needs_you", [], {
+      ask: { outcome: "decide", verdict: "Later in this browser", asked_at: at },
+    });
+    // #1731: quiet tasks stay out of the global hub needs_you count.
+    expect(hubNeedsYou(decide.todo, () => false)).toBe(false);
+    expect(hubNeedsYou(review.todo, () => false)).toBe(false);
+    const waiting = directUserWaiting(
+      [decide, review, delivery, briefing, dismissed, later, deferredByUI],
+      { [decisionLaterKey(deferredByUI.todo)]: true },
+    );
+    expect(waiting.map((item) => item.key)).toEqual([
+      "task:core-quiet-decide",
+      "task:core-quiet-review",
+      "task:core-quiet-delivery",
+    ]);
+    expect(directWaitingCount(waiting, [])).toBe(3);
+  });
+
+  it("keeps unescalated Agent cards on quiet Core rows with the supervisor (D19) while showing them on non-quiet rows", () => {
+    const perm = card("core-perm", "permission", { tool_name: "Bash" });
+    const plan = card("core-plan", "plan");
+    const screen = card("core-screen", "screen");
+    const escalated = card("core-esc", "permission", { delegate: { reason: "Owner must approve", recommend: "Allow" } });
+    const quietPerm = coreQuiet("core-quiet-perm", "needs_you", [perm, plan, screen], { needs: { kind: "tool" } });
+    const quietDecisionWithPerm = coreQuiet("core-quiet-decision-perm", "needs_you", [perm], {
+      needs: { kind: "decision" },
+      ask: { outcome: "decide", verdict: "Choose", asked_at: at },
+    });
+    const quietEscalated = coreQuiet("core-quiet-esc", "needs_you", [escalated], { needs: { kind: "tool" } });
+    const loudPerm = task("core-loud-perm", "needs_you", [perm, plan, screen], { phase: "needs_you", needs: { kind: "tool" } });
+
+    expect(hubNeedsYou(quietPerm.todo, () => false)).toBe(false);
+    expect(hubNeedsYou(loudPerm.todo, () => false)).toBe(true);
+    expect(directWaitingCount(directUserWaiting([quietPerm]), [])).toBe(0);
+
+    const rows = directUserWaiting([quietPerm, quietDecisionWithPerm, quietEscalated, loudPerm]);
+    expect(rows.map((item) => [item.key, item.kind === "task" ? item.asks.map((ask) => ask.id) : []])).toEqual([
+      ["task:core-quiet-decision-perm", []],
+      ["task:core-quiet-esc", ["core-esc"]],
+      ["task:core-loud-perm", ["core-perm", "core-plan", "core-screen"]],
     ]);
   });
 });

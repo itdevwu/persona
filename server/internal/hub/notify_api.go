@@ -177,7 +177,7 @@ func (h *Hub) notifyRoutes(api *http.ServeMux) {
 			writeBodyErr(w, err, err)
 			return
 		}
-		if (in.Destination != nil || in.OccurrenceKey != "") && (p.Role != roleExtension || p.notifyInstallation == "") {
+		if (in.Destination != nil || in.OccurrenceKey != "" || extwire.HasQuickActions(in.Actions)) && (p.Role != roleExtension || p.notifyInstallation == "") {
 			writeErr(w, http.StatusForbidden, errors.New("requires an installed extension with explicit notify permission"))
 			return
 		}

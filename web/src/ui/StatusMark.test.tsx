@@ -71,6 +71,14 @@ describe("folded counts", () => {
     expect(mark).toContain('aria-label="后台等待中"');
     expect(mark).not.toContain("busy");
     expect(renderToStaticMarkup(<StatusMark state="idle" waiting />)).toContain('data-shape="dot"'); // only a working state waits
+
+    const starting = renderToStaticMarkup(<StatusMark state="working" starting />);
+    expect(starting).toContain('data-shape="ring"');
+    expect(starting).toContain('data-state="starting"');
+    expect(starting).toContain("var(--status-working)");
+    expect(starting).toContain('aria-label="启动中"');
+    expect(starting).not.toContain("busy");
+    expect(renderToStaticMarkup(<StatusMark state="idle" starting />)).toContain('data-shape="dot"');
   });
 
   it("shows needs you first, then working, then done, a monospace count beside each mark", () => {

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/exttest"
@@ -253,5 +254,84 @@ func TestPageRenderSeesAccessBeforeDrawingWriteControls(t *testing.T) {
 	}
 	if !canWrite || buttonWithID(view, "log") == nil {
 		t.Fatalf("allowed render did not receive access: canWrite=%v view=%+v", canWrite, view)
+	}
+}
+
+func TestBackOnlyReturnsHomeAtTrueAreaRoot(t *testing.T) {
+	page := &healthtest.Page{}
+	registry := healthapi.NewRegistry()
+	if err := registry.Register(healthapi.Feature{Area: healthapi.AreaIntake, Page: page}); err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(t, registry, healthtest.Allow(healthapi.CapabilityIntakeWrite))
+	root := `{"page":"intake","kind":"water"}`
+	result, err := svc.action(t.Context(), uiRequest("en", root, "back"))
+	if err != nil || result.View == nil || result.View.Title != text("en", "home.title") {
+		t.Fatalf("root back did not return home: %+v %v", result, err)
+	}
+
+	for _, state := range []string{
+		`{"page":"intake","kind":"water","edit":true,"op":"op-1"}`,
+		`{"page":"intake","kind":"water","panel":"items"}`,
+		`{"page":"intake.settings"}`,
+	} {
+		beforeRenders, beforeActions := page.Calls()
+		result, err = svc.action(t.Context(), uiRequest("en", state, "back"))
+		if err != nil {
+			t.Fatalf("child back %s: %v", state, err)
+		}
+		if result.View != nil && result.View.Title == text("en", "home.title") {
+			t.Fatalf("child back %s was intercepted by home", state)
+		}
+		_, actions := page.Calls()
+		if len(actions) != len(beforeActions)+1 || actions[len(actions)-1] != "back" {
+			t.Fatalf("child back %s did not reach feature: before=%v after=%v renders=%v", state, beforeActions, actions, beforeRenders)
+		}
+	}
+}
+
+func TestNilFeatureViewIsAnErrorForRenderAndOpen(t *testing.T) {
+	page := &healthtest.Page{RenderFn: func(context.Context, healthapi.PageRequest) (*wire.View, error) {
+		return nil, nil
+	}}
+	registry := healthapi.NewRegistry()
+	if err := registry.Register(healthapi.Feature{Area: healthapi.AreaIntake, Page: page}); err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(t, registry, nil)
+	if _, err := svc.render(t.Context(), uiRequest("en", healthapi.StateForArea(healthapi.AreaIntake), "")); err == nil {
+		t.Fatal("render accepted a nil view")
+	}
+	if _, err := svc.action(t.Context(), uiRequest("en", "", "open:intake")); err == nil {
+		t.Fatal("open accepted a nil view")
+	}
+}
+
+func TestHealthTimezoneValidationAndCalendarBoundaries(t *testing.T) {
+	for _, name := range []string{"", "Local", "Not/A_Zone"} {
+		if got := healthLocation(name); got != time.UTC {
+			t.Fatalf("healthLocation(%q) = %v, want UTC", name, got)
+		}
+	}
+	location := healthLocation("America/New_York")
+	winter := time.Date(2026, time.January, 15, 12, 0, 0, 0, location)
+	summer := time.Date(2026, time.July, 15, 12, 0, 0, 0, location)
+	if _, offset := winter.Zone(); offset != -5*3600 {
+		t.Fatalf("winter offset = %d, want -5h", offset)
+	}
+	if _, offset := summer.Zone(); offset != -4*3600 {
+		t.Fatalf("DST summer offset = %d, want -4h", offset)
+	}
+	localEvening := time.Date(2026, time.December, 23, 20, 30, 0, 0, location)
+	if localEvening.UTC().Day() != 24 {
+		t.Fatalf("cross-day instant = %s, want UTC December 24", localEvening.UTC())
+	}
+
+	svc := newTestService(t, nil, nil)
+	if _, err := svc.initialize(t.Context(), &ext.Init{InitializeParams: wire.InitializeParams{Hub: wire.HubInfo{Timezone: "America/New_York"}}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := svc.currentLocation(); got.String() != "America/New_York" {
+		t.Fatalf("initialized location = %v", got)
 	}
 }

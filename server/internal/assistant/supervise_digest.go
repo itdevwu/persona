@@ -902,6 +902,14 @@ func (s *Service) queueDigest(to string, msg relayMsg, kept []superviseSignal, a
 		// pending so the next dispatch revalidates them; deliverDigest releases the unaccepted dedup reservation.
 		// Once tryDirectRelay has attempted the send, retain the exact rendered payload, OnceID, and attempt state in
 		// the durable queue so reconciliation settles or retries under the same delivery identity (#12567).
+		if msg.LookAfter.After(at) {
+			kept = slices.Clone(kept)
+			for i := range kept {
+				if kept[i].NotBefore.Before(msg.LookAfter) {
+					kept[i].NotBefore = msg.LookAfter
+				}
+			}
+		}
 		s.restoreDeferred(kept, at, prev, "")
 		return false
 	}

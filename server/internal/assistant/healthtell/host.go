@@ -20,7 +20,7 @@ import (
 
 // Host is what Tell Health takes from the rest of the assistant: the platform's base and its routes, and what it asks
 // of the settings, the conversations and the starts in its own words (docs/server/architecture.md "The assistant root
-// package"). The root's healthtell_wire.go implements it.
+// package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.Routes

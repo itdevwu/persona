@@ -36,5 +36,5 @@
     "description": "在 Jellyfin 控制台的 API 密钥中创建；仅作为 Authorization 头（MediaBrowser Token）发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

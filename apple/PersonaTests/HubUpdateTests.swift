@@ -912,14 +912,17 @@ struct HubUpdateTests {
     }
 
     @Test func hubCompatChecksMinClientProtocolBuildAndHubFloor() {
+        #expect(HubCompat.clientProtocol == 3)
         #expect(HubCompat.minHubProtocol == 1)
+        #expect(HubCompat.of(HubHello(protocolVersion: 3, minAppBuild: 0, minClientProtocol: 3), appBuild: 100) == .ok)
+        #expect(HubCompat.of(HubHello(protocolVersion: 3, minAppBuild: 0, minClientProtocol: 4), appBuild: 100) == .appTooOld)
         #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 0), appBuild: 100) == .ok)
         #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 1), appBuild: 100, clientProtocol: 1) == .ok)
         #expect(HubCompat.of(HubHello(protocolVersion: 2, minAppBuild: 0, minClientProtocol: 2), appBuild: 100, clientProtocol: 1) == .appTooOld)
         #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1), appBuild: 100, clientProtocol: 1) == .appTooOld)
-        #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 0), appBuild: 100, clientProtocol: 2, minHubProtocol: 2) == .hubTooOld)
+        #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 0), appBuild: 100, clientProtocol: 3, minHubProtocol: 2) == .hubTooOld)
         // Both app and hub floors violated: appTooOld takes precedence (matches server CheckClient).
-        #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 120, minClientProtocol: 2), appBuild: 100, clientProtocol: 1, minHubProtocol: 2) == .appTooOld)
+        #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 120, minClientProtocol: 4), appBuild: 100, clientProtocol: 3, minHubProtocol: 2) == .appTooOld)
         // N-1 Hub omits min_client_protocol.
         #expect(HubCompat.of(HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: nil), appBuild: 100) == .ok)
 
@@ -938,7 +941,7 @@ struct HubUpdateTests {
         #expect(HubCompat.diagnosticRejection(for: HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 1),
                                               appBuild: 0, clientProtocol: 1, minHubProtocol: 1) == nil)
         #expect(HubCompat.diagnosticRejection(for: HubHello(protocolVersion: 1, minAppBuild: 0, minClientProtocol: 0),
-                                              appBuild: 100, clientProtocol: 2, minHubProtocol: 2) == .hubTooOld)
+                                              appBuild: 100, clientProtocol: 3, minHubProtocol: 2) == .hubTooOld)
         #expect(HubCompat.diagnosticRejection(for: HubHello(), appBuild: 100, clientProtocol: 1, minHubProtocol: 1) == nil)
         // Normal authenticated hellos (carrying hubID or features) keep appBuild == 0 tolerant.
         let authedBoth = HubHello(features: ["counts_view"], hubID: "hub-1", protocolVersion: 1, minAppBuild: 120, minClientProtocol: 1)

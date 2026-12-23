@@ -61,7 +61,7 @@ var movedClusters = []struct {
 	// wires the registry) and keeps the *Node-coupled dispatch; the contract names must not be re-declared in the root.
 	// The adapter families live below this package (agentexec/codex, node/agentexec/claude, node/agentexec/agy, …) and are locked
 	// by their own rows where the root no longer declares their exports.
-	{"node", "agentexec", nil, nil},
+	{"node", "node/agentexec", nil, nil},
 	// The flat remote-driver bridge over the runtime relay (W7-2b #34718/#34738): Conn, Driver, Cap* capability
 	// descriptors and the wire/error types. runtimehost.go is the root caller; the package's New collides with the node
 	// constructor and is the exempt component name, so the automatic export check covers the rest.
@@ -149,11 +149,10 @@ var movedClusters = []struct {
 	// omp_history.go, ompresume.go and omp_transcript.go, so no broad family prefix is used; the export check locks the
 	// moved names without touching those retained bridges.
 	{"node", "node/agentexec/light", nil, nil},
-	// The built-in terminal detector/descriptor helpers (#34575) and the agentutil primitives (#34235) are new
-	// agentexec cores consumed by the root wiring close_occupant.go, modes.go and start_agent.go; the root declares none
+	// The agentutil primitives (#34235) are agentexec cores consumed by the root
+	// wiring close_occupant.go, modes.go and start_agent.go; the root declares none
 	// of their exports, so the automatic check locks them.
-	{"node", "agentexec/builtin", nil, nil},
-	{"node", "agentexec/agentutil", nil, nil},
+	{"node", "node/agentexec/agentutil", nil, nil},
 	// The session-execution / runner-handover split (#33560): routes, queues, deliveries, receipt and stream types and
 	// the runner constructors moved to internal/node/sessionexec (W10-2g #33387, from the former top-level
 	// internal/sessionexec). Eighteen node-root files import it
@@ -342,17 +341,17 @@ var movedClusters = []struct {
 		"schedule_push", "schedule_quiet", "schedule_skip_next", "schedule_space", "schedule_state", "schedule_streak",
 		"schedule_tier", "schedule_todo.go", "schedule_wake_on", "delayed_waits"}, nil},
 	// The availability component (#24055): the owner's wait for a reply, what the rounds are spent on, the queue
-	// waits, who answers the cards and what supervision costs. availability_wire.go is the root's side of that
-	// boundary (the acceptance book's answered cards, the open to-dos, the queued conversations, the window's work
-	// events and the rounds the manager saw) and matches neither of these names.
+	// waits, who answers the cards and what supervision costs. kernel/assembly supplies the Host and registers the
+	// route; the root's acceptance-book reads and round ledger stay in acceptance.go and conversations.go, matching
+	// neither of these names.
 	{"assistant", "assistant/availability", []string{"availability.go", "availability_supervision.go"}, nil},
 	// The outbound text checks: the @mention parsing and validation of a message_send, the display sanitizing and the
 	// size limits, a library with no Host. outbound_privacy.go stays in the root with the privacy screen's setting
 	// and model check; only its text rule moved.
 	{"assistant", "assistant/outboundtext", []string{"outbound_mentions"}, nil},
 	// The translation component (#7891): short texts, a mail by reference and a reply block by block.
-	// inboxtranslate_wire.go is the root's side of that boundary (the inbox's background pass and the translations its
-	// items keep) and matches no prefix here.
+	// The inbox's background pass and job checks stay in inbox_collect.go, and the locked stored-translation read and
+	// construction port stay in inbox_hub.go; neither matches a prefix here. kernel/assembly supplies the Host.
 	{"assistant", "assistant/inboxtranslate", []string{"inbox_translate"}, nil},
 	// Durable conversation history (#7891): the reads answered from the database, the stores, the sweep, the archived
 	// generation's repair and the routes. durablehistory_wire.go is the root's side (the Host, the forwarders the rest
@@ -416,7 +415,8 @@ var movedClusters = []struct {
 		"external_sources_tools", "external_watch_tools", "external_watches_routes"}, nil},
 	// The north star (#7891): what the manager records for it, the readout, its route, the briefing's opening lines
 	// and the north-star command. The weekly readout (north_star_weekly.go), which counts the to-do, task and
-	// supervise records in their own types, and northstar_wire.go are the root's side and match neither prefix.
+	// supervise records in their own types, and the send/weekly-command assembly stays in bus.go and
+	// north_star_weekly.go and matches neither prefix. kernel/assembly supplies the Host and registers the route.
 	{"assistant", "assistant/northstar", []string{"north_star.go", "north_star_cli"}, nil},
 	// The kept owner messages (#7891): an owner's message the hub could not hand a conversation, saved, sent once the
 	// conversation can start, looked for when its first attempt's outcome is unknown, and its retry and drop routes.
@@ -523,9 +523,9 @@ var movedClusters = []struct {
 	// the root and matches neither prefix; the root's integration tests keep their files' names.
 	{"assistant", "assistant/inboxvisibility", []string{"inbox_visibility_tools", "inbox_visibility_results"}, nil},
 	// The memory dreaming (#7891): the loop that settles the runs a restart left open and runs the preferences and the
-	// style passes, and the review routes of the runs and the proposals. memorydream_wire.go (the Host, the two privacy
-	// gates, the settings switch and the forwarders service_run.go, profile.go and settings_tool.go call) is the
-	// root's side and matches no prefix; the root's integration tests keep their files' names. The names are the
+	// style passes, and the review routes of the runs and the proposals. kernel/assembly supplies the Host and registers
+	// the routes and loop; the two privacy gates stay in memory_entity.go and the settings switch and construction stay
+	// in memory_rpc.go, matching no prefix. The root's integration tests keep their files' names. The names are the
 	// set's own in the root: the component exports Store and Snapshot, which the root also declares (the platform's
 	// Store, the hub's Snapshot).
 	{"assistant", "assistant/memorydream", []string{"memory_dream"}, []string{
@@ -590,9 +590,9 @@ var movedClusters = []struct {
 	// their files' names.
 	{"assistant", "assistant/task/routes", []string{"task_writes", "task_links"}, nil},
 	// Tell Health (#7891, #14714): the receipt route, the training chat's pointer and the single worker that delivers
-	// the sentences in order. healthtell_wire.go (the accessor whose route service.go binds, the Host, and the failure
-	// push with its card source) matches no prefix, and health_layer.go (the Health module's adapter) stays in the
-	// root; the root's integration tests keep their files' names.
+	// the sentences in order. kernel/assembly supplies the Host, failure push and conditional route registration;
+	// health.go keeps the accessor and training-chat read, and health_layer.go the Health module's adapter. Neither
+	// matches the moved prefix; the root's integration tests keep their files' names.
 	{"assistant", "assistant/healthtell", []string{"health_tell"}, nil},
 	// The development update (#7891): the loop with which a manager that runs on its own follows its node's
 	// development build and stages its manager program, a leaf package with no Host; main.go calls devupdate.Follow.
@@ -678,9 +678,10 @@ var movedClusters = []struct {
 	{"assistant", "assistant/exttranscribe", []string{"extension_transcribe", "meeting_transcribe_ext",
 		"meeting_transcribe_job"}, nil},
 	// The workout uploads (#7891): the phone's report of a finished workout, its checks, the report task in the Health
-	// space with its receipt, and the strength report's prompt assembled when the task runs. healthworkouts_wire.go
-	// (the accessor whose route service.go binds, and the Host) matches no prefix, and health_layer.go (the Health
-	// module's adapter) stays in the root; the root's integration tests keep their file's name.
+	// space with its receipt, and the strength report's prompt assembled when the task runs. health.go makes the
+	// component and kernel/assembly supplies its Host and registers RoutesOn while Health is enabled; neither adds a
+	// root workouts_ file. health_layer.go (the Health module's adapter) stays in the root; the root's integration tests
+	// keep their file's name.
 	{"assistant", "assistant/workouts", []string{"workouts"}, nil},
 	// The secret cards (#7891): the password card, whose commands the target computer's node runs with the password the
 	// user typed, and the 1Password store's one approved write of sealed fields. secrets_wire.go (the Host, the alias of
@@ -865,7 +866,7 @@ var movedClusters = []struct {
 		"replaceAttachmentPaths", "isPicturePath"}},
 	// The skill import (#7891): a skill ZIP previewed, installed, cancelled, undone or looked up on the assistant's
 	// computer, from POST /api/v1/skills/import and the MCP tool skill_import, a component on platform.Base whose
-	// accessor, Host adapter and two forwarders are in skillimport_wire.go (which neither prefix matches). The root's
+	// construction and kernel registration are in kernel/assembly; skill_mentions.go keeps the root accessor. The root's
 	// skills_import*_test.go and skill_import_tool_test.go keep their names (the check does not read tests). The row
 	// lists the set's own top-level names that left, which the package keeps unexported (hooks.go gives the root's tool
 	// test the arguments and the answer under other names); the rest were Service methods, which the check does not

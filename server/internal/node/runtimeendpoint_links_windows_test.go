@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/nwverse/persona/server/internal/node/nodekit"
 )
 
 func runtimeEndpointStateDir(t *testing.T, kind string) string {
@@ -18,7 +20,7 @@ func runtimeEndpointStateDir(t *testing.T, kind string) string {
 	}
 	link := filepath.Join(t.TempDir(), "state")
 	runtimeEndpointDirectoryLink(t, kind, link, target)
-	if err := EnsurePrivateDir(link); err == nil {
+	if err := nodekit.EnsurePrivateDir(link); err == nil {
 		t.Fatal("EnsurePrivateDir accepted a linked directory")
 	}
 	return link

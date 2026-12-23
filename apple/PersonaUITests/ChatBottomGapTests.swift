@@ -167,10 +167,9 @@ final class ChatBottomGapTests: XCTestCase {
     }
 }
 
-/// The end of the chat behind its footer (#3696): what scrolls down fades out behind the capsules over Persona's composer,
-/// and by the composer in an Agents chat, with no line across a message (`FooterFog`). At rest the newest message stays
-/// clear of the fade; scrolled, the jump-to-latest arrow is over the list and takes its tap, and the capsules over the chat
-/// that runs on behind them take theirs. Persona's main conversation and an Agents chat, light and dark: at rest, a message
+/// The transcript scrolls behind floating glass controls without a fade. With a nonfloating composer,
+/// `FooterFog` fades the transcript at the footer. Check the newest message's clearance and the jump
+/// arrow and capsule taps in Persona and Agents chats, in light and dark. Capture each at rest, a message
 /// reaching the footer, scrolled up with the arrow, an open tray and the keyboard up; in the Liquid Glass and the BeautifulUI
 /// styles, whose footers differ. Every state gets its screenshot (in PERSONA_SHOTS, with PERSONA_SHOTS_SUFFIX after each
 /// name) before it is checked.
@@ -195,7 +194,7 @@ final class ChatBottomFadeTests: XCTestCase {
         hub = h
     }
 
-    @MainActor func testPersonaChatFadesBehindTheCapsules() throws {
+    @MainActor func testPersonaChatScrollsBehindTheCapsules() throws {
         for (style, appearance) in looks {
             let look = "\(style)-\(appearance)"
             let app = launch(["-tab", "assistant", "-dev.openChat", "", "-openAssistant", persona], style, appearance)
@@ -219,7 +218,7 @@ final class ChatBottomFadeTests: XCTestCase {
         }
     }
 
-    @MainActor func testAgentChatFadesAboveTheComposer() throws {
+    @MainActor func testAgentChatScrollsToTheComposer() throws {
         for (style, appearance) in looks {
             let look = "\(style)-\(appearance)"
             let app = launch(["-tab", "dev", "-openSession", longAnswer], style, appearance)
@@ -262,7 +261,7 @@ final class ChatBottomFadeTests: XCTestCase {
         return false
     }
 
-    /// Down a little, so a message reaches the footer and runs on into the fade; then up until the arrow comes, which is
+    /// Down a little, so a message reaches the footer; then up until the arrow comes, which is
     /// over the list and clear of the footer, and brings the chat back to its newest end.
     @MainActor private func reachAndJump(_ app: XCUIApplication, footerTop: CGFloat, name: String) throws {
         let list = try XCTUnwrap(app.scrollViews.allElementsBoundByIndex.max { $0.frame.height < $1.frame.height })

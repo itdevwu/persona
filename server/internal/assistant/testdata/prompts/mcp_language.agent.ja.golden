@@ -10,7 +10,8 @@
         }
       },
       "required": []
-    }
+    },
+    "access": "read"
   },
   {
     "name": "resource_acquire",
@@ -54,7 +55,8 @@
         "commit",
         "groups"
       ]
-    }
+    },
+    "access": "write"
   },
   {
     "name": "resource_get",
@@ -73,7 +75,8 @@
         "resource",
         "lease_id"
       ]
-    }
+    },
+    "access": "read"
   },
   {
     "name": "resource_renew",
@@ -96,7 +99,8 @@
         "lease_id",
         "token"
       ]
-    }
+    },
+    "access": "write"
   },
   {
     "name": "resource_release",
@@ -138,7 +142,8 @@
         "token",
         "outcome"
       ]
-    }
+    },
+    "access": "write"
   },
   {
     "name": "resource_cancel",
@@ -157,7 +162,8 @@
         "resource",
         "lease_id"
       ]
-    }
+    },
+    "access": "write"
   },
   {
     "name": "report_to_supervisor",
@@ -515,7 +521,8 @@
           "description": "Question only; default true."
         }
       }
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_decisions",
@@ -523,7 +530,8 @@
     "input_schema": {
       "type": "object",
       "properties": {}
-    }
+    },
+    "access": "read"
   },
   {
     "name": "todo_decision_add",
@@ -552,7 +560,8 @@
           "description": "the earlier decision of this todo this one replaces"
         }
       }
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_bind_thread",
@@ -586,7 +595,8 @@
           "description": "short thread label shown beside the todo"
         }
       }
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_visual",
@@ -657,7 +667,8 @@
           "description": "Plain-text conclusion and next step (shown in text_only)."
         }
       }
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_repositories_get",
@@ -673,7 +684,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "access": "read"
   },
   {
     "name": "todo_repositories_set",
@@ -774,7 +786,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_repository_links_set",
@@ -839,7 +852,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "access": "write"
   },
   {
     "name": "todo_repository_links_add",
@@ -898,7 +912,8 @@
         }
       },
       "additionalProperties": false
-    }
+    },
+    "access": "write"
   },
   {
     "name": "file_transfer",
@@ -935,7 +950,8 @@
           "description": "replace what is already at dest (a folder is merged into); off by default, when a taken name is refused"
         }
       }
-    }
+    },
+    "access": "write"
   },
   {
     "name": "inbox_list",
@@ -969,7 +985,8 @@
           "description": "Maximum number of items to return (default 20, max 50)"
         }
       }
-    }
+    },
+    "access": "read"
   },
   {
     "name": "inbox_get",
@@ -985,6 +1002,7 @@
           "description": "Inbox item id (from inbox_list or inbox_folders)"
         }
       }
-    }
+    },
+    "access": "read"
   }
 ]

@@ -4,7 +4,7 @@
 // (docs/server/architecture.md "The assistant root package"): it reaches the rest of the assistant only through its
 // Host, and the root reaches it only through its exported methods. The inbox's side of translation (the background
 // pass that translates new mail into its item, and the translation an item keeps) reads and writes the inbox's book,
-// so it stays in the root's inboxtranslate_wire.go.
+// so it stays in the root’s inbox files.
 //
 //persona:layer application
 package inboxtranslate
@@ -19,7 +19,7 @@ import (
 
 // Host is what translation takes from the rest of the assistant: the platform's base and routes, and what it asks of
 // the other parts, each the root Service's member it names (docs/server/architecture.md "The assistant root package").
-// The root's inboxtranslate_wire.go implements it.
+// kernel/assembly/workflows.go implements it.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -39,7 +39,7 @@ type Host interface {
 }
 
 // Component is translation on a Host, with the state the Service held before the move: the replies being translated
-// block by block, and the translations made. A Service gets it at its first use (the root's inboxtranslate_wire.go).
+// block by block, and the translations made. A Service gets it at its first use (inbox_hub.go).
 type Component struct {
 	host Host
 

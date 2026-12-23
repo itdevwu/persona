@@ -128,6 +128,7 @@ type Tell struct {
 	ID             string       `json:"id"`
 	InstallationID string       `json:"-"`
 	ClientID       string       `json:"-"`
+	DeviceID       string       `json:"-"`
 	Text           string       `json:"text,omitempty"`
 	Source         CallerSource `json:"source"`
 	State          TellState    `json:"state"`
@@ -175,6 +176,7 @@ type TellPage struct {
 type TellStore interface {
 	CreateTell(ctx context.Context, tell Tell) (Tell, bool, error)
 	GetTell(ctx context.Context, id string) (Tell, bool, error)
+	GetTellByClient(ctx context.Context, installationID, clientID string) (Tell, bool, error)
 	ListTells(ctx context.Context, q TellQuery) (TellPage, error)
 	TellCounts(ctx context.Context) (TellCounts, error)
 	MarkTellDelivered(ctx context.Context, id, deliveryID string, at time.Time) (Tell, error)
@@ -247,6 +249,19 @@ func (h *HealthTell) now() time.Time { return h.clock.Now().UTC() }
 // Receive validates the verified caller, maps the request and persists it.
 // Repeating the same client ID returns the original entry and Duplicate=true.
 func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req TellRequest) (TellReceipt, error) {
+	return h.receive(ctx, caller, "", req)
+}
+
+// ReceiveQuick is Receive with the authenticated device identity that owns the quick-operation receipt.
+func (h *HealthTell) ReceiveQuick(ctx context.Context, caller VerifiedCaller, deviceID string, req TellRequest) (TellReceipt, error) {
+	deviceID = strings.TrimSpace(deviceID)
+	if deviceID == "" || len(deviceID) > 128 {
+		return TellReceipt{}, ErrUnverifiedCaller
+	}
+	return h.receive(ctx, caller, deviceID, req)
+}
+
+func (h *HealthTell) receive(ctx context.Context, caller VerifiedCaller, deviceID string, req TellRequest) (TellReceipt, error) {
 	if err := caller.check(h.spaceID, h.installationID); err != nil {
 		return TellReceipt{}, err
 	}
@@ -261,6 +276,7 @@ func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req Tel
 		ID:             newID("tell"),
 		InstallationID: cmd.InstallationID,
 		ClientID:       cmd.ClientID,
+		DeviceID:       deviceID,
 		Text:           cmd.Text,
 		Source:         cmd.Source,
 		State:          TellReceived,
@@ -271,6 +287,31 @@ func (h *HealthTell) Receive(ctx context.Context, caller VerifiedCaller, req Tel
 		return TellReceipt{}, err
 	}
 	return TellReceipt{Tell: stored, Duplicate: !created}, nil
+}
+
+// QuickReceipt returns the tell behind a quick operation id. Only the device that submitted a quick tell may read
+// it through this surface; the ordinary owner inbox remains unchanged.
+func (h *HealthTell) QuickReceipt(ctx context.Context, caller VerifiedCaller, deviceID, clientID string) (Tell, error) {
+	if err := caller.check(h.spaceID, h.installationID); err != nil {
+		return Tell{}, err
+	}
+	if h.store == nil {
+		return Tell{}, ErrUnavailable
+	}
+	if !validClientID(clientID) {
+		return Tell{}, ErrInvalidQuery
+	}
+	tell, ok, err := h.store.GetTellByClient(ctx, caller.installationID, clientID)
+	if err != nil {
+		return Tell{}, err
+	}
+	if !ok {
+		return Tell{}, ErrNotFound
+	}
+	if tell.DeviceID != "" && tell.DeviceID != deviceID {
+		return Tell{}, ErrUnverifiedCaller
+	}
+	return tell, nil
 }
 
 // Get returns one entry for the authenticated page/detail view.

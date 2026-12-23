@@ -262,9 +262,11 @@ func (b *PageRoutineStartBook) Recover(recovered *PageRoutineStart) error {
 	return nil
 }
 
-// Resolve binds an as-yet unknown fresh session. New-node attestation names routine; the old-node fallback requires
-// exactly one in-flight manager start and one compatible pending start. Missing or ambiguous evidence never falls
-// through to ordinary page access.
+// Resolve binds an as-yet unknown fresh session to a pending page-routine start. Callers must resolve
+// authoritatively known non-page routines against the schedule before calling Resolve; any non-empty attested
+// routine that reaches Resolve without a single matching pending page start stays fail-closed (ambiguous=true).
+// The old-node fallback requires exactly one in-flight manager start and one compatible pending start. Missing or
+// ambiguous evidence never falls through to ordinary page access.
 func (b *PageRoutineStartBook) Resolve(machine, session, routine string, attested bool, startCount int, now time.Time) (out *PageRoutineStart, found, expired, ambiguous bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

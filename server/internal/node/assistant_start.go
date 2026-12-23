@@ -22,6 +22,7 @@ import (
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/extension/sandbox"
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/identity"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/node/nodekit"
@@ -119,6 +120,64 @@ func (p *assistantProc) startFailure() error {
 	return fmt.Errorf("%s 没有启动起来（%s 后退出），消息没有送达：%s", p.launcher, time.Since(p.born).Round(100*time.Millisecond), tail)
 }
 
+// refusedSessionID recognizes Claude's startup refusal for this ID. The runner can report exit while the node is
+// still processing its last stdout line, so wait for the reader before deciding the CLI never started.
+func (p *assistantProc) refusedSessionID() bool {
+	if p.alive() || p.hasStarted() {
+		return false
+	}
+	p.mu.Lock()
+	refused := nodekit.ClaudeSessionIDInUse(p.id, p.stderrTail)
+	p.mu.Unlock()
+	if !refused {
+		return false
+	}
+	select {
+	case <-p.stdoutDone:
+		return !p.hasStarted()
+	case <-time.After(500 * time.Millisecond):
+		return false
+	}
+}
+
+// assistantHasResumeTranscript also checks the selected Claude profile when discovery misses it.
+func (n *Node) assistantHasResumeTranscript(id, configDir string, checkClaudeProfile bool) bool {
+	if n.transcriptPath(id) != "" {
+		return true
+	}
+	if !checkClaudeProfile || !n.claudeResumeFallback(id, configDir, true) {
+		return false
+	}
+	n.logf("assistant %s: resuming Claude using a transcript found directly in its profile", short(id))
+	return true
+}
+
+// claudeResumeFallback checks the start's profile against discovery policy. A scoped node also needs positive
+// transcript evidence for its own working directory, including when Claude reports a collision.
+func (n *Node) claudeResumeFallback(id, configDir string, requireTranscript bool) bool {
+	if configDir == "" || !validID(id) {
+		return false
+	}
+	dir := n.assistantConfigPath(configDir)
+	if n.sessionScope != nil {
+		return sessionScopeWithin(n.sessionScope.claude, filepath.Join(dir, "projects")) &&
+			nodekit.ClaudeProfileHasTranscript(dir, id, n.scopedTranscriptAllows)
+	}
+	var blocked []string
+	if d := n.cdirs; d != nil {
+		d.mu.Lock()
+		blocked = slices.Clone(d.blocked)
+		d.mu.Unlock()
+	}
+	def := n.expandClaudeDir(n.defaultClaudeDir())
+	// An unavailable real path leaves the spelling for the exclusion checks.
+	real, _ := filepath.EvalSymlinks(dir)
+	defReal, _ := filepath.EvalSymlinks(def)
+	localProfile := filepath.Dir(dir) == filepath.Join(n.dir, "profiles")
+	return !n.claudeProfileExcluded(dir, real, def, defReal, blocked, n.lazyOwnPersona(), localProfile) &&
+		(!requireTranscript || nodekit.ClaudeProfileHasTranscript(dir, id, nil))
+}
+
 // missingCommand: the process exited because its shell found no such command (exit status 127, "command not found"),
 // as while Claude Code is being reinstalled.
 func (p *assistantProc) missingCommand() bool {
@@ -148,7 +207,7 @@ func (p *assistantProc) startRefusal(err error) error {
 	p.mu.Lock()
 	tail := slices.Clone(p.stderrTail)
 	p.mu.Unlock()
-	code := missingFrom(p.launcher, tail, p.missingCommand())
+	code := nodekit.MissingFrom(p.launcher, tail, p.missingCommand())
 	if code == "" {
 		return err
 	}
@@ -167,56 +226,6 @@ func assistantStartupRefusal(err error) error {
 		data = map[string]any{"reason": assistantwire.ReasonOriginUnavailable}
 	}
 	return host.Mark(refusal(assistantwire.CodeAssistantStartFailed, err.Error(), data), err)
-}
-
-// zshNotFound and bashNotFound find the command a shell could not find: zsh's "zsh:1: command not found: x", bash's
-// "bash: x: command not found" (also "bash: line 1: x: command not found").
-var (
-	zshNotFound  = lazyre.New(`command not found: (\S+)`)
-	bashNotFound = lazyre.New(`([^\s:]+): command not found`)
-)
-
-// missingFrom is what the start of launcher was missing by the lines it printed: proto.CodeClaudeMissing,
-// proto.CodeLauncherMissing, or "" when that is not what failed. Only a missing "claude" or a missing launcher
-// itself is coded, the last such line winning: the launcher runs under `zsh -ic`, so ~/.zshrc often prints
-// "command not found" for other commands (compdef, nvm…) that have nothing to do with the failure. notFound: it
-// exited as a missing command does (status 127); without a line naming the command, that alone codes it, unless a
-// line names some other missing command (then which one failed is not plain).
-func missingFrom(launcher string, lines []string, notFound bool) string {
-	for _, l := range lines {
-		if strings.Contains(l, "claude not found in PATH") { // claudeExecutable, from a managed launcher's personad launch
-			return proto.CodeClaudeMissing
-		}
-	}
-	code, other := "", false
-	for _, l := range lines {
-		word := ""
-		if m, ok := parseShellMiss(l); ok { // any shell's whole line (shellmiss.go): dash, ksh and fish too
-			word = m.Word
-		} else if m := zshNotFound.FindStringSubmatch(l); m != nil {
-			word = m[1]
-		} else if m := bashNotFound.FindStringSubmatch(l); m != nil {
-			word = m[1]
-		}
-		switch {
-		case word == "":
-		case filepath.Base(word) == "claude":
-			code = proto.CodeClaudeMissing
-		case launcher != "" && word == launcher:
-			code = proto.CodeLauncherMissing
-		default:
-			other = true
-		}
-	}
-	switch {
-	case code != "":
-		return code
-	case !notFound || other:
-		return ""
-	case launcher == "" || launcher == "claude":
-		return proto.CodeClaudeMissing
-	}
-	return proto.CodeLauncherMissing
 }
 
 // spawnAssistant starts the conversation's process for its launcher's agent: claude -p (spawnClaude) or codex
@@ -395,6 +404,14 @@ func (n *Node) assistantCLICommand(shell, launcher, cwd string, itself bool, arg
 			prefix = "$env:PATH = " + powerShellQuote(bin+string(os.PathListSeparator)) + " + $env:PATH; "
 		}
 	}
+	// Clear the shell default after login scripts as well as in the runner
+	// environment. A forced effort otherwise overrides every session control.
+	env = withoutEnv(env, []string{assistantEffortEnv})
+	if runtime.GOOS == "windows" {
+		prefix += "$env:CLAUDE_CODE_EFFORT_LEVEL = $null; "
+	} else {
+		prefix += "unset CLAUDE_CODE_EFFORT_LEVEL; "
+	}
 	argv := append([]string{shell, shellFlag(shell), prefix + `echo ` + assistantShellReady + `; ` + command + ` "$@"`, "persona"}, args...)
 	if runtime.GOOS == "windows" {
 		argv = shellCLICommand(context.Background(), shell, prefix+"[Console]::Out.WriteLine("+powerShellQuote(assistantShellReady)+"); "+command, args).Args
@@ -414,9 +431,13 @@ func (n *Node) spawnClaude(id, cwd, launcher string, resume, spare bool, options
 }
 
 func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, round spawnRound, options ...modelExecution) (*assistantProc, error) {
-	if runtime.GOOS == "windows" {
+	return n.spawnClaudeWithOS(runtime.GOOS, id, cwd, launcher, resume, spare, round, options...)
+}
+
+func (n *Node) spawnClaudeWithOS(goos, id, cwd, launcher string, resume, spare bool, round spawnRound, options ...modelExecution) (*assistantProc, error) {
+	if goos == "windows" {
 		home, _ := os.UserHomeDir()
-		cwd = claudeHomeStartDirectory(runtime.GOOS, "claude", cwd, home, n.assistantDirOf(".persona/assistant"))
+		cwd = claudeHomeStartDirectory(goos, "claude", cwd, home, n.assistantDirOf(".persona/assistant"))
 	}
 	if round.anchor != "" {
 		isGuest, _, _, _, _ := n.guestSessionInfo(id, cwd)
@@ -489,7 +510,15 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		"--include-partial-messages"}
 	// One system-layer text: the supervision policy, then the tone card (a second flag would not add to the first).
 	if system := n.localSystemLayer(cwd, execution); system != "" && !isolated {
-		args = append(args, "--append-system-prompt", system)
+		if goos == "windows" && len(system) > nodekit.WindowsInlinePromptMax {
+			path, err := n.taskInstructionFile(system)
+			if err != nil {
+				return nil, fmt.Errorf("write Claude system prompt file: %w", err)
+			}
+			args = append(args, "--append-system-prompt-file", path)
+		} else {
+			args = append(args, "--append-system-prompt", system)
+		}
 	}
 	// Persona's hooks: a plugin, or in --settings for a claude that loads none (hooksplugin.go).
 	settings, hooks := n.claudeStartSettings(startCtx, launcher, "assistant", cwd, configPath)
@@ -572,6 +601,14 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 		settings, settingsErr = n.claudeWriteBoundarySettings(cwd, settings)
 		if settingsErr != nil {
 			return nil, settingsErr
+		}
+	}
+	var fixedEffort string
+	if !isolated && !proto.IsExternalLauncher(launcher) {
+		fixedEffort = n.fixedAssistantEffort(cwd, configPath, settings, compaction)
+		_, wanted := n.tuiStartModes(id, "", execution)
+		if err := checkFixedAssistantEffort(fixedEffort, wanted); err != nil {
+			return nil, err
 		}
 	}
 	if settings != "" {
@@ -765,8 +802,8 @@ func (n *Node) spawnClaudeWith(id, cwd, launcher string, resume, spare bool, rou
 	// Effort is deliberately unconfirmed here: --effort cannot express auto and
 	// launcher environment/policy can override a flag. syncAssistantModes must
 	// receive its ACK before the user's first input, just as for live changes.
-	p := &assistantProc{runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}),
-		stderrDone: make(chan struct{}), born: time.Now(), lastActive: time.Now(), mode: startMode, canBypass: startMode == proto.ModeBypass, model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: procKey,
+	p := &assistantProc{fixedEffort: fixedEffort, runner: runner, cacheProxy: cacheProxy, id: id, agent: "claude", launcher: launcher, cwd: cwd, cmd: cmd, stdin: stdin, exited: make(chan struct{}), exitDone: make(chan struct{}), ready: make(chan struct{}),
+		stderrDone: make(chan struct{}), stdoutDone: make(chan struct{}), born: time.Now(), lastActive: time.Now(), mode: startMode, canBypass: startMode == proto.ModeBypass, model: processExecution, fingerprint: n.executionFingerprint(launcher, processExecution), procKey: procKey,
 		catalogDigest: catalog, instructions: instructions, noAskSkills: noAskSkills, noAsk: noAsk, personaMCPOnly: !legacyMCP, categories: categories, guest: guest, visitor: visitor, direct: compaction.direct, origin: procOrigin, compactIdleAt: compaction.idle(), declaredWindow: compaction.declared(),
 		writeLaunchPolicy: writePolicy,
 		mcpRevision:       mounts.Revision,
@@ -930,4 +967,29 @@ func (n *Node) watchClaudeExit(p *assistantProc, cmd *exec.Cmd, cacheProxy assis
 	o.recordAssistantExitError(id, p, waitErr)
 	o.emitDelta(id, "")
 	o.notifySessions()
+}
+
+const assistantEffortEnv = "CLAUDE_CODE_EFFORT_LEVEL"
+
+// The shell default is removed from our child. Do not change managed, project,
+// profile or launcher settings; refuse a choice that cannot take effect there.
+func (n *Node) fixedAssistantEffort(cwd, configPath, settings string, c assistantCompaction) string {
+	var probe Probe
+	if c.probe != nil {
+		probe = *c.probe
+	}
+	layers, _ := claudeEnvLayers(probe, settings, configPath, cwd, n.home)
+	for _, layer := range layers {
+		if v, ok := layer[assistantEffortEnv]; ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func checkFixedAssistantEffort(fixed, want string) error {
+	if fixed != "" && want != "" && fixed != want {
+		return i18n.Err("assistant-models.err_effort_unsupported")
+	}
+	return nil
 }

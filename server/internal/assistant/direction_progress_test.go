@@ -12,35 +12,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/livesnapshot"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/prompts"
 )
 
 // A direction's name and the leader's own progress (#3679). All ids and names are placeholders.
-
-func TestDirectionNameOrder(t *testing.T) {
-	for _, c := range []struct {
-		name         string
-		d            *direction
-		title, pname string
-		want         string
-	}{
-		{"given name wins", &direction{Name: "Infra", Project: "infra"}, "1110 | 探索 | x", "Infrastructure", "Infra"},
-		{"then the project's name", &direction{Project: "infra"}, "1110 | 探索 | x", "Infrastructure", "Infrastructure"},
-		{"then the title without its prefix", &direction{}, "1110 | 探索 | Android parity", "", "Android parity"},
-		{"a title without a prefix", &direction{}, "Android parity", "", "Android parity"},
-		{"the role's wrapping, cut off", &direction{}, "1110 | 探索 | 你是「基建」这条线的主管（l", "", "基建"},
-		{"the role's wrapping, no prefix", &direction{}, "你是「Skill 群」的主管", "", "Skill 群"},
-		{"brackets elsewhere stay", &direction{}, "1110 | 功能 | 修「设置」页", "", "修「设置」页"},
-		{"an empty role stays as it is", &direction{}, "1110 | 探索 | 你是「」的主管", "", "你是「」的主管"},
-		{"only a prefix: the title", &direction{}, "1110 | 探索 | ", "", "1110 | 探索 | "},
-	} {
-		if got := directionName(c.d, c.title, c.pname); got != c.want {
-			t.Errorf("%s: %q, want %q", c.name, got, c.want)
-		}
-	}
-}
 
 // The name is told with leader.changed, once per change; the owner's PUT and the secretary's tool set it; clearing
 // shows the fallback again; GET leaders lists it.
@@ -192,13 +168,5 @@ func TestUSM07SpaceProgress(t *testing.T) {
 	}
 	if got := snapshot(); strings.Contains(got, "review sample") || strings.Contains(got, "sample internal title") || !strings.Contains(got, "scope=space") || !strings.Contains(got, "open=1") {
 		t.Fatal(got)
-	}
-}
-
-func TestPrivatePlanBeyondTitleLimit(t *testing.T) {
-	row := planSnapshotRow(&TaskPlan{Tasks: []PlanTask{{Title: "A"}, {Title: "B"}, {Title: "C"}, {Title: "D"}, {Title: "E", Supervisor: "private"}}}, time.UTC)
-	got := livesnapshot.Visible(prompts.Snapshot{Plans: []prompts.SnapshotPlan{row}}, map[string]bool{"private": true}, nil)
-	if !slices.Equal(row.Titles, []string{"A", "B", "C"}) || len(got.Plans) != 0 {
-		t.Fatal(row, got.Plans)
 	}
 }

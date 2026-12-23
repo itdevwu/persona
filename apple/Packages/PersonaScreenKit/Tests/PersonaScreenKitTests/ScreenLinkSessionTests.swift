@@ -193,6 +193,74 @@ final class ScreenLinkSessionTests: XCTestCase {
         XCTAssertEqual(got4, .data(channel: 2, offset: 0, bytes: ScreenVideoWire.frame(18, body: Data())))
     }
 
+    private func expectVideoAttachToClose(_ s: ScreenLinkSession, _ phone: PipeEnd, timeout: Double = 1) async {
+        let done = expectation(description: "video attach returns")
+        Task {
+            defer { done.fulfill() }
+            do {
+                _ = try await s.attachVideo(phone)
+                XCTFail("video attach succeeded")
+            } catch {
+                XCTAssertEqual(error as? ScreenLinkError, .closed)
+            }
+        }
+        await fulfillment(of: [done], timeout: timeout)
+    }
+
+    func testEmptyVideoResumeThrows() async throws {
+        let (s, node) = try await open()
+        let (phoneV, nodeV) = PipeEnd.pair()
+        defer { node.end.close(); nodeV.close() }
+        try await FakeNode(nodeV).say(.resumed([]))
+        await expectVideoAttachToClose(s, phoneV)
+    }
+
+    func testDuplicateVideoChannelThrowsAndKeepsItsRelay() async throws {
+        let (s, node) = try await open()
+        let (phoneV, nodeV) = PipeEnd.pair()
+        let (duplicate, duplicateNode) = PipeEnd.pair()
+        defer { node.end.close(); nodeV.close(); duplicateNode.close() }
+        let resumed = ScreenLinkMessage.resumed([ScreenLinkOffset(2, 0), ScreenLinkOffset(3, 0)])
+        try await FakeNode(nodeV).say(resumed)
+        let video = try await s.attachVideo(phoneV)
+        let log = RawNodeLog(nodeV)
+        // What follows in the same read from the refused relay doesn't reach the open channel.
+        try await duplicateNode.send(resumed.framed() + ScreenLinkMessage.close(channel: 2, offset: 0).framed())
+        await expectVideoAttachToClose(s, duplicate)
+
+        let bytes = ScreenVideoWire.frame(18, body: Data())
+        try await video.send(bytes)
+        let body = Data(ScreenLinkMessage.data(channel: 2, offset: 0, bytes: bytes).framed().dropFirst(5))
+        let sent = await log.wait(type: ScreenLinkWire.Kind.data.rawValue, body: body, count: 1)
+        XCTAssertTrue(sent)
+    }
+
+    func testAnEndedVideoChannelsNumberIsUsedAgain() async throws {
+        let (s, node) = try await open()
+        let (phoneV, nodeV) = PipeEnd.pair()
+        let (again, againNode) = PipeEnd.pair()
+        defer { node.end.close(); nodeV.close(); againNode.close() }
+        let resumed = ScreenLinkMessage.resumed([ScreenLinkOffset(2, 0)])
+        try await FakeNode(nodeV).say(resumed)
+        let video = try await s.attachVideo(phoneV)
+        try await FakeNode(nodeV).say(.close(channel: 2, offset: 0))
+        do {
+            _ = try await video.receive()
+            XCTFail("the channel is still open")
+        } catch {
+            XCTAssertEqual(error as? ScreenLinkError, .closed)
+        }
+        try await FakeNode(againNode).say(resumed)
+        _ = try await s.attachVideo(again)
+    }
+
+    func testUnansweredVideoAttachTimesOut() async throws {
+        let (s, node) = try await open()
+        let (phoneV, nodeV) = PipeEnd.pair()
+        defer { node.end.close(); nodeV.close() }
+        await expectVideoAttachToClose(s, phoneV, timeout: ScreenLinkSession.attachWithin + 2)
+    }
+
     func testCloseDeliversEverythingThenEnds() async throws {
         let (s, node) = try await open()
         let rfb = s.rfb()

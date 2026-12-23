@@ -398,21 +398,24 @@ func (h *Hub) onHerdrClientEnd(machineID string, params json.RawMessage) {
 	r.c.sendJSON(fullEndMessage(r.id, p.Error, "", false))
 }
 
-// fullsOffline ends every view on a machine whose node connection went away (its clients went with it).
-func (h *Hub) fullsOffline(machineID string) {
-	for _, r := range h.fulls.machineViews(machineID, true) {
+// End only views captured while the machine still belongs to the departing connection.
+func (h *Hub) fullsOfflineIf(machineID string, current func() bool) {
+	for _, r := range h.fulls.machineViews(machineID, current) {
 		r.c.sendJSON(fullEndMessage(r.id, "电脑离线", "offline", false))
 	}
 }
 
-func (t *fullRelays) machineViews(machineID string, remove bool) []*fullRelay {
+func (t *fullRelays) machineViews(machineID string, removeIf func() bool) []*fullRelay {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if removeIf != nil && !removeIf() {
+		return nil
+	}
 	var views []*fullRelay
 	for _, r := range t.byNode {
 		if r.machineID == machineID {
 			views = append(views, r)
-			if remove {
+			if removeIf != nil {
 				t.remove(r)
 			}
 		}
@@ -478,7 +481,7 @@ func (h *Hub) onHerdrFocus(machineID string, params json.RawMessage) {
 	default:
 		p.Source, p.ClientID = "other", ""
 	}
-	for _, r := range h.fulls.machineViews(machineID, false) {
+	for _, r := range h.fulls.machineViews(machineID, nil) {
 		msg := map[string]any{"type": "herdr_focus", "id": r.id, "machine_id": machineID, "workspace_id": p.WorkspaceID,
 			"tab_id": p.TabID, "pane_id": p.PaneID, "source": p.Source, "mine": p.ClientID != "" && p.ClientID == r.nodeID}
 		if p.SessionID != "" {

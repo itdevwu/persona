@@ -15,6 +15,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/feedwindow"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
@@ -793,8 +794,12 @@ var errNoNorthStar = errors.New("no database to read the north star from")
 
 // Routes: GET /api/v1/assistant/north-star[?date=YYYY-MM-DD][&split=RFC3339][&tz=Area/City] (full access).
 // date is a day in the owner's time zone (default today, up to now); split cuts availability before and from a time.
-func (c *Component) Routes() {
-	c.host.Handle("GET /api/v1/assistant/north-star", func(w http.ResponseWriter, r *http.Request) {
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the readout route through r. Production supplies the kernel-backed route port; component tests
+// supply their fake Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("GET /api/v1/assistant/north-star", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			apierr.Write(w, http.StatusForbidden, i18n.Err("http-status.forbidden"))
 			return

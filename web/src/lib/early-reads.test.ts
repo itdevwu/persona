@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { currentLanguage } from "../i18n";
 import { api, ApiError, credentialOwner, getToken, handleUnauthorized, sessionPath, setToken } from "./api";
 import { clientInstance } from "./device-id";
-import { noteItemsRead, PAGE, prefetchSessionItems, startEarlyReads, takeEarlyAssistant, takeEarlyItems } from "./early-reads";
+import { itemsPageQuery, noteItemsRead, PAGE, prefetchSessionItems, startEarlyReads, takeEarlyAssistant, takeEarlyItems } from "./early-reads";
 import type { EarlyWire, PersonaEarlyReads } from "./early-reads-global";
 import { reloadForSignIn } from "./edge-auth";
 import { feedCacheScope, writeFeedCache } from "./feed-cache";
@@ -31,6 +31,15 @@ const context = () => ({
   token: getToken(),
   page: chosenManager() ?? "",
   route: managerHeaderFor("/assistant") ?? "",
+});
+
+it("keeps legacy item queries byte-compatible and negotiates selected timeline folds separately", () => {
+  expect(itemsPageQuery()).toBe(PAGE);
+  expect(itemsPageQuery(true)).toBe(`${PAGE}&fold_background=1`);
+  expect(itemsPageQuery(true, { meta: true })).toBe(`${PAGE}&timeline_meta=1&fold_background=1`);
+  expect(itemsPageQuery(true, { meta: true, foldClasses: "mode_change,patrol_followup" }))
+    .toBe(`${PAGE}&timeline_meta=1&fold_classes=mode_change,patrol_followup`);
+  expect(itemsPageQuery(true, { meta: true, foldClasses: "" })).toBe(`${PAGE}&timeline_meta=1`);
 });
 
 const wire: EarlyWire = {

@@ -39,5 +39,5 @@
     "description": "在 Zulip 账户或 bot 设置中创建的 API key；仅作为 Basic Auth 密码发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

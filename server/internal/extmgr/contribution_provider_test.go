@@ -296,6 +296,13 @@ func TestProviderBuiltinHandoffPostgres(t *testing.T) {
 	h := providerHost(t, reviewAlias)
 	store := h.store.(*db.DB)
 	loadProviders(t, h, reviewAlias)
+	// This test needs stored state and a verified successor to a real predecessor row.
+	if err := h.extensions.reg.SetEnabled(ctx, reviewAlias, false, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.extensions.reg.SetEnabled(ctx, reviewAlias, true, "test"); err != nil {
+		t.Fatal(err)
+	}
 	builtin, err := h.BuiltinInstallation(ctx, reviewAlias)
 	if err != nil || builtin.FreshOfficial() || !builtin.provider.Record.TrustedBuiltin() {
 		t.Fatalf("built-in: %v", err)

@@ -104,6 +104,10 @@ type StatusRequest struct {
 	Locale string
 	// Now is the root's clock reading for this render.
 	Now time.Time
+	// Location is the validated owner calendar for status calculations that
+	// use the request instant directly. Features with their own configured
+	// location may continue to use it.
+	Location *time.Location
 	// Access is the same fail-closed set used by the action write gate.
 	Access Access
 }

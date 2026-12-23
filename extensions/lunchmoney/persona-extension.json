@@ -29,5 +29,5 @@
     "description": "在 Lunch Money 开发者页面创建；仅作为 Bearer 令牌发往 https://api.lunchmoney.dev/v2",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["api.lunchmoney.dev"]}
 }

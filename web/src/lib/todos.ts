@@ -1,3 +1,4 @@
+import type { TodoCardLink } from "./card-links-wire";
 import type { TodoGoalReview } from "./criterion-evidence-wire";
 import type { DeliveryVerification } from "./delivery-verification";
 import { formatDate, t } from "../i18n";
@@ -21,6 +22,7 @@ import { normalizeTaskWriteReply } from "./task-write-ack";
 import { apiTaskTwin, taskOwnerHeaders } from "./task-twin";
 import { taskDomainBackboneEnabled, personalItemToTodo, type PersonalItemLike, splitTodoPatchByDomain, isPersonalDomainRow } from "./todo-domain-wire";
 import { invalidateDomainDetailCache } from "./domain-detail-cache";
+import { invalidateScopedTaskMembership, forgetScopedTaskMembership } from "./task-conversation-memberships";
 import { parseAPIError, retryable, unrecoverableError } from "./api-errors";
 import { activityOf, stateOf } from "./format";
 import { foldedState } from "./child-sessions";
@@ -265,6 +267,8 @@ export interface Todo {
   working?: import("./task-core-wire").CoreTaskWorking;
   idle?: import("./task-core-wire").CoreTaskIdle;
   needs?: import("./task-core-wire").CoreTaskNeeds;
+  /** Who its plan names while no Agent has worked on it, on a Core task's detail (TaskPlannedRun). */
+  planned_run?: import("./task-core-wire").TaskPlannedRun;
   ask_pending?: boolean;
   /** How far the work got (`plan` / `develop` / `review` / `merge` / `deploy` / `verify`, #2776); unset on hubs that
    * don't send it, and unknown values draw nothing (lib/todo-stage.ts). */
@@ -392,6 +396,29 @@ export function orphanedLine(todo: Pick<Todo, "orphaned" | "done_at">): { lead: 
  * supervisor recommends when it has one). `verdict` is the line its Lark card says, in the request's language;
  * `asked_at` is the round, which POST /todos/{id}/accept takes back (an earlier round's is 409).
  */
+export interface TodoDecisionVisualMetric {
+  metric: string;
+  before: string;
+  after: string;
+  delta?: string;
+  status?: string;
+}
+
+export interface TodoDecisionVisualEvidence {
+  screenshots?: {
+    label?: string;
+    caption?: string;
+    img_key?: string;
+    preview_url?: string;
+    image_url?: string;
+    /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
+    unavailable?: boolean;
+    rejected_reason?: string;
+  }[];
+  metrics?: TodoDecisionVisualMetric[];
+  links?: TodoCardLink[];
+}
+
 export interface TodoAsk extends TodoDecisionAsk {
   /** An expired ask_user's original form. Answer it on the to-do, not its expired interaction. */
   questions?: Question[];
@@ -399,17 +426,18 @@ export interface TodoAsk extends TodoDecisionAsk {
    *  tray without making it an origin task. Absent on every other ask. */
   ask_conversation?: string;
   /** Sanitized visual evidence supplied with a needs_user decision. */
-  visual_evidence?: {
-    screenshots?: {
-      label?: string;
-      caption?: string;
-      img_key?: string;
-      preview_url?: string;
-      image_url?: string;
-      /** The server deterministically rejected this image (outside roots, unreadable, too large, wrong type). */
-      unavailable?: boolean;
-    }[];
-  };
+  visual_evidence?: TodoDecisionVisualEvidence;
+}
+
+/** True when an ask carries any renderable visual evidence (screenshots, metrics, or links). */
+export function hasVisualEvidence(ask?: Pick<TodoAsk, "visual_evidence"> | null): boolean {
+  const ve = ask?.visual_evidence;
+  if (!ve) return false;
+  return Boolean(
+    ve.screenshots?.length
+    || ve.metrics?.some((m) => m && typeof m.metric === "string" && m.metric.trim())
+    || ve.links?.some((l) => l && typeof l.url === "string" && l.url.trim()),
+  );
 }
 
 /** The fixed answers of a decision the web app knows (`TodoAsk.responses`); views/assistant/DecisionRow lists them. */
@@ -1516,6 +1544,14 @@ export async function updateTodoReply(id: string, patch: TodoPatch, manager?: st
   const r = normalizeTaskWriteReply(raw, known, corePatch.done === undefined ? undefined : { done: corePatch.done });
   // A successful PATCH always commits a row: the scalar receipt folds one and the legacy reply carries `todo`.
   const todo = confirmedTodoWrite(r, owner, manager);
+  // The web patch type does not expose every tool-owned relation field, but a caller may relay an explicit
+  // conversation_id move/clear. The scalar Core receipt cannot prove the cleared value, so invalidate now using the
+  // relations still named by the known row and the requested target.
+  if (owner === credentialOwner() && Object.prototype.hasOwnProperty.call(patch, "conversation_id")) {
+    const requested = (patch as { conversation_id?: string | null }).conversation_id?.trim();
+    const keep = [known?.origin, known?.supervision?.supervisor, requested].filter((id): id is string => Boolean(id));
+    invalidateScopedTaskMembership(id, keep);
+  }
   // The write may change projections that do not move `updated_at`; drop the enriched detail before the next read.
   invalidateDomainDetailCache(id);
   return { todo: todo as Todo, stillRunning: r?.still_running };
@@ -1535,6 +1571,7 @@ export async function deleteTodo(id: string, manager?: string): Promise<void> {
   const owner = credentialOwner();
   const reply = await taskWriteTwin<TodoWriteDelta & { ok: boolean }>(id, manager, "", "DELETE");
   if (owner !== credentialOwner()) return;
+  forgetScopedTaskMembership(id);
   if (reply) acceptTodoWrite(reply, manager);
   invalidateDomainDetailCache(id);
   noteItemManager(`/todos/${encodeURIComponent(id)}`, undefined);

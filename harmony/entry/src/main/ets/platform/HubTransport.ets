@@ -688,7 +688,7 @@ export class HubTransport {
   }
 
   private async requestData(path: string, method: string, body: rcp.RequestContent | undefined, contentType: string, limit: number, opId: string, acceptTransfer: boolean = false, transferTimeout: number = REQUEST_TIMEOUT_MS, extraHeaders?: Record<string, string>, allowNotModified: boolean = false, binaryOptions?: BinaryReadOptions,
-    textBytes?: number, previousTry?: HubRequestMetrics): Promise<BytesResponse> {
+    textBytes?: number, previousTry?: HubRequestMetrics, unconditionalRetry: boolean = false): Promise<BytesResponse> {
     const generation = this.generation; this.assertLive(generation);
     const verb = method.toUpperCase();
     if (!['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD'].includes(verb)) throw new Error('invalid_method');
@@ -712,10 +712,11 @@ export class HubTransport {
     }
     const plainAssistantGet = isPlainAssistantProfileGet(verb, path);
     const callerIfNoneMatch = extractHeaderCaseInsensitive(extraHeaders, 'if-none-match');
-    const useAssistantCache = plainAssistantGet && !allowNotModified && !callerIfNoneMatch;
+    const useAssistantCache = plainAssistantGet && !allowNotModified && !callerIfNoneMatch && !unconditionalRetry;
     const assistantCacheKey = plainAssistantGet ? assistantProfileCacheKey(path, extraHeaders, this.managerId, suppressManager) : '';
-    const cachedAssistantEntry = useAssistantCache ? this.assistantEtagCache.get(assistantCacheKey) : undefined;
-    if (cachedAssistantEntry) headers['If-None-Match'] = cachedAssistantEntry.etag;
+    const cacheGeneration = this.assistantEtagCache.generation();
+    const cachedAssistantEntry = plainAssistantGet ? this.assistantEtagCache.get(assistantCacheKey) : undefined;
+    if (useAssistantCache && cachedAssistantEntry) headers['If-None-Match'] = cachedAssistantEntry.etag;
     const messagePost = isAgentMessagePost(verb, path);
     const outboundApprovalPost = isOutboundMessagesApprovalPost(verb, path);
     const resolvedFeatures = resolveHttpFeaturesHeader(verb, path, callerFeatures);
@@ -833,7 +834,7 @@ export class HubTransport {
           return { data: new ArrayBuffer(0), contentType: '', status: 304, headers: collectedHeaders };
         }
         if (useAssistantCache && cachedAssistantEntry) {
-          if (this.assistantEtagCache.get(assistantCacheKey)) {
+          if (this.assistantEtagCache.matches(assistantCacheKey, cachedAssistantEntry, cacheGeneration)) {
             const refreshedTag = extractHeaderCaseInsensitive(collectedHeaders, 'etag');
             if (refreshedTag) this.assistantEtagCache.touchEtag(assistantCacheKey, refreshedTag);
             const mergedHeaders: Record<string, string> = {};
@@ -869,7 +870,8 @@ export class HubTransport {
         }
         const responseType = response.headers['content-type'] || response.headers['Content-Type'];
         const responseContentType = typeof responseType === 'string' ? responseType : '';
-        if (response.statusCode === 200 && plainAssistantGet) {
+        if (response.statusCode === 200 && plainAssistantGet &&
+          this.assistantEtagCache.matches(assistantCacheKey, cachedAssistantEntry, cacheGeneration)) {
           const responseEtag = normalizeHttpEtag(extractHeaderCaseInsensitive(collectedHeaders, 'etag'));
           if (responseEtag && bytes.byteLength > 0) {
             this.assistantEtagCache.set(assistantCacheKey, responseEtag, bytes, responseContentType, collectedHeaders);
@@ -906,7 +908,7 @@ export class HubTransport {
       }
     }
     return this.requestData(path, method, body, contentType, limit, opId, acceptTransfer, transferTimeout, extraHeaders,
-      allowNotModified, binaryOptions, textBytes, metrics);
+      allowNotModified, binaryOptions, textBytes, metrics, true);
   }
 
   async requestWithResponse(

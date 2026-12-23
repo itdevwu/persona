@@ -88,6 +88,21 @@ done
 `
 }
 
+// LifecycleClaude is BusyClaude saying, as Claude Code 2.1.322 does, that it started each user message it is given
+// (command_lifecycle started, after its init and before the turn's first request): the first opens its turn, and the
+// ones after join that turn.
+func LifecycleClaude(version string) string {
+	started := `uuid=$(printf '%s' "$line" | sed -n 's/.*"uuid":"\([^"]*\)".*/\1/p')
+      printf '{"type":"command_lifecycle","command_uuid":"%s","state":"started"}\n' "$uuid"
+`
+	script := strings.Replace(BusyClaude(version), `
+      echo '{"type":"stream_event"`, "\n      "+started+`      echo '{"type":"stream_event"`, 1)
+	return strings.Replace(script, `
+    fi ;;`, `
+    else
+      `+started+`    fi ;;`, 1)
+}
+
 // CheckClaudeImageInput checks the order of the interjection note, attachment and caption.
 func CheckClaudeImageInput(t *testing.T, log, captionText string) {
 	t.Helper()

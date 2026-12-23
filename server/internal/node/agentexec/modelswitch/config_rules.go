@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
-	"github.com/nwverse/persona/server/internal/agentexec/builtin"
+	"github.com/nwverse/persona/server/internal/agentdesc"
 	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -65,7 +65,7 @@ func ValidModesFor(launcher, mode, effort string) error {
 	if mode != "" && !slices.Contains(PermissionModes, mode) {
 		return fmt.Errorf("unknown permission mode %q", mode)
 	}
-	if !builtin.EffortSupported(string(agentexec.FamilyForName(launcher)), effort) {
+	if !agentdesc.EffortSupported(string(agentexec.FamilyForName(launcher)), effort) {
 		return fmt.Errorf("unknown effort level %q", effort)
 	}
 	return nil
@@ -168,5 +168,5 @@ func (m Execution) WithDirectLeader(on bool) Execution {
 
 // StrictProtectedExecution identifies owner-facing conversations.
 func StrictProtectedExecution(m Execution) bool {
-	return m.IsMain || m.FollowsSetting
+	return m.IsMain || m.FollowsSetting || m.Source.Role == "main" || m.Source.Role == "leader"
 }

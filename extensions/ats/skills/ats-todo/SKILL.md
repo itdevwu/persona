@@ -19,7 +19,7 @@ ATS 在所选电脑的独立 git 工作目录运行 Agent 并验收，结论写�
 4. 报错直说，不编进度：`too_many_queued`、`too_many_for_todo`、`repos_not_configured`/`repo_not_allowed`（请用户在「设置 › 扩展 › ATS 自动做待办」的「允许它动哪些文件夹」加上）、`unknown_machine`、`not_found`。建单返回 `warning` 时也要说明。
 5. 只派明确授权的任务。用户或未关闭待办的 `brief` / 授权明确要求 ATS 多人或多轮只读评审、仲裁时，主动逐条派单，别停在本地核对流程。同一待办最多 5 个未结束任务。先报标题、仓库、读写权限和验收命令。确认卡上只有这条命令的原文。
    - 必填 `todo_id`（写回结论）、`prompt`（Agent 看不到对话，写清目标、范围和完成标准）、`repo`（允许目录内的绝对或 `~/` 路径）
-   - `acceptance` 的 shell 命令在工作目录运行，退出码 0 通过。尽量给，否则只说「跑完了」
+   - 仅可写任务可传 `acceptance`，在工作目录运行 shell 命令，退出码 0 通过
    - `permission_profile` 默认 `readonly`（只读）。可写或破坏性任务须用户明确要求，改代码才传 `default` 并说明可写。改动提交到 `ats/<任务>-<次数>` 分支，未提交的由 ATS 提交，不 push
-   - 只读会话默认 `plan`，由用户在扩展设置选择 `readonly_permission_mode`
+   - 只读会话使用 `plan`，不传验收命令。不得为运行验收自行改成可写
    - 可选 `ref`（默认 `HEAD`，分支/标签/提交）、`agent_type`（默认 `claude`，用户指定才传，如 `codex` 或 `agy`）、`model`（覆盖模型）、`launcher`（覆盖设置才传，如 `default,m4=local`，留空继承全局、`agy`/`codex` 用原生入口时省略）、`priority`（`p0` 紧急、`p1` 高、`p2` 默认、`p3` 后台）、`difficulty`（`easy`/`medium` 默认/`hard`/`extreme`，影响调度和 Claude 模型档）、`machine`（硬锁单机不溢出，用户未指定务必省略）、`title`（页上标题）、`idempotency_key`（同 key 只建一个任务）

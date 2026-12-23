@@ -28,12 +28,6 @@ const (
 
 type managerWriterLeaseStore = dbpools.WriterLeaseStore
 
-// settingRevisionCAS is the row-revision compare-and-set interface exposed by *db.DB and repositorystore.Store.
-type settingRevisionCAS interface {
-	SettingWithRevision(ctx context.Context, key string, out any) (int64, bool, error)
-	CompareSettingRevision(ctx context.Context, key string, expectedRev int64, value any) (int64, bool, error)
-}
-
 func writerLeaseHolderID(managerID string) string {
 	return fmt.Sprintf("%s-%s", cmp.Or(managerID, "assistant"), randomHex(8))
 }
@@ -47,18 +41,12 @@ func acquireManagerWriterLease(ctx context.Context, store managerWriterLeaseStor
 func startWriterLeaseRenewal(ctx context.Context, store managerWriterLeaseStore, lease *db.ManagerWriterLease, ttl time.Duration, onLost func(), logf func(string, ...any)) (func(), *dbpools.WriterLeaseFence) {
 	return dbpools.RenewWriterLease(ctx, store.RenewManagerWriterLease, store.ReclaimManagerWriterLease, lease, cmp.Or(ttl, defaultWriterLeaseTTL), onLost, logf)
 }
-func releaseManagerWriterLease(store managerWriterLeaseStore, lease *db.ManagerWriterLease, logf func(string, ...any)) {
-	dbpools.ReleaseWriterLease(store, lease, defaultWriterLeaseReleaseTimeout, logf)
-}
 func (s *Service) setWriterLeaseLostHandler(fn func()) { s.writerLease.SetOnLost(fn) }
 func (s *Service) boundWriterLease() *db.ManagerWriterLease {
 	if store, ok := s.store().(managerWriterLeaseStore); ok {
 		return store.WriterLease()
 	}
 	return nil
-}
-func sameWriterLease(a, b *db.ManagerWriterLease) bool {
-	return a != nil && b != nil && a.Holder == b.Holder && a.Token == b.Token && a.Epoch == b.Epoch
 }
 func (s *Service) observeStoreWriteErr(err error) {
 	if !errors.Is(err, db.ErrWriterLeaseLost) || s.writerLease.InPlannedHandover() {

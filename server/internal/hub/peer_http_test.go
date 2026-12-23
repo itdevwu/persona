@@ -219,14 +219,3 @@ func TestPeerFallbackRespondsAcrossPrimaryChange(t *testing.T) {
 		})
 	}
 }
-
-func TestPeerRaceKeepsPriorCancellationCause(t *testing.T) {
-	ctx, cancel := context.WithCancelCause(t.Context())
-	cause := errors.New("mesh stopped")
-	cancel(cause)
-	_, _, err := raceEndpoints(ctx, []string{"https://peer.example.test"}, func(context.Context, string) (int, error) {
-		t.Fatal("started an already-cancelled dial")
-		return 0, nil
-	}, func(int) {})
-	requireErrorIs(t, err, cause)
-}

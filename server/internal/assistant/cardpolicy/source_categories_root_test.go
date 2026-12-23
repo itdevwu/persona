@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/cardpolicy"
-	"github.com/nwverse/persona/server/internal/assistant/platform"
 )
 
 // Source constants used by the six-kind matrix; the reflection test below reads the full declaration block.
@@ -56,10 +55,47 @@ const (
 	cardUntagged                 = "untagged"
 )
 
+// platformCardSourceConsts returns the string constants declared in platform/card_source.go by Go name.
+func platformCardSourceConsts(t *testing.T) map[string]string {
+	t.Helper()
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filepath.Join("..", "platform", "card_source.go"), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]string{}
+	for _, d := range f.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, sp := range g.Specs {
+			vs := sp.(*ast.ValueSpec)
+			for i, name := range vs.Names {
+				if i >= len(vs.Values) {
+					continue
+				}
+				lit, ok := vs.Values[i].(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					continue
+				}
+				value, err := strconv.Unquote(lit.Value)
+				if err != nil {
+					t.Fatalf("%s: unquote %s: %v", fset.Position(lit.Pos()), name.Name, err)
+				}
+				out[name.Name] = value
+			}
+		}
+	}
+	return out
+}
+
 // cardSourceConsts are the card ledger source constants of card_layers.go (the const block that holds cardSecretForm).
 func cardSourceConsts(t *testing.T) map[string]string {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "card_layers.go"), nil, 0)
+	platformSources := platformCardSourceConsts(t)
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, filepath.Join("..", "card_layers.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,26 +104,51 @@ func cardSourceConsts(t *testing.T) map[string]string {
 		if !ok || g.Tok != token.CONST {
 			continue
 		}
-		out, holds := map[string]string{}, false
+		holds := false
+		for _, sp := range g.Specs {
+			for _, name := range sp.(*ast.ValueSpec).Names {
+				holds = holds || name.Name == "cardSecretForm"
+			}
+		}
+		if !holds {
+			continue
+		}
+		out := map[string]string{}
 		for _, sp := range g.Specs {
 			vs := sp.(*ast.ValueSpec)
-			for i, n := range vs.Names {
-				holds = holds || n.Name == "cardSecretForm"
+			for i, name := range vs.Names {
 				if i >= len(vs.Values) {
-					continue
+					t.Fatalf("%s: %s has no explicit value", fset.Position(name.Pos()), name.Name)
 				}
-				if lit, ok := vs.Values[i].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-					out[n.Name], _ = strconv.Unquote(lit.Value)
-				} else if sel, ok := vs.Values[i].(*ast.SelectorExpr); ok {
-					if v, ok := map[string]string{"CardSourceSpendingCap": platform.CardSourceSpendingCap, "CardSourceTerminalCooldown": platform.CardSourceTerminalCooldown, "CardSourceMemoryMerge": platform.CardSourceMemoryMerge}[sel.Sel.Name]; ok {
-						out[n.Name] = v
+				switch value := vs.Values[i].(type) {
+				case *ast.BasicLit:
+					if value.Kind != token.STRING {
+						t.Fatalf("%s: %s is not a string literal", fset.Position(value.Pos()), name.Name)
 					}
+					v, err := strconv.Unquote(value.Value)
+					if err != nil {
+						t.Fatalf("%s: unquote %s: %v", fset.Position(value.Pos()), name.Name, err)
+					}
+					out[name.Name] = v
+				case *ast.SelectorExpr:
+					pkg, ok := value.X.(*ast.Ident)
+					if !ok {
+						t.Fatalf("%s: %s uses unsupported selector expression", fset.Position(value.Pos()), name.Name)
+					}
+					if pkg.Name != "platform" {
+						t.Fatalf("%s: %s uses %s.%s, want platform.%s", fset.Position(value.Pos()), name.Name, pkg.Name, value.Sel.Name, value.Sel.Name)
+					}
+					v, ok := platformSources[value.Sel.Name]
+					if !ok {
+						t.Fatalf("%s: %s refers to platform.%s, which is not a string constant in platform/card_source.go", fset.Position(value.Pos()), name.Name, value.Sel.Name)
+					}
+					out[name.Name] = v
+				default:
+					t.Fatalf("%s: %s uses unsupported value expression %T", fset.Position(value.Pos()), name.Name, value)
 				}
 			}
 		}
-		if holds {
-			return out
-		}
+		return out
 	}
 	t.Fatal("card_layers.go has no const block with cardSecretForm")
 	return nil

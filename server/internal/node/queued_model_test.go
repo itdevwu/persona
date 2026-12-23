@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 const modelQueueTestPane = "w1:p1"
@@ -152,14 +152,79 @@ func assertPendingModel(t *testing.T, n *Node, want string) *queuedModel {
 	return q
 }
 
-func confirmModelOnScreen(t *testing.T, f *modelQueueHost, output string) {
+// The testkit observes one actual queue entry, including the process binding
+// and confirmation barrier that never leave the node in session.list.
+func observedPick(q *queuedModel) *testkit.ModelPick {
+	if q == nil {
+		return nil
+	}
+	return &testkit.ModelPick{Effort: q.Effort, PID: q.PID, ConfirmationOffset: q.ConfirmationOffset}
+}
+
+func observedModes(row proto.Session) testkit.ClaudeModeRow {
+	pending, failed := row.PendingPermission()
+	got := testkit.ClaudeModeRow{
+		Model: row.Model, Effort: row.Effort, PermissionMode: row.PermissionMode,
+		PendingPermission: pending, PermissionFailed: failed, PendingEffort: row.PendingEffort,
+	}
+	if q := row.PendingModelValue(); q != nil {
+		got.PendingModel = &testkit.ModelPick{Effort: q.Effort}
+	}
+	return got
+}
+
+func claudeQueue(t *testing.T, status string, record bool) testkit.ModelQueue {
 	t.Helper()
-	empty := screenFixture(t, "claude-2.1.312-empty-162.txt")
-	ansi := screenFixture(t, "claude-2.1.312-empty-162.ansi")
-	f.afterPrompt = func(cmd string) {
-		if strings.HasPrefix(cmd, "/model ") {
-			f.setScreens(empty+"\n❯ "+cmd+"\n  ⎿  "+output+"\n", ansi)
-		}
+	n, f, _ := modelQueueFixture(t, status, record)
+	return testkit.ModelQueue{
+		SessionID:  sidA,
+		ListPicker: listPicker,
+		Screen:     screenFixture,
+		SetScreens: f.setScreens, SetStatus: f.setStatus, Typed: f.typed,
+		OnPrompt:        func(fn func(string)) { f.afterPrompt = fn },
+		OnKeys:          func(fn func([]string)) { f.afterKeys = fn },
+		Request:         func(params map[string]any) (map[string]any, error) { return request(t, n, "session.modes", params) },
+		Queue:           func(model, effort string) map[string]any { return queueTestModel(t, n, model, effort) },
+		Pending:         func(want string) testkit.ModelPick { return *observedPick(assertPendingModel(t, n, want)) },
+		Queued:          func() *testkit.ModelPick { return observedPick(n.queuedModelOf(sidA)) },
+		PickLauncher:    func() { pickTestLauncher(n) },
+		LauncherPending: func() bool { return n.pendingSwitch(sidA) != nil },
+		Recorded: func() bool {
+			_, recorded := n.state.get(sidA)
+			return recorded
+		},
+		ForgetProcess: func() { n.hooks.Forget(sidA) },
+		TrackProcess:  func(pid int) { n.hooks.Agent(sidA, pid, procStartMark(pid), time.Now()) },
+		NoteModel:     func(model string) { n.noteModel(sidA, model, n.transcriptModel(sidA)) },
+		NoteModes:     func(mode, effort string) { n.noteModes(sidA, mode, effort) },
+		SetModes:      func(mode, effort string) error { return setModes(t, n, sidA, mode, effort) },
+		Tell:          func(text string) error { return tell(t, n, text, false) },
+		Row:           func() testkit.ClaudeModeRow { return observedModes(rowOf(t, n, sidA)) },
+		Rest:          func(status string) { n.atRest(sidA, status) },
+		DrainWrites:   func() { n.execution().Writes().Take(sidA)() },
+		RetryDelay: func() time.Duration {
+			s := n.switches()
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			return s.modelRetries[sidA].delay
+		},
+		Apply:       func() error { return n.applyQueuedModelLocked(t.Context(), sidA) },
+		PickedModel: func() string { return n.pickedModel(sidA) },
+		Permission: func() string {
+			mode, _ := n.modesOf(sidA)
+			return mode
+		},
+		PermissionFailed:  func() bool { return n.switches().Permission(sidA).Failed() },
+		PendingPermission: func() string { return n.switches().Permission(sidA).Mode() },
+		RestartMode:       func() string { return n.switches().restartMode(sidA) },
+		PendingEffort:     func() string { return n.switches().EffortChange(sidA).Target() },
+		MakeReadonly: func() {
+			n.state.update(sidA, func(st *sessionState) bool {
+				st.DispatchReadonly = true
+				return true
+			})
+		},
+		Code: rpcCode, ModesTUIFailed: proto.CodeModesTUIFailed,
 	}
 }
 
@@ -208,114 +273,19 @@ func TestQueuedModelPickCancelAndLauncherExclusion(t *testing.T) {
 }
 
 func TestQueuedModelForUnrecordedSession(t *testing.T) {
-	n, _, _ := modelQueueFixture(t, proto.StatusWorking, false)
-	pickTestLauncher(n)
-	queueTestModel(t, n, "opus", "")
-	assertPendingModel(t, n, "opus")
-	if _, recorded := n.state.get(sidA); recorded || n.pendingSwitch(sidA) != nil {
-		t.Fatal("queuing an outside start should only replace its in-memory pick")
-	}
-	pickTestLauncher(n)
-	if n.queuedModelOf(sidA) != nil {
-		t.Fatal("launcher pick did not clear the in-memory model")
-	}
+	testkit.CheckQueuedModelForUnrecordedSession(t, claudeQueue)
 }
 
 func TestQueuedModelWithoutAProcessID(t *testing.T) {
-	n, f, _ := modelQueueFixture(t, proto.StatusWorking, false)
-	n.hooks.Forget(sidA)
-	confirmModelOnScreen(t, f, "Set model to Opus")
-	if got := queueTestModel(t, n, "opus", ""); got["queued"] != true {
-		t.Fatalf("queue reply = %v", got)
-	}
-	if q := assertPendingModel(t, n, "opus"); q.PID != 0 {
-		t.Fatalf("unexpected process ID %d", q.PID)
-	}
-	f.setStatus(proto.StatusInterrupted)
-	rowOf(t, n, sidA)
-	n.execution().Writes().Take(sidA)()
-	if got := f.typed(); !slices.Equal(got, []string{"/model opus"}) || n.queuedModelOf(sidA) != nil {
-		t.Fatalf("prompts = %v, pending = %+v", got, n.queuedModelOf(sidA))
-	}
+	testkit.CheckQueuedModelWithoutAProcessID(t, claudeQueue)
 }
 
 func TestQueuedModelAppliesEffortAfterModel(t *testing.T) {
-	n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
-	confirmModelOnScreen(t, f, "Set model to Opus")
-	empty := screenFixture(t, "claude-2.1.312-empty-162.txt")
-	ansi := screenFixture(t, "claude-2.1.312-empty-162.ansi")
-	f.afterKeys = func(keys []string) {
-		switch {
-		case slices.Equal(keys, []string{"enter"}):
-			f.setScreens(listPicker, ansi)
-		case slices.Equal(keys, []string{"s"}):
-			f.setScreens(empty+"\n  ⎿  Set effort level to high (this session only)\n", ansi)
-		}
-	}
-	queueTestModel(t, n, "opus", "high")
-	f.setStatus(proto.StatusIdle)
-	rowOf(t, n, sidA)
-	n.execution().Writes().Take(sidA)()
-	row := rowOf(t, n, sidA)
-	if row.PendingModelValue() != nil || row.Model != "opus" || row.Effort != "high" {
-		t.Fatalf("queued model = %+v, model = %q, effort = %q", row.PendingModelValue(), row.Model, row.Effort)
-	}
-	if got := f.typed(); len(got) < 2 || !slices.Equal(got[:2], []string{"/model opus", "/effort"}) {
-		t.Fatalf("commands = %v", got)
-	}
+	testkit.CheckQueuedModelAppliesEffortAfterModel(t, claudeQueue)
 }
 
 func TestQueuedModelCancelWhileApplying(t *testing.T) {
-	n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
-	confirmModelOnScreen(t, f, "Set model to Opus")
-	entered, release := make(chan struct{}), make(chan struct{})
-	t.Cleanup(func() {
-		select {
-		case <-release:
-		default:
-			close(release)
-		}
-	})
-	confirm := f.afterPrompt
-	f.afterPrompt = func(text string) {
-		confirm(text)
-		if text == "/model opus" {
-			close(entered)
-			<-release
-		}
-	}
-	queueTestModel(t, n, "opus", "")
-	f.setStatus(proto.StatusIdle)
-	rowOf(t, n, sidA)
-	select {
-	case <-entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("idle list did not start the model change")
-	}
-	if q := n.queuedModelOf(sidA); q != nil {
-		t.Fatalf("model was not claimed before typing: %+v", q)
-	}
-	type result struct {
-		reply map[string]any
-		err   error
-	}
-	cancelled := make(chan result, 1)
-	go func() {
-		reply, err := request(t, n, "session.modes", map[string]any{"session_id": sidA, "cancel_queued_model": true})
-		cancelled <- result{reply, err}
-	}()
-	close(release)
-	select {
-	case got := <-cancelled:
-		if got.err != nil || got.reply["applied"] != true {
-			t.Fatalf("late cancel = %v, %v", got.reply, got.err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancel did not finish")
-	}
-	if got := f.typed(); !reflect.DeepEqual(got, []string{"/model opus"}) {
-		t.Fatalf("prompts = %v", got)
-	}
+	testkit.CheckQueuedModelCancelWhileApplying(t, claudeQueue)
 }
 
 func TestQueuedModelExpiration(t *testing.T) {
@@ -334,69 +304,17 @@ func TestQueuedModelExpiration(t *testing.T) {
 }
 
 func TestQueuedModelBeforeTheFirstRestingMessage(t *testing.T) {
-	n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
-	confirmModelOnScreen(t, f, "Set model to Opus")
-	queueTestModel(t, n, "opus", "")
-	if err := tell(t, n, "while working", false); err != nil {
-		t.Fatal(err)
-	}
-	assertPendingModel(t, n, "opus")
-	if got := f.typed(); !reflect.DeepEqual(got, []string{"while working"}) {
-		t.Fatalf("prompts while working = %v", got)
-	}
-	f.setStatus(proto.StatusDone)
-	// No list refresh between the turn ending and the message arriving.
-	if err := tell(t, n, "first resting message", false); err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"while working", "/model opus", "first resting message"}
-	if got := f.typed(); !reflect.DeepEqual(got, want) || n.queuedModelOf(sidA) != nil {
-		t.Fatalf("prompts = %v, want %v, pending = %+v", got, want, n.queuedModelOf(sidA))
-	}
+	testkit.CheckQueuedModelBeforeTheFirstRestingMessage(t, claudeQueue)
 }
 
 func TestQueuedModelRetainsTransientFailures(t *testing.T) {
-	for _, reason := range []string{"draft", "dialog", "native queue", "working again"} {
-		t.Run(reason, func(t *testing.T) {
-			n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
-			queueTestModel(t, n, "opus", "")
-			switch reason {
-			case "draft", "dialog":
-				name := "claude-2.1.312-typed-162"
-				if reason == "dialog" {
-					name = "claude-2.1.312-trust-162"
-				}
-				f.setScreens(screenFixture(t, name+".txt"), screenFixture(t, name+".ansi"))
-			case "native queue":
-				f.setScreens("  ⎿  Queued · ctrl+enter to send now\n",
-					screenFixture(t, "claude-2.1.312-empty-162.ansi"))
-			}
-			if reason != "working again" {
-				f.setStatus(proto.StatusIdle)
-			}
-			n.atRest(sidA, proto.StatusIdle)
-			n.execution().Writes().Take(sidA)()
-			assertPendingModel(t, n, "opus")
-			if got := f.typed(); len(got) != 0 {
-				t.Fatalf("transient failure touched the terminal: %v", got)
-			}
-			if reason != "working again" {
-				s := n.switches()
-				s.mu.Lock()
-				retry := s.modelRetries[sidA]
-				s.mu.Unlock()
-				if retry.delay == 0 {
-					t.Fatal("transient failure did not back off")
-				}
-			}
-		})
-	}
+	testkit.CheckQueuedModelRetainsTransientFailures(t, claudeQueue)
 }
 
 func TestQueuedModelAbandonsRefusedOrOfflinePick(t *testing.T) {
 	t.Run("model refused, message still sent", func(t *testing.T) {
 		n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
-		confirmModelOnScreen(t, f, "Unknown model")
+		f.afterPrompt = testkit.ModelConfirmation(t, screenFixture, f.setScreens, "Unknown model")
 		queueTestModel(t, n, "no-such-model", "")
 		f.setStatus(proto.StatusIdle)
 		if err := tell(t, n, "send anyway", false); err != nil {
@@ -427,14 +345,7 @@ func TestQueuedModelAbandonsRefusedOrOfflinePick(t *testing.T) {
 }
 
 func TestQueuedModelAppliesImmediatelyAtRest(t *testing.T) {
-	n, f, _ := modelQueueFixture(t, proto.StatusIdle, true)
-	confirmModelOnScreen(t, f, "Set model to Opus")
-	if got := queueTestModel(t, n, "opus", ""); got["changed"] != true || got["queued"] != nil {
-		t.Fatalf("idle reply = %v", got)
-	}
-	if got := f.typed(); !reflect.DeepEqual(got, []string{"/model opus"}) || n.queuedModelOf(sidA) != nil {
-		t.Fatalf("prompts = %v, pending = %+v", got, n.queuedModelOf(sidA))
-	}
+	testkit.CheckQueuedModelAppliesImmediatelyAtRest(t, claudeQueue)
 }
 
 func TestQueuedModelDoesNotApplyWhileDriving(t *testing.T) {

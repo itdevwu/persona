@@ -120,7 +120,7 @@ describe("inline assistant read", () => {
     });
     expect(shape(fetcher.mock.calls[0])).toEqual(shape(fetcher.mock.calls[1]));
     const headers = new Headers(fetcher.mock.calls[0][1]?.headers);
-    expect(headers.get("X-Persona-Client-Protocol")).toBe("2");
+    expect(headers.get("X-Persona-Client-Protocol")).toBe("3");
     expect(headers.get("X-Persona-Min-Hub-Protocol")).toBe("1");
   });
 

@@ -91,7 +91,7 @@ var tunedTransport = sync.OnceValue(func() *http.Transport {
 })
 
 // These describe this CLI's implementation, independent of the serving Hub's policy.
-const clientProtocol, minHubProtocol = 2, 1
+const clientProtocol, minHubProtocol = 3, 1
 
 var cliVersion = "dev"
 

@@ -280,10 +280,16 @@ func TestDeliverNotifyExtensionIDIsTheExtensions(t *testing.T) {
 	}
 }
 
+// ownerAskedNotice is the owner's one-time request that notify_user quotes (owner_quote) in the tests over the bus: a
+// notice the owner asked for, verified against their words, rings under the decision-rights gate, where a P0 the model
+// sets alone is held (#39151, push_decision_gate_test.go).
+const ownerAskedNotice = "Tell me when the delivery check is done"
+
 // notify_user over the real hub stack (#8138): the hub's HTTP and WebSocket, the assistant manager over the bus with
-// its state in Postgres, a fake node for the assistant's machine. With no device that takes notifications the tool
-// says the user was not alerted, and the north star does not count it as an interruption; with an app connected it
-// says it was sent to that device, and that one counts.
+// its state in Postgres, a fake node for the assistant's machine. The owner asked for these notices (ownerAskedNotice).
+// With no device that takes notifications the tool says the user was not alerted, and the north star does not count
+// it as an interruption; with an app connected it says it was sent to that device, and that one counts. A P0 the model
+// sets alone is held by the decision-rights gate even then: not sent, and not counted.
 func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	h, srv, _ := newBusHub(t)
 	store := managerDB(t, h)
@@ -298,6 +304,8 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	t.Cleanup(clear)
 	n := newAssistantNode(t, h)
 	n.m.info.Home = "/home/me"
+	asked := proto.Item{Seq: 1, Role: "user", Kind: proto.KindText, Text: ownerAskedNotice, TS: time.Now().UTC()}
+	n.items = []proto.Item{asked, {Seq: 2, Role: "user", Kind: proto.KindText, Text: ownerAskedNotice, TS: asked.TS}} // one notice each
 	editSessions(n.m, func([]proto.Session) []proto.Session {
 		return []proto.Session{{SessionID: "main-1", Cwd: convDir, Title: "Main", UpdatedAt: time.Now().UTC()}}
 	})
@@ -340,9 +348,9 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 		}
 		return r
 	}
-	notify := func(title string) string {
+	notify := func(title, quote string) string {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]string{"title": title, "body": "The report is ready.", "push_level": "P0"})
+		raw, _ := json.Marshal(map[string]string{"title": title, "body": "The report is ready.", "push_level": "P0", "owner_quote": quote})
 		params, _ := json.Marshal(map[string]any{"name": "notify_user", "args": json.RawMessage(raw), "session_id": "main-1", "assistant": true})
 		res, err := nodeAsks(ctx, n.m, "mcp.call", params)
 		if err != nil {
@@ -365,7 +373,7 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	before := northStar()
 
 	// No phone, computer or browser: not "Notification sent.", and the model is told the user was not alerted.
-	got := notify("Nobody gets this")
+	got := notify("Nobody gets this", ownerAskedNotice)
 	if want := inAnyLanguage("assistant-notify.no_device_notice"); !slices.Contains(want, got) {
 		t.Fatalf("with no device notify_user said %q, want one of %q", got, want)
 	}
@@ -375,13 +383,16 @@ func TestNotifyUserSaysWhetherADeviceGotItOverTheBus(t *testing.T) {
 	app.wait(t, "the client hello acknowledgment", func(m map[string]any) bool {
 		return m["type"] == "client_hello_ack"
 	})
-	got = notify("The app gets this")
+	got = notify("The app gets this", ownerAskedNotice)
 	if want := inAnyLanguage("assistant-notify.sent_notice", i18n.Args{"count": 1}); !slices.Contains(want, got) {
 		t.Fatalf("with an app notify_user said %q, want one of %q", got, want)
 	}
 	app.wait(t, "the push", func(m map[string]any) bool {
 		return m["type"] == "notify" && m["title"] == "The app gets this"
 	})
+	if got = notify("Unverified P0", ""); !slices.Contains(inAnyLanguage("assistant-notify.decision_gate_notice"), got) {
+		t.Fatalf("with an app a P0 the model set alone said %q, want the decision gate's held notice", got)
+	}
 
 	// The north star counts only the one a device took; the other is listed apart, as no device.
 	var after reading

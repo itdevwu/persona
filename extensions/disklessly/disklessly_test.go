@@ -43,12 +43,12 @@ disklessly 0.3.0
 Filesystem     1B-blocks         Used    Available Use% Mounted on
 /dev/sda1   214748364800 182536110080  32212254720  85% /
 @@SECTION:CACHES
-cache-gobuild	go-cache	Go 编译缓存	/home/dev/.cache/go-build	4404019	safe	Go 编译时留下的缓存，删了下次编译会自动再生成
-cache-gomod	go-cache	Go 下载的依赖包	/home/dev/go/pkg/mod	3145728	safe	Go 项目下载过的依赖包，删了下次用到时会重新下载
-cache-pnpm	node-python-cache	pnpm 存的包	/home/dev/.local/share/pnpm/store	2621440	safe	pnpm 给所有项目共用的一份包，删了下次安装时会重新下载
-cache-uv	node-python-cache	uv 下载的 Python 包	/home/dev/.cache/uv	1572864	safe	uv 下载过的 Python 包，删了下次用到时会重新下载
-cache-cargo-registry	rust-xcode-build	Rust 下载的依赖包（Cargo）	/home/dev/.cargo/registry	1048576	safe	Rust 项目下载过的依赖包，删了下次编译时会重新下载
-cache-playwright	rust-xcode-build	Playwright 自动测试用的浏览器	/home/dev/.cache/ms-playwright	1258291	review	自动测试用的几个浏览器，删了下次跑测试前要重新下载，比较大、比较慢
+cache-gobuild	go-cache	Go 编译缓存	/home/dev/.cache/go-build	4404019	safe	Go 编译时留下的缓存，删了下次编译会自动再生成	501:1:3
+cache-gomod	go-cache	Go 下载的依赖包	/home/dev/go/pkg/mod	3145728	safe	Go 项目下载过的依赖包，删了下次用到时会重新下载	501:1:3
+cache-pnpm	node-python-cache	pnpm 存的包	/home/dev/.local/share/pnpm/store	2621440	safe	pnpm 给所有项目共用的一份包，删了下次安装时会重新下载	501:1:3
+cache-uv	node-python-cache	uv 下载的 Python 包	/home/dev/.cache/uv	1572864	safe	uv 下载过的 Python 包，删了下次用到时会重新下载	501:1:3
+cache-cargo-registry	rust-xcode-build	Rust 下载的依赖包（Cargo）	/home/dev/.cargo/registry	1048576	safe	Rust 项目下载过的依赖包，删了下次编译时会重新下载	501:1:3
+cache-playwright	rust-xcode-build	Playwright 自动测试用的浏览器	/home/dev/.cache/ms-playwright	1258291	review	自动测试用的几个浏览器，删了下次跑测试前要重新下载，比较大、比较慢	501:1:3
 @@SECTION:TMP_LOGS
 Archived and active journals take up 1.5G in the file system.
 logs-rotated	tmp-logs	系统换下来的旧日志	/var/log	524288	safe	/var/log 里换下来的旧日志文件（.gz 压缩的和 .1、.old 结尾的），正在写的日志不碰
@@ -85,8 +85,8 @@ armbox-arm64
 Filesystem     1024-blocks      Used Available Capacity Mounted on
 /dev/sda1        104857600  96468992   8388608      92% /
 @@SECTION:CACHES
-cache-gobuild	go-cache	Go 编译缓存	/home/armbox/.cache/go-build	5242880	safe	Go 编译时留下的缓存，删了下次编译会自动再生成
-cache-pnpm	node-python-cache	pnpm 存的包	/home/armbox/.local/share/pnpm/store	4194304	safe	pnpm 给所有项目共用的一份包，删了下次安装时会重新下载
+cache-gobuild	go-cache	Go 编译缓存	/home/armbox/.cache/go-build	5242880	safe	Go 编译时留下的缓存，删了下次编译会自动再生成	501:1:3
+cache-pnpm	node-python-cache	pnpm 存的包	/home/armbox/.local/share/pnpm/store	4194304	safe	pnpm 给所有项目共用的一份包，删了下次安装时会重新下载	501:1:3
 @@SECTION:TMP_LOGS
 Archived and active journals take up 800M in the file system.
 @@SECTION:DOCKER

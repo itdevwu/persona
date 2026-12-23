@@ -38,5 +38,5 @@
     "description": "在 Memos 账户设置中创建 Personal Access Token；只作为 Bearer 令牌发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

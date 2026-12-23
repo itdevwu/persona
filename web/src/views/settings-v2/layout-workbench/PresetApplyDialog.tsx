@@ -31,7 +31,7 @@ function formatPresetValue(
 ): string {
   if (value === undefined) {
     if (change.leaf === "limit") {
-      return region ? formatLimitTextFor(region, 0) : t("settings-ui-layout.limit_unlimited");
+      return region ? formatLimitTextFor(region, undefined) : t("settings-ui-layout.limit_unlimited");
     }
     return t("settings-ui-layout.adopt_value_unadopted");
   }

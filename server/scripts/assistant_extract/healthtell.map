@@ -6,11 +6,11 @@
 #     -field zzhealthtell -to internal/assistant/healthtell \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/healthtell.map rewrite
 # Without -tests: the root's tests are hand edits (below), so the rewrite exports only what production code uses.
-# Then the hand edits, which the move's commit lists: s.zzhealthtell.X becomes s.healthTell().X (healthtell_wire.go
+# Then the hand edits, which the move's commit lists: s.zzhealthtell.X becomes s.healthTell().X (the original root shell
 # makes the component on first use, in the Service's healthTells field, whose type becomes the atomic pointer
 # healthTellRef, so the trainingChatMu field goes and service.go changes those two lines); service.go's
-# s.healthTellRoutes() stays as it is, on the wire file's one-line forwarder; the generated zzhealthtell_wire.go folds
-# into healthtell_wire.go, whose adapter embeds platform.Routes beside platform.Base; the Host is narrowed to the
+# s.healthTellRoutes() stays as it is, on the wire file's one-line forwarder; the generated zzthe original root shell folds
+# into the original root shell, whose adapter embeds platform.Routes beside platform.Base; the Host is narrowed to the
 # component's own questions, each in its own words: MachineID (the settings' machine, so Settings stays out of the
 # Host), TrainingChatOpen (conversationAvailable and the schedule's TaskSourceCwd in the Health space, one answer),
 # SendText (SendParams and sendOnce, one send), StartUserSignedIn (the root's startUserSignedIn, which had no other
@@ -27,7 +27,7 @@
 # the zero ref whenever it answers false (a chat outside the Health space's directory used to come back with its ref
 # beside false); every caller reads the ref only when true.
 #
-# What stays in the root, and why: healthtell_wire.go (the accessor, the Host, the push and the routes' forwarder);
+# What stays in the root, and why: the original root shell (the accessor, the Host, the push and the routes' forwarder);
 # health_layer.go, the healthhost module's adapter, and health_deep.go (the manager's deep-health report, which
 # dbleaf.map later moved into internal/assistant/dbpools); the root's tests (health_tell_test.go,
 # health_tell_delivery_test.go, health_tell_retry_test.go, health_training_report_test.go, health_module_test.go,
@@ -37,6 +37,7 @@
 # lines do not rise.
 
 # The route: platform.Routes, which the Host embeds beside platform.Base.
+# Current tree: the later B2 shell removal moved construction and the Host adapter to kernel/assembly; health.go keeps the accessor and training-chat read. The replay steps below describe the original extraction commit.
 base handle Handle
 
 # The Service members the component reaches through its Host, under the names it gives them.

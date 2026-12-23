@@ -194,7 +194,8 @@ func TestCLIAdmissionHTTPAndHello(t *testing.T) {
 		name, hello, code string
 	}{
 		{"compatible", `{"type":"hello","protocol":1,"min_client_protocol":2,"features":["ready"]}`, ""},
-		{"future protocol", `{"type":"hello","protocol":1,"min_client_protocol":3}`, "app_too_old"},
+		{"current protocol", `{"type":"hello","protocol":1,"min_client_protocol":3,"features":["ready"]}`, ""},
+		{"future protocol", `{"type":"hello","protocol":1,"min_client_protocol":4}`, "app_too_old"},
 		// The CLI has no native build number and is exempt from the single
 		// cross-platform min_app_build floor, even when the hub advertises one.
 		{"build floor ignored by CLI", `{"type":"hello","protocol":1,"min_app_build":999999999999}`, ""},
@@ -202,7 +203,7 @@ func TestCLIAdmissionHTTPAndHello(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.Header.Get("X-Persona-Client") != "cli/dev" || r.Header.Get("X-Persona-Client-Protocol") != "2" ||
+				if r.Header.Get("X-Persona-Client") != "cli/dev" || r.Header.Get("X-Persona-Client-Protocol") != "3" ||
 					r.Header.Get("X-Persona-Min-Hub-Protocol") != "1" {
 					t.Errorf("missing CLI declaration on %s", r.URL.Path)
 				}

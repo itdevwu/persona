@@ -16,6 +16,7 @@
   "busy": "Too many concurrent storage requests for this extension. Try again shortly.",
   "permission_queues": "Also use bounded durable queues under those keys.",
   "permission_blobs": "Also store bounded binary blobs under those keys.",
+  "permission_records": "Store and query structured records only in these exact collections: {collections}.",
   "permission_title": "Store declared extension business data",
   "permission_detail": "Only the declared keys or patterns: {keys}. Storage is installation-scoped and bounded; no access to files, SQL, credentials or additional network hosts."
 }

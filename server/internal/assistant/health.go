@@ -4,7 +4,14 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"net/http"
+
+	"github.com/nwverse/persona/server/internal/assistant/healthtell"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
+	"github.com/nwverse/persona/server/internal/assistant/schedule"
+	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
+	"github.com/nwverse/persona/server/internal/assistant/workouts"
 	"github.com/nwverse/persona/server/internal/compat"
 	"path"
 	"slices"
@@ -18,6 +25,64 @@ import (
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
+
+// healthTell constructs Tell Health lazily, including for services built as test literals.
+func (s *Service) healthTell() *healthtell.Component {
+	if c := s.healthTells.Load(); c != nil {
+		return c
+	}
+	s.healthTells.CompareAndSwap(nil, assembly.NewHealthTell(s, s, assembly.HealthTellPorts{
+		AnswerOnly: func(r *http.Request) bool { return r.Header.Get(RoleHeader) == roleAnswer },
+		ClaudeHealthStart: func(ctx context.Context, machine string) bool {
+			return trackdispatch.IsClaudeHealthStart(ctx, s.models(), machine, s.spaceConversationDispatch(ctx, SpaceHealth))
+		},
+		HealthDisabled: func() bool { return !s.healthOn() },
+		MachineID:      func(ctx context.Context) string { return s.settings(ctx).MachineID },
+		NoteReportTurn: s.noteReportTurn,
+		SendText: func(ctx context.Context, ref SessionRef, text, clientMsgID string) error {
+			params, err := s.SendParams(ctx, SendParams{MachineID: ref.MachineID, SessionID: ref.SessionID,
+				Params: map[string]any{"session_id": ref.SessionID, "text": text, "client_msg_id": clientMsgID}})
+			if err != nil {
+				return err
+			}
+			return s.sendOnce(ctx, ref.MachineID, params)
+		},
+		SendUnknown: sendUnknown,
+		StartUserSignedIn: func(ctx context.Context, p StartParams) (proto.Session, error) {
+			return s.startUserWith(ctx, p, s.startSignedIn)
+		},
+		TrainingChatOpen: s.healthTrainingChatOpen,
+		UserSpoke:        s.UserSpoke,
+	}))
+	return s.healthTells.Load()
+}
+
+// workouts makes the stateless workout-upload component on each use; its ports read the current Health layer and
+// schedule.
+func (s *Service) workouts() *workouts.Component {
+	return assembly.NewWorkouts(s, s, assembly.WorkoutsPorts{
+		HealthWorkoutReceived: s.healthWorkoutReceived,
+		HealthWorkoutReport:   s.healthWorkoutReport,
+		LockedSchedule:        func(ctx context.Context) (*schedule.Schedule, error) { return s.schedule().LockedSchedule(ctx) },
+		SaveLocked:            func(sc *schedule.Schedule, tasks []schedule.Task) error { return s.schedule().SaveLocked(sc, tasks) },
+	})
+}
+
+func (s *Service) healthTrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool {
+	if s.conversationAvailable(ctx, machine, session) != nil {
+		return false
+	}
+	if ongoing {
+		row, ok := s.session(ctx, machine, session)
+		target := cmp.Or(string(row.ExecutionMachineID()), machine)
+		_, installed := s.device(ctx, target)
+		archived, err := s.archiveSnapshot(ctx)
+		return ok && installed && err == nil && archived[session] == nil &&
+			row.Assistant && row.Space == SpaceHealth && !row.Archived && !row.IsDeleted()
+	}
+	_, ok := s.schedule().TaskSourceCwd(ctx, schedule.Task{Space: SpaceHealth, MachineID: machine, SessionID: session})
+	return ok
+}
 
 // The health space (docs/assistant/health.md, #2691): conversations about health run in a directory of their own so
 // their instructions, memory, and default privacy categories stay scoped to the space.

@@ -10,7 +10,7 @@ import {
   domainDetailRow,
   isRouteAbsenceFailure,
   routeAbsenceEvidenceFromError,
-  readAllCursorPages
+  readCompleteCursorPages
 } from './TaskRouteCompat';
 import {
   directoryDomains,
@@ -1281,7 +1281,7 @@ export class AssistantFeedModel {
         // fetched Core pages (#38498 MA P2): degrade rather than throw and discard the Core directory.
         const pages: TodoDomainDirectoryPage[] = [];
         const tasksPath = '/api/v1/tasks' + managerQuery;
-        const tasksRead = await readAllCursorPages(tasksPath, (path: string): Promise<Record<string, Object>> =>
+        const tasksRead = await readCompleteCursorPages(tasksPath, (path: string): Promise<Record<string, Object>> =>
           repository.call(path));
         if (!current()) return false;
         for (const raw of tasksRead.pages) pages.push({ domain: 'tasks', raw });
@@ -1289,7 +1289,7 @@ export class AssistantFeedModel {
           try {
             const personalPath = '/api/v1/modules/personal-todos/items' +
               (this.owner ? '?manager=' + segment(this.owner) : '');
-            const personalRead = await readAllCursorPages(personalPath, (path: string): Promise<Record<string, Object>> =>
+            const personalRead = await readCompleteCursorPages(personalPath, (path: string): Promise<Record<string, Object>> =>
               repository.call(path));
             if (!current()) return false;
             for (const raw of personalRead.pages) pages.push({ domain: 'personal', raw });
@@ -1364,7 +1364,7 @@ export class AssistantFeedModel {
     const managerQuery = this.owner ? '&manager=' + segment(this.owner) : '';
     const relatedPath = '/api/v1/todos?related_conversation_id=' + segment(this.conversationId) + managerQuery;
     try {
-      const related = await readAllCursorPages(relatedPath, (path: string): Promise<Record<string, Object>> =>
+      const related = await readCompleteCursorPages(relatedPath, (path: string): Promise<Record<string, Object>> =>
         repository.call(path));
       // A supported filter answers an envelope (possibly empty) with the todos/items key; an unsupported
       // parameter is ignored and returns the whole ledger, which the origin filter handles identically.
@@ -1375,7 +1375,7 @@ export class AssistantFeedModel {
     } catch (_) {
       // Older hubs may reject the unknown filter parameter; fall through to the unfiltered ledger.
     }
-    const wide = await readAllCursorPages(
+    const wide = await readCompleteCursorPages(
       '/api/v1/todos' + (this.owner ? '?manager=' + segment(this.owner) : ''),
       (path: string): Promise<Record<string, Object>> => repository.call(path));
     return wide.rows;

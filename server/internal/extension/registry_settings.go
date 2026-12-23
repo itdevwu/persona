@@ -150,11 +150,16 @@ func (r *Registry) ApproveBuiltinUpgrade(ctx context.Context, id, digest, actor 
 	mutation := r.settingsWrite(id)
 	defer mutation.finish()
 	write := *row
-	write.ExpectedID, write.ExpectedVersion, write.ExpectedUpdatedAt = id, old.Record.Version, old.Record.UpdatedAt
+	if row.MemoryOnlyBuiltin() {
+		prepareFirstInsert(&write)
+	} else {
+		write.ExpectedID, write.ExpectedVersion, write.ExpectedUpdatedAt = id, old.Record.Version, old.Record.UpdatedAt
+	}
 	row.UpdatedAt, err = r.write(ctx, write)
 	if err != nil {
 		return err
 	}
+	row.memoryOnlyBuiltin = false
 	r.mu.Lock()
 	r.extensions[id] = updated
 	r.mu.Unlock()
@@ -239,8 +244,14 @@ func (r *Registry) prepareSwitch(ctx context.Context, id string, on bool, packOf
 	r.mu.Lock()
 	row := p.Record
 	if expected != nil {
-		row.ExpectedID, row.ExpectedVersion, row.ExpectedUpdatedAt = expected.ID, expected.Version, expected.UpdatedAt
+		if row.memoryOnlyBuiltin {
+			// The approval captured the same memory-only generation; there is no stored revision to pin.
+			row.clearBaseline()
+		} else {
+			row.ExpectedID, row.ExpectedVersion, row.ExpectedUpdatedAt = expected.ID, expected.Version, expected.UpdatedAt
+		}
 	}
+	prepareFirstInsert(&row)
 	row.Enabled = on
 	adopt := on && !p.Record.Enabled && row.Source == SourceBuiltin && row.standardBuiltin && p.PendingBuiltin == nil
 	if adopt {
@@ -262,6 +273,7 @@ func (r *Registry) prepareSwitch(ctx context.Context, id string, on bool, packOf
 func (change enabledChange) applyLocked(revision time.Time) {
 	p, row := change.provider, change.row
 	p.Record.Enabled = row.Enabled
+	p.Record.memoryOnlyBuiltin = false
 	if change.adopt {
 		p.Record.Version, p.Record.Manifest = row.Version, row.Manifest
 		p.Record.Granted, p.Record.GrantedDigest = row.Granted, row.GrantedDigest
@@ -466,7 +478,8 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	}
 	var had map[string]string
 	var readErr error
-	if len(prepared.deleted) > 0 && r.store != nil {
+	memoryOnly := p.Record.MemoryOnlyBuiltin()
+	if len(prepared.deleted) > 0 && r.store != nil && !memoryOnly {
 		had, readErr = r.store.ExtensionSecrets(ctx, p.Record.StorageKey())
 		if _, ok := r.store.(PlanStore); !ok {
 			return nil, fmt.Errorf("%w: the store cannot delete entry secrets with the configuration", ErrSecretNotCleared)
@@ -504,7 +517,12 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 	}
 	row.Config = prepared.raw
 	row.DeleteSecrets = slices.Clone(prepared.deleted)
-	if row.Source == SourceInstalled {
+	if row.MemoryOnlyBuiltin() {
+		// Nothing is persisted under this name yet: do not read or delete another installation's secrets, and
+		// the insert below must not be compared against a configuration that does not exist.
+		row.DeleteSecrets = nil
+		prepared.deleted = nil
+	} else if row.Source == SourceInstalled {
 		row.ExpectedConfig = slices.Clone(prepared.base)
 	}
 	r.mu.Unlock()
@@ -537,7 +555,7 @@ func (r *Registry) saveConfig(ctx context.Context, id string, raw json.RawMessag
 // clearBound deletes the secrets of p that configuration next unbinds (BoundSecrets), whether or not they are
 // known to have a value (a failed read must not keep one), and says which went. Called in an operation.
 func (r *Registry) clearBound(ctx context.Context, p *Extension, next json.RawMessage) ([]string, error) {
-	if r.BoundSecrets == nil || r.store == nil {
+	if r.BoundSecrets == nil || r.store == nil || p.Record.MemoryOnlyBuiltin() {
 		return nil, nil
 	}
 	names := r.BoundSecrets(p, r.Config(p), p.Schema.Effective(next))
@@ -679,14 +697,44 @@ func (r *Registry) setSecret(ctx context.Context, id, name, value, actor string,
 	}
 	mutation := r.settingsWrite(id)
 	defer mutation.finish()
-	if err := r.ensureRow(ctx, p); err != nil {
-		return err
-	}
 	sealed, err := r.seal.Seal(value)
 	if err != nil {
 		return err
 	}
-	if err := r.store.PutExtensionSecret(ctx, p.Record.StorageKey(), name, sealed); err != nil {
+	rowlessBuiltin := func(row Record) bool {
+		return row.MemoryOnlyBuiltin() || row.Source == SourceBuiltin && (row.InstalledAt.IsZero() || row.freshBuiltinShell())
+	}
+	if rowlessBuiltin(p.Record) {
+		// Revalidate under the lock, then insert the row and the sealed secret together. prepareFirstInsert
+		// clears any baseline; the write keeps the runtime generation and advances the revision.
+		r.mu.Lock()
+		if current := r.extensions[id]; current != p || !rowlessBuiltin(current.Record) || current.Record.UpdatedAt != p.Record.UpdatedAt {
+			r.mu.Unlock()
+			return ErrSettingsMoved
+		}
+		row := p.Record
+		r.mu.Unlock()
+		if !row.MemoryOnlyBuiltin() {
+			// Non-standard translated built-ins have no memory-only generation, but they are equally rowless.
+			// Keep the marker limited to standard slots and make this one write explicitly insert-only.
+			row.clearBaseline()
+			row.ExpectedConfig = nil
+			row.NewInstallation = true
+		}
+		row.PutSecrets = map[string]string{name: sealed}
+		revision, err := r.put(ctx, row)
+		if err != nil {
+			var unknown *CommitUnknownError
+			if errors.As(err, &unknown) {
+				r.planProblem = err
+			}
+			return err
+		}
+		r.mu.Lock()
+		p.Record.UpdatedAt = revision
+		p.Record.memoryOnlyBuiltin = false
+		r.mu.Unlock()
+	} else if err := r.store.PutExtensionSecret(ctx, p.Record.StorageKey(), name, sealed); err != nil {
 		return err
 	}
 	unlock()
@@ -715,37 +763,19 @@ func (r *Registry) DeleteSecret(ctx context.Context, id, name, actor string) err
 	}
 	mutation := r.settingsWrite(id)
 	defer mutation.finish()
+	if p.Record.MemoryOnlyBuiltin() {
+		// There is no persisted owner under this name; deleting by it could clear another installation's secret.
+		unlock()
+		r.audit(ctx, id, "secret_delete", actor, map[string]any{"name": name})
+		mutation.changed(Change{ID: id, Kind: "secret"})
+		return nil
+	}
 	if err := r.store.DeleteExtensionSecret(ctx, p.Record.StorageKey(), name); err != nil {
 		return err
 	}
 	unlock()
 	r.audit(ctx, id, "secret_delete", actor, map[string]any{"name": name})
 	mutation.changed(Change{ID: id, Kind: "secret"})
-	return nil
-}
-
-// ensureRow gives a built-in plugin its row before a secret refers to it.
-func (r *Registry) ensureRow(ctx context.Context, p *Extension) error {
-	if p.Record.Source != SourceBuiltin {
-		return nil
-	}
-	rows, err := r.store.Extensions(ctx)
-	if err != nil {
-		return err
-	}
-	if slices.ContainsFunc(rows, func(x Record) bool { return x.ID == p.Record.ID }) {
-		return nil
-	}
-	r.mu.Lock()
-	row := p.Record
-	r.mu.Unlock()
-	revision, err := r.put(ctx, row)
-	if err != nil {
-		return err
-	}
-	r.mu.Lock()
-	p.Record.UpdatedAt = revision
-	r.mu.Unlock()
 	return nil
 }
 
@@ -779,6 +809,10 @@ func (r *Registry) Secrets(ctx context.Context, id string) (map[string]string, e
 	}
 	if r.store == nil || r.seal == nil {
 		return nil, nil
+	}
+	if p.Record.MemoryOnlyBuiltin() {
+		// No row owns this name yet: a read by it could return another installation's sealed secrets.
+		return map[string]string{}, nil
 	}
 	sealed, err := r.store.ExtensionSecrets(ctx, p.Record.StorageKey())
 	if err != nil {
@@ -827,7 +861,7 @@ func (r *Registry) SecretsSet(ctx context.Context, p *Extension) map[string]bool
 		r.mu.Unlock()
 		return out
 	}
-	if r.store == nil || p.ReadOnly() {
+	if r.store == nil || p.ReadOnly() || p.Record.MemoryOnlyBuiltin() {
 		return out
 	}
 	sealed, err := r.store.ExtensionSecrets(ctx, p.Record.StorageKey())

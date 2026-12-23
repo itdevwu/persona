@@ -2,6 +2,9 @@ package models
 
 import (
 	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -60,5 +63,90 @@ func TestApplyModelOverwritesCallerLaunchWithoutChangingPicks(t *testing.T) {
 	params := map[string]any{"launch": "engine"}
 	if err := s.ApplyModel(ctx, "plugin.voice", params); err != nil || params["launch"] != "" || params["model"] != "v1" {
 		t.Fatalf("plugin took caller launch: %v %v", params, err)
+	}
+}
+
+func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
+	s, _, _ := modelService(t)
+	r := modelRequest(s, "GET", "", "")
+	var list struct {
+		Purposes []map[string]any `json:"purposes"`
+	}
+	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &list) != nil {
+		t.Fatalf("%d %s", r.Code, r.Body)
+	}
+	var sample []map[string]any
+	for _, p := range list.Purposes {
+		item := map[string]any{"id": p["id"], "kind": p["kind"]}
+		if launch, ok := p["launch"]; ok {
+			item["launch"] = launch
+		}
+		sample = append(sample, item)
+		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", PurposeLarkxGuest: "headless", PurposeMain: "headless", PurposeSupervise: "headless", kb.PurposeMeetingRoom: "headless", PurposeReviewCode: "engine"}[p["id"].(string)]
+		if want == "" {
+			if _, ok := p["launch"]; ok {
+				t.Fatalf("non-launcher serialized launch: %v", p)
+			}
+		} else if p["launch"] != want {
+			t.Fatalf("catalog: %v, want %s", p, want)
+		}
+		detail := purposeOf(t, s, p["id"].(string))
+		if detail.Launch != want {
+			t.Fatalf("detail: %+v, want %s", detail, want)
+		}
+	}
+	raw, err := json.Marshal(sample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("GET /api/v1/model-config: purposes=%s", raw)
+	for _, verb := range []string{"PATCH", "PUT"} {
+		if r := modelRequest(s, verb, "assistant", `{"revision":0,"launch":"engine"}`); r.Code != 400 {
+			t.Fatalf("%s accepted a derived field: %d %s", verb, r.Code, r.Body)
+		}
+	}
+}
+
+func TestBackgroundSupervisorModelPurpose(t *testing.T) {
+	s, _, _ := modelService(t)
+	ctx := context.Background()
+	p, err := s.ModelPurposeDef(ctx, PurposeSupervise)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Parent != "assistant" || p.CategoryID != "assistant" || p.LaunchForm() != "headless" || ModelRecordID(p) != PurposeSupervise {
+		t.Fatalf("purpose = %+v, record %q", p, ModelRecordID(p))
+	}
+	main, err := s.ResolveModel(ctx, "assistant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ResolveModel(ctx, PurposeSupervise); err != nil || got != main {
+		t.Fatalf("with nothing saved it runs %+v, the main chat %+v (%v)", got, main, err)
+	}
+	if got := purposeOf(t, s, PurposeSupervise); len(got.Fields) == 0 || got.Effective != purposeOf(t, s, "assistant").Effective {
+		t.Fatalf("the purpose as the apps read it: %+v", got)
+	}
+	if r := modelRequest(s, "PATCH", PurposeSupervise, `{"revision":0,"model":"small-model"}`); r.Code != 200 {
+		t.Fatalf("giving it its own model: %d %s", r.Code, r.Body.String())
+	}
+	if got, err := s.ResolveModel(ctx, PurposeSupervise); err != nil || got.Model != "small-model" || got.Provider != main.Provider {
+		t.Fatalf("its own model: %+v %v", got, err)
+	}
+	if again, _ := s.ResolveModel(ctx, "assistant"); again != main {
+		t.Fatalf("the main chat's model moved with it: %+v", again)
+	}
+	var catalog struct{ Purposes []ModelPurpose }
+	if r := modelRequest(s, "GET", "", ""); r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
+		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
+	}
+	listed := slices.DeleteFunc(slices.Clone(catalog.Purposes), func(p ModelPurpose) bool { return p.ID != PurposeSupervise })
+	if len(listed) != 1 || catalog.Purposes[len(catalog.Purposes)-6].ID != PurposeSupervise || catalog.Purposes[len(catalog.Purposes)-5].ID != kb.PurposeMeetingRoom {
+		t.Fatalf("the catalog's rows for it: %+v", listed)
+	}
+	own := purposeOf(t, s, PurposeSupervise)
+	own.Inheritance = nil // Compare the legacy fields shared by the catalog and detail.
+	if !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
+		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
 	}
 }

@@ -305,14 +305,14 @@ func TestRetryOnAnotherComputerDoesNotAskForTheEarlierCommit(t *testing.T) {
 func TestRetryOfAReadOnlyTaskStartsFromTheBaseAndKnowsHowItEnded(t *testing.T) {
 	r := newRig(t)
 	base := runGit(t, r.repo, "rev-parse", "HEAD")
-	task := r.enqueue(EnqueueInput{AcceptanceCommand: "echo nope; exit 1"})
+	task := r.enqueue(EnqueueInput{})
 	r.tick()
-	r.hub.turnEnds("session-1", "u1", "Looked around.")
-	r.tick()
-	r.tick()
-	r.waitAccepted(task.ID, 1)
+	r.hub.turnFails("session-1", "u1", "nope")
 	r.tick()
 	got := r.task(task.ID)
+	if got.NotBefore == nil {
+		t.Fatalf("expected a retry, got %+v", got)
+	}
 	if slices.Contains(artifactKinds(got), "commit") {
 		t.Fatalf("an attempt that committed nothing has a commit in its evidence: %v", artifactKinds(got))
 	}

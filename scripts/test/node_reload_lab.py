@@ -114,10 +114,10 @@ def main():
     created, verdict, completed = False, "FAIL", 0
 
     def api(path):
-        # The client declaration every app request carries (apple/Shared/RequestClientMetadata.swift): since the hub
-        # requires client protocol 2 (#34356) it answers 409 app_too_old to a request without it.
+        # The client declaration every app request carries (apple/Shared/RequestClientMetadata.swift): the Hub's
+        # current minimum is protocol 2, while this tool declares the current client generation 3.
         req = urllib.request.Request(hub + path, headers={"Authorization": "Bearer " + token,
-                                                          "X-Persona-Client-Protocol": "2",
+                                                          "X-Persona-Client-Protocol": "3",
                                                           "X-Persona-Min-Hub-Protocol": "1"})
         with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=25) as response:
             return json.load(response)

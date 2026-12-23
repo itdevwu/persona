@@ -6,7 +6,7 @@
  * Zero ArkUI dependencies so Node host tests can import directly.
  */
 
-export const CLIENT_PROTOCOL: number = 2;
+export const CLIENT_PROTOCOL: number = 3;
 export const MIN_HUB_PROTOCOL: number = 1;
 
 export type HubCompatState = 'ok' | 'hubTooOld' | 'appTooOld';

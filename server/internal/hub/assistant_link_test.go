@@ -155,6 +155,7 @@ func TestAssistantPartialSnapshotPreservesExtensionMode(t *testing.T) {
 	h := &Hub{}
 	link := assistantLink{h}
 	c := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}
+	h.bus.current = map[string]*busConn{c.ident.ID: c}
 	send := func(s assistantwire.Snapshot) {
 		t.Helper()
 		s.Epoch = "test-epoch"
@@ -201,6 +202,7 @@ func TestAssistantPartialSnapshotRevokesPreviouslyRestoredMain(t *testing.T) {
 	h := &Hub{store: store}
 	link := assistantLink{h}
 	c := &busConn{ident: db.BusIdentity{ID: assistantwire.AssistantID}}
+	h.bus.current = map[string]*busConn{c.ident.ID: c}
 	p := principal{Extension: "calendar", Manager: assistantwire.AssistantID, Scopes: []string{extwire.ScopeAgentsPermissionMode}}
 	if _, err := link.keepSnapshot(c, assistantwire.Snapshot{Epoch: "test-epoch", Seq: 1,
 		Sessions: []assistantwire.SessionView{{SessionID: "prior-main", MachineID: "server", OpenedBy: p.Extension}},
@@ -474,5 +476,42 @@ func TestAssistantLinkScratchWorkspaceCapability(t *testing.T) {
 		if err != nil || json.Unmarshal(raw, &out) != nil || len(out.Devices) != 1 || out.Devices[0].ScratchWorkspace != tc.want {
 			t.Fatalf("scratch capability=%s %v", raw, err)
 		}
+	}
+}
+
+func TestReplacedManagerSnapshot(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(map[bool]string{false: "full", true: "partial"}[partial], func(t *testing.T) {
+			h := newTestHub(t)
+			link := assistantLink{h}
+			old := activateTestManager(h, 1)
+			entered, release := make(chan bool), make(chan struct{})
+			done := make(chan error, 1)
+			go func() {
+				entered <- h.busCurrent(old)
+				<-release
+				_, err := link.keepSnapshot(old, assistantwire.Snapshot{Epoch: "old", Seq: 200, Partial: partial,
+					Profile: &assistantwire.Profile{Main: "old"}, Sessions: []assistantwire.SessionView{{SessionID: "old"}}})
+				done <- err
+			}()
+			if !<-entered {
+				t.Fatal("old connection was not active at admission")
+			}
+			current := activateTestManager(h, 2)
+			_, err := link.keepSnapshot(current, assistantwire.Snapshot{Epoch: "new", Seq: 1,
+				Profile: &assistantwire.Profile{Main: "new"}, Sessions: []assistantwire.SessionView{{SessionID: "new"}}})
+			close(release)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = <-done
+			a := h.assistantOf(devicesOwner)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if !errors.Is(err, assistantwire.ErrStaleSnapshot) || a.epoch != "new" || a.seq != 1 ||
+				a.profile.Main != "new" || a.sessions["new"].SessionID != "new" {
+				t.Fatalf("late snapshot: err=%v epoch=%s seq=%d main=%s sessions=%v", err, a.epoch, a.seq, a.profile.Main, a.sessions)
+			}
+		})
 	}
 }

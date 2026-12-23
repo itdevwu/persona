@@ -31,6 +31,9 @@ const (
 	foldSearchTool = "persona_tools_search"
 	// foldCallTool is the dispatch meta-tool (prompt: prompts/mcp/fold/persona_tool_call.md).
 	foldCallTool = "persona_tool_call"
+	// codeExecTool is the local read-only code aggregation tool (prompt: prompts/mcp/code/code_exec.md),
+	// advertised only when the manager projects code_mode:true for this owner session.
+	codeExecTool = "code_exec"
 	// legacyAgyCallName is the Antigravity proxy's historical dispatch name, accepted as an input alias.
 	legacyAgyCallName = "persona_call"
 )
@@ -59,7 +62,17 @@ var foldGroupVocabulary = []string{
 	"agents", "tasks", "todo", "knowledge", "conversations", "schedule", "inbox", "mail", "lark", "github",
 	"imessage", "files", "repositories", "resources", "a2a", "spaces", "phone", "health", "browser", "computer",
 	"machines", "meeting", "subscriptions", "voice", "places", "decisions", "settings", "workspace", "dispatch",
-	"orca", "assistant", "other",
+	"orca", "assistant", "code", "other",
+}
+
+// codeExecKeywords are the localized and English trigger aliases that make the
+// code_exec aggregation tool recallable from everyday queries. The description
+// stays English single-source; the lexical index carries the Chinese triggers
+// the P0 zero-call review found missing (aggregation/statistics/dedupe/batch).
+var codeExecKeywords = []string{
+	"code_exec", "code mode", "codemode", "aggregate", "aggregation", "dedupe", "dedup", "batch",
+	"multi-query", "multi query", "multi-source", "cross-project", "statistics", "summarize",
+	"聚合", "统计", "汇总", "去重", "多关键词", "多源", "跨项目", "跨会话", "批量查询", "批量", "简报",
 }
 
 // foldGroup assigns a deterministic navigation group to a folded tool name. It is a pure name classification for
@@ -67,6 +80,8 @@ var foldGroupVocabulary = []string{
 // stable prefix group.
 func foldGroup(name string) string {
 	switch {
+	case name == codeExecTool || strings.HasPrefix(name, "codemode_"):
+		return "code"
 	case strings.HasPrefix(name, "phone_") || strings.HasPrefix(name, "iphone_"):
 		return "phone"
 	case strings.HasPrefix(name, "mail_"):
@@ -198,6 +213,30 @@ func foldMetaTool(name string) map[string]any {
 
 const foldCallInstructionExample = ` Example: {"name":"task_get","arguments":{"id":"todo_..."}}.`
 
+// codeExecUsageInstruction is appended to initialize.instructions only when the
+// manager projects code_mode:true (the code_exec tool is then advertised). It gives
+// the deterministic selection rule the P0 zero-call review found missing.
+const codeExecUsageInstruction = " For 3 or more same-shape read-only queries, multi-source or multi-keyword " +
+	"checks, cross-project/cross-conversation counts, or large payloads that need filter/dedupe/statistics, use code_exec " +
+	"to run one bounded read-only aggregation script; use ordinary tools directly for 1-2 small point lookups. Write tools " +
+	"are never run inside code_exec and keep their normal approval path."
+
+// codeExecToolDef builds the advertised code_exec tool definition from its prompt file.
+func codeExecToolDef() map[string]any {
+	t := prompts.Tool(codeExecTool)
+	tool := map[string]any{"name": t.Name, "description": t.Description, "inputSchema": toolschema.Portable(t.InputSchema)}
+	if isAssistant() {
+		tool["_meta"] = map[string]any{"anthropic/alwaysLoad": true}
+	}
+	return tool
+}
+
+// codeExecEntry builds the search-index entry carrying the localized trigger words.
+func codeExecEntry() toolfold.Entry {
+	t := prompts.Tool(codeExecTool)
+	return toolfold.NewEntry(codeExecTool, foldGroup(codeExecTool), t.Description, toolschema.Portable(t.InputSchema)).WithKeywords(codeExecKeywords...)
+}
+
 // foldUsageInstruction is appended to initialize.instructions only when the live list reply engages folding.
 const foldUsageInstruction = " This server advertises a small fixed core set plus two meta-tools: persona_tools_search and persona_tool_call. " +
 	"To use any other Persona tool, call persona_tools_search with a query or exact names to obtain its full input schema, " +
@@ -224,6 +263,9 @@ func initializeInstructions(ctx context.Context, base, client string) string {
 		base += " Use persona_tools_search to open deferred tools. Call their original names after the tool list refreshes, or use persona_tool_call with the tool name and arguments." + foldCallInstructionExample + prompts.MCPLanguageGuidance(snap.ToolLanguage)
 	} else if snap.Fold != nil {
 		base += foldUsageInstruction
+	}
+	if snap.CodeMode {
+		base += codeExecUsageInstruction
 	}
 	base += assistantFoldedGroupHint(snap.Fold)
 	// The isolated Claude Code pilot verified English guidance in initialize.instructions.

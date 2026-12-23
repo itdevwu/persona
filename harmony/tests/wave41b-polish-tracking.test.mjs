@@ -336,7 +336,7 @@ test('4. CoreTasksView assigns selectedTaskId/Manager before loadTaskDetail, ski
   );
   assert.match(
     coreTasksSrc,
-    /private openInitialTaskDetail\([\s\S]*?this\.selectedTaskId = this\.initialTaskId;\s*this\.selectedTaskManager = targetManager;\s*void this\.loadTaskDetail\(this\.initialTaskId,\s*targetManager\);/
+    /private openInitialTaskDetail\([\s\S]*?this\.selectTask\(this\.initialTaskId, targetManager\);\s*void this\.loadTaskDetail\(this\.initialTaskId,\s*targetManager\);/
   );
   assert.match(coreTasksSrc, /aboutToAppear\(\):\s*void\s*\{[\s\S]*?this\.openInitialTaskDetail\(true\);/);
   assert.match(coreTasksSrc, /onInitialTaskChanged\(\):\s*void\s*\{[\s\S]*?this\.openInitialTaskDetail\(true\);/);

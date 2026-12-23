@@ -728,10 +728,10 @@ describe("SidebarDerived click-popover preference", () => {
     expect(link.getAttribute("aria-expanded")).toBeNull();
     expect(document.body.querySelector("[data-derived-chats]")).toBeNull();
 
-    const entry = link.querySelector<HTMLElement>("[data-derived-open]")!;
-    expect(entry).not.toBeNull();
+    const entry = host.querySelector<HTMLElement>("[data-derived-open]")!;
     expect(entry.getAttribute("role")).toBe("button");
-    expect(entry.getAttribute("tabindex")).toBe("0");
+    expect(entry.closest("a")).toBeNull();
+    expect(entry.tabIndex).toBe(0);
     expect(entry.textContent).toContain("1");
 
     plainClick(entry);
@@ -740,13 +740,18 @@ describe("SidebarDerived click-popover preference", () => {
   });
 
   it("opens the popover from the count entry with the keyboard when click-popover is off", async () => {
-    const link = await mountWithDerivedChild("0");
-    const entry = link.querySelector<HTMLElement>("[data-derived-open]")!;
+    await mountWithDerivedChild("0");
+    const entry = host.querySelector<HTMLElement>("[data-derived-open]")!;
     await act(async () => {
+      entry.focus();
       entry.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     });
     await settle();
-    expect(document.body.querySelector("[data-derived-chats]")).not.toBeNull();
+    const search = document.body.querySelector<HTMLInputElement>("[data-derived-chats] input")!;
+    expect(document.activeElement).toBe(search);
+    act(() => { search.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })); });
+    expect(document.body.querySelector("[data-derived-chats]")).toBeNull();
+    expect(document.activeElement).toBe(entry);
   });
 });
 

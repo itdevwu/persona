@@ -118,6 +118,21 @@ func (d *Devices) Feature() healthapi.Feature {
 // TellInbox exposes receive/deliver/execute orchestration.
 func (d *Devices) TellInbox() *HealthTell { return d.tells }
 
+// QuickCaller maps the Manager-authenticated quick-action source to the trusted tell caller. The installation is
+// the manager-resolved generation; the space is this service's fixed Health space, never a request field.
+func (d *Devices) QuickCaller(installation, source string) (VerifiedCaller, error) {
+	var callerSource CallerSource
+	switch source {
+	case "watch":
+		callerSource = SourceWatch
+	case "notification":
+		callerSource = SourceQuickAction
+	default:
+		callerSource = SourceShortcut
+	}
+	return BindCaller(installation, d.spaceID, "", callerSource)
+}
+
 // WorkoutReceipts exposes workout submission and reconciliation.
 func (d *Devices) WorkoutReceipts() *Workouts { return d.workouts }
 

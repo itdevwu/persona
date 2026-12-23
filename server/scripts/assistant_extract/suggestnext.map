@@ -32,7 +32,7 @@
 # suggest_next_test.go, which run the suggestion through a whole Service (the fleet's fake hub, its session lists and
 # model, the settings, the transcripts) and reach it through s.suggestNext() and hooks.go. The debt: the four
 # forwarders, until fleet_sessions.go and service.go call s.suggestNext() themselves; and the comments that still name
-# suggest_next.go on service.go's userSpokeMessage line, fleet_sessions.go's turnEndSeen line, profile.go's
+# suggest_next.go on service.go's UserSpokeMessage line, fleet_sessions.go's turnEndSeen line, profile.go's
 # NextSuggestions field and the header of harmony/entry/src/main/ets/core/NextSuggestions.ts.
 
 # Root objects: shared packages, and the root's helper the component asks its Host for.

@@ -74,10 +74,6 @@ const (
 	OriginMeetingFollowup = "meeting_followup"
 )
 
-// attendeeNeverOrigins are the origins of assistant conversations whose replies leave the apps: they never attend a
-// meeting (the module asks, AttendeeNeverOrigin), and no outward reader reads them.
-var attendeeNeverOrigins = []string{OriginLarkAgent, OriginChannel, OriginExtension, OriginInbox}
-
 // justMeMsgPrefix starts the client message id of a Just me message (the module's meeting_justme.go sends them).
 const justMeMsgPrefix = "just-me-"
 
@@ -120,8 +116,8 @@ func (s *Service) RecordingBridge() any {
 	mark := func(machine, session string) (func(), error) { return s.meetingSession().JustMeMarkE(machine, session) }
 	return ports.WithC5c2Assistant(meetingbook.NewC5c2Assistant(recordingHost{s: s, Port: meetingbook.NewPort(s.meetingSession, s.defaultRoomTools)}, meetingbook.C5c2Deps{
 		Models: s.models, JustMeMarkE: mark,
-		EnsureTodo:  lifecycle.RecordingSourceTodoEnsurer(func() lifecycle.SettingsReader { return s.store() }),
-		PublishTodo: s.publishSourceTodo,
+		EnsureTodo: lifecycle.RecordingSourceTodoEnsurer(func() lifecycle.SettingsReader { return s.store() }), PublishTodo: s.publishSourceTodo,
+		ReadTurn: s.readTurn,
 	}))
 }
 

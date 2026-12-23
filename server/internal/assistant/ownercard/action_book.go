@@ -529,6 +529,18 @@ func (book *ActionBook) Consume(ctx context.Context, machine, session, tool stri
 	return false, ErrOwnerActionConflict
 }
 
+// DisplayMatches reports whether a prepared change still matches the owner-action item exactly. A recorded display
+// digest is checked when present; a revision requires both sides to carry the same non-nil revision.
+func DisplayMatches(item ActionItem, display, digest string, revision *int64) bool {
+	if item.Display == "" || display != item.Display {
+		return false
+	}
+	if item.DisplayDigest != "" && digest != item.DisplayDigest {
+		return false
+	}
+	return item.Revision == nil || revision != nil && *revision == *item.Revision
+}
+
 // ActionExecution identifies one granted built-in call and its position in the approved batch.
 type ActionExecution struct {
 	BatchID  string

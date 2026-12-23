@@ -437,6 +437,14 @@ describe("InterfaceLayoutPreview modular lazy scenes", () => {
     // Sidebar overlay only mounts on Chat scene when one of the 3 overlay regions is active.
     await renderScene("chat", "core/navigation.sidebar-hover-card");
     expect(host.querySelector('[data-testid="uil-preview-hover-card"]')).not.toBeNull();
+    const hoverDetails = host.querySelector('[data-testid="uil-preview-hover-details"]')!;
+    expect(hoverDetails).not.toBeNull();
+    expect(hoverDetails.querySelectorAll(":scope > div").length).toBeGreaterThan(0);
+    expect(hoverDetails.querySelector(":scope > button")).toBeNull();
+    for (const row of hoverDetails.querySelectorAll(":scope > div")) {
+      expect(row.querySelector(":scope > dt")).not.toBeNull();
+      expect(row.querySelector(":scope > dd > button")).not.toBeNull();
+    }
     await renderScene("inbox", "core/navigation.sidebar-hover-card");
     expect(host.querySelector('[data-testid="uil-preview-hover-card"]')).toBeNull();
 

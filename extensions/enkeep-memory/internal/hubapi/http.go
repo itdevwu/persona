@@ -22,8 +22,8 @@ import (
 // sessionItems and listSessions, assistant/fleet_routes.go interactions history, assistant/todos.go and
 // todo_decisions.go, assistant/profile.go GET /api/v1/assistant, hub/notify_api.go).
 type HTTP struct {
-	Base   string // PERSONA_HUB_URL, e.g. http://127.0.0.1:8787
-	Token  string // PERSONA_HUB_TOKEN
+	Base   string
+	Token  string
 	Client *http.Client
 	// Paging is no longer set by hand: Interactions always asks with since / before and tells an older hub (which
 	// ignores them) by the cards it answers. Kept so callers that set it still compile.
@@ -39,10 +39,21 @@ type HTTP struct {
 	spaces map[string]string // machine/session → its assistant space, as the last Sessions listed
 }
 
+// FromInit uses the grant as a pair. Only older hosts without a grant use the environment.
+func FromInit(in *ext.Init) *HTTP {
+	if in.Hub.URL == "" && in.Hub.Token == "" && in.Hub.Scopes == nil {
+		return FromEnv()
+	}
+	return httpWithGrant(in.Hub.URL, in.Hub.Token)
+}
+
 // FromEnv is the HTTP client of PERSONA_HUB_URL and PERSONA_HUB_TOKEN, or nil when either is unset.
 func FromEnv() *HTTP {
-	base, tok := os.Getenv("PERSONA_HUB_URL"), os.Getenv("PERSONA_HUB_TOKEN")
-	if base == "" || tok == "" {
+	return httpWithGrant(os.Getenv("PERSONA_HUB_URL"), os.Getenv("PERSONA_HUB_TOKEN"))
+}
+
+func httpWithGrant(base, tok string) *HTTP {
+	if strings.TrimSpace(base) == "" || strings.TrimSpace(tok) == "" {
 		return nil
 	}
 	return &HTTP{Base: base, Token: tok}

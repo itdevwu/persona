@@ -3,5 +3,14 @@
   "description": "健康摄入、力量训练、归档记录和已授权手机同步的统一主页。",
   "ui": {
     "home": "健康"
+  },
+  "shortcuts": {
+    "water_today": {"title": "今日饮水", "description": "安全地查看今日饮水进度。"},
+    "water_drink": {"title": "记一杯水", "description": "按健康中当前设置的杯量记录饮水。"},
+    "water_amount": {"title": "记录饮水量", "description": "记录 1 到 3000 毫升的明确水量。"},
+    "health_tell": {"title": "告诉健康助手", "description": "发送一句话到健康收件箱，并收到已收件回执。"},
+    "reminder_drink": {"title": "喝一杯"},
+    "reminder_log": {"title": "记录饮水"},
+    "reminder_snooze": {"title": "稍后提醒"}
   }
 }

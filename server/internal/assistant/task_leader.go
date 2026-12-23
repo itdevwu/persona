@@ -862,10 +862,10 @@ func (s *Service) leaderReview(ctx context.Context, lead TodoAgent, args json.Ra
 				return "", err
 			}
 		}
-		var blocked bool
-		stillStopped, blocked = s.resumedReview(ctx, t)
-		if blocked {
-			return "", s.resumedAcceptError(ctx, t)
+		var staleErr error
+		stillStopped, staleErr = checkStaleAccept(ctx, s, &t, a.Verdict, true)
+		if staleErr != nil {
+			return "", staleErr
 		}
 		if err := deliveryHoldAcceptError(t, "", false, false, true, a.Note, a.Reason); err != nil {
 			return "", err

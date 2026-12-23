@@ -229,12 +229,8 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 		return err
 	}
 	if opts.WaitForEffort {
-		if change := n.switches().effortChange(id); change.target != "" {
-			if n.effortPaneStillLive(ctx, id, change.pane) {
-				return change.refusal()
-			}
-			n.switches().setEffortChange(id, effortChange{})
-			n.notifySessionsSoon()
+		if err := n.terminalEdits().EffortBarrier(ctx, id); err != nil {
+			return err
 		}
 	}
 	selectionText := text
@@ -439,6 +435,9 @@ func (n *Node) sendLocked(ctx context.Context, id, text string, images []proto.I
 			if err := n.checkPaneFor(ctx, pane, kind, sendOpts{readBox: true}); err != nil {
 				return err
 			}
+		}
+		if err := n.terminalEdits().PermissionBarrier(ctx, id); err != nil {
+			return err
 		}
 	}
 	if kind == "claude" {

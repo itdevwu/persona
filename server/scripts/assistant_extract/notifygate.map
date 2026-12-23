@@ -31,8 +31,9 @@
 # consumedOwnerQuote, loadOwnerQuotesLocked, isOwnerQuoteConsumed, consumeOwnerNotifyQuote), which works on the
 # notifications book's lock and records (notifylog_wire.go); the component asks QuoteConsumed of its Host. The tests
 # that run the gate through a whole Service (the notify_user and phone_notify tools, the schedule's live rounds, the
-# track registry's push_cap, the north star, the notifications log), and TestCardGateClassCoversAllCategories, which
-# reads card_layers.go's cards. The debt: the root's forwarders, until fleet_tools.go and tools.go call
+# track registry's push_cap, the north star, the notifications log). TestCardGateClassCoversAllCategories moved to
+# cardpolicy in F-6l and uses literal source identities with the public category/gate functions. The debt: the root's
+# forwarders, until fleet_tools.go and tools.go call
 # s.notifyGate() themselves.
 
 # The Service members the component reaches through its Host, under the names it gives them.

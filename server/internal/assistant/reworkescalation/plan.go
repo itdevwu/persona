@@ -70,7 +70,11 @@ func PlanForRound(cfg Config, in input) plan {
 	}
 	ladder := cfg.Ladder(in.Tier)
 	action, effort, skipped := Decide(count, ladder, in.SupportedEfforts, in.CurrentEffort)
-	atTop := in.Of <= 1 || in.CandidateIndex >= in.Of-1
+	// A negative position marks an explicit override (model_routing candidate=-1): the override may name a model
+	// outside the tier's ordered candidates, so it is not a ladder cell and must never advance to "next" (which would
+	// resolve -1+1 to candidate 0, downgrading the stronger explicit model to the weakest candidate). Treat it as the
+	// top of the ladder: next maps to retry-top/owner instead.
+	atTop := in.Of <= 1 || in.CandidateIndex < 0 || in.CandidateIndex >= in.Of-1
 	// The ladder's terminal cell is "stay"; once the configured cells are exhausted Decide returns the final cell.
 	// The top action only changes the case where the ladder wants "next" but no next candidate exists: retry the
 	// top candidate or hand the task to the owner.

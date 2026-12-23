@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from "vitest";
-import { initI18n } from "../../../i18n";
+import { initI18n, t } from "../../../i18n";
 import { getWorkbenchRegion, type WorkbenchManagementLink } from "../interface-layout-catalog";
 import type { LayoutHistoryEntry } from "../interface-layout-history";
 import {
@@ -40,6 +40,19 @@ describe("workbenchFormatters", () => {
 
     expect(formatLimitTextFor(header, 0)).not.toBe(formatLimitTextFor(sidebarConv, 0));
     expect(formatLimitTextFor(header, 4)).toContain("4");
+    expect(formatLimitTextFor(header, undefined)).toBe(t("settings-ui-layout.limit_unlimited"));
+    expect(formatLimitTextFor(header, undefined)).not.toBe(formatLimitTextFor(header, 0));
+  });
+
+  it("caps the file preview toolbar stepper at the six runtime-counted header actions", () => {
+    const files = getWorkbenchRegion("core/files.preview-toolbar")!;
+    expect(files.limitConfig?.options).toEqual([0, 1, 2, 3, 4, 5, 6]);
+  });
+
+  it("does not offer truncation limits for cross-surface history and board action groups", () => {
+    for (const id of ["core/agents.history-actions", "core/agents.workspace-board-toolbar"]) {
+      expect(getWorkbenchRegion(id)?.limitConfig, id).toBeUndefined();
+    }
   });
 
   it("formats history relative times, reasons, and multi-source summaries", () => {

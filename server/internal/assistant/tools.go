@@ -396,8 +396,6 @@ func (s *Service) runTool(ctx context.Context, machine, self, name string, args 
 		return s.toolAskEscalate(ctx, self, args) // ask_route.go
 	case "secret_run":
 		return s.toolSecretRun(ctx, machine, self, args) // secret_run.go
-	case "skill_import":
-		return s.toolSkillImport(ctx, machine, self, args)
 	case "inbox_draft":
 		return s.toolInboxDraft(ctx, self, args)
 	case "inbox_suggest":

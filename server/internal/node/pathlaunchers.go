@@ -368,7 +368,7 @@ var claudeSwitches = []string{"--dangerously-skip-permissions", "--allow-dangero
 	"--ide", "--strict-mcp-config", "--chrome", "--no-chrome", "--fork-session", "--replay-user-messages", "--include-partial-messages"}
 
 // claudeTextFlags accept values containing spaces, including a quoted settings path.
-var claudeTextFlags = []string{"--append-system-prompt", "--system-prompt", "--settings"}
+var claudeTextFlags = []string{"--append-system-prompt", "--append-system-prompt-file", "--system-prompt", "--settings"}
 
 // varRef is $NAME or ${NAME}; any other ${…} form (${A:-b}, ${A%/}) is left as written, which makes the value unknown.
 var varRef = lazyre.New(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)`)

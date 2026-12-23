@@ -80,23 +80,18 @@ struct AssistantRichMarkdown: View {
         guard let data = text.data(using: .utf8), data.count <= AssistantViewBlocks.maxContentBytes,
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let fallback = json["fallback"] as? String, !fallback.isEmpty, fallback.count <= 2000 else { return nil }
-        let view: ExtensionView
-        let bindings: ExtensionV14BindingMap
+        var view: ExtensionView
         if json["sections"] != nil {
             guard let decoded = ExtensionV14Bindings.decodeView(from: data) else { return nil }
             view = decoded.view
-            bindings = decoded.bindings
         } else {
             guard json["type"] is String, let component = try? JSON.decoder.decode(ExtensionComponent.self, from: data) else { return nil }
             view = ExtensionView(sections: [ExtensionSection(items: [component])], fallback: fallback)
             if let rawVal = try? JSON.decoder.decode(JSONValue.self, from: data) {
-                bindings = ExtensionV14Bindings.extractComponentBindings(from: rawVal)
-                if !bindings.isEmpty { ExtensionV14BindingCache.shared.store(bindings, for: view) }
-            } else {
-                bindings = .empty
+                view.v14Bindings = ExtensionV14Bindings.extractComponentBindings(from: rawVal)
             }
         }
-        guard supports(view), ExtensionV14Bindings.validate(view: view, bindings: bindings).isEmpty else { return nil }
+        guard supports(view), ExtensionV14Bindings.validate(view: view, bindings: view.v14Bindings).isEmpty else { return nil }
         return view
     }
     /// Knowing a generated wire type does not mean this UI version can draw it. HTML has its own verified host.

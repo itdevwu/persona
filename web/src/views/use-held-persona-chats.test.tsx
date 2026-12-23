@@ -33,16 +33,16 @@ const chat = (id: string, minute: number, over: Partial<Session> = {}): Session 
 const assistant = { machine_id: "hub", main: "main", conversations: [] } satisfies AssistantInfo;
 const mutes: AgentMutes = { spaces: [], sessions: [] };
 
-function Held({ chats, frozen, open, running, out }: { chats: Session[]; frozen: boolean; open?: string; running?: ReadonlySet<string>; out: { current: HeldPersonaChats } }) {
-  out.current = useHeldPersonaChats(chats, frozen, mutes, open, running);
+function Held({ chats, frozen, open, running, waiting, out }: { chats: Session[]; frozen: boolean; open?: string; running?: ReadonlySet<string>; waiting?: ReadonlySet<string>; out: { current: HeldPersonaChats } }) {
+  out.current = useHeldPersonaChats(chats, frozen, mutes, open, running, undefined, waiting);
   return null;
 }
 
-function order(chats: Session[], frozen: boolean, open?: string, o: { running?: ReadonlySet<string>; recentCount?: number; conversationOrder?: string[] } = {}) {
+function order(chats: Session[], frozen: boolean, open?: string, o: { running?: ReadonlySet<string>; waiting?: ReadonlySet<string>; recentCount?: number; conversationOrder?: string[] } = {}) {
   const out = { current: { conversations: [] } as HeldPersonaChats };
-  act(() => root.render(createElement(Held, { chats, frozen, open, running: o.running, out })));
+  act(() => root.render(createElement(Held, { chats, frozen, open, running: o.running, waiting: o.waiting, out })));
   const info = o.conversationOrder ? { ...assistant, conversation_order: o.conversationOrder } : assistant;
-  const plan = personaChatOrder({ assistant: info, conversations: out.current.conversations, preview: groupPreview(info), recentCount: o.recentCount ?? 5, mutes, treeRunningIds: o.running, timeOf: out.current.timeOf, kindOf: out.current.kindOf, compareRecent: out.current.compare }).plan;
+  const plan = personaChatOrder({ assistant: info, conversations: out.current.conversations, preview: groupPreview(info), recentCount: o.recentCount ?? 5, mutes, treeRunningIds: o.running, treeNeedsYouIds: o.waiting, timeOf: out.current.timeOf, kindOf: out.current.kindOf, compareRecent: out.current.compare }).plan;
   return { waiting: plan.waiting, recent: plan.recent, ids: [...plan.waiting, ...plan.recent].map((c) => c.session_id) };
 }
 
@@ -79,6 +79,13 @@ describe("useHeldPersonaChats", () => {
     // c's tree stops while held: c keeps its place until let go
     expect(order(chats, true, undefined, { running: new Set(), recentCount: 1 }).ids).toEqual(["a", "c"]);
     expect(order(chats, false, undefined, { running: new Set(), recentCount: 1 }).ids).toEqual(["a"]);
+  });
+
+  it("keeps an off-window direction in Waiting for the duration of a hold", () => {
+    const chats = [chat("a", 3), chat("b", 2), chat("c", 1)];
+    order(chats, false, undefined, { waiting: new Set(["c"]), recentCount: 1 });
+    expect(order(chats, true, undefined, { recentCount: 1 }).waiting).toEqual([chats[2]]);
+    expect(order(chats, false, undefined, { recentCount: 1 }).ids).toEqual(["a"]);
   });
 
   it("never freezes an empty initial conversation list while the pointer rests over the sidebar during load", () => {

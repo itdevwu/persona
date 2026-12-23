@@ -276,6 +276,15 @@ func TestOpErrorsCarryCodes(t *testing.T) {
 	}
 }
 
+func TestOpDoesNotInheritHostSecrets(t *testing.T) {
+	env := []string{"PATH=/bin", "HOME=/home/example", "PERSONA_HUB_TOKEN=private", "JARVIS_HUB_TOKEN=private",
+		"PERSONA_EXTENSION_SECRETS=private", "JARVIS_PLUGIN_SECRETS=private"}
+	got := opEnv(env, "darwin", 501, func(string) bool { return false })
+	if strings.Join(got, "\n") != "PATH=/bin\nHOME=/home/example" {
+		t.Fatal("unexpected host credentials in op environment")
+	}
+}
+
 func TestOpRunsInTheAppsSignIn(t *testing.T) {
 	base := []string{"PATH=/bin", "OP_SERVICE_ACCOUNT_TOKEN=" + testToken, "OP_CONNECT_TOKEN=x", "OP_SESSION_my=abc", "OP_FORMAT=human", "LANG=en_US.UTF-8"}
 	all := func(string) bool { return true }

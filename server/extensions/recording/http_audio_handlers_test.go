@@ -217,7 +217,13 @@ func newFakeAudio(t *testing.T) (*fakeAudioServer, *audioport.Client) {
 		f.mu.Unlock()
 		_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 	})
-	dir := t.TempDir()
+	// A unix socket path holds at most 108 bytes: t.TempDir() adds the (sub)test name and the runner's temp number,
+	// which overflows with a longer TMPDIR (the test sandbox). Keep this path short, as c1bStartServe does.
+	dir, err := os.MkdirTemp("", "audio-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	socket := filepath.Join(dir, "audio.sock")
 	ln, err := net.Listen("unix", socket)
 	if err != nil {

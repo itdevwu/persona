@@ -36,5 +36,5 @@
     "description": "在 Mealie 个人资料的 API 令牌中创建；仅作为 Bearer 令牌发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

@@ -604,7 +604,7 @@ export function CommentBar({
       className={cx(
         "fixed z-40 flex flex-col gap-1 rounded-[12px] border p-1.5 text-ink transition-[border-color,box-shadow,background-color] duration-150",
         focused
-          ? "border-accent bg-surface shadow-[0_0_0_1.5px_var(--accent),var(--shadow-overlay)]"
+          ? "comment-bar-focused"
           : paneDocked
             ? "border-line bg-surface/95 shadow-overlay backdrop-blur-sm hover:border-line-strong"
             : "border-line bg-surface/95 shadow-raised hover:border-line-strong",

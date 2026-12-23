@@ -33,6 +33,8 @@ func (a *app) init(_ context.Context, in *ext.Init, hub *ext.Hub) (map[string]an
 	var cfg struct {
 		InstanceURL string `json:"instance_url"`
 	}
+	// A network permission tied to a user-provided URL cannot have a schema default.
+	cfg.InstanceURL = "https://app.getoutline.com"
 	if err := in.Config(&cfg); err != nil {
 		return nil, err
 	}

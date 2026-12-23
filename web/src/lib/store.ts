@@ -9,6 +9,7 @@ import { compatibleEnvelope, setCompatibilityFeatures } from "./compatibility";
 import { chosenManager, defaultKnown, defaultManager, fromShownManager, MANAGER_HEADER, managerHeaderFor, messageManager, noteConversation, noteItemManager, onDefaultManager, onManagerChoice, sameManager, shownManager, stampedHeaders } from "./manager-choice";
 import { BASE } from "./base";
 import { todoReadsChanged } from "./todo-read-changes";
+import { forgetScopedTaskMembership } from "./task-conversation-memberships";
 import { mainConversationMachine, clearMemoryPages, discardFeedCache, feedCacheScope, readFeedCache } from "./feed-cache";
 import { clearAssistantSnapshot, filterOrdinaryPins, normalizeConversationPins, readAssistantSnapshot, writeAssistantSnapshot } from "./assistant-snapshot";
 import { trackDefaultAssistantRead } from "./dictation-config";
@@ -1043,6 +1044,10 @@ function nonNegativeInt(value: unknown): number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : 0;
 }
 
+function stringField(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
 function helloProtocols(msg: Record<string, unknown>) {
   return {
     hubProtocol: nonNegativeInt(msg.protocol),
@@ -1485,23 +1490,22 @@ function onMessage(msg: Record<string, unknown>, refreshOnHello: () => Promise<v
       setPublishedImageLimits(msg.image_limits);
       // Manual mark as read (#7356): read the hub's switch again (another hub, or one that came back, may say otherwise)
       void import("./read-setting").then((m) => m.refreshReadSetting(), () => {});
-      setCompatibilityFeatures(Array.isArray(msg.features) ? msg.features as string[] : []);
+      const features = Array.isArray(msg.features) ? msg.features as string[] : [];
+      setCompatibilityFeatures(features);
       const mesh = (msg.mesh as { hubs?: MeshHub[] } | undefined)?.hubs;
       // a hub that folds side sessions into their parent's chat (#7944): set before the features, which redraw the lists
-      setSideFold(Array.isArray(msg.features) && (msg.features as unknown[]).includes(SESSIONS_SIDE_FOLD_FEATURE));
+      setSideFold(features.includes(SESSIONS_SIDE_FOLD_FEATURE));
       set({
         conn: "online",
         link: { ...state.link, nextTry: 0, restarting: false, networkUp: true, lastError: undefined },
         version: String(msg.server_version ?? ""),
-        hubProtocol: nonNegativeInt(msg.protocol),
-        minClientProtocol: nonNegativeInt(msg.min_client_protocol),
-        minAppBuild: nonNegativeInt(msg.min_app_build),
-        features: Array.isArray(msg.features) ? (msg.features as string[]) : [],
+        ...helloProtocols(msg),
+        features,
         pushGrading: msg.push_grading === true,
         readOnlySession: msg.read_only === true || isTemporaryViewSession(),
-        readOnlyExpiresAt: typeof msg.expires_at === "string" ? msg.expires_at : "",
-        sandboxOrigin: typeof msg.sandbox_origin === "string" ? msg.sandbox_origin : "",
-        hubName: typeof msg.hub_name === "string" ? msg.hub_name : "",
+        readOnlyExpiresAt: stringField(msg.expires_at),
+        sandboxOrigin: stringField(msg.sandbox_origin),
+        hubName: stringField(msg.hub_name),
         mesh: Array.isArray(mesh) ? mesh : [],
       });
       if (!state.features.includes("counts_view")) applyCountsView({ event: "unsupported", hub: currentCountsHub() });
@@ -1953,6 +1957,15 @@ export function upsertSession(s: Session, opts: { undelivered?: boolean } = {}) 
     // A Persona chat's row leaves the kept messages out once none is left (#10194): not kept from the old row then.
     if (s.assistant) merged.undelivered = s.undelivered;
     else if (!x.assistant) merged.undelivered = opts.undelivered ? s.undelivered : x.undelivered; // an Agent's (#10661)
+    // A completed or cancelled change disappears from the next snapshot (omitempty).
+    // Local writes spread the current row, so unrelated edits keep the other pending fields.
+    merged.pending_permission_mode = s.pending_permission_mode;
+    merged.permission_change_failed = s.permission_change_failed;
+    merged.bypass_pending = s.bypass_pending;
+    merged.pending_effort = s.pending_effort;
+    merged.effort_change_failed = s.effort_change_failed;
+    merged.pending_model = s.pending_model;
+    if (s.agent === "codex") merged.permission_mode = s.permission_mode;
     merged.background_working = s.background_working;
     merged.background_waiting = s.background_waiting;
     merged.background_stalled_since = s.background_stalled_since;
@@ -2311,6 +2324,7 @@ function numbered(path: string) {
   let asked = 0;
   let applied = 0;
   return {
+    get revision() { return applied; },
     ask<T>(read: () => Promise<T>) {
       const n = ++asked;
       const owner = credentialOwner();
@@ -2352,6 +2366,9 @@ interface TodosRead {
   writeSeq: number;
   notModified: boolean;
   boardReady: boolean;
+  /** Legacy list rows carry every direct conversation field, so an omitted `conversation_id`/supervisor is an
+   *  authoritative clear. Narrow Core summaries omit them and must never invalidate overlay-only memberships. */
+  completeConversationFields?: boolean;
 }
 
 /** The legacy merged `/todos` backbone read, unchanged for N-1 hubs and as the single strict fallback. */
@@ -2372,7 +2389,7 @@ async function readTodosLegacy(dedupe: boolean, kept: { etag: string } | null, o
   // A failed chunk load leaves the rows usable and lets another read try the board again.
   const boardReady = !(answer?.board || answer?.boards_by_manager)
     || !!(todoBoardReads ??= await import("../features/tasks/board-reads").catch(() => undefined));
-  return { answer, owner, etag, revision, writeSeq, notModified, boardReady };
+  return { answer, owner, etag, revision, writeSeq, notModified, boardReady, completeConversationFields: true };
 }
 
 interface DomainTasksPage {
@@ -2629,6 +2646,7 @@ export function applyScopedTodoBoard(scopedTodoBoard: NonNullable<State["scopedT
 
 const todosAsked = numbered("/todos");
 const assistantAsked = numbered("/assistant");
+export const assistantReadRevision = () => assistantAsked.revision;
 const readBackoff = new ListBackoff();
 
 // The unmodified 200 body and its validator, partitioned by credential and route ("" for the default).
@@ -2774,7 +2792,7 @@ async function refreshState(readAssistant: () => Promise<unknown> = refreshAssis
   await Promise.all([todosDone, assistantDone]);
 }
 
-function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady }: TodosRead) {
+function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boardReady, completeConversationFields }: TodosRead) {
   if (notModified) {
     if (revision && keptTodos && keptTodos.etag === etag) keptTodos.revision = revision;
     set({ todosLoaded: true, todosSupported: true, todosError: null, ...(writeSeq ? { todoWriteSeq: writeSeq } : {}) });
@@ -2787,9 +2805,16 @@ function applyTodos({ answer, owner, etag, revision, writeSeq, notModified, boar
   const { olderClosedTodos, scopedTodoBoard } = state;
   const { settings_revision, settings_revisions_by_manager, todo_contract, count_revision, count_revisions_by_manager } = answer;
   const listed = new Set<string>();
+  const previousById = completeConversationFields
+    ? new Map(state.todos.map((todo) => [todo.id, todo]))
+    : undefined;
   for (const t of list) {
     listed.add(t.id);
     if (t.manager) noteItemManager(`/todos/${encodeURIComponent(t.id)}`, t.manager);
+    const previous = previousById?.get(t.id);
+    // Only a relation-complete legacy refresh can disprove an old direct conversation. A narrow Core summary keeps
+    // the overlay: its missing conversation_id is not a clear, and a global refresh must not drop scoped proofs.
+    if (previous) invalidateRemovedDirectConversations(previous, t);
   }
   const firstSeen = { ...state.todoFirstSeen };
   const refetchDone = { ...state.todoRefetchDone };
@@ -2847,6 +2872,22 @@ function publishTodoCache(patch: Partial<State>) {
   set({ ...patch, todos });
 }
 
+function directConversationIds(todo: Todo): Set<string> {
+  const ids = new Set<string>();
+  for (const value of [todo.origin, todo.conversation_id, todo.supervision?.supervisor]) {
+    const id = value?.trim();
+    if (id) ids.add(id);
+  }
+  return ids;
+}
+
+/** Forget only the old direct conversations an explicit row update no longer names; other overlays stay independent. */
+function invalidateRemovedDirectConversations(before: Todo, next: Todo): void {
+  const nextIds = directConversationIds(next);
+  const removed = [...directConversationIds(before)].filter((id) => !nextIds.has(id));
+  if (removed.length) forgetScopedTaskMembership(before.id, removed);
+}
+
 function replaceTodo(cache: TodoCache, before: Todo | undefined, next: Todo): Partial<TodoCache> {
   const { todos, olderClosedTodos } = cache;
   const update = (t: Todo) => t === before ? next : t;
@@ -2891,6 +2932,7 @@ export function previewTodoSeen(todo: Todo, at: string | null) {
 export function putTodo(todo: Todo, insert = false) {
   const cache = confirmedTodoCache();
   const before = cache.todos.find((t) => t.id === todo.id && (!todo.manager || sameManager(t.manager, todo.manager)));
+  if (before) invalidateRemovedDirectConversations(before, { ...before, ...todo });
   todoReadsChanged({ id: todo.id, manager: todo.manager ?? before?.manager });
   // A confirmed local write may have changed projections that do not move `updated_at` (decision_later,
   // decision_review); drop the enriched detail so the next backbone refresh refetches it (#38691 P2).
@@ -3083,7 +3125,8 @@ function clearTodoEnsureTimers() {
 export function patchAssistant(patch: Partial<Omit<AssistantInfo, "conversations">>) {
   const a = state.assistant;
   if (!a) return;
-  if (patch.settings_revision && patch.settings_revision !== a.settings_revision) assistantAsked.forget();
+  // The sidebar preference is not covered by settings_revision. Retire pre-write reads for it too.
+  if ("sidebar_derived_nav" in patch || (patch.settings_revision && patch.settings_revision !== a.settings_revision)) assistantAsked.forget();
   if ("leaders" in patch || "pinned_conversations" in patch || "main" in patch || "background_supervisor" in patch) {
     assistantRoleRev++;
   }

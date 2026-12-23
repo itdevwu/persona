@@ -124,7 +124,7 @@ func TestModelInheritanceCatalogThroughHubIncludesExistingTaskOverride(t *testin
 	for _, p := range result.Purposes {
 		if strings.HasPrefix(p.ID, "task.") {
 			tasks = append(tasks, p.ID)
-			if p.Inheritance.ParentID != "assistant" || p.Inheritance.Reset == nil {
+			if p.Inheritance.ParentID != "schedule.default" || p.Inheritance.Reset == nil { // a scheduled task's default (#38963)
 				t.Fatalf("task inheritance: %+v", p)
 			}
 		}

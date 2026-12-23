@@ -3,8 +3,11 @@ package assistant
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
+	"github.com/nwverse/persona/server/internal/assistant/northstar"
 	"github.com/nwverse/persona/server/internal/assistant/northstarweekly"
 	"github.com/nwverse/persona/server/internal/assistant/ownconfig"
 	"github.com/nwverse/persona/server/internal/db"
@@ -192,4 +195,56 @@ func weeklyIndependentReview(weeks []northStarWeek, rawReviews []json.RawMessage
 		ID:    "independent_review",
 		Cells: northstarweekly.IndependentReview(rawReviews, agents, since, until, ready, enabled, configUnknown),
 	}
+}
+
+func (s *Service) northStar() *northstar.Component {
+	if c := s.northstarComponent.Load(); c != nil {
+		return c
+	}
+	s.northstarComponent.CompareAndSwap(nil, assembly.NewNorthStar(s, s, assembly.NorthStarPorts{
+		Build:          func() string { return s.build },
+		HistoryTimeout: func() time.Duration { return historyTimeout },
+		SessionTodo: func(ctx context.Context, machine, session string) (string, bool) {
+			t, ok := s.todoOfSession(ctx, machine, session)
+			return t.ID, ok
+		},
+		StartEventWrite: s.startEventWrite,
+		WorkEvent:       s.workEvent,
+		WorkEventNow:    s.workEventNow,
+	}))
+	return s.northstarComponent.Load()
+}
+
+// NorthStar is the readout (northstar.Readout): the workspace pure-core test and the hub's notify-delivery test decode
+// one.
+type NorthStar = northstar.Readout
+
+// northStarStore is what the readout reads (northstar.ReadoutStore): self_check.go and self_check_throughput.go.
+type northStarStore = northstar.ReadoutStore
+
+// percent is northstar.Percent: self_check.go.
+func percent(r float64) string { return northstar.Percent(r) }
+
+// probeDir is northstar.ProbeDir: self_check.go and self_check_throughput.go.
+func probeDir(cwd string) bool { return northstar.ProbeDir(cwd) }
+
+// errCode is northstar.ErrCode: supervise_placeholder_resume.go and tasks_start.go.
+func errCode(err error) string { return northstar.ErrCode(err) }
+
+// NorthStarCommand is `personad assistant north-star` (northstar/north_star_cli.go) on this machine's hub.json, with the weekly
+// readout the root keeps (north_star_weekly.go).
+func NorthStarCommand(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	return northstar.Command(ctx, args, stdout, stderr, northStarCommandRoot{})
+}
+
+// northStarCommandRoot answers the command from the root: hub.json's database and the weekly readout.
+type northStarCommandRoot struct{}
+
+func (northStarCommandRoot) HubDatabaseURL() (string, error) {
+	cfg, err := readHubConfig()
+	return cfg.DatabaseURL, err
+}
+
+func (northStarCommandRoot) Weekly(ctx context.Context, manager, hub *db.DB, date, tz string, now time.Time) (any, error) {
+	return northStarWeeklyCommand(ctx, manager, hub, date, tz, now)
 }

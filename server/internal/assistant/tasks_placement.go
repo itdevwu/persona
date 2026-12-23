@@ -1498,10 +1498,10 @@ func (s *Service) taskKeep(ctx context.Context, t *PlanTask) *models.TierKeep {
 		return nil
 	}
 	keep := &models.TierKeep{Prev: *prev}
-	if todo != "" {
-		if td, ok, err := s.todo(ctx, todo); err == nil && ok && td.Supervision != nil {
-			keep.Rework = td.Supervision.Round
-		}
+	if td, ok, err := s.todo(ctx, todo); todo != "" && err == nil && ok && td.Supervision != nil {
+		keep.Rework = dc.KeepReworkRounds(td.ReopenedAt, len(td.Supervision.Reviews), func(i int) (time.Time, string, string, bool) {
+			return td.Supervision.Reviews[i].At, td.Supervision.Reviews[i].Verdict, td.Supervision.Reviews[i].ReworkKind, td.Supervision.Reviews[i].UserCheck
+		})
 	}
 	return keep
 }

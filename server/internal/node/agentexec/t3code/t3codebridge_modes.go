@@ -2,7 +2,7 @@ package t3code
 
 import (
 	"context"
-	"github.com/nwverse/persona/server/internal/agentexec/agentutil"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agentutil"
 	"slices"
 	"strings"
 

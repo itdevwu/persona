@@ -8,6 +8,7 @@
   "publisher": "nwverse",
   "homepage": "https://github.com/nwverse/persona-extensions/tree/main/extensions/captures",
   "engines": {
+    "persona": ">=202612230238",
     "extension_protocol": 1
   },
   "runtime": {
@@ -22,7 +23,11 @@
   "activation_events": [
     "on_startup"
   ],
-  "permissions": {},
+  "permissions": {
+    "storage": {
+      "records": ["captures", "operations", "active", "pending", "filed"]
+    }
+  },
   "contributes": {
     "ui": [
       {
@@ -35,6 +40,20 @@
         "title": "Quick capture",
         "placement": "overview_card",
         "opens": "inbox"
+      }
+    ],
+    "shortcuts": [
+      {
+        "id": "capture_quick_save",
+        "title": "Save a quick note",
+        "description": "Save one text note to your capture inbox and get a durable receipt.",
+        "quick": {"input_kind": "text", "audience": "full", "sources": ["shortcut"], "max_text_bytes": 8192}
+      },
+      {
+        "id": "capture_active_summary",
+        "title": "Active capture count",
+        "description": "Show only safe counts from the active capture inbox.",
+        "quick": {"input_kind": "none", "audience": "full", "sources": ["shortcut"]}
       }
     ]
   }

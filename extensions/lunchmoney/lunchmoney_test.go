@@ -78,7 +78,7 @@ func TestManifest(t *testing.T) {
 	if err := json.Unmarshal(manifest, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.ID != "lunchmoney" || len(m.Secrets) != 1 || len(m.Contributes.Connectors[0].ConfirmAlways) != 0 || !slices.Equal(m.Permissions.Network, []string{}) {
+	if m.ID != "lunchmoney" || len(m.Secrets) != 1 || len(m.Contributes.Connectors[0].ConfirmAlways) != 0 || !slices.Equal(m.Permissions.Network, []string{"api.lunchmoney.dev"}) {
 		t.Fatalf("%+v", m)
 	}
 	if newApp().status()["state"] != "not_configured" {

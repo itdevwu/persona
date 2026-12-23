@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/host"
+	"github.com/nwverse/persona/server/internal/node/agentexec/codex"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -365,7 +366,7 @@ func TestSessionClearCodexPreservesLiveSettings(t *testing.T) {
 		n.codices.scan = func() []codexProcess { return nil }
 		n.codices.config.LegacyHome = canonicalCodexHome(codexHome, n.home)
 		_, c := connectRemoteFixture(t, n, codexHome, "clear-pending", sidB)
-		n.mergeCodexPending(sidB, c.generation, sidB, "gpt-5.4", "minimal", false)
+		n.mergeCodexPending(sidB, c.generation, sidB, codex.EffortChange("gpt-5.4", "minimal"))
 
 		files := codexComesUp(t, f, home, clearPaneID, true)
 		id := checkClearResult(t, n, f, sidB, cwd, switchedThread)

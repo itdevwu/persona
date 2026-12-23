@@ -180,6 +180,9 @@ func (s *Service) WriteMeetingFollowup(ctx context.Context, id string, f *Meetin
 		} else {
 			top["followup"] = encoded
 		}
+		if err := bumpMeetingRevs(top, partFollowup); err != nil {
+			return kbdoc.Commit{}, err
+		}
 		next, err := json.Marshal(top)
 		if err != nil {
 			return kbdoc.Commit{}, err
@@ -197,16 +200,95 @@ func (s *Service) WriteMeetingFollowup(ctx context.Context, id string, f *Meetin
 	return s.commitMeetingPatch(ctx, out, build)
 }
 
-// SetMeetingAttendance persists room.attendance in meeting.json.
+// SetAttendance persists room.attendance in meeting.json and bumps the room
+// revision, mirroring the legacy room attendance write.
 func (s *Service) SetAttendance(ctx context.Context, id, attendance string) error {
+	did, err := domainID(id)
+	if err != nil {
+		return err
+	}
 	attendance = strings.ToLower(strings.TrimSpace(attendance))
 	if attendance != "participant" && attendance != "listener" {
 		return validationError(nil, "attendance must be participant or listener")
 	}
-	_, err := s.patchMeetingObject(ctx, id, "room", func(obj map[string]json.RawMessage) (bool, error) {
-		return setJSONString(obj, "attendance", attendance), nil
+	_, _, err = s.commitMeeting(ctx, did, "", func(rec *rawMeeting) (kbdoc.Commit, bool, error) {
+		if !rec.hasMeta {
+			return kbdoc.Commit{}, false, ErrNotFound
+		}
+		rawRoom, ok := rec.meeting["room"]
+		obj := map[string]json.RawMessage{}
+		if ok && len(rawRoom) > 0 && string(rawRoom) != "null" {
+			if err := json.Unmarshal(rawRoom, &obj); err != nil {
+				return kbdoc.Commit{}, false, validationError(nil, "meeting room block is not valid JSON: %v", err)
+			}
+		}
+		if obj == nil {
+			obj = map[string]json.RawMessage{}
+		}
+		if !setJSONString(obj, "attendance", attendance) {
+			return kbdoc.Commit{}, false, nil
+		}
+		encoded, err := json.Marshal(obj)
+		if err != nil {
+			return kbdoc.Commit{}, false, err
+		}
+		rec.meeting["room"] = encoded
+		if err := bumpMeetingRevs(rec.meeting, partRoom); err != nil {
+			return kbdoc.Commit{}, false, err
+		}
+		return rec.meetingCommit(did), true, nil
 	})
 	return err
+}
+
+// MarkRoomStartFailed conditionally demotes the same ready room that produced an owner-actionable turn error. A
+// different/replaced room, a stopped recording and an already unavailable/ended/deleted room are left untouched.
+func (s *Service) MarkRoomStartFailed(ctx context.Context, id, machine, session string, retryAt time.Time) (bool, error) {
+	did, err := domainID(id)
+	if err != nil {
+		return false, err
+	}
+	machine, session = strings.TrimSpace(machine), strings.TrimSpace(session)
+	if machine == "" || session == "" {
+		return false, nil
+	}
+	if retryAt.IsZero() {
+		retryAt = s.clock().Add(time.Minute)
+	}
+	retryAt = retryAt.UTC()
+	_, written, err := s.commitMeeting(ctx, did, "", func(rec *rawMeeting) (kbdoc.Commit, bool, error) {
+		if !rec.hasMeta || rec.stopped() {
+			return kbdoc.Commit{}, false, nil
+		}
+		rawRoom, ok := rec.meeting["room"]
+		if !ok || len(rawRoom) == 0 || string(rawRoom) == "null" {
+			return kbdoc.Commit{}, false, nil
+		}
+		room := map[string]json.RawMessage{}
+		if err := json.Unmarshal(rawRoom, &room); err != nil {
+			return kbdoc.Commit{}, false, validationError(nil, "meeting room block is not valid JSON: %v", err)
+		}
+		var state, roomMachine, roomSession string
+		_ = json.Unmarshal(room["state"], &state)
+		_ = json.Unmarshal(room["machine_id"], &roomMachine)
+		_ = json.Unmarshal(room["session_id"], &roomSession)
+		if state != "ready" || roomMachine != machine || roomSession != session {
+			return kbdoc.Commit{}, false, nil
+		}
+		room["state"], _ = json.Marshal("unavailable")
+		room["problem"], _ = json.Marshal("start_failed")
+		room["retry_at"], _ = json.Marshal(retryAt.UTC())
+		encoded, err := json.Marshal(room)
+		if err != nil {
+			return kbdoc.Commit{}, false, err
+		}
+		rec.meeting["room"] = encoded
+		if err := bumpMeetingRevs(rec.meeting, partRoom); err != nil {
+			return kbdoc.Commit{}, false, err
+		}
+		return rec.meetingCommit(did), true, nil
+	})
+	return written, err
 }
 
 // UpdateCapturePageToken persists capture.page_token. An empty token clears

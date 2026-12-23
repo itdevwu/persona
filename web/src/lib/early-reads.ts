@@ -12,6 +12,22 @@ import { chosenManager, defaultKnown, defaultManager, MANAGER_HEADER, managerHea
 import type { AssistantInfo, ItemsPage } from "./types";
 
 export const PAGE = "turns=2&fold_work=1&lazy_images=1";
+
+export interface ItemsTimelineQuery {
+  meta?: boolean;
+  /** undefined/null: no effective policy, so the legacy fold_background path remains in use. "" means a policy with
+   *  every class outside; a nonempty value selects exactly those classes and never adds fold_background. */
+  foldClasses?: string | null;
+}
+
+export function itemsPageQuery(foldBackground = false, timeline?: ItemsTimelineQuery): string {
+  let query = PAGE;
+  if (timeline?.meta) query += "&timeline_meta=1";
+  const classes = timeline?.foldClasses;
+  if (classes) query += `&fold_classes=${classes}`;
+  else if (classes == null && foldBackground) query += "&fold_background=1";
+  return query;
+}
 const MAX_AGE_MS = 15_000;
 type AssistantContext = { owner: string; token: string; page: string; route: string };
 type AssistantAnswer = { body: AssistantInfo; etag: string | null | undefined };
@@ -20,7 +36,7 @@ type EarlyContext = AssistantContext & {
   at: number;
 };
 let assistant: (EarlyContext & { answer: Promise<AssistantAnswer> }) | undefined;
-let items: (EarlyContext & { path: string; itemRoute: string; foldBackground: boolean; answer: Promise<ItemsPage> }) | undefined;
+let items: (EarlyContext & { path: string; itemRoute: string; query: string; answer: Promise<ItemsPage> }) | undefined;
 let pendingItemReads: Set<string> | undefined;
 
 function readEarly<T>(path: string, { owner, token, lang }: EarlyContext, route: string, onOK?: (headers: Headers) => void): Promise<T> {
@@ -53,10 +69,10 @@ function startItems(context: EarlyContext, mid: string, sid: string, readPaths?:
   if (readPaths?.has(path)) return;
   const itemRoute = managerHeaderFor(path) ?? "";
   const at = Date.now();
-  const query = foldBackground ? `${PAGE}&fold_background=1` : PAGE;
+  const query = itemsPageQuery(foldBackground);
   const answer = readEarly<ItemsPage>(`${path}/items?${query}`, context, itemRoute);
   void answer.catch(() => {});
-  items = { ...context, at, path, itemRoute, foldBackground, answer };
+  items = { ...context, at, path, itemRoute, query, answer };
 }
 
 function startupContext(): EarlyContext | undefined {
@@ -156,14 +172,18 @@ export function prefetchSessionItems(mid: string, sid: string): void {
   startItems(context, mid, sid);
 }
 
-export function takeEarlyItems(path: string, owner: string, { replacing = false, foldBackground = false } = {}): Promise<ItemsPage> | undefined {
+export function takeEarlyItems(
+  path: string, owner: string,
+  { replacing = false, foldBackground = false, query }: { replacing?: boolean; foldBackground?: boolean; query?: string } = {},
+): Promise<ItemsPage> | undefined {
   const early = items;
   if (!early) return undefined;
   if (Date.now() - early.at > MAX_AGE_MS) {
     items = undefined;
     return undefined;
   }
-  if (early.path !== path || replacing || early.foldBackground !== foldBackground) return undefined;
+  const expectedQuery = query ?? itemsPageQuery(foldBackground);
+  if (early.path !== path || replacing || early.query !== expectedQuery) return undefined;
   items = undefined;
   if (!matches(early, currentContext(owner)) || early.itemRoute !== (managerHeaderFor(path) ?? "")) return undefined;
   return early.answer;

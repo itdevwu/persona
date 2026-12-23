@@ -279,6 +279,20 @@ test('unavailable native summary stores cannot turn narration into completion', 
 
 const unknownReports = (logs) => logs.filter((line) => line.startsWith('agy unknown status:'))
 
+test('idle summary aliases preserve transcript and activity checks', () => {
+  const reply = step('PLANNER_RESPONSE', { content: 'Finished' })
+  for (const status of ['IDLE', 'DONE', idle.status]) {
+    const summary = { ...idle, status }
+    assert.deepEqual(transcriptState([reply], summary), { status: 'done' })
+    assert.deepEqual(transcriptState([], { status, step_count: 0 }), { status: 'idle' })
+    assert.deepEqual(transcriptState([reply], { status }), { status: 'unknown', reason: 'summary_behind' })
+    assert.deepEqual(transcriptState([reply], { status, step_count: 0 }), { status: 'unknown', reason: 'summary_behind' })
+    assert.equal(transcriptStatus([reply], { ...summary, not_fully_idle: 1 }), 'working')
+    assert.equal(transcriptStatus([reply], { ...summary, killed: 1 }), 'idle')
+  }
+  assert.deepEqual(transcriptState([reply], { ...idle, status: 'NOT_DONE' }), { status: 'unknown', reason: 'summary_not_idle' })
+})
+
 test('unknown transcript states name the missing evidence', () => {
   const reply = step('PLANNER_RESPONSE', { content: 'Running the experiment' })
   const cases = [

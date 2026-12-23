@@ -4,54 +4,12 @@ package assistant
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 )
-
-func TestModelLaunchJSONIsDerivedAndReadOnly(t *testing.T) {
-	s, _, _ := modelService(t)
-	r := modelRequest(s, "GET", "", "")
-	var list struct {
-		Purposes []map[string]any `json:"purposes"`
-	}
-	if r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &list) != nil {
-		t.Fatalf("%d %s", r.Code, r.Body)
-	}
-	var sample []map[string]any
-	for _, p := range list.Purposes {
-		item := map[string]any{"id": p["id"], "kind": p["kind"]}
-		if launch, ok := p["launch"]; ok {
-			item["launch"] = launch
-		}
-		sample = append(sample, item)
-		want := map[string]string{"assistant": "headless", "agent.new": "engine", "inbox.agent": "headless", "lark.agent": "headless", models.PurposeLarkxGuest: "headless", models.PurposeMain: "headless", models.PurposeSupervise: "headless", purposeMeetingRoom: "headless", models.PurposeReviewCode: "engine"}[p["id"].(string)]
-		if want == "" {
-			if _, ok := p["launch"]; ok {
-				t.Fatalf("non-launcher serialized launch: %v", p)
-			}
-		} else if p["launch"] != want {
-			t.Fatalf("catalog: %v, want %s", p, want)
-		}
-		detail := purposeOf(t, s, p["id"].(string))
-		if detail.Launch != want {
-			t.Fatalf("detail: %+v, want %s", detail, want)
-		}
-	}
-	raw, err := json.Marshal(sample)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("GET /api/v1/model-config: purposes=%s", raw)
-	for _, verb := range []string{"PATCH", "PUT"} {
-		if r := modelRequest(s, verb, "assistant", `{"revision":0,"launch":"engine"}`); r.Code != 400 {
-			t.Fatalf("%s accepted a derived field: %d %s", verb, r.Code, r.Body)
-		}
-	}
-}
 
 func TestConversationStartRequiresHeadless(t *testing.T) {
 	s, f, _ := modelService(t)

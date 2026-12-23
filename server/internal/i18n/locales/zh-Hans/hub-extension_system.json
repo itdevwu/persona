@@ -14,5 +14,16 @@
   "value_too_long": "太长",
   "use_widget": "小组件用 /api/v1/extensions/{id}/-/widget/{ui} 画",
   "widget_unsupported": "扩展画的小组件这台 Persona 服务器画不了：{err}",
-  "result_unsupported": "扩展回的结果这台 Persona 服务器画不了：{err}"
+  "result_unsupported": "扩展回的结果这台 Persona 服务器画不了：{err}",
+  "quick_denied": "当前设备不能执行此操作",
+  "quick_source": "不能从这个入口启动此操作",
+  "quick_request": "此快捷操作请求无效",
+  "quick_operation": "操作编号无效",
+  "quick_occurrence": "通知引用无效",
+  "quick_ticket": "确认已过期或与请求不匹配",
+  "quick_input": "此操作不允许该内容",
+  "quick_fields": "此请求包含当前模式不允许的字段",
+  "quick_conflict": "该操作编号已用不同内容确认",
+  "quick_not_found": "找不到此操作的确认回执",
+  "quick_undeclared": "这不是受限快捷操作"
 }

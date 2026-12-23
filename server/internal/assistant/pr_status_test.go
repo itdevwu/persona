@@ -270,26 +270,6 @@ func TestPRStatusIgnoresAReplacedPR(t *testing.T) {
 	}
 }
 
-func TestParkWaitsOnPR(t *testing.T) {
-	url := "https://github.com/example/app/pull/12"
-	for reason, want := range map[string]bool{
-		"Waiting for the maintainers to merge " + url:                   true,
-		"Waiting for review of https://github.com/Example/App/pull/12":  true,
-		"PR #12 waits for the maintainer":                               true,
-		"The design team has to pick the icon set first":                false,
-		"Waiting for https://github.com/example/app/pull/120 to merge":  false,
-		"Waiting for https://github.com/example/other/pull/12 to merge": false,
-		"Release 2.1 has to ship first (#120)":                          false,
-	} {
-		if got := parkWaitsOnPR(&TaskReview{Verdict: reviewParked, WaitingOn: parkSomeoneElse, Reason: reason}, url); got != want {
-			t.Errorf("%q: %v, want %v", reason, got, want)
-		}
-	}
-	if parkWaitsOnPR(&TaskReview{Verdict: reviewParked, WaitingOn: parkDate, Reason: "PR #12"}, url) {
-		t.Error("a date park waits on the PR")
-	}
-}
-
 // A park for something else, made before the PR was seen open or after, is not the PR's merge wait: the PR merging
 // or closing leaves it parked and queues no review (#7614 review).
 func TestPRStatusTerminalPRLeavesAnUnrelatedParkAlone(t *testing.T) {

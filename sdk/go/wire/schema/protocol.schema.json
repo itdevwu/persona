@@ -144,7 +144,7 @@
       "required": ["ok"]
     },
     "HubRole": {"type": "string", "enum": ["center", "member"]},
-    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain"], "x-plugin-values": ["extension_drain"]},
+    "HubCapability": {"type": "string", "enum": ["inbox_group", "inbox_group_state", "tool_images", "tool_views", "release_entities", "memory_applicability", "memory_applicability_reincluded", "assistant_session_places", "style_cards", "appointments", "model_candidate_effort", "appointment_calls", "model_cache_system", "extension_drain", "quick_actions", "storage_records"], "x-plugin-values": ["extension_drain"]},
     "InitializeParams": {
       "description": "What the hub sends first. The extension is under extension; hubs before the rename (#1844) send it as plugin, newer hubs send both.",
       "type": "object",
@@ -179,6 +179,8 @@
         "extension_points": {"type": "object", "additionalProperties": {"type": "integer"}},
         "role": {"$ref": "#/$defs/HubRole"},
         "timezone": {"type": "string"},
+        "owner_ref": {"type": "string", "maxLength": 64, "description": "Trusted anonymous pseudonym for this hub's owner, stable across extension installations; present for record-capable initialization."},
+        "installation_ref": {"type": "string", "maxLength": 64, "description": "Trusted anonymous pseudonym for the extension's stable storage identity; survives explicit data restore and is never selected by the plugin."},
         "locale": {"type": "string", "description": "The user's language (zh-Hans, en, ja; see docs/protocol/i18n.md); empty means zh-Hans."},
         "capabilities": {"type": "array", "items": {"type": "string"}},
         "url": {"type": "string", "description": "The hub's API on this machine, for the token below."},
@@ -504,7 +506,8 @@
         "title": {"type": "string"},
         "description": {"type": "string"},
         "params": {"type": "array", "items": {"$ref": "manifest.schema.json#/$defs/ShortcutParam"}},
-        "ui": {"type": "string"}
+        "ui": {"type": "string"},
+        "quick": {"$ref": "manifest.schema.json#/$defs/QuickActionSpec"}
       },
       "required": ["extension", "id", "title"]
     },
@@ -514,10 +517,11 @@
       "required": ["shortcuts"]
     },
     "ShortcutRequest": {
-      "description": "An app's POST …/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale, platform, ui_version).",
+      "description": "An app's POST …/extensions/{id}/-/shortcut/{sid}: the params' values (strings) and the context (tz, locale, platform, ui_version). A shortcut declared `quick` must send `quick` instead of `values`; the manager replaces any caller-supplied identity or source inside it with the authenticated truth.",
       "type": "object",
       "properties": {
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "quick": {"$ref": "#/$defs/QuickRequest"},
         "context": {"$ref": "#/$defs/UIContext"}
       }
     },
@@ -527,6 +531,7 @@
       "properties": {
         "contribution": {"type": "string"},
         "values": {"type": "object", "additionalProperties": {"type": "string"}},
+        "quick": {"$ref": "#/$defs/QuickRequest"},
         "ui_version": {"type": "integer"},
         "tz": {"type": "string"},
         "locale": {"type": "string"},
@@ -535,11 +540,121 @@
       "required": ["contribution", "values", "ui_version"]
     },
     "ShortcutResult": {
-      "description": "What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's subset (the result card).",
+      "description": "What shortcut.run answers (and the app gets): a sentence Siri says or shows, and a view held to the large widget's subset (the result card). A quick action answers only `quick` (a bounded snapshot, ticket or receipt), never a page or navigation.",
       "type": "object",
       "properties": {
         "text": {"type": "string", "maxLength": 2000},
-        "view": {"$ref": "view.schema.json#/$defs/View"}
+        "view": {"$ref": "view.schema.json#/$defs/View"},
+        "quick": {"$ref": "#/$defs/QuickResult"}
+      }
+    },
+    "QuickOperationID": {"type": "string", "x-id": "QuickOperationID", "pattern": "^[A-Za-z0-9._:-]{8,128}$", "description": "A client-generated idempotency key for one intended operation; reused unchanged across retries and lost responses."},
+    "QuickRequest": {
+      "description": "One typed call to a quick action. `snapshot` reads bounded current metrics/options, `prepare` validates the intended input and issues a short-lived ticket, `execute` commits it (with the ticket or a notification occurrence), and `receipt` looks up the original outcome by operation id. Each mode allows only its documented fields. `caller` is populated by the manager from authenticated context and is ignored from clients.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode"],
+      "properties": {
+        "mode": {"$ref": "#/$defs/QuickMode"},
+        "operation_id": {"$ref": "#/$defs/QuickOperationID"},
+        "ticket": {"type": "string", "minLength": 16, "maxLength": 256},
+        "occurrence_ref": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{8,192}$"},
+        "input": {"$ref": "#/$defs/QuickInput"},
+        "caller": {"$ref": "#/$defs/QuickCaller"}
+      }
+    },
+    "QuickMode": {"type": "string", "enum": ["snapshot", "prepare", "execute", "receipt"]},
+    "QuickInput": {
+      "description": "Exactly one value, matching the declaration's input_kind: option_id for `option`, integer for `integer`, text for `text`; none sends no input.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "option_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$"},
+        "integer": {"type": "integer", "x-go-type": "int64", "x-go-pointer": true},
+        "text": {"type": "string", "maxLength": 8192}
+      }
+    },
+    "QuickCaller": {
+      "description": "Authenticated execution truth filled by the manager and never accepted from a client: the device identity, its role and the derived entry source. Extensions may use it for ownership and audit, never for choosing a conversation, space or manager.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["device_id", "role", "source", "installation", "owner"],
+      "properties": {
+        "device_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "role": {"$ref": "manifest.schema.json#/$defs/QuickAudience"},
+        "source": {"$ref": "manifest.schema.json#/$defs/QuickSource"},
+        "installation": {"type": "string", "minLength": 1, "maxLength": 128, "description": "Opaque current extension installation generation resolved by the manager; a reinstall changes it."},
+        "owner": {"type": "string", "minLength": 1, "maxLength": 128, "description": "The authenticated hub/owner partition resolved by the manager."}
+      }
+    },
+    "QuickSnapshot": {
+      "description": "A bounded, machine-readable read: numeric metrics and selectable options only. The extension owns their meaning, units, goals and default amounts; no records, notes, pages or navigation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observed_at", "valid_until", "metrics", "options"],
+      "properties": {
+        "observed_at": {"type": "string", "format": "date-time"},
+        "valid_until": {"type": "string", "format": "date-time"},
+        "day_end": {"type": "string", "format": "date-time"},
+        "timezone": {"type": "string", "maxLength": 64},
+        "metrics": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/QuickMetric"}},
+        "options": {"type": "array", "maxItems": 16, "items": {"$ref": "#/$defs/QuickOption"}}
+      }
+    },
+    "QuickMetric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "value", "scale", "unit"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+        "value": {"type": "integer", "x-go-type": "int64"},
+        "scale": {"type": "integer", "minimum": 0, "maximum": 8},
+        "goal": {"type": "integer", "x-go-type": "int64", "x-go-pointer": true},
+        "unit": {"type": "string", "minLength": 1, "maxLength": 16}
+      }
+    },
+    "QuickOption": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "label"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,64}$"},
+        "label": {"type": "string", "minLength": 1, "maxLength": 40}
+      }
+    },
+    "QuickTicket": {
+      "description": "A short-lived manager-issued execution permit bound to this device, action, operation id and prepared input. It is not the business idempotency key.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["token", "expires_at"],
+      "properties": {
+        "token": {"type": "string", "minLength": 16, "maxLength": 256},
+        "expires_at": {"type": "string", "format": "date-time"}
+      }
+    },
+    "QuickReceipt": {
+      "description": "The durable outcome of one operation. `received` means persistently accepted (for example a tell), `committed` means the business change and receipt committed, `delivered` and `executed` require their own evidence. A retry with the same operation and input returns the original receipt with duplicate=true; different input conflicts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["operation_id", "receipt_id", "status", "duplicate", "confirmed_at"],
+      "properties": {
+        "operation_id": {"$ref": "#/$defs/QuickOperationID"},
+        "receipt_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "status": {"$ref": "#/$defs/QuickReceiptStatus"},
+        "duplicate": {"type": "boolean"},
+        "confirmed_at": {"type": "string", "format": "date-time"},
+        "message": {"type": "string", "maxLength": 200}
+      }
+    },
+    "QuickReceiptStatus": {"type": "string", "enum": ["received", "committed", "delivered", "executed"]},
+    "QuickResult": {
+      "description": "Exactly the field for the requested mode: snapshot for snapshot, ticket for prepare, receipt for execute/receipt.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "snapshot": {"$ref": "#/$defs/QuickSnapshot"},
+        "ticket": {"$ref": "#/$defs/QuickTicket"},
+        "receipt": {"$ref": "#/$defs/QuickReceipt"}
       }
     },
     "NotifyOccurrenceKey": {"type": "string", "x-id": "NotifyOccurrenceKey", "pattern": "^[a-zA-Z0-9._:+-]{1,192}$", "description": "One durable acceptance per installation and key. Independent of notification replacement IDs."},
@@ -556,16 +671,27 @@
       }
     },
     "NotifyAction": {
-      "description": "A button on an extension's notification (POST /api/v1/notify actions, at most 3). A tap runs ui.action on the notification's ui with this id; input asks for a line of text first (values.text).",
+      "description": "A button on an extension's notification (POST /api/v1/notify actions, at most 3). A traditional button runs ui.action on the notification's ui with this id and input asks for a line of text first (values.text). A button with `quick` instead runs only the declared scoped shortcut: it never falls through to ui.action and cannot use the legacy free-text `input` prompt.",
       "type": "object",
       "properties": {
         "id": {"type": "string", "minLength": 1, "maxLength": 128},
         "title": {"type": "string", "minLength": 1, "maxLength": 40},
         "role": {"$ref": "view.schema.json#/$defs/ButtonRole"},
         "foreground": {"type": "boolean", "description": "Open the app to run it; otherwise it runs in the background and its toast is shown as a notification."},
-        "input": {"$ref": "#/$defs/NotifyActionInput"}
+        "input": {"$ref": "#/$defs/NotifyActionInput"},
+        "quick": {"$ref": "#/$defs/NotifyQuickAction"}
       },
       "required": ["id", "title"]
+    },
+    "NotifyQuickAction": {
+      "description": "A restricted notification button target. `shortcut` must be a declared quick action whose sources include notification; `occurrence_ref` is the unguessable, plugin-issued notification instance that the action consumes once. The hub validates the reference shape and installation at send time; the Manager rechecks declaration and approval on the call, and the plugin validates occurrence state, expiry, revision and the allowed action/input.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["shortcut"],
+      "properties": {
+        "shortcut": {"$ref": "manifest.schema.json#/$defs/ID"},
+        "occurrence_ref": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{8,192}$"}
+      }
     },
     "NotifyActionInput": {
       "type": "object",

@@ -99,20 +99,20 @@ const (
 	cardAskEscalatedOutward      = "ask_escalated_outward"      // ask_route.go: ask_escalate with why_owner visible_to_others
 	cardAskEscalatedIrreversible = "ask_escalated_irreversible" // ask_route.go: ask_escalate with why_owner irreversible
 	// Producer-stamped decision-class sources (untagged legacy sources above stay category 0).
-	cardHealthTellFailed     = "health_tell_failed"    // healthtell_wire.go: isolated Health track unconfirmed failure; owner must inspect in person
-	cardSettingsDirection    = "settings_direction"    // persona_settings: goals, direction, delivery bar or autonomy rules
-	cardSettingsOwnerKnows   = "settings_owner_knows"  // persona_settings: personal facts, triage rules, notification or privacy preferences
-	cardSettingsOutward      = "settings_outward"      // persona_settings: outward identity or reply-relay settings
-	cardSettingsMoney        = "settings_money"        // persona_settings: launcher, model or subscription tier selection
-	cardSettingsIrreversible = "settings_irreversible" // persona_settings: data retention, module disable or mail account removal
-	cardSettingsInPerson     = "settings_in_person"    // persona_settings: password or secret form typed by the owner on the phone
-	cardOwnerDirection       = "owner_direction"       // trusted server-produced owner decision card: goals and direction
-	cardOwnerKnows           = "owner_knows"           // trusted server-produced owner decision card: only the owner knows
-	cardOwnerMoney           = "owner_money"           // trusted server-produced owner decision card: money
-	cardOwnerIrreversible    = "owner_irreversible"    // trusted server-produced owner decision card: irreversible, never said
-	cardOwnerInPerson        = "owner_in_person"       // trusted server-produced owner decision card: only the owner in person
-	cardOwnerTurnQuestion    = "owner_turn_question"   // an Agent's question in a turn the owner started, with no task supervising the session
-	cardAgentCardsToOwner    = "agent_cards_to_owner"  // ask_owner.go: owner switched on "Agents' cards come straight to me" (#20354)
+	cardHealthTellFailed     = platform.CardSourceHealthTellFailed // health.go: isolated Health track unconfirmed failure; owner must inspect in person
+	cardSettingsDirection    = "settings_direction"                // persona_settings: goals, direction, delivery bar or autonomy rules
+	cardSettingsOwnerKnows   = "settings_owner_knows"              // persona_settings: personal facts, triage rules, notification or privacy preferences
+	cardSettingsOutward      = "settings_outward"                  // persona_settings: outward identity or reply-relay settings
+	cardSettingsMoney        = "settings_money"                    // persona_settings: launcher, model or subscription tier selection
+	cardSettingsIrreversible = "settings_irreversible"             // persona_settings: data retention, module disable or mail account removal
+	cardSettingsInPerson     = "settings_in_person"                // persona_settings: password or secret form typed by the owner on the phone
+	cardOwnerDirection       = "owner_direction"                   // trusted server-produced owner decision card: goals and direction
+	cardOwnerKnows           = "owner_knows"                       // trusted server-produced owner decision card: only the owner knows
+	cardOwnerMoney           = "owner_money"                       // trusted server-produced owner decision card: money
+	cardOwnerIrreversible    = "owner_irreversible"                // trusted server-produced owner decision card: irreversible, never said
+	cardOwnerInPerson        = "owner_in_person"                   // trusted server-produced owner decision card: only the owner in person
+	cardOwnerTurnQuestion    = "owner_turn_question"               // an Agent's question in a turn the owner started, with no task supervising the session
+	cardAgentCardsToOwner    = "agent_cards_to_owner"              // ask_owner.go: owner switched on "Agents' cards come straight to me" (#20354)
 )
 
 // cardCategories is the pure source-to-bucket table in cardpolicy (kinds 1-6 owner decisions, 7 alerts/reminders, 0 none);

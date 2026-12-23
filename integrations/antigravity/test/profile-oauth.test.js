@@ -205,6 +205,22 @@ test('draining a removed profile stops its active worker and leaves other profil
   assert.equal(events('acp', 'alt').length, 1)
 })
 
+test('OAuth pause survives worker exit until a new sign-in starts another worker', async t => {
+  const { home, agyDir, call, events } = await fixture(t)
+  const start = () => call('session.start', { cwd: home, assistant: true })
+  tokenAt(agyDir, 'first-token')
+  writeFileSync(join(agyDir, 'auth-required'), '')
+  writeFileSync(join(agyDir, 'auth-fails'), '')
+  await assert.rejects(start(), /sign in|authentication/i)
+  rmSync(join(agyDir, 'auth-fails'))
+  await assert.rejects(start(), /sign in|authentication/i)
+  assert.equal(events('authenticate').length, 1)
+  tokenAt(agyDir, 'second-token')
+  const { session } = await start()
+  assert.ok(session.session_id)
+  assert.equal(events('authenticate').length, 2)
+})
+
 test('OAuth recovery failure pauses only its profile channel', async t => {
   const { dirOf, events, start } = await fixture(t, ['work', 'alt'])
   for (const id of ['work', 'alt']) writeFileSync(join(dirOf(id), 'auth-required'), '')

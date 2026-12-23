@@ -58,7 +58,7 @@ export function parkInteractionID(todo: Todo): string | undefined {
 export function linkedParkInteraction(todo: Todo, interactions: readonly Interaction[]): Interaction | undefined {
   const id = parkInteractionID(todo);
   const ix = id ? interactions.find((candidate) => candidate.id === id) : undefined;
-  if (!id || !ix) return undefined;
+  if (!id || !ix || ix.delegating) return undefined;
   return (todo.agents ?? []).some((a) => !a.dismissed_at && !a.start_error && a.machine_id === ix.machine_id && a.session_id === ix.session_id) ? ix : undefined;
 }
 

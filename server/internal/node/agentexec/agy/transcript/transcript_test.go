@@ -1,6 +1,7 @@
 package transcript_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -97,5 +98,42 @@ func TestDigestStable(t *testing.T) {
 	}
 	if agytranscript.Digest("a") == agytranscript.Digest("b") {
 		t.Fatal("Digest collided for distinct inputs")
+	}
+}
+
+func TestAgyPaneRejectsStaleFullText(t *testing.T) {
+	const preview = "Same beginning\n<truncated 4 bytes>\nRight ending"
+	for _, tc := range []struct {
+		name, created, text string
+	}{
+		{"different step after rewind", "2026-01-01T00:00:01Z", "Same beginningtextRight ending"},
+		{"different suffix", "2026-01-01T00:00:00Z", "Same beginningtextWrong ending"},
+		{"different omitted length", "2026-01-01T00:00:00Z", "Same beginningextraRight ending"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const record = `{"step_index":0,"type":"PLANNER_RESPONSE","created_at":%q,"content":%q%s}`
+			compact := fmt.Sprintf(record, "2026-01-01T00:00:00Z", preview, `,"truncated_fields":["content"]`)
+			steps, rev := agytranscript.ParseSteps([]byte(compact), "conv-1")
+			full, _ := agytranscript.ParseSteps([]byte(fmt.Sprintf(record, tc.created, tc.text, "")), "conv-1")
+			if agytranscript.RestoreFullText(steps, full, rev.Steps()) || steps[0].Content() != preview {
+				t.Fatal("the full record replaced the compact preview without a match")
+			}
+		})
+	}
+}
+
+func TestTruncatedTurnInputOnlyFollowsCurrentPrompt(t *testing.T) {
+	const record = `{"step_index":0,"type":"USER_INPUT","content":"Read\n<truncated 10 bytes>","truncated_fields":["content"]}`
+	steps := agytranscript.ParseStepsMeta([]byte(record), "conv-1")
+	if got := agytranscript.TruncatedTurnInput(steps); got != 0 {
+		t.Fatalf("tail-truncated prompt index = %d", got)
+	}
+	for _, next := range []string{
+		`{"step_index":1,"type":"USER_INPUT","source":"USER_EXPLICIT","content":"short"}`,
+		`{"step_index":1,"type":"USER_INPUT","source":"SYSTEM","content":"automatic"}`,
+	} {
+		if agytranscript.TruncatedTurnInput(agytranscript.ParseStepsMeta([]byte(record+"\n"+next), "conv-1")) != -1 {
+			t.Fatal("an older truncated prompt triggered a full export read")
+		}
 	}
 }

@@ -20,7 +20,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/nwverse/persona/server/internal/agentexec"
+	"github.com/nwverse/persona/server/internal/node/agentexec"
 )
 
 // Key indexes a bridge. It is the same adapter identity the launcher resolver

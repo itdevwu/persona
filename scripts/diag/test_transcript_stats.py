@@ -62,11 +62,45 @@ class TranscriptStatsTests(unittest.TestCase):
     def test_empty_explicit_directory_and_missing_defaults_are_valid(self):
         with tempfile.TemporaryDirectory() as directory:
             command = [sys.executable, "-B", str(SCRIPT), "--json"]
-            env = dict(os.environ, HOME=directory, CLAUDE_CONFIG_DIR=str(Path(directory) / "missing-profile"))
+            env = dict(os.environ, HOME=directory, USERPROFILE=directory, CODEX_HOME="",
+                       CLAUDE_CONFIG_DIR=str(Path(directory) / "missing-profile"))
             for args in ([], [directory]):
                 with self.subTest(args=args):
                     snapshot = json.loads(subprocess.check_output(command + args, text=True, timeout=10, env=env))
                     self.assertEqual((snapshot["files"], snapshot["lines"]), (0, 0))
+
+    def test_default_scans_use_only_the_selected_codex_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            profile = home / "profile[1]"
+            work = home / "work"
+            for root, version, tokens in ((home / ".codex", "1.0", 5), (profile, "2.0", 17), (work, "3.0", 42)):
+                sessions = root / "sessions"
+                sessions.mkdir(parents=True)
+                meta = {"type": "session_meta", "payload": {"cwd": str(home / ".persona" / "assistant"),
+                                                          "cli_version": version}}
+                info = {"total_token_usage": {"total_tokens": tokens},
+                        "last_token_usage": {"input_tokens": tokens, "cached_input_tokens": 0, "output_tokens": 0}}
+                event = {"type": "event_msg", "payload": {"type": "token_count", "info": info}}
+                (sessions / "rollout-example.jsonl").write_text(json.dumps(meta) + "\n" + json.dumps(event) + "\n")
+
+            env = dict(os.environ, HOME=directory, USERPROFILE=directory, CLAUDE_CONFIG_DIR=str(home / "claude"))
+
+            def scan(script, *args):
+                return json.loads(subprocess.check_output([sys.executable, "-B", script, "--json", *args],
+                                                          cwd=work, env=env, timeout=10))
+
+            for value, version, tokens in ((None, "1.0", 5), ("", "1.0", 5), (str(profile), "2.0", 17)):
+                with self.subTest(codex_home=value):
+                    if value is None:
+                        env.pop("CODEX_HOME", None)
+                    else:
+                        env["CODEX_HOME"] = value
+                    self.assertEqual(scan(SCRIPT)["versions"], {"codex " + version: 1})
+                    report = scan(SCRIPT.with_name("assistant_token_report.py"))
+                    self.assertEqual(report["total"]["input_tokens"], tokens)
+            env["CODEX_HOME"] = str(profile)
+            self.assertEqual(scan(SCRIPT, work / "sessions")["versions"], {"codex 3.0": 1})
 
     def test_scan_skips_nonfiles_but_keeps_transcripts_in_matching_directories(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2,24 +2,52 @@
 // how wide the sidebar is. A narrow screen has a drawer and a full-screen panel instead; these do nothing there.
 //
 // The sidebar folds to a rail of icons (#2524), not away: the rail keeps the pages one click off and its own button to
-// open it again, so the choice is kept in this browser (a reload keeps it) without leaving anyone stuck without a
-// sidebar. Maximizing (⌘⇧↵) still hides it outright, for this page only.
+// open it again, so the choice is kept (a reload keeps it) without leaving anyone stuck without a sidebar. Each window
+// keeps its own: two windows on Persona can have one folded and one open. A window opened next starts from the last
+// choice made in any window, and an open window never follows another. Maximizing (⌘⇧↵) still hides it outright, for
+// this page only.
 import { useSyncExternalStore } from "react";
 
 export interface Layout {
-  /** The sidebar column is folded to a rail of icons (⌘⌥B, the button at its top), kept in this browser. */
+  /** The sidebar column is folded to a rail of icons (⌘⌥B, the button at its top), kept for this window. */
   sidebarCollapsed: boolean;
   /** Only the middle is shown: the sidebar column and the right panel are hidden (⌘⇧↵). */
   maximized: boolean;
 }
 
+/** The fold under the same key in two places: this window's sessionStorage holds its own ("1" folded, "0" open), for
+ *  its reloads; localStorage holds the last fold chosen in any window ("1", or nothing for open), for a window opened
+ *  next. No window listens for another's. */
 export const COLLAPSED_KEY = "persona.sidebarCollapsed";
 
-function stored(): boolean {
+const windowStorage = () => (typeof sessionStorage === "undefined" ? undefined : sessionStorage);
+const browserStorage = () => (typeof localStorage === "undefined" ? undefined : localStorage);
+
+function read(storage: () => Storage | undefined): string | null {
   try {
-    return typeof localStorage !== "undefined" && localStorage.getItem(COLLAPSED_KEY) === "1";
+    return storage()?.getItem(COLLAPSED_KEY) ?? null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+function stored(): boolean {
+  const own = read(windowStorage);
+  return own !== null ? own === "1" : read(browserStorage) === "1";
+}
+
+/** Keeps a fold chosen in this window for its reloads and for the next window opened. */
+function keep(collapsed: boolean) {
+  try {
+    windowStorage()?.setItem(COLLAPSED_KEY, collapsed ? "1" : "0");
+  } catch {
+    // storage refused (private mode): the choice lasts this page only
+  }
+  try {
+    if (collapsed) browserStorage()?.setItem(COLLAPSED_KEY, "1");
+    else browserStorage()?.removeItem(COLLAPSED_KEY);
+  } catch {
+    // storage refused (private mode): the next window starts open
   }
 }
 
@@ -33,15 +61,9 @@ function set(next: Layout) {
 
 export const getLayout = () => layout;
 
+/** `persist: false`: a passing fold (spatial mode's rail) that no storage keeps. */
 export function setSidebarCollapsed(collapsed: boolean, options?: { persist?: boolean }) {
-  if (options?.persist !== false) {
-    try {
-      if (collapsed) localStorage.setItem(COLLAPSED_KEY, "1");
-      else localStorage.removeItem(COLLAPSED_KEY);
-    } catch {
-      // storage refused (private mode): the choice lasts this page only
-    }
-  }
+  if (options?.persist !== false) keep(collapsed);
   set({ ...layout, sidebarCollapsed: collapsed });
 }
 
@@ -66,21 +88,8 @@ export const toggleMaximized = () => set({ ...layout, maximized: !layout.maximiz
 /** Opens the full sidebar column when folded to the rail or hidden by maximize (e.g. locate current conversation). */
 export function revealSidebar() {
   if (!layout.sidebarCollapsed && !layout.maximized) return;
-  if (layout.sidebarCollapsed) {
-    try {
-      localStorage.removeItem(COLLAPSED_KEY);
-    } catch {
-      // storage refused (private mode): the choice lasts this page only
-    }
-  }
+  if (layout.sidebarCollapsed) keep(false);
   set({ ...layout, sidebarCollapsed: false, maximized: false });
-}
-
-// another tab folding or opening it
-if (typeof addEventListener !== "undefined") {
-  addEventListener("storage", (e) => {
-    if ((e.key === COLLAPSED_KEY || e.key === null) && stored() !== layout.sidebarCollapsed) set({ ...layout, sidebarCollapsed: stored() });
-  });
 }
 
 export function useLayout(): Layout {

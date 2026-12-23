@@ -378,8 +378,8 @@ func TestSwitchExtensionIdentityConflictReturnsClearCode(t *testing.T) {
 		t.Fatal(err)
 	}
 	reg.Bootstraps = map[string]extension.BuiltinBootstrap{
-		"sample-bootstrap": func(context.Context, extension.Store, extension.Record, func() error) error {
-			return errors.New("synthetic bootstrap failure")
+		"sample-bootstrap": func(context.Context, extension.Store, extension.Record, func() error) (bool, bool, error) {
+			return false, false, errors.New("synthetic bootstrap failure")
 		},
 	}
 	if err := reg.Load(t.Context()); err != nil {

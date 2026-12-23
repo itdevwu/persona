@@ -58,7 +58,10 @@ func nodeProgram() ext.Program {
 		ID: about.ID, Version: about.Version, Manifest: manifest,
 		Init: func(_ context.Context, in *ext.Init, _ *ext.Hub) (map[string]any, error) {
 			var cfg configSpec
-			_ = in.Config(&cfg)
+			if err := in.Config(&cfg); err != nil {
+				w = nil
+				return nil, err
+			}
 			w = newNodeWorker(in.Info().DataDir, cfg)
 			return nil, nil
 		},
@@ -142,12 +145,14 @@ func (c indexCursor) after(o indexCursor) bool {
 type indexParams struct {
 	After indexCursor `json:"after"`
 	Limit int         `json:"limit,omitempty"`
+	Known []string    `json:"known,omitempty"` // only on the first page, so the node can report removals
 }
 
 type indexPage struct {
 	Sessions []*SessionRecord `json:"sessions"`
 	Cursor   indexCursor      `json:"cursor"`
 	More     bool             `json:"more,omitempty"`
+	Removed  []string         `json:"removed,omitempty"`
 }
 
 // index is a page of the sessions updated after the cursor, oldest first, each compacted.
@@ -157,8 +162,13 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 		limit = indexPageSessions
 	}
 	sessions, _ := loadSessions(w.state())
+	missing := make(map[string]bool, len(p.Known))
+	for _, id := range p.Known {
+		missing[id] = true
+	}
 	var newer []*SessionRecord
 	for _, s := range sessions {
+		delete(missing, s.SessionID)
 		if (indexCursor{At: s.UpdatedAt, ID: s.SessionID}).after(p.After) {
 			newer = append(newer, s)
 		}
@@ -170,6 +180,11 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 		return cmp.Compare(a.SessionID, b.SessionID)
 	})
 	out := indexPage{Cursor: p.After, More: len(newer) > limit}
+	for _, id := range p.Known {
+		if missing[id] {
+			out.Removed = append(out.Removed, id)
+		}
+	}
 	for _, s := range newer[:min(len(newer), limit)] {
 		out.Sessions = append(out.Sessions, compactSession(s))
 		out.Cursor = indexCursor{At: s.UpdatedAt, ID: s.SessionID}
@@ -181,28 +196,22 @@ func (w *nodeWorker) index(p indexParams) indexPage {
 // clipped, the first and the latest ones when there are many; no tool calls or outputs, no paths of this
 // computer's index files.
 func compactSession(s *SessionRecord) *SessionRecord {
-	c := *s
-	c.TextPath, c.StateDir, c.Machine, c.MachineName = "", "", "", ""
+	c := SessionRecord{
+		SessionID: s.SessionID, Project: s.Project, WorkspaceID: workspaceID(s), Harness: s.Harness, Model: s.Model,
+		UpdatedAt: s.UpdatedAt, Archived: s.Archived, EntryID: s.EntryID, ArchivedAt: s.ArchivedAt, Unconfirmed: s.Unconfirmed,
+	}
 	var turns []SessionTurn
-	fromDropped := false
 	for _, tr := range s.Turns {
 		if tr.IsTool || (tr.Role != "user" && tr.Role != "assistant") {
-			fromDropped = fromDropped || firstLineTitle(tr.Text) == s.Title
 			continue
 		}
-		tr.Text = clipRunes(strings.TrimSpace(tr.Text), maxCachedTurnRunes)
-		tr.ToolName = ""
-		turns = append(turns, tr)
+		turns = append(turns, SessionTurn{Line: tr.Line, Role: tr.Role, Text: clipRunes(strings.TrimSpace(tr.Text), maxCachedTurnRunes), At: tr.At})
 	}
 	if len(turns) > maxCachedTurns {
 		head := maxCachedTurns / 4
 		turns = append(turns[:head:head], turns[len(turns)-(maxCachedTurns-head):]...)
 	}
-	c.Turns = turns
-	// A title taken from a dropped turn (a tool's output) would carry it into the index: take it from the kept
-	// turns instead.
-	if fromDropped && !slices.ContainsFunc(turns, func(tr SessionTurn) bool { return firstLineTitle(tr.Text) == s.Title }) {
-		c.Title = conversationTitle(turns, s.SessionID)
-	}
+	c.Turns, c.TurnCount = turns, len(turns)
+	c.Title = conversationTitle(turns, s.SessionID)
 	return &c
 }

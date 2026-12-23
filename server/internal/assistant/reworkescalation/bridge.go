@@ -46,7 +46,21 @@ func (b Bridge) ReworkDispatch(ctx context.Context, id string) (string, string, 
 	if err != nil || r == nil {
 		return "", "", "", "", 0, 0, nil, false
 	}
-	return r.Tier, r.Launcher, r.Model, r.Effort, r.Candidate, r.Of, b.levels(ctx, r), true
+	return r.Tier, r.Launcher, r.Model, r.Effort, b.position(ctx, r), r.Of, b.levels(ctx, r), true
+}
+
+// position resolves a routing row's ordered candidate position. An explicit override records candidate=-1; when its
+// launcher/model still matches a tier candidate (spelling may differ), return that real position so the ladder can
+// climb from it. A model outside the tier stays -1: the planner treats it as the top and never turns it into next=0.
+func (b Bridge) position(ctx context.Context, r *db.ModelRoutingRow) int {
+	if r.Candidate >= 0 {
+		return r.Candidate
+	}
+	p, err := b.d.ReworkProfile(ctx)
+	if err != nil || p == nil {
+		return -1
+	}
+	return MatchCandidateIndex(TierList(p, r.Tier), r.Launcher, r.Model)
 }
 
 func (b Bridge) ReworkContinuation(ctx context.Context, id, machine, launcher, model, effort, tier, prompt, action string, idx, round int) (string, string, error) {
@@ -80,6 +94,6 @@ func (b Bridge) Run(ctx context.Context, cfg Config, todoID, machine, kind, text
 	if err != nil || r == nil {
 		return ActionStay, false, err
 	}
-	in := PlanInput(r.Tier, kind, false, verdicts, kinds, r.Effort, b.levels(ctx, r), r.Candidate, r.Of)
+	in := PlanInput(r.Tier, kind, false, verdicts, kinds, r.Effort, b.levels(ctx, r), b.position(ctx, r), r.Of)
 	return Execute(ctx, b, cfg, in, todoID, machine, text)
 }

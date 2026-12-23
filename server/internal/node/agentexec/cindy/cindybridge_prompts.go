@@ -5,8 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"github.com/nwverse/persona/server/internal/agentexec/agentutil"
 	"github.com/nwverse/persona/server/internal/agentjson"
+	"github.com/nwverse/persona/server/internal/node/agentexec/agentutil"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"

@@ -446,6 +446,9 @@ export struct TodoWorkspacePage {
       this.workspace.source !== todoWorkspaceSource(this.model, this.row?.manager))) this.applySplitRouteForRow();
     this.reconcileWorkspaceSource();
   }
+  @Monitor('model.taskChangeRevision') tasksChanged(): void {
+    this.refreshWhenReady(true);
+  }
   @Monitor('visible') visibilityChanged(): void {
     const becameVisible = !this.lastVisible && this.visible;
     this.lastVisible = this.visible;

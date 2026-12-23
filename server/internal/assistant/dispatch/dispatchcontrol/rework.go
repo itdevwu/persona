@@ -12,6 +12,50 @@ import (
 // reconstructs for reviews that predate the current reopen cycle.
 const ReworkAcceptedVerdict = "accepted"
 
+// reworkKindExternalInput is the rework attribution for extra requirements the
+// owner added, which is not a quality failure and must not move the model up.
+const reworkKindExternalInput = "external_input"
+
+// KeepReworkRounds counts the rework rounds that may move a continuation to a
+// stronger tier candidate: rework reviews in the current reopen cycle whose
+// kind is not external_input (the owner's added requirements are not a defect),
+// stopping at a prior acceptance (except an owner user_check) or cancellation.
+// It is the cycle/kind-aware replacement for reading Supervision.Round, which
+// accumulates every rework across the task's whole history.
+func KeepReworkRounds(reopenedAt *time.Time, n int, read func(i int) (at time.Time, verdict, kind string, userCheck bool)) int {
+	count := 0
+	for i := n - 1; i >= 0; i-- {
+		at, verdict, kind, userCheck := read(i)
+		if reopenedAt != nil && at.Before(*reopenedAt) {
+			break
+		}
+		if (verdict == ReworkAcceptedVerdict && !userCheck) || verdict == "cancelled" {
+			break
+		}
+		if verdict == "rework" && kind != reworkKindExternalInput {
+			count++
+		}
+	}
+	return count
+}
+
+// LadderHistory projects the review ledger onto the verdict/kind slices the
+// escalation ladder reads. Reviews that predate the current reopen cycle are
+// folded to an accepted verdict, the same boundary Quality() uses, so a reopened
+// task never carries its previous cycle's reworks into the new ladder window.
+func LadderHistory(read func(int) ReworkReview, n int, reopenedAt *time.Time) (verdicts, kinds []string) {
+	verdicts, kinds = make([]string, n), make([]string, n)
+	for i := 0; i < n; i++ {
+		rv := read(i)
+		if reopenedAt != nil && rv.at.Before(*reopenedAt) {
+			verdicts[i], kinds[i] = ReworkAcceptedVerdict, ""
+			continue
+		}
+		verdicts[i], kinds[i] = rv.verdict, LadderKind(rv)
+	}
+	return verdicts, kinds
+}
+
 // ReworkReview is the dispatch-relevant projection of one supervision review.
 type ReworkReview struct {
 	verdict       string
@@ -64,12 +108,7 @@ func ReworkEscalate(
 	if err != nil || !cfg.Enabled() {
 		return "", false, ctx
 	}
-	vs, ks := make([]string, n), make([]string, n)
-	for i := 0; i < n; i++ {
-		rv := read(i)
-		vs[i] = rv.verdict
-		ks[i] = LadderKind(rv)
-	}
+	vs, ks := LadderHistory(read, n, reopenedAt)
 	action, done, err = r.NewBridge(deps).Run(ctx, cfg, id, "", kind, text, vs, ks)
 	if err != nil {
 		logf("task %s: rework escalation fell back to ordinary send: %v", id, err)

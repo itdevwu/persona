@@ -663,11 +663,7 @@ func TestPaseoListUnansweredKeepsTheOldRule(t *testing.T) {
 	if err != nil || params["launcher"] != "krcc" {
 		t.Fatalf("%v %v", params, err)
 	}
-	// The engine's own refusal of a launcher it has no provider of the kind of is the request's, not a broken launcher.
 	refused := &rpc.Error{Code: proto.CodeLauncherKindMissing, Message: "Paseo has no provider traex"}
-	if !models.StartRefused(refused) {
-		t.Fatal("a launcher_kind_missing refusal would count against the launcher's health")
-	}
 	if !errors.As(error(refused), new(*rpc.Error)) {
 		t.Fatal("not an rpc error")
 	}

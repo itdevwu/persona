@@ -24,12 +24,8 @@ type ownerOnlyCard struct{ reason string }
 
 func newOwnerOnlyCard(reason string) ownerOnlyCard { return ownerOnlyCard{reason: reason} }
 
-func ownerOnlyFormOrSecret() ownerOnlyCard  { return newOwnerOnlyCard(ownercard.OnlyFormOrSecret) }
-func ownerOnlyOwnerAction() ownerOnlyCard   { return newOwnerOnlyCard(ownercard.OnlyOwnerAction) }
-func ownerOnlyExtensionPage() ownerOnlyCard { return newOwnerOnlyCard(ownercard.OnlyExtensionPage) }
-func ownerOnlyDecisionClass() ownerOnlyCard { return newOwnerOnlyCard(ownercard.OnlyDecisionClass) }
-func ownerOnlyApproval() ownerOnlyCard      { return newOwnerOnlyCard(ownercard.OnlyApproval) }
-func (c ownerOnlyCard) ownerOnly() bool     { return c.reason != "" }
+func ownerOnlyApproval() ownerOnlyCard  { return newOwnerOnlyCard(ownercard.OnlyApproval) }
+func (c ownerOnlyCard) ownerOnly() bool { return c.reason != "" }
 
 func ownerOnlyCardOf(ix proto.Interaction) ownerOnlyCard {
 	return newOwnerOnlyCard(ownercard.ClassifyOnly(ix, ownerSettingsCardID(ix.ID), extmgr.UIConfirmTool))

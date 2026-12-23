@@ -12,6 +12,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/assistant/answerlang"
+	"github.com/nwverse/persona/server/internal/assistant/platform"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -178,8 +179,12 @@ func (c *Component) PromptNow(ctx context.Context, t schedule.Task) (schedule.Ta
 }
 
 // Routes serves the upload's route, which only a device that may do everything (requestrole.Full) may use.
-func (c *Component) Routes() {
-	c.host.Handle("POST /api/v1/assistant/health/workouts", func(w http.ResponseWriter, r *http.Request) {
+func (c *Component) Routes() { c.RoutesOn(c.host) }
+
+// RoutesOn registers the workout routes through r. Production supplies the kernel-backed route port; component tests
+// supply their fake Host.
+func (c *Component) RoutesOn(r platform.Routes) {
+	r.Handle("POST /api/v1/assistant/health/workouts", func(w http.ResponseWriter, r *http.Request) {
 		if !requestrole.Full(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return

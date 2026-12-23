@@ -412,6 +412,8 @@ describe("QuickStartSetupSection", () => {
 
     await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
     await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
     await flush();
     await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
@@ -427,5 +429,149 @@ describe("QuickStartSetupSection", () => {
     expect(applyWasAborted).toBe(false);
     expect(host.querySelector('[data-preset-applied="read_only"]')).not.toBeNull();
     expect(host.querySelector('[data-onboarding-step="computer"]')?.getAttribute("aria-current")).toBe("step");
+  });
+
+  it("folds matrix and presets into a single collapsed disclosure when onboarding is ready, with concise preset summary and zero nested disclosures", async () => {
+    const readOnlyChanges = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+      { key: "assistant.autopull_idle_directions", before: { kind: "boolean", boolean: true }, after: { kind: "boolean" } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (p.endsWith("/assistant")) return json({ manager: "assistant-a" });
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
+      if (p.endsWith("/onboard-presets/preview")) {
+        return json(body?.preset === "daily" ? { preset: CATALOG.presets[0], changes: [] } : { preset: CATALOG.presets[3], changes: readOnlyChanges });
+      }
+      if (p.endsWith("/onboard-presets/apply")) {
+        return json({ applied: true, preview: { preset: CATALOG.presets[3], changes: readOnlyChanges } });
+      }
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+
+    // Primary surface shows onboarding with only the current step hint expanded; matrix & presets stay folded.
+    expect(host.querySelector('[data-quickstart-onboarding="in_progress"]')).not.toBeNull();
+    expect(host.querySelector('[data-onboarding-step="computer"]')?.getAttribute("aria-current")).toBe("step");
+    expect(host.querySelector('[data-onboarding-step="computer"] [data-onboarding-step-hint]')).not.toBeNull();
+    expect(host.querySelector('[data-onboarding-step="model"] [data-onboarding-step-hint]')).toBeNull();
+
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]');
+    expect(toggle).not.toBeNull();
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-quickstart-matrix]")).toBeNull();
+    expect(host.querySelector("[data-quickstart-presets]")).toBeNull();
+
+    // Expanding reveals both matrix and presets in a single layer (no nested disclosures).
+    await act(async () => toggle!.click());
+    await flush();
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(host.querySelector('[data-matrix-overall="blocked"]')).not.toBeNull();
+    expect(host.querySelectorAll("[data-preset-card]")).toHaveLength(4);
+
+    // Selecting a preset shows a plain-language summary + compact diffs with zero nested aria-expanded toggles.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    const summary = host.querySelector("[data-preset-preview-summary]");
+    expect(summary?.textContent).toContain("Safety boundary");
+    expect(summary?.textContent).toContain("Auto-pick idle tasks");
+    expect(summary?.textContent).not.toContain("readonly_mode");
+    expect(host.querySelectorAll("[data-preview-diff]")).toHaveLength(2);
+    const advancedRoot = host.querySelector('[data-quickstart-advanced]')!;
+    expect(advancedRoot.querySelectorAll("[aria-expanded]")).toHaveLength(1);
+
+    // Zero-change preset hides summary and confirm action cleanly.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="daily"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preview-count="0"]')?.textContent).toBe("Already matches");
+    expect(host.querySelector("[data-preset-preview-summary]")).toBeNull();
+    expect(host.querySelector('[data-testid="preset-apply-confirm"]')).toBeNull();
+
+    // Applying and undoing remain reachable inside the single expanded advanced section.
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-apply-confirm"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-preset-applied="read_only"]')).not.toBeNull();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="preset-undo"]')!.click());
+    await flush();
+    expect(host.querySelector("[data-preset-applied]")).toBeNull();
+  });
+
+  it("shows onboarding load errors with retry without rendering blank and keeps read-only hints outside the fold", async () => {
+    let failOnboarding = true;
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/capability-matrix")) return json({ error: "forbidden" }, 403);
+      if (p.endsWith("/onboarding")) return failOnboarding ? json({ error: "boom" }, 500) : json(onboardingReply("not_started"));
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    expect(host.querySelector("[data-onboarding-load-error]")).not.toBeNull();
+    expect(host.querySelector('[data-testid="quickstart-advanced-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.textContent).toContain("Setup controls are read-only");
+
+    failOnboarding = false;
+    await act(async () => host.querySelector<HTMLButtonElement>("[data-onboarding-load-error] button")!.click());
+    await flush();
+    expect(host.querySelector("[data-onboarding-load-error]")).toBeNull();
+    expect(host.querySelector('[data-quickstart-onboarding="not_started"]')).not.toBeNull();
+  });
+
+  it("resets the advanced disclosure to collapsed when switching assistants", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      const mgr = headerOf(init, MANAGER_HEADER) ?? "assistant-a";
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer", {}, true, mgr));
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection onIntegrations={() => {}} />));
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!.click());
+    await flush();
+    expect(host.querySelector('[data-testid="quickstart-advanced-toggle"]')?.getAttribute("aria-expanded")).toBe("true");
+
+    await act(async () => { chooseManager("assistant-b"); });
+    await flush();
+    expect(host.querySelector('[data-testid="quickstart-advanced-toggle"]')?.getAttribute("aria-expanded")).toBe("false");
+    expect(host.querySelector("[data-quickstart-presets]")).toBeNull();
+  });
+
+  it.each(["en", "zh-Hans", "ja"])("localizes the collapsed advanced header and preset summary in %s", async (lang) => {
+    await initI18n(lang);
+    const changes = [
+      { key: "assistant.readonly_mode", before: { kind: "text", text: "prompt" }, after: { kind: "text", text: "sandbox" } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const p = new URL(String(input), "http://localhost").pathname;
+      if (p.endsWith("/onboard-presets")) return json(CATALOG);
+      if (p.endsWith("/capability-matrix")) return json(MATRIX_MIXED);
+      if (p.endsWith("/onboarding")) return json(onboardingReply("in_progress", "computer"));
+      if (p.endsWith("/onboard-presets/preview")) return json({ preset: CATALOG.presets[3], changes });
+      return json({}, 404);
+    }));
+
+    await act(async () => root.render(<QuickStartSetupSection manager="assistant-a" onIntegrations={() => {}} />));
+    await flush();
+    const toggle = host.querySelector<HTMLButtonElement>('[data-testid="quickstart-advanced-toggle"]')!;
+    expect(toggle.textContent?.trim().length).toBeGreaterThan(0);
+    await act(async () => toggle.click());
+    await flush();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-preset-card="read_only"]')!.click());
+    await flush();
+    const summary = host.querySelector("[data-preset-preview-summary]")?.textContent ?? "";
+    expect(summary.length).toBeGreaterThan(0);
+    expect(summary).not.toContain("{");
   });
 });

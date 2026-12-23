@@ -534,27 +534,7 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 		if main && isAgy {
 			writeboundary.ApplyRuntimeProfile(startParams, writeProfile, h.supportsWriteProfiles())
 		}
-		if environment != nil {
-			startParams["env"] = environment
-		}
-		if agyChannel != nil {
-			startParams["channel"] = agyChannel
-		}
-		if pickedModel != "" {
-			startParams["model"] = pickedModel
-		}
-		if pickedEffort != "" {
-			startParams["effort"] = pickedEffort
-		}
-		if orch != nil {
-			startParams["orchestrator"] = orch
-		}
-		if mode != "" {
-			startParams["permission_mode"] = mode
-		}
-		if supportsPolicy && system != "" && !noOwnerData {
-			startParams["supervision_instructions"] = system
-		}
+		runtimeextras.CopyStartLaunchParams(startParams, turn, mode, system, supportsPolicy && !noOwnerData)
 		var pendingOrigin *pendingOriginStart
 		if (origin == originInbox || useGuestPolicy) && n.state != nil {
 			if err := n.awaitStateLoaded(ctx); err != nil {
@@ -1032,6 +1012,15 @@ func (n *Node) assistantSendRuntime(ctx context.Context, h *runtimeConn, id, cwd
 				n.closeUnattestedRuntimeSession(ctx, h, id)
 			}
 		}
+		if runtimeextras.ReclaimFailedNewAgySession(startedNew && !known && isAgy, id, err, func(sid string) {
+			releaseEnv()
+			n.closeUnattestedRuntimeSession(ctx, h, sid)
+			if n.state != nil {
+				n.state.delete(sid)
+			}
+		}) {
+			h.writeSandboxed.Delete(id)
+		}
 		if !command && !maybeDelivered(err) {
 			n.ttft.disarmOwned(ttftKey, h.serial, ttftGen, sentAt)
 		}
@@ -1135,13 +1124,17 @@ func clientMsgIDFrom(ctx context.Context) string {
 }
 
 // assistantSendResult builds the assistant.send answer: queued (the runtime holds the input behind its active turn;
-// nil: this send cannot tell, left out), queued_durable, and the permission_mode a runtime may have degraded to.
+// nil: this send cannot tell, left out), queued_durable, duplicate (a repeat answered with its first send's receipt:
+// nothing new went in), and the permission_mode a runtime may have degraded to.
 func (n *Node) assistantSendResult(id string, queued *sessionexec.QueueReceipt) map[string]any {
 	res := map[string]any{"session_id": id}
 	if queued != nil {
 		res["queued"] = queued.Queued()
 		if queued.Durable() {
 			res["queued_durable"] = true
+		}
+		if queued.Replayed() {
+			res["duplicate"] = true
 		}
 	}
 	if id != "" {

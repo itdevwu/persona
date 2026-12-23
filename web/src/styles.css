@@ -862,6 +862,55 @@ body {
 ::highlight(persona-comment-draft) { background-color: var(--comment-pending); color: var(--ink); }
 .prose-j :is(blockquote, blockquote *)::highlight(persona-comment-draft) { background-color: var(--accent-ink); color: var(--page); }
 ::highlight(persona-comment-flash) { background-color: var(--accent-ink); color: var(--page); }
+/* Focused CommentBar ring: accent-derived gradient stroke plus soft dual-sided ambient glow, keeping inner padding steady. */
+:root {
+  --comment-bar-edge-start: color-mix(in srgb, var(--accent) 82%, var(--surface));
+  --comment-bar-edge-mid: var(--accent);
+  --comment-bar-edge-end: color-mix(in srgb, var(--accent) 54%, var(--ai));
+  --comment-bar-glow-start-alpha: 22%;
+  --comment-bar-glow-mid-alpha: 14%;
+  --comment-bar-glow-end-alpha: 20%;
+}
+.dark {
+  --comment-bar-edge-start: color-mix(in srgb, var(--accent) 78%, var(--ink));
+  --comment-bar-edge-mid: var(--accent);
+  --comment-bar-edge-end: color-mix(in srgb, var(--accent) 44%, var(--ai));
+  --comment-bar-glow-start-alpha: 34%;
+  --comment-bar-glow-mid-alpha: 22%;
+  --comment-bar-glow-end-alpha: 32%;
+}
+@supports (color: oklch(from red l c h)) {
+  :root {
+    --comment-bar-edge-start: oklch(from var(--accent) clamp(0.58, calc(l + 0.02), 0.70) calc(c * 0.92) calc(h - 14));
+    --comment-bar-edge-mid: oklch(from var(--accent) clamp(0.56, l, 0.68) calc(c * 0.96) calc(h + 16));
+    --comment-bar-edge-end: oklch(from var(--accent) clamp(0.58, calc(l + 0.02), 0.70) calc(c * 0.96) calc(h + 52));
+  }
+  .dark {
+    --comment-bar-edge-start: oklch(from var(--accent) clamp(0.72, calc(l + 0.08), 0.84) calc(c * 0.92) calc(h - 16));
+    --comment-bar-edge-mid: oklch(from var(--accent) clamp(0.68, calc(l + 0.02), 0.78) calc(c * 0.96) calc(h + 18));
+    --comment-bar-edge-end: oklch(from var(--accent) clamp(0.70, calc(l + 0.04), 0.80) calc(c * 1.0) calc(h + 56));
+  }
+}
+.comment-bar-focused {
+  border-width: 1.5px;
+  border-color: transparent;
+  padding: calc(0.375rem - 0.5px);
+  background:
+    linear-gradient(var(--surface), var(--surface)) padding-box,
+    linear-gradient(100deg, var(--comment-bar-edge-start) 0%, var(--comment-bar-edge-mid) 52%, var(--comment-bar-edge-end) 100%) border-box;
+  box-shadow:
+    -4px 0 16px -4px color-mix(in srgb, var(--comment-bar-edge-start) var(--comment-bar-glow-start-alpha), transparent),
+    4px 0 16px -4px color-mix(in srgb, var(--comment-bar-edge-end) var(--comment-bar-glow-end-alpha), transparent),
+    0 0 12px -2px color-mix(in srgb, var(--comment-bar-edge-mid) var(--comment-bar-glow-mid-alpha), transparent),
+    var(--shadow-overlay);
+}
+@media (forced-colors: active) {
+  .comment-bar-focused {
+    border-color: Highlight;
+    background: Canvas;
+    box-shadow: none;
+  }
+}
 /* The chat's trace (aligned with cindy's defaults, #1963): tool rows and their chevrons, the work group's rail, thought
    text, diff counts and the running status bar's accent. */
 [data-terminal-scheme="light"], :root { --tool-ink: var(--ink-2); --tool-rail: #ddd6cb; --thinking-ink: var(--ink-3); --diff-add-fg: #146c2e; --diff-del-fg: #b31d28; --diff-add-bg: #e6ffec; --diff-del-bg: #ffebe9; --diff-add-word: #abf2bc; --diff-del-word: #ffcecb; --tool-hover: var(--hover); }
@@ -1446,6 +1495,7 @@ select:not([multiple], [size], .appearance-none) {
 .status-mark[data-shape="glow"], .status-mark[data-shape="alert"] { background: var(--mark-color); box-shadow: 0 0 var(--mark-glow) color-mix(in srgb, var(--mark-color) var(--mark-glow-mix), transparent); }
 .status-mark[data-shape="alert"] { outline: 1px solid color-mix(in srgb, var(--mark-color) var(--mark-ring-mix), transparent); outline-offset: var(--mark-ring-gap); }
 .status-mark[data-shape="ring"] { box-shadow: inset 0 0 0 var(--mark-hollow) var(--mark-color); }
+.status-mark[data-shape="ring"][data-state="starting"] { width: var(--mark-spin-size); height: var(--mark-spin-size); margin: calc((var(--mark-size) - var(--mark-spin-size)) / 2); }
 .status-mark[data-shape="wait"] { --mark-clock-size: var(--mark-clock); display: inline-flex; width: var(--mark-clock-size); height: var(--mark-clock-size); margin: calc((var(--mark-size) - var(--mark-clock-size)) / 2); color: var(--mark-color); border-radius: 0; }
 .status-mark[data-shape="wait"][data-size="sm"] { --mark-clock-size: var(--mark-clock-sm); }
 .status-mark[data-shape="wait"] > svg { width: 100%; height: 100%; }

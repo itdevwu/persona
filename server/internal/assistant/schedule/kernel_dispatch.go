@@ -81,8 +81,13 @@ func (kernel dispatchKernel) run(t Task, due, now time.Time, manual, retried boo
 		if res.handled {
 			return res.sess, res.err
 		}
+		toolStartup, toolReason := toolStartupPreDeliveryReason(res.err)
+		maxRetries := kernel.retry.dispatchMaxRetries
+		if toolStartup {
+			maxRetries = kernel.retry.toolStartupMaxRetries()
+		}
 		canRetry := !manual && !res.unknown && !kernel.stopped() &&
-			kernel.retry.canRetryDispatch(legacyFinalRetry, attempt) &&
+			!legacyFinalRetry && maxRetries > 0 && attempt >= 0 && attempt < maxRetries &&
 			isTransientPreDeliveryError(res.err)
 		if !canRetry {
 			if attempt > 0 {
@@ -91,13 +96,20 @@ func (kernel dispatchKernel) run(t Task, due, now time.Time, manual, retried boo
 			return kernel.executor.finishFailure(res)
 		}
 		nextAttempt := attempt + 1
-		errText := ""
-		if res.err != nil {
-			errText = res.err.Error()
+		var delay time.Duration
+		if toolStartup {
+			delay = kernel.retry.toolStartupDelay(nextAttempt)
+			kernel.logf("task %s pre-delivery tool startup failure (%d/%d, reason=%s), retrying in %s: %v",
+				res.task.ID, nextAttempt, maxRetries, toolReason, delay.Round(time.Millisecond), res.err)
+		} else {
+			errText := ""
+			if res.err != nil {
+				errText = res.err.Error()
+			}
+			delay = kernel.retry.dispatchDelay(nextAttempt, errText, time.Now(), kernel.jitter)
+			kernel.logf("task %s pre-delivery transient failure (%d/%d), retrying in %s: %v",
+				res.task.ID, nextAttempt, maxRetries, delay.Round(time.Millisecond), res.err)
 		}
-		delay := kernel.retry.dispatchDelay(nextAttempt, errText, time.Now(), kernel.jitter)
-		kernel.logf("task %s pre-delivery transient failure (%d/%d), retrying in %s: %v",
-			res.task.ID, nextAttempt, kernel.retry.dispatchMaxRetries, delay.Round(time.Millisecond), res.err)
 		if err := kernel.state.waitRetry(dispatch.ctx, t.ID, delay, nil); err != nil {
 			dispatch.blocked = err
 			return proto.Session{}, transientCancelErr(dispatch.ctx, res.err)

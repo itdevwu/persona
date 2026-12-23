@@ -7,6 +7,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/node/hooks/hookwire"
 	"github.com/nwverse/persona/server/internal/nodeclient"
+	"github.com/nwverse/persona/server/internal/proto"
 )
 
 // The hooks' turn counters decide whether a Claude that runs Persona's hooks is working (hookturn.go): prompts
@@ -140,4 +141,67 @@ func TestRecordHookTurn(t *testing.T) {
 	if turn, _ := h.Get(id); turn.pid != 42 || turn.Open() {
 		t.Errorf("pid %d open %v, want 42 and a closed turn", turn.pid, turn.Open())
 	}
+}
+
+func TestIdleCompactionHooksVsInTurnCompaction(t *testing.T) {
+	h := &Turns{}
+	const id = "0bd545f1-681d-4d98-bf5a-eb7c1251a0f1"
+	now := time.Now().UTC().Truncate(time.Second)
+
+	// Finish a real turn first so the session is idle.
+	h.Record(nodeclient.Request{AgentPID: 77}, hookwire.Input{HookEventName: "UserPromptSubmit", SessionID: id}, now)
+	h.Record(nodeclient.Request{AgentPID: 77}, hookwire.Input{HookEventName: "Stop", SessionID: id}, now.Add(5*time.Second))
+
+	// Idle PreCompact marks standalone compaction running; ApplyIdleCompaction marks the session row.
+	if !h.BeginIdleCompact(id, now.Add(time.Minute)) {
+		t.Fatal("BeginIdleCompact returned false while session was idle")
+	}
+	sess := proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusWorking}
+	h.ApplyIdleCompaction(&sess, time.Time{}, 0, "", 0, nil, func() bool { return false }, func(int, string) bool { return true }, now.Add(time.Minute+time.Second))
+	if !sess.Compaction.Running() {
+		t.Fatalf("expected running idle compaction on row, got %+v", sess.Compaction)
+	}
+
+	// SessionStart(source="compact") ends idle compaction and settles a lagging StatusWorking spinner.
+	h.Record(nodeclient.Request{AgentPID: 77}, hookwire.Input{HookEventName: "SessionStart", Source: "compact", SessionID: id}, now.Add(time.Minute+5*time.Second))
+	settled := proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusWorking}
+	h.ApplyIdleCompaction(&settled, time.Time{}, 0, "", 0, nil, func() bool { return false }, func(int, string) bool { return true }, now.Add(time.Minute+6*time.Second))
+	if settled.Compaction == nil || settled.Compaction.State != proto.CompactionDone || settled.Status != proto.StatusIdle {
+		t.Fatalf("post-compact row = status %q compaction %+v, want idle + done", settled.Status, settled.Compaction)
+	}
+
+	// During a real open turn, PreCompact is NOT idle compaction and keeps today's working behavior.
+	h.Record(nodeclient.Request{AgentPID: 77}, hookwire.Input{HookEventName: "UserPromptSubmit", SessionID: id}, now.Add(2*time.Minute))
+	if h.BeginIdleCompact(id, now.Add(2*time.Minute+time.Second)) {
+		t.Fatal("BeginIdleCompact must return false during an open turn")
+	}
+	inTurn := proto.Session{SessionID: id, Agent: "claude", Status: proto.StatusWorking}
+	h.ApplyIdleCompaction(&inTurn, time.Time{}, 0, "", 0, nil, func() bool { return true }, func(int, string) bool { return true }, now.Add(2*time.Minute+2*time.Second))
+	if inTurn.Compaction != nil || inTurn.Status != proto.StatusWorking {
+		t.Fatalf("in-turn compaction altered row: status=%q compaction=%+v", inTurn.Status, inTurn.Compaction)
+	}
+
+	// Plugin compaction honors TTL and process liveness, clearing stale/dead records instead of marking CompactionRunning.
+	const pluginID = "0bd545f1-681d-4d98-bf5a-eb7c1251a0f2"
+	pluginLive := proto.Session{SessionID: pluginID, Agent: "claude", Status: proto.StatusWorking}
+	cleared := 0
+	h.ApplyIdleCompaction(&pluginLive, now, 88, "linux:8", 10*time.Minute, func() { cleared++ }, func() bool { return false }, func(int, string) bool { return true }, now.Add(time.Minute))
+	if !pluginLive.Compaction.Running() || cleared != 0 {
+		t.Fatalf("live plugin compaction = %+v cleared=%d", pluginLive.Compaction, cleared)
+	}
+	pluginExpired := proto.Session{SessionID: pluginID, Agent: "claude", Status: proto.StatusWorking}
+	h.ApplyIdleCompaction(&pluginExpired, now, 88, "linux:8", 10*time.Minute, func() { cleared++ }, func() bool { return false }, func(int, string) bool { return true }, now.Add(10*time.Minute))
+	if pluginExpired.Compaction != nil || cleared != 1 {
+		t.Fatalf("expired plugin compaction = %+v cleared=%d", pluginExpired.Compaction, cleared)
+	}
+	pluginDead := proto.Session{SessionID: pluginID, Agent: "claude", Status: proto.StatusWorking}
+	h.ApplyIdleCompaction(&pluginDead, now, 88, "linux:8", 10*time.Minute, func() { cleared++ }, func() bool { return false }, func(int, string) bool { return false }, now.Add(time.Minute))
+	if pluginDead.Compaction != nil || cleared != 2 {
+		t.Fatalf("dead plugin compaction = %+v cleared=%d", pluginDead.Compaction, cleared)
+	}
+
+	// Nil *Turns receiver must remain safe for PreToolUse and ApplyIdleCompaction.
+	var nilTurns *Turns
+	nilTurns.Record(nodeclient.Request{}, hookwire.Input{HookEventName: "PreToolUse", SessionID: id}, now)
+	nilTurns.ApplyIdleCompaction(&inTurn, time.Time{}, 0, "", 0, nil, func() bool { return false }, nil, now)
 }

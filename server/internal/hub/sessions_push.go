@@ -63,14 +63,17 @@ func (m *Machine) encodeKept(list []proto.Session, owner string, raws map[string
 // they last got (an interaction shown, a session seen, a node pass that changed nothing the app reads), a delta app
 // what changed for it. The whole-list message (~150 KB) is put together only when the list changed and an older app
 // is connected, once for all of them. The lock is held until everything is queued, so what was recorded is what the
-// apps got last. list is the machine's as kept (keptSessions) or as decorated: the apps get it stamped with its
-// manager either way, and it is never changed.
+// apps got last. The immutable kept list is its own version (keptListOf).
 func (h *Hub) broadcastSessions(m *Machine, list []proto.Session) {
 	owner := h.machineOwner(m.cfg.ID)
 	shown := h.shown(m.cfg.ID, list)
 	enc := m.kept.Encode(shown, owner, m.rawsFor(list))
 	h.sessionsMu.Lock()
 	defer h.sessionsMu.Unlock()
+	// A replacement list, including a deletion, may already have been published during encoding.
+	if keptListOf(list) != keptListOf(m.keptSessions()) {
+		return
+	}
 	before := h.listCache.TransportIndex().Revision()
 	if h.listCache.Enabled() { // a paginated reader: its index reads the sessions themselves
 		h.indexSessionsLocked(m.cfg.ID, stamped(shown, owner), enc)

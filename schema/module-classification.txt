@@ -116,9 +116,6 @@ go server/cmd/weekly-review weekly-review
 go server/internal/acceptloop core
 go server/internal/actionbatch core
 go server/internal/agentdesc core
-go server/internal/agentexec core
-go server/internal/agentexec/agentutil core
-go server/internal/agentexec/builtin core
 go server/internal/agentjson core
 go server/internal/agentprompt core
 go server/internal/agentref core
@@ -214,6 +211,7 @@ go server/internal/assistant/cardreport core
 go server/internal/assistant/channelimages core
 go server/internal/assistant/channelpace core
 go server/internal/assistant/channelroute core
+go server/internal/assistant/channelroute/integration core
 go server/internal/chatsearch core
 go server/internal/chatsearch/searchtext core
 go server/internal/assistant/checkpointfork core
@@ -477,6 +475,8 @@ go server/internal/assistant/quotaroute core
 go server/internal/assistant/readiness core
 go server/internal/assistant/reconcile core
 go server/internal/assistant/reconcile/integration core
+go server/internal/assistant/reconcile/relayrows core
+go server/internal/assistant/reconcile/relayrows/integration core
 go server/internal/assistant/relayfold core
 go server/internal/assistant/relaypriority core
 go server/internal/assistant/relaypriority/integration core
@@ -685,6 +685,7 @@ go server/internal/cliwire core
 go server/internal/claudeplugin core
 go server/internal/clitext core
 go server/internal/closeout core
+go server/internal/codemode core
 go server/internal/codexwake core
 go server/internal/collabwire core
 go server/internal/collab core
@@ -869,6 +870,8 @@ go server/internal/netproxy core
 go server/internal/netshape core
 go server/internal/node core
 go server/internal/node/actionbatchgate core
+go server/internal/node/agentexec core
+go server/internal/node/agentexec/agentutil core
 go server/internal/node/agentexec/agy core
 go server/internal/node/agentexec/agy/agyfulltext core
 go server/internal/node/agentexec/agy/agygeminidir core

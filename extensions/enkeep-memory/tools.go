@@ -340,7 +340,7 @@ func (a *app) connector(ctx context.Context, method string, raw json.RawMessage)
 		if callerSession == "" {
 			callerSession = strings.TrimSpace(in.CallerSession)
 		}
-		text, err := a.doOnce(in.RequestID, func() (string, error) {
+		text, err := a.doOnce(ctx, in.RequestID, func() (string, error) {
 			return a.callToolWithMeta(ctx, in.Name, in.Args, in.RequestID, callerSession)
 		})
 		if err != nil {
@@ -358,33 +358,44 @@ const cardVisible = "只有你：只改你的 enkeep 记忆，不发给任何人
 // the protocol says a repeated id answers the first result.
 const doneMost = 64
 
-type doneWrite struct {
-	id, text string
-	err      error
+type writeResult struct {
+	ready chan struct{}
+	text  string
+	err   error
 }
 
-// doOnce runs a write once per request id (an empty id always runs) and answers a repeated id with its first result.
-func (a *app) doOnce(id string, run func() (string, error)) (string, error) {
-	if id != "" {
-		a.mu.Lock()
-		for _, d := range a.done {
-			if d.id == id {
-				a.mu.Unlock()
-				return d.text, d.err
-			}
-		}
-		a.mu.Unlock()
+// Register before running the write. Only completed requests may be evicted.
+func (a *app) doOnce(ctx context.Context, id string, run func() (string, error)) (string, error) {
+	if strings.TrimSpace(id) == "" {
+		return "", errors.New("request_id is required")
 	}
-	text, err := run()
-	if id != "" {
-		a.mu.Lock()
-		a.done = append(a.done, doneWrite{id, text, err})
-		if len(a.done) > doneMost {
-			a.done = a.done[len(a.done)-doneMost:]
-		}
+	a.mu.Lock()
+	if previous := a.writes[id]; previous != nil {
 		a.mu.Unlock()
+		select {
+		case <-previous.ready:
+			return previous.text, previous.err
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
 	}
-	return text, err
+	if a.writes == nil {
+		a.writes = make(map[string]*writeResult)
+	}
+	result := &writeResult{ready: make(chan struct{})}
+	a.writes[id] = result
+	a.mu.Unlock()
+
+	result.text, result.err = run()
+	a.mu.Lock()
+	close(result.ready)
+	a.done = append(a.done, id)
+	if len(a.done) > doneMost {
+		delete(a.writes, a.done[0])
+		a.done = a.done[1:]
+	}
+	a.mu.Unlock()
+	return result.text, result.err
 }
 
 // describe is a write's card: what it will do, in the user's words, from its checked arguments and the pages'

@@ -369,17 +369,6 @@ func TestTopicRunDoesNotFoldIntoThePrivateChatsRun(t *testing.T) {
 }
 
 // What was said in a topic is already there: a decision from it is not posted back (the post step asks postable).
-func TestThreadDecisionsAreNotPostable(t *testing.T) {
-	needsLarkLayer(t) // the chat is the lark module's
-	for source, want := range map[string]bool{
-		db.DecisionManual: true, db.DecisionCard: true, db.DecisionOutcome: true, db.DecisionAgent: true, db.DecisionThread: false,
-	} {
-		if got := postable(db.TodoDecisionRow{Source: source}); got != want {
-			t.Errorf("postable(%s) = %v, want %v", source, got, want)
-		}
-	}
-}
-
 // Only the owner's own words count: a group message from anyone else (or from an app) is dropped without a word, with
 // nothing recorded, sent on or said back.
 func TestTopicMessageOnlyFromTheOwner(t *testing.T) {

@@ -35,5 +35,5 @@
     "description": "在 Paperless-ngx 个人资料中创建；仅作为 Authorization: Token 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

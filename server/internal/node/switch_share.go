@@ -8,6 +8,7 @@ import (
 	"sort"
 	"sync"
 
+	"github.com/nwverse/persona/server/internal/node/agentexec/modelpool"
 	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/node/sessionexec/assistant"
 	"github.com/nwverse/persona/server/internal/node/startreceipt"
@@ -58,10 +59,9 @@ type switchShare struct {
 	// Node whose state has loaded takes them (to); delivering while drain gives them to it, one batch after another,
 	// so a record written meanwhile goes after the ones before it.
 	// restarts: the restarts in another permission mode waiting for a session's turn to end (mode_restart.go).
-	restarts   map[string]*modeRestart
-	efforts    map[string]effortChange   // queued terminal effort changes (effort_change.go)
-	confirmed  map[string]terminalEffort // last confirmed effort of a managed Claude pane
-	modesInput sessionexec.Queue         // serializes terminal mode and effort changes across hub connections
+	restarts map[string]*modeRestart
+	modelpool.TerminalPicks
+	modesInput sessionexec.Queue // serializes terminal mode and effort changes across hub connections
 	held       map[string]sessionState
 	to         sessionexec.ConnectionRef[switchEndpoint]
 	delivering bool

@@ -33,7 +33,8 @@ state swapping = false
 
 // Role-orchestration pipeline helpers (Labs: collaboration_roles).
 func isMainChat() = selected.is_main == true || (selected.session_id != "" && selected.session_id == first(chats)?.session_id)
-func pipeActive(t) = t.role_pipeline != nil && t.role_pipeline?.state != "completed" && t.role_pipeline?.state != "cancelled"
+func taskClockOpen(t) = (t.done_at == nil || t.done_at == "") && (t.cancelled_at == nil || t.cancelled_at == "")
+func pipeActive(t) = taskClockOpen(t) && t.role_pipeline != nil && t.role_pipeline?.state != "completed" && t.role_pipeline?.state != "cancelled"
 func pipeMatchesManager(t) = (t.manager ?? "") == "" || (selected.manager ?? "") == "" || t.manager == selected.manager
 func mainChatId() = selected.is_main == true ? selected.session_id : (assistantMain != "" ? assistantMain : selected.session_id)
 func todoDirection(t) = (t.effective_direction_id ?? "") != "" ? t.effective_direction_id : ((t.direction_id ?? "") != "" ? t.direction_id : ((t.supervision?.supervisor ?? "") != "" ? t.supervision?.supervisor : (t.origin ?? "")))
@@ -51,9 +52,22 @@ func runningPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "runn
 func readyPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "ready")
 func reviewPipes() = filter(scopedPipes(), t => t.role_pipeline?.state == "pending_review")
 func legacyHeldForBriefing(t) = t.ask?.outcome == "decide" && t.ask?.for_briefing == true
-func pendingTask(t) = t.done_at == nil && pipeMatchesManager(t) && pendingMatchesChat(t) &&
+// Core list summaries omit view/origin/supervision/ask. A legacy /todos page carries its rich view, so it needs no
+// detail fan-out even though its runtime phase may share values such as "working" with the Core phase vocabulary.
+func taskNeedsDetail(t) = t.view == nil && taskClockOpen(t) &&
+    (pipeActive(t) || t.phase == "needs_you" || t.ask_pending == true)
+func withTaskDetail(t, d) = [...t,
+    "origin": d?.origin ?? t.origin ?? "",
+    "conversation_id": d?.conversation_id ?? t.conversation_id ?? "",
+    "direction_id": d?.direction_id ?? t.direction_id ?? "",
+    "effective_direction_id": d?.effective_direction_id ?? t.effective_direction_id ?? "",
+    "supervision": d?.supervision ?? t.supervision,
+    "ask": d?.ask ?? t.ask
+]
+func pendingTask(t) = taskClockOpen(t) && pipeMatchesManager(t) && pendingMatchesChat(t) &&
     (t.view != nil ? t.view?.section == "needs_you" && t.view?.reason != "can_wait"
-        : !legacyHeldForBriefing(t) && (t.supervision?.state == "needs_user" || t.ask?.outcome == "decide"))
+        : t.phase == "needs_you" ? !legacyHeldForBriefing(t)
+            : !legacyHeldForBriefing(t) && (t.supervision?.state == "needs_user" || t.ask?.outcome == "decide"))
 func pendingTasks() = filter(todos, t => pendingTask(t))
 func firstPipe() = first(urgentPipes()) ?? first(reworkPipes()) ?? first(runningPipes()) ?? first(readyPipes()) ?? first(reviewPipes()) ?? first(scopedPipes())
 func activeSinglePipe() = count(scopedPipes()) == 1 ? firstPipe() : first(filter(scopedPipes(), t => t.id == selectedPipelineId))
@@ -116,6 +130,48 @@ on appear() {
     }
 }
 
+func pipelineTaskPath(cursor) = cursor == ""
+    ? "/api/v1/tasks?include=owner_rows"
+    : "/api/v1/tasks?include=owner_rows&cursor=\(qv(cursor))"
+
+async func enrichedPipelineTask(t) {
+    if !taskNeedsDetail(t) { return t }
+    try {
+        let reply = await hub.get("/api/v1/tasks/\(seg(t.id))", t.manager ?? "")
+        if reply?.task != nil { return withTaskDetail(t, reply.task) }
+    } catch _ {
+        return t
+    }
+    return t
+}
+
+// Follow Core Task pages with the same bounded, repeated-cursor guard as the To-dos screen. A legacy page has no
+// top-level phase and is already the complete rich ledger, so it is never followed with a Core cursor.
+async func loadPipelineTasks() {
+    var rows = []
+    var cursor = ""
+    var more = true
+    var seen = []
+    for page in range(50) {
+        if more {
+            let list = await hub.get(pipelineTaskPath(cursor))
+            let pageRows = list?.tasks ?? []
+            for t in pageRows {
+                rows = rows + [await enrichedPipelineTask(t)]
+            }
+            let next = list?.next_cursor ?? ""
+            let legacyPage = count(filter(pageRows, t => t.view != nil)) > 0
+            if next == "" || legacyPage || contains(seen, next) {
+                more = false
+            } else {
+                seen = seen + [next]
+                cursor = next
+            }
+        }
+    }
+    return rows
+}
+
 on loadPipelines() {
     try {
         let cfg = await hub.get("/api/v1/assistant")
@@ -136,8 +192,7 @@ on loadPipelines() {
         selectedPipelineId = ""
     }
     try {
-        let list = await hub.get("/api/v1/todos")
-        todos = list?.todos ?? []
+        todos = await loadPipelineTasks()
     } catch _ {
         todos = []
     }

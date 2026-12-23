@@ -15,8 +15,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/deliveryverify"
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/prfacts"
+	"github.com/nwverse/persona/server/internal/assistant/prwait"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
-	"github.com/nwverse/persona/server/internal/assistant/task/taskapp"
 	todoruntime "github.com/nwverse/persona/server/internal/assistant/todo/runtime"
 	"github.com/nwverse/persona/server/internal/taskworkspace"
 )
@@ -1009,46 +1009,17 @@ func parkPRsResolved(t Todo, r *TaskReview, observed string, excluded map[string
 	return parkWaitsOnPR(r, terminal...)
 }
 
-// parkWaitsOnPR uses the exact source of a typed review or an automatically admitted passive PR wait.
-// Only legacy parks without evidence use prose or bare "#N"; manual external-event binding is separate.
+// parkWaitsOnPR adapts the full review's park facts to the pure PR-wait rule.
 func parkWaitsOnPR(r *TaskReview, urls ...string) bool {
-	if r == nil || r.WaitingOn != parkExternalEvent && r.WaitingOn != parkSomeoneElse {
+	if r == nil {
 		return false
 	}
-	if e := r.Evidence; e != nil {
-		if externalParkPRURL(r) != "" {
-			return false // independent exact PR subscription
-		}
-		review := e.Kind == "merge_review" && e.Ready && r.WaitingOn == parkSomeoneElse
-		automatic := r.Automatic != nil && e.Kind == "external_event" && r.WaitingOn == parkExternalEvent
-		if !review && !automatic {
-			return false
-		}
-		source := taskapp.PRObjectURL(e.URL)
-		if source == "" || ciPRURL.FindString(source) != source && !repository.OtherReviewLink(source) { // the PR itself (#24499); other hosts: code_host.go
-			return false
-		}
-		return slices.ContainsFunc(urls, func(u string) bool { return triageNormalizePRURL(u) == source })
+	var evidence *prwait.ParkEvidence
+	if r.Evidence != nil {
+		evidence = prwait.NewParkEvidence(r.Evidence.Kind, r.Evidence.URL, r.Evidence.Ready)
 	}
-	reason := strings.ToLower(r.Reason)
-	links, refs := ciPRURL.FindAllStringSubmatch(reason, -1), prBareRef.FindAllStringSubmatch(reason, -1)
-	for _, url := range urls {
-		m := ciPRURL.FindStringSubmatch(url)
-		if m == nil {
-			continue
-		}
-		for _, link := range links {
-			if strings.EqualFold(link[1], m[1]) && link[2] == m[2] {
-				return true
-			}
-		}
-		for _, ref := range refs {
-			if ref[1] == m[2] {
-				return true
-			}
-		}
-	}
-	return false
+	review := prwait.NewParkReview(r.WaitingOn, r.Reason, evidence, r.Automatic != nil, externalParkPRURL(r) != "")
+	return prwait.ParkWaitsOnPR(review, urls...)
 }
 
 // reviewFactsHost optionally supplies full observations, including verified ownership,

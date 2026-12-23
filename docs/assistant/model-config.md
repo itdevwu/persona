@@ -34,7 +34,19 @@ The web settings editor exposes the independent translation row. Native SwiftUI 
 
 The background supervisor follows Conversation defaults. It can choose its own launcher, model or effort with a sparse,
 revision-checked `PATCH /api/v1/model-config/purposes/assistant.supervise`. Its record is `model_config.assistant.supervise`.
-The choice applies when the supervisor's conversation starts and to each new message. See [Background supervisor](unified-entry.md#background-supervisor-4927).
+The background conversation uses this default unless the owner has picked a model for that chat.
+See [Background supervisor](unified-entry.md#background-supervisor-4927).
+
+For an automatic supervision message, an explicit supervision provider, model, pool or backup chain takes priority
+for that turn, even when the main chat or a leader receives it. Without one, the recipient keeps its own choice.
+A custom role prompt alone never selects a different model. The owner's next message retains the conversation's pick.
+If the selected model cannot run in the existing profile, delivery waits. The node also waits if a busy process
+would have to run the message on a different model.
+
+The manager checks the selected account and model before dispatch. During a known quota wait, a queued message
+keeps its delivery ID and a pending decision stays available for revalidation. Both wait until the reset.
+An interrupted turn that the runtime will resume keeps its existing grace period. Unrelated models and accounts
+remain eligible. An ordinary rate limit never starts a node-side search through the model catalog.
 
 ### The background supervisor in the catalog
 

@@ -263,7 +263,3 @@ func TestLeaderPlanWaitingIsADecision(t *testing.T) {
 		t.Fatalf("told again after a restart: %+v", again)
 	}
 }
-
-func TestGoldenRouteAgent(t *testing.T) {
-	golden(t, "route_agent", prompts.RenderRouteAgent())
-}

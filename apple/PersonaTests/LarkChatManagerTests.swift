@@ -332,7 +332,7 @@ struct LarkChatManagerTests {
         StateCache.save(cache, [10, 11].map { LarkMessage(id: "m\($0)", position: String($0), senderName: "Ada", isMine: false, type: "TEXT",
                                                          text: "Hello", recalled: false, replyCount: 0) })
         defer { StateCache.remove(cache) }
-        for _ in 0..<100 where LarkMessage.loadCached(cache) == nil { try await Task.sleep(for: .milliseconds(20)) }
+        await CacheWrites.drain()
         try #require(LarkMessage.loadCached(cache)?.count == 2, "the cache the chat paints from")
 
         let hub = FakeHub()

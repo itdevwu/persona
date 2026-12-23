@@ -37,5 +37,5 @@
     "description": "在 Miniflux 的「设置 › API Keys」中创建；只通过 X-Auth-Token 发往配置的实例，不保存账号密码",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

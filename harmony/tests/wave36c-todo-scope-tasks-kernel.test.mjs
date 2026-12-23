@@ -743,7 +743,8 @@ test('CoreTasksView.ets and TodoWorkspacePage.ets satisfy design-system, 4-Morph
   // CoreTasksView.ets: scope-switch ETag/cache reset + owner.owns(gen, scope) guards across delete & catch/finally
   assert.match(coreTasksSrc, /private\s+lastScope:\s*string\s*=\s*''/);
   assert.match(coreTasksSrc, /if\s*\(currentScope\s*!==\s*this\.lastScope\)\s*\{[\s\S]*?this\.resetScopeState\(\);[\s\S]*?this\.loadList\(true\)/);
-  assert.match(coreTasksSrc, /resetScopeState\(\):\s*void\s*\{[\s\S]*?this\.etag\s*=\s*'';[\s\S]*?this\.selectedTaskId\s*=\s*'';[\s\S]*?this\.detail\s*=\s*undefined;/);
+  assert.match(coreTasksSrc, /resetScopeState\(\):\s*void\s*\{[\s\S]*?this\.etag\s*=\s*'';[\s\S]*?this\.selectTask\('', ''\);/);
+  assert.match(coreTasksSrc, /private selectTask\([\s\S]*?this\.selectedTaskId = taskId;[\s\S]*?this\.detail = undefined;/);
   assert.match(coreTasksSrc, /performDeleteTask\([\s\S]*?owner\.owns\(gen,\s*scope\)[\s\S]*?catch\s*\(err\)\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)[\s\S]*?finally\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)/);
   assert.match(coreTasksSrc, /createNewTask\([\s\S]*?catch\s*\(err\)\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)[\s\S]*?finally\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)/);
   assert.match(coreTasksSrc, /runTaskMutation\([\s\S]*?catch\s*\(err\)\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)[\s\S]*?finally\s*\{[\s\S]*?owner\.owns\(gen,\s*scope\)/);

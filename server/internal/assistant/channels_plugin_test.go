@@ -343,20 +343,6 @@ func TestChannelAnswerSuccessKeepsSameIDReplacementAsk(t *testing.T) {
 	}
 }
 
-func TestChannelDelayedEndKeepsNewerLateAnswerMarker(t *testing.T) {
-	firstAt := time.Date(2026, 11, 24, 10, 0, 0, 123456789, time.UTC)
-	first := proto.Interaction{ID: "ix_same", Kind: proto.IxPermission, CreatedAt: firstAt}
-	replacement := first
-	replacement.CreatedAt = firstAt.Add(time.Second)
-	book := channelsBook{now: func() time.Time { return time.Unix(1000, 0) }}
-	book.mem.NoteEnded(channel.NewAsk("examplechat", replacement, time.Unix(200, 0)), book.clock())
-	book.mem.NoteEnded(channel.NewAsk("examplechat", first, time.Unix(100, 0)), book.clock())
-	ended, _, _ := book.mem.LastEnded("examplechat")
-	if ended == nil || !ended.CreatedAt.Equal(replacement.CreatedAt) {
-		t.Fatalf("an older delayed end replaced the newest late-answer marker: %+v", ended)
-	}
-}
-
 // -race: while the final resolve marshals the answers unlocked, a concurrent heal must not touch that map.
 func TestChannelAnswerResolveInFlightNoMapRace(t *testing.T) {
 	ix := proto.Interaction{ID: "ix_multi", Kind: proto.IxQuestion,

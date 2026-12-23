@@ -590,7 +590,7 @@ on-demand model panel, not the everyday Assistant home (#6887).
   hover, keyboard focus, and touch. The strip takes up no room when empty. `FileTiles` loads its tile body on the
   first remote attachment.
 - Web bottom row (#5324, cindy's toolbar at the owner's request; cindy wins over this section's earlier rules for it):
-  `[+][permission picker] … [model pill][Stop][voice][send / queue / stop]`. The + and the picker are bare 30 px round
+  `[+][permission picker] … [model pill including effort where supported][Stop][voice][send / queue / stop]`. The + and the picker are bare 30 px round
   controls that show the model pill's frame (`line-strong` border, `hover` fill) on hover or while open; the action is one
   dark 28 px circle (`ink` fill, `surface` icon, 40% when it can't be pressed): a filled plane for Send (**Queue message**
   while the Agent works or needs you), a 10 px square for Stop (never red), round voice in an idle empty box, the main
@@ -610,7 +610,7 @@ on-demand model panel, not the everyday Assistant home (#6887).
   The Assistant panel lists other directions under Directions when their conversation or linked Agent is known (#29051).
   A pick inserts the same inline chip as a session reference and sends it with the user's words and attachments to their current chat.
 - Web permission picker (#5324, `PermissionPicker.tsx`): the mode's symbol (14 px), its name (13 px, truncates) and a
-  chevron; Full access tints the words `red`, Auto-review `mode-acts`; under a 300 px composer (a 320 px phone) only
+  chevron; Full access at rest stays neutral, a pending change or failure uses `red`, Auto-review `mode-acts`; under a 300 px composer (a 320 px phone) only
   the symbol. A mode not reported yet is named by no value: the raised hand and "Permission mode", no tooltip (#5756). Its menu is the shared `Menu` (300 px) with each mode's symbol, name and check; descriptions are tooltips
   (`MenuItem.tip`), except a disabled row's reason and a row asking again, which stay under the name.
 - Permission mode names on every client (#10363) come from `spec/fixtures/permission-modes/names.json`: Default
@@ -2176,8 +2176,13 @@ chat (#5033), where the panel only offers models and says plainly which one the 
   effort; the engine's name in its place when the engine changes; the tooltip "Current: …" over "Next message: …"),
   disabled (50% opacity, no pointer), and a label (not a button) where nothing can be switched. The click keeps the caret
   in the message box. The name omits a parenthetical effort already shown by the pill and retains context sizes.
+- Existing Claude Code and Codex conversations and Agents use one model pill: the model opens the full panel;
+  tapping effort or pressing Arrow Down opens just its level column. An explicit compact placement keeps
+  the combined presentation. On narrow cards, keep the engine mark or pending clock and prioritize the model and
+  effort over a repeated launcher label. Keep the actual permission on the left; confirm Full access separately.
+  A pending or failed downgrade must name the permission still in effect above the composer, even on touch screens.
 - Agent launcher label (#10248): when the session reports its launcher, the existing pill says **launcher · model**,
-  using the same launcher name as its model-panel row. Both the launcher and abbreviated model stay visible at phone
+  using the same launcher name as its model-panel row. Outside the split presentation, both the launcher and abbreviated model stay visible at phone
   width, truncating within the existing capsule; the full names remain in its tooltip and spoken label. The existing
   engine mark stays. A queued switch shows its target launcher with the clock, while the tooltip retains current and
   next setups. An unknown launcher keeps the model-only label and compact fallback. This label correction applies to
@@ -2525,14 +2530,14 @@ keyboard focus (#26930). The capsule uses the same neutral code ink in each acce
 
 ### 3.12 Chat edges under floating chrome
 
-Where a conversation scrolls under the chrome that floats over it, the content fades out under a fog; no line ever cuts a message, and the chrome's controls float over the fog (#2909, #3696). iPhone and iPad; the frozen Mac keeps its edges. The Sidebar layout's column keeps its list's edges the same way (#18438).
+Chat edges fade under the top bar and nonfloating footers so no line cuts a message (#2909, #3696). iPhone and iPad; the frozen Mac keeps its edges. The Sidebar layout's column keeps its list's edges the same way (#18438).
 
 | Edge | Fog | Rules | Source |
 | --- | --- | --- | --- |
 | Top bar | page color at 82 % over material, solid under the bar, then out over 44 pt | the blur fades out over the first half of the fade, so text dims before it blurs; with the screenshot banner on (#9508) the solid part is the opaque page color under the bar (the banner under it must not show through), the fade below as before | `TopFog` (`apple/Persona/Views/Assistant/AssistantTopBar.swift`), `screenshotBanner` |
 | Page footer actions (a page that isn't a chat) | material washed halfway back to the page's color (`Theme.groupedPage` behind a grouped list), whole from the bar's lower part through the bottom safe area, out along `EasedFade` to nothing a little above the bar's top | the page runs on behind the bar in a `safeAreaInset` and its last row clears it; the bar has no fill of its own, its pills (3.7) float over the blur. The material alone lit a black page's foot gray in dark. Not `safeAreaBar`: beside the iPad's floating sidebar it took 12 pt off a list's leading margin (its cards 8 pt from the sidebar, 20 from the other side), and on the to-do page its automatic edge was the hard one, a lighter band with a line along its top | `floatingFooter` (`apple/Persona/DesignSystem/FloatingPill.swift`) |
 | The open Duo's tab bar along the foot (upright, Separate layout, #4231) | none of its own: the bar floats over the page's foot as the system's tab bar | each tab's controller keeps the bar's room at its foot (`additionalSafeAreaInsets.bottom`, as the system's tab bar), so the page runs on behind the bar, its last row and its composer clear it; none while the keyboard is up, when the bar is away | `TabSwitchLayout.bottomRoom` (`apple/Persona/DesignSystem/TabSwitchDock.swift`) |
-| Footer (capsules, cards, composer) | page color only, clear `ChatView.newestGap` above the footer's top, solid from the capsules' bottom (`ChatView.underDockSolid`) to the list's bottom edge | in Persona's chats the list runs on behind the capsule row (`ChatView.underDock`) with the same extra room at its newest end, so messages rest where they would and the chat dims behind the capsules, gone by the composer; where the composer is the footer's top (Agents chats) it is gone by the composer's edge. Over a floating Liquid Glass composer (iOS glass styles) the list runs on under the glass: the fog is solid only from the composer's top up through what stands over it (capsules, cards, the queue) and clears over `ChatView.newestGap` above them, and there is none with nothing over the composer. The jump-to-latest arrow, the edge navigator and the footer are drawn over it | `FooterFog` (`apple/Persona/DesignSystem/FooterFog.swift`), `ChatView.underFooter` |
+| Footer (capsules, cards, composer) | No fog with a floating Liquid Glass composer, even with controls above it. Otherwise the page color fades in over `ChatView.newestGap` and the list overlap, with the last `ChatView.underDockSolid` solid when there is overlap. | Messages scroll behind the floating controls all the way to the screen edge. The list reserves the full footer and bottom inset so the newest message rests above them. | `FooterFog` (`apple/Persona/DesignSystem/FooterFog.swift`), `ChatView.underFooter` |
 | The Sidebar layout's column (its list, under the main conversation held at its top with a line under it, and down to its foot) | the column's own color (`UnifiedSidebar.columnColor`), solid at the list's edge and out along `EasedFade` over `ListEdgeFog.height` (`Theme.Space.l`) | a row scrolled up under the main conversation fades out above its line instead of being cut by it, and the list fades into the foot (the Needs You jump, the usage, New Chat), so the jump reads as the band of its own that it is (#18438). At rest at the top the fog lies over the Pages heading's own room above its name, so nothing there changes; at the foot it is under the Agents list's floating notice, and the list keeps the fog's height of room at its end, so its last row scrolls clear of it. The top wherever the column holds the main conversation (Merged, the Separate Persona tab's part), the foot in every part of the one column, the Separate Agents tab's too | `ListEdgeFog` (`apple/Persona/DesignSystem/FooterFog.swift`), `UnifiedSidebarColumn` (`apple/Persona/Views/Shell/UnifiedSidebar.swift`) |
 
 - Both fogs follow one eased curve (`EasedFade`: smoothstep in eight stops), so neither the start nor the end of a fade reads as an edge.

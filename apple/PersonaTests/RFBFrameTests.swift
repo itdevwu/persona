@@ -84,15 +84,71 @@ struct RFBFrameTests {
 
     private static func u16(_ v: Int) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xff)] }
 
-    private static func raw(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ bgra: [UInt8]) -> [UInt8] {
+    private static func rectangle(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ encoding: Int32) -> [UInt8] {
         var b: [UInt8] = [0, 0] + u16(1)
-        b += u16(x) + u16(y) + u16(w) + u16(h) + RFBAuth.be32(0)
+        b += u16(x) + u16(y)
+        b += u16(w) + u16(h)
+        b += RFBAuth.be32(UInt32(bitPattern: encoding))
+        return b
+    }
+
+    private static func raw(_ x: Int, _ y: Int, _ w: Int, _ h: Int, _ bgra: [UInt8]) -> [UInt8] {
+        var b = rectangle(x, y, w, h, 0)
         for _ in 0..<(w * h) { b += bgra }
         return b
     }
 
-    private static func greeting(_ w: Int, _ h: Int) -> [[UInt8]] {
-        [Array("RFB 003.889\n".utf8), [1, 1], RFBAuth.be32(0), u16(w) + u16(h) + [UInt8](repeating: 0, count: 16) + RFBAuth.be32(0)]
+    private static func greeting(_ w: Int, _ h: Int, nameLength: UInt32 = 0) -> [[UInt8]] {
+        [Array("RFB 003.889\n".utf8), [1, 1], RFBAuth.be32(0), u16(w) + u16(h) + [UInt8](repeating: 0, count: 16) + RFBAuth.be32(nameLength)]
+    }
+
+    @Test func refusesOversizedHeadersBeforeReadingMore() async throws {
+        let server = Self.greeting(4, 3)
+        let initPrefix = Array(server.dropLast())
+        let wide = 8193, tall = 8192
+        let size = Self.u16(wide) + Self.u16(tall)
+        let cases: [(String, [[UInt8]])] = [
+            ("ServerInit", initPrefix + [size]),
+            ("desktop name", Self.greeting(4, 3, nameLength: 4097)),
+            ("DesktopSize", server + [Self.rectangle(0, 0, wide, tall, -223)]),
+            ("ExtendedDesktopSize", server + [Self.rectangle(0, 0, wide, tall, -308) + [0, 0, 0, 0]]),
+            ("cursor", server + [Self.rectangle(0, 0, 1025, 1, -239)]),
+            ("Raw size", server + [Self.rectangle(0, 0, wide, tall, 0)]),
+            ("ZRLE bounds", server + [Self.rectangle(4, 0, 1, 1, 16)]),
+            ("ZRLE length", server + [Self.rectangle(0, 0, 1, 1, 16) + RFBAuth.be32(545)]),
+        ]
+        for (field, script) in cases {
+            let t = PacedTransport(script + [[2]], every: .milliseconds(1))
+            let client = RFBClient(transport: t) { nil }
+            let failures = Counter()
+            client.onState = { if case .failed = $0 { failures.add() } }
+            client.start()
+            defer { client.close() }
+            for _ in 0..<200 where failures.n == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(failures.n == 1, "\(field)")
+            #expect(t.events.contains("said \(script.count - 1)"), "\(field) was never read")
+            #expect(!t.events.contains("said \(script.count)"), "\(field) pulled another chunk before refusing")
+        }
+    }
+
+    /// Someone copies a very long text on the remote computer: it is left out, and the session goes on.
+    @Test func skipsClipboardTextOverTheLimit() async throws {
+        let long = (1 << 20) + 1
+        var script = Self.greeting(4, 3)
+        script.append([3, 0, 0, 0] + RFBAuth.be32(UInt32(long)))
+        script.append([UInt8](repeating: 65, count: long))
+        script.append([3, 0, 0, 0] + RFBAuth.be32(2) + Array("ok".utf8))
+        script.append(Self.raw(0, 0, 4, 3, [10, 20, 30, 0]))
+        let t = PacedTransport(script, every: .milliseconds(1), holds: true)
+        let client = RFBClient(transport: t) { nil }
+        let texts = Counter(), short = Counter(), failures = Counter()
+        client.onCutText = { texts.add(); if $0 == "ok" { short.add() } }
+        client.onState = { if case .failed = $0 { failures.add() } }
+        client.start()
+        defer { client.close() }
+        for _ in 0..<500 where client.withFramebuffer({ $0.pixel(3, 2) })[0] != 10 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(client.withFramebuffer { $0.pixel(3, 2) } == [10, 20, 30, 0])
+        #expect(texts.n == 1 && short.n == 1 && failures.n == 0)
     }
 
     /// Frames copied after the first two (each into a buffer the pool had not given before) copy only what changed

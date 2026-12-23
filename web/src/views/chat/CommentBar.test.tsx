@@ -1670,6 +1670,7 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
       const bar = document.querySelector<HTMLElement>("[data-comment-bar]")!;
       const input = bar.querySelector<HTMLTextAreaElement>("textarea")!;
       expect(bar.dataset.focused).toBe("false");
+      expect(bar.classList.contains("comment-bar-focused")).toBe(false);
       expect(bar.getAttribute("role")).toBeNull();
       expect(bar.querySelector("[data-comment-shortcut]")?.textContent).toBe("C");
 
@@ -1686,6 +1687,8 @@ describe("inline comment floating bar and compact composer chip (#11585)", () =>
       });
       expect(document.activeElement).toBe(input);
       expect(bar.dataset.focused).toBe("true");
+      expect(bar.classList.contains("comment-bar-focused")).toBe(true);
+      expect(bar.classList.contains("border-accent")).toBe(false);
       expect(bar.getAttribute("role")).toBe("dialog");
       expect(bar.querySelector("[data-comment-shortcut]")).toBeNull();
 

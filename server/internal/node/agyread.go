@@ -180,7 +180,7 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 		switch {
 		case fullFile == nil && cached.full == nil:
 			fullChecked, fullUnchanged = true, true
-		case fullFile != nil && cached.full == nil && !slices.ContainsFunc(primary.Fold().Steps(), agyNeedsFullText):
+		case fullFile != nil && cached.full == nil && !slices.ContainsFunc(primary.Fold().Steps(), agytranscript.NeedsFullText):
 			fullChecked, fullUnchanged = true, true
 		case fullFile != nil && cached.full != nil:
 			var fullErr error
@@ -205,13 +205,13 @@ func (n *Node) agyReadSnapshot(root *os.Root, key, conversation string, previous
 		return empty, nil, errors.New("unrecognized Antigravity transcript format")
 	}
 	rev := primary.Fold().Revision(primary.Length(), primary.DigestSum())
-	if fullFile != nil && slices.ContainsFunc(steps, agyNeedsFullText) {
+	if fullFile != nil && slices.ContainsFunc(steps, agytranscript.NeedsFullText) {
 		if !fullChecked {
 			full, _, _, err = agytranscript.ReadExport(root, agyFullTranscriptPath, fullFile, conversation, lastFull, *newAgyRevision(), now, allowAppend)
 		}
 		if err != nil {
 			files.SetFull(nil) // Retry the optional source on the next poll.
-		} else if full != nil && restoreAgyFullText(steps, full.Fold().Steps(), rev.Steps()) {
+		} else if full != nil && agytranscript.RestoreFullText(steps, full.Fold().Steps(), rev.Steps()) {
 			rev.SetFull(fullFile)
 		}
 	}

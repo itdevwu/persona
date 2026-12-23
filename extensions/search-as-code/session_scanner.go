@@ -91,6 +91,7 @@ type SessionRecord struct {
 	// (empty: the computer this program runs on).
 	Machine     string `json:"machine,omitempty"`
 	MachineName string `json:"machine_name,omitempty"`
+	WorkspaceID string `json:"workspace_id,omitempty"` // opaque identity for a synced session without a CWD
 }
 
 // SourceStats summarizes the discovered session and file sources.

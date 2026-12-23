@@ -1903,6 +1903,8 @@ type RoutinePage interface {
 func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self string, args json.RawMessage) (string, error) {
 	var a struct {
 		taskInboxDestination
+		ExecutionMachineID *string `json:"execution_machine_id"`
+
 		TodoID       *string         `json:"todo_id"`
 		PageID       *string         `json:"page_id"`
 		FreshEachRun *bool           `json:"fresh_each_run"`
@@ -1936,6 +1938,12 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	}
 	if a.AckAlert != "" || a.AckNote != "" {
 		return s.ackRadarAlert(ctx, self, args)
+	}
+	if a.ExecutionMachineID != nil {
+		if strings.ContainsAny(*a.ExecutionMachineID, "\x00\r\n") {
+			return "", i18n.Err("assistant-models.err_field_invalid")
+		}
+		*a.ExecutionMachineID = strings.TrimSpace(*a.ExecutionMachineID)
 	}
 	if err := a.taskInboxDestination.validate(); err != nil {
 		return "", err
@@ -2008,7 +2016,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 		}
 	}
 	needsOwn := hasTaskModel(a.Launcher, a.Model, a.Effort) || nonEmpty(tier)
-	changesRun := needsOwn || a.Tier != nil || a.Time != "" || a.Weekdays != nil || a.Cron != "" || a.Until != nil ||
+	changesRun := a.ExecutionMachineID != nil || needsOwn || a.Tier != nil || a.Time != "" || a.Weekdays != nil || a.Cron != "" || a.Until != nil ||
 		a.FreshEachRun != nil || a.Push != nil || a.Inbox != nil || a.taskInboxDestination.present() ||
 		a.Report != nil || a.RunIf != nil || a.TodoID != nil || a.PageID != nil || hasDelivery || a.CatchUp != nil
 	title := strings.TrimSpace(a.Title)
@@ -2034,7 +2042,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			}
 		}
 	}
-	if a.ID != "" && (changesRun || a.Enabled != nil || a.Title != "") {
+	if a.ExecutionMachineID == nil && a.ID != "" && (changesRun || a.Enabled != nil || a.Title != "") {
 		// Refuse before model validation or pre-run command approval. Recheck
 		// under the schedule lock in case the owner edits the task meanwhile.
 		if prev, ok := s.TaskView(ctx, a.ID); ok && !s.host.CrossSpaceDenied(ctx, space, prev.Space) {
@@ -2060,7 +2068,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	if a.ID == "" && a.Launcher != nil && *a.Launcher != "" && !launcherName.MatchString(*a.Launcher) {
 		return "", i18n.Err("assistant-schedule.bad_launcher", i18n.Args{"launcher": strconv.Quote(*a.Launcher)})
 	}
-	isPurePause := a.ID != "" && a.Enabled != nil && !*a.Enabled &&
+	isPurePause := a.ExecutionMachineID == nil && a.ID != "" && a.Enabled != nil && !*a.Enabled &&
 		a.Title == "" && a.Tags == nil && a.Prompt == "" && a.Time == "" && a.Weekdays == nil && a.Cron == "" &&
 		a.Report == nil && a.Push == nil && a.Inbox == nil && !a.taskInboxDestination.present() && len(a.Until) == 0 && len(a.RunIf) == 0 &&
 		a.FreshEachRun == nil && a.Launcher == nil && a.Model == nil && a.Effort == nil && a.CatchUp == nil &&
@@ -2069,6 +2077,9 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	approveNotice := a.Push != nil && *a.Push == "every"
 	applyRoutineArgs := func(applyCtx context.Context, base Task, creating bool, applyNow time.Time, mayBeMain func(string) bool) (Task, error) {
 		t := base
+		if a.ExecutionMachineID != nil {
+			t.ExecutionMachineID = *a.ExecutionMachineID
+		}
 		t.markNotOwner(ctx) // who asked, not who approved a card
 		if a.Title != "" {
 			t.Title = title
@@ -2218,12 +2229,29 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			return "", err
 		}
 	}
-	if !hasOld && hasTaskModel(a.Launcher, a.Model, a.Effort) {
+	// Validate the destination and model together, before approval, against the
+	// same model revision we will commit. Never resolve against the old machine.
+	var execution taskExecutionEdit
+	if a.ExecutionMachineID != nil {
+		raw := make(map[string]json.RawMessage)
+		for key, value := range map[string]*string{
+			"execution_machine_id": a.ExecutionMachineID, "launcher": a.Launcher,
+			"model": a.Model, "effort": a.Effort, "tier": tier,
+		} {
+			if value != nil {
+				raw[key], _ = json.Marshal(*value)
+			}
+		}
+		execution, err = s.prepareTaskExecutionEdit(ctx, old, &candidate, raw)
+		if err != nil {
+			return "", err
+		}
+	} else if !hasOld && hasTaskModel(a.Launcher, a.Model, a.Effort) {
 		if err := s.validateDraftTaskModel(ctx, s.TaskMachine(ctx, candidate), a.Launcher, a.Model); err != nil {
 			return "", err
 		}
 	}
-	if nonEmpty(tier) {
+	if a.ExecutionMachineID == nil && nonEmpty(tier) {
 		if _, err := s.ResolveTaskTier(ctx, *tier, s.TaskMachine(ctx, candidate), true); err != nil {
 			return "", err
 		}
@@ -2262,7 +2290,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 				return "", fmt.Errorf("no task %q (list_followups lists them)", a.ID)
 			}
 			prev = sc.Tasks[i]
-			if checkStale && !sameTaskDefinition(prev, old) {
+			if (checkStale || a.ExecutionMachineID != nil) && !sameTaskDefinition(prev, old) {
 				sc.Mu.Unlock()
 				return "", approvalops.ErrStale
 			}
@@ -2326,13 +2354,20 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			tasks[i] = t
 		}
 		var saveErr error
-		if nonEmpty(tier) {
+		if a.ExecutionMachineID != nil || nonEmpty(tier) {
 			sc.Mu.Unlock()
 			var before *Task
 			if i >= 0 {
 				before = &prev
 			}
-			saveErr = s.saveToolTier(applyCtx, before, t)
+			if a.ExecutionMachineID != nil {
+				if execution.record != nil && candidate.StartGrant == nil {
+					t.StartGrant = nil
+				}
+				saveErr = s.commitTaskExecutionEdit(applyCtx, before, t, execution)
+			} else {
+				saveErr = s.saveToolTier(applyCtx, before, t)
+			}
 		} else {
 			saveErr = s.SaveLocked(sc, tasks)
 			sc.Mu.Unlock()
@@ -2343,7 +2378,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 			}
 			return "", saveErr
 		}
-		if !nonEmpty(tier) {
+		if a.ExecutionMachineID == nil && !nonEmpty(tier) {
 			saveErr = s.SetTaskModel(applyCtx, t.ID, a.Launcher, a.Model, a.Effort)
 		}
 		if saveErr != nil {
@@ -2382,6 +2417,9 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 				rule = cronReply(r, loc, time.Now()) // its next runs, to check against what was asked
 			}
 		}
+		if t.ExecutionMachineID != "" {
+			state += ", computer " + t.ExecutionMachineID
+		}
 		return fmt.Sprintf("Saved %s「%s」: %s, %s; %s. The user sees and edits it in the app (Persona › 定时任务).",
 			t.ID, t.Label(), rule, state, pushText(t)) + stopsAt(t, loc), nil
 	}
@@ -2399,9 +2437,11 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 		prevCopy = &c
 		targetTitle = old.Label()
 	}
+	// A schedule request alone does not authorize moving a shell check.
+	movesCheck := candidate.RunIf != nil && candidate.ExecutionMachineID != old.ExecutionMachineID
 	var newRunIf *RoutineCheck
-	if runIf != nil && !unchangedRunIf {
-		newRunIf = runIf
+	if movesCheck || (runIf != nil && !unchangedRunIf) {
+		newRunIf = candidate.RunIf
 	}
 	consentReq := recurringConsentRequest{
 		ToolName:      "schedule_routine",
@@ -2418,7 +2458,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	// One server-side reading of this turn answers both cards below: a change the owner asked for in so many words
 	// (the check user_requested needs to skip the consent card) needs neither, and push "every" then records the
 	// low-distraction notice grant as an approved card would (applyRoutineArgs).
-	ownerAsked := (needsConsent || approveNotice) && s.ownerExplicitlyRequestedRecurring(ctx, consentReq)
+	ownerAsked := !movesCheck && (needsConsent || approveNotice) && s.ownerExplicitlyRequestedRecurring(ctx, consentReq)
 	if approveNotice && !ownerAsked {
 		if allowed, err := s.askBriefingNotice(ctx, machine, self, args, prevCopy); err != nil {
 			return "", err
@@ -2428,7 +2468,7 @@ func (s *Component) ToolScheduleRoutine(ctx context.Context, machine, self strin
 	}
 	if !needsConsent || ownerAsked {
 		if newRunIf != nil {
-			approved, err := s.ApproveRoutineCheck(ctx, machine, self, runIf)
+			approved, err := s.ApproveRoutineCheck(ctx, machine, self, newRunIf)
 			if err != nil {
 				return "", err
 			}

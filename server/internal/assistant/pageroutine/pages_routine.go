@@ -520,10 +520,14 @@ func (c *Component) pageRoutineTaskFor(ctx context.Context, machine, session str
 	if err != nil {
 		return schedule.Task{}, false, sessionauth.PageRoutineUnavailable("identity_read", errors.New("page routine identity is unavailable"))
 	}
+	attested := sessionauth.PageRoutineAttestationOf(ctx)
+	attestedNonPageRoutine := false
 	byID := make(map[string]schedule.Task)
 	for _, t := range tasks {
 		if t.PageID != "" {
 			byID[t.ID] = t
+		} else if attested.Known() && attested.Routine() != "" && t.ID == attested.Routine() {
+			attestedNonPageRoutine = true
 		}
 	}
 	pendingTask := func(pending *sessionauth.PageRoutineStart) (schedule.Task, bool, error) {
@@ -534,7 +538,7 @@ func (c *Component) pageRoutineTaskFor(ctx context.Context, machine, session str
 		return t, true, nil
 	}
 	if pending, bound := c.pendingBound(machine, session); bound {
-		if attested := sessionauth.PageRoutineAttestationOf(ctx); attested.Known() && attested.Routine() != pending.Routine() {
+		if attested.Known() && attested.Routine() != pending.Routine() {
 			return schedule.Task{}, false, sessionauth.PageRoutineUnavailable("attestation_mismatch", errors.New("page routine startup identity is unavailable"))
 		}
 		return pendingTask(pending)
@@ -573,6 +577,10 @@ func (c *Component) pageRoutineTaskFor(ctx context.Context, machine, session str
 			}
 		}
 		// A recorded ordinary or non-page-task conversation must never borrow a pending page start on the same machine.
+		return schedule.Task{}, false, nil
+	}
+	if attestedNonPageRoutine {
+		// Authoritatively identified non-page scheduled routine: never borrow a pending page start or fail with ambiguous_start.
 		return schedule.Task{}, false, nil
 	}
 	pending, found, err := c.resolvePending(ctx, machine, session)

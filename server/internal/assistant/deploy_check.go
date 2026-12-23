@@ -95,6 +95,7 @@ type deployProbe struct {
 	// githubDown: GitHub failed to answer until then (a hub that cannot reach it waits on no timeouts meanwhile).
 	githubDown    time.Time
 	githubFailure error
+	githubSoft    deployverify.GitHubSoft
 
 	// listPaths are where the deployed-commits file is looked for (nil: deployedFiles; tests set their own), files
 	// the ones read (deployed_commits.go).
@@ -191,17 +192,26 @@ func (s *Service) checkPRDeployment(ctx context.Context, pr string, checkMerge b
 		if paused {
 			cacheable = false
 			r.Err = errors.New("GitHub merge verification is paused; retry after the pause")
+		} else if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), s.githubAuthAvailable(ctx)); ok {
+			cacheable = false
+			r.Err = err
 		} else if merged, sha, err := s.forge().PRMerge(ctx, repo, number); err != nil {
 			r.Err = err
-			cacheable = !errors.Is(err, errGitHubUnconfigured)
-		} else if merged {
-			r.Merge = sha
+			cacheable = deployverify.SoftKey(repo, number, err) == ""
+			if !cacheable {
+				s.deploy.githubSoft.Note(deployverify.SoftKey(repo, number, err), err, s.logf)
+			}
 		} else {
-			r.NotMerged = true
+			s.deploy.githubSoft.Clear(deployverify.SoftKeys(repo, number)...)
+			if merged {
+				r.Merge = sha
+			} else {
+				r.NotMerged = true
+			}
 		}
 	} else {
 		r = s.compareGitHub(ctx, repo, number, hub)
-		cacheable = !errors.Is(r.Err, errGitHubUnconfigured)
+		cacheable = deployverify.SoftKey(repo, number, r.Err) == ""
 		if hasList && (r.State == deployUnknown || r.State == deployUnverified) {
 			r.State, r.Err = l.ResolveUncertainDeploy(ctx, s.forge(), repo, r.State, r.Merge, r.Err)
 		}
@@ -230,16 +240,14 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 	if down {
 		return deployResult{State: deployUnknown, Hub: hub, Err: fmt.Errorf("GitHub verification paused until %s; original failure: %v", resume.UTC().Format(time.RFC3339), reason)}
 	}
+	if err, ok := s.deploy.githubSoft.Cooldown(deployverify.SoftKeys(repo, number), s.githubAuthAvailable(ctx)); ok {
+		return deployResult{State: deployUnknown, Hub: hub, Err: err}
+	}
 	r := s.compareGitHubNow(ctx, repo, number, hub)
 	if r.State == deployUnknown && !errors.Is(r.Err, errForgeNotFound) && !errors.Is(r.Err, errForgeUnprocessable) {
-		if errors.Is(r.Err, errGitHubUnconfigured) {
-			// Missing local GitHub authentication is not evidence that GitHub is down; allow immediate recovery once connected.
-			s.logf("deploy verification unavailable: %v; no global pause for unconfigured authentication", r.Err)
-			return r
-		}
-		if githubdiag.IsPermission(r.Err) {
-			// Authorization failures are not evidence that GitHub is down for other PRs.
-			s.logf("deploy verification unavailable: %v; no global pause for permission errors", r.Err)
+		if deployverify.SoftKey(repo, number, r.Err) != "" {
+			// Local authentication and authorization failures are not evidence that GitHub is down for other PRs.
+			s.deploy.githubSoft.Note(deployverify.SoftKey(repo, number, r.Err), r.Err, s.logf)
 			return r
 		}
 		p.mu.Lock()
@@ -252,10 +260,22 @@ func (s *Service) compareGitHub(ctx context.Context, repo string, number int, hu
 	return r
 }
 
+func (s *Service) githubAuthAvailable(ctx context.Context) bool {
+	if s.deploy.forge != nil {
+		if _, ok := s.deploy.forge.(githubForge); !ok {
+			return false
+		}
+	}
+	return s.githubAuthReady(ctx)
+}
+
 func (s *Service) compareGitHubNow(ctx context.Context, repo string, number int, hub string) deployResult {
 	f := s.forge()
 	r := deployResult{Hub: hub}
 	merged, sha, err := f.PRMerge(ctx, repo, number)
+	if err == nil {
+		s.deploy.githubSoft.Clear(deployverify.SoftKeys(repo, number)...)
+	}
 	switch {
 	case err != nil:
 		r.State, r.Err = deployUnknown, fmt.Errorf("the PR: %w", err)

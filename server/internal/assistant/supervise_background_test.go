@@ -943,45 +943,6 @@ func TestBackgroundSupervisorAloneDoesNotRouteAsks(t *testing.T) {
 		}
 	}
 }
-func TestBackgroundSupervisorModelPurpose(t *testing.T) {
-	s, _, _ := modelService(t)
-	ctx := context.Background()
-	p, err := s.models().ModelPurposeDef(ctx, models.PurposeSupervise)
-	requireSupervisionOK(t, err)
-	if p.Parent != "assistant" || p.CategoryID != "assistant" || p.LaunchForm() != "headless" || models.ModelRecordID(p) != models.PurposeSupervise {
-		t.Fatalf("purpose = %+v, record %q", p, models.ModelRecordID(p))
-	}
-	main, err := s.models().ResolveModel(ctx, "assistant")
-	requireSupervisionOK(t, err)
-	if got, err := s.models().ResolveModel(ctx, models.PurposeSupervise); err != nil || got != main {
-		t.Fatalf("with nothing saved it runs %+v, the main chat %+v (%v)", got, main, err)
-	}
-	if got := purposeOf(t, s, models.PurposeSupervise); len(got.Fields) == 0 || got.Effective != purposeOf(t, s, "assistant").Effective {
-		t.Fatalf("the purpose as the apps read it: %+v", got)
-	}
-	if r := modelRequest(s, "PATCH", models.PurposeSupervise, `{"revision":0,"model":"small-model"}`); r.Code != 200 {
-		t.Fatalf("giving it its own model: %d %s", r.Code, r.Body.String())
-	}
-	if got, err := s.models().ResolveModel(ctx, models.PurposeSupervise); err != nil || got.Model != "small-model" || got.Provider != main.Provider {
-		t.Fatalf("its own model: %+v %v", got, err)
-	}
-	if again, _ := s.models().ResolveModel(ctx, "assistant"); again != main {
-		t.Fatalf("the main chat's model moved with it: %+v", again)
-	}
-	var catalog struct{ Purposes []models.ModelPurpose }
-	if r := modelRequest(s, "GET", "", ""); r.Code != 200 || json.Unmarshal(r.Body.Bytes(), &catalog) != nil {
-		t.Fatalf("catalog: %d %s", r.Code, r.Body.String())
-	}
-	listed := slices.DeleteFunc(slices.Clone(catalog.Purposes), func(p models.ModelPurpose) bool { return p.ID != models.PurposeSupervise })
-	if len(listed) != 1 || catalog.Purposes[len(catalog.Purposes)-6].ID != models.PurposeSupervise || catalog.Purposes[len(catalog.Purposes)-5].ID != purposeMeetingRoom {
-		t.Fatalf("the catalog's rows for it: %+v", listed)
-	}
-	own := purposeOf(t, s, models.PurposeSupervise)
-	own.Inheritance = nil // Compare the legacy fields shared by the catalog and detail.
-	if !reflect.DeepEqual(listed[0], own) || own.Description == "" || own.Launch != "headless" {
-		t.Fatalf("listed %+v, by its id %+v", listed[0], own)
-	}
-}
 func TestProviderOfBackgroundSupervisorIsNotDeleted(t *testing.T) {
 	s, f, _ := modelService(t)
 	f.mu.Lock()

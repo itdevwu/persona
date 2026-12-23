@@ -172,6 +172,9 @@ func (a *app) apiSearch(w http.ResponseWriter, r *http.Request) {
 		if err := r.Context().Err(); err != nil {
 			return err
 		}
+		if !st.sameSources(scan) {
+			return context.Canceled
+		}
 		st.recordRun(res, now)
 		return nil
 	})

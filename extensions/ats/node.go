@@ -54,9 +54,10 @@ type nodeWorker struct {
 	modelsProbeTimeout  time.Duration
 	notify              func(event string, params any)
 
-	mu      sync.Mutex
-	repos   []string
-	running map[string]context.CancelFunc
+	mu       sync.Mutex
+	repos    []string
+	running  map[string]context.CancelFunc
+	writable map[string]bool // prepare-time grants, including those from older managers
 }
 
 type probeLauncherParams struct {
@@ -87,10 +88,11 @@ type prepareResult struct {
 }
 
 type acceptParams struct {
-	TaskID         string `json:"task_id"`
-	Attempt        int    `json:"attempt"`
-	Command        string `json:"command"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
+	PermissionProfile string `json:"permission_profile,omitempty"`
+	TaskID            string `json:"task_id"`
+	Attempt           int    `json:"attempt"`
+	Command           string `json:"command"`
+	TimeoutSeconds    int    `json:"timeout_seconds"`
 }
 
 // acceptResult is what the acceptance command left: the evidence of the attempt.
@@ -127,7 +129,10 @@ type releaseResult struct {
 }
 
 func newNodeWorker(data string, repos []string, notify func(string, any)) *nodeWorker {
-	return &nodeWorker{data: data, repos: repos, notify: notify, running: map[string]context.CancelFunc{}}
+	return &nodeWorker{
+		data: data, repos: repos, notify: notify,
+		running: map[string]context.CancelFunc{}, writable: map[string]bool{},
+	}
 }
 
 func (n *nodeWorker) findLauncherSettingsDir() string {
@@ -431,7 +436,7 @@ func additionalToolDirs(path string) []string {
 func cleanEnv() []string {
 	var env []string
 	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "PERSONA_") || strings.HasPrefix(kv, "PATH=") {
+		if strings.HasPrefix(kv, "PERSONA_") || strings.HasPrefix(kv, "JARVIS_") || strings.HasPrefix(kv, "PATH=") {
 			continue
 		}
 		env = append(env, kv)
@@ -441,8 +446,12 @@ func cleanEnv() []string {
 	return append(env, "PATH="+strings.Join(dirs, string(os.PathListSeparator)))
 }
 
-func worktreeDirty(ctx context.Context, dir string) (bool, error) {
-	status, err := git(ctx, dir, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")
+func worktreeDirty(ctx context.Context, dir string, readonly bool) (bool, error) {
+	args := []string{"status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"}
+	if readonly {
+		args = append(args, "--ignored")
+	}
+	status, err := git(ctx, dir, args...)
 	return status != "", err
 }
 
@@ -534,12 +543,18 @@ func (n *nodeWorker) prepare(ctx context.Context, p prepareParams) (prepareResul
 	if _, err := git(ctx, repo, args...); err != nil {
 		return prepareResult{}, err
 	}
+	n.mu.Lock()
+	n.writable[key] = !p.Readonly
+	n.mu.Unlock()
 	return res, nil
 }
 
 // accept starts the acceptance command and returns; the result is written beside the worktrees and sent to the
 // hub program as the event ats.accepted (acceptStatus answers it too, for a hub program that missed the event).
-func (n *nodeWorker) accept(p acceptParams) error {
+func (n *nodeWorker) accept(ctx context.Context, p acceptParams) error {
+	if p.PermissionProfile != "" && p.PermissionProfile != PermissionDefault {
+		return errReadonlyAcceptance
+	}
 	key, err := attemptKey(p.TaskID, p.Attempt)
 	if err != nil {
 		return err
@@ -550,6 +565,19 @@ func (n *nodeWorker) accept(p acceptParams) error {
 	dir := n.worktree(key)
 	if _, err := os.Stat(dir); err != nil {
 		return errors.New("worktree_missing: the attempt has no worktree on this computer")
+	}
+	// Older managers only send permission on prepare. After a node restart,
+	// an explicit grant from the manager is required.
+	n.mu.Lock()
+	writable, known := n.writable[key]
+	n.mu.Unlock()
+	if (known && !writable) || (!known && p.PermissionProfile == "") {
+		return errReadonlyAcceptance
+	}
+	// Also check that the checkout still belongs to the expected branch.
+	ref, err := git(ctx, dir, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || ref != "refs/heads/ats/"+key {
+		return errors.New("acceptance requires the attempt's writable branch")
 	}
 	timeout := time.Duration(p.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
@@ -576,7 +604,7 @@ func (n *nodeWorker) accept(p acceptParams) error {
 		if sha, err := git(gctx, dir, "rev-parse", "HEAD"); err == nil {
 			res.HeadSHA = sha
 		}
-		if dirty, err := worktreeDirty(gctx, dir); err == nil {
+		if dirty, err := worktreeDirty(gctx, dir, false); err == nil {
 			res.Dirty = boolPtr(dirty)
 		} else {
 			res.Error = cmpOr(res.Error, "check worktree: "+err.Error())
@@ -669,13 +697,26 @@ func (n *nodeWorker) release(ctx context.Context, p releaseParams) (releaseResul
 		return releaseResult{}, err
 	}
 	n.mu.Lock()
+	if writable, known := n.writable[key]; known && !writable {
+		p.Readonly = true
+	}
+	if p.Readonly {
+		n.writable[key] = false
+	}
 	if cancel, busy := n.running[key]; busy {
 		cancel()
 	}
 	n.mu.Unlock()
+	// A retained checkout must keep its original restrictions on a later release.
+	forget := func() {
+		n.mu.Lock()
+		delete(n.writable, key)
+		n.mu.Unlock()
+	}
 	_ = os.Remove(n.resultFile(key))
 	path := n.worktree(key)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		forget()
 		return releaseResult{Removed: true}, nil
 	} else if err != nil {
 		return releaseResult{}, fmt.Errorf("check worktree: %w", err)
@@ -689,12 +730,12 @@ func (n *nodeWorker) release(ctx context.Context, p releaseParams) (releaseResul
 	if b, err := git(ctx, path, "symbolic-ref", "--quiet", "--short", "HEAD"); err == nil {
 		res.Branch = b
 	}
-	dirty, err := worktreeDirty(ctx, path)
+	dirty, err := worktreeDirty(ctx, path, p.Readonly)
 	if err != nil {
 		return res, err
 	}
 	res.Dirty = boolPtr(dirty)
-	if p.Readonly && p.BaseSHA != "" && head != p.BaseSHA {
+	if p.Readonly && (dirty || head != p.BaseSHA) {
 		res.Dirty, res.Kept = boolPtr(true), path
 		return res, nil
 	}
@@ -706,7 +747,7 @@ func (n *nodeWorker) release(ctx context.Context, p releaseParams) (releaseResul
 		if sha, err := git(ctx, path, "rev-parse", "HEAD"); err == nil {
 			res.HeadSHA = sha
 		}
-		if dirty, err := worktreeDirty(ctx, path); err != nil || dirty {
+		if dirty, err := worktreeDirty(ctx, path, false); err != nil || dirty {
 			res.Dirty, res.Kept = boolPtr(true), path
 			return res, nil
 		}
@@ -723,8 +764,9 @@ func (n *nodeWorker) release(ctx context.Context, p releaseParams) (releaseResul
 	if _, err := git(ctx, repo, append(remove, path)...); err != nil {
 		return res, err
 	}
+	forget()
 	res.Removed = true
-	if res.Branch != "" {
+	if !p.Readonly && res.Branch != "" {
 		// A branch that never moved carries nothing: drop it.
 		if p.BaseSHA != "" && p.BaseSHA == res.HeadSHA && strings.HasPrefix(res.Branch, "ats/") {
 			if _, err := git(ctx, repo, "branch", "-D", res.Branch); err == nil {
@@ -818,7 +860,7 @@ func (n *nodeWorker) rpc(ctx context.Context, method string, params json.RawMess
 		}
 		return n.probeLauncher(ctx, p)
 	case "prepare":
-		p := prepareParams{Ref: "HEAD"}
+		p := prepareParams{Ref: "HEAD", Readonly: true}
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
@@ -831,7 +873,7 @@ func (n *nodeWorker) rpc(ctx context.Context, method string, params json.RawMess
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, err
 		}
-		if err := n.accept(p); err != nil {
+		if err := n.accept(ctx, p); err != nil {
 			return nil, err
 		}
 		return map[string]any{"started": true}, nil

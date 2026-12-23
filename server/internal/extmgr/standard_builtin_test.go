@@ -367,6 +367,14 @@ func TestStandardBuiltinLifecycle(t *testing.T) {
 		if current == nil || current.Record.Source != source || current.Record.StorageKey() != standardID || current.Record.InstalledAt.UnixMicro() != compiled.Record.InstalledAt.UnixMicro() {
 			t.Fatalf("installation changed: %+v", current)
 		}
+		if current.Record.MemoryOnlyBuiltin() {
+			// The first business storage access is a valid first modification: insert the installation before
+			// the runtime asks for a real row, as an owner settings write would.
+			if err := registry.SetConfig(t.Context(), standardID, json.RawMessage(`{}`), "test"); err != nil {
+				t.Fatal(err)
+			}
+			current = registry.SnapshotExact(standardID)
+		}
 		checkStandardInstallation(t, manager, current)
 		view, err := renderStandard(t, manager, "state", write)
 		if err != nil || view.Title != title || view.State != want || view.Fallback != dataDir {
@@ -398,7 +406,7 @@ func TestStandardBuiltinLifecycle(t *testing.T) {
 			other := storagePostgres(t)
 			replacement.store, replacement.opts.Store = other, other
 			startTestExtensions(t, replacement)
-			checkStandardInstallation(t, replacement, compiled)
+			checkStandardInstallation(t, replacement, replacement.extensions.reg.SnapshotExact(standardID))
 			if view, err := renderStandard(t, replacement, "state", ""); err != nil || view.State != "before" {
 				t.Fatalf("replacement lost committed state: %+v, %v", view, err)
 			}

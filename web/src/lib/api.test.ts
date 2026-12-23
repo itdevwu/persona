@@ -117,7 +117,7 @@ describe("readable hub errors", () => {
     expect(new Headers(fetch.mock.calls[1][1].headers).get("X-Persona-Features")).toBe("agent_message_hold");
     expect(new Headers(fetch.mock.calls[0][1].headers).get("X-Persona-Client-Protocol")).toBe(String(CLIENT_PROTOCOL));
     expect(new Headers(fetch.mock.calls[0][1].headers).get("X-Persona-Min-Hub-Protocol")).toBe(String(MIN_HUB_PROTOCOL));
-    expect(CLIENT_PROTOCOL).toBe(2);
+    expect(CLIENT_PROTOCOL).toBe(3);
     expect(MIN_HUB_PROTOCOL).toBe(1);
   });
 
@@ -127,7 +127,7 @@ describe("readable hub errors", () => {
         code: "app_too_old",
         error: "Hub updated. Reload this page to continue.",
         hub_protocol: 2,
-        min_client_protocol: 3,
+        min_client_protocol: 4,
       }), { status: 409 }))
       .mockImplementation((url: string) => Promise.resolve(new Response(
         String(url).endsWith("/api/v1/auth/tokens") ? JSON.stringify({ current: "dev-1", tokens: [{ id: "dev-1" }] }) : "{}",
@@ -195,7 +195,7 @@ describe("readable hub errors", () => {
     expect(fetcher).toHaveBeenCalledTimes(20);
 
     // Real 409 metadata is preserved and hub_too_old cannot downgrade an active app_too_old latch.
-    expect((refusalErr as ApiError).body).toMatchObject({ min_client_protocol: 3, hub_protocol: 2 });
+    expect((refusalErr as ApiError).body).toMatchObject({ min_client_protocol: 4, hub_protocol: 2 });
     noteClientCompatRefusal("hub_too_old", "older hub");
     expect(isAppTooOld()).toBe(true);
     expect(clientCompatRefusal()?.code).toBe("app_too_old");
@@ -232,7 +232,7 @@ describe("readable hub errors", () => {
           releases.push(() => resolve(new Response(JSON.stringify({
             code: "app_too_old",
             error: "Hub updated.",
-            min_client_protocol: 3,
+            min_client_protocol: 4,
           }), { status: 409 })));
         });
       }

@@ -20,7 +20,7 @@ import (
 
 // Host is what the skill import takes from the rest of the assistant: the platform's base (the user's language, a
 // computer as the hub lists it and a device call), and what it asks of the other parts in its own words
-// (docs/server/architecture.md "The assistant root package"). The root's skillimport_wire.go implements it.
+// (docs/server/architecture.md "The assistant root package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 

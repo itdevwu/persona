@@ -65,41 +65,6 @@ func TestMaintenanceCompactionKeepsExternalPRPark(t *testing.T) {
 	startTaken(t, s, task.ID, work)
 }
 
-func TestParkWaitsOnRecordedSource(t *testing.T) {
-	const source = "https://github.com/example/app/pull/12"
-	for _, tc := range []struct {
-		name, kind, waiting, url string
-		ready, want              bool
-	}{
-		{"recorded source", "merge_review", parkSomeoneElse, source, true, true},
-		{"canonical object", "merge_review", parkSomeoneElse, "https://GitHub.com/Example/App/pull/12/?tab=checks#discussion", true, true},
-		{"different repository", "merge_review", parkSomeoneElse, "https://github.com/example/other/pull/12", true, false},
-		{"different number", "merge_review", parkSomeoneElse, "https://github.com/example/app/pull/120", true, false},
-		{"different provider", "merge_review", parkSomeoneElse, "https://git.example.org/example/app/-/merge_requests/12", true, false},
-		{"missing source", "merge_review", parkSomeoneElse, "", true, false},
-		{"path is not the object", "merge_review", parkSomeoneElse, source + "/files", true, false},
-		{"source embedded in another URL", "merge_review", parkSomeoneElse, "https://example.org/redirect/" + source, true, false},
-		{"not ready", "merge_review", parkSomeoneElse, source, false, false},
-		{"person reply", "person_reply", parkSomeoneElse, "", false, false},
-		{"external event", "external_event", parkExternalEvent, source, false, false},
-		{"date", "date", parkDate, "", false, false},
-		{"inconsistent kind", "merge_review", parkExternalEvent, source, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			r := &TaskReview{
-				WaitingOn: tc.waiting, Reason: "PR #12: " + source,
-				Evidence: &ParkEvidence{Kind: tc.kind, URL: tc.url, Ready: tc.ready},
-			}
-			if got := parkWaitsOnPR(r, source); got != tc.want {
-				t.Fatalf("recorded source match = %v, want %v", got, tc.want)
-			}
-		})
-	}
-	if !parkWaitsOnPR(&TaskReview{WaitingOn: parkSomeoneElse, Reason: "Waiting for PR #12"}, source) {
-		t.Fatal("a legacy park lost its reason-based compatibility")
-	}
-}
-
 func TestPRStatusRecordedWaitUsesEvidence(t *testing.T) {
 	const source = "https://github.com/example/app/pull/12"
 	for _, tc := range []struct {

@@ -169,6 +169,7 @@
   "sidebar_derived_nav_title": "Separate chats and work in the sidebar",
   "sidebar_derived_nav_hint": "Pins Main chat at the top and splits the sidebar into Chats, Dispatched, and Local tabs with derived-work popovers and back links. New Interface Layout Workbench configs use this three-column layout by default while existing layouts stay unchanged until opted in.",
   "sidebar_derived_nav_scope": "This assistant, across your devices.",
+  "sidebar_derived_nav_layout": "Change this sidebar layout in Interface Layout.",
   "sidebar_derived_nav_activation": "Immediately in the sidebar, to-do details, and open conversations.",
   "sidebar_derived_nav_rollback": "Turn it off (or pick Default/Compact in Interface Layout) to return to the classic single-column sidebar. No conversations, to-dos, or sessions are altered.",
   "sidebar_derived_nav_saved": "Saved. Connected browsers update immediately.",

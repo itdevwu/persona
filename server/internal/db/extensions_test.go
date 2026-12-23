@@ -217,6 +217,152 @@ func TestExtensionPlanOriginCASAndPreviousDigestRoundTrip(t *testing.T) {
 	}
 }
 
+func TestExtensionFirstInsertAndSecretsCommitTogether(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const id = "first-secret-insert"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	row := extension.Record{ID: id, Source: extension.SourceBuiltin, Version: "1.0.0",
+		Manifest: json.RawMessage(`{"id":"first-secret-insert"}`), Enabled: true,
+		InstalledAt: now, UpdatedAt: now, NewInstallation: true,
+		PutSecrets: map[string]string{"token": "synthetic-sealed"}}
+	if err := d.PutExtension(ctx, row); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := d.ExtensionSecrets(ctx, id)
+	if err != nil || secrets["token"] != "synthetic-sealed" {
+		t.Fatalf("first insert did not save the secret atomically: %+v, %v", secrets, err)
+	}
+
+	// A failing secret write rolls the installation insert back, leaving no placeholder row.
+	const failed = "first-secret-insert-failed"
+	if _, err := d.pool.Exec(ctx, `CREATE FUNCTION reject_first_secret() RETURNS trigger LANGUAGE plpgsql AS $$
+		BEGIN RAISE EXCEPTION 'synthetic first secret failure'; END $$`); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		c, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = d.pool.Exec(c, `DROP FUNCTION IF EXISTS reject_first_secret() CASCADE`)
+		_, _ = d.pool.Exec(c, `DELETE FROM plugins WHERE id IN ($1,$2)`, id, failed)
+	})
+	if _, err := d.pool.Exec(ctx, `CREATE TRIGGER reject_first_secret BEFORE INSERT ON plugin_secrets
+		FOR EACH ROW WHEN (NEW.plugin = 'first-secret-insert-failed') EXECUTE FUNCTION reject_first_secret()`); err != nil {
+		t.Fatal(err)
+	}
+	bad := row
+	bad.ID, bad.StorageID = failed, ""
+	if err := d.PutExtension(ctx, bad); err == nil {
+		t.Fatal("secret failure was not returned")
+	}
+	var count int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM plugins WHERE id=$1`, failed).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("failed transaction left %d placeholder rows: %v", count, err)
+	}
+}
+
+func TestExtensionNonstandardBuiltinFirstSecretInsertsInstallation(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const id = "voice-like-builtin-secret"
+	reg := newTranslatedSecretRegistry(t, d, id)
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM plugins WHERE id=$1`, id).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("fresh non-standard built-in already has rows: %d, %v", count, err)
+	}
+
+	// voice and other translated built-ins are not standard slots, so they have no memory-only generation.
+	// Their first secret must still insert the installation and the secret in one transaction.
+	if err := reg.SetSecret(ctx, id, "token", "first", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM plugins WHERE id=$1`, id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("first secret did not insert exactly one installation: %d, %v", count, err)
+	}
+	secrets, err := d.ExtensionSecrets(ctx, id)
+	if err != nil || secrets["token"] != "synthetic:first" {
+		t.Fatalf("first secret was not saved with the installation: %+v, %v", secrets, err)
+	}
+	if p := reg.SnapshotExact(id); p == nil || p.Record.InstalledAt.IsZero() || p.Record.UpdatedAt.IsZero() {
+		t.Fatalf("registry did not adopt the inserted generation: %+v", p)
+	}
+
+	if err := reg.SetSecret(ctx, id, "token", "second", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.pool.QueryRow(ctx, `SELECT count(*) FROM plugins WHERE id=$1`, id).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("second secret inserted another installation: %d, %v", count, err)
+	}
+	secrets, err = d.ExtensionSecrets(ctx, id)
+	if err != nil || secrets["token"] != "synthetic:second" {
+		t.Fatalf("second secret did not update the existing row: %+v, %v", secrets, err)
+	}
+}
+
+func newTranslatedSecretRegistry(t *testing.T, d *DB, id string) *extension.Registry {
+	t.Helper()
+	reg := extension.NewRegistry(t.TempDir(), d, planTestSealer{}, 0)
+	manifest := &extension.Manifest{ID: id, Version: "1.0.0",
+		Runtime: &extension.Runtime{Command: extension.Command{Path: "personad"}, Args: []string{id}},
+		Secrets: []extension.SecretSpec{{Name: "token", Title: "Token"}}}
+	if err := reg.AddBuiltinTranslated(manifest, "", true, nil); err != nil {
+		t.Fatal(err)
+	}
+	return reg
+}
+
+func TestExtensionFreshBuiltinShellFirstSecretInsertsInstallation(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const id = "fresh-shell-secret"
+	reg := newTranslatedSecretRegistry(t, d, id)
+	// A restored handoff shell keeps its installation generation but has no revision and no row.
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if err := d.PutExtension(ctx, extension.Record{ID: id, Source: extension.SourceBuiltin, Version: "1.0.0",
+		Manifest: json.RawMessage(`{"id":"fresh-shell-secret"}`), Enabled: true, InstalledAt: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p := reg.SnapshotExact(id); p == nil || p.Record.InstalledAt.IsZero() || !p.Record.UpdatedAt.IsZero() {
+		t.Fatalf("not a fresh built-in shell: %+v", p)
+	}
+	if _, err := d.pool.Exec(ctx, `DELETE FROM plugins WHERE id=$1`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.SetSecret(ctx, id, "token", "first", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	secrets, err := d.ExtensionSecrets(ctx, id)
+	if err != nil || secrets["token"] != "synthetic:first" {
+		t.Fatalf("shell first secret was not saved: %+v, %v", secrets, err)
+	}
+}
+
+func TestExtensionKeepOffFirstSecretKeepsPersistedSwitch(t *testing.T) {
+	d, ctx := open(t), t.Context()
+	const id = "keepoff-secret"
+	reg := newTranslatedSecretRegistry(t, d, id)
+	reg.KeepOff(id, errors.New("temporary hub choice"))
+	if err := reg.Load(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if p := reg.SnapshotExact(id); p == nil || p.Record.Enabled {
+		t.Fatalf("KeepOff did not hold the built-in off: %+v", p)
+	}
+	if err := reg.SetSecret(ctx, id, "token", "first", "owner"); err != nil {
+		t.Fatal(err)
+	}
+	var enabled bool
+	if err := d.pool.QueryRow(ctx, `SELECT enabled FROM plugins WHERE id=$1`, id).Scan(&enabled); err != nil {
+		t.Fatal(err)
+	}
+	if !enabled {
+		t.Fatal("first secret persisted the temporary KeepOff state instead of the built-in's own switch")
+	}
+}
+
 func TestExtensionConfigDeleteSecretsTransaction(t *testing.T) {
 	d, ctx := open(t), t.Context()
 	const id = "entry-list-transaction"

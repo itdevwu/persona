@@ -1,6 +1,6 @@
 import { UI_PLACEMENTS_FEATURE } from "./early-contract";
 import type { UIPlacementFormFactor } from "./ui-placements-projection";
-import type { UIPlacementOwnerRef, UIPlacementVisibility } from "./ui-placements-wire";
+import type { UIPlacementOwnerRef, UIPlacementTimelineBucket, UIPlacementVisibility } from "./ui-placements-wire";
 
 function placementOwner(kind: UIPlacementOwnerRef["kind"], value: unknown): UIPlacementOwnerRef | undefined {
   const o = value as UIPlacementOwnerRef | undefined;
@@ -12,18 +12,39 @@ export const privatePlacementOwner = (value: unknown) => placementOwner("assista
 
 const ENTRY_PRESENTATION = "ui_placements_entry_presentation_v1";
 const COMPOSER_SLOTS = "ui_placements_composer_slots_v1";
+const TIMELINE = "ui_placements_timeline_v1";
 
 export function publicPlacementSource(hello: Record<string, unknown>) {
   const features = Array.isArray(hello.features) ? hello.features : [];
   const readable = features.includes(UI_PLACEMENTS_FEATURE);
+  const view = readable && features.includes(ENTRY_PRESENTATION)
+    ? `?view=${ENTRY_PRESENTATION}${features.includes(COMPOSER_SLOTS) ? "&composer_slots=1" : ""}`
+    : "";
   return {
     owner: publicPlacementOwner(hello.ui_placements_owner),
     // A current Hub still names the owner while its Manager is disconnected or rolled back.
     readable,
-    view: readable && features.includes(ENTRY_PRESENTATION)
-      ? `?view=${ENTRY_PRESENTATION}${features.includes(COMPOSER_SLOTS) ? "&composer_slots=1" : ""}`
-      : "",
+    view: view + (readable && features.includes(TIMELINE) ? `${view ? "&" : "?"}timeline=1` : ""),
   };
+}
+
+/** Exact scope lookup. Effective buckets are already resolved by the core; Web never re-applies inheritance. */
+export function effectiveTimelineForScope(
+  effective: readonly UIPlacementTimelineBucket[] | undefined,
+  scope: string,
+): UIPlacementTimelineBucket | undefined {
+  return Array.isArray(effective) ? effective.find((bucket) => bucket?.scope === scope) : undefined;
+}
+
+export function effectiveTimelineForFormFactor(
+  effective: readonly UIPlacementTimelineBucket[] | undefined,
+  formFactor: UIPlacementFormFactor,
+): UIPlacementTimelineBucket | undefined {
+  for (const scope of [`web:${formFactor}`, formFactor, "global"]) {
+    const bucket = effectiveTimelineForScope(effective, scope);
+    if (bucket) return bucket;
+  }
+  return undefined;
 }
 
 /** The conversation header's shipped Web layout is available before any Hub data. */

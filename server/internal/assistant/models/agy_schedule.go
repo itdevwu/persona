@@ -27,45 +27,14 @@ func (c *Component) AgyProfiles(ctx context.Context, machine string) assistantwi
 	return assistantwire.AgyProfiles{}
 }
 
-func (c *Component) LimitFallbackOrder(ctx context.Context, current ConversationExecution, configured []string, isQuota, auto bool, limit int, launchers func(context.Context) ([]proto.Launcher, error)) []string {
-	stored := c.StoredLaunchers(ctx)
-	managed := managedLaunchersOf(stored)
-	configured = fallback.ExpandLimitSuffix(managed, current.Launcher, configured)
+// LimitFallbackOrder expands only named backups. A configured cross-account pool
+// may supply another account for the same model, never an unrelated launcher.
+func (c *Component) LimitFallbackOrder(ctx context.Context, current ConversationExecution, configured []string, isQuota bool) []string {
+	configured = fallback.ExpandLimitSuffix(managedLaunchersOf(c.StoredLaunchers(ctx)), current.Launcher, configured)
 	if proto.IsAgyAccountLauncher(current.Launcher) {
-		profiles := c.AgyProfiles(ctx, current.Machine)
-		if profiles.PoolMode == "" || !auto || current.Launcher != "agy" || slices.ContainsFunc(profiles.Profiles, func(profile assistantwire.AgyProfileView) bool {
-			return profile.ID != "" || strings.HasPrefix(profile.Launcher, "agy@")
-		}) {
-			return c.agyLimitFallbackOrder(ctx, current, profiles, configured, isQuota)
-		}
+		return c.agyLimitFallbackOrder(ctx, current, c.AgyProfiles(ctx, current.Machine), configured, isQuota)
 	}
-	if !auto {
-		return configured
-	}
-	available, _ := launchers(ctx)
-	available = slices.DeleteFunc(slices.Clone(available), func(launcher proto.Launcher) bool {
-		return strings.HasPrefix(launcher.Name, "agy@")
-	})
-	autoOrder := fallback.LimitFallbackOrder(available, current.Launcher, limit)
-	chainSuffix, chainEarlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
-	if len(chainSuffix) == 0 && len(chainEarlier) == 0 {
-		return autoOrder
-	}
-	var out []string
-	for _, ln := range chainSuffix {
-		if slices.ContainsFunc(available, func(l proto.Launcher) bool { return l.Name == ln }) && !slices.Contains(out, ln) {
-			out = append(out, ln)
-		}
-	}
-	for _, ln := range autoOrder {
-		if !slices.Contains(chainEarlier, ln) && !slices.Contains(out, ln) {
-			out = append(out, ln)
-		}
-	}
-	if limit > 0 && len(out) > limit {
-		out = out[:limit]
-	}
-	return out
+	return configured
 }
 
 func (c *Component) agyLimitFallbackOrder(ctx context.Context, current ConversationExecution, profiles assistantwire.AgyProfiles, configured []string, isQuota bool) []string {
@@ -114,7 +83,7 @@ func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, targ
 	}
 	settings := c.host.Settings(ctx)
 	rawConfigured := CleanLimitFallbacks(settings.limitFallbacks)
-	if !settings.automaticLimitFallbacks && len(rawConfigured) == 0 {
+	if len(rawConfigured) == 0 {
 		if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
 			return false, true
 		}
@@ -123,10 +92,6 @@ func (c *Component) LimitFallbackStillAllowed(ctx context.Context, current, targ
 	managed := managedLaunchersOf(stored)
 	configured := fallback.ExpandLimitSuffix(managed, current.Launcher, rawConfigured)
 	if !proto.IsAgyAccountLauncher(current.Launcher) || !proto.IsAgyAccountLauncher(target.Launcher) {
-		if settings.automaticLimitFallbacks {
-			_, earlier := c.activeFallbackSplit(ctx, stored, managed, current.Launcher)
-			return !slices.Contains(earlier, target.Launcher), true
-		}
 		if target.Launcher == current.Launcher {
 			return fallback.AllowsSameLauncherTarget(managed, current.Launcher, current.Model, target.Model, rawConfigured), true
 		}
@@ -153,21 +118,6 @@ func (c *Component) FallbackHasLauncher(ctx context.Context, name string, ls []p
 		}
 	}
 	return false
-}
-
-func (c *Component) activeFallbackSplit(ctx context.Context, stored []StoredLauncher, managed []proto.ManagedLauncher, currentLauncher string) (suffix, earlier []string) {
-	if !slices.ContainsFunc(stored, func(l StoredLauncher) bool { return l.Kind == proto.KindFallback }) {
-		return nil, nil
-	}
-	var names []string
-	for _, pid := range []string{PurposeMain, "assistant"} {
-		if b, err := c.ResolveModel(ctx, pid); err == nil {
-			if name, ok := strings.CutPrefix(b.Provider, "launcher."); ok {
-				names = append(names, name)
-			}
-		}
-	}
-	return fallback.ChainSplitAll(managed, names, currentLauncher)
 }
 
 // agyLowWaterUsed is the used share, in percent, at which an Antigravity account counts as running low: 10% or less

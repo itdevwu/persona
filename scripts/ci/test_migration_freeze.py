@@ -54,6 +54,57 @@ class NormalizeTests(unittest.TestCase):
         changed = "DO $$ BEGIN INSERT INTO t VALUES ('a  b'); END $$;"
         self.assertNotEqual(migration_freeze.normalize_sql(spaced), migration_freeze.normalize_sql(changed))
 
+    def test_dollar_strings_keep_whitespace_comment_markers_and_other_tags(self):
+        for before, after in (
+            ("SELECT $$a b$$;", "SELECT $$ab$$;"),
+            ("SELECT $tag_2$a  b$tag_2$;", "SELECT $tag_2$a b$tag_2$;"),
+            ("SELECT $Q$-- old$Q$;", "SELECT $Q$-- new$Q$;"),
+            ("SELECT $$/* a */$$;", "SELECT $$/* b */$$;"),
+            ("SELECT $q$it's $$ -- one$q$;", "SELECT $q$it's $$ -- two$q$;"),
+            ("DO $body$ BEGIN PERFORM $$a b$$; END $body$;",
+             "DO $body$ BEGIN PERFORM $$ab$$; END $body$;"),
+            ("SELECT $$a\r\nb$$;", "SELECT $$a\nb$$;"),
+        ):
+            with self.subTest(before=before):
+                self.assertEqual([(HUB, "edited")], migration_freeze.frozen_changes({HUB: before}, {HUB: after}))
+
+    def test_normalization_preserves_token_boundaries(self):
+        for before, after in (
+            ("SELECT a b FROM t;", "SELECT ab FROM t;"),
+            ("SELECT a/* alias */b FROM t;", "SELECT ab FROM t;"),
+            ("SELECT 1 AS n;", "SELECT 1 ASn;"),
+            ("SELECT 'a'\n'b';", "SELECT 'a''b';"),
+            ("SELECT E'a';", "SELECT E 'a';"),
+            ("SELECT 1.2;", "SELECT 1 .2;"),
+            ("SELECT a - -b FROM t;", "SELECT a--b FROM t;"),
+            ("SELECT a @> b FROM t;", "SELECT a @ > b FROM t;"),
+        ):
+            with self.subTest(before=before):
+                self.assertNotEqual(migration_freeze.normalize_sql(before), migration_freeze.normalize_sql(after))
+
+    def test_trivia_outside_tokens_including_dollar_identifiers_is_ignored(self):
+        self.assertEqual(
+            migration_freeze.normalize_sql("SELECT foo$tag$, $$it's -- text$$, $1::text FROM t;"),
+            migration_freeze.normalize_sql("SELECT/*note*/foo$tag$ ,$$it's -- text$$, $1 :: text\nFROM t ; -- end"),
+        )
+
+    def test_routine_body_formatting_is_ignored_but_nested_literals_are_frozen(self):
+        for template, body in (
+            ("CREATE FUNCTION f() RETURNS text AS $fn$%s$fn$ LANGUAGE plpgsql;", "BEGIN RETURN $$a b$$; END;"),
+            ('CREATE FUNCTION f() RETURNS text LANGUAGE "plpgsql" AS $fn$%s$fn$;', "BEGIN RETURN $$a b$$; END;"),
+            ("CREATE OR REPLACE PROCEDURE f() LANGUAGE sql AS $fn$%s$fn$;", "SELECT $$a b$$;"),
+        ):
+            with self.subTest(template=template):
+                before = template % body
+                reformatted = template % ("\n  /* note */ " + body + "\n")
+                changed = template % body.replace("a b", "ab")
+                self.assertEqual(migration_freeze.normalize_sql(before), migration_freeze.normalize_sql(reformatted))
+                self.assertNotEqual(migration_freeze.normalize_sql(before), migration_freeze.normalize_sql(changed))
+
+    def test_spacing_before_a_unary_sign_is_formatting(self):
+        self.assertEqual(migration_freeze.normalize_sql("SELECT a FROM t WHERE a=-1;"),
+                         migration_freeze.normalize_sql("SELECT a FROM t WHERE a = -1;"))
+
     def test_commenting_out_the_statement_is_an_edit(self):
         self.assertNotEqual(
             migration_freeze.normalize_sql(ORIGINAL),

@@ -1005,4 +1005,43 @@ describe("server-protected grouped adoption undo (#35732)", () => {
     }));
     await vi.waitFor(() => expect(revision()).toBe("r-slots"));
   });
+
+  it("appends timeline=1 to public GET and PATCH without an entry view and retains effective_timeline", async () => {
+    const socket = open();
+    socket.push({
+      type: "hello", features: [UI_PLACEMENTS_FEATURE, "ui_placements_timeline_v1"], ui_placements_owner: owner,
+    });
+    expect(reads).toHaveLength(1);
+    expect(reads[0].url).toBe(`${path}?timeline=1`);
+    const effective_timeline = [{
+      scope: "web:regular",
+      entries: [{ class_id: "patrol_followup", position: "inside" }],
+      initial_disclosure: "collapsed", grouping: "same_class", style: "compact",
+    }];
+    reads[0].finish(Response.json({ ...state("r-timeline"), effective_timeline }));
+    await vi.waitFor(() => expect(revision()).toBe("r-timeline"));
+    const base = publicPlacementsSnapshot()!;
+    expect(base.effective).toBeUndefined();
+    expect(base.effective_timeline).toEqual(effective_timeline);
+
+    const saved = edit(base);
+    expect(writes).toHaveLength(1);
+    expect(writes[0].url).toBe(`${path}?timeline=1`);
+    writes[0].finish(response("r-timeline-saved"));
+    expect(await saved).toEqual({ status: "saved", revision: "r-timeline-saved" });
+  });
+
+  it("keeps timeline=1 behind view/composer and omits it for an old Hub", async () => {
+    const socket = open();
+    socket.push({ type: "hello", features: ["ui_placements_timeline_v1"], ui_placements_owner: owner });
+    expect(reads).toHaveLength(0);
+    socket.push({
+      type: "hello",
+      features: [UI_PLACEMENTS_FEATURE, "ui_placements_entry_presentation_v1", "ui_placements_composer_slots_v1", "ui_placements_timeline_v1"],
+      ui_placements_owner: owner,
+    });
+    expect(reads[0].url).toBe(`${path}?view=ui_placements_entry_presentation_v1&composer_slots=1&timeline=1`);
+    reads[0].finish(Response.json({ ...state("r-combined"), effective: [] }));
+    await vi.waitFor(() => expect(revision()).toBe("r-combined"));
+  });
 });

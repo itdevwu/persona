@@ -872,6 +872,7 @@ nonisolated struct CoreTaskSummaryWire: Decodable, Sendable {
     var priority: String?
     var quiet: Bool?
     var askPending: Bool?
+    var idle: CoreTaskIdle?
     var rolePipeline: RolePipelineSummary?
     var wait: CoreTaskWait?
     var effectiveDirectionID: String?
@@ -882,7 +883,7 @@ nonisolated struct CoreTaskSummaryWire: Decodable, Sendable {
         case updatedAt = "updated_at", createdAt = "created_at", doneAt = "done_at"
         case cancelledAt = "cancelled_at", dueAt = "due_at", rolePipeline = "role_pipeline"
         case effectiveDirectionID = "effective_direction_id", effectiveDirectionName = "effective_direction_name"
-        case askPending = "ask_pending"
+        case askPending = "ask_pending", idle
     }
 
     init(from decoder: Decoder) throws {
@@ -900,6 +901,7 @@ nonisolated struct CoreTaskSummaryWire: Decodable, Sendable {
         priority = try? c.decodeIfPresent(String.self, forKey: .priority)
         quiet = try? c.decodeIfPresent(Bool.self, forKey: .quiet)
         askPending = try? c.decodeIfPresent(Bool.self, forKey: .askPending)
+        idle = try? c.decodeIfPresent(CoreTaskIdle.self, forKey: .idle)
         rolePipeline = try? c.decodeIfPresent(RolePipelineSummary.self, forKey: .rolePipeline)
         wait = try? c.decodeIfPresent(CoreTaskWait.self, forKey: .wait)
         effectiveDirectionID = try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)
@@ -1078,6 +1080,7 @@ extension CoreTaskSummaryWire {
         item.itemType = .task
         item.corePhase = phase
         item.askPending = askPending
+        item.coreIdle = idle
         return item
     }
 }
@@ -1320,6 +1323,9 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
     var corePhase: String?
     /// Whether a Core Task currently has an open ask awaiting the owner (`ask_pending`).
     var askPending: Bool?
+    /// Why an idle Core task is idle. The server omits it both for Someday and for older managers, so its presence is
+    /// positive evidence that a cached legacy Someday mark is stale; absence alone never clears that mark.
+    var coreIdle: CoreTaskIdle?
     /// True only on the narrow row built from a Core `TaskWritten` receipt, so a write folds its authoritative scalars
     /// onto the loaded row instead of replacing its rich fields. Never encoded into caches.
     var coreWriteReceipt = false
@@ -1333,7 +1339,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         case audience, brief
         case decisionReview = "decision_review", itemType = "item_type", goalReview = "goal_review"
         case rolePipeline = "role_pipeline", directionID = "direction_id", effectiveDirectionID = "effective_direction_id"
-        case corePhase = "phase", askPending = "ask_pending"
+        case corePhase = "phase", askPending = "ask_pending", coreIdle = "idle"
         case doneAt = "done_at", createdAt = "created_at", updatedAt = "updated_at", reopenedAt = "reopened_at", seenAt = "seen_at", planID = "plan_id", startError = "start_error",
              doneBy = "done_by", doneReason = "done_reason", cancelledAt = "cancelled_at", cancelledReason = "cancelled_reason", prURL = "pr_url", dueAt = "due_at", dueDate = "due_date",
              prStatus = "pr_status", otherPRs = "other_prs", remindAt = "remind_at", remindedAt = "reminded_at", partOf = "part_of", restoredAt = "restored_at",
@@ -1482,6 +1488,7 @@ nonisolated struct TodoItem: Codable, Hashable, Identifiable, Sendable {
         effectiveDirectionID = ((try? c.decodeIfPresent(String.self, forKey: .effectiveDirectionID)) ?? nil).flatMap { $0.isEmpty ? nil : $0 }
         corePhase = (try? c.decodeIfPresent(String.self, forKey: .corePhase)) ?? nil
         askPending = (try? c.decodeIfPresent(Bool.self, forKey: .askPending)) ?? nil
+        coreIdle = (try? c.decodeIfPresent(CoreTaskIdle.self, forKey: .coreIdle)) ?? nil
     }
 
     /// An ended task cannot keep an old decision card alive.

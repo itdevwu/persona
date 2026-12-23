@@ -31,10 +31,7 @@ struct InboxStoreCacheTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let items = [try item("legacy", at: 100)]
         StateCache.save("inbox-items", items, in: folder)
-        for _ in 0..<100 {
-            if StateCache.load("inbox-items", as: [InboxItem].self, in: folder) != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await CacheWrites.drain()
         #expect(StateCache.load("inbox-items", as: [InboxItem].self, in: folder) == items)
         let restored = InboxStore.loadSaved(in: folder)
         #expect(restored.items == items)

@@ -46,6 +46,8 @@ export interface LeaderInfo {
  *  tasks await owner verification (`user_check`, shown calmly apart from red Needs you). */
 export interface LeaderCounts {
   running: boolean;
+  /** At least one dispatched subtask under this conversation is starting its agent before it enters working. */
+  starting?: boolean;
   needs_you: number;
   user_check?: number;
 }
@@ -118,15 +120,18 @@ export function directionHint(c: Pick<LeaderCounts, "needs_you" | "user_check"> 
 /** Every leader's together (the folded section's tally): running when any runs, Needs you and user_check added up. */
 export function totalCounts(counts: ReadonlyMap<string, LeaderCounts>, ids: readonly string[]): LeaderCounts {
   const out: LeaderCounts = { running: false, needs_you: 0 };
+  let starting = false;
   let userCheck = 0;
   for (const id of ids) {
     const c = counts.get(id);
     if (c) {
       out.running ||= c.running;
+      starting ||= Boolean(c.starting);
       out.needs_you += c.needs_you;
       userCheck += c.user_check ?? 0;
     }
   }
+  if (starting) out.starting = true;
   if (userCheck > 0) out.user_check = userCheck;
   return out;
 }

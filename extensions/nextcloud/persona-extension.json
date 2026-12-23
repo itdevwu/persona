@@ -40,5 +40,5 @@
     "description": "在个人安全设置创建的应用密码，不是普通账号密码；仅作为 Basic Auth 发往配置的实例",
     "required": true
   }],
-  "permissions": {"network": []}
+  "permissions": {"network": ["config:instance_url"]}
 }

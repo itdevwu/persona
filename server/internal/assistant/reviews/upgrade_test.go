@@ -169,7 +169,14 @@ func TestWeeklyUpgradeChoices(test *testing.T) {
 				test.Fatalf("legacy scheduler still enabled: %+v", saved)
 			}
 			second := installedWeekly(test, database, choice.enabled)
-			if !first.InstalledAt.Equal(second.InstalledAt) || !first.UpdatedAt.Equal(second.UpdatedAt) {
+			if choice.name == "fresh" {
+				// A pure new database has no row and no storage; each process gets a fresh in-memory generation.
+				rows, err := database.Extensions(test.Context())
+				checkWeekly(test, err)
+				if len(rows) != 0 || !first.MemoryOnlyBuiltin() || !second.MemoryOnlyBuiltin() {
+					test.Fatalf("fresh install persisted an empty migration: %d rows, %+v / %+v", len(rows), first, second)
+				}
+			} else if !first.InstalledAt.Equal(second.InstalledAt) || !first.UpdatedAt.Equal(second.UpdatedAt) {
 				test.Fatal("repeat import changed the installation")
 			}
 		})
@@ -498,7 +505,7 @@ func TestWeeklyUpgradeAtomicRetry(test *testing.T) {
 	putLegacy(test, database, key, json.RawMessage(`{"id":"2026-W43","state":"ready","meeting":{"state":"booked","todo_id":"`+todo.ID+`"}}`))
 	registry := weeklyRegistry(test, database)
 	bootstrap := registry.Bootstraps[WeeklyID]
-	registry.Bootstraps[WeeklyID] = func(ctx context.Context, store extension.Store, row extension.Record, _ func() error) error {
+	registry.Bootstraps[WeeklyID] = func(ctx context.Context, store extension.Store, row extension.Record, _ func() error) (bool, bool, error) {
 		return bootstrap(ctx, store, row, func() error { return errors.New("activation refused") })
 	}
 	if err := registry.Load(ctx); err != nil {

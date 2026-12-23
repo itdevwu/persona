@@ -40,7 +40,7 @@ export function OverviewArrange({ items, card, section, guided = false, toggleEx
       guided={guided}
       toggleExpanded={toggleExpanded}
       selected={selected.length}
-      order={guided ? selected.map((item) => "section" in item ? TITLE[item.section]() : item.card.title).join(" → ") : ""}
+      order={selected.map((item) => "section" in item ? TITLE[item.section]() : item.card.title).join(" → ")}
       total={items.length}
       hasCards={items.some((item) => "card" in item)}
       onDone={() => onDone?.()}
@@ -53,7 +53,7 @@ const PURPOSE: Record<SectionId, () => string> = {
   knowledge: () => t("extensions-overviewarrange.notes"),
   persona: () => t("extensions-overviewarrange.routines"),
   tokens: () => t("extensions-overviewarrange.usage"),
-  computers: () => t("extensions-overviewarrange.devices"),
+  computers: () => t("extensions-overviewarrange.computers"),
 };
 
 function SetupGuide({ order, hasCards, guided, toggleExpanded }: { order: string; hasCards: boolean; guided: boolean; toggleExpanded: () => void }) {

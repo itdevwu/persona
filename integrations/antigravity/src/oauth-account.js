@@ -5,9 +5,10 @@ const stampTag = stamp => createHash("sha256").update(String(stamp)).digest("hex
 
 export function createOAuthAccount({ read, workers, stopped, checkMs, graceMs, guardMs, replace, changed, log }) {
   const retired = new Map();
-  let flight, checkedAt = 0;
+  let flight, checkedAt = 0, readOrder = 0, confirmedOrder = 0;
   const account = {
-    recovery: new NativeOAuthRecovery(),
+    signIn: { stamp: undefined, recovery: new NativeOAuthRecovery() },
+    get recovery() { return account.signIn.recovery; },
     staleThrough: 0,
     staleCause: "",
     troubleAt: -Infinity,
@@ -15,10 +16,22 @@ export function createOAuthAccount({ read, workers, stopped, checkMs, graceMs, g
       try { return await read(); } catch { return null; }
     },
     noteProcess(acp) {
-      const credential = acp.credential = { sequence: acp.sequence, stamp: undefined };
-      void account.readStamp().then(stamp => {
-        if (stamp != null && !stopped() && acp.proc && acp.credential === credential &&
-            acp.sequence === credential.sequence && credential.stamp === undefined) credential.stamp = stamp;
+      const credential = acp.credential = {
+        sequence: acp.sequence, stamp: undefined,
+        get current() {
+          return !this.stale && this.stamp != null && this.stamp === account.signIn.stamp &&
+            acp.authRecovery === account.recovery;
+        },
+      };
+      const order = ++readOrder;
+      credential.ready = account.readStamp().then(stamp => {
+        if (stamp == null || stopped() || !acp.proc || acp.credential !== credential ||
+            acp.sequence !== credential.sequence || credential.stale) return;
+        credential.stamp = stamp;
+        if ((order < confirmedOrder && stamp !== account.signIn.stamp) ||
+            (retired.has(stamp) && hasOtherStamp(stamp))) return;
+        if (confirm(stamp, order)) changed({ stamp, resetUsage: true });
+        acp.authRecovery = account.recovery;
       });
     },
     prune(now = Date.now()) {
@@ -31,20 +44,20 @@ export function createOAuthAccount({ read, workers, stopped, checkMs, graceMs, g
         if (now - entry.drainedAt >= guardMs && (!entry.reverted || !hasOtherStamp(stamp))) retired.delete(stamp);
       }
     },
-    check(force, usageStamp) {
+    check(force) {
       if (flight) return flight;
       const startedAt = Date.now();
-      if (stopped() || !force && (checkMs <= 0 || startedAt - checkedAt < checkMs) ||
-          !usageStamp() && !workers().some(acp => acp.proc && acp.credential)) return;
+      if (stopped() || !force && (checkMs <= 0 || startedAt - checkedAt < checkMs ||
+          !workers().some(acp => acp.proc && acp.credential))) return;
       checkedAt = startedAt;
+      const order = ++readOrder;
       flight = account.readStamp().then(stamp => {
-        if (stamp == null || stopped()) return;
+        if (stamp == null || stopped() || (order < confirmedOrder && stamp !== account.signIn.stamp)) return;
         const now = Date.now();
         account.prune(now);
         const previous = retired.get(stamp);
         if (previous && (previous.procs.size || previous.reverted || now - previous.drainedAt < guardMs)) {
-          const cached = usageStamp();
-          if (!previous.reverted || cached && cached !== stamp && !hasOtherStamp(stamp)) changed({ resetUsage: true });
+          if (!previous.reverted) changed({ resetUsage: true });
           previous.reverted = true;
           if (!previous.warned) {
             previous.warned = true;
@@ -53,7 +66,9 @@ export function createOAuthAccount({ read, workers, stopped, checkMs, graceMs, g
           for (const { acp, sequence } of previous.procs) {
             if (acp.proc && acp.sequence === sequence && !acp.recycling) replace(acp);
           }
-          return;
+          if (hasOtherStamp(stamp)) return;
+          if (confirm(stamp, order)) changed({ stamp, resetUsage: true });
+          return account.signIn;
         }
         for (const [oldStamp, entry] of retired) {
           if (oldStamp === stamp) continue;
@@ -73,13 +88,25 @@ export function createOAuthAccount({ read, workers, stopped, checkMs, graceMs, g
           count++;
           shared ||= !acp.isAsst;
         }
-        const cached = usageStamp();
-        changed({ count, shared, stamp, resetUsage: count > 0 || cached && cached !== stamp, now });
-        if (count) account.recovery.resume("sign-in-stamp");
+        const switched = confirm(stamp, order);
+        changed({ count, shared, stamp, resetUsage: switched, now });
+        return account.signIn;
       }).finally(() => { flight = undefined; });
       return flight;
     },
   };
+
+  function confirm(stamp, order) {
+    confirmedOrder = Math.max(order, confirmedOrder);
+    if (account.signIn.stamp === stamp) return false;
+    const switched = account.signIn.stamp != null;
+    // Retired workers and authentication attempts keep their own recovery object.
+    account.signIn = { stamp, recovery: switched ? new NativeOAuthRecovery() : account.recovery };
+    for (const acp of workers()) {
+      if (acp.proc && !acp.credential?.stale && acp.credential?.stamp === stamp) acp.authRecovery = account.recovery;
+    }
+    return switched;
+  }
 
   function hasOtherStamp(stamp) {
     return workers().some(acp => {

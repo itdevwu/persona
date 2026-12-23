@@ -108,8 +108,17 @@ func runError(m *Machine, err error, stderr string) error {
 // shellCommand runs /bin/sh with localArgs on this machine, or remote (the command line the
 // remote login shell runs) over OpenSSH with BatchMode=yes.
 func shellCommand(ctx context.Context, m *Machine, remote string, localArgs ...string) (*exec.Cmd, error) {
+	command := func(name string, args ...string) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, name, args...)
+		cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool {
+			key, _, _ := strings.Cut(kv, "=")
+			key = strings.ToUpper(key)
+			return strings.HasPrefix(key, "PERSONA_") || strings.HasPrefix(key, "JARVIS_")
+		})
+		return cmd
+	}
 	if m == nil || m.IsLocal || isLocalConnection(m.Host, m.Port) {
-		return exec.CommandContext(ctx, "/bin/sh", localArgs...), nil
+		return command("/bin/sh", localArgs...), nil
 	}
 	if !IsConcreteHost(m.Host) {
 		return nil, fmt.Errorf("非法 SSH 主机名：%q", m.Host)
@@ -131,7 +140,7 @@ func shellCommand(ctx context.Context, m *Machine, remote string, localArgs ...s
 		target = m.User + "@" + target
 	}
 	args = append(args, "--", target, remote)
-	return exec.CommandContext(ctx, resolveSSHBinary(), args...), nil
+	return command(resolveSSHBinary(), args...), nil
 }
 
 func resolveSSHBinary() string {
@@ -159,6 +168,22 @@ func lastNonEmptyLine(s string) string {
 	}
 	return ""
 }
+
+// Resolve the directory on the machine doing the work. Keep it as the working
+// directory so a later rename or symlink swap cannot redirect child operations.
+const cacheDirectoryScript = `enter_cache() {
+  case "$1" in "$HOME"/*) ;; *) return 1 ;; esac
+  [ -n "$HOME" ] && [ "$HOME" != / ] && cd -P "$HOME" || return 1
+  case "$PWD/" in
+    //|/etc/*|/private/etc/*|/proc/*|/sys/*|/dev/*|/boot/*|/usr/*|/bin/*|/sbin/*|/lib/*|/lib64/*|/System/*) return 1 ;;
+    */.ssh/*|*/.gnupg/*|*/.aws/*|*/.persona/*|*/.config/gh/*|*/Library/Keychains/*|*/.disklessly/bin/*|*/.disklessly/keys/*) return 1 ;;
+  esac
+  expected="$PWD/${1#"$HOME"/}"
+  cd -P "$1" && [ "$PWD" = "$expected" ] || return 1
+  cache_id=$(stat -c '%u:%d:%i' . 2>/dev/null || stat -f '%u:%d:%i' .) || return 1
+  [ "${cache_id%%:*}" = "$(id -u)" ]
+}
+`
 
 // ProbeScript is the single-trip, read-only POSIX shell probe that inspects:
 // - OS & architecture (uname -sm), hostname, $HOME, installed disklessly CLI version
@@ -234,12 +259,13 @@ run_du_kb() {
   fi
   return 124
 }
-probe_dir() {
+` + cacheDirectoryScript + `probe_dir() {
   id="$1"; cat="$2"; title="$3"; target="$4"; safety="$5"; reason="$6"
-  if [ -e "$target" ]; then
+  if [ -d "$target" ]; then
+    identity=$(enter_cache "$target" && printf '%s' "$cache_id") || return 0
     if kb=$(run_du_kb "$target"); then
       if [ -n "$kb" ] && [ "$kb" -gt 0 ] 2>/dev/null; then
-        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$cat" "$title" "$target" "$kb" "$safety" "$reason"
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$id" "$cat" "$title" "$target" "$kb" "$safety" "$reason" "$identity"
       fi
     else
       printf '@@TIMEOUT\t%s\t%s\t%s\n' "$id" "$title" "$target"
@@ -250,6 +276,8 @@ GOCACHE_DIR=$(go env GOCACHE 2>/dev/null || printf '%s' "$HOME/.cache/go-build")
 GOMOD_DIR=$(go env GOMODCACHE 2>/dev/null || printf '%s' "$HOME/go/pkg/mod")
 [ -z "$GOCACHE_DIR" ] && GOCACHE_DIR="$HOME/.cache/go-build"
 [ -z "$GOMOD_DIR" ] && GOMOD_DIR="$HOME/go/pkg/mod"
+case "$GOCACHE_DIR" in "$HOME/.cache/go-build"|"$HOME/Library/Caches/go-build") ;; *) GOCACHE_DIR="" ;; esac
+[ "$GOMOD_DIR" = "$HOME/go/pkg/mod" ] || GOMOD_DIR=""
 probe_dir "cache-gobuild" "go-cache" "Go 编译缓存" "$GOCACHE_DIR" "safe" "Go 编译时留下的缓存，删了下次编译会自动再生成"
 probe_dir "cache-gomod" "go-cache" "Go 下载的依赖包" "$GOMOD_DIR" "safe" "Go 项目下载过的依赖包，删了下次用到时会重新下载"
 
@@ -270,7 +298,7 @@ probe_dir "cache-playwright" "rust-xcode-build" "Playwright 自动测试用的�
 
 echo "@@SECTION:TMP_LOGS"
 if command -v journalctl >/dev/null 2>&1; then
-  journalctl --disk-usage 2>/dev/null || sudo -n journalctl --disk-usage 2>/dev/null || true
+  journalctl --disk-usage 2>/dev/null || true
 fi
 if [ -d /var/log ]; then
   if rot_out=$(run_bounded find /var/log -maxdepth 2 -type f \( -name '*.gz' -o -name '*.1' -o -name '*.old' \) -exec du -k {} +); then
@@ -283,7 +311,7 @@ if [ -d /var/log ]; then
   fi
 fi
 if [ -d /tmp ]; then
-  if tmp_out=$(run_bounded find /tmp -mindepth 1 -maxdepth 1 \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} +); then
+  if tmp_out=$(run_bounded find /tmp -mindepth 1 -maxdepth 1 -user "$(id -u)" \( -name 'go-build*' -o -name 'playwright*' -o -name 'npm-*' -o -name 'pnpm-*' -o -name 'cargo-install*' -o -name 'disklessly-*' -o -mtime +7 \) -exec du -xsk {} +); then
     tmp_kb=$(printf '%s\n' "$tmp_out" | awk '{s+=$1} END {print s+0}')
     if [ -n "$tmp_kb" ] && [ "$tmp_kb" -gt 0 ] 2>/dev/null; then
       printf 'tmp-stale\ttmp-logs\t临时文件夹里的旧文件和编译剩下的文件\t/tmp\t%s\tsafe\t临时文件夹 /tmp 里编译和安装剩下的文件（go-build、playwright、npm、pnpm、cargo-install 等开头的，最近的也删）和放了 7 天以上的文件\n' "$tmp_kb"
@@ -408,6 +436,10 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 		if err != nil || kb == 0 {
 			continue
 		}
+		var cacheID string
+		if len(parts) >= 8 {
+			cacheID = parts[7]
+		}
 		items = append(items, ScanItem{
 			ID:       parts[0],
 			Category: parts[1],
@@ -417,6 +449,7 @@ func ParseProbeOutput(m *Machine, output string, now time.Time) *Scan {
 			Safety:   parts[5],
 			Action:   "clean",
 			Reason:   parts[6],
+			CacheID:  cacheID,
 		})
 	}
 

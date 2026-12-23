@@ -75,6 +75,56 @@ func TestStorageDigestNormalizesDeclarationsWithoutAliasing(t *testing.T) {
 	}
 }
 
+func TestStorageRecordsAreExactAndIndependentOfKV(t *testing.T) {
+	grant := &StoragePermission{Records: []string{"entries", "operations"}}
+	if err := (Permissions{Storage: grant}).validate(); err != nil {
+		t.Fatalf("records-only declaration must be valid: %v", err)
+	}
+	for _, collection := range []RecordCollection{"entries", "operations"} {
+		if !grant.AllowsRecord(collection) {
+			t.Fatalf("declared collection refused: %q", collection)
+		}
+	}
+	for _, collection := range []RecordCollection{"entries*", "Entries", "entries/other", "other", "", "entries\x00"} {
+		if grant.AllowsRecord(collection) {
+			t.Fatalf("undeclared or invalid collection admitted: %q", collection)
+		}
+	}
+	if grant.Allows("entries") || (&StoragePermission{Keys: []string{"entries"}}).AllowsRecord("entries") {
+		t.Fatal("KV and record grants implicitly crossed")
+	}
+	if !grant.covers(&StoragePermission{Records: []string{"entries"}}) {
+		t.Fatal("exact subset should not require new consent")
+	}
+	if grant.covers(&StoragePermission{Records: []string{"archive"}}) ||
+		(&StoragePermission{Keys: []string{"entries"}}).covers(grant) {
+		t.Fatal("new record collection bypassed upgrade consent")
+	}
+	for _, invalid := range []*StoragePermission{
+		{Records: []string{"Entries"}}, {Records: []string{"entries*"}},
+		{Records: []string{"entries", "entries"}}, {Records: make([]string, StorageRecordsMost+1)},
+	} {
+		if err := (Permissions{Storage: invalid}).validate(); err == nil {
+			t.Fatalf("invalid record declaration accepted: %+v", invalid)
+		}
+	}
+}
+
+func TestStorageRecordConsentAndDigest(t *testing.T) {
+	first := &Manifest{Permissions: Permissions{Storage: &StoragePermission{Records: []string{"operations", "entries"}}}}
+	second := &Manifest{Permissions: Permissions{Storage: &StoragePermission{Records: []string{"entries", "operations"}}}}
+	if Digest(first) != Digest(second) {
+		t.Fatal("equivalent record declarations change the consent digest")
+	}
+	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
+		line := storageLine(lang, first.Permissions.Storage)
+		text := i18n.T(lang, "extension-storage.permission_records", i18n.Args{"collections": "operations, entries"})
+		if !strings.Contains(line.Detail, text) || strings.Contains(line.Detail, "extension-storage.") {
+			t.Fatal("record authority not disclosed", lang, line)
+		}
+	}
+}
+
 func TestStorageConsentDisclosesDeclaredKeysAndSeparateFlags(t *testing.T) {
 	for _, lang := range []i18n.Lang{i18n.En, i18n.ZhHans, i18n.Ja} {
 		grant := &StoragePermission{Keys: []string{"preferences"}, Patterns: []string{"state/*"}}

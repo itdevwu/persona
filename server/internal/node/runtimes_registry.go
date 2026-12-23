@@ -1378,10 +1378,6 @@ func (b *runtimeRegistry) originQueueTTLLocked() time.Duration {
 	return runtimereg.DefaultOriginQueuedTTL
 }
 
-func (b *runtimeRegistry) pruneExpiredOriginStartsLocked(now time.Time) {
-	runtimereg.PruneExpired(b.originStarts, now)
-}
-
 func (b *runtimeRegistry) pruneIdleOriginEpochsLocked() {
 	if len(b.originEpoch) <= runtimereg.MaxOriginEpochs {
 		return
@@ -1570,10 +1566,6 @@ func (b *runtimeRegistry) attestedSessionOf(rec *pendingOriginStart) (string, bo
 // canonicalGuestTools is the node-local spelling of the runtimereg normalizer.
 func canonicalGuestTools(tools []string) []string {
 	return runtimereg.CanonicalTools(tools)
-}
-
-func (b *runtimeRegistry) pruneExpiredGuestStartsLocked(now time.Time) {
-	runtimereg.PruneExpired(b.guestStarts, now)
 }
 
 func (b *runtimeRegistry) revokeGuestStartsForSessionLocked(h *runtimeConn, sessionID string) {

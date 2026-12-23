@@ -19,7 +19,7 @@ import (
 
 // Host is what the metrics take from the rest of the assistant: the platform's base, and what they ask of the other
 // parts, each the root Service's member or helper it names (docs/server/architecture.md "The assistant root
-// package"). The root's availability_wire.go implements it.
+// package"). kernel/assembly implements it with narrow root callbacks.
 type Host interface {
 	platform.Base
 	platform.Routes
@@ -62,7 +62,7 @@ type Host interface {
 }
 
 // Component is the availability metrics on a Host, with the book the Service's avail field held before the move
-// (#24055). A Service gets it at its first use (the root's availability_wire.go).
+// (#24055). A Service gets it at its first use; kernel/assembly constructs its Host.
 type Component struct {
 	host Host
 

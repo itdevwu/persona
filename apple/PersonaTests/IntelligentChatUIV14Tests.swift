@@ -116,6 +116,29 @@ struct IntelligentChatUIV14Tests {
         return (try? String(contentsOf: url, encoding: .utf8)) ?? ""
     }()
 
+    @Test func equalCardFieldsKeepTheirOwnActionBindingsAfterAnUpdate() throws {
+        func card(_ values: String) throws -> ExtensionView {
+            try #require(AssistantRichMarkdown.decode("""
+            {"fallback":"Binding isolation","model":{"a":"first","b":"second"},"sections":[{"items":[
+              {"type":"button","title":"Send","action":{"id":"send","reply":"Send"\(values)}}
+            ]}]}
+            """))
+        }
+
+        let first = try card(#","values":{"choice":{"$expr":["get","a"]}}"#)
+        let second = try card(#","values":{"choice":{"$expr":["get","b"]}}"#)
+        let action = ExtensionAction(id: "send", reply: "Send")
+        #expect(first.sections == second.sections)
+        #expect(first != second)
+        #expect(ExtensionV14Runtime(view: second).resolveActionValues(for: action) == ["choice": "second"])
+        #expect(ExtensionV14Runtime(view: first).resolveActionValues(for: action) == ["choice": "first"])
+
+        let updatedSecond = try card("")
+        #expect(updatedSecond.sections == second.sections)
+        #expect(ExtensionV14Runtime(view: updatedSecond).resolveActionValues(for: action).isEmpty)
+        #expect(ExtensionV14Runtime(view: first).resolveActionValues(for: action) == ["choice": "first"])
+    }
+
     @Test func rfc44AssistantViewModelMutatesLocallyAndResolvesBoundReplyValues() async throws {
         #expect(!Self.rfc44JSON.isEmpty)
         let view = try #require(AssistantRichMarkdown.decode(Self.rfc44JSON))

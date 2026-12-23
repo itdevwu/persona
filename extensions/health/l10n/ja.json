@@ -3,5 +3,14 @@
   "description": "健康の摂取、筋力トレーニング、保存済み記録、許可されたスマートフォン同期のためのホーム。",
   "ui": {
     "home": "ヘルス"
+  },
+  "shortcuts": {
+    "water_today": {"title": "今日の水分", "description": "今日の水分の進捗だけを安全に表示します。"},
+    "water_drink": {"title": "水を一杯記録", "description": "ヘルスに現在設定されているコップの量を記録します。"},
+    "water_amount": {"title": "水分量を記録", "description": "1〜3000 mL の量を指定して記録します。"},
+    "health_tell": {"title": "ヘルスに伝える", "description": "一文をヘルスの受信トレイに送り、受領レシートを受け取ります。"},
+    "reminder_drink": {"title": "水を一杯飲む"},
+    "reminder_log": {"title": "水分を記録"},
+    "reminder_snooze": {"title": "あとで通知"}
   }
 }

@@ -13,6 +13,9 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
+// DefaultBackgroundHold is how long a completion stays held for reported background work.
+const DefaultBackgroundHold = 120 * time.Minute
+
 // Turns follows each session's turns between status snapshots: when the turn started, which end is the latest
 // (gen), and whether it is held for background work.
 type Turns struct {

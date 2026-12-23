@@ -1663,7 +1663,10 @@ export class ClientConnectionController {
         if (Object.keys(data).every((key: string): boolean => ['type', 'manager', 'sidebar', 'event_seq'].includes(key))) return;
       }
       this.host.workspace()?.onEvent(data);
-      if (type === 'tool_call' && !this.model.profile.debugMock) this.host.dispatchDeviceEvent(payload);
+      const deviceRelayFrame = type === 'device_relay_call' || type === 'device_relay_cancel';
+      if ((type === 'tool_call' || deviceRelayFrame) && !this.model.profile.debugMock) {
+        this.host.dispatchDeviceEvent(payload);
+      }
       if ((type === 'urgent_call' || type === 'live_calls' ||
         (type === 'conversation_deleted' && (!Wire.text(data, 'manager') || Wire.text(data, 'manager') === this.model.profile.manager))) &&
         !this.model.isDetached()) this.host.dispatchCallEvent(type, data);
@@ -1848,7 +1851,15 @@ export class ClientConnectionController {
           }
           this.host.queueRefresh(true);
         }
-      } else if (['interaction', 'interactions', 'interaction_resolved', 'session', 'sessions', 'sessions_delta', 'item', 'items', 'session_delta', 'todo', 'inbox', 'task_plan', 'assistant_feed', 'managers', 'machines'].includes(type)) {
+      } else if (type === 'todo' || type === 'todos' || type === 'task' || type === 'tasks') {
+        this.invalidateTaskReads();
+        for (const view of this.host.sideViews()) {
+          if (!this.host.retired(view) && view.profile.id === this.model.profile.id) {
+            this.host.peerConnection(view).invalidateTaskReads();
+          }
+        }
+        this.host.queueRefresh(true);
+      } else if (['interaction', 'interactions', 'interaction_resolved', 'session', 'sessions', 'sessions_delta', 'item', 'items', 'session_delta', 'inbox', 'task_plan', 'assistant_feed', 'managers', 'machines'].includes(type)) {
         if (type === 'interaction' || type === 'interactions') {
           this.host.invalidateInteractionReads();
           this.rawPendingInteractionsLoaded = false;
@@ -1861,15 +1872,16 @@ export class ClientConnectionController {
           this.host.inboxRead().change++;
           this.repository?.invalidateInFlightGets?.('/api/v1/inbox');
         }
-        if (type === 'todo' || type === 'todos' || type === 'task' || type === 'tasks') {
-          this.host.todoRead().change++;
-          this.repository?.invalidateInFlightGets?.('/api/v1/todos');
-          this.repository?.invalidateInFlightGets?.('/api/v1/tasks');
-          this.repository?.invalidateInFlightGets?.('/api/v1/modules/personal-todos/items');
-        }
-        this.host.queueRefresh(['session','sessions','sessions_delta','session_delta','machines','managers','todo','todos','task','tasks','inbox'].includes(type));
+        this.host.queueRefresh(['session','sessions','sessions_delta','session_delta','machines','managers','inbox'].includes(type));
       }
     } catch (_) { this.model.error = 'failed'; }
+  }
+  private invalidateTaskReads(): void {
+    this.host.todoRead().change++;
+    this.repository?.invalidateInFlightGets?.('/api/v1/todos');
+    this.repository?.invalidateInFlightGets?.('/api/v1/tasks');
+    this.repository?.invalidateInFlightGets?.('/api/v1/modules/personal-todos/items');
+    this.model.taskChangeRevision++;
   }
   async openNotification(target: Record<string, Object>): Promise<void> {
     const id = Wire.text(target, 'profile'), manager = Wire.text(target, 'manager'), machine = Wire.text(target, 'machine'), session = Wire.text(target, 'session');

@@ -4,7 +4,7 @@
 // polling of Settings › Devices › Connect a new device) and asks, on the same screen, whether it is yours (…/confirm | …/reject). With
 // `confirm` it opens straight at that question for a computer already waiting to be confirmed (the main conversation's
 // "Confirm computer"), and offers a new link if that computer is not online.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { t } from "../../i18n";
 import {
   addBody,
@@ -14,6 +14,7 @@ import {
   canAddComputer,
   COMPUTER_OSES,
   confirmStage,
+  defaultComputerName,
   isPending,
   knownOS,
   LINK_LINUX_DOC,
@@ -36,6 +37,7 @@ import type { UIPlacementVisibility } from "../../lib/ui-placements-wire";
 import { documentPage, visiblePoll } from "../../lib/visible-poll";
 import type { Machine } from "../../lib/types";
 import { Button, copyText, Dialog, IconButton, Menu, Spinner, useMenu, type MenuItem } from "../../ui/atoms";
+import { DisclosureBody, DisclosureHeader } from "../../ui/DisclosureSection";
 import { Icon } from "../../ui/icons";
 import { NARROW, useMedia } from "../../ui/media-query";
 import { Field, inputClass, Segmented } from "../assistant/parts";
@@ -60,7 +62,9 @@ type Outcome = "confirmed" | "rejected" | null;
 
 export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { open: boolean; onClose: () => void; onSSHAdded?: () => void; again?: PendingComputer | null; confirm?: PendingComputer | null }) {
   const [os, setOS] = useState<ComputerOS>("mac");
-  const [name, setName] = useState("");
+  const [name, setName] = useState(() => defaultComputerName("mac"));
+  const [nameCustomized, setNameCustomized] = useState(false);
+  const [nameOpen, setNameOpen] = useState(false);
   const [code, setCode] = useState<ComputerCodeReply | null>(null);
   // the manager the code was asked for (a new computer's `add.manager`; none for a new code, or a hub without a roster)
   const [asked, setAsked] = useState<string | undefined>(undefined);
@@ -74,6 +78,9 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
   const [tooMany, setTooMany] = useState(false);
   const [removing, setRemoving] = useState("");
   const [sshOpen, setSSHOpen] = useState(false);
+  const namePanelId = useId();
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const nameCustomizedRef = useRef(false);
   const seen = useRef(false);
   // Only the latest pair-codes request may land: a reply to one made before the dialog closed or switched computers is dropped.
   const seq = useRef(0);
@@ -129,6 +136,7 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
       if (mine !== seq.current) return;
       setError(addErrorText(e));
       setTooMany(e instanceof ApiError && e.code === "too_many_pending");
+      if (e instanceof ApiError && e.code === "invalid_name") setNameOpen(true);
     } finally {
       if (mine === seq.current) setBusy(false);
     }
@@ -140,14 +148,30 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     if (!open) return;
     reset();
     setSSHOpen(false);
+    setNameOpen(false);
+    setNameCustomized(false);
+    nameCustomizedRef.current = false;
     setAsked(undefined);
-    setName("");
     if (again) {
+      setName("");
       setOS(knownOS(listed.find((m) => m.id === again.id)?.os, again.id) ?? "mac");
       void make({ machine: again.id });
-    } else if (confirm) setOS(knownOS(listed.find((m) => m.id === confirm.id)?.os, confirm.id) ?? "mac");
-    else setOS("mac");
+    } else if (confirm) {
+      setName("");
+      setOS(knownOS(listed.find((m) => m.id === confirm.id)?.os, confirm.id) ?? "mac");
+    } else {
+      setOS("mac");
+      setName(defaultComputerName("mac"));
+    }
   }, [open, again?.id, confirm?.id]);
+
+  useEffect(() => {
+    if (!nameOpen) return;
+    const input = nameInputRef.current;
+    if (!input) return;
+    input.focus();
+    if (!nameCustomizedRef.current) input.select();
+  }, [nameOpen]);
 
   const id = code?.machine ?? confirm?.id ?? "";
   const fromStore = listed.find((m) => m.id === id);
@@ -243,6 +267,11 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
     );
   } else if (!code && !confirm) {
     const trimmed = name.trim();
+    const selectOS = (next: ComputerOS) => {
+      setOS(next);
+      if (!nameCustomized) setName(defaultComputerName(next));
+    };
+    const toggleExpanded = () => setNameOpen((o) => !o);
     const submit = () => trimmed && !busy && rosterKnown && void make(addBody(trimmed, os, target), os);
     body = (
       <form
@@ -254,18 +283,39 @@ export function AddComputer({ open, onClose, onSSHAdded, again, confirm }: { ope
       >
         <div>
           <span className="mb-1 block text-label font-medium text-ink-2">{t("machines-addcomputer.os")}</span>
-          <Segmented<ComputerOS> label={t("machines-addcomputer.os")} value={os} onChange={setOS} options={COMPUTER_OSES.map((v) => ({ v, label: t(`machines-addcomputer.os_${v}`) }))} />
+          <Segmented<ComputerOS> label={t("machines-addcomputer.os")} value={os} onChange={selectOS} options={COMPUTER_OSES.map((v) => ({ v, label: t(`machines-addcomputer.os_${v}`) }))} />
         </div>
-        <Field label={t("machines-addcomputer.name")} note={t("machines-addcomputer.name_note")}>
-          <input
-            className={inputClass}
-            value={name}
-            maxLength={NAME_MAX}
-            autoFocus
-            placeholder={t(`machines-addcomputer.name_placeholder_${os}`)}
-            onChange={(e) => setName(e.target.value)}
-          />
-        </Field>
+        <div data-custom-name>
+          <DisclosureHeader
+            open={nameOpen}
+            onToggle={toggleExpanded}
+            controls={namePanelId}
+            className="flex min-h-11 w-full min-w-0 items-center gap-2 rounded-control px-1 text-label font-medium text-ink-2 transition-colors hover:text-ink"
+          >
+            <span className="shrink-0">{t("machines-addcomputer.custom_name")}</span>
+            {!nameOpen && trimmed && (
+              <span className="ml-auto min-w-0 truncate font-normal text-ink-3" data-default-name-preview>
+                {trimmed}
+              </span>
+            )}
+          </DisclosureHeader>
+          <DisclosureBody open={nameOpen} id={namePanelId} className="pt-2">
+            <Field label={t("machines-addcomputer.name")} note={t("machines-addcomputer.name_note")}>
+              <input
+                ref={nameInputRef}
+                className={inputClass}
+                value={name}
+                maxLength={NAME_MAX}
+                placeholder={t(`machines-addcomputer.name_placeholder_${os}`)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  setNameCustomized(true);
+                  nameCustomizedRef.current = true;
+                }}
+              />
+            </Field>
+          </DisclosureBody>
+        </div>
         {tooMany && blocking.length > 0 ? (
           <TooMany machines={blocking} removing={removing} onRemove={(m) => void remove(m)} />
         ) : (

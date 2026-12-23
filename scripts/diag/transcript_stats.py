@@ -3,9 +3,9 @@
 
     scripts/diag/transcript_stats.py [dir ...]
 
-Default dirs: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects and ~/.codex/sessions. Run it after a Claude Code / Codex
-upgrade: a type the parser (server/internal/transcript) does not know shows up here first. Prints counts only, no
-content, and for each type one file:line to look at.
+Default dirs: ~/.claude/projects, $CLAUDE_CONFIG_DIR/projects and $CODEX_HOME/sessions (default ~/.codex/sessions).
+Run it after a Claude Code / Codex upgrade. A type the parser (server/internal/transcript) does not know shows up
+here first. Prints counts only, no content, and for each type one file:line to look at.
 """
 import argparse
 import collections
@@ -13,7 +13,7 @@ import json
 import os
 import sys
 
-from assistant_token_report import transcript_files
+from assistant_token_report import codex_home, transcript_files
 
 SNAPSHOT_VERSION = 1
 
@@ -135,7 +135,7 @@ def main():
         if not os.path.isdir(os.path.expanduser(directory)):
             parser.error(f"not a transcript directory: {directory!r}")
     dirs = args.dirs or ["~/.claude/projects", os.path.join(os.environ.get("CLAUDE_CONFIG_DIR", "~/.claude"), "projects"),
-                         "~/.codex/sessions"]
+                         os.path.join(codex_home(), "sessions")]
     snapshot, where = collect(dirs)
     if args.json:
         json.dump(snapshot, sys.stdout, indent=2, sort_keys=True)

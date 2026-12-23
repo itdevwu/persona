@@ -100,7 +100,8 @@ func Check(t testing.TB, manifest []byte, run Run, config ...json.RawMessage) wi
 	}
 	info := &wire.ExtensionInfo{ID: m.ID, Version: m.Version, Dir: t.TempDir(), DataDir: t.TempDir()}
 	init := wire.InitializeParams{Protocol: ext.Protocol, Extension: info, Plugin: info,
-		Hub: wire.HubInfo{Build: 0, Role: wire.HubRoleCenter, Timezone: "Asia/Shanghai", ExtensionPoints: map[string]int{}}}
+		Hub: wire.HubInfo{Build: 0, Role: wire.HubRoleCenter, Timezone: "Asia/Shanghai", ExtensionPoints: map[string]int{},
+			Capabilities: slices.Clone(wire.HubCapabilities)}}
 	if len(config) > 0 {
 		init.Config = config[0]
 	}

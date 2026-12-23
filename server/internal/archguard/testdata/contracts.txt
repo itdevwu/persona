@@ -16,8 +16,6 @@ extensions/recording/materialalgo/wire
 extensions/recording/minutesalgo/wire
 extensions/recording/recapalgo/wire
 internal/agentdesc
-internal/agentexec
-internal/agentexec/builtin
 internal/agentviewwire
 internal/aiwire
 internal/assistant/askround/askroundwire
@@ -52,6 +50,7 @@ internal/mailwire
 internal/meetingsessionwire
 internal/meetingwire
 internal/modapi
+internal/node/agentexec
 internal/node/agentexec/codex/focusbox/outboxwire
 internal/node/agentexec/termhost/orcahost/orcawire
 internal/nodegraphwire

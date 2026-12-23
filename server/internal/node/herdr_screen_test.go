@@ -3,6 +3,7 @@
 package node
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"sync"
@@ -10,6 +11,8 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/screen"
+	"github.com/nwverse/persona/server/internal/testkit"
 )
 
 // Characterization tests of the TUI driving (session.modes: permission mode, effort) and the screen reads
@@ -26,22 +29,23 @@ func TestHerdrTUISetModePressesShiftTabUntilTheFooterShowsIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertTrace(t, f.trace(), []string{
+		readVisible("w1:p1"), // check for an approval before entering the mode cycle
 		readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"),
 		readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"),
 		readVisible("w1:p1"),
 	})
 
-	// Already there: one read.
+	// Already there: preflight and footer, no keys.
 	f.reset()
 	if err := setModes(t, n, sidA, "plan", ""); err != nil {
 		t.Fatal(err)
 	}
-	assertTrace(t, f.trace(), []string{readVisible("w1:p1")})
+	assertTrace(t, f.trace(), []string{readVisible("w1:p1"), readVisible("w1:p1")})
 
 	// No footer (a dialog in front): refused after one read, nothing pressed.
 	f.reset()
 	f.setScreen("w1:p2", screenFixture(t, "claude-2.1.312-trust-162.txt"))
-	if err := setModes(t, n, sidB, "plan", ""); err == nil || !strings.Contains(err.Error(), "输入框") {
+	if err := setModes(t, n, sidB, "plan", ""); rpcCode(err) != screen.DialogOpen {
 		t.Fatalf("err %v", err)
 	}
 	assertTrace(t, f.trace(), []string{readVisible("w1:p2")})
@@ -57,7 +61,7 @@ func TestHerdrTUISetModeGivesUpOnBypass(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "全部放行") {
 		t.Fatalf("err %v", err)
 	}
-	var want []string
+	want := []string{readVisible("w1:p1")}
 	for range 6 { // a full TUI mode cycle plus one extra shift+tab
 		want = append(want, readVisible("w1:p1"), sendKeys("w1:p1", "shift+tab"))
 	}
@@ -70,11 +74,15 @@ func effortSent(pane string, rights int) []string {
 		keys = append(keys, "right")
 	}
 	return []string{
-		readANSI(pane), // the box, colored: Claude's grey suggestion is not a draft
+		call("session.snapshot", nil),
+		readVisible(pane), // approval can precede the host status
+		readANSI(pane),    // the box, colored: Claude's grey suggestion is not a draft
 		call("pane.send_text", map[string]any{"pane_id": pane, "text": "/effort"}),
+		readVisible(pane), // no dialog before Enter
 		sendKeys(pane, "enter"),
 		readVisible(pane), // the picker
 		sendKeys(pane, keys...),
+		readVisible(pane), // confirm only if the picker is still visible
 	}
 }
 
@@ -118,20 +126,20 @@ func TestHerdrTUISetEffortWithThe330Slider(t *testing.T) {
 			n, f, _ := herdrNode(t)
 			seedAgents(t, n, f, claudeAgent(sidA, proto.StatusIdle, pane, "w1:t1", "w1", "/tmp/e", ""))
 			empty := screenFixture(t, "claude-2.1.312-empty-162.txt")
-			done := "  " + tt.outcome + "\n" + empty
+			done := empty + "\n  " + tt.outcome + "\n"
 			f.screenSteps(pane, isKeys(), empty, tt.opened, tt.selected, done)
 			if err := setModes(t, n, sidA, "", tt.effort); err != nil {
 				t.Fatal(err)
 			}
 			assertTrace(t, f.trace(), append(effortSent(pane, tt.rights),
-				readVisible(pane), sendKeys(pane, tt.key), readVisible(pane)))
+				sendKeys(pane, tt.key), readVisible(pane)))
 		})
 	}
 }
 
-// A draft in the box: refused after one read. A picker that never opens: 15 reads, then esc, then the screen is watched
+// A draft in the box: refused after one read. A picker that never opens: 15 reads, then the screen is watched
 // for a picker that comes up late (#34199): only reads, nothing more pressed while none shows.
-func TestHerdrTUISetEffortRefusesADraftAndEscapesWithoutAPicker(t *testing.T) {
+func TestHerdrTUISetEffortRefusesADraftAndNeverEscapesWithoutAPicker(t *testing.T) {
 	n, f, _ := herdrNode(t)
 	seedAgents(t, n, f,
 		claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", "/tmp/e", ""),
@@ -140,19 +148,18 @@ func TestHerdrTUISetEffortRefusesADraftAndEscapesWithoutAPicker(t *testing.T) {
 	if err := setModes(t, n, sidA, "", "low"); err == nil {
 		t.Fatal("typed /effort after a draft")
 	}
-	assertTrace(t, f.trace(), []string{readANSI("w1:p1")})
+	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), readVisible("w1:p1"), readANSI("w1:p1")})
 
 	f.reset()
 	f.setScreen("w1:p2", screenFixture(t, "claude-2.1.312-empty-162.txt"))
 	if err := setModes(t, n, sidB, "", "low"); err == nil || !strings.Contains(err.Error(), "/effort") {
 		t.Fatalf("err %v", err)
 	}
-	want := []string{readANSI("w1:p2"),
-		call("pane.send_text", map[string]any{"pane_id": "w1:p2", "text": "/effort"}), sendKeys("w1:p2", "enter")}
+	want := effortSent("w1:p2", 0)[:6]
 	for range 15 {
 		want = append(want, readVisible("w1:p2"))
 	}
-	want = append(want, sendKeys("w1:p2", "esc"))
+
 	got := f.trace()
 	if len(got) <= len(want) {
 		t.Fatalf("no watch for a late picker: %v", got)
@@ -191,7 +198,7 @@ func TestHerdrTUISetEffortOverASuggestion(t *testing.T) {
 	if err := setModes(t, n, sidB, "", "low"); err == nil || !strings.Contains(err.Error(), "还没发出的文字") {
 		t.Fatalf("err %v", err)
 	}
-	assertTrace(t, f.trace(), []string{readANSI("w1:p2")})
+	assertTrace(t, f.trace(), []string{call("session.snapshot", nil), readVisible("w1:p2"), readANSI("w1:p2")})
 }
 
 // While Persona drives the effort picker herdr reports the agent blocked; the list shows it idle until the change is
@@ -228,25 +235,17 @@ func TestHerdrTUIDrivingShowsBlockedAsIdle(t *testing.T) {
 	}
 }
 
-// While the agent works or waits on a dialog the effort is queued, not typed: the node refreshes herdr's snapshot, and
-// for a blocked agent reads its screen (a /effort picker left open would be closed, #34199) but presses nothing. Without
-// queueing, a working agent is refused as busy and a blocked one as the dialog it waits on, never as working. Codex and
-// compatible variants sessions and unknown modes are refused without a herdr call.
+// Both a standalone effort and a legacy explicit queue request wait while
+// Claude is busy or blocked. Neither touches the dialog.
 func TestHerdrModesRefusals(t *testing.T) {
 	n, f, home := herdrNode(t)
 	writeRollout(t, home, sidC, "/tmp/x", time.Now(), time.Now())
 	seedAgents(t, n, f,
 		claudeAgent(sidA, proto.StatusWorking, "w1:p1", "w1:t1", "w1", "/tmp/e", ""),
 		claudeAgent(sidB, proto.StatusBlocked, "w1:p2", "w1:t2", "w1", "/tmp/e", ""))
-	if err := setModes(t, n, sidA, "", "high"); err == nil || !strings.Contains(err.Error(), "Agent 正在工作") {
-		t.Errorf("working: legacy busy refusal = %v", err)
-	}
-	if code, _ := refusalOf(t, setModes(t, n, sidB, "", "high")); code != "dialog_open" {
-		t.Errorf("blocked: refusal %q, want dialog_open", code)
-	}
 	for _, id := range []string{sidA, sidB} {
-		if got := n.switches().effortChange(id).target; got != "" {
-			t.Errorf("%s: legacy request queued %q", id, got)
+		if err := setModes(t, n, id, "", "low"); err != nil || n.switches().EffortChange(id).Target() != "low" {
+			t.Fatalf("standalone effort did not queue: %v", err)
 		}
 		reply, err := request(t, n, "session.modes", map[string]any{"session_id": id, "effort": "high", "queue_effort": true})
 		if err != nil || reply["pending_effort"] != "high" {
@@ -259,10 +258,11 @@ func TestHerdrModesRefusals(t *testing.T) {
 	if err := setModes(t, n, sidA, "sideways", ""); err == nil {
 		t.Error("unknown mode")
 	}
-	assertTrace(t, f.trace(), []string{readVisible("w1:p2"), readVisible("w1:p2"),
-		call("session.snapshot", nil), call("session.snapshot", nil), readVisible("w1:p2")})
+	if got := drove(f); len(got) != 0 {
+		t.Fatalf("touched terminal: %v", got)
+	}
 	for _, id := range []string{sidA, sidB} {
-		if got := n.switches().effortChange(id).target; got != "high" {
+		if got := n.switches().EffortChange(id).Target(); got != "high" {
 			t.Errorf("%s: pending effort %q", id, got)
 		}
 	}
@@ -446,4 +446,235 @@ func TestHerdrSuggestionAfterATurnIsListed(t *testing.T) {
 	}
 	assertTrace(t, p1, []string{readANSI("w1:p1"), readANSI("w1:p1")})
 	assertTrace(t, p2, []string{readANSI("w1:p2")})
+}
+
+func TestTerminalPicksMergeAtApproval(t *testing.T) {
+	testkit.CheckTerminalPicksMergeAtApproval(t, claudeQueue)
+}
+
+func TestTerminalStaleIdleNeverAnswersApproval(t *testing.T) {
+	testkit.CheckTerminalStaleIdleNeverAnswersApproval(t, claudeQueue)
+}
+
+func TestTerminalModelIgnoresStaleAcknowledgement(t *testing.T) {
+	testkit.CheckTerminalModelIgnoresStaleAcknowledgement(t, claudeQueue)
+}
+
+func TestTerminalModelConfirmationDoesNotReplayOrAnswer(t *testing.T) {
+	testkit.CheckTerminalModelConfirmationDoesNotReplayOrAnswer(t, claudeQueue)
+}
+
+func TestTerminalEffortRejectsSilentClamp(t *testing.T) {
+	testkit.CheckTerminalEffortRejectsSilentClamp(t, claudeQueue)
+}
+
+func TestTerminalEffortRechecksCLICatalogBeforeTyping(t *testing.T) {
+	n, f, _ := modelQueueFixture(t, proto.StatusWorking, true)
+	queueTestModel(t, n, "sonnet", "xhigh")
+	key := n.home + "\x00claude\x00claude\x00" + n.catalogFingerprint("claude")
+	_, err := readLauncherModelsCache(key, true, nil, func() (proto.LauncherModels, error) {
+		return proto.LauncherModels{Models: []proto.AgentModel{{ID: "sonnet", Resolved: "claude-sonnet-4-6", Efforts: []string{"low", "medium", "high", "max"}}}}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.setStatus(proto.StatusIdle)
+	if err := n.applyQueuedModelLocked(t.Context(), sidA); rpcCode(err) != "bad_request" || len(f.typed()) != 0 {
+		t.Fatalf("unexpected application: %v, typed=%v", err, f.typed())
+	}
+	if q := n.queuedModelOf(sidA); q == nil || q.Error == "" {
+		t.Fatal("missing failed model pick")
+	}
+}
+
+func TestTerminalPermissionWaitsForHookThenApplies(t *testing.T) {
+	n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
+	knownProcess(t, n, 4101)
+	events := modeRestartEvents(t, n)
+	n.noteModes(sidA, proto.ModeBypass, "")
+	leave := n.enterActiveAsk(context.Background(), proto.Interaction{SessionID: sidA})
+	cycleModes(t, f, "w1:p1", "acceptEdits")
+	if err := setModes(t, n, sidA, proto.ModeDefault, ""); err != nil {
+		t.Fatal(err)
+	}
+	row := rowOf(t, n, sidA)
+	n.execution().Writes().Take(sidA)()
+	if m, failed := row.PendingPermission(); m != proto.ModeDefault || failed || len(drove(f)) != 0 {
+		t.Fatalf("applied at approval: %v, %v, %v", m, failed, drove(f))
+	}
+	leave()
+	waitFor(t, "permission after approval", func() bool {
+		row := rowOf(t, n, sidA)
+		m, _ := row.PendingPermission()
+		return m == "" && row.PermissionMode == proto.ModeDefault
+	})
+	if e := outcome(t, events, proto.ModeRestartDone); e.Mode != proto.ModeDefault {
+		t.Fatal(e)
+	}
+}
+
+func TestTerminalPermissionReplacesOrCancelsBypass(t *testing.T) {
+	useSignedInClaudeProbe(t)
+	n, f, _, _, _ := switchNode(t, proto.StatusBlocked, nil)
+	knownProcess(t, n, 4101)
+	n.noteModes(sidA, proto.ModeDefault, "")
+	for _, mode := range []string{proto.ModePlan, proto.ModeBypass, "acceptEdits", proto.ModeBypass, proto.ModeDefault} {
+		if err := setModes(t, n, sidA, mode, ""); err != nil {
+			t.Fatal(err)
+		}
+		row := rowOf(t, n, sidA)
+		pending, failed := row.PendingPermission()
+		if failed || row.BypassPending != (mode == proto.ModeBypass) || (mode == proto.ModeBypass || mode == proto.ModeDefault) && pending != "" {
+			t.Fatalf("pick %q left pending=%q bypass=%v", mode, pending, row.BypassPending)
+		}
+	}
+	n.tryModeRestart(sidA)
+	if len(drove(f)) > 0 || n.switches().restartMode(sidA) != "" {
+		t.Fatal("a cancelled grant ran")
+	}
+}
+
+func TestTerminalPermissionIsBoundToOriginalProcess(t *testing.T) {
+	n, f, _, cwd, _ := switchNode(t, proto.StatusBlocked, nil)
+	run := knownProcess(t, n, 4101)
+	events := modeRestartEvents(t, n)
+	if err := setModes(t, n, sidA, "acceptEdits", ""); err != nil {
+		t.Fatal(err)
+	}
+	run(4202, true)
+	hookedProcess(n, sidA, 4202, "linux:4202")
+	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
+	waitFor(t, "permission dropped after a process replacement", func() bool {
+		mode, _ := rowOf(t, n, sidA).PendingPermission()
+		return mode == ""
+	})
+	if e := outcome(t, events, proto.ModeRestartDropped); e.Reason != proto.ModeRestartReasonProcessReplaced || len(drove(f)) != 0 {
+		t.Fatalf("event=%+v keys=%v", e, drove(f))
+	}
+}
+
+func TestTerminalPermissionFailureIsNotAGrant(t *testing.T) {
+	n, f, _, cwd, _ := switchNode(t, proto.StatusBlocked, nil)
+	n.noteModes(sidA, proto.ModeDefault, "")
+	events := modeRestartEvents(t, n)
+	if err := setModes(t, n, sidA, proto.ModePlan, ""); err != nil {
+		t.Fatal(err)
+	}
+	f.setScreen("w1:p1", "unrecognized screen")
+	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
+	waitFor(t, "failed pick", func() bool {
+		row := rowOf(t, n, sidA)
+		mode, failed := row.PendingPermission()
+		return mode == proto.ModePlan && failed && row.PermissionMode == proto.ModeDefault
+	})
+	if e := outcome(t, events, proto.ModeRestartFailed); e.Mode != proto.ModePlan || len(drove(f)) > 0 {
+		t.Fatal(e)
+	}
+}
+
+func TestTerminalPermissionFailureReadsBackIntermediateMode(t *testing.T) {
+	testkit.CheckTerminalPermissionFailureReadsBackIntermediateMode(t, claudeQueue)
+}
+
+func TestTerminalPermissionFailedReductionHoldsNextSend(t *testing.T) {
+	testkit.CheckTerminalPermissionFailedReductionHoldsNextSend(t, claudeQueue)
+}
+
+func TestTerminalPermissionReadonlyCannotGrant(t *testing.T) {
+	testkit.CheckTerminalPermissionReadonlyCannotGrant(t, claudeQueue)
+}
+
+func TestTerminalRestartNeverQuitsOverDraftOrApproval(t *testing.T) {
+	for _, fixture := range []string{"claude-2.1.312-typed-162", "claude-2.1.322-danger-shell-57"} {
+		t.Run(fixture, func(t *testing.T) {
+			n, f, _, _, _ := switchNode(t, proto.StatusIdle, nil)
+			knownProcess(t, n, 4101)
+			plain := screenFixture(t, fixture+".txt")
+			f.setScreens("w1:p1", plain, plain)
+			n.switches().setRestart(sidA, proto.ModeBypass, time.Now(), 4101, "linux:4101")
+			n.tryModeRestart(sidA)
+			if n.switches().restartMode(sidA) != proto.ModeBypass || len(drove(f)) != 0 {
+				t.Fatalf("did not wait: pending=%q keys=%v", n.switches().restartMode(sidA), drove(f))
+			}
+		})
+	}
+}
+
+func TestTerminalRestartResumesWithMergedPicks(t *testing.T) {
+	useSignedInClaudeProbe(t)
+	n, f, _, cwd, _ := switchNode(t, proto.StatusWorking, nil)
+	knownProcess(t, n, 4101)
+	events := modeRestartEvents(t, n)
+	queueTestModel(t, n, "sonnet", "low")
+	if err := setModes(t, n, sidA, proto.ModeBypass, ""); err != nil {
+		t.Fatal(err)
+	}
+	queueTestModel(t, n, "opus", "")
+	if err := setModes(t, n, sidA, "", "high"); err != nil {
+		t.Fatal(err)
+	}
+	if len(drove(f)) != 0 {
+		t.Fatal("typed before rest")
+	}
+	empty, ansi := screenFixture(t, "claude-2.1.312-empty-162.txt"), screenFixture(t, "claude-2.1.312-empty-162.ansi")
+	f.after(func(c herdrCall) {
+		switch {
+		case c.Method == "agent.prompt":
+			f.setScreens("w1:p1", empty+"\n❯ /model opus\n  ⎿  Set model to Opus\n", ansi)
+		case isKeys("enter")(c):
+			f.setScreens("w1:p1", listPicker, ansi)
+		case isKeys("s")(c):
+			f.setScreens("w1:p1", empty+"\n  ⎿  Set effort level to high (this session only)\n", ansi)
+		}
+	})
+	// Ignore the picker keys; only the two quit keys return the pane to the shell.
+	quits := 0
+	f.after(func(c herdrCall) {
+		if isKeys("ctrl+c")(c) {
+			quits++
+			if quits == 2 {
+				f.reply("session.snapshot", snapshot(nil, nil, nil, []any{shellPane("w1:p1", "w1:t1", "w1", cwd, sidA)}))
+			}
+		}
+	})
+	comesUpWhen(f, "w1:p1", func(string) bool { return true })
+	f.reply("session.snapshot", snapshot(nil, nil, []any{claudeAgent(sidA, proto.StatusIdle, "w1:p1", "w1:t1", "w1", cwd, "")}, nil))
+	sh := n.switches()
+	waitFor(t, "restart with merged picks", func() bool {
+		sh.mu.Lock()
+		if r := sh.restarts[sidA]; r != nil {
+			r.retryAt = time.Time{}
+		}
+		sh.mu.Unlock()
+		n.tryModeRestart(sidA)
+		return sh.restartMode(sidA) == ""
+	})
+	typed := restartTyped(f)
+	for _, want := range []string{"--resume " + sidA, "--model opus", "--effort high", "--permission-mode " + proto.ModeBypass} {
+		if !strings.Contains(typed, want) {
+			t.Fatalf("missing %q in %q, events=%+v trace=%v", want, typed, events(), drove(f))
+		}
+	}
+	st, _ := n.state.get(sidA)
+	if st.PendingModel != nil || st.Model != "opus" || st.ModelEffort != "high" {
+		t.Fatalf("resume state = %q %q pending=%+v", st.Model, st.ModelEffort, st.PendingModel)
+	}
+	t.Logf("confirmed original pane: --resume <same session> --model %s --effort %s --permission-mode %s", st.Model, st.ModelEffort, proto.ModeBypass)
+}
+
+func TestTerminalEffortEnvironmentWins(t *testing.T) {
+	testkit.CheckTerminalEffortEnvironmentWins(t, claudeQueue)
+}
+
+func TestTerminalEffortValidatesThePendingModel(t *testing.T) {
+	n, _, _ := modelQueueFixture(t, proto.StatusWorking, true)
+	n.setManaged([]proto.ManagedLauncher{{Name: "work", Model: "small", Models: []proto.ProviderModel{{ID: "small", NoEffort: true}, {ID: "large", Efforts: []string{"low", "high"}}}}})
+	n.state.update(sidA, func(s *sessionState) bool { s.Launcher = "work"; s.Model = "small"; return true })
+	queueTestModel(t, n, "large", "high")
+	if err := setModes(t, n, sidA, "", "xhigh"); err == nil {
+		t.Fatal("accepted a missing level")
+	}
+	if got := assertPendingModel(t, n, "large"); got.Effort != "high" {
+		t.Fatal(got)
+	}
 }

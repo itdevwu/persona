@@ -5,10 +5,85 @@ await import('./support/device-runtime.mjs');
 const { makeClient, native, waitFor } = await import('./support/device-runtime.mjs');
 const { testFixture } = await import('./support/test-resources.mjs');
 const { DeviceFeatures } = await import('../entry/src/main/ets/models/DeviceFeatures.ets');
+const { HealthRelayNativeSource, HealthRelaySnapshotCache } = await import('../entry/src/main/ets/platform/device/HealthRelayNative.ets');
+const { HealthRelayService } = await import('../entry/src/main/ets/core/HealthRelayService.ts');
+const { parseHealthRelayQuery } = await import('../entry/src/main/ets/core/DeviceRelayProtocol.ts');
+
+const NOW = Date.parse('2026-12-23T04:00:00Z');
+const INSTALLATION = 'c'.repeat(64);
+
+function healthOrigin(overrides = {}) {
+  return {
+    version: 1,
+    manager_id: 'personal',
+    installation_id: INSTALLATION,
+    installation_generation: 1700000000000000,
+    channel: 'health-read',
+    device_id: 'device-1',
+    operation: 'device.relay.call',
+    scope: 'device.relay:health-read',
+    issued_at: new Date(NOW - 1000).toISOString(),
+    expires_at: new Date(NOW + 300000).toISOString(),
+    ...overrides
+  };
+}
+
+function nativeEnvironment(clock, backing) {
+  return {
+    context: () => ({}),
+    backing: () => backing,
+    scope: () => 'hub:personal',
+    deviceLocked: async () => false,
+    online: () => true,
+    capable: () => true,
+    initialize: async () => true,
+    now: () => clock.value
+  };
+}
+
+function workoutTools(sequences) {
+  return {
+    async queryHealthAccessMap(_context, entries) {
+      return new Map(entries.map((entry) => [entry.name, 'granted']));
+    },
+    async readChunkedWorkouts() { return sequences; },
+    async readLiveHealthSamplesForEntry() { return []; },
+    workoutRow(seq) {
+      return {
+        id: 'raw-workout',
+        activity: 'running',
+        start: new Date(seq.startTime).toISOString(),
+        end: new Date(seq.endTime).toISOString(),
+        duration: seq.duration / 1000,
+        source: 'test-source'
+      };
+    }
+  };
+}
+
+function recordTools(samples) {
+  return {
+    ...workoutTools([]),
+    async readLiveHealthSamplesForEntry() { return samples; }
+  };
+}
+
+function rawStep(index, startMs, endMs) {
+  return {
+    id: 'raw-step-' + index,
+    endMs,
+    json: {
+      id: 'raw-step-' + index,
+      start: new Date(startMs).toISOString(),
+      end: new Date(endMs).toISOString(),
+      value: index + 1,
+      source: 'test-source'
+    }
+  };
+}
 
 const createDevice = testFixture(DeviceFeatures, (device) => device.background());
 const context = {};
-const INSTALLATION = 'c'.repeat(64);
 
 function origin(deviceId, operation = 'device.relay.call') {
   const now = Date.now();
@@ -77,4 +152,183 @@ test('DeviceFeatures registers health-read separately and handles relay frames o
   const unregister = sent.find((frame) => frame.type === 'device_relay_unregister');
   assert.ok(unregister);
   assert.equal(unregister.channel, 'health-read');
+});
+
+test('workout change pages use stable end positions across advancing snapshots and finish', async () => {
+  const clock = { value: NOW };
+  const sequences = [];
+  for (let i = 0; i < 4; i++) {
+    const start = NOW - 3600000 + i * 60000;
+    sequences.push({
+      startTime: start,
+      endTime: start + 1800000,
+      duration: 1800000,
+      exerciseType: { id: 1 }
+    });
+  }
+  const source = new HealthRelayNativeSource(
+    nativeEnvironment(clock, undefined),
+    async () => workoutTools(sequences)
+  );
+  const service = new HealthRelayService(source, undefined, () => clock.value);
+  const binding = healthOrigin();
+  const start = new Date(NOW - 7200000).toISOString();
+  const end = new Date(NOW + 3600000).toISOString();
+  const ids = [];
+  const snapshots = [];
+  let cursor = '';
+  let pages = 0;
+
+  do {
+    const request = {
+      protocol_version: 1, op: 'changes', types: ['workout'], start, end, limit: 1
+    };
+    if (cursor) request.cursor = cursor;
+    const response = await service.handle(request, binding);
+    assert.equal(response.items.length, 1);
+    ids.push(response.items[0].record.id);
+    snapshots.push(response.snapshot_at);
+    cursor = response.next_cursor || '';
+    pages++;
+    if (!response.has_more) {
+      assert.equal(response.next_cursor, undefined);
+      break;
+    }
+    assert.ok(cursor, 'has_more pages carry a cursor');
+    clock.value += 5000;
+  } while (pages < 10);
+
+  assert.equal(pages, 4, 'all four records are returned exactly once');
+  assert.equal(new Set(ids).size, 4);
+  assert.notEqual(snapshots[0], snapshots[1], 'snapshot time advances between rereads');
+});
+
+test('ordinary record changes keep stable end cursors across snapshot rereads', async () => {
+  const clock = { value: NOW };
+  const samples = [];
+  for (let i = 0; i < 3; i++) {
+    const end = NOW - 1800000 + i * 60000;
+    samples.push(rawStep(i, end - 60000, end));
+  }
+  const source = new HealthRelayNativeSource(
+    nativeEnvironment(clock, undefined),
+    async () => recordTools(samples)
+  );
+  const service = new HealthRelayService(source, undefined, () => clock.value);
+  const binding = healthOrigin();
+  const start = new Date(NOW - 3600000).toISOString();
+  const end = new Date(NOW + 60000).toISOString();
+  const ids = [];
+  let cursor = '';
+  let pages = 0;
+
+  do {
+    const request = { protocol_version: 1, op: 'changes', types: ['steps'], start, end, limit: 1 };
+    if (cursor) request.cursor = cursor;
+    const response = await service.handle(request, binding);
+    assert.equal(response.items.length, 1);
+    ids.push(response.items[0].record.id);
+    cursor = response.next_cursor || '';
+    pages++;
+    if (!response.has_more) break;
+    clock.value += 5000;
+  } while (pages < 10);
+
+  assert.equal(pages, 3);
+  assert.equal(new Set(ids).size, 3);
+});
+
+test('workout aggregate converts millisecond duration to protocol minutes', async () => {
+  const clock = { value: NOW };
+  const sequence = {
+    startTime: NOW - 1800000,
+    endTime: NOW,
+    duration: 1800000,
+    exerciseType: { id: 1 }
+  };
+  const source = new HealthRelayNativeSource(
+    nativeEnvironment(clock, undefined),
+    async () => workoutTools([sequence])
+  );
+  const query = parseHealthRelayQuery({
+    protocol_version: 1,
+    op: 'summaries',
+    types: ['workout'],
+    start: new Date(NOW - 3600000).toISOString(),
+    end: new Date(NOW + 60000).toISOString()
+  }, NOW);
+  const page = await source.read(query);
+  assert.equal(page.rows.length, 1);
+  assert.equal(page.rows[0].value.value, 30);
+  assert.equal(page.rows[0].value.unit, '');
+});
+
+function memoryBacking() {
+  const values = new Map();
+  const backing = {
+    retired: false,
+    removedForCleanup: [],
+    async get(key) { return values.get(key) || ''; },
+    async put(key, value) { values.set(key, value); },
+    async remove(key) { if (!backing.retired) values.delete(key); },
+    async removeForCleanup(key) {
+      backing.removedForCleanup.push(key);
+      values.delete(key);
+    }
+  };
+  return backing;
+}
+
+test('retired-account cleanup uses the captured old backing and scope', async () => {
+  const clock = { value: NOW };
+  const oldBacking = memoryBacking();
+  const newBacking = memoryBacking();
+  let backing = oldBacking;
+  let scope = 'hub:old';
+  const cache = new HealthRelaySnapshotCache({
+    ...nativeEnvironment(clock, undefined),
+    backing: () => backing,
+    scope: () => scope
+  });
+  const origin = healthOrigin();
+  await cache.remember(origin, { op: 'changes' }, [{
+    id: 'record-1', endMs: NOW - 1000, source: 'source-a', value: { id: 'record-1' }
+  }], NOW);
+
+  oldBacking.retired = true;
+  backing = newBacking;
+  scope = 'hub:new';
+  await cache.clearAccount('hub:old', oldBacking);
+  assert.equal(oldBacking.removedForCleanup.length, 1);
+  assert.match(oldBacking.removedForCleanup[0], /^health:watch:snapshot:hub:old:relay_/);
+  assert.equal(newBacking.removedForCleanup.length, 0);
+});
+
+test('DeviceFeatures prepares old-account cleanup before replacing the health backing', async () => {
+  native.reset();
+  const first = makeClient();
+  const oldBacking = memoryBacking();
+  first.model.healthSnapshotBacking = () => oldBacking;
+  const device = createDevice();
+  device.setHealthSnapshotStore(undefined);
+  device.bind(first.model, context, () => {});
+  await device.sync();
+  const relay = device.deviceRelay;
+  assert.ok(relay);
+
+  let backingAtPrepare;
+  const prepare = relay.prepareAccountSwitch.bind(relay);
+  relay.prepareAccountSwitch = (scope) => {
+    backingAtPrepare = device.healthStoreBacking;
+    return prepare(scope);
+  };
+
+  const second = makeClient({ manager: 'work' });
+  const newBacking = memoryBacking();
+  second.model.healthSnapshotBacking = () => newBacking;
+  device.bind(second.model, context, () => {});
+
+  assert.equal(backingAtPrepare, oldBacking);
+  assert.equal(device.healthStoreBacking, newBacking);
+  device.unregisterPhone();
 });

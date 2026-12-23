@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { assistantEntries, type AssistantEntries } from "../../lib/assistant-entries";
 import { isBackgroundSupervisorInteraction } from "../../lib/background-supervisor";
-import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting } from "../../lib/direct-waiting";
+import { directUserInteraction, directUserWaiting, directWaitingCount, projectDirectWaiting, waitingAsks } from "../../lib/direct-waiting";
 import { directionCounts } from "../../lib/direction-names";
 import { agentRef, leaderDirections, taskAgents, type Direction, type DirectionTree } from "../../lib/direction-tree";
 import { loadFeed, retainFeedConversation, useFeed, type FeedItem } from "../../lib/feed";
@@ -46,7 +46,7 @@ export function useMainWaiting(main?: Session) {
     const release = retainFeedConversation(conversation);
     void loadFeed(conversation);
     return release;
-  }, [conversation]);
+  }, [conversation, manager]);
   const lookup = useMemo(() => answeredLookup(taskSessionLookup({ sessions, sessionSummaries, taskRows }), interactions, answered),
     [sessions, sessionSummaries, taskRows, interactions, answered]);
   const entries = useMemo(() => conversation ? assistantEntries({
@@ -95,19 +95,14 @@ export function mainDirectionCounts(node: Direction | undefined, { waiting, ownA
   conversationTasks.flatMap(taskAgents).forEach((agent) => agentIds.add(agentRef(agent)));
   conversations.flatMap((home) => home.sessions ?? []).forEach((session) => agentIds.add(agentRef(session)));
   const outsideTree = waiting.filter((item) => {
-    if (item.kind === "task") return !todoIds.has(item.todo.id) &&
-      !(item.asks.length && item.asks.every((ask) => agentIds.has(agentRef(ask))));
+    if (item.kind === "task") {
+      const asks = waitingAsks(item);
+      return !todoIds.has(item.todo.id) && !(asks.length && asks.every((ask) => agentIds.has(agentRef(ask))));
+    }
     if (item.kind === "agent") return !agentIds.has(agentRef(item.session)) && !todoIds.has(item.session.todo?.id ?? "");
     if (item.kind === "plan") return !conversations.some((home) => home.id === item.plan.conversation);
     return true;
   });
-  const uniqueKey = (ask: Interaction) => JSON.stringify([ask.manager ?? "", ask.mirror_of || ask.id]);
-  const seenAsks = new Set(waiting.flatMap((item) => "asks" in item ? item.asks.map(uniqueKey) : []));
-  for (const ask of directAsks) {
-    if (agentIds.has(agentRef(ask))) seenAsks.add(uniqueKey(ask));
-  }
-  const countedAsks = seenAsks.size;
-  directAsks.forEach((ask) => seenAsks.add(uniqueKey(ask)));
-  const remaining = outsideTree.length + seenAsks.size - countedAsks;
+  const remaining = outsideTree.length + directAsks.filter((ask) => !agentIds.has(agentRef(ask))).length;
   return { ...counts, needs_you: tasks.length ? counts.needs_you + remaining : Math.max(counts.needs_you, remaining) };
 }

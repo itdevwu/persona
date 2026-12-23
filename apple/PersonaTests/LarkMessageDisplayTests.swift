@@ -56,17 +56,11 @@ struct LarkMessageDisplayTests {
         defer { StateCache.remove(key) }
         let raw = try JSON.decoder.decode(JSONValue.self, from: Data(#"[{"id":"m","position":"1","sender_name":"成员","is_mine":false,"type":"TEXT","text":"private legacy","recalled":false,"reply_count":0,"olk":{"version":1,"state":"decrypted","publicParts":[{"kind":"text","text":"公开外显"}],"bodyParts":[{"kind":"text","text":"private body"}]}}]"#.utf8))
         StateCache.save(key, raw)
-        for _ in 0..<100 {
-            if StateCache.load(key, as: JSONValue.self) != nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await CacheWrites.drain()
         let restored = try #require(LarkMessage.loadCached(key)?.first)
         #expect(restored.olk?.isOpen == false)
         #expect(restored.displayText == "公开外显")
-        for _ in 0..<100 {
-            if StateCache.load(key, as: JSONValue.self) == raw.larkCached { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await CacheWrites.drain()
         #expect(StateCache.load(key, as: JSONValue.self) == raw.larkCached)
     }
     @Test @MainActor func readsAndWritesOnlyVerifiedAccountAndDoesNotRetryConflict() async throws {

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/devicewire"
+	"github.com/nwverse/persona/server/internal/node/sessionexec"
 	"github.com/nwverse/persona/server/internal/nodeproto"
 	"github.com/nwverse/persona/server/internal/proto"
 	"github.com/nwverse/persona/server/internal/wireids"
@@ -34,24 +35,23 @@ func TestSessionsExistsMatchesFreshRuntimeAndHostAliases(t *testing.T) {
 		t.Fatalf("sessionsExists(gone) = %+v, %v; want confirmed absent", got, err)
 	}
 }
-
 func TestSessionsExistsRegisteredWithoutRebuildingInventory(t *testing.T) {
 	row := proto.Session{SessionID: "listed"}
 	row.SetAliases([]string{"listed-alias"})
 	n := staleSessionProbeNode(row)
-	raw, err := n.handle(t.Context(), devicewire.MethodSessionsExists, json.RawMessage(`{"session_id":"listed-alias"}`))
-	if err != nil {
-		t.Fatal(err)
+	if _, err := n.handle(t.Context(), devicewire.MethodSessionsExists, json.RawMessage(`{"session_id":"listed-alias"}`)); err == nil {
+		t.Fatal("stale sessions.exists incorrectly used an old alias as a public presence proof")
 	}
-	got, ok := raw.(devicewire.SessionsExistsReply)
-	if !ok || !got.Exists {
-		t.Fatalf("registered sessions.exists response = %#v", raw)
+	n.mu.Lock()
+	list := n.sessionProbeList
+	n.mu.Unlock()
+	if !sessionexec.InventoryContains(list, "listed-alias") {
+		t.Fatal("stop-check evidence lost the stale positive alias")
 	}
 	if !slices.Contains((&Node{}).capabilities(), nodeproto.SessionExists) {
 		t.Fatal("node does not announce session_exists_v1")
 	}
 }
-
 func TestSessionsExistsUnavailableOrCancelledFailsClosed(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -76,13 +76,11 @@ func TestSessionsExistsUnavailableOrCancelledFailsClosed(t *testing.T) {
 		})
 	}
 }
-
 func freshSessionProbeNode() *Node {
 	n := &Node{}
 	n.rememberSessionProbeList([]proto.Session{{SessionID: "other"}}, false)
 	return n
 }
-
 func staleSessionProbeNode(rows ...proto.Session) *Node {
 	n := &Node{}
 	n.rememberSessionProbeList(rows, false)
@@ -91,7 +89,6 @@ func staleSessionProbeNode(rows ...proto.Session) *Node {
 	n.mu.Unlock()
 	return n
 }
-
 func cancelledContext() context.Context {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

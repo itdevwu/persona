@@ -3,6 +3,8 @@ package ext
 import (
 	"context"
 	"encoding/json"
+	"regexp"
+	"unicode/utf8"
 
 	"github.com/nwverse/persona/sdk/go/wire"
 )
@@ -32,6 +34,43 @@ func (r *UIRequest) Family() string {
 	return r.Size
 }
 
+// quickOperationPattern is the public idempotency-key shape shared by every quick action.
+var quickOperationPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{8,128}$`)
+
+// validateQuickEnvelope rejects a malformed typed call at the SDK boundary. The Manager remains the authority on
+// audience, sources, approval, tickets and the action's declared input bounds; this only keeps impossible shapes
+// away from extension code.
+func validateQuickEnvelope(q *wire.QuickRequest) error {
+	switch q.Mode {
+	case wire.QuickModeSnapshot:
+		if q.OperationID != "" || q.Ticket != "" || q.OccurrenceRef != "" || q.Input != nil {
+			return &Error{Code: "invalid", Message: "snapshot takes no operation, ticket, occurrence or input"}
+		}
+	case wire.QuickModePrepare, wire.QuickModeExecute, wire.QuickModeReceipt:
+		if !quickOperationPattern.MatchString(string(q.OperationID)) {
+			return &Error{Code: "invalid", Message: "quick operation id is invalid"}
+		}
+	default:
+		return &Error{Code: "invalid", Message: "unknown quick mode"}
+	}
+	if q.Input != nil {
+		values := 0
+		if q.Input.OptionID != "" {
+			values++
+		}
+		if q.Input.Integer != nil {
+			values++
+		}
+		if q.Input.Text != "" {
+			values++
+		}
+		if values > 1 || !utf8.ValidString(q.Input.Text) || len(q.Input.Text) > 8192 {
+			return &Error{Code: "invalid", Message: "quick input must contain one valid value"}
+		}
+	}
+	return nil
+}
+
 func (s *server) shortcut(ctx context.Context, method string, raw json.RawMessage) (any, error) {
 	if method != "run" {
 		return nil, UnknownMethod("shortcut." + method)
@@ -46,6 +85,11 @@ func (s *server) shortcut(ctx context.Context, method string, raw json.RawMessag
 	}
 	if r.Values == nil {
 		r.Values = map[string]string{}
+	}
+	if r.Quick != nil {
+		if err := validateQuickEnvelope(r.Quick); err != nil {
+			return nil, err
+		}
 	}
 	res, err := run(ctx, r)
 	if err != nil {

@@ -11,6 +11,10 @@ globalThis.__personaMutationTestUUID = randomUUID;
 // AssistantFeed directory read with in-memory doubles.
 registerHooks({
   resolve(specifier, context, next) {
+    if (context.parentURL?.endsWith('/OverviewModel.ets') &&
+      ['./ClientModel', '../platform/NativeCalendarEvents', '../platform/NativeLiveView'].includes(specifier)) {
+      return { url: 'fix-test:overview', shortCircuit: true };
+    }
     if (specifier === 'libpersona_screen_video.so') return { url: 'fix-test:so', shortCircuit: true };
     if (specifier === '@kit.ArkData' || specifier === '@kit.AbilityKit') return { url: 'fix-test:kit', shortCircuit: true };
     if (specifier === '@kit.ArkTS') return { url: 'fix-test:arkts', shortCircuit: true };
@@ -29,6 +33,10 @@ registerHooks({
     return next(specifier, context);
   },
   load(url, context, next) {
+    if (url === 'fix-test:overview') return { format: 'module', shortCircuit: true, source: `
+      export class ClientModel {}
+      export const NativeCalendarEvents = {}, nativeLiveView = { reserveMeetingRevision: () => 1 };
+    ` };
     if (url === 'fix-test:so') return { format: 'module', source: 'export default {};', shortCircuit: true };
     if (url === 'fix-test:arkts') return { format: 'module', source: 'export const util={generateRandomUUID:globalThis.__personaMutationTestUUID,TextDecoder:class{create(){return this;}decodeToString(){return "";}}};', shortCircuit: true };
     if (url === 'fix-test:kit') return { format: 'module', source: 'export const relationalStore={SecurityLevel:{S3:3},ConflictResolution:{ON_CONFLICT_REPLACE:1},getRdbStore:async()=>{throw new Error("no rdb");}};export const common={};', shortCircuit: true };
@@ -217,6 +225,68 @@ function makeRepo(handler) {
   const repo = new HubRepository({ managerId: MGR, hubId: 'h' }, undefined, () => {}, MGR);
   return { repo, requests };
 }
+
+const { OverviewModel } = await import('../entry/src/main/ets/models/OverviewModel.ets');
+
+test('personal completion and deferral have the same meaning in directory and overview', async () => {
+  const items = [
+    { id: 'p1', title: 'Completed', done_at: '2026-12-10T12:00:00Z' },
+    { id: 'p2', title: 'Deferred', someday_until: '2099-01-01T00:00:00Z' },
+    { id: 'p3', title: 'Open', done_at: '', someday_until: '2020-01-01T00:00:00Z' },
+    { id: 'p4', title: 'Finished early', status: 'someday', done_at: '2026-12-10T12:00:00Z' },
+    { id: 'p5', title: 'Cancelled', status: 'cancelled', done_at: '2026-12-10T12:00:00Z' }
+  ];
+  const { repo } = makeRepo(({ path }) => path.includes('personal-todos') ? { items } : { tasks: [] });
+  repo.setPersonalModuleProbe(() => true);
+  const todos = await repo.todos();
+  const live = overviewCore.parseOverviewTodosList({ items });
+  const cached = new OverviewModel().cachedTodosFromClient({ todos });
+  for (const states of [todos.map(t => t.state), live.map(t => t.status), cached.map(t => t.status)]) {
+    assert.deepEqual(states, ['done', 'someday', 'open', 'done', 'cancelled']);
+  }
+  assert.equal(overviewCore.countOpenOverviewTodos(live), 1);
+});
+
+test('local calendar dates survive negative UTC offsets in both overview paths', t => {
+  const previous = process.env.TZ;
+  process.env.TZ = 'America/Los_Angeles';
+  t.after(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
+  const items = [
+    { id: '1', title: 'Day', due_date: '2026-12-23' },
+    { id: '2', title: 'Instant', due_at: '2026-12-23T00:00:00Z' },
+    { id: '3', title: 'Invalid', due_date: '2026-02-30' }
+  ];
+  const todos = items.map(item => ResourceRow.from(item, 'todo'));
+  for (const rows of [overviewCore.parseOverviewTodosList({ items }), new OverviewModel().cachedTodosFromClient({ todos })]) {
+    assert.deepEqual(rows.map(row => [row.dueAtMs, row.allDay]), [
+      [new Date(2026, 11, 23).getTime(), true], [Date.UTC(2026, 11, 23), false], [null, false]
+    ]);
+  }
+});
+
+test('directory reads past 1000 tasks and refuses a repeating partial snapshot', async () => {
+  const { repo } = makeRepo(({ path }) => {
+    const index = Number(new URL(path, 'https://example.com').searchParams.get('cursor') || 0);
+    return { tasks: Array.from({ length: 50 }, (_, i) => ({ id: String(index * 50 + i), title: 'Item' })),
+      next_cursor: index < 20 ? String(index + 1) : '' };
+  });
+  assert.equal((await repo.todos()).length, 1050);
+  const stuck = makeRepo(() => ({ tasks: [{ id: 'a', title: 'Partial' }], next_cursor: 'again' }));
+  await assert.rejects(stuck.repo.todos(), /incomplete/);
+});
+
+test('overview uses server open counts without publishing truncated rows as a complete schedule', async () => {
+  const model = new OverviewModel();
+  const repo = { async call(path) {
+    if (path.startsWith('/api/v1/tasks')) return { tasks: [{ id: 'a', title: 'Partial', phase: 'needs_you' }],
+      counts: { open: 1050, closed: 0, needs_you: 1 }, next_cursor: 'stuck' };
+    return {};
+  } };
+  await model.refresh({ connected: true, scope: () => 'hub', connectionGeneration: () => 1, owns: () => true,
+    profile: { id: 'hub', manager: MGR }, features: [], machines: [], todos: [], pendingDecisions: [],
+    directoryOwners: () => [], repo: () => repo, isDetached: () => true });
+  assert.deepEqual([model.openTodosCount, model.needsYou.length], [1050, 0]);
+});
 
 test('P2-6 HubRepository.todos pages all tasks and merges personal module rows when probed on', async () => {
   const { repo, requests } = makeRepo(async ({ path }) => {

@@ -84,8 +84,7 @@ var (
 	peerRelayMethod  = federation.PeerRelayMethod
 )
 
-// Function aliases for the pure cores root tests/helpers call. The generic
-// raceEndpoints is instantiated at its call sites in root tests.
+// Function aliases for the pure cores root tests/helpers call.
 var (
 	rankEndpoints       = federation.RankEndpoints
 	samePairing         = federation.SamePairing
@@ -311,11 +310,6 @@ func (p federationPort) WSDone() { p.Hub.wsHandlers.Done() }
 func (h *Hub) PeerMesh() *federation.Mesh { return h.peerComponent().Mesh }
 
 const peerCodeLife = federation.PeerCodeLife
-
-// raceEndpoints is the generic endpoint racer re-exposed for root white-box tests.
-func raceEndpoints[T any](ctx context.Context, eps []string, try func(context.Context, string) (T, error), drop func(T)) (T, string, error) {
-	return federation.RaceEndpoints(ctx, eps, try, drop)
-}
 
 const (
 	maxLinkTunnelsPerMember = federation.MaxLinkTunnelsPerMember
@@ -1044,11 +1038,7 @@ func (c *meshBrowseCache) close() {
 }
 
 // A loopback-only listener cannot accept the connections its LAN advertisement would invite.
-func loopbackOnly(listen string) bool {
-	host, _, err := net.SplitHostPort(strings.TrimSpace(listen))
-	ip, _ := netip.ParseAddr(host)
-	return err == nil && (strings.EqualFold(host, "localhost") || ip.Unmap().IsLoopback())
-}
+func loopbackOnly(listen string) bool { return federation.LoopbackOnly(listen) }
 
 // discovered keeps (or, on a goodbye, drops) a hub heard on the LAN.
 func (h *Hub) discovered(e mdns.Entry) {

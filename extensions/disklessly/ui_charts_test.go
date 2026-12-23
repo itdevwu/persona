@@ -31,9 +31,9 @@ disklessly 0.3.0
 Filesystem     1024-blocks      Used Available Capacity Mounted on
 /dev/disk3s5     524288000 251658240 272629760      48% /System/Volumes/Data
 @@SECTION:CACHES
-cache-gobuild	go-cache	Go 编译缓存	/Users/dev/Library/Caches/go-build	1048576	safe	Go 编译时留下的缓存，删了下次编译会自动再生成
-cache-xcode-derived	rust-xcode-build	Xcode 编译缓存	/Users/dev/Library/Developer/Xcode/DerivedData	6291456	safe	Xcode 编译时留下的文件，删了下次编译会重新生成，第一次会慢一些
-cache-playwright	rust-xcode-build	Playwright 自动测试用的浏览器	/Users/dev/.cache/ms-playwright	1572864	review	自动测试用的几个浏览器，删了下次跑测试前要重新下载，比较大、比较慢
+cache-gobuild	go-cache	Go 编译缓存	/Users/dev/Library/Caches/go-build	1048576	safe	Go 编译时留下的缓存，删了下次编译会自动再生成	501:1:3
+cache-xcode-derived	rust-xcode-build	Xcode 编译缓存	/Users/dev/Library/Developer/Xcode/DerivedData	6291456	safe	Xcode 编译时留下的文件，删了下次编译会重新生成，第一次会慢一些	501:1:3
+cache-playwright	rust-xcode-build	Playwright 自动测试用的浏览器	/Users/dev/.cache/ms-playwright	1572864	review	自动测试用的几个浏览器，删了下次跑测试前要重新下载，比较大、比较慢	501:1:3
 @@SECTION:TMP_LOGS
 tmp-stale	tmp-logs	临时文件夹里的旧文件和编译剩下的文件	/tmp	262144	safe	临时文件夹 /tmp 里编译和安装剩下的文件（go-build、playwright、npm、pnpm、cargo-install 等开头的，最近的也删）和放了 7 天以上的文件
 @@SECTION:DOCKER
@@ -427,7 +427,13 @@ func TestPerMachineChartsThresholdsAndDetailTables(t *testing.T) {
 	}
 
 	// 5. Execute clean-safe on armbox, check 4-column Sessions & History tables, and verify Overview card AFTER clean-safe:
-	// armbox drops from 92% critical to ~42.8% ok, so local (85% warning) becomes the featured machine (card-root-local).
+	// The post-clean probe reports armbox at 43%, so local (85% warning) becomes the featured machine.
+	a.runner = func(ctx context.Context, m *Machine, script string, d time.Duration) (string, error) {
+		if script == ProbeScript && m.ID == "armbox" {
+			return strings.Replace(sampleProbeARMBOX, "96468992   8388608      92%", "45088768   59768832   43%", 1), nil
+		}
+		return fakeRunner(ctx, m, script, d)
+	}
 	cleanRes, err := a.action(ctx, &ext.UIRequest{UIParams: wire.UIParams{
 		UIVersion: 8,
 		State:     ext.EncodeState(page{Machine: "armbox", Tab: tabPlan}),

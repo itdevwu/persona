@@ -143,6 +143,11 @@ type HubInfo struct {
 	// Locale is the user's language (zh-Hans, en, ja; docs/protocol/i18n.md "Protocol"): what a plugin writes for people itself
 	// (its status, sign-in hints, a bot's replies) reads in it. Read at each start; empty means zh-Hans.
 	Locale string `json:"locale,omitempty"`
+	// OwnerRef and InstallationRef are manager-generated pseudonyms for plugins
+	// that need stable business binding metadata. They never carry a database ID,
+	// and InstallationRef survives an explicit data restore.
+	OwnerRef        string `json:"owner_ref,omitempty"`
+	InstallationRef string `json:"installation_ref,omitempty"`
 	// Capabilities are what this hub does that a plugin may go by ("inbox_group": it relates a connector's batches of
 	// new messages to inbox events, docs/assistant/inbox.md "Event grouping"). Absent or without one: the hub does not do it.
 	Capabilities []string `json:"capabilities,omitempty"`
@@ -193,12 +198,17 @@ const (
 	// HubModelCacheSystem accepts cache_system on model.complete.
 	HubModelCacheSystem = "model_cache_system"
 	HubExtensionDrain   = "extension_drain"
+	// HubQuickActions advertises scoped shortcut declarations, manager-issued tickets and typed receipts.
+	HubQuickActions = "quick_actions"
+	// HubStorageRecords advertises the three structured record RPCs and exact
+	// per-collection grants. It never implies KV, blob or queue access.
+	HubStorageRecords = "storage_records"
 )
 
 // HubCapabilities are this hub's.
 func HubCapabilities() []string {
 	return []string{HubInboxGroup, HubInboxGroupState, HubToolImages, HubToolViews, HubReleaseEntities,
-		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem, HubExtensionDrain}
+		HubMemoryApplicability, HubMemoryApplicabilityReincluded, HubAssistantSessionPlaces, HubStyleCards, HubAppointments, HubModelCandidateEffort, HubAppointmentCalls, HubModelCacheSystem, HubExtensionDrain, HubQuickActions, HubStorageRecords}
 }
 
 // Drain is optional in protocol v1. Keep the process contract identical to the SDK.

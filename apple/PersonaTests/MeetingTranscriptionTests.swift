@@ -416,7 +416,7 @@ struct MeetingTranscriptionRuleTests {
         #expect(!kept.allowsCellularAccess && !kept.allowsExpensiveNetworkAccess)
         #expect(kept.value(forHTTPHeaderField: "Authorization") == "Bearer t" && kept.url?.scheme == "wss")
         #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.headerName) == "ios-app/1.4+55")
-        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "2")
+        #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.clientProtocolHeader) == "3")
         #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.minHubProtocolHeader) == "1")
         #expect(kept.value(forHTTPHeaderField: RequestClientMetadata.appBuildHeader) == "55")
         let free = MeetingAudioEndpoint.request(api, recording: UUID(), wifiOnly: false)

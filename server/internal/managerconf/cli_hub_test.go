@@ -171,7 +171,7 @@ func TestCLIHubProbeHeaders(t *testing.T) {
 		if h.Get("Authorization") != "Bearer fixture" {
 			t.Fatalf("lost credential on %s", path)
 		}
-		declared := h.Get("X-Persona-Client-Protocol") == "2" && h.Get("X-Persona-Min-Hub-Protocol") == "1"
+		declared := h.Get("X-Persona-Client-Protocol") == "3" && h.Get("X-Persona-Min-Hub-Protocol") == "1"
 		if declared != (path != "/api/v1/health") {
 			t.Fatalf("wrong declaration on %s", path)
 		}

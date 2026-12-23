@@ -1,9 +1,9 @@
 import { needsAnswer } from "./format";
 import { decisionDismissed, reviewState } from "./supervision";
-import { decisionLaterKey, openSupervisorNeedsUser, taskAwaitsDecision, type NeedsYouItem } from "./assistant-entries";
+import { decisionLaterKey, hasOwnWait, openSupervisorNeedsUser, taskAwaitsDecision, type NeedsYouItem } from "./assistant-entries";
 import { decisionKey } from "./decision-pager";
-import { activeDecisionLater, heldDelivery, heldForBriefing, isClosedForHistory, openAsk } from "./todos";
-import { hubNeedsYou } from "./todo-triage";
+import { activeDecisionLater, coreAgentAsks, heldDelivery, heldForBriefing, isClosedForHistory, openAsk } from "./todos";
+import { hubNeedsYou, hubNeedsYouSection } from "./todo-triage";
 import type { Interaction } from "./types";
 
 /** A supervisor (`ask_escalate`) or the assistant (`agents.delegate`) explicitly passed this card to the owner with
@@ -35,12 +35,15 @@ export function directUserInteraction(ix: Interaction): boolean {
 
 /** Pending cards shown inside a task row whose hub view places it in Needs you. Cards still held by a supervisor
  *  (`delegating`) never show; non-delegating terminal dialogs, permissions and plans stay visible when the hub says
- *  an agent of this task asks (`agent_asks`, or names the card in `view.asks`) so the owner can respond in place. */
+ *  an agent of this task asks (`agent_asks`, or names the card in `view.asks`) so the owner can respond in place.
+ *  A Core row has no legacy view: its `needs.kind` names the ask, and a quiet task keeps its unescalated Agent cards
+ *  with its supervisor (D19). */
 function hubTaskInteraction(todo: Extract<NeedsYouItem, { kind: "task" }>["todo"], ix: Interaction): boolean {
   if (ix.delegating) return false;
   if (directUserInteraction(ix)) return true;
   const v = todo.view;
-  return v?.section === "needs_you" && (v.reason === "agent_asks" || Boolean(v.asks?.some((a) => a.interaction === ix.id)));
+  if (v) return v.section === "needs_you" && (v.reason === "agent_asks" || Boolean(v.asks?.some((a) => a.interaction === ix.id)));
+  return !todo.quiet && hubNeedsYouSection(todo) === true && coreAgentAsks(todo);
 }
 
 /** A current owner decision or an explicit acceptance, not a generic retry, acknowledgement or supervisor review. */
@@ -87,15 +90,16 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
         taskAwaitsDecision(item.todo) ||
         item.todo.view?.reason === "owner_decides"
       ));
-      const quietOwnerAsk = item.todo.quiet && item.todo.view?.section === "needs_you" && quietOwnerDecision;
+      const quietOwnerAsk = Boolean(item.todo.quiet && hubNeedsYouSection(item.todo) === true && quietOwnerDecision);
       if (hub || quietOwnerAsk) {
-        out.push({ ...item, asks: item.asks.filter((ix) => hubTaskInteraction(item.todo, ix)) });
+        const asks = item.asks.filter((ix) => hubTaskInteraction(item.todo, ix));
+        const steps = item.steps && directUserWaiting(item.steps, deferred).filter((step) => step.kind === "task");
+        if (steps && !steps.length && !hasOwnWait({ ...item, asks })) continue;
+        out.push({ ...item, asks, ...(steps && { steps }) });
         continue;
       }
-      // A quiet main-chat task is left out of the global To-dos badge (`hubNeedsYou` returns false), and a cached
-      // `todo.view` may briefly lag a live `ask_escalate` push: still surface cards explicitly escalated to the owner.
-      // Unescalated Agent permissions, plans and terminal dialogs on quiet tasks stay with the supervisor (D19).
-      const asks = item.asks.filter((ix) => !ix.delegating && hasEscalationContext(ix));
+      // Live owner questions can precede the next task snapshot. Routine Agent approvals stay with the supervisor.
+      const asks = item.asks.filter(directUserInteraction);
       if (asks.length) out.push({ ...item, asks });
       continue;
     }
@@ -109,10 +113,27 @@ export function directUserWaiting(items: NeedsYouItem[], deferred: Record<string
   return out;
 }
 
-/** A request surfaced in chat can already have a home in a waiting row. Keep one entry for it in Needs you. */
+export function waitingAsks(item: NeedsYouItem): Interaction[] {
+  if (item.kind === "task" && item.steps?.length) return [...item.asks, ...item.steps.flatMap(waitingAsks)];
+  return "asks" in item ? item.asks : [];
+}
+
+/** A mirror locates a different card in chat but represents the same request in a count. */
+function requestKey(ix: Interaction): string {
+  return JSON.stringify([ix.manager ?? "", ix.mirror_of || ix.id]);
+}
+
 export function projectDirectWaiting(items: readonly NeedsYouItem[], ownAsks: readonly Interaction[]) {
-  const listed = new Set(items.flatMap((item) => "asks" in item ? item.asks.map(decisionKey) : []));
-  const ownRows = ownAsks.filter((ix) => directUserInteraction(ix) && !listed.has(decisionKey(ix)));
+  const cards = items.flatMap(waitingAsks);
+  const listed = new Set(cards.map(decisionKey));
+  const unlisted = ownAsks.filter((ix) => directUserInteraction(ix) && !listed.has(decisionKey(ix)));
+  const requests = new Set(cards.map(requestKey));
+  const ownRows = unlisted.filter((ix) => {
+    const key = requestKey(ix);
+    if (requests.has(key)) return false;
+    requests.add(key);
+    return true;
+  });
   return { ownAsks: ownRows, count: items.length + ownRows.length };
 }
 

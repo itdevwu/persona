@@ -21,6 +21,27 @@ func TestCandidateAtStrictIndex(t *testing.T) {
 	}
 }
 
+func TestMatchCandidateIndexResolvesOverridePosition(t *testing.T) {
+	list := []models.TierCandidate{
+		{Launcher: "relay", Model: "seed-serving-dev"},
+		{Launcher: "agy", Model: "gemini-4-neon-high"},
+	}
+	if got := MatchCandidateIndex(list, "agy", "gemini-4-neon-high"); got != 1 {
+		t.Fatalf("exact match = %d, want 1", got)
+	}
+	// A resolved/alias spelling still maps to the ordered position.
+	if got := MatchCandidateIndex(list, "agy", "gemini-4-neon-high[1m]"); got != 1 {
+		t.Fatalf("spelling match = %d, want 1", got)
+	}
+	// An explicit model outside the tier's candidates stays -1: callers must not turn it into next=0.
+	if got := MatchCandidateIndex(list, "agy", "gemini-4-ultra-whatever"); got != -1 {
+		t.Fatalf("outside override = %d, want -1", got)
+	}
+	if got := MatchCandidateIndex(list, "other-launcher", "m"); got != -1 {
+		t.Fatalf("unknown launcher = %d, want -1", got)
+	}
+}
+
 func TestEffortLevelsOfMatchesCandidate(t *testing.T) {
 	list := []models.TierCandidate{
 		{Launcher: "seed", Model: "seed-model"},

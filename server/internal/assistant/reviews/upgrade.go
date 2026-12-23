@@ -112,7 +112,13 @@ func importWeekly(ctx context.Context, tx pgx.Tx, row extension.Record, seed *st
 			return false, err
 		}
 		if key == db.BuiltinPriorManagerKey {
-			priorManager = true
+			// The row also exists with false: a Core-only first start freezes "no prior manager" before its
+			// sandbox seed, and a later Full start must not treat that as legacy evidence. Never clear evidence
+			// found in the settings scanned here, regardless of row order.
+			var prior bool
+			if json.Unmarshal(raw, &prior) == nil && prior {
+				priorManager = true
+			}
 			continue
 		}
 		if key == db.ModulesSettingKey {
@@ -232,6 +238,11 @@ func importWeekly(ctx context.Context, tx pgx.Tx, row extension.Record, seed *st
 	slices.SortFunc(index.Reviews, func(left, right assistantwire.WeeklyReviewSummary) int {
 		return strings.Compare(right.ID.String(), left.ID.String())
 	})
+	// A pure new installation has no settings, history or clock to import: leave the seed empty so the bootstrap
+	// writes no plugin row and no storage space. The migration claim and old-clock fence commit regardless.
+	if !priorManager && !enabled && len(index.Reviews) == 0 && len(omitted) == 0 && clock.Review == "" && len(bookings) == 0 {
+		return false, nil
+	}
 	raw, _ := json.Marshal(index)
 	return (enabled || priorManager) && !disabled, seed.Put("index", raw)
 }

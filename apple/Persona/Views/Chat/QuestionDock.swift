@@ -399,6 +399,7 @@ struct QuestionDock: View {
         HStack(spacing: Theme.Space.s) {
             Text("\(at + 1) / \(ids.count)")
                 .font(Theme.Font.captionMedium).monospacedDigit().foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                .background(Theme.pageBackground)
                 .accessibilityIdentifier("question-dock.position")
             Spacer(minLength: Theme.Space.s)
             arrow(Theme.Icon.back, label: "Previous [Question Pager]", id: "question-dock.previous", enabled: at > 0) {
@@ -416,6 +417,7 @@ struct QuestionDock: View {
             ThemedIcon(icon).font(Theme.Font.captionStrong)
                 .scaledFrame(width: Theme.Size.wellXS, height: Theme.Size.wellXS)
                 .background(Theme.Fill.chip, in: .circle)
+                .background(Theme.pageBackground, in: .circle)
                 .tapTargetFrame()
                 .contentShape(.rect)
         }

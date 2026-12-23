@@ -30,10 +30,9 @@ final class ExtensionV14Runtime {
     }
 
     convenience init(view: ExtensionView, bindings: ExtensionV14BindingMap? = nil, readOnly: Bool = false) {
-        let resolvedBindings = bindings ?? ExtensionV14BindingCache.shared.bindings(for: view)
         self.init(
             model: view.model?.additionalProperties ?? [:],
-            bindings: resolvedBindings,
+            bindings: bindings ?? view.v14Bindings,
             readOnly: readOnly
         )
     }
@@ -45,8 +44,7 @@ final class ExtensionV14Runtime {
 
     /// Reconciles model and bindings on a live view update; preserves user's local edits unless `resetModel` is true.
     func reconcile(with view: ExtensionView, bindings nextBindings: ExtensionV14BindingMap? = nil, resetModel: Bool) {
-        let resolved = nextBindings ?? ExtensionV14BindingCache.shared.bindings(for: view)
-        bindings = resolved
+        bindings = nextBindings ?? view.v14Bindings
         guard let incoming = view.model?.additionalProperties else {
             if resetModel { model = [:] }
             return

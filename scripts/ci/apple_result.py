@@ -67,7 +67,7 @@ def verify_restarts(log, *, allow_known=True):
     if not saw_test_output:
         raise ValueError("missing XCTest or Swift Testing output in the test-host log")
     print(f"apple-ci: {len(known)} known test-host restarts, zero unexpected")
-    return known_aborts
+    return {case + "()" for case in known}, known_aborts
 
 
 def verify_destination(bundle, device_id, runner=None, *, known_aborts=(), xcode_status=0, expected_passes=None):
@@ -111,11 +111,11 @@ def verify_destination(bundle, device_id, runner=None, *, known_aborts=(), xcode
                      f"{summary.get('skippedTests')} skipped, xcodebuild exit {xcode_status}")
 
 
-def verify(bundle, required_suites, runner=None, *, known_aborts=(), exact_cases=()):
+def verify(bundle, required_suites, runner=None, *, restarted=(), known_aborts=(), exact_cases=()):
     tests, state = statuses(bundle, runner)
     if state["status"] != "ok":
         raise ValueError(state.get("error", "could not read test results"))
-    if exact_cases:
+    if exact_cases or restarted:
         normalized = {}
         for ident, status in tests.items():
             name = ident.removeprefix("PersonaTests/")
@@ -123,7 +123,11 @@ def verify(bundle, required_suites, runner=None, *, known_aborts=(), exact_cases
                 raise ValueError(f"duplicate test status after removing PersonaTests/ prefix: {name}")
             normalized[name] = status
         tests = normalized
+    if exact_cases:
         known_aborts = ()
+    missing = sorted(set(restarted) - tests.keys())
+    if missing:
+        raise ValueError("missing xcresult verdict for restarted cases: " + ", ".join(missing))
     if any(tests.get(name) != "Failed" for name in known_aborts):
         raise ValueError("known crash in the xcresult summary did not match its test case")
     passed = {name for name, status in tests.items() if status == "Passed"}
@@ -164,13 +168,14 @@ def main(argv=None, runner=None):
     if len(exact_cases) != len(args.exact_case):
         parser.error("duplicate --exact-case identifier")
     errors = []
+    restarted = set()
     known_aborts = set()
     accounted = set()
     if args.ios18:
         device, log = args.ios18
         try:
             with Path(log).open(errors="replace") as stream:
-                known_aborts = verify_restarts(stream, allow_known=not exact_cases)
+                restarted, known_aborts = verify_restarts(stream, allow_known=not exact_cases)
         except (ValueError, OSError) as error:
             errors.append(str(error))
         try:
@@ -179,7 +184,8 @@ def main(argv=None, runner=None):
         except (ValueError, OSError) as error:
             errors.append(str(error))
     try:
-        count = verify(args.bundle, args.required_suites, runner, known_aborts=accounted, exact_cases=exact_cases)
+        count = verify(args.bundle, args.required_suites, runner, restarted=restarted, known_aborts=accounted,
+                       exact_cases=exact_cases)
     except (ValueError, OSError) as error:
         errors.append(str(error))
     if errors:

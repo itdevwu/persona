@@ -298,9 +298,12 @@ nonisolated extension GitReviewScope {
     }
 
     static func saveDrafts(_ drafts: [ReviewDraft], for key: SessionKey) {
-        var all = (StateCache.load(draftsName, as: [Saved<[ReviewDraft]>].self) ?? []).filter { $0.key != key }
-        if !drafts.isEmpty { all.append(Saved(key: key, value: drafts)) }
-        StateCache.save(draftsName, all)
+        let name = draftsName
+        CacheWrites.enqueue {
+            var all = (StateCache.load(name, as: [Saved<[ReviewDraft]>].self) ?? []).filter { $0.key != key }
+            if !drafts.isEmpty { all.append(Saved(key: key, value: drafts)) }
+            StateCache.saveNow(name, all)
+        }
     }
 
     static func scope(for key: SessionKey) -> GitReviewScope? {
@@ -308,8 +311,11 @@ nonisolated extension GitReviewScope {
     }
 
     static func saveScope(_ scope: GitReviewScope, for key: SessionKey) {
-        var all = (StateCache.load(scopesName, as: [Saved<GitReviewScope>].self) ?? []).filter { $0.key != key }
-        all.append(Saved(key: key, value: scope))
-        StateCache.save(scopesName, Array(all.suffix(50)))
+        let name = scopesName
+        CacheWrites.enqueue {
+            var all = (StateCache.load(name, as: [Saved<GitReviewScope>].self) ?? []).filter { $0.key != key }
+            all.append(Saved(key: key, value: scope))
+            StateCache.saveNow(name, Array(all.suffix(50)))
+        }
     }
 }

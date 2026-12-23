@@ -51,6 +51,15 @@ func (v Verdict) Stop() bool { return v.stop }
 // answeredRecently is how long a model that answered this conversation recently is trusted as a transient 404.
 func ClassifyFailure(failed, strict, executionProtected, switched, toolSearchForceOff, protected bool,
 	agent, result, replyModel string, repliedAt, now time.Time, answeredRecently time.Duration, kinds []string) Verdict {
+	// An ordinary rate limit belongs to the durable wait path even if an older
+	// runtime labelled the gateway's quota refusal transient. Strict task turns
+	// have their own single same-model retry and can never scan the catalog.
+	if failed && slices.Contains(kinds, proto.TurnErrorUsageLimit) {
+		return Verdict{stop: true}
+	}
+	if failed && !strict && (assistantwire.GatewayQuotaText(result) || modelretry.RateLimited(result)) {
+		return Verdict{deferScheduler: true}
+	}
 	v := Verdict{}
 	v.missing = failed && ModelRouteUnavailable(result)
 	v.unavailable = v.missing && switched
