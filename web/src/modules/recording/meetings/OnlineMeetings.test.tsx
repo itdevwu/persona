@@ -359,6 +359,49 @@ describe("the calendar grant", () => {
     await flush();
     expect(calls("POST", "/meetings/calendar-grant")[0].body).toEqual({ provider: "zoom" });
   });
+
+  it("shows manual callback URL instructions instead of a ready-to-use link when mode is manual, and polls after continue", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    answer("GET /meetings/upcoming", { providers: [{ provider: "feishu", calendar: "needs_grant" }], events: [], until: at(14 * DAY) });
+    answer("POST /meetings/calendar-grant", new ApiError(503, "Add callback URL first", {
+      code: "calendar_grant_unavailable",
+      error: "Add callback URL first",
+      manual: true,
+      redirect_uri: "https://hub.example.com/lark-oauth",
+      console_url: "https://open.feishu.cn/app/cli_test/safe",
+      authorize_url: "https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=s1",
+    }));
+    await open();
+    await click('[data-testid="meetings-grant-allow"]');
+    await flush();
+    expect(q('[data-testid="meetings-grant-open"]')).toBeNull();
+    expect(q('[data-testid="meetings-grant-manual"]')).not.toBeNull();
+    expect(q('[data-testid="meetings-grant-manual-redirect"]')?.textContent).toBe("https://hub.example.com/lark-oauth");
+    expect(q<HTMLAnchorElement>('a[data-testid="meetings-grant-manual-console"]')?.href).toBe("https://open.feishu.cn/app/cli_test/safe");
+    expect(q<HTMLAnchorElement>('a[data-testid="meetings-grant-manual-continue"]')?.href).toBe("https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=s1");
+    await click('[data-testid="meetings-grant-manual-continue"]');
+    answer("GET /meetings/upcoming", UPCOMING);
+    await act(async () => vi.advanceTimersByTime(5_000));
+    await flush();
+    expect(q('[data-testid="meetings-grant-manual"]')).toBeNull();
+    expect(qa('[data-testid="meeting-row"]')).toHaveLength(3);
+  });
+
+  it("keeps Allow clickable and shows the retry message on a transient configure failure", async () => {
+    answer("GET /meetings/upcoming", { providers: [{ provider: "feishu", calendar: "needs_grant" }], events: [], until: at(14 * DAY) });
+    answer("POST /meetings/calendar-grant", refusal(503, "unavailable", "Couldn't prepare calendar authorization right now. Try again in a moment."));
+    await open();
+    await click('[data-testid="meetings-grant-allow"]');
+    await flush();
+    expect(toasts).toContain("Couldn't prepare calendar authorization right now. Try again in a moment.");
+    expect(q('[data-testid="meetings-grant-open"]')).toBeNull();
+    expect(q('[data-testid="meetings-calendar-unavailable"]')).toBeNull();
+    expect(q('[data-testid="meetings-grant-allow"]')).not.toBeNull();
+    answer("POST /meetings/calendar-grant", { link: "https://accounts.example.com/verify?code=2" });
+    await click('[data-testid="meetings-grant-allow"]');
+    await flush();
+    expect(q<HTMLAnchorElement>('a[data-testid="meetings-grant-open"]')?.href).toBe("https://accounts.example.com/verify?code=2");
+  });
 });
 
 describe("a pasted meeting", () => {

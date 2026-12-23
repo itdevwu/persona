@@ -43,10 +43,15 @@ export function photoAnchor(n: number): string {
   return `recording-photo-${n}`;
 }
 
-/** Reads the images of `recording`'s photos for the page: at most PARALLEL at a time, with the detail's credentials and
- *  manager, each object URL let go when its photo leaves `list` (a successful read), the recording changes or the page
- *  goes. A late answer for another recording or credential, or for a photo `list` no longer has, is dropped. */
-export function usePhotoImages(recording: string, list: RecordingPhoto[] | undefined, auth: Auth, current: () => boolean): PhotoImages {
+/** Shared bounded image loader for a recording's numbered blobs (`photos` or `artifacts`): at most PARALLEL at a time,
+ *  revoking object URLs when items leave `listedNums`, the recording changes, or the page unmounts. */
+export function useRecordingImages(
+  recording: string,
+  segment: "photos" | "artifacts",
+  listedNums: readonly number[] | undefined,
+  auth: Auth,
+  current: () => boolean,
+): PhotoImages {
   const [got, setGot] = useState<{ of: string; urls: Record<number, string | false> }>({ of: recording, urls: {} });
   const book = useRef<{ of: string; urls: Map<number, string>; started: Set<number>; failed: Set<number>; queue: number[]; running: number; ac: AbortController } | null>(null);
   const request = useRef(auth);
@@ -67,9 +72,9 @@ export function usePhotoImages(recording: string, list: RecordingPhoto[] | undef
     while (b.running < PARALLEL && b.queue.length) {
       const n = b.queue.shift()!;
       b.running++;
-      apiBlob(`/recordings/${enc(b.of)}/photos/${n}`, { ...request.current, signal: b.ac.signal })
+      apiBlob(`/recordings/${enc(b.of)}/${segment}/${n}`, { ...request.current, signal: b.ac.signal })
         .then((blob) => {
-          // A photo a list read no longer has left `started` there: its late answer takes nothing (nor a second answer).
+          // An item a list read no longer has left `started` there: its late answer takes nothing (nor a second answer).
           if (book.current !== b || !b.started.has(n) || b.urls.has(n) || !current()) return;
           const url = URL.createObjectURL(blob);
           b.urls.set(n, url);
@@ -85,7 +90,7 @@ export function usePhotoImages(recording: string, list: RecordingPhoto[] | undef
           if (book.current === b) pump(b);
         });
     }
-  }, [current]);
+  }, [current, segment]);
 
   const want = useCallback((n: number) => {
     if (book.current?.of !== recording) {
@@ -99,12 +104,12 @@ export function usePhotoImages(recording: string, list: RecordingPhoto[] | undef
     pump(b);
   }, [recording, fresh, drop, pump]);
 
-  // A list read: a photo no longer listed lets its image go, and one still being read is dropped when its answer comes;
+  // A list read: an item no longer listed lets its image go, and one still being read is dropped when its answer comes;
   // one whose image failed and is still listed is read again.
   useEffect(() => {
     const b = book.current;
-    if (!b || !list) return;
-    const listed = new Set(list.map((p) => p.n));
+    if (!b || !listedNums) return;
+    const listed = new Set(listedNums);
     const gone: number[] = [];
     b.urls.forEach((url, n) => {
       if (listed.has(n)) return;
@@ -125,10 +130,18 @@ export function usePhotoImages(recording: string, list: RecordingPhoto[] | undef
         return { of: b.of, urls };
       });
     }
-  }, [list, pump]);
+  }, [listedNums, pump]);
 
   const urls = got.of === recording ? got.urls : undefined;
   return useMemo(() => ({ url: (n: number) => urls?.[n], want }), [urls, want]);
+}
+
+/** Reads the images of `recording`'s photos for the page: at most PARALLEL at a time, with the detail's credentials and
+ *  manager, each object URL let go when its photo leaves `list` (a successful read), the recording changes or the page
+ *  goes. A late answer for another recording or credential, or for a photo `list` no longer has, is dropped. */
+export function usePhotoImages(recording: string, list: RecordingPhoto[] | undefined, auth: Auth, current: () => boolean): PhotoImages {
+  const listed = useMemo(() => list?.map((p) => p.n), [list]);
+  return useRecordingImages(recording, "photos", listed, auth, current);
 }
 
 /** A photo's image, asked for when it shows: the photo's own shape until it is in, a quiet mark when it can't be read. */

@@ -246,6 +246,25 @@ describe("the picker", () => {
     expect(reads()).toBe(settled);
   });
 
+  it("shows manual callback URL setup instead of a ready-to-use link when mode is manual", async () => {
+    answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [] });
+    answer("POST /meetings/lark/calendar-grant", new ApiError(503, "Add callback URL first", {
+      code: "lark_calendar_grant_unavailable",
+      error: "Add callback URL first",
+      manual: true,
+      redirect_uri: "https://hub.example.com/lark-oauth",
+      console_url: "https://open.feishu.cn/app/cli_test/safe",
+      authorize_url: "https://accounts.feishu.cn/open-apis/authen/v1/authorize?state=s1",
+    }));
+    await open();
+    await click('[data-testid="lark-grant-allow"]');
+    await flush();
+    expect(q('[data-testid="lark-grant-open"]')).toBeNull();
+    expect(q('[data-testid="lark-grant-manual"]')).not.toBeNull();
+    expect(q('[data-testid="meetings-grant-manual-redirect"]')?.textContent).toBe("https://hub.example.com/lark-oauth");
+    expect(q<HTMLAnchorElement>('a[data-testid="meetings-grant-manual-console"]')?.href).toBe("https://open.feishu.cn/app/cli_test/safe");
+  });
+
   it("waits for the owner when the hub says a grant is open (a reload, another tab): its page comes with the meetings, and no other is asked for", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     answer("GET /meetings/lark/upcoming", { calendar: "needs_grant", events: [], grant_pending: true, grant_link: "https://accounts.example.com/authorize?code=ABCD" });

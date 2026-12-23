@@ -321,6 +321,10 @@ func (p feishuProvider) AskCalendarGrant(ctx context.Context) (string, error) {
 	case errors.Is(err, larkmeetingwire.ErrJoinOff):
 		return "", meetingwire.ErrOff
 	case errors.Is(err, larkmeetingwire.ErrCalendarGrantUnavailable):
+		var manual *meetingwire.ManualRedirectError
+		if errors.As(err, &manual) {
+			return "", manual
+		}
 		return "", meetingwire.ErrGrantUnavailable
 	case err != nil:
 		return "", err

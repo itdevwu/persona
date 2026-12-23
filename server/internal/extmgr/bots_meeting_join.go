@@ -66,6 +66,7 @@ func larkMeetingCaller(w http.ResponseWriter, r *http.Request) bool {
 
 // writeLarkMeetingJoinErr answers err of the meeting service as its refusal.
 func writeLarkMeetingJoinErr(w http.ResponseWriter, err error) {
+	var manual *meetingwire.ManualRedirectError
 	switch {
 	case errors.Is(err, larkmeetingwire.ErrJoinOff):
 		writeErrCode(w, http.StatusConflict, codeLarkMeetingJoinOff, i18n.Err("hub-meeting_join.err_off"))
@@ -73,6 +74,10 @@ func writeLarkMeetingJoinErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusBadRequest, codeInvalidMeetingNo, i18n.Err("hub-meeting_join.err_meeting_no"))
 	case errors.Is(err, larkmeetingwire.ErrBadPassword):
 		writeErrCode(w, http.StatusBadRequest, codeInvalidMeetingNo, i18n.Err("hub-meeting_join.err_password"))
+	case errors.As(err, &manual):
+		writeManualGrantErr(w, codeLarkCalendarGrantOff, manual)
+	case errors.Is(err, meetingwire.ErrGrantRetry):
+		writeErrCode(w, http.StatusServiceUnavailable, codeLarkCalendarFailed, i18n.Err("hub-meetings.err_grant_retry"))
 	case errors.Is(err, larkmeetingwire.ErrCalendarGrantUnavailable):
 		writeErrCode(w, http.StatusServiceUnavailable, codeLarkCalendarGrantOff, i18n.Err("hub-meeting_join.err_grant_unavailable"))
 	default:

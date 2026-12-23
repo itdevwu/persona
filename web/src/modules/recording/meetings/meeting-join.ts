@@ -11,8 +11,8 @@
 import { api, ApiError } from "../../../lib/api";
 import { formatDate, t } from "../../../i18n";
 import { safeWebURL } from "../../../lib/format";
-import { calendarGrantRedirect, readKeptJoin, refusalWords, writeKeptJoin } from "./meeting-parts";
-export { refusalWords };
+import { calendarGrantRedirect, parseManualGrant, readKeptJoin, refusalWords, writeKeptJoin, type ManualGrant } from "./meeting-parts";
+export { refusalWords, type ManualGrant };
 import {
   parseMeetingCalendarAccess, parseMeetingJoinAction, parseMeetingJoinState, parseMeetingsErrorCode,
   type MeetingBooking, type MeetingBookingID, type MeetingBookingRepeat, type MeetingBookingRequest, type MeetingBookings, type MeetingCalendarAccess,
@@ -86,9 +86,11 @@ export interface MeetingsState {
   /** What a request in flight acts on (bookKey, a booking's id, grantKey): its button shows busy, and the same request
    *  is not sent again until it is answered. */
   busy: Record<string, true>;
+  /** Providers whose calendar grant needs a manual callback URL setup before authorizing. */
+  manualGrants: Record<string, ManualGrant>;
 }
 
-const fresh = (): MeetingsState => ({ off: false, upcoming: { state: "loading" }, bookings: null, bookingsFailed: false, join: restore(), busy: {} });
+const fresh = (): MeetingsState => ({ off: false, upcoming: { state: "loading" }, bookings: null, bookingsFailed: false, join: restore(), busy: {}, manualGrants: {} });
 
 let state: MeetingsState = fresh();
 const listeners = new Set<() => void>();
@@ -237,7 +239,13 @@ export async function readUpcoming(quiet = false): Promise<void> {
   if (!quiet || cur.state !== "ready") set({ upcoming: { state: "loading" } });
   try {
     const got = await readPages(pages);
-    if (mine === readGen) set({ upcoming: { state: "ready", ...got, pages, more: false } });
+    if (mine === readGen) {
+      const manualGrants = { ...state.manualGrants };
+      for (const p of got.providers) {
+        if (p.calendar === "ready" || p.grant_pending) delete manualGrants[p.provider];
+      }
+      set({ upcoming: { state: "ready", ...got, pages, more: false }, manualGrants });
+    }
   } catch (e) {
     if (mine !== readGen || goneOff(e)) return;
     const now = state.upcoming;
@@ -269,18 +277,26 @@ export async function readMore(): Promise<void> {
 /** POST …/calendar-grant: the provider's page that lets the assistant read the owner's calendar, shown as a link the
  *  owner taps (a tab opened after the answer comes is one Safari blocks). "unavailable": the hub doesn't offer it;
  *  null: meetings went off, or one is being asked for already (nothing is sent). Throws otherwise. */
-export function askCalendarGrant(provider: string): Promise<string | "unavailable" | null> {
-  return once(grantKey(provider), async (): Promise<string | "unavailable" | null> => {
+export function askCalendarGrant(provider: string): Promise<string | "manual" | "unavailable" | null> {
+  return once(grantKey(provider), async (): Promise<string | "manual" | "unavailable" | null> => {
     try {
       const redirect_uri = calendarGrantRedirect(provider);
       const r = await api<MeetingCalendarGrant>("/meetings/calendar-grant", { method: "POST", json: redirect_uri ? { provider, redirect_uri } : { provider } });
       const link = safeWebURL(r?.link, true);
       if (!link) throw new Error("no link");
       // the hub has one open now; its next read says so too, with the same page
+      const manualGrants = { ...state.manualGrants };
+      delete manualGrants[provider];
+      set({ manualGrants });
       patchProvider(provider, { grant_pending: true, grant_link: link });
       return link;
     } catch (e) {
       if (goneOff(e)) return null;
+      const manual = parseManualGrant(e);
+      if (manual) {
+        set({ manualGrants: { ...state.manualGrants, [provider]: manual } });
+        return "manual";
+      }
       if (refusal(e) === "calendar_grant_unavailable") {
         patchProvider(provider, { calendar: "unavailable", grant_pending: undefined, grant_link: undefined });
         return "unavailable";

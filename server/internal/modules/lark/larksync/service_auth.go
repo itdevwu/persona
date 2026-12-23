@@ -98,8 +98,12 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 	var missingScopes bool
 	if scopedGrant {
 		tier = ""
-		grant := s.planOwnerGrant(ctx, &st, app, owner, sets, st.binding(ownerAskKey), st.binding(pendingKey(botID)))
-		if !grant.replaceCoarse {
+		bp := st.binding(pendingKey(botID))
+		if !bp.browserReady(st.prefs.PrimaryRedirect) {
+			bp = nil
+		}
+		grant := s.planOwnerGrant(ctx, &st, app, owner, sets, st.binding(ownerAskKey), bp)
+		if !grant.replaceCoarse && (bp == nil || bp.AuthRedirect == redirect) {
 			if link, ok := s.OwnerAskLink(ctx, owner, sets); ok {
 				return authorizeAnswer{URL: link}, nil
 			}
@@ -174,6 +178,8 @@ func (s *Service) authorizeWith(ctx context.Context, botID, redirect, tier, owne
 			if err := setApproval(redirect, approval); err != nil {
 				return authorizeAnswer{}, err
 			}
+		case rep.Transient || rep.Detail == "unreachable":
+			return authorizeAnswer{}, &larksyncwire.Error{Kind: larksyncwire.ErrKindTransient, Op: "configure", Msg: rep.Detail}
 		case rep.MissingPatch:
 			mode, consoleURL = modeDevice, rep.ConsoleURL
 		default:

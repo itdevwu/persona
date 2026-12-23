@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/apierr"
 	"github.com/nwverse/persona/server/internal/extwire"
 	"github.com/nwverse/persona/server/internal/i18n"
 	"github.com/nwverse/persona/server/internal/meetings"
@@ -126,8 +127,26 @@ func (h *Manager) meetingsCaller(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func writeManualGrantErr(w http.ResponseWriter, code string, manual *meetingwire.ManualRedirectError) {
+	msg := i18n.Err("hub-meetings.err_grant_manual_no_console", i18n.Args{"redirect_uri": manual.RedirectURI})
+	if manual.ConsoleURL != "" {
+		msg = i18n.Err("hub-meetings.err_grant_manual", i18n.Args{"redirect_uri": manual.RedirectURI, "console_url": manual.ConsoleURL})
+	}
+	body := apierr.CodeBody(w, http.StatusServiceUnavailable, code, msg)
+	body["manual"] = true
+	body["redirect_uri"] = manual.RedirectURI
+	if manual.ConsoleURL != "" {
+		body["console_url"] = manual.ConsoleURL
+	}
+	if manual.AuthorizeURL != "" {
+		body["authorize_url"] = manual.AuthorizeURL
+	}
+	writeErrorBody(w, http.StatusServiceUnavailable, body)
+}
+
 // writeMeetingsErr answers err of the meetings layer as its refusal.
 func writeMeetingsErr(w http.ResponseWriter, err error) {
+	var manual *meetingwire.ManualRedirectError
 	switch {
 	case errors.Is(err, meetingwire.ErrOff):
 		writeErrCode(w, http.StatusConflict, codeMeetingsOff, i18n.Err("hub-meetings.err_off"))
@@ -135,6 +154,10 @@ func writeMeetingsErr(w http.ResponseWriter, err error) {
 		writeErrCode(w, http.StatusBadRequest, codeMeetingsInvalid, i18n.Err("hub-meetings.err_input"))
 	case errors.Is(err, meetingwire.ErrNotFound):
 		writeErrCode(w, http.StatusNotFound, codeMeetingsNotFound, i18n.Err("hub-meetings.err_not_found"))
+	case errors.As(err, &manual):
+		writeManualGrantErr(w, codeMeetingsGrantUnavailable, manual)
+	case errors.Is(err, meetingwire.ErrGrantRetry):
+		writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsUnavailable, i18n.Err("hub-meetings.err_grant_retry"))
 	case errors.Is(err, meetingwire.ErrGrantUnavailable):
 		writeErrCode(w, http.StatusServiceUnavailable, codeMeetingsGrantUnavailable, i18n.Err("hub-meetings.err_grant_unavailable"))
 	case errors.Is(err, meetingwire.ErrNotReady), errors.Is(err, meetingwire.ErrAccountChanged):

@@ -2,6 +2,7 @@
 // this browser (or the desktop app) can record, in the menu's words.
 import { t } from "../../../i18n";
 import { ApiError } from "../../../lib/api";
+import { safeWebURL } from "../../../lib/format";
 import { oauthRedirectURI, rememberReturn } from "../../../lib/lark-sync";
 import type { MeetingSource } from "./recorder-audio";
 
@@ -99,6 +100,41 @@ export function calendarGrantRedirect(provider?: string): string | undefined {
   if (provider && provider !== "feishu") return undefined;
   rememberReturn(undefined, undefined, "calendar");
   return oauthRedirectURI();
+}
+
+/** When the hub cannot register the OAuth return URL automatically (for example, the app lacks
+ *  application:application:patch), the owner adds `redirectURI` in `consoleURL` before opening `authorizeURL`. */
+export interface ManualGrant {
+  readonly redirectURI: string;
+  readonly consoleURL?: string;
+  readonly authorizeURL?: string;
+}
+
+/** Parses a manual-redirect refusal body from POST …/calendar-grant, or null when the refusal is not one. */
+export function parseManualGrant(e: unknown): ManualGrant | null {
+  if (!(e instanceof ApiError) || e.body?.manual !== true || typeof e.body?.redirect_uri !== "string") return null;
+  const redirectURI = safeWebURL(e.body.redirect_uri, true);
+  if (!redirectURI) return null;
+  const consoleURL = typeof e.body.console_url === "string" ? safeWebURL(e.body.console_url, true) : undefined;
+  const authorizeURL = typeof e.body.authorize_url === "string" ? safeWebURL(e.body.authorize_url, true) : undefined;
+  return { redirectURI, ...(consoleURL ? { consoleURL } : {}), ...(authorizeURL ? { authorizeURL } : {}) };
+}
+
+/** Polls a waiting join every `intervalMs` while visible (and immediately on visibility return or stale readAt). */
+export function startWaitingPoll(readAt: number, poll: () => void, intervalMs: number): () => void {
+  if (Date.now() - readAt > intervalMs && document.visibilityState === "visible") poll();
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = () => {
+    if (document.visibilityState === "visible") poll();
+    timer = setTimeout(tick, intervalMs);
+  };
+  timer = setTimeout(tick, intervalMs);
+  const shown = () => document.visibilityState === "visible" && poll();
+  document.addEventListener("visibilitychange", shown);
+  return () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", shown);
+  };
 }
 
 /** Polls `read` while visible every `pollMs` until `waitMs` elapses; returns a cleanup callback. */

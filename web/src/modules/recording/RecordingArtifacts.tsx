@@ -4,7 +4,7 @@
 // `meeting_live` `artifacts` revisions, safe external links, collapsible text excerpts, and `ImageViewer` lightbox.
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties } from "react";
 import { t } from "../../i18n";
-import { api, apiBlob, enc } from "../../lib/api";
+import { api, enc } from "../../lib/api";
 import { safeWebURL } from "../../lib/format";
 import { type KBDetail, type MinutesReference, type RecordingArtifact } from "../../lib/kb";
 import { messageManager } from "../../lib/manager-choice";
@@ -14,11 +14,10 @@ import { Icon, type IconName } from "../../ui/icons";
 import { ImageViewer } from "../../views/chat/ImageViewer";
 import { Card, SectionTitle, TonePill } from "../../views/knowledge/KBParts";
 import { MEETING_PHOTOS_FEATURE } from "./meeting-thread";
+import { useRecordingImages } from "./RecordingPhotos";
 import { countsAsMeeting, recordingArtifacts, recordingClock, type RecordingView } from "./recording-view";
 
 type Auth = { token: string; tokenOwner: string; headers: Record<string, string> };
-
-const PARALLEL = 3;
 
 export interface ArtifactImages {
   url: (n: number) => string | false | undefined;
@@ -37,84 +36,8 @@ export function artifactAnchor(n: number): string {
 
 /** Reads images of artifacts that have `has_image: true`, bounded to PARALLEL concurrent downloads. */
 export function useArtifactImages(recording: string, list: RecordingArtifact[] | undefined, auth: Auth, current: () => boolean): ArtifactImages {
-  const [got, setGot] = useState<{ of: string; urls: Record<number, string | false> }>({ of: recording, urls: {} });
-  const book = useRef<{ of: string; urls: Map<number, string>; started: Set<number>; failed: Set<number>; queue: number[]; running: number; ac: AbortController } | null>(null);
-  const request = useRef(auth);
-  request.current = auth;
-
-  const fresh = useCallback((of: string) => ({ of, urls: new Map<number, string>(), started: new Set<number>(), failed: new Set<number>(), queue: [] as number[], running: 0, ac: new AbortController() }), []);
-  const drop = useCallback(() => {
-    const b = book.current;
-    if (!b) return;
-    b.ac.abort();
-    b.urls.forEach((url) => URL.revokeObjectURL(url));
-    book.current = null;
-  }, []);
-  useEffect(() => drop, [recording, drop]);
-
-  const pump = useCallback((b: NonNullable<typeof book.current>) => {
-    while (b.running < PARALLEL && b.queue.length) {
-      const n = b.queue.shift()!;
-      b.running++;
-      apiBlob(`/recordings/${enc(b.of)}/artifacts/${n}`, { ...request.current, signal: b.ac.signal })
-        .then((blob) => {
-          if (book.current !== b || !b.started.has(n) || b.urls.has(n) || !current()) return;
-          const url = URL.createObjectURL(blob);
-          b.urls.set(n, url);
-          setGot((prev) => ({ of: b.of, urls: { ...(prev.of === b.of ? prev.urls : {}), [n]: url } }));
-        })
-        .catch(() => {
-          if (book.current !== b || b.ac.signal.aborted || !b.started.has(n) || !current()) return;
-          b.failed.add(n);
-          setGot((prev) => ({ of: b.of, urls: { ...(prev.of === b.of ? prev.urls : {}), [n]: false } }));
-        })
-        .finally(() => {
-          b.running--;
-          if (book.current === b) pump(b);
-        });
-    }
-  }, [current]);
-
-  const want = useCallback((n: number) => {
-    if (book.current?.of !== recording) {
-      drop();
-      book.current = fresh(recording);
-    }
-    const b = book.current!;
-    if (b.started.has(n)) return;
-    b.started.add(n);
-    b.queue.push(n);
-    pump(b);
-  }, [recording, fresh, drop, pump]);
-
-  useEffect(() => {
-    const b = book.current;
-    if (!b || !list) return;
-    const withImage = new Set(list.filter((a) => a.has_image).map((a) => a.n));
-    const gone: number[] = [];
-    b.urls.forEach((url, n) => {
-      if (withImage.has(n)) return;
-      URL.revokeObjectURL(url);
-      b.urls.delete(n);
-      gone.push(n);
-    });
-    const retry = [...b.failed].filter((n) => withImage.has(n));
-    b.failed.clear();
-    for (const n of b.started) if (!withImage.has(n)) b.started.delete(n);
-    b.queue = [...b.queue.filter((n) => withImage.has(n)), ...retry];
-    pump(b);
-    if (gone.length || retry.length) {
-      setGot((prev) => {
-        if (prev.of !== b.of) return prev;
-        const urls = { ...prev.urls };
-        for (const n of [...gone, ...retry]) delete urls[n];
-        return { of: b.of, urls };
-      });
-    }
-  }, [list, pump]);
-
-  const urls = got.of === recording ? got.urls : undefined;
-  return useMemo(() => ({ url: (n: number) => urls?.[n], want }), [urls, want]);
+  const listed = useMemo(() => list?.filter((a) => a.has_image).map((a) => a.n), [list]);
+  return useRecordingImages(recording, "artifacts", listed, auth, current);
 }
 
 /** Loads a meeting recording's shared artifacts (`GET /api/v1/recordings/{id}/artifacts`) and refreshes when

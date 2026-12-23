@@ -1620,7 +1620,7 @@ func (s *Service) AskCalendarGrant(ctx context.Context) (larkmeetingwire.LarkCal
 	link, err := grants.AskOwnerCalendarGrant(waitCtx, cancel)
 	if err != nil {
 		cancel()
-		if errors.Is(err, meetingwire.ErrBadInput) {
+		if errors.Is(err, meetingwire.ErrBadInput) || errors.Is(err, meetingwire.ErrGrantRetry) {
 			return larkmeetingwire.LarkCalendarGrant{}, err
 		}
 		return larkmeetingwire.LarkCalendarGrant{}, fmt.Errorf("%w: %w", larkmeetingwire.ErrCalendarGrantUnavailable, err)

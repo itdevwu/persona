@@ -21,6 +21,7 @@ func RedirectResult(page string, rep Configuration) RedirectReport {
 		out.Configured = rep.Configured
 		out.Published = rep.Published
 		out.Awaiting = rep.Issue == wire.IssueUnderReview
+		out.Transient = !out.Configured && (rep.Issue == wire.IssueUnreachable || !rep.Issue.Valid())
 		// Only the classified issue is safe to log. An upstream message
 		// may contain part of the request.
 		if !rep.Issue.Valid() {

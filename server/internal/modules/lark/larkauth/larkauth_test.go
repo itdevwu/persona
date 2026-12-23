@@ -572,8 +572,14 @@ func TestConfigureRedirect(t *testing.T) {
 	}
 
 	f, _ = configPlatform(t, 210041, 0)
-	if rep := f.auth().ConfigureRedirect(t.Context(), testApp, testRedirect, scopes); rep.Configured || rep.MissingPatch || !strings.HasPrefix(rep.Detail, "bot_capability") {
+	if rep := f.auth().ConfigureRedirect(t.Context(), testApp, testRedirect, scopes); rep.Configured || rep.MissingPatch || rep.Transient || !strings.HasPrefix(rep.Detail, "bot_capability") {
 		t.Fatalf("other failure: %+v", rep)
+	}
+
+	// Unreachable / transient failure marks Transient=true (not MissingPatch, not Configured).
+	f, _ = configPlatform(t, 999999, 0)
+	if rep := f.auth().ConfigureRedirect(t.Context(), testApp, testRedirect, scopes); rep.Configured || rep.MissingPatch || !rep.Transient || rep.Detail != "unreachable" {
+		t.Fatalf("unreachable failure: %+v, want Transient=true Detail=unreachable", rep)
 	}
 
 	// A private deployment's console is not configured from here: nothing is called, and the caller falls back.

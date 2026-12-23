@@ -22,7 +22,8 @@ import {
   PASSWORD_MAX, pollLark, readUpcoming, retryLark, setPick, subscribeLark, WAITING_POLL_MS, type LarkJoinView, type LarkPick,
   type LarkState, type Upcoming,
 } from "./lark-join";
-import { startGrantPoll } from "./meeting-parts";
+import { refusalWords, startGrantPoll, startWaitingPoll, type ManualGrant } from "./meeting-parts";
+import { JoinStatusMark, ManualGrantCard } from "./OnlineMeetings";
 
 /** Joined from the page: the card says so for a moment, then the recording's page opens. Later than this (the owner
  *  came back to the page), Open stays for them to press. */
@@ -89,6 +90,7 @@ function useUpcoming() {
 function useGrant(loaded: Loaded, read: (quiet: boolean) => Promise<void>, reading: (patch: Partial<Upcoming>) => void) {
   const [asking, setAsking] = useState(false);
   const [opened, setOpened] = useState(0);
+  const [manual, setManual] = useState<ManualGrant | null>(null);
   const up = loaded.state === "ready" ? loaded.up : null;
   const link = up?.calendar === "needs_grant" && up.grantPending ? up.grantLink : null;
   const pending = link !== null;
@@ -97,17 +99,22 @@ function useGrant(loaded: Loaded, read: (quiet: boolean) => Promise<void>, readi
     try {
       const got = await askCalendarGrant();
       if (got === "unavailable") reading({ calendar: "unavailable", grantPending: false, grantLink: null });
+      else if (got && typeof got === "object") setManual(got);
       // the hub has it open now; its next read says so too, with the same page
-      else if (got) reading({ grantPending: true, grantLink: got });
-    } catch {
-      toast(t("recording.meet_lark_grant_failed"), "error");
+      else if (got) {
+        setManual(null);
+        reading({ grantPending: true, grantLink: got });
+      }
+    } catch (e) {
+      toast(refusalWords(e) || t("recording.meet_lark_grant_failed"), "error");
     } finally {
       setAsking(false);
     }
   }, [reading]);
-  useEffect(() => (pending ? startGrantPoll(() => void read(true)) : undefined), [pending, opened, read]);
+  const poll = pending || (manual !== null && opened > 0);
+  useEffect(() => (poll ? startGrantPoll(() => void read(true)) : undefined), [poll, opened, read]);
   return {
-    pending, link, asking, opened: opened > 0,
+    pending, link, manual, asking, opened: opened > 0,
     allow: () => void allow(),
     tapped: () => setOpened((n) => n + 1),
   };
@@ -149,6 +156,8 @@ function CalendarSection({ picked }: { picked: string | null }) {
           <p className="min-w-0 flex-1 text-meta text-ink-3">{t("recording.meet_lark_load_failed")}</p>
           <Button tone="quiet" size="sm" icon="retry" testId="lark-calendar-retry" onClick={() => void read(false)}>{t("recording.meet_lark_retry")}</Button>
         </div>
+      ) : loaded.up.calendar === "needs_grant" && grant.manual && !grant.pending ? (
+        <ManualGrantCard manual={grant.manual} providerName={t("recording.meetings_provider_feishu")} onContinue={grant.tapped} testId="lark-grant-manual" />
       ) : loaded.up.calendar === "needs_grant" ? (
         <div data-testid="lark-grant" data-pending={grant.pending || undefined} className="flex items-center gap-3 rounded-control bg-field px-3 py-2.5">
           <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-surface text-ink-2 shadow-hairline">
@@ -307,23 +316,10 @@ function NumberSection({ pick }: { pick: LarkPick }) {
  *  was restored after a reload and not read since). */
 function useWaitingPoll(join: LarkJoinView) {
   const waiting = join.phase === "waiting" && Boolean(join.recordingId);
-  useEffect(() => {
-    if (!waiting) return;
-    const readAt = larkState().join?.readAt ?? 0;
-    if (Date.now() - readAt > WAITING_POLL_MS && document.visibilityState === "visible") void pollLark();
-    let timer: ReturnType<typeof setTimeout>;
-    const tick = () => {
-      if (document.visibilityState === "visible") void pollLark();
-      timer = setTimeout(tick, WAITING_POLL_MS);
-    };
-    timer = setTimeout(tick, WAITING_POLL_MS);
-    const shown = () => document.visibilityState === "visible" && void pollLark();
-    document.addEventListener("visibilitychange", shown);
-    return () => {
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", shown);
-    };
-  }, [waiting, join.recordingId]);
+  useEffect(
+    () => (waiting ? startWaitingPoll(larkState().join?.readAt ?? 0, () => void pollLark(), WAITING_POLL_MS) : undefined),
+    [waiting, join.recordingId],
+  );
 }
 
 function openRecording(id: string) {
@@ -352,7 +348,7 @@ export function LarkJoinCard({ join, onRecordHere }: { join: LarkJoinView; onRec
   return (
     <section data-testid="lark-join" data-phase={phase} className="flex flex-col gap-3 rounded-card bg-surface p-4 shadow-card">
       <div className="flex min-w-0 items-start gap-3">
-        <StatusMark phase={phase} />
+        <JoinStatusMark phase={phase} large />
         <div className="min-w-0 flex-1">
           <div className="truncate text-card-title font-semibold text-ink">{name}</div>
           <p role="status" className={cx("mt-0.5 text-meta", phase === "failed" ? "text-orange" : "text-ink-2")}>{words}</p>
@@ -369,22 +365,6 @@ export function LarkJoinCard({ join, onRecordHere }: { join: LarkJoinView; onRec
       {phase === "waiting" && <Waiting join={join} />}
       {phase === "failed" && <Failed join={join} onRecordHere={onRecordHere} />}
     </section>
-  );
-}
-
-function StatusMark({ phase }: { phase: LarkJoinView["phase"] }) {
-  return (
-    <span aria-hidden className={cx("flex size-9 shrink-0 items-center justify-center rounded-full", phase === "failed" ? "bg-orange-tint text-orange" : "bg-field text-ink-2")}>
-      {phase === "joining" ? (
-        <Spinner size={16} />
-      ) : phase === "joined" ? (
-        <span className="size-2.5 rounded-full bg-red" />
-      ) : phase === "waiting" ? (
-        <Icon name="clock" size={17} />
-      ) : (
-        <Icon name="warning" size={17} />
-      )}
-    </span>
   );
 }
 

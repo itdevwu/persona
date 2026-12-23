@@ -111,7 +111,7 @@ type Configuration struct {
 
 type RedirectReport struct {
 	Configured, Published, Awaiting bool
-	MissingPatch                    bool
+	MissingPatch, Transient         bool
 	ConsoleURL, Detail              string
 }
 

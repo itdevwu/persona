@@ -209,9 +209,13 @@ func (s *Service) checkWriter(w http.ResponseWriter, r *http.Request) bool {
 // writeSyncErr answers err with its status.
 func writeSyncErr(w http.ResponseWriter, _ *http.Request, err error) {
 	code, slug := http.StatusBadGateway, "failed"
+	var le *larksyncwire.Error
 	switch {
 	case errors.Is(err, errUnavailable):
 		code, slug = http.StatusServiceUnavailable, "unavailable"
+	case errors.As(err, &le) && le.Kind == larksyncwire.ErrKindTransient && le.Op == "configure":
+		apierr.WriteCode(w, http.StatusServiceUnavailable, "unavailable", errConfigureRetry)
+		return
 	case errors.Is(err, errUnread), errors.Is(err, errSettingsSave):
 		code, slug = http.StatusServiceUnavailable, "settings_unavailable"
 	case errors.Is(err, errNoBot), errors.Is(err, errNoBinding):

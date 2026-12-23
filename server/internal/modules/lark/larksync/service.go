@@ -456,6 +456,7 @@ var (
 	// errTokensFromExtension refuses what needs the app secret (registration, device authorization) on an app whose
 	// tokens an extension supplies (docs/extensions/lark-token-providers.md).
 	errTokensFromExtension = i18n.Err("hub-larksync.tokens_from_extension")
+	errConfigureRetry      = i18n.Err("hub-larksync.configure_retry")
 	errRunning             = errors.New("lark sync: the binding is running")
 )
 

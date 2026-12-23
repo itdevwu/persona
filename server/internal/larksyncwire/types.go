@@ -458,9 +458,23 @@ type RedirectReport struct {
 	// MissingPatch: the app lacks application:application:patch, so nothing could be changed; the caller falls back
 	// to the device flow, then to the owner pasting the redirect URL (ConsoleURL).
 	MissingPatch bool
-	ConsoleURL   string
-	Detail       string
+	// Transient: the configuration call failed for a temporary reason (network error, token extension not running,
+	// or upstream failure); retrying later may succeed and no manual setup link should be issued.
+	Transient  bool
+	ConsoleURL string
+	Detail     string
 }
+
+// ManualRedirectError reports that ConfigureRedirect could not register RedirectURI automatically on the app;
+// the owner must add RedirectURI in ConsoleURL before opening AuthorizeURL. Error() omits AuthorizeURL so logs
+// never leak OAuth state.
+type ManualRedirectError struct {
+	RedirectURI  string
+	ConsoleURL   string
+	AuthorizeURL string
+}
+
+func (e *ManualRedirectError) Error() string { return "manual redirect configuration required" }
 
 // UserAuth is the user OAuth of the open platform. Every call is stateless; the manager keeps the tokens.
 type UserAuth interface {

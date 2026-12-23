@@ -11,6 +11,7 @@ import (
 
 	"github.com/nwverse/persona/server/internal/botport"
 	"github.com/nwverse/persona/server/internal/i18n"
+	"github.com/nwverse/persona/server/internal/larksyncwire"
 	"github.com/nwverse/persona/server/internal/meetingwire"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -464,10 +465,21 @@ func (a larkMeetingHost) AskOwnerCalendarGrant(ctx context.Context, done func())
 			}
 		}
 		link, err := g.AskOwnerInBrowser(ctx, owner, redirect, larkCalendarScopeSets[:2])
-		if err == nil && done != nil {
+		if err != nil {
+			var manual *larksyncwire.ManualRedirectError
+			if errors.As(err, &manual) {
+				return "", &meetingwire.ManualRedirectError{RedirectURI: manual.RedirectURI, ConsoleURL: manual.ConsoleURL, AuthorizeURL: manual.AuthorizeURL}
+			}
+			var le *larksyncwire.Error
+			if errors.As(err, &le) && le.Kind == larksyncwire.ErrKindTransient {
+				return "", meetingwire.ErrGrantRetry
+			}
+			return "", err
+		}
+		if done != nil {
 			done()
 		}
-		return link, err
+		return link, nil
 	}
 	return "", errors.New("the owner's authorization is not available on this server")
 }

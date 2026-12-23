@@ -81,38 +81,60 @@ type searchMeta struct {
 	EditTime   json.RawMessage `json:"edit_time"`
 }
 
-// readDocSearch finds documents and wiki pages the owner can read (including documents shared with them outside their
-// own Drive) by slicing POST /open-apis/search/v2/doc_wiki/search into bounded open_time windows on both doc_filter
-// and wiki_filter. Using open_time avoids unfiltered empty-query search returning 0 or truncating on enterprise
-// tenants, while excluding tenant-wide public documents the owner never opened. The first pass walks backward in
-// docSearchWindow slices while hits arrive, widens to docSearchEmptyWindow after an empty window, and stops after
-// docSearchEmptyStop consecutive empty windows or docSearchMaxLookback; later passes read the incremental open_time
-// window from the previous watermark less editOverlap. If the platform rejects a persisted or mid-run page_token as
-// invalid or expired, that token is discarded and pagination restarts from page 1 of the current window and phase
-// (already-indexed documents cost only an index lookup). Other search failures keep the cursor where it was; a 0-hit
-// pass records explicit telemetry (LastHits, WindowsChecked, ZeroRuns) in the cursor.
-func (r *run) readDocSearch(ctx context.Context) error {
-	const resource = larksyncwire.ResDocSearch
+type windowedSearchSpec struct {
+	resource      string
+	ownerPhases   int
+	backfillPages int
+	incPages      int
+	window        time.Duration
+	emptyWindow   time.Duration
+	lookback      time.Duration
+	emptyStop     int
+	overlap       time.Duration
+	trackNewest   bool
+	fetch         func(ctx context.Context, phase int, winStart, winEnd int64, pageTok string) (hits int, more bool, nextTok string, process func() (newest int64, over bool, err error), err error)
+}
+
+func (r *run) runWindowedSearch(ctx context.Context, spec windowedSearchSpec) error {
 	var prog docSearchProgress
-	if raw := r.cursors[resource]; raw != "" {
+	if raw := r.cursors[spec.resource]; raw != "" {
 		_ = json.Unmarshal([]byte(raw), &prog)
 	}
 	save := func(p docSearchProgress) {
 		raw, _ := json.Marshal(p)
-		r.moveCursor(resource, string(raw))
+		r.moveCursor(spec.resource, string(raw))
 	}
 	if prog.Version < searchProgressV2 {
 		// Upgrade legacy unfiltered empty-query cursors into a fresh v2 time-windowed backfill while preserving
 		// zero-run history and newest timestamp; already-indexed documents cost only an index lookup.
-		prog = docSearchProgress{
-			Version:  searchProgressV2,
-			Newest:   prog.Newest,
-			ZeroRuns: prog.ZeroRuns,
+		newest := prog.Newest
+		prog = docSearchProgress{Version: searchProgressV2, ZeroRuns: prog.ZeroRuns}
+		if spec.trackNewest {
+			prog.Newest = newest
 		}
 	}
 	phaseCount := 1
 	if r.owner != "" {
-		phaseCount = 2
+		phaseCount = spec.ownerPhases
+	}
+	saveDone := func(since, newest int64, passHits, windowsChecked, prevZeroRuns int) {
+		zeroRuns := 0
+		if passHits == 0 {
+			zeroRuns = prevZeroRuns + 1
+		}
+		out := docSearchProgress{
+			Version:        searchProgressV2,
+			Done:           true,
+			Since:          since,
+			LastRunAt:      r.start.Unix(),
+			LastHits:       passHits,
+			WindowsChecked: windowsChecked,
+			ZeroRuns:       zeroRuns,
+		}
+		if spec.trackNewest {
+			out.Newest = newest
+		}
+		save(out)
 	}
 	if !prog.Done {
 		next := prog
@@ -123,45 +145,47 @@ func (r *run) readDocSearch(ctx context.Context) error {
 			next.WindowEnd = next.Started
 		}
 		if next.Floor == 0 {
-			next.Floor = time.Unix(next.Started, 0).Add(-docSearchMaxLookback).Unix()
+			next.Floor = time.Unix(next.Started, 0).Add(-spec.lookback).Unix()
 		}
-		for pages := 0; next.WindowEnd > next.Floor && next.EmptyWindows < docSearchEmptyStop; {
-			windowSec := int64(docSearchWindow / time.Second)
+		for pages := 0; next.WindowEnd > next.Floor && next.EmptyWindows < spec.emptyStop; {
+			windowSec := int64(spec.window / time.Second)
 			if next.EmptyWindows > 0 {
-				windowSec = int64(docSearchEmptyWindow / time.Second)
+				windowSec = int64(spec.emptyWindow / time.Second)
 			}
 			winStart := max(next.WindowEnd-windowSec, next.Floor)
 			restarted := false
 			for next.Phase < phaseCount {
-				if r.overBudget() || pages >= docSearchPagesMost {
+				if r.overBudget() || pages >= spec.backfillPages {
 					r.partial = true
 					next.LastRunAt = r.start.Unix()
 					save(next)
 					return nil
 				}
-				units, more, tok, err := r.searchDocsWindow(ctx, next.Phase, winStart, next.WindowEnd, next.Page)
+				hits, more, tok, process, err := spec.fetch(ctx, next.Phase, winStart, next.WindowEnd, next.Page)
 				if err != nil {
 					if next.Page != "" && !restarted && isStalePageTokenError(err) {
 						next.Page = ""
 						restarted = true
 						continue
 					}
-					return r.settle(ctx, resource, err)
+					return r.settle(ctx, spec.resource, err)
 				}
 				pages++
-				newest, err := r.searchHits(ctx, next.Phase, units)
+				newest, over, err := process()
 				if err != nil {
-					return r.settle(ctx, resource, err)
+					return r.settle(ctx, spec.resource, err)
 				}
-				if r.overBudget() {
+				if over || r.overBudget() {
 					r.partial = true // this page is read again next run: what it read already costs nothing then
 					next.LastRunAt = r.start.Unix()
 					save(next)
 					return nil
 				}
-				next.WindowHits += len(units)
-				next.PassHits += len(units)
-				next.Newest = max(next.Newest, newest)
+				next.WindowHits += hits
+				next.PassHits += hits
+				if spec.trackNewest {
+					next.Newest = max(next.Newest, newest)
+				}
 				if more && tok != "" {
 					next.Page = tok
 					continue
@@ -180,26 +204,13 @@ func (r *run) readDocSearch(ctx context.Context) error {
 			next.Page = ""
 			next.WindowHits = 0
 		}
-		zeroRuns := 0
-		if next.PassHits == 0 {
-			zeroRuns = next.ZeroRuns + 1
-		}
-		save(docSearchProgress{
-			Version:        searchProgressV2,
-			Done:           true,
-			Since:          next.Started,
-			Newest:         walkCursor(next.Newest, 0, r.start),
-			LastRunAt:      r.start.Unix(),
-			LastHits:       next.PassHits,
-			WindowsChecked: next.PassWindows,
-			ZeroRuns:       zeroRuns,
-		})
+		saveDone(next.Started, walkCursor(next.Newest, 0, r.start), next.PassHits, next.PassWindows, next.ZeroRuns)
 		return nil
 	}
-	// Incremental pass: single bounded window [Since - editOverlap, Started] across phases.
+	// Incremental pass: single bounded window [Since - overlap, Started] across phases.
 	inc := prog
 	if inc.Started == 0 {
-		if inc.Since == 0 {
+		if spec.trackNewest && inc.Since == 0 {
 			inc.Since = inc.Newest
 		}
 		inc.Started = r.start.Unix()
@@ -207,7 +218,7 @@ func (r *run) readDocSearch(ctx context.Context) error {
 		inc.Page = ""
 		inc.PassHits = 0
 	}
-	winStart := max(inc.Since-int64(editOverlap/time.Second), 0)
+	winStart := max(inc.Since-int64(spec.overlap/time.Second), 0)
 	winEnd := inc.Started
 	if winEnd < winStart {
 		winEnd = winStart
@@ -215,7 +226,7 @@ func (r *run) readDocSearch(ctx context.Context) error {
 	}
 	restarted := false
 	for pages := 0; inc.Phase < phaseCount; {
-		if r.overBudget() || pages >= docSearchIncPages {
+		if r.overBudget() || pages >= spec.incPages {
 			r.partial = true
 			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
 				inc.LastRunAt = r.start.Unix()
@@ -223,21 +234,21 @@ func (r *run) readDocSearch(ctx context.Context) error {
 			}
 			return nil
 		}
-		units, more, tok, err := r.searchDocsWindow(ctx, inc.Phase, winStart, winEnd, inc.Page)
+		hits, more, tok, process, err := spec.fetch(ctx, inc.Phase, winStart, winEnd, inc.Page)
 		if err != nil {
 			if inc.Page != "" && !restarted && isStalePageTokenError(err) {
 				inc.Page = ""
 				restarted = true
 				continue
 			}
-			return r.settle(ctx, resource, err)
+			return r.settle(ctx, spec.resource, err)
 		}
 		pages++
-		seen, err := r.searchHits(ctx, inc.Phase, units)
+		seen, over, err := process()
 		if err != nil {
-			return r.settle(ctx, resource, err)
+			return r.settle(ctx, spec.resource, err)
 		}
-		if r.overBudget() {
+		if over || r.overBudget() {
 			r.partial = true
 			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
 				inc.LastRunAt = r.start.Unix()
@@ -245,8 +256,10 @@ func (r *run) readDocSearch(ctx context.Context) error {
 			}
 			return nil // this page stopped part way: resume here on the next pass
 		}
-		inc.PassHits += len(units)
-		inc.Newest = max(inc.Newest, seen)
+		inc.PassHits += hits
+		if spec.trackNewest {
+			inc.Newest = max(inc.Newest, seen)
+		}
 		if more && tok != "" {
 			inc.Page = tok
 			continue
@@ -254,21 +267,43 @@ func (r *run) readDocSearch(ctx context.Context) error {
 		inc.Phase, inc.Page = inc.Phase+1, ""
 		restarted = false
 	}
-	zeroRuns := 0
-	if inc.PassHits == 0 {
-		zeroRuns = prog.ZeroRuns + 1
-	}
-	save(docSearchProgress{
-		Version:        searchProgressV2,
-		Done:           true,
-		Since:          inc.Started,
-		Newest:         inc.Newest,
-		LastRunAt:      r.start.Unix(),
-		LastHits:       inc.PassHits,
-		WindowsChecked: 1,
-		ZeroRuns:       zeroRuns,
-	})
+	saveDone(inc.Started, inc.Newest, inc.PassHits, 1, prog.ZeroRuns)
 	return nil
+}
+
+// readDocSearch finds documents and wiki pages the owner can read (including documents shared with them outside their
+// own Drive) by slicing POST /open-apis/search/v2/doc_wiki/search into bounded open_time windows on both doc_filter
+// and wiki_filter. Using open_time avoids unfiltered empty-query search returning 0 or truncating on enterprise
+// tenants, while excluding tenant-wide public documents the owner never opened. The first pass walks backward in
+// docSearchWindow slices while hits arrive, widens to docSearchEmptyWindow after an empty window, and stops after
+// docSearchEmptyStop consecutive empty windows or docSearchMaxLookback; later passes read the incremental open_time
+// window from the previous watermark less editOverlap. If the platform rejects a persisted or mid-run page_token as
+// invalid or expired, that token is discarded and pagination restarts from page 1 of the current window and phase
+// (already-indexed documents cost only an index lookup). Other search failures keep the cursor where it was; a 0-hit
+// pass records explicit telemetry (LastHits, WindowsChecked, ZeroRuns) in the cursor.
+func (r *run) readDocSearch(ctx context.Context) error {
+	return r.runWindowedSearch(ctx, windowedSearchSpec{
+		resource:      larksyncwire.ResDocSearch,
+		ownerPhases:   2,
+		backfillPages: docSearchPagesMost,
+		incPages:      docSearchIncPages,
+		window:        docSearchWindow,
+		emptyWindow:   docSearchEmptyWindow,
+		lookback:      docSearchMaxLookback,
+		emptyStop:     docSearchEmptyStop,
+		overlap:       editOverlap,
+		trackNewest:   true,
+		fetch: func(ctx context.Context, phase int, winStart, winEnd int64, pageTok string) (int, bool, string, func() (int64, bool, error), error) {
+			units, more, tok, err := r.searchDocsWindow(ctx, phase, winStart, winEnd, pageTok)
+			if err != nil {
+				return 0, false, "", nil, err
+			}
+			return len(units), more, tok, func() (int64, bool, error) {
+				newest, err := r.searchHits(ctx, phase, units)
+				return newest, false, err
+			}, nil
+		},
+	})
 }
 
 // searchDocsWindow asks for one page of documents and wiki pages in [start, end] (Unix seconds), ordered newest edits
@@ -480,24 +515,6 @@ type minuteSearchProgress = docSearchProgress
 // explicit diagnostic counts in the cursor.
 func (r *run) readMinuteSearch(ctx context.Context) error {
 	const resource = larksyncwire.ResMinuteSearch
-	var prog minuteSearchProgress
-	if raw := r.cursors[resource]; raw != "" {
-		_ = json.Unmarshal([]byte(raw), &prog)
-	}
-	save := func(p minuteSearchProgress) {
-		raw, _ := json.Marshal(p)
-		r.moveCursor(resource, string(raw))
-	}
-	if prog.Version < searchProgressV2 {
-		prog = minuteSearchProgress{
-			Version:  searchProgressV2,
-			ZeroRuns: prog.ZeroRuns,
-		}
-	}
-	phaseCount := 1
-	if r.owner != "" {
-		phaseCount = 3
-	}
 	readHits := func(items []minuteHit) (bool, error) {
 		keys := make([]string, 0, len(items))
 		for _, it := range items {
@@ -516,156 +533,27 @@ func (r *run) readMinuteSearch(ctx context.Context) error {
 		}
 		return false, nil
 	}
-
-	if !prog.Done {
-		next := prog
-		if next.Started == 0 {
-			next.Started = r.start.Unix()
-		}
-		if next.WindowEnd == 0 {
-			next.WindowEnd = next.Started
-		}
-		if next.Floor == 0 {
-			next.Floor = time.Unix(next.Started, 0).Add(-minuteSearchLookback).Unix()
-		}
-		for pages := 0; next.WindowEnd > next.Floor && next.EmptyWindows < minuteSearchEmpty; {
-			windowSec := int64(minuteSearchWindow / time.Second)
-			if next.EmptyWindows > 0 {
-				windowSec = int64(minuteSearchEmptyWindow / time.Second)
+	return r.runWindowedSearch(ctx, windowedSearchSpec{
+		resource:      resource,
+		ownerPhases:   3,
+		backfillPages: minuteSearchPages,
+		incPages:      minuteSearchPages,
+		window:        minuteSearchWindow,
+		emptyWindow:   minuteSearchEmptyWindow,
+		lookback:      minuteSearchLookback,
+		emptyStop:     minuteSearchEmpty,
+		overlap:       minuteSearchOverlap,
+		fetch: func(ctx context.Context, phase int, winStart, winEnd int64, pageTok string) (int, bool, string, func() (int64, bool, error), error) {
+			items, more, tok, err := r.searchMinutesWindow(ctx, phase, winStart, winEnd, pageTok)
+			if err != nil {
+				return 0, false, "", nil, err
 			}
-			winStart := max(next.WindowEnd-windowSec, next.Floor)
-			restarted := false
-			for next.Phase < phaseCount {
-				if r.overBudget() || pages >= minuteSearchPages {
-					r.partial = true
-					next.LastRunAt = r.start.Unix()
-					save(next)
-					return nil
-				}
-				items, more, tok, err := r.searchMinutesWindow(ctx, next.Phase, winStart, next.WindowEnd, next.Page)
-				if err != nil {
-					if next.Page != "" && !restarted && isStalePageTokenError(err) {
-						next.Page = ""
-						restarted = true
-						continue
-					}
-					return r.settle(ctx, resource, err)
-				}
-				pages++
+			return len(items), more, tok, func() (int64, bool, error) {
 				over, err := readHits(items)
-				if err != nil {
-					return r.settle(ctx, resource, err)
-				}
-				if over || r.overBudget() {
-					r.partial = true
-					next.LastRunAt = r.start.Unix()
-					save(next) // this page again next run; what it read is held by then
-					return nil
-				}
-				next.WindowHits += len(items)
-				next.PassHits += len(items)
-				if more && tok != "" {
-					next.Page = tok
-					continue
-				}
-				next.Phase, next.Page = next.Phase+1, ""
-				restarted = false
-			}
-			next.PassWindows++
-			if next.WindowHits == 0 {
-				next.EmptyWindows++
-			} else {
-				next.EmptyWindows = 0
-			}
-			next.WindowEnd = winStart
-			next.Phase = 0
-			next.Page = ""
-			next.WindowHits = 0
-		}
-		zeroRuns := 0
-		if next.PassHits == 0 {
-			zeroRuns = next.ZeroRuns + 1
-		}
-		save(minuteSearchProgress{
-			Version:        searchProgressV2,
-			Done:           true,
-			Since:          next.Started,
-			LastRunAt:      r.start.Unix(),
-			LastHits:       next.PassHits,
-			WindowsChecked: next.PassWindows,
-			ZeroRuns:       zeroRuns,
-		})
-		return nil
-	}
-
-	// Incremental pass: single bounded window [Since - overlap, start] across phases.
-	inc := prog
-	if inc.Started == 0 {
-		inc.Started = r.start.Unix()
-		inc.Phase = 0
-		inc.Page = ""
-		inc.PassHits = 0
-	}
-	winStart := max(inc.Since-int64(minuteSearchOverlap/time.Second), 0)
-	winEnd := inc.Started
-	if winEnd < winStart {
-		winEnd = winStart
-		inc.Started = winEnd
-	}
-	restarted := false
-	for pages := 0; inc.Phase < phaseCount; {
-		if r.overBudget() || pages >= minuteSearchPages {
-			r.partial = true
-			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
-				inc.LastRunAt = r.start.Unix()
-				save(inc)
-			}
-			return nil
-		}
-		items, more, tok, err := r.searchMinutesWindow(ctx, inc.Phase, winStart, winEnd, inc.Page)
-		if err != nil {
-			if inc.Page != "" && !restarted && isStalePageTokenError(err) {
-				inc.Page = ""
-				restarted = true
-				continue
-			}
-			return r.settle(ctx, resource, err)
-		}
-		pages++
-		over, err := readHits(items)
-		if err != nil {
-			return r.settle(ctx, resource, err)
-		}
-		if over || r.overBudget() {
-			r.partial = true
-			if prog.Started != 0 || inc.Phase > 0 || inc.Page != "" {
-				inc.LastRunAt = r.start.Unix()
-				save(inc)
-			}
-			return nil
-		}
-		inc.PassHits += len(items)
-		if more && tok != "" {
-			inc.Page = tok
-			continue
-		}
-		inc.Phase, inc.Page = inc.Phase+1, ""
-		restarted = false
-	}
-	zeroRuns := 0
-	if inc.PassHits == 0 {
-		zeroRuns = prog.ZeroRuns + 1
-	}
-	save(minuteSearchProgress{
-		Version:        searchProgressV2,
-		Done:           true,
-		Since:          inc.Started,
-		LastRunAt:      r.start.Unix(),
-		LastHits:       inc.PassHits,
-		WindowsChecked: 1,
-		ZeroRuns:       zeroRuns,
+				return 0, over, err
+			}, nil
+		},
 	})
-	return nil
 }
 
 type minuteHit struct{ token, url string }

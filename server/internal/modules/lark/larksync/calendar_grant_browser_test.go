@@ -379,7 +379,22 @@ func TestExtensionTokenEndToEndBrowserCalendarGrant(t *testing.T) {
 			w.svc.userAuth = larkauth.NewUserAuth(srv.URL, srv.URL, srv.Client())
 
 			link, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
-			if err != nil || link == "" {
+			if !patchOK {
+				var manual *larksyncwire.ManualRedirectError
+				if link != "" || !errors.As(err, &manual) {
+					t.Fatalf("patch refused: AskOwnerInBrowser = %q, %v; want ManualRedirectError with empty link", link, err)
+				}
+				if manual.RedirectURI != testRedirect || manual.ConsoleURL == "" || manual.AuthorizeURL == "" {
+					t.Fatalf("manual redirect error incomplete: %+v", manual)
+				}
+				if strings.Contains(err.Error(), "state=") || strings.Contains(err.Error(), manual.AuthorizeURL) {
+					t.Fatalf("manual error text leaks authorize URL/state: %q", err.Error())
+				}
+				if pendingLink, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); ok {
+					t.Fatalf("OwnerAskLink exposed unconfigured manual link %q as ready", pendingLink)
+				}
+				link = manual.AuthorizeURL
+			} else if err != nil || link == "" {
 				t.Fatalf("AskOwnerInBrowser = %q, %v", link, err)
 			}
 			u, err := url.Parse(link)
@@ -524,5 +539,84 @@ func TestBrowserGrantSealFailureDoesNotFallBackToSync(t *testing.T) {
 	}
 	if p := primaryPending(t, w); p != nil {
 		t.Fatalf("pending slot was written on link seal failure (would fall back to sync auth): %+v", p)
+	}
+}
+
+// Item 1: transient ConfigureRedirect failure (unreachable / token extension down) returns a retryable error,
+// stores no pending link, does not mark ApprovalDegraded, and reconfigures on the next tap.
+func TestBrowserGrantTransientConfigureFailureReturnsRetryWithoutPending(t *testing.T) {
+	w := newTokenSourceWorld(t)
+	w.ua.configure = larksyncwire.RedirectReport{Transient: true, Detail: "unreachable"}
+	link, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	var le *larksyncwire.Error
+	if link != "" || !errors.As(err, &le) || le.Kind != larksyncwire.ErrKindTransient {
+		t.Fatalf("transient configure: link=%q err=%v, want empty link and transient error", link, err)
+	}
+	if p := primaryPending(t, w); p != nil {
+		t.Fatalf("pending binding saved on transient configure failure: %+v", p)
+	}
+	if l, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); ok {
+		t.Fatalf("OwnerAskLink = %q after transient failure, want none", l)
+	}
+	st, err := w.svc.load(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.prefs.PrimaryApproval == larksyncwire.ApprovalDegraded {
+		t.Fatal("transient configure failure marked PrimaryApproval degraded")
+	}
+
+	// Extension recovers: next click re-runs ConfigureRedirect and returns a working link.
+	w.ua.configure = larksyncwire.RedirectReport{Configured: true}
+	link, err = w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	if err != nil || link == "" {
+		t.Fatalf("retry after recovery = %q, %v; want link", link, err)
+	}
+	w.ua.mu.Lock()
+	nConfigured := len(w.ua.configured)
+	w.ua.mu.Unlock()
+	if nConfigured != 2 {
+		t.Fatalf("ConfigureRedirect calls = %d, want 2", nConfigured)
+	}
+}
+
+// Item 3: a persisted pending binding whose redirect URL was not configured (e.g. modeManual from an older build
+// or cleared PrimaryRedirect) is not surfaced by OwnerAskLink and is reconfigured on the next tap instead of reused.
+func TestBrowserGrantIgnoresUnconfiguredPendingAndReconfigures(t *testing.T) {
+	w := newTokenSourceWorld(t)
+	staleLink := "https://accounts.example.com/authorize?state=stale-bad-20029"
+	sealedLink, err := w.host.SealSecret(staleLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sealedVerifier, err := w.host.SealSecret("stale-verifier")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.svc.putPending(t.Context(), syncBinding{
+		Key: pendingKey(larksyncwire.PrimaryBot), BotID: larksyncwire.PrimaryBot,
+		AuthMode: modeManual, AuthState: strings.Repeat("a", 64), AuthVerifierEnc: sealedVerifier,
+		AuthRedirect: testRedirect, AuthLinkEnc: sealedLink, AuthOwner: "ou_owner",
+		AuthScopes: []string{CalendarScope, scopeOffline}, AuthExpiresAt: w.now().Add(authFor),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); ok {
+		t.Fatalf("OwnerAskLink reused unconfigured manual pending link %q", got)
+	}
+
+	w.ua.configure = larksyncwire.RedirectReport{Configured: true}
+	freshLink, err := w.svc.AskOwnerInBrowser(t.Context(), "ou_owner", testRedirect, calendarAskSets)
+	if err != nil || freshLink == "" || freshLink == staleLink {
+		t.Fatalf("AskOwnerInBrowser = %q, %v; want fresh configured link (not %q)", freshLink, err, staleLink)
+	}
+	w.ua.mu.Lock()
+	nConfigured := len(w.ua.configured)
+	w.ua.mu.Unlock()
+	if nConfigured != 1 {
+		t.Fatalf("ConfigureRedirect calls = %d, want 1", nConfigured)
+	}
+	if got, ok := w.svc.OwnerAskLink(t.Context(), "ou_owner", calendarAskSets); !ok || got != freshLink {
+		t.Fatalf("OwnerAskLink after reconfigure = %q %v, want %q", got, ok, freshLink)
 	}
 }

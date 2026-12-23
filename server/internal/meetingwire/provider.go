@@ -46,6 +46,8 @@ var (
 	ErrOff = errors.New("joining meetings is off")
 	// ErrGrantUnavailable: the calendar authorization is not offered here; 503 calendar_grant_unavailable.
 	ErrGrantUnavailable = errors.New("the calendar authorization is not offered here")
+	// ErrGrantRetry: preparing the calendar authorization failed transiently (try again in a moment); 503 unavailable.
+	ErrGrantRetry = errors.New("calendar authorization temporarily unavailable")
 	// ErrSeriesGone: a repeating event is no longer the owner's (deleted, or they left it).
 	ErrSeriesGone = errors.New("the repeating event is no longer in the owner's calendar")
 	// ErrIncomplete: a series read that reached neither an occurrence ahead nor the series' end: nothing can be told
@@ -62,6 +64,18 @@ var (
 	// ErrLimit: too many bookings, or skipped occurrences of one series, are kept; 409 limit_reached.
 	ErrLimit = errors.New("too many kept")
 )
+
+// ManualRedirectError means the provider could not register RedirectURI automatically; the owner must add
+// RedirectURI in ConsoleURL before opening AuthorizeURL. Unwraps to ErrGrantUnavailable so older callers never treat
+// AuthorizeURL as ready to use, and Error() omits AuthorizeURL so logs never leak OAuth state.
+type ManualRedirectError struct {
+	RedirectURI  string
+	ConsoleURL   string
+	AuthorizeURL string
+}
+
+func (e *ManualRedirectError) Error() string { return ErrGrantUnavailable.Error() }
+func (e *ManualRedirectError) Unwrap() error { return ErrGrantUnavailable }
 
 // MeetingSeriesID is a repeating calendar event, as its provider names it: what a series booking follows. Opaque
 // outside its provider.

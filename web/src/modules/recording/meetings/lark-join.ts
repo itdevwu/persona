@@ -9,7 +9,7 @@
 // What a failed join offers is the hub's to say (`retryable`, `action`): the page never reads it from the reason.
 import { api, ApiError } from "../../../lib/api";
 import { safeWebURL } from "../../../lib/format";
-import { calendarGrantRedirect, readKeptJoin, refusalWords, writeKeptJoin } from "./meeting-parts";
+import { calendarGrantRedirect, parseManualGrant, readKeptJoin, refusalWords, writeKeptJoin, type ManualGrant } from "./meeting-parts";
 import {
   parseLarkCalendarAccess, parseLarkMeetingJoinAction, parseLarkMeetingJoinErrorCode, parseLarkMeetingJoinState,
   type LarkCalendarAccess, type LarkCalendarGrant, type LarkMeetingJoin, type LarkMeetingJoinAction, type LarkMeetingJoinErrorCode,
@@ -312,7 +312,7 @@ export async function readUpcoming(): Promise<Upcoming | null> {
  *  sent: near its end it would start another and stop the one the owner may be on. The page shows it as a link the
  *  owner taps: a tab opened after the answer comes is one Safari blocks. "unavailable": the hub doesn't offer it (lark_calendar_grant_unavailable), so the number is typed; null: the
  *  hub can't join meetings after all. Throws otherwise. */
-export async function askCalendarGrant(): Promise<string | "unavailable" | null> {
+export async function askCalendarGrant(): Promise<string | ManualGrant | "unavailable" | null> {
   try {
     const r = await api<LarkCalendarGrant>("/meetings/lark/calendar-grant", { method: "POST", json: { redirect_uri: calendarGrantRedirect() } });
     const link = safeWebURL(r?.link, true);
@@ -324,6 +324,8 @@ export async function askCalendarGrant(): Promise<string | "unavailable" | null>
       set({ off: true });
       return null;
     }
+    const manual = parseManualGrant(e);
+    if (manual) return manual;
     if (code === "lark_calendar_grant_unavailable") return "unavailable";
     throw e;
   }
