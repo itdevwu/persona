@@ -261,6 +261,13 @@ final class TaskMentionMenuTests: XCTestCase {
         }
         let app = launch()
         let field = openList(app)
+        // Picks and words stay with the conversation across launches: take them off however this test ends.
+        addTeardownBlock { @MainActor [self] in
+            let kept = app.descendants(matching: .any)["composer.quotes"].firstMatch
+            for _ in 0..<3 where kept.exists { kept.buttons.firstMatch.tap(); usleep(400_000) }
+            clear(field)
+            unroute(app)
+        }
         let task = app.buttons[Self.working]
         XCTAssertTrue(task.waitForExistence(timeout: 15), "no task to message:\n\(app.debugDescription)")
         task.tap()
@@ -280,6 +287,7 @@ final class TaskMentionMenuTests: XCTestCase {
 
         let notice = app.descendants(matching: .any)["toast"].firstMatch
         XCTAssertTrue(notice.waitForExistence(timeout: 5), "Send said nothing:\n\(app.debugDescription)")
+        XCTAssertTrue(notice.label.contains("Persona"), "another notice: \(notice.label)")
         shot(app, "skills-route-blocked")
         XCTAssertEqual(field.value as? String, words, "the words left the box")
         XCTAssertTrue(quotes.exists, "the skill left the box")
@@ -288,11 +296,6 @@ final class TaskMentionMenuTests: XCTestCase {
         let gone = try await delivered(words)
         XCTAssertFalse(gone, "the message was sent")
 
-        // Clean up for the next test: the skill, the words and the route.
-        quotes.buttons.firstMatch.tap()
-        XCTAssertTrue(quotes.waitForNonExistence(timeout: 5))
-        clear(field)
-        unroute(app)
     }
 
     // MARK: - Helpers

@@ -216,9 +216,10 @@ nonisolated extension ContextRef {
         parse(message).refs.contains { $0.kind == skillKind }
     }
 
-    /// What Send says when a picked skill would go straight to a task; the words, the skill and the route stay.
-    static var skillRouteNotice: String {
-        String(localized: "Skills can only go to Persona, not straight to a task. Tap × above to hand the message to Persona, or remove the skills.",
-               comment: "Persona conversation: Send refused because a picked skill would go straight to a task; × is the button on the task chip over the box")
+    /// What Send says when a picked skill would go straight to `task`; the words, the skill and the route stay. It names
+    /// the task's chip ("Message “…”"), whose × hands the message to Persona, apart from the picked skill's own ×.
+    static func skillRouteNotice(task: String) -> String {
+        String(localized: "Skills can only go to Persona, not straight to a task. Tap × next to Message “\(task)” to hand the message to Persona, or remove the skills.",
+               comment: "Persona conversation: Send refused because a picked skill would go straight to a task; the argument is the task's title as its chip over the box shows it")
     }
 }

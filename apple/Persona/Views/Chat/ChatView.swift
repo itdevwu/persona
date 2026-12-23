@@ -9297,10 +9297,14 @@ struct Composer: View, Equatable {
         }
         // A skill picked for Persona (#6171) never goes straight to a task: the task's Agent would not take it, and the
         // words and picks would be gone with the send (the web's `skills_route`). Nothing goes; Send says why.
-        if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), TasksStore.shared.routes[key.sessionID] != nil,
+        if images.isEmpty, files.isEmpty, key.group == (model.hub?.group ?? ""), let todoID = TasksStore.shared.routes[key.sessionID],
            ContextRef.carriesSkill(message) {
-            model.toast = Toast(ContextRef.skillRouteNotice, style: .error)
-            return false
+            if let todo = TasksStore.shared.todos[todoID] {
+                model.toast = Toast(ContextRef.skillRouteNotice(task: todo.title), style: .error)
+                return false
+            }
+            // A route whose task is gone draws no chip to take it back: the message goes to Persona, as the box shows.
+            TasksStore.shared.routes[key.sessionID] = nil
         }
         // Routed to a task ("Tell “xx”"): straight to its agent, not to Persona (docs/assistant/unified-entry.md「Routing」).
         // Not with videos: they are on this conversation's machine, the task's agent may be on another.

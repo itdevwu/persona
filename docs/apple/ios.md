@@ -572,7 +572,8 @@ Chat page:
   puts the skill over it as one compact line (its name, ×); the message carries it as `<persona-context kind="skill" title="…" url="" ref="…">`, the web's block, and the hub
   checks it again on send. A launcher picked on the new conversation page takes picked skills off, with a toast. A message with a picked skill never goes straight to a
   task ("Message “…”" over the box, `TasksStore.routes`): the task's Agent would not take it, so Send sends nothing, keeps the words, the skill and the route, and says
-  why (the web's `skills_route`); × on the task chip hands the message to Persona. Sent bubbles show it as "Skill · name"; the hub's
+  why, naming the task's chip (the web's `skills_route`); × on that chip hands the message to Persona. A route whose task is gone (no chip
+  to take it back) is dropped instead, and the message goes to Persona. Sent bubbles show it as "Skill · name"; the hub's
   `skill-instructions` block is not drawn. Tests: `PersonaTests/SkillPicksTests.swift`.
 - **Typing @ offers files, folders, workspaces and sessions** (#2319, workspaces #2599; matches web `ComposerPanel` / `lib/mentions.ts`): in `ShellComposerBar` (Agent and assistant chats, and the shell's
   new conversation, `StarterComposer`), an `@word` before the caret, at the start or after whitespace (an e-mail address opens nothing) and not while the keyboard still
