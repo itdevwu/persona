@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -64,6 +65,24 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 			row := func(id string) map[string]any {
 				return map[string]any{"session_id": id, "cwd": cwd, "agent": "extrt", "status": "working", "assistant": conversation}
 			}
+			// list has the runtime list ids, and waits until the node does.
+			list := func(ids ...string) {
+				var rows []any
+				for _, id := range ids {
+					rows = append(rows, row(id))
+				}
+				_ = rt.Notify("runtime.sessions", map[string]any{"sessions": rows})
+				tick := time.NewTicker(20 * time.Millisecond)
+				defer tick.Stop()
+				for end := time.Now().Add(10 * time.Second); ; <-tick.C {
+					if raw, _ := h.call("sessions.list", map[string]any{}); strings.Contains(string(raw), ids[len(ids)-1]) {
+						return
+					} else if time.Now().After(end) {
+						t.Errorf("the node never listed %v: %s", ids, raw)
+						return
+					}
+				}
+			}
 			// ask is what session's call of mail_list, and its list, are asked of the hub as.
 			ask := func(ctx context.Context, session string, visitor bool, as string) {
 				t.Helper()
@@ -99,8 +118,7 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 				}
 				ask(ctx, picked, true, picked)
 				ask(ctx, "", true, "")
-				_ = rt.Notify("runtime.sessions", map[string]any{"sessions": []any{row(owners), row(picked)}})
-				time.Sleep(100 * time.Millisecond)
+				list(owners, picked)
 				ask(ctx, picked, true, map[bool]string{true: given, false: picked}[conversation])
 				ask(ctx, owners, false, owners)
 				if res := save(ctx, picked); !res.IsError {
@@ -117,8 +135,7 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 				"launchers": []any{map[string]any{"name": "extrt", "agent": "extrt"}}}, nil); err != nil {
 				t.Fatal(err)
 			}
-			_ = rt.Notify("runtime.sessions", map[string]any{"sessions": []any{row(owners)}})
-			time.Sleep(100 * time.Millisecond)
+			list(owners)
 			start := map[string]any{"cwd": cwd, "launcher": "extrt", "prompt": "hi", "session_id": given, "visitor": true}
 			if conversation {
 				start = map[string]any{"cwd": cwd, "launcher": "extrt", "text": "hi", "new_session_id": given, "visitor": true, "origin": "channel", "origin_known": true}
@@ -128,8 +145,7 @@ func TestVisitorsRuntimeSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 			if (err != nil) != c.lost || err != nil && !errors.As(err, &failed) {
 				t.Fatalf("the start: %v", err)
 			}
-			_ = rt.Notify("runtime.sessions", map[string]any{"sessions": []any{row(owners), row(picked), row("ext-later-1")}})
-			time.Sleep(100 * time.Millisecond)
+			list(owners, picked, "ext-later-1")
 			ask(t.Context(), picked, true, picked)
 			ask(t.Context(), "ext-later-1", c.lost, "ext-later-1")
 			ask(t.Context(), owners, false, owners)

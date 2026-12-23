@@ -38,7 +38,7 @@ func TestVisitorStartsAsks(t *testing.T) {
 		end(true)
 		asks("its answer lost", "rt", "late", "given", true)
 		asks("its answer lost, no runtime's request", "", "late", "", false)
-		time.Sleep(lostStartFor + time.Second)
+		<-time.After(lostStartFor + time.Second)
 		asks("its answer lost long ago", "rt", "late", "", false)
 		ctx, _ := v.BeginIn(t.Context(), "given", map[string]bool{})
 		asks("a start on no known runtime", "rt", "new", "given", true)
