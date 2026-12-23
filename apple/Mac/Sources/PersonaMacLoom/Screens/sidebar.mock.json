@@ -11,6 +11,7 @@
     "quotaLeft": 14,
     "now": 1796709600,
     "conversations": {
+      "chatTotal": 4,
       "main": {
         "id": "main",
         "path": "/persona/main",
