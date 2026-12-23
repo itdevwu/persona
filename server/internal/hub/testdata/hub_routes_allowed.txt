@@ -169,6 +169,12 @@ POST /api/v1/admin/machines/{mid}/link-switch # admin relay to the computer's ma
 POST /api/v1/admin/nodes/{id}/revoke # loopback CLI compromised-node revocation (admin.go)
 POST /api/v1/admin/nodes/{id}/unrevoke # loopback CLI compromised-node unrevoke (admin.go)
 POST /api/v1/admin/password
+GET /api/v1/admin/webauthn/credentials
+POST /api/v1/admin/webauthn/register/begin
+POST /api/v1/admin/webauthn/register/finish
+DELETE /api/v1/admin/webauthn/credentials/{id}
+POST /api/v1/admin/webauthn/login/begin
+POST /api/v1/admin/webauthn/login/finish
 POST /api/v1/admin/peers
 POST /api/v1/admin/peers/code
 POST /api/v1/admin/peers/{hub_id}/center
