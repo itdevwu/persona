@@ -238,18 +238,22 @@ func TestVisitorsAppSessionAsksAsTheVisitorsFromItsStart(t *testing.T) {
 // too, once it is attached.
 func TestVisitorsWaitingCodexAsksAsTheVisitorsFromItsFirstMessage(t *testing.T) {
 	n, f, cwd, _ := codexWaitHerdr(t)
+	if n.codices == nil {
+		n.codices = newCodexRegistry()
+	}
+	n.codices.config.LegacyHome = filepath.Join(filepath.Dir(cwd), ".codex") // a thread's session is its own id
 	hub := withFakeHub(t, n)
 	raw, err := request(t, n, "session.start", map[string]any{"cwd": cwd, "launcher": "codex", "prompt": "", "session_id": "9e1a2b3c-4d5e-4f6a-8b9c-0d1e2f3a4b5c", "visitor": true})
 	if err != nil {
 		t.Fatal(err)
 	}
 	row := decodeSessions(t, []any{raw["session"]})[0].SessionID
-	asked := func(when, as string) {
+	asked := func(when, pane, as string) {
 		for _, line := range []string{`{"kind":"mcp.tools",`, `{"kind":"mcp.call","name":"mail_list","args":{},`} {
 			caller, node := net.Pipe()
 			go n.serveSock(t.Context(), node)
 			_ = caller.SetDeadline(time.Now().Add(10 * time.Second))
-			_, _ = caller.Write([]byte(line + `"pane":"w1:p2","codex_thread_id":"` + startThread + "\"}\n"))
+			_, _ = caller.Write([]byte(line + `"pane":"` + pane + `","codex_thread_id":"` + startThread + "\"}\n"))
 			_, _ = bufio.NewReader(caller).ReadBytes('\n')
 			_ = caller.Close()
 		}
@@ -259,7 +263,7 @@ func TestVisitorsWaitingCodexAsksAsTheVisitorsFromItsFirstMessage(t *testing.T) 
 			t.Errorf("%s: the hub was asked %d times", when, len(hub.mcp))
 		}
 		for _, p := range hub.mcp {
-			if p["session_id"] != as || p["visitor"] != true {
+			if as != "" && p["session_id"] != as || p["visitor"] != true {
 				t.Errorf("%s: want it asked as %s of the visitor's: %v", when, as, p)
 			}
 		}
@@ -267,10 +271,13 @@ func TestVisitorsWaitingCodexAsksAsTheVisitorsFromItsFirstMessage(t *testing.T) 
 	}
 	f.after(func(c herdrCall) {
 		if c.Method == "pane.send_keys" && slices.Equal(keysOf(c), []string{"enter"}) {
-			asked("before its thread is listed", row)
+			asked("before its thread is listed", "w1:p2", row)
 			writeWaitRollout(t, filepath.Dir(cwd), cwd, startThread, time.Now(), "work")
-			n.codexPublicID(n.codexHome(), startThread)
-			asked("before its thread is attached", row)
+			n.codices.mu.Lock()
+			n.codices.threads[startThread] = codexSource{home: n.codices.config.LegacyHome, thread: startThread}
+			n.codices.mu.Unlock()
+			asked("before its thread is attached", "w1:p2", row)
+			asked("before its thread is attached, naming no terminal", "", "")
 			f.setScreen("w1:p2", "› work\n\n• Working (0s • esc to interrupt)\n\n› Ask Codex to do anything\n")
 		} else if c.Method == "pane.send_text" {
 			f.setScreen("w1:p2", "› work\n\n  gpt-6 xhigh · /tmp/proj\n")
@@ -279,7 +286,7 @@ func TestVisitorsWaitingCodexAsksAsTheVisitorsFromItsFirstMessage(t *testing.T) 
 	if _, err := request(t, n, "session.send", map[string]any{"session_id": row, "text": "work"}); err != nil {
 		t.Fatal(err)
 	}
-	asked("after it", startThread)
+	asked("after it", "w1:p2", startThread)
 	if n.starts.visitors.Of("w1:p2") != "" {
 		t.Error("the terminal is still a start's once its thread is attached")
 	}
