@@ -168,5 +168,5 @@ func (m Execution) WithDirectLeader(on bool) Execution {
 
 // StrictProtectedExecution identifies owner-facing conversations.
 func StrictProtectedExecution(m Execution) bool {
-	return m.IsMain || m.FollowsSetting
+	return m.IsMain || m.FollowsSetting || m.Source.Role == "main" || m.Source.Role == "leader"
 }

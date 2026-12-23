@@ -5,7 +5,7 @@
 # runs' status and undo, the proposals' list, approval and rejection); and the visibility of their sources. The
 # existing memorydream package (the journal, the preferences pass's core, the proposals' and the style's stores)
 # becomes the component. Replay it from server/ on the commit before the move, after the two preparation commits (put
-# the root's side apart in memorydream_wire.go; reach the set from the root's tests through memory_dream_hooks.go):
+# the root's side apart in the original root shell; reach the set from the root's tests through memory_dream_hooks.go):
 #   go run ./scripts/assistant_extract -tests -export-members \
 #     -set memory_dream.go,memory_dream_style.go,memory_dream_hooks.go,memory_dream_watermark_test.go \
 #     -field zzmemorydream -to internal/assistant/memorydream \
@@ -13,18 +13,18 @@
 # Then the hand edits, which the move's commit lists: the moved files name memorydream's own objects without the
 # package's qualifier, and drop its import; their aliases of its names give way to the names, and the aliases and
 # constants nothing reads go; the proposals' list, approval and rejection and verifyDreamStyleProposalRecord become
-# the component's methods; Loop and Routes get their docs; s.zzmemorydream.X becomes s.memoryDreams().X (memorydream_wire.go makes
+# the component's methods; Loop and Routes get their docs; s.zzmemorydream.X becomes s.memoryDreams().X (the original shell made
 # the component on each use: it holds no state, so the Service gains no field); the generated zzmemorydream_wire.go
-# folds into memorydream_wire.go, whose adapter answers the narrow Host methods itself (the preparation's root methods
+# folds into the original root shell, whose adapter answers the narrow Host methods itself (the preparation's root methods
 # memoryDreamBinding, memoryDreamShadowed, memoryDreamHoldDeletes, memoryDreamSessionBusy and memoryDreamLogicalIndex
 # go); dreamHost reaches the owner's typed text through the Host (UserText); memorydream/host.go (the package doc,
 # the layer, the Host over platform.Base and platform.Routes with each method's doc, Component and New);
 # memorydream/shared.go (the copies below); memory_dream_hooks.go becomes memorydream/hooks.go under the hooks'
 # header; memory_dream_watermark_test.go becomes a test of the component; service_run.go, profile.go and
 # settings_tool.go come back from the commit before the move and keep calling the root's one-line forwarders
-# memoryDreamLoop and memoryDreamRoutes, and memoryDreamingOn and memoryDreaming, which stay in memorydream_wire.go.
+# memoryDreamLoop and memoryDreamRoutes, and memoryDreamingOn and memoryDreaming, which stayed in the original root shell.
 #
-# What stays in the root, and why: the two privacy gates (memorydream_wire.go): the origin isolation
+# What stayed in the root at the extraction: the two privacy gates (now memory_entity.go): the origin isolation
 # (checkDreamStyleOriginBlocked and its guest and origin reads), which reads the guests', the origins' and the to-dos'
 # books under their locks, the info tags, the categories and the inbox's visibility of a session's origin, and the
 # knowledge base write check (memoryDreamStyleKBWriteAllowed), which reads the info tags; the settings switch the
@@ -32,6 +32,7 @@
 # (memoryDreamUserText); and the tests that run the memory dreaming through the whole Service (memory_dream_test.go,
 # memory_dream_style_test.go, memory_dream_same_seq_batch_test.go), on the hooks.
 
+# Current tree: the later C1 shell removal moved construction to memory_rpc.go, the Host adapter to kernel/assembly/workflows.go, and the privacy gates to memory_entity.go; routes and the background loop register through kernel/seam. The replay steps below describe the original extraction commit.
 # The routes: platform.Routes, which the Host embeds beside platform.Base.
 base handle Handle
 

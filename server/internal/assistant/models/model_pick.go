@@ -391,42 +391,51 @@ func (s *Component) RelayBackgroundModel(ctx context.Context, machine, sid strin
 	s.relayDefaultModel(ctx, machine, sid, PurposeSupervise, params)
 }
 
-// relayDefaultModel puts what purpose runs on (its Default: its binding, its execution pool's candidate or a role
-// fallback, resolved once for the checks and the apply) into params, a message the hub relays to conversation sid on
-// machine, which has no pick. params are left as they are, and the conversation goes on with what it ran last, when the
-// hub has no row for it yet or can't resolve the purpose, and when the default is an external adapter, another kind of
-// agent, out of the managed private profile the conversation runs in (defaultLeaves, as for a message the owner types:
-// the node would refuse it) or, for the main chat, a runtime adapter's. A runtime adapter's session only takes its own
-// launcher's model and effort.
+// relayDefaultModel preserves legacy notice delivery when no compatible default is available.
 func (s *Component) relayDefaultModel(ctx context.Context, machine, sid, purpose string, params map[string]any) {
-	c, known := s.host.Session(ctx, machine, sid)
-	if !known {
-		return
+	if err := s.applyRelayDefault(ctx, machine, sid, s.DefaultOf(purpose), params, false); err != nil {
+		s.host.Logf("[%s] %s: the relay model of %s: %v", machine, textfmt.Short(sid), purpose, err)
 	}
-	def := s.DefaultOf(purpose)
+}
+
+// Resolve once so pool selection and compatibility checks refer to the same execution.
+// A dedicated supervision binding may never fail open onto the previous process.
+func (s *Component) applyRelayDefault(ctx context.Context, machine, sid string, def *Default, params map[string]any, dedicated bool) error {
+	c, known := s.host.Session(ctx, machine, sid)
+	if !known && !dedicated {
+		return nil
+	}
 	b, err := def.resolve(ctx)
 	if err != nil {
-		s.host.Logf("[%s] %s: the relay model of %s: %v; it keeps what it ran last", machine, textfmt.Short(sid), purpose, err)
-		return
+		return err
+	}
+	if dedicated {
+		// Legacy defaults can drop an invalid ID. Supervision must never use that substitution.
+		if err := CheckModelID(b.Model); err != nil {
+			return err
+		}
 	}
 	target, ok := strings.CutPrefix(b.Provider, "launcher.")
-	if !ok || target == "" || proto.IsExternalLauncher(target) {
-		return
-	}
+	compatible := known && ok && target != "" && !proto.IsExternalLauncher(target) && !proto.IsExternalLauncher(c.Launcher)
 	if c.SourceKind == proto.SourceRuntime {
-		if c.Launcher == "" || c.Launcher != target || (b.Model == "" && b.Effort == "") {
-			return
+		compatible = compatible && c.Launcher == target && (b.Model != "" || b.Effort != "")
+	} else {
+		compatible = compatible && s.OtherKindPick(ctx, machine, sid, target) == nil && !s.defaultLeaves(ctx, machine, c.Launcher, target) &&
+			(def.id != PurposeMain && !dedicated || s.host.LogicalAdapterPick(ctx, machine, c, target) == nil)
+	}
+	if !compatible {
+		if dedicated {
+			return errors.New("supervision model is incompatible with this conversation")
 		}
-	} else if s.OtherKindPick(ctx, machine, sid, target) != nil || s.defaultLeaves(ctx, machine, c.Launcher, target) ||
-		purpose == PurposeMain && s.host.LogicalAdapterPick(ctx, machine, c, target) != nil {
-		return // the adapter check reads the machine's launchers: the supervisor follows its model when they can't be read
+		return nil
 	}
 	p := maps.Clone(params)
 	if err := PreservePermissionMode(p, func() error { return def.Apply(ctx, p) }); err != nil {
-		s.host.Logf("[%s] %s: the relay model of %s: %v; it keeps what it ran last", machine, textfmt.Short(sid), purpose, err)
-		return
+		def.ReleaseProbe()
+		return err
 	}
 	maps.Copy(params, p)
+	return nil
 }
 
 // pickEffortSet makes effort the pick's effort of conversation sid on machine, when it has a pick: the apps set it

@@ -22,10 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
-func TestGoldenSupervisionInstructions(t *testing.T) {
-	golden(t, "supervision_instructions", prompts.RenderSupervisionInstructions())
-}
-
 func TestSupervisionPolicyUsesTaskKernelWithSavedOptOut(t *testing.T) {
 	const kernelRule = "Use bare `task_review(verdict=\"accepted\")` after absorbing `audience: autonomous` research or review findings, or independently verifying merged engineering PRs (including Web/UI). " +
 		"Use `needs_user` for owner decisions. Use `user_check: true` only for results the owner must read or confirm (`audience: human` reports, design evaluations, requested personal review) or active-work close confirmation."

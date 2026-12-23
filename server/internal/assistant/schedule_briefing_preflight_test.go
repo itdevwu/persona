@@ -145,8 +145,9 @@ func TestBriefingPreflightLetsSignalsAndUnknownsRun(t *testing.T) {
 		{name: "source sync unavailable", input: func(s *Service, _ *fakeHub, _ *selfCheckTestStore) {
 			s.SetExtensions(&sourceSyncFixture{ExtensionTools: &guestExt{}, err: errors.New("source sync unavailable")})
 		}},
-		{name: "unreadable facts", input: func(_ *Service, _ *fakeHub, st *selfCheckTestStore) {
+		{name: "unreadable facts", input: func(s *Service, _ *fakeHub, st *selfCheckTestStore) {
 			st.FailKey(acceptanceKey, errors.New("temporarily unavailable"))
+			s.accept.loaded = false // counting the conversations' work read the book at start: read it again, and fail
 		}},
 		{name: "custom prompt", edit: func(task *schedule.Task) { task.Prompt = "Review the latest notes." }},
 		{name: "ordinary task with facts", edit: func(task *schedule.Task) { task.ID = "my-review" }},

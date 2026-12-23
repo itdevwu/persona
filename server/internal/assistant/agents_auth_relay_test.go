@@ -10,7 +10,6 @@ import (
 
 	"github.com/nwverse/persona/sdk/go/wire"
 	"github.com/nwverse/persona/server/internal/assistant/authrelay"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -132,11 +131,6 @@ func TestAuthRelayOff(t *testing.T) {
 			t.Fatalf("ext %v: cards %+v", ext, cards)
 		}
 	}
-}
-
-func TestGoldenAuthRelayed(t *testing.T) {
-	golden(t, "agent_auth_relayed", prompts.RenderAgentAuthRelayed(prompts.AgentAuthRelayed{App: "示例 CLI"}))
-	golden(t, "agent_auth_relayed.no_app", prompts.RenderAgentAuthRelayed(prompts.AgentAuthRelayed{}))
 }
 
 // A computer a member hub brought is not the user's own here: its links are not handed on.

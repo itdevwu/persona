@@ -954,6 +954,179 @@
       }
     },
     {
+      "name": "windows_same_folder_file",
+      "description": "On a Windows computer a file in the page's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "style.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/site/style.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "windows_parent_sheet_inside_conversation_folder",
+      "description": "On a Windows computer ../css inside the conversation's folder is read.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": true,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_conversation_folder_is_home",
+      "description": "On a Windows computer a conversation folder that is the home folder is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_conversation_folder_is_drive_root",
+      "description": "On a Windows computer a conversation folder that is a drive's root is not a root.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/",
+        "home": "C:/Users/me",
+        "ref": "../css/x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/Users/me/proj/css/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_climb_past_the_drive",
+      "description": "Climbing past a drive's root stays on that drive and outside the folders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/Users/me/proj/site/index.html",
+        "cwd": "C:/Users/me/proj",
+        "home": "C:/Users/me",
+        "ref": "../../../../../x.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/Users/me/proj/site",
+            "subfolders": true
+          },
+          {
+            "folder": "C:/Users/me/proj",
+            "subfolders": true
+          }
+        ],
+        "path": "C:/x.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
+      "name": "windows_page_in_drive_root",
+      "description": "A page in a drive's root reads the files beside it.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/index.html",
+        "cwd": null,
+        "home": "C:/Users/me",
+        "ref": "a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/",
+            "subfolders": false
+          }
+        ],
+        "path": "C:/a.css",
+        "read": true,
+        "script": true
+      }
+    },
+    {
+      "name": "windows_page_in_drive_root_subfolder",
+      "description": "A page in a drive's root does not read into its subfolders.",
+      "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",
+      "derived": true,
+      "input": {
+        "page": "C:/index.html",
+        "cwd": null,
+        "home": "C:/Users/me",
+        "ref": "css/a.css"
+      },
+      "expected": {
+        "roots": [
+          {
+            "folder": "C:/",
+            "subfolders": false
+          }
+        ],
+        "path": "C:/css/a.css",
+        "read": false,
+        "script": false
+      }
+    },
+    {
       "name": "page_folder_is_home_documents",
       "description": "A page in the home folder reads nothing in Documents, read in or asked for by the page.",
       "source": "docs/apple/ios.md \"File viewer\"; HTMLReadScope (iOS) and html-read-scope.ts (web)",

@@ -1,5 +1,9 @@
 # Lessons: assistant (headless Claude / Codex)
 
+- Check quota against the model the relay will actually run (#38746). A refusal before the node write
+  must preserve the reset time in both the relay queue and the pending signals that need revalidation.
+  Test a busy process too. It can otherwise accept the message using its previous model.
+
 - Test the Codex policy before the approval callback as well as the callback itself (#38497).
   With a read-only sandbox and approvals disabled, Codex can reject an unannotated tool before the
   node sees it. Exercise a real app-server with a local fixture and check both a permitted report and

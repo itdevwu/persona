@@ -152,6 +152,10 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
+		if err := s.EnsureTodosLoaded(ctx); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
 		id := r.PathValue("id")
 		saved, decision, err := s.ApplyReceipt(ctx, id, in.Receipt, in.ExpectedRevision, time.Now())
 		// Only a matching, already committed receipt may retry the ledger write. Keep revision conflicts intact.
@@ -192,6 +196,10 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 			apierr.Write(w, http.StatusBadRequest, err)
 			return
 		}
+		if err := s.EnsureTodosLoaded(ctx); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
+			return
+		}
 		p, err := s.HotSwap(ctx, r.PathValue("id"), in, time.Now())
 		if err != nil {
 			WriteHTTPError(w, err)
@@ -207,6 +215,10 @@ func RegisterRoutes(s RouteHost, sanitizeDevice func(string) string) {
 		ctx := r.Context()
 		if !s.Enabled(ctx) {
 			apierr.WriteCode(w, http.StatusConflict, "collaboration_roles_off", ErrOff)
+			return
+		}
+		if err := s.EnsureTodosLoaded(ctx); err != nil {
+			apierr.Write(w, http.StatusServiceUnavailable, err)
 			return
 		}
 		id := r.PathValue("id")

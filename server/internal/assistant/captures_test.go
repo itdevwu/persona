@@ -140,10 +140,6 @@ func captureService(t *testing.T) (*Service, *fakeHub, *captureMemStore, *[]map[
 		return map[string]any{"path": "inbox/" + p["name"].(string)}, nil
 	}}
 	return s, f, st, &written
-} // The sorting prompt (#13502), byte for byte. The sorting call that sends it, with the note as data in the user
-// message, is captures' TestCaptureSortCall.
-func TestCaptureSortPrompt(t *testing.T) {
-	golden(t, "capture_sort", prompts.RenderCaptureSort())
 }
 
 // Taking a capture in (#13502): one write, answered at once, the same client id delivered once; only a full-access

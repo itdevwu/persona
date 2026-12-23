@@ -52,3 +52,20 @@ func TestKindMarkerValues(t *testing.T) {
 		t.Fatalf("ModelServiceFailure = %q, want \"model-service\"", ModelServiceFailure)
 	}
 }
+
+func TestOrdinaryQuotaDefersWithoutLocalRetryOrCatalogSwitch(t *testing.T) {
+	const gateway = "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:00 UTC (in 60m)"
+	for _, tc := range []struct {
+		result, kind string
+	}{
+		{gateway, proto.TurnErrorTransient},
+		{gateway, ""},
+		{"API Error: 429 Too many requests", proto.TurnErrorTransient},
+		{"Usage limit reached", proto.TurnErrorUsageLimit},
+	} {
+		v := ClassifyFailure(true, false, false, false, false, false, "claude", tc.result, "", time.Time{}, time.Now(), AnsweredRecently, []string{tc.kind, RecordKind})
+		if !v.DeferScheduler() && !v.Stop() || v.Ordinary() {
+			t.Errorf("unexpected automatic recovery for %q (%s): %+v", tc.result, tc.kind, v)
+		}
+	}
+}

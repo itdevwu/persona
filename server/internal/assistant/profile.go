@@ -89,8 +89,7 @@ func (s *Service) assistantRel() string {
 // modelSettings are the settings in effect as the models read them (settingsView).
 func (s *Service) modelSettings(ctx context.Context) models.SettingsView {
 	v := s.settings(ctx)
-	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn()).
-		WithAutomaticLimitFallbacks(autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks))
+	return models.NewSettingsView(v.MachineID, v.Main, v.mainRouteMachine(), v.Launcher, v.DefaultPermissionMode, v.LimitFallbacks, v.collaborationRolesOn())
 }
 
 // savedLauncher is the main chat's launcher as saved ("": none); false while the settings cannot be read.
@@ -474,7 +473,7 @@ type Settings struct {
 	Leaders []string `json:"leaders,omitempty"`
 	// LimitFallbacks are the launchers, first choice first, that a conversation the owner relies on goes on with when a
 	// subscription's usage limit stops it, until that limit resets (#14435, limit_fallback.go). Empty (the default):
-	// it waits for the reset (autonomous: other launchers unless LimitFallbacksOff). persona_settings writes both, PUT not.
+	// it waits for the reset in every orchestration mode. Keep LimitFallbacksOff for older managers.
 	LimitFallbacks    []string `json:"limit_fallbacks,omitempty"`
 	LimitFallbacksOff bool     `json:"limit_fallbacks_off,omitempty"`
 	// MachineFallbacks are the backup computers, first choice first, that the main conversation, direction leaders, and
@@ -1330,6 +1329,7 @@ func (s *Service) settingsChanged(ctx context.Context) {
 	s.ProfileChanged(ctx)
 	s.syncAgyIdleCompactionToNodes(ctx)
 	s.revalidateFailedStartDeferrals(ctx)
+	s.todos.workCache.Invalidate() // the Can wait SLA may have changed how long held decisions stay held (#39237)
 	s.publish(ctx)
 }
 
@@ -1997,7 +1997,6 @@ func (s *Service) profileRoutes() {
 		}
 		apierr.WriteJSON(w, out)
 	})
-	s.memoryDreams().Routes()
 	s.handle("GET /api/v1/assistant/memory", func(w http.ResponseWriter, r *http.Request) {
 		var res json.RawMessage
 		op := map[string]any{"op": "list", "space": r.URL.Query().Get("space")}

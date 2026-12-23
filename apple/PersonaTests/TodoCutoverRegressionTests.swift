@@ -25,6 +25,18 @@ struct TodoCutoverRegressionTests {
                          v1: v1, pushes: .immediate)
     }
 
+    /// StateCache's production writer uses `.iso8601`, which drops fractional seconds; loading uses the shared
+    /// fractional-or-whole-second date decoder.
+    private func cachedThroughStateCache(_ item: TodoItem, name: String) async throws -> TodoItem {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("persona-someday-cache-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        StateCache.saveIfChanged(name, [item], in: folder)
+        await CacheWrites.drain()
+        let rows = try #require(StateCache.load(name, as: [TodoItem].self, in: folder))
+        return try #require(rows.first)
+    }
+
     private func taskSummary(_ id: String, title: String = "Ship", phase: String = "idle",
                              updatedAt: String = "2026-12-21T08:00:00Z", extra: String = "") -> String {
         let extraPart = extra.isEmpty ? "" : "," + extra
@@ -806,6 +818,99 @@ struct TodoCutoverRegressionTests {
         let unrelated = cached(until: noDate).mergingCoreWrite(unrelatedReceipt.todo(),
                                                                routes: TaskRouteFeatures(features))
         #expect(unrelated.somedayUntil == noDate, "an unrelated write must not cancel a valid deferral")
+    }
+
+    @Test func coreSomedaySurvivesMillisecondReopenAfterStateCacheRoundTrip() async throws {
+        let until = try #require(JSON.parseDate("2027-01-01T00:00:00Z"))
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let originalReopen = try #require(original.reopenedAt)
+        let cached = try await cachedThroughStateCache(original, name: "someday-reopened")
+        let cachedReopen = try #require(cached.reopenedAt)
+        #expect(cached.somedayUntil == until)
+        #expect(cachedReopen != originalReopen, "the cache should have discarded the milliseconds")
+        #expect(cachedReopen.timeIntervalSince1970 == floor(cachedReopen.timeIntervalSince1970))
+
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z"}
+            """#.utf8))
+        let detailMerged = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(detailMerged.somedayUntil == until)
+
+        let receipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z","quiet":false}
+            """#.utf8))
+        let writeMerged = cached.mergingCoreWrite(receipt.todo(), routes: TaskRouteFeatures(features))
+        #expect(writeMerged.somedayUntil == until)
+    }
+
+    @Test func coreSomedayCacheWithoutReopenedAtUsesSecondPrecisionUpdatedAt() async throws {
+        let until = try #require(JSON.parseDate("2027-01-01T00:00:00Z"))
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let cached = try await cachedThroughStateCache(original, name: "someday-updated")
+        #expect(cached.reopenedAt == nil)
+        #expect(cached.somedayUntil == until)
+        let cachedUpdatedAt = try #require(cached.updatedAt)
+        #expect(cachedUpdatedAt.timeIntervalSince1970 == floor(cachedUpdatedAt.timeIntervalSince1970))
+
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z"}
+            """#.utf8))
+        let merged = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(merged.somedayUntil == until, "the same whole second is not a later reopen")
+    }
+
+    @Test func coreSomedayClearsWhenReopenMovesToNextSecondAfterCacheRoundTrip() async throws {
+        let original = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z",
+             "someday_until":"2027-01-01T00:00:00Z"}
+            """#.utf8))
+        let cached = try await cachedThroughStateCache(original, name: "someday-next-second")
+        let detail = try JSON.decoder.decode(TodoItem.self, from: Data(#"""
+            {"id":"t1","title":"Ship","phase":"idle",
+             "updated_at":"2026-12-22T08:00:01.000Z",
+             "reopened_at":"2026-12-22T08:00:01.000Z"}
+            """#.utf8))
+        let nextSecond = cached.mergingCoreDetail(detail, routes: TaskRouteFeatures(features))
+        #expect(nextSecond.somedayUntil == nil)
+
+        var missingReopen = original
+        missingReopen.reopenedAt = nil
+        let cachedMissingReopen = try await cachedThroughStateCache(missingReopen,
+                                                                    name: "someday-next-second-updated")
+        let receipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:01.000Z",
+             "reopened_at":"2026-12-22T08:00:01.000Z","quiet":false}
+            """#.utf8))
+        let laterWrite = cachedMissingReopen.mergingCoreWrite(receipt.todo(),
+                                                              routes: TaskRouteFeatures(features))
+        #expect(laterWrite.somedayUntil == nil)
+
+        var noPreviousClock = cached
+        noPreviousClock.reopenedAt = nil
+        noPreviousClock.updatedAt = nil
+        let sameSecondReceipt = try JSONDecoder().decode(CoreTaskWrittenWire.self, from: Data(#"""
+            {"id":"t1","title":"Ship","updated_at":"2026-12-22T08:00:00.456Z",
+             "reopened_at":"2026-12-22T08:00:00.456Z","quiet":false}
+            """#.utf8))
+        let missingClock = noPreviousClock.mergingCoreWrite(sameSecondReceipt.todo(),
+                                                           routes: TaskRouteFeatures(features))
+        #expect(missingClock.somedayUntil == nil, "a missing previous updated_at remains reopen evidence")
     }
 
     @Test func runtimeAskPrefersTheSessionsOwnCardOverAnEarlierPersonaWorkCard() {

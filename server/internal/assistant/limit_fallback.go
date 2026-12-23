@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/availability"
 	"github.com/nwverse/persona/server/internal/assistant/convswitch"
 	"github.com/nwverse/persona/server/internal/assistant/leaderdown"
@@ -90,7 +89,7 @@ func (s *Service) limitFallbackTurnSettled(ctx context.Context, machine, sid str
 		return
 	}
 	v := s.settings(ctx)
-	if !agy && !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+	if !agy && len(limitFallbacksOf(v)) == 0 {
 		s.leaderDown().Started(ctx, machine, sid, sess, fb.ResetsAt, fb.FailedTurnAt, leaderdown.ReasonOff, "")
 		return
 	}
@@ -102,7 +101,7 @@ func (s *Service) tryGatewayFallback(ctx context.Context, machine string, c prot
 	if c.UpdatedAt.IsZero() {
 		return
 	}
-	if v := s.settings(ctx); !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+	if v := s.settings(ctx); len(limitFallbacksOf(v)) == 0 {
 		s.leaderDown().Started(ctx, machine, c.SessionID, c, time.Time{}, c.UpdatedAt.UTC(), leaderdown.ReasonOff, "")
 		return
 	}
@@ -191,14 +190,13 @@ func (s *Service) limitFallbackStartLauncher(ctx context.Context, machine, purpo
 		return
 	}
 	v := s.settings(ctx)
-	if !autonomy.LimitFallbacksOn(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
+	if len(limitFallbacksOf(v)) == 0 {
 		return
 	}
-	auto := autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks)
 	model, _ := params["model"].(string)
 	current := models.ConversationExecution{Machine: machine, Launcher: name, Model: model}
 	var skipped []string
-	for _, to := range s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), h.Kind == models.ErrKindUsageLimit, auto, maxLimitFallbacks, s.launchers) {
+	for _, to := range s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), h.Kind == models.ErrKindUsageLimit) {
 		if to == name || proto.IsExternalLauncher(to) {
 			continue
 		}
@@ -288,8 +286,7 @@ func (s *Service) limitFallbackStart(ctx context.Context, machine, sid string, n
 		return
 	}
 	v := s.settings(ctx)
-	auto := autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks)
-	names := s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit, auto, maxLimitFallbacks, s.launchers)
+	names := s.models().LimitFallbackOrder(ctx, current, limitFallbacksOf(v), limitOfTurn(row).TurnErrorKind == proto.TurnErrorUsageLimit)
 	intent := convswitch.LimitIntent(source, names, now, fb)
 	err = sw.SubmitIntent(ctx, &state, intent, func(to *models.ConversationExecution) error {
 		if why := s.limitFallbackPassedOver(ctx, to.Machine, to.Launcher, current.Model); why != "" {
@@ -371,7 +368,7 @@ func (s *Service) settleLimitFallbacks(ctx context.Context, state *convswitch.Co
 			changed = true
 		}
 	}
-	return pruneLimitFallbacks(state, now) || changed
+	return convswitch.PruneLimitFallbacks(state, now) || changed
 }
 
 // limitFallbackContinueText is the continuation in the owner's language.
@@ -461,18 +458,12 @@ func (s *Service) limitRestoreNodeOffline(ctx context.Context, machine string) b
 	return found && !d.Reachable
 }
 
-func pruneLimitFallbacks(state *convswitch.ConversationSwitchState, now time.Time) bool {
-	return convswitch.PruneLimitFallbacks(state, now)
-}
-
 // ---- assistant.limit_fallbacks in persona_settings ----
 
 // getLimitFallbacks says assistant.limit_fallbacks and the launchers it can name.
 func (s *Service) getLimitFallbacks(ctx context.Context) (string, error) {
 	var b strings.Builder
-	if v := s.settings(ctx); autonomy.LimitFallbacksAuto(v.OrchestrationPolicy, v.LimitFallbacksOff, v.LimitFallbacks) {
-		b.WriteString("now: unset, autonomous default: the machine's other launchers below, in order ([] turns it off)\n")
-	} else if now := limitFallbacksOf(v); len(now) == 0 {
+	if now := limitFallbacksOf(s.settings(ctx)); len(now) == 0 {
 		b.WriteString("now: [] (off: a conversation a usage limit stopped waits for the reset)\n")
 	} else {
 		raw, _ := json.Marshal(now)
@@ -516,7 +507,7 @@ func (s *Service) setLimitFallbacks(ctx context.Context, raw json.RawMessage) (*
 		}
 	}
 	before := limitFallbacksOf(s.settings(ctx))
-	if slices.Equal(before, value) && (len(value) > 0 || !autonomy.LimitFallbacksAuto(s.settings(ctx).OrchestrationPolicy, s.settings(ctx).LimitFallbacksOff, nil)) { // [] over the autonomous default turns it off
+	if slices.Equal(before, value) && (len(value) > 0 || s.settings(ctx).LimitFallbacksOff) {
 		return &ownChange{summary: i18n.T(s.lang(ctx), "assistant-settings_tool.limit_fallbacks_unchanged")}, nil
 	}
 	if s.store() == nil {

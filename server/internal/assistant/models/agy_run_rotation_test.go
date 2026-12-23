@@ -145,7 +145,7 @@ func TestAgyModelRunCoolingAccountIsSkippedUntilItsReset(t *testing.T) {
 	}
 	// Conversations' limit fallbacks skip it too.
 	current := ConversationExecution{Machine: "l4", Launcher: "agy@spare"}
-	if order := f.component.LimitFallbackOrder(t.Context(), current, nil, true, false, 8, nil); !slices.Equal(order, []string{"agy@home"}) {
+	if order := f.component.LimitFallbackOrder(t.Context(), current, nil, true); !slices.Equal(order, []string{"agy@home"}) {
 		t.Fatalf("limit fallback order %v; want the cooling account left out", order)
 	}
 

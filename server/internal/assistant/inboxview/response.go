@@ -165,3 +165,12 @@ func DoneOrder(at1 *time.Time, id1 string, at2 *time.Time, id2 string) int {
 	}
 	return strings.Compare(id2, id1)
 }
+
+// ReplaceItems puts what with gives for each item in that item's place; an item it gives nil for stays as it is.
+func ReplaceItems[T any](items []T, with func(*T) *T) {
+	for i := range items {
+		if other := with(&items[i]); other != nil {
+			items[i] = *other
+		}
+	}
+}

@@ -1,13 +1,14 @@
 // Focused "Quick start & readiness" section for Settings › Assistant (A1 presets, A5 readiness matrix, A6 onboarding).
 // Quietly hides when all opt-in routes are unavailable (404 / switches off), shows honest read-only on 403,
 // and strictly isolates reads & writes per assistant + credential owner.
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { t } from "../../i18n";
 import { credentialOwner, errorText, isAbort, subscribeCredentialOwner } from "../../lib/api";
 import { useShownManager } from "../../lib/manager-choice";
 import { navigate } from "../../lib/router";
 import { refreshAssistant } from "../../lib/store";
 import { Button, cx, Loading, Pill, toast, type PillTone } from "../../ui/atoms";
+import { DisclosureSection } from "../../ui/DisclosureSection";
 import { Icon, type IconName } from "../../ui/icons";
 import { Group, SettingsHint } from "../settings/SettingsParts";
 import {
@@ -78,6 +79,7 @@ export function QuickStartSetupSection({ manager, linkedManager, onIntegrations 
   const shown = useShownManager();
   const owner = useSyncExternalStore(subscribeCredentialOwner, credentialOwner, credentialOwner);
   const targetManager = linkedManager ?? (shown || manager || "");
+  const advancedBodyId = useId();
   const [view, setView] = useState<SetupViewState>(initialState);
   const patch = useCallback((p: Partial<SetupViewState>) => setView((prev) => ({ ...prev, ...p })), []);
 
@@ -289,6 +291,20 @@ export function QuickStartSetupSection({ manager, linkedManager, onIntegrations 
     patch({ selectedPreset: null, preview: null, previewLoading: false, previewError: "", applyError: "" });
   };
 
+  const hasOnboardingBlock = view.onboarding.status === "ready" || view.onboarding.status === "error";
+  const matrixBlock = (view.matrix.status === "ready" || view.matrix.status === "error") ? (
+    <CapabilityMatrixBlock slice={view.matrix} onRetry={() => void loadAll(true)} onAction={handleCapabilityAction} />
+  ) : null;
+  const presetsBlock = (view.presets.status === "ready" || view.presets.status === "error") ? (
+    <PresetsBlock view={view} slice={view.presets} onRetry={() => void loadAll(true)} onSelect={(id) => void handleSelectPreset(id)} onClosePreview={closePreview} onApply={(id) => void handleApplyPreset({ preset: id }, false)} onUndo={(req) => void handleApplyPreset(req, true)} />
+  ) : null;
+  const hasAdvanced = Boolean(matrixBlock || presetsBlock);
+  const advancedHint = matrixBlock && presetsBlock
+    ? t("settings-quickstart.advanced_hint")
+    : matrixBlock
+      ? t("settings-quickstart.advanced_hint_matrix")
+      : t("settings-quickstart.advanced_hint_presets");
+
   return (
     <Group
       anchor="quick-start"
@@ -299,12 +315,41 @@ export function QuickStartSetupSection({ manager, linkedManager, onIntegrations 
         {view.onboarding.status === "ready" && (
           <OnboardingBlock state={view.onboarding.data} view={view} onStart={() => void runOnboardingMutation("start", "start")} onComplete={(id) => void runOnboardingMutation(`complete:${id}`, "complete", id)} onSkip={(id) => void runOnboardingMutation(`skip:${id}`, "skip", id)} />
         )}
-        {(view.matrix.status === "ready" || view.matrix.status === "error") && (
-          <CapabilityMatrixBlock slice={view.matrix} onRetry={() => void loadAll(true)} onAction={handleCapabilityAction} />
+        {view.onboarding.status === "error" && (
+          <div className="px-4 py-3.5" data-quickstart-onboarding="error">
+            <RetryRow text={t("settings-quickstart.onboarding_load_error")} onRetry={() => void loadAll(true)} alert testAttr="data-onboarding-load-error" />
+          </div>
         )}
-        {(view.presets.status === "ready" || view.presets.status === "error") && (
-          <PresetsBlock view={view} slice={view.presets} onRetry={() => void loadAll(true)} onSelect={(id) => void handleSelectPreset(id)} onClosePreview={closePreview} onApply={(id) => void handleApplyPreset({ preset: id }, false)} onUndo={(req) => void handleApplyPreset(req, true)} />
-        )}
+        {hasAdvanced && (hasOnboardingBlock ? (
+          <DisclosureSection
+            key={`${targetManager}:${owner}`}
+            lazy
+            data-quickstart-advanced=""
+            testId="quickstart-advanced"
+            headerTestId="quickstart-advanced-toggle"
+            bodyId={advancedBodyId}
+            chevron="start"
+            chevronClassName="text-ink-3"
+            headerClassName="touch-hit flex w-full min-w-0 cursor-pointer items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-hover pointer-coarse:min-h-11"
+            bodyClassName="border-t border-line"
+            header={
+              <span className="min-w-0 flex-1">
+                <span className="block text-meta font-medium text-ink-2">{t("settings-quickstart.advanced_title")}</span>
+                <span className="mt-0.5 block text-submeta leading-snug text-ink-3">{advancedHint}</span>
+              </span>
+            }
+          >
+            <div className="divide-y divide-line">
+              {matrixBlock}
+              {presetsBlock}
+            </div>
+          </DisclosureSection>
+        ) : (
+          <>
+            {matrixBlock}
+            {presetsBlock}
+          </>
+        ))}
         {anyForbidden && <SettingsHint>{t("settings-quickstart.read_only_notice")}</SettingsHint>}
       </div>
     </Group>
@@ -355,8 +400,8 @@ function OnboardingBlock({ state, view, onStart, onComplete, onSkip }: {
           const isNext = state.status === "in_progress" && state.next_step_id === step.id;
           return (
             <li key={step.id} data-onboarding-step={step.id} data-step-status={step.status} aria-current={isNext ? "step" : undefined} className={cx("flex flex-col gap-2 rounded-control bg-inset px-3 py-2 sm:flex-row sm:items-center sm:justify-between", isNext && "ring-1 ring-accent")}>
-              <div className="flex min-w-0 flex-1 items-start gap-2.5">
-                <span aria-hidden="true" className={cx("mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full text-submeta font-medium tabular-nums", done ? "bg-green-tint text-green" : isNext ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-3")}>
+              <div className={cx("flex min-w-0 flex-1 gap-2.5", isNext ? "items-start" : "items-center")}>
+                <span aria-hidden="true" className={cx("flex size-5 shrink-0 items-center justify-center rounded-full text-submeta font-medium tabular-nums", isNext && "mt-0.5", done ? "bg-green-tint text-green" : isNext ? "bg-accent-tint text-accent-ink" : "bg-field text-ink-3")}>
                   {done ? <Icon name="check" size={11} /> : skipped ? <Icon name="arrow-right" size={11} /> : index + 1}
                 </span>
                 <div className="min-w-0 flex-1">
@@ -364,7 +409,7 @@ function OnboardingBlock({ state, view, onStart, onComplete, onSkip }: {
                     <span className={cx("text-meta font-medium", done || skipped ? "text-ink-2" : "text-ink")}>{t(`settings-quickstart.onboarding_step_${step.id}_title`)}</span>
                     {isNext && <Pill tone="accent">{t("settings-quickstart.onboarding_step_next")}</Pill>}
                   </div>
-                  <p className="text-submeta leading-snug text-ink-3">{t(`settings-quickstart.onboarding_step_${step.id}_hint`)}</p>
+                  {isNext && <p className="text-submeta leading-snug text-ink-3" data-onboarding-step-hint="">{t(`settings-quickstart.onboarding_step_${step.id}_hint`)}</p>}
                 </div>
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5 pl-7 sm:pl-0">
@@ -496,18 +541,28 @@ function PresetsBlock({ view, slice, onRetry, onSelect, onClosePreview, onApply,
                   {view.preview.changes.length === 0 ? (
                     <p className="text-submeta text-ink-2">{t("settings-quickstart.preview_already_matches")}</p>
                   ) : (
-                    <ul className="space-y-1.5" data-preview-diff-list="">
-                      {view.preview.changes.map((diff) => (
-                        <li key={diff.key} data-preview-diff={diff.key} className="flex flex-col gap-1 rounded-control bg-surface px-2.5 py-2 text-submeta sm:flex-row sm:items-center sm:justify-between">
-                          <span className="font-medium text-ink">{t(PRESET_KEY_LABEL[diff.key])}</span>
-                          <span className="flex flex-wrap items-center gap-1.5 text-ink-2">
-                            <span className="text-ink-3">{presetValueLabel(diff.key, diff.before)}</span>
-                            <Icon name="arrow-right" size={11} className="shrink-0 text-ink-3" />
-                            <span className="font-medium text-ink">{presetValueLabel(diff.key, diff.after)}</span>
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <p className="text-submeta leading-snug text-ink-2" data-preset-preview-summary="">
+                        {t("settings-quickstart.preview_summary", {
+                          count: view.preview.changes.length,
+                          items: view.preview.changes
+                            .map((diff) => t(PRESET_KEY_LABEL[diff.key]))
+                            .join(t("settings-quickstart.list_separator")),
+                        })}
+                      </p>
+                      <ul className="divide-y divide-line rounded-control bg-surface px-2.5 shadow-hairline" data-preview-diff-list="">
+                        {view.preview.changes.map((diff) => (
+                          <li key={diff.key} data-preview-diff={diff.key} className="flex flex-col gap-0.5 py-1.5 text-submeta sm:flex-row sm:items-center sm:justify-between sm:gap-2">
+                            <span className="font-medium text-ink">{t(PRESET_KEY_LABEL[diff.key])}</span>
+                            <span className="flex flex-wrap items-center gap-1 text-ink-2">
+                              <span className="text-ink-3">{presetValueLabel(diff.key, diff.before)}</span>
+                              <Icon name="arrow-right" size={11} className="shrink-0 text-ink-3" />
+                              <span className="font-medium text-ink">{presetValueLabel(diff.key, diff.after)}</span>
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
                   {view.applyError && <p role="alert" className="text-submeta text-red" data-preset-apply-error="">{view.applyError}</p>}
                   {view.preview.changes.length > 0 && (

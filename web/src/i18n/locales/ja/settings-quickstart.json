@@ -4,6 +4,11 @@
   "retry": "再試行",
   "read_only_badge": "読み取り専用",
   "read_only_notice": "現在の権限では閲覧のみ可能です。変更するにはフルアクセスのあるペアリング済みデバイスをご利用ください。",
+  "advanced_title": "高度な初期設定",
+  "advanced_hint": "機能の準備状況とスタートプリセット",
+  "advanced_hint_matrix": "このアシスタントの機能準備状況を確認",
+  "advanced_hint_presets": "使い方に合わせてスタートプリセットを切り替え",
+  "list_separator": "・",
   "presets_title": "スタートプリセット",
   "presets_hint": "使い方に合う基本設定を選べます。適用前に変更内容を確認でき、いつでも切り替えられます。",
   "presets_error": "スタートプリセットを読み込めませんでした。",
@@ -19,6 +24,7 @@
   "preview_loading": "変更内容を確認しています…",
   "preview_error": "このプリセットをプレビューできませんでした：{error}",
   "preview_changes_other": "{count} 件の変更",
+  "preview_summary_other": "{count} 件の設定（{items}）を調整します。適用後いつでも元に戻せます。",
   "preview_no_changes": "一致済み",
   "preview_already_matches": "このアシスタントはすでにこのプリセットと同じ設定です。",
   "preview_unset": "未設定",
@@ -91,5 +97,6 @@
   "onboarding_step_skipped": "スキップ済み",
   "onboarding_step_next": "次の手順",
   "onboarding_conflict": "別のデバイスで進捗が更新されたため、最新の手順に同期しました。",
+  "onboarding_load_error": "いまはステップガイドを読み込めませんでした。",
   "onboarding_error": "ガイドの進捗を更新できませんでした：{error}"
 }

@@ -10,9 +10,11 @@ import (
 	"github.com/nwverse/persona/sdk/go/ext"
 	"github.com/nwverse/persona/sdk/go/wire"
 
+	"github.com/nwverse/persona-extensions/extensions/health/internal/archive"
 	"github.com/nwverse/persona-extensions/extensions/health/internal/devices"
 	"github.com/nwverse/persona-extensions/extensions/health/internal/healthapi"
 	"github.com/nwverse/persona-extensions/extensions/health/internal/intake"
+	"github.com/nwverse/persona-extensions/extensions/health/internal/strength"
 )
 
 const homeUI = "home"
@@ -99,10 +101,11 @@ func (svc *service) initialize(_ context.Context, init *ext.Init, hub *ext.Hub) 
 		ownerRef, installationRef = init.Hub.OwnerRef, init.Hub.InstallationRef
 	}
 	location := healthLocation(timezone)
+	recordsReady := hub != nil && ownerRef != "" && installationRef != "" &&
+		slices.Contains(capabilities, wire.HubCapabilityStorageRecords) && granted != nil
+	allowedWrites := make(map[healthapi.Capability]bool)
 
-	if svc.intake == nil && hub != nil && ownerRef != "" && installationRef != "" &&
-		slices.Contains(capabilities, wire.HubCapabilityStorageRecords) &&
-		granted != nil && hasRecordCollections(granted, "entries", "operations", "state") {
+	if recordsReady && svc.intake == nil && hasRecordCollections(granted, "entries", "operations", "state") {
 		if existing, registered := svc.registry.Feature(healthapi.AreaIntake); registered {
 			if current, ok := existing.Status.(*intake.Intake); ok {
 				svc.intake = current
@@ -121,11 +124,71 @@ func (svc *service) initialize(_ context.Context, init *ext.Init, hub *ext.Hub) 
 			}
 			svc.intake = current
 		}
-		if !svc.accessProvided {
-			svc.access = healthapi.AccessFunc(func(capability healthapi.Capability) bool {
-				return capability == healthapi.CapabilityIntakeWrite
+		allowedWrites[healthapi.CapabilityIntakeWrite] = true
+	}
+
+	if recordsReady && hasRecordCollections(granted,
+		"archive_samples", "archive_observations", "archive_progress", "archive_batches",
+		"archive_settings", "archive_refs", "archive_parts", "archive_sweeps") {
+		if _, registered := svc.registry.Feature(healthapi.AreaArchive); !registered {
+			current, err := archive.New(archive.Options{
+				Store: archive.NewRecordStore(hub), Clock: svc.clock, Locale: locale,
 			})
+			if err != nil {
+				return nil, err
+			}
+			if err := svc.registry.Register(current.Feature()); err != nil {
+				return nil, err
+			}
 		}
+		allowedWrites[healthapi.CapabilityArchiveWrite] = true
+	}
+
+	if recordsReady && hasRecordCollections(granted,
+		"strength_exercises", "strength_sets", "strength_workouts",
+		"strength_plans", "strength_drafts", "strength_receipts") {
+		if _, registered := svc.registry.Feature(healthapi.AreaStrength); !registered {
+			current, err := strength.New(strength.Options{
+				Store: strength.NewRecordStore(hub), Clock: svc.clock,
+				Location: location, Locale: locale,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := svc.registry.Register(current.Feature()); err != nil {
+				return nil, err
+			}
+		}
+		allowedWrites[healthapi.CapabilityStrengthWrite] = true
+	}
+
+	if recordsReady && svc.devices == nil && hasRecordCollections(granted, "devices_tells", "devices_clients", "devices_workouts") {
+		if existing, registered := svc.registry.Feature(healthapi.AreaDevices); registered {
+			if current, ok := existing.Page.(*devices.Devices); ok && svc.devices == nil {
+				svc.devices = current
+			}
+		} else {
+			current, err := devices.New(devices.Options{
+				Store: devices.NewRecordStore(hub), Clock: svc.clock, Locale: locale,
+				InstallationID: installationRef,
+			})
+			if err != nil {
+				return nil, err
+			}
+			if err := svc.registry.Register(current.Feature()); err != nil {
+				return nil, err
+			}
+			if svc.devices == nil {
+				svc.devices = current
+			}
+		}
+		allowedWrites[healthapi.CapabilityDeviceWrite] = true
+	}
+
+	if !svc.accessProvided && len(allowedWrites) > 0 {
+		svc.access = healthapi.AccessFunc(func(capability healthapi.Capability) bool {
+			return allowedWrites[capability]
+		})
 	}
 
 	svc.mu.Lock()

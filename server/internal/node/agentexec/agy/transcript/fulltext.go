@@ -1,4 +1,4 @@
-package node
+package transcript
 
 import (
 	"slices"
@@ -6,7 +6,7 @@ import (
 	agytext "github.com/nwverse/persona/server/internal/node/agentexec/agy/agyfulltext"
 )
 
-func agyTruncatedText(s *agyStep, field string) (string, bool) {
+func agyTruncatedText(s *AgyStep, field string) (string, bool) {
 	switch field {
 	case "content":
 		return s.Content(), true
@@ -20,7 +20,7 @@ func agyTruncatedText(s *agyStep, field string) (string, bool) {
 }
 
 // setAgyTruncatedText writes one of the text fields that can hold restored full output.
-func setAgyTruncatedText(s *agyStep, field, value string) {
+func setAgyTruncatedText(s *AgyStep, field, value string) {
 	switch field {
 	case "content":
 		s.SetContent(value)
@@ -31,7 +31,8 @@ func setAgyTruncatedText(s *agyStep, field, value string) {
 	}
 }
 
-func agyNeedsFullText(step agyStep) bool {
+// NeedsFullText reports whether the compact record has a field the full export can restore.
+func NeedsFullText(step AgyStep) bool {
 	switch step.Type() {
 	case "USER_INPUT", "PLANNER_RESPONSE", "GENERIC", "ERROR_MESSAGE", "CHECKPOINT":
 	default:
@@ -48,7 +49,7 @@ func agyNeedsFullText(step agyStep) bool {
 	return false
 }
 
-func agyTextCalls(calls []*agyToolCall) []agytext.ToolCall {
+func agyTextCalls(calls []*AgyToolCall) []agytext.ToolCall {
 	out := make([]agytext.ToolCall, len(calls))
 	for i, c := range calls {
 		if c != nil {
@@ -58,14 +59,15 @@ func agyTextCalls(calls []*agyToolCall) []agytext.ToolCall {
 	return out
 }
 
+// RestoreFullText restores matching fields and updates revision memos when provided.
 // The compact export owns the sequence, identities, and branch. The full export
 // can lag behind a rewind, so verify the record identity, both retained ends,
 // and the omitted byte count before replacing text.
-func restoreAgyFullText(steps, full []agyStep, memos []agyStepMemo) bool {
+func RestoreFullText(steps, full []AgyStep, memos []AgyStepMemo) bool {
 	restored := false
 	for i, j := 0, 0; i < len(steps) && j < len(full); i++ {
 		step := &steps[i]
-		if !agyNeedsFullText(*step) {
+		if !NeedsFullText(*step) {
 			continue
 		}
 		for j < len(full) && full[j].Seq() < step.Seq() {
@@ -102,8 +104,33 @@ func restoreAgyFullText(steps, full []agyStep, memos []agyStepMemo) bool {
 		if len(step.TruncatedFields()) < count {
 			restored = true
 			step.SetRendered(step.RenderedHash())
-			memos[i].SetRendered(step.Rendered())
+			if memos != nil {
+				memos[i].SetRendered(step.Rendered())
+			}
 		}
 	}
 	return restored
+}
+
+// TruncatedTurnInput finds the input used by SummarizeTurn after input preparation.
+// A non-explicit input resets the turn, while steering keeps the original prompt.
+func TruncatedTurnInput(steps []AgyStep) int {
+	for i := len(steps) - 1; i >= 0; i-- {
+		step := &steps[i]
+		if step.typ != "USER_INPUT" {
+			continue
+		}
+		if !ExplicitInput(*step) {
+			break
+		}
+		if step.steered && !agytext.IsCompactCommand(userText(step.content)) {
+			continue
+		}
+		if step.index != nil && slices.Contains(step.truncatedFields, "content") &&
+			(agytext.HasTruncation(step.content) || agytext.HasTailTruncation(step.content)) {
+			return i
+		}
+		break
+	}
+	return -1
 }

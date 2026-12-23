@@ -35,7 +35,7 @@ type dreamLeaderTarget struct {
 
 // Host is what the memory dreaming takes from the rest of the assistant: the platform's base and its routes, and what
 // it asks of the other parts in its own words (docs/server/architecture.md "The assistant root package"). The root's
-// memorydream_wire.go implements it.
+// kernel/assembly/workflows.go implements it.
 type Host interface {
 	platform.Base
 	platform.Routes

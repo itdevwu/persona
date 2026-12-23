@@ -4,7 +4,7 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType, type ReactNode } from "react";
 import { t } from "../i18n";
 import { getToken } from "../lib/api";
-import { COLLAPSED_KEY, getLayout, setSidebarCollapsed } from "../lib/layout";
+import { getLayout, setSidebarCollapsed } from "../lib/layout";
 import { isWebSpatialRuntime, setSpatialDemoActive, setSpatialDocumentState, useSpatialDemo } from "../lib/spatial";
 import "./spatial.css";
 
@@ -109,19 +109,13 @@ export function SpatialBridge({ children }: { children: ReactNode }) {
     const prevSpatial = root.dataset.spatial;
     setSpatialDocumentState(true, false);
 
-    // Default to the calm collapsed leading vertical rail in spatial mode without writing to 2D browser localStorage.
+    // Default to the calm collapsed leading vertical rail in spatial mode, a passing fold that no storage keeps: an open
+    // sidebar is this window's own choice (lib/layout.ts), and comes back as it was when spatial mode ends.
     let collapsedTransiently = false;
     const prevCollapsed = getLayout().sidebarCollapsed;
-    try {
-      if (!prevCollapsed && (typeof localStorage === "undefined" || localStorage.getItem(COLLAPSED_KEY) === null)) {
-        setSidebarCollapsed(true, { persist: false });
-        collapsedTransiently = true;
-      }
-    } catch {
-      if (!prevCollapsed) {
-        setSidebarCollapsed(true, { persist: false });
-        collapsedTransiently = true;
-      }
+    if (!prevCollapsed) {
+      setSidebarCollapsed(true, { persist: false });
+      collapsedTransiently = true;
     }
 
     let live = true;

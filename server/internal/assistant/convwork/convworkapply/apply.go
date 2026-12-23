@@ -2,6 +2,7 @@ package convworkapply
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/convwork"
@@ -30,21 +31,35 @@ type Cache struct {
 	computedAt time.Time // wall clock only, so a system clock rollback cannot hide behind a monotonic reading
 	validUntil time.Time // earliest doneAt+recentWindow among counted done todos; zero when none
 	byOrigin   map[string]convwork.Totals
+	stored     uint64 // the epoch byOrigin was computed at: the totals stand while it is still the current epoch
+	// epoch counts Invalidate calls. It is atomic because Invalidate takes no lock: the manager calls it while holding
+	// its acceptance book's lock (every write of the book invalidates), and a compute holds mu, so a lock here would
+	// order the two locks against each other. Nothing holds mu while it takes the book's lock: a source's snapshot of
+	// held decisions is taken before mu (withSource runs outside it), and a source read before the latest Invalidate
+	// is not kept; a cached read takes a fresh source instead (#39237).
+	epoch atomic.Uint64
 }
 
 func (c *Cache) validLocked(now time.Time, gen uint64) bool {
-	return c.valid && gen != 0 && c.gen == gen && !now.Before(c.computedAt) && (c.validUntil.IsZero() || !now.After(c.validUntil))
+	return c.valid && gen != 0 && c.gen == gen && c.stored == c.epoch.Load() && !now.Before(c.computedAt) &&
+		(c.validUntil.IsZero() || !now.After(c.validUntil))
 }
 
 // Invalidate drops the cached totals so the next read recomputes them, including after acceptance changes that do not
-// bump the todo generation.
+// bump the todo generation. It takes no lock (see epoch) and may be called under any lock.
 func (c *Cache) Invalidate() {
 	if c == nil {
 		return
 	}
-	c.mu.Lock()
-	c.valid = false
-	c.mu.Unlock()
+	c.epoch.Add(1)
+}
+
+// sinceEpoch is the current epoch, read before a source takes its snapshot.
+func (c *Cache) sinceEpoch() uint64 {
+	if c == nil {
+		return 0
+	}
+	return c.epoch.Load()
 }
 
 func (c *Cache) lookup(now time.Time, gen uint64) (map[string]convwork.Totals, bool) {
@@ -62,22 +77,38 @@ func (c *Cache) lookup(now time.Time, gen uint64) (map[string]convwork.Totals, b
 }
 
 func (c *Cache) compute(now time.Time, gen uint64, todos TodoSource) map[string]convwork.Totals {
+	if byOrigin, kept := c.computeSince(now, gen, c.sinceEpoch(), todos); kept {
+		return byOrigin
+	}
+	byOrigin, _ := streamOriginTotals(now, todos) // the caller's own source, answered as it is but not kept
+	return byOrigin
+}
+
+// computeSince is compute for a source read at epoch: false, and nothing kept, when an Invalidate came after it.
+func (c *Cache) computeSince(now time.Time, gen, epoch uint64, todos TodoSource) (map[string]convwork.Totals, bool) {
 	if c == nil || gen == 0 {
 		byOrigin, _ := streamOriginTotals(now, todos)
-		return byOrigin
+		return byOrigin, true
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.validLocked(now, gen) {
-		return c.byOrigin
+		return c.byOrigin, true
+	}
+	if c.epoch.Load() != epoch {
+		return nil, false
 	}
 	byOrigin, validUntil := streamOriginTotals(now, todos)
+	if c.epoch.Load() != epoch {
+		return nil, false // invalidated while it was counted: neither kept nor returned
+	}
 	c.valid = true
+	c.stored = epoch
 	c.gen = gen
 	c.computedAt = now.Round(0)
 	c.validUntil = validUntil
 	c.byOrigin = byOrigin
-	return byOrigin
+	return byOrigin, true
 }
 
 func (c *Cache) totals(now time.Time, gen uint64, todos TodoSource) map[string]convwork.Totals {
@@ -92,16 +123,25 @@ func (c *Cache) totalsCached(now time.Time, gen uint64, withSource func(func(uin
 		return byOrigin
 	}
 	var byOrigin map[string]convwork.Totals
-	if withSource != nil {
+	// A source read before an Invalidate that came while it was read is read again (each round needs a new
+	// Invalidate, so this ends): what is cached, and returned to publish, is never older than the latest change.
+	for withSource != nil {
+		epoch, called, fresh := c.sinceEpoch(), false, false
 		withSource(func(curGen uint64, todos TodoSource) {
-			byOrigin = c.compute(now, curGen, todos)
+			called = true
+			byOrigin, fresh = c.computeSince(now, curGen, epoch, todos)
 		})
+		if !called || fresh {
+			break
+		}
 	}
 	return byOrigin
 }
 
 // DecorateAt fills sessions using cached origin totals for gen when still within the recent window,
-// or streams todos once to populate the cache.
+// or streams todos once to populate the cache. todos must be taken after the latest Invalidate: the epoch is read once
+// the caller already holds the source, so a source taken before an Invalidate can be kept. The manager uses
+// DecorateCached, which reads the epoch before its source is taken (#39237).
 func (c *Cache) DecorateAt(sessions []proto.Session, now time.Time, gen uint64, todos TodoSource, dedup map[string]proto.SessionChildren) {
 	decorateWithTotals(sessions, now, c.totals(now, gen, todos), dedup)
 }
@@ -113,7 +153,8 @@ func (c *Cache) DecorateCached(sessions []proto.Session, now time.Time, gen uint
 	decorateWithTotals(sessions, now, c.totalsCached(now, gen, withSource), dedup)
 }
 
-// TodoWorkAt summarizes each origin conversation's todos using the cache when gen is valid at now.
+// TodoWorkAt summarizes each origin conversation's todos using the cache when gen is valid at now. As with DecorateAt,
+// todos must be taken after the latest Invalidate; the manager uses TodoWorkCached (#39237).
 func (c *Cache) TodoWorkAt(now time.Time, gen uint64, todos TodoSource) map[string]proto.WorkState {
 	return workMap(c.totals(now, gen, todos))
 }

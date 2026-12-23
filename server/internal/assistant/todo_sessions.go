@@ -769,6 +769,7 @@ func (s *Service) todoReport(ctx context.Context) *TodoReport {
 // load's hooks would take again).
 func (s *Service) loadedTodoReport() *TodoReport {
 	now := time.Now()
+	origins := s.todos.workCache.TodoWorkCached(now, s.todos.gen.Load(), s.withTodoWorkSource) // before s.todos.mu (#39237)
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
 	if !s.todos.loaded {
@@ -792,7 +793,7 @@ func (s *Service) loadedTodoReport() *TodoReport {
 		return latest
 	}
 	r := &TodoReport{Links: []TodoLink{}}
-	r.Origins = s.todos.workCache.TodoWorkAt(now, s.todos.gen.Load(), todoWorkSource(s.todos.todos, s.waitsForBriefing))
+	r.Origins = origins
 	for key, id := range s.todos.activeBySession {
 		if t := s.todos.todos[id]; t != nil && t.DoneAt == nil {
 			link := TodoLink{MachineID: key[0], SessionID: key[1], TodoID: t.ID, Title: t.Title, Task: t.Origin != ""}

@@ -8,10 +8,10 @@
 # It runs without -tests: the root's tests are edited by hand (below), so no test-only name is exported.
 # Then the hand edits, which the move's commit lists:
 # - service.go comes back from the commit before the move (git checkout) and keeps calling s.workoutRoutes(), which
-#   healthworkouts_wire.go forwards. The component holds no state, so the Service gains no field:
-#   healthworkouts_wire.go's s.workouts() makes it on each use, and s.zzworkouts.X becomes s.workouts().X
+#   the original root shell forwarded. The component holds no state, so the Service gains no field:
+#   original root shell's s.workouts() makes it on each use, and s.zzworkouts.X becomes s.workouts().X
 #   (schedule_wire.go's KeepWorkoutReceipt and WorkoutPromptNow call the component directly).
-# - The generated zzworkouts_wire.go becomes healthworkouts_wire.go (movedClusters' prefix "workouts" keeps the root
+# - The generated zzworkouts_wire.go becomes the original root shell (movedClusters' prefix "workouts" keeps the root
 #   from having a file of that name again): the accessor, the adapter workoutsHost over platform.Base and
 #   platform.Routes, and the routes' forwarder.
 # - The Host is narrowed: the codemod's Schedule() becomes LockedSchedule and SaveLocked, the two calls the upload
@@ -26,7 +26,7 @@
 #   TestWorkoutValidationToleratesClockDrift, which need no root code, move into workouts/workouts_test.go with a
 #   sampleWorkout of their own.
 #
-# What stays in the root, and why: healthworkouts_wire.go; health_layer.go (the Health module's adapter, which the
+# What stayed in the root at the extraction: the original root shell; health_layer.go (the Health module's adapter, which the
 # Host's HealthWorkoutReceived and HealthWorkoutReport reach); the root's tests that run an upload through the whole
 # Service (workouts_test.go's receipt, golden and role tests, health_strength_report_test.go,
 # health_training_report_test.go, schedule_effort_catalog_test.go and schedule_effort_catalog_workout_test.go), which
@@ -36,6 +36,7 @@
 # that stayed (a replay map, kept as it was run) and the health_strength migration's header (a migration is not
 # edited).
 
+# Current tree: the later C1 shell removal moved construction to health.go and the Host adapter to kernel/assembly/workflows.go; kernel/seam registers RoutesOn only while Health is enabled. The replay steps below describe the original extraction commit.
 # The route: platform.Routes, which the Host embeds beside platform.Base.
 base handle Handle
 

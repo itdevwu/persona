@@ -58,7 +58,7 @@ func (m *sortModel) JSON(_ context.Context, system, user string, out any) error 
 	return json.Unmarshal([]byte(m.answer), out)
 }
 
-// A sorting call (#13502) sends the sorting prompt (the root's TestCaptureSortPrompt holds it byte for byte); the note
+// A sorting call (#13502) sends the sorting prompt (prompts' TestCaptureSortPrompt holds it byte for byte); the note
 // goes as data in the user message, cut at 2,000 characters; an answer keeps only known categories, a known track and
 // action, a confidence between 0 and 1.
 func TestCaptureSortCall(t *testing.T) {

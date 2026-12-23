@@ -48,7 +48,7 @@ type inboxBook struct {
 	waitHook              func()              // tests: replaces the poll sleep while suggestFrom waits for startup
 	workbenchDraftHook    func()              // tests: runs after Workbench generation and before its card item is reloaded
 	onDemandDraftSaveHook func()              // tests: runs after an on-demand draft save attempt, before its failure tombstone
-	translating           sync.Mutex          // one translation pass at a time (inboxtranslate_wire.go)
+	translating           sync.Mutex          // one translation pass at a time (inbox_collect.go)
 	replies               sync.Map            // item id -> *inboxReply: replies to one item, one at a time (inbox_triage.go)
 	handingOff            sync.Map            // item id -> *sync.Mutex: hand-offs of one item, one at a time (inbox_handoff.go)
 	botHandoff            sync.Mutex          // one pass forwarding explicit owner bot mentions to the main conversation
@@ -65,7 +65,7 @@ type inboxBook struct {
 	foldering             sync.Mutex // one folder pass at a time
 	cardSends             cardLocks  // a message card's id → the lock its "Send" holds (sendFromCard)
 	// translation is the translation component (internal/assistant/inboxtranslate), with the translations made and the
-	// replies being translated: inboxtranslate() reads it and makes it at its first use (inboxtranslate_wire.go).
+	// replies being translated: inboxtranslate() reads it and makes it at its first use (inbox_hub.go).
 	translation atomic.Pointer[inboxtranslate.Component]
 
 	// What the rounds and the hub's settings said of the sources (under srcMu, which is taken after mu when both

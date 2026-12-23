@@ -149,13 +149,23 @@ nonisolated extension TodoItem {
         if doneAt == nil && previous.doneAt != nil {
             somedayUntil = nil
         } else if let reopenedAt {
-            if let previousReopenedAt = previous.reopenedAt, reopenedAt != previousReopenedAt {
+            // StateCache writes dates with `.iso8601`, discarding fractional seconds, while fresh Core rows keep
+            // milliseconds. Compare at cache precision so reloading the same reopen after a cold start does not
+            // look like a new transition and erase a Someday mark Core reads cannot restore.
+            let reopenedSecond = Self.cacheSecond(reopenedAt)
+            if let previousReopenedAt = previous.reopenedAt,
+               reopenedSecond != Self.cacheSecond(previousReopenedAt) {
                 somedayUntil = nil
-            } else if previous.reopenedAt == nil, reopenedAt > (previous.updatedAt ?? .distantPast) {
+            } else if previous.reopenedAt == nil,
+                      previous.updatedAt.map({ reopenedSecond > Self.cacheSecond($0) }) ?? true {
                 // A narrow cached row may lack reopened_at; its older updated_at still proves this is a new transition.
                 somedayUntil = nil
             }
         }
+    }
+
+    private static func cacheSecond(_ date: Date) -> TimeInterval {
+        floor(date.timeIntervalSince1970)
     }
 }
 

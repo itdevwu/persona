@@ -2,9 +2,9 @@ import { useState } from "react";
 import { t } from "../../i18n";
 import { useStore } from "../../lib/store";
 import type { Item } from "../../lib/types";
-import { SignedImg } from "../../ui/SignedImg";
 import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
-import { inlineImageSrc, useInlineImageSrc } from "./inline-image-source";
+import { ChatPicture, previewThenOriginal } from "./ChatPicture";
+import { imageSrc, inlineImageSrc, useInlineImageSrc } from "./inline-image-source";
 import { ChatImageViewer } from "./LazyImageViewer";
 import { PhotoGrid, type GridPicture } from "./PhotoGrid";
 
@@ -22,13 +22,15 @@ export function MessagePictures({ items, mid, sid }: { items: Item[]; mid: strin
     label: t("chat-steps.view_image"),
     ratio,
     draw: (
-      <SignedImg
-        key={sources[i]}
-        src={sources[i]}
+      <ChatPicture
+        kind="message"
+        mid={item.image?.source_machine ?? mid}
+        sources={previewThenOriginal(sources[i], imageSrc(item, mid, sid))}
         alt=""
         loading="lazy"
         decoding="async"
-        {...(single ? imageProps : undefined)}
+        imgRef={single ? imageProps.ref : undefined}
+        onLoad={single ? imageProps.onLoad : undefined}
         className={single ? "size-full object-contain" : "size-full object-cover"}
       />
     ),
@@ -60,7 +62,17 @@ export function Thumb({ item, mid, sid, size = 132 }: { item: Item; mid: string;
         style={{ width, maxWidth: "100%", aspectRatio: ratio }}
         aria-label={t("chat-steps.view_image")}
       >
-        <SignedImg key={src} src={src} alt="" loading="lazy" decoding="async" {...imageProps} className="size-full object-contain" />
+        <ChatPicture
+          kind="step"
+          mid={item.image?.source_machine ?? mid}
+          sources={previewThenOriginal(src, imageSrc(item, mid, sid))}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          imgRef={imageProps.ref}
+          onLoad={imageProps.onLoad}
+          className="size-full object-contain"
+        />
       </button>
       {open && <ChatImageViewer item={item} mid={mid} sid={sid} onClose={() => setOpen(false)} />}
     </>

@@ -1596,12 +1596,13 @@ freezes and the rolling-upgrade gates — is recorded in
 - **The translation component** is `assistant/inboxtranslate` (#7891): the manager's translation of short texts, of
   a mail by reference and of a reply block by block as it is written, three files moved with the same codemod
   (`server/scripts/assistant_extract/inboxtranslate.map` has the replay command). Its state (the replies being
-  translated and the translations made) is the component's, which the inbox's book holds where the cache was, so
-  `service.go` names nothing of it and the `Service` loses a field; the root reaches it through `s.inboxtranslate()`
-  (`inboxtranslate_wire.go`, with its `Host` of five methods over `platform.Base` and `platform.Routes`), which makes
-  it on first use. The inbox's side of translation stays in that file, because it reads and writes the inbox's book
-  under its lock: the background pass that translates new mail into its item, the translation an item keeps of a
-  mail, which the component asks for through its `Host`, and a mail folder's generation. The root's integration
+  translated and the translations made) is the component's, which the inbox's book holds where the cache was, so no
+  new `Service` field is needed; `s.inboxtranslate()` in `inbox_hub.go` makes it on
+  first use through the narrow function ports in `kernel/assembly/workflows.go`, where its `Host` adapter lives. Its
+  routes register through `kernel/seam` inside the existing inbox module's registration. The inbox's side of translation stays in the root because it reads and writes
+  the inbox's book under its lock: the background pass and its job checks live in `inbox_collect.go`, while the
+  translation an item keeps of a mail and a mail folder's generation are read by the constructor ports in
+  `inbox_hub.go`. The root's integration
   tests of translation stay in the root while they build a `Service`; the one that empties the cache and the stream
   tests that shorten a reply's two waits do it through `hooks.go`, and the busy-wait test, which needs no root
   production code, is the component's own.
@@ -1936,15 +1937,17 @@ freezes and the rolling-upgrade gates — is recorded in
   approved sends into style proposals and regression cases), and the review routes of the runs and the proposals.
   `memory_dream.go` and `memory_dream_style.go` moved with the codemod into the package that already held the journal,
   the preferences pass's core and the proposals' and the style's stores
-  (`server/scripts/assistant_extract/memorydream.map` has the replay command and the hand edits). It holds no state, so
-  the `Service` gains no field: the root makes it on each use through `s.memoryDreams()` (`memorydream_wire.go`, with
-  its `Host` over `platform.Base` and `platform.Routes`). The owner's settings reach it as a `Binding`, a value with
+  (`server/scripts/assistant_extract/memorydream.map` has the replay command and the hand edits). Its in-flight
+  operation tracking is shared through the existing background-component field: `s.memoryDreams()` in `memory_rpc.go`
+  makes it on first use through the function ports and `Host` adapter in `kernel/assembly/workflows.go`. Its routes
+  and background loop register through `kernel/seam`. The owner's settings reach it as a `Binding`, a value with
   unexported fields that works out the computer confirmed to hold the main conversation only when a pass asks; the
   rest are narrow questions in its own words, so no root type is in its signatures. The two privacy gates stay in the
   root, each behind one `Host` method, because they read the guests', the origins', the to-dos' and the Inbox's books
   under their locks and the info tags: the origin isolation of a source (`OriginBlocked`) and the knowledge base's
-  write check (`KBWriteAllowed`); both read the settings when they run. `service_run.go`, `profile.go` and
-  `settings_tool.go` compile unchanged through one-line forwarders in the wire file. The root's integration tests run
+  write check (`KBWriteAllowed`); both read the settings when they run and now live in `memory_entity.go`.
+  `settings_tool.go` reads the effective switch through `memoryDreamingOn` in `memory_rpc.go`; the profile's settings
+  view uses the same function. The root's integration tests run
   the passes through a whole `Service` and reach them through `hooks.go`; the tests that need no root production code
   are the component's, on a `platformtest.FakeBase`.
 - **The memory merge report** is `assistant/memorymerge` (#7891, #9440): every ten minutes the assistant's computer is
@@ -2277,12 +2280,12 @@ freezes and the rolling-upgrade gates — is recorded in
   that keeps a retried or deleted report from coming back, a strength workout's window handed to the Health module
   before the upload is acknowledged, and the strength report's prompt assembled again when the task runs.
   `workouts.go` moved with the codemod (`server/scripts/assistant_extract/workouts.map` has the replay command and the
-  hand edits). It holds no state, so the `Service` gains no field: the root makes it at each use through
-  `s.workouts()` (`healthworkouts_wire.go`, with its `Host` over `platform.Base` and `platform.Routes`; its name keeps
-  clear of the `workouts` prefix movedClusters holds out of the root). Its `Host` asks for the Health module's
-  strength calls (`HealthWorkoutReceived`, `HealthWorkoutReport`) and the schedule's lock and write (`LockedSchedule`,
-  `SaveLocked`), rather than for the schedule component. `New` binds the component's route itself
-  (`s.workouts().Routes()`), and the schedule's adapter has the component keep a task's receipt and assemble its prompt.
+  hand edits). It holds no state, so the `Service` gains no field: `s.workouts()` in `health.go` makes it at each use
+  through the function ports and `Host` adapter in `kernel/assembly/workflows.go`. Those ports ask for the Health
+  module's strength calls (`HealthWorkoutReceived`, `HealthWorkoutReport`) and the schedule's lock and write
+  (`LockedSchedule`, `SaveLocked`), rather than for the schedule component. While Health is enabled, `New` registers
+  the component's `RoutesOn` entry through `kernel/seam`; the schedule's adapter has the component keep a task's
+  receipt and assemble its prompt.
   The Health module's adapter (`health_layer.go`) stays in the root. The root's integration tests run an upload through
   a whole `Service` and reach its write through `hooks.go`; the validation tests, and those of the upload on a
   `platformtest.FakeBase`, are the component's.

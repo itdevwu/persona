@@ -64,25 +64,6 @@ func TestAgyPaneRefreshesWhenFullExportArrives(t *testing.T) {
 	}
 }
 
-func TestAgyPaneRejectsStaleFullText(t *testing.T) {
-	const preview = "Same beginning\n<truncated 4 bytes>\nRight ending"
-	for _, tc := range []struct {
-		name, created, text string
-	}{
-		{"different step after rewind", "2026-01-01T00:00:01Z", "Same beginningtextRight ending"},
-		{"different suffix", "2026-01-01T00:00:00Z", "Same beginningtextWrong ending"},
-		{"different omitted length", "2026-01-01T00:00:00Z", "Same beginningextraRight ending"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			steps, rev := parseAgySteps([]byte(fmt.Sprintf(`{"step_index":0,"type":"PLANNER_RESPONSE","created_at":"2026-01-01T00:00:00Z","content":%q,"truncated_fields":["content"]}`, preview)), agyTestID)
-			full, _ := parseAgySteps([]byte(fmt.Sprintf(`{"step_index":0,"type":"PLANNER_RESPONSE","created_at":%q,"content":%q}`, tc.created, tc.text)), agyTestID)
-			if restoreAgyFullText(steps, full, rev.Steps()) || steps[0].Content() != preview {
-				t.Fatal("the full record replaced the compact preview without a match")
-			}
-		})
-	}
-}
-
 func TestAgyPaneRestoresMatchingFullToolCalls(t *testing.T) {
 	const record = `{"step_index":0,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:00Z","tool_calls":[{"name":"write_to_file","args":{"TargetFile":%q,"CodeContent":%q}}]%s}`
 	const path = "/example/file.go"

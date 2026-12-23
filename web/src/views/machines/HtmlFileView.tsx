@@ -17,6 +17,7 @@ const actionClass = "inline-flex h-8 items-center gap-1.5 whitespace-nowrap roun
 
 export function HtmlFileView({ mid, path, onToggleSidebar }: { mid: string; path: string; onToggleSidebar: () => void }) {
   const machine = useStore((s) => s.machines.find((m) => m.id === mid)?.name || mid);
+  const home = useStore((s) => s.machines.find((m) => m.id === mid)?.home);
   const [preview, setPreview] = useState<Preview>({ status: "loading" });
   const [attempt, setAttempt] = useState(0);
   const name = fileName(path);
@@ -86,6 +87,7 @@ export function HtmlFileView({ mid, path, onToggleSidebar }: { mid: string; path
           title={title}
           mid={mid}
           path={path}
+          home={home}
           sandbox={sandboxForTab}
           referrerPolicy="no-referrer"
           onReload={() => setAttempt((n) => n + 1)}

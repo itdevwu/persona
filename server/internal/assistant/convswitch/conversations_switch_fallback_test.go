@@ -29,19 +29,17 @@ func TestLimitFallbackRechecksQueuedAgyToClaude(t *testing.T) {
 	row := proto.Session{Launcher: "agy", TurnErrorKind: proto.TurnErrorUsageLimit}
 	target := models.ConversationExecution{Machine: "server", Launcher: "claude"}
 	for _, test := range []struct {
-		saved     []string
-		automatic bool
-		want      bool
+		saved []string
+		want  bool
 	}{
-		{[]string{" claude "}, false, true},
-		{[]string{"codex"}, false, false},
-		{nil, false, false},
-		{nil, true, true},
+		{[]string{" claude "}, true},
+		{[]string{"codex"}, false},
+		{nil, false},
 	} {
-		host.settings = models.NewSettingsView("server", "", "", "agy", "", test.saved, false).WithAutomaticLimitFallbacks(test.automatic)
+		host.settings = models.NewSettingsView("server", "", "", "agy", "", test.saved, false)
 		allowed, known := component.LimitFallbackStillAllowed(t.Context(), models.ConversationExecution{Machine: "server", Launcher: "agy"}, target, row)
 		if !known || allowed != test.want {
-			t.Errorf("saved=%v automatic=%t: allowed=%t known=%t", test.saved, test.automatic, allowed, known)
+			t.Errorf("saved=%v: allowed=%t known=%t", test.saved, allowed, known)
 		}
 	}
 }

@@ -567,8 +567,8 @@ supervision procedures stay in the per-conversation policy. The setting defaults
 ## Change a prompt
 
 1. Edit the file under `server/internal/prompts/`.
-2. Run golden tests and check that the differences are intended: `cd server && go test ./internal/hub ./internal/assistant ./internal/kb ./internal/modules/recording/writers ./internal/modules/all ./internal/node ./internal/modules/voice -run Golden`.
-3. After confirming, update goldens: `UPDATE_GOLDEN=1 go test ./internal/hub ./internal/assistant ./internal/kb ./internal/modules/recording/writers ./internal/modules/all ./internal/node ./internal/modules/voice -run Golden`, and commit the `testdata/prompts/*.golden` diffs too.
+2. Run golden tests and check that the differences are intended: `cd server && go test ./internal/hub ./internal/assistant ./internal/prompts ./internal/kb ./internal/modules/recording/writers ./internal/modules/all ./internal/node ./internal/modules/voice -run Golden`.
+3. After confirming, update goldens: `UPDATE_GOLDEN=1 go test ./internal/hub ./internal/assistant ./internal/prompts ./internal/kb ./internal/modules/recording/writers ./internal/modules/all ./internal/node ./internal/modules/voice -run Golden`, and commit the `testdata/prompts/*.golden` diffs too. Tests that only render one prompt live in `./internal/prompts` and compare it with its golden under `assistant/testdata/prompts/`.
    `TestGoldenAssistantContextMain` requires Postgres (runs only in `scripts/test/test-server.sh`). To update it, run on the hub machine with `UPDATE_GOLDEN=1`
    (`GOCMD='env UPDATE_GOLDEN=1 go test -count=1 -run TestGoldenAssistantContextMain' ./scripts/test/test-server.sh ./internal/hub`), then copy the two files back.
 4. A judge's prompt (task done, delegation, triage): run its live check before and after the edit and put both tables in the PR ("Behaviour checks" below).

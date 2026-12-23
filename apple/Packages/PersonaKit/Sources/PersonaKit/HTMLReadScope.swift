@@ -3,8 +3,8 @@ import Foundation
 /// Which files beside an .html page its preview reads when the page's scripts and network are both on (docs/apple/ios.md
 /// 「File viewer」, spec/fixtures/html-preview-reads): files below one of `roots` with no folder or file name below that
 /// root starting with a dot, of a kind a web page loads (`HTMLPageSite.types`). The roots are the page's folder and the
-/// conversation's folder. The page's folder reaches only the files directly in it when it is `/`, the home folder or
-/// above it. The conversation's folder counts only when it is absolute (`~` read against the home folder), the
+/// conversation's folder. The page's folder reaches only the files directly in it when it is `/` (or a Windows drive's
+/// root), the home folder or above it. The conversation's folder counts only when it is absolute (`~` read against the home folder), the
 /// computer's home folder is known, and it is none of those. The computer checks the same read again with links
 /// followed (`file/download`'s `within`, given `folders`).
 public nonisolated struct HTMLReadScope: Sendable, Equatable {
@@ -24,7 +24,7 @@ public nonisolated struct HTMLReadScope: Sendable, Equatable {
     public init(page: String, cwd: String?, home: String?) {
         let pageFolder = Self.clean(((Self.expand(page, home) ?? page) as NSString).deletingLastPathComponent)
         var roots = [Root(folder: pageFolder, subfolders: !Self.wide(pageFolder, home))]
-        if let home, let folder = Self.expand(cwd, home), folder.hasPrefix("/") {
+        if let home, let folder = Self.expand(cwd, home), folder.hasPrefix("/") || !Self.drive(of: folder).isEmpty {
             let c = Self.clean(folder)
             if !Self.wide(c, home), c != pageFolder { roots.append(Root(folder: c, subfolders: true)) }
         }
@@ -35,7 +35,7 @@ public nonisolated struct HTMLReadScope: Sendable, Equatable {
     public func reads(_ path: String) -> Bool {
         guard HTMLPageSite.types.contains((path as NSString).pathExtension.lowercased()) else { return false }
         return roots.contains { root in
-            let prefix = root.folder == "/" ? "/" : root.folder + "/"
+            let prefix = root.folder.hasSuffix("/") ? root.folder : root.folder + "/"
             guard path.hasPrefix(prefix) else { return false }
             let below = path.dropFirst(prefix.count).split(separator: "/", omittingEmptySubsequences: false)
             guard root.subfolders || below.count == 1 else { return false }
@@ -43,9 +43,10 @@ public nonisolated struct HTMLReadScope: Sendable, Equatable {
         }
     }
 
-    /// `/`, the home folder or a folder above it (only `/` when the home folder is unknown).
+    /// `/` (or a Windows drive's root, `C:/`), the home folder or a folder above it (only the roots when the home
+    /// folder is unknown).
     static func wide(_ folder: String, _ home: String?) -> Bool {
-        if folder == "/" { return true }
+        if folder == "/" || (folder.count == 3 && !drive(of: folder).isEmpty) { return true }
         guard let home else { return false }
         let h = clean(home)
         return folder == h || h.hasPrefix(folder + "/")
@@ -57,12 +58,21 @@ public nonisolated struct HTMLReadScope: Sendable, Equatable {
         return home + path.dropFirst()
     }
 
-    /// An absolute path with its `.` and `..` worked out and no empty or trailing segments.
+    /// An absolute path with its `.` and `..` worked out and no empty or trailing segments; a Windows path keeps its
+    /// drive (`C:/Users/me`, the drive's root `C:/`) and never climbs above it.
     static func clean(_ path: String) -> String {
+        let drive = drive(of: path)
         var parts: [Substring] = []
-        for seg in path.split(separator: "/", omittingEmptySubsequences: true) {
+        for seg in path.dropFirst(drive.count).split(separator: "/", omittingEmptySubsequences: true) {
             if seg == ".." { if !parts.isEmpty { parts.removeLast() } } else if seg != "." { parts.append(seg) }
         }
-        return "/" + parts.joined(separator: "/")
+        return drive + "/" + parts.joined(separator: "/")
+    }
+
+    /// A Windows path's drive (`C:` of `C:/Users` or `C:` alone), or "" for any other path.
+    public static func drive(of path: String) -> String {
+        let c = Array(path.prefix(3))
+        guard c.count >= 2, c[0].isASCII, c[0].isLetter, c[1] == ":", c.count == 2 || c[2] == "/" else { return "" }
+        return String(c[0...1])
     }
 }

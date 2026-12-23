@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/agentdelivery"
+	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/relayfold"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -293,6 +294,10 @@ func (s *Service) tryDirectRelayWithHold(ctx context.Context, machine, to string
 		msg.OnceID = relayMsgID(to, *msg)
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, *msg)
+	if until := models.RelayWaitUntil(err); !until.IsZero() {
+		msg.LookAfter = until
+		return false, err
+	}
 	if msg.Tool != superviseTool {
 		switch {
 		case err == nil && !res.Queued:
@@ -381,6 +386,10 @@ func (s *Service) tryQueuedRelayText(ctx context.Context, machine, to string, he
 		return msg, 0, nil
 	}
 	res, round, err := s.sendRelay(ctx, machine, to, msg)
+	if until := models.RelayWaitUntil(err); !until.IsZero() {
+		previous.LookAfter = until
+		return previous, max(time.Until(until), time.Millisecond), nil
+	}
 	if !previous.TriedAt.IsZero() && !supervisequeue.OriginUnavailable(err) {
 		s.logf("relay to %s: no match after %d transcript checks; retried", short(to), relayLookLimit)
 	}

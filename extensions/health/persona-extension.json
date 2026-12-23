@@ -25,7 +25,28 @@
   ],
   "permissions": {
     "storage": {
-      "records": ["entries", "operations", "state"]
+      "records": [
+        "entries",
+        "operations",
+        "state",
+        "archive_samples",
+        "archive_observations",
+        "archive_progress",
+        "archive_batches",
+        "archive_settings",
+        "archive_refs",
+        "archive_parts",
+        "archive_sweeps",
+        "strength_exercises",
+        "strength_sets",
+        "strength_workouts",
+        "strength_plans",
+        "strength_drafts",
+        "strength_receipts",
+        "devices_tells",
+        "devices_clients",
+        "devices_workouts"
+      ]
     }
   },
   "contributes": {

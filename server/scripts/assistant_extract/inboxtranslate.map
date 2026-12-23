@@ -1,14 +1,14 @@
 # The inbox translation component's mappings (internal/assistant/inboxtranslate, #7891): the manager's translation
 # of short texts, of a mail by reference and of a reply block by block as it is written. Replay it from server/ on the
-# commit before the move, after the two preparation commits (put the inbox's side of translation in the root's
-# inboxtranslate_wire.go, with the translation cache on the Service and a mail folder's generation behind a method;
+# commit before the move, after the two preparation commits (put the inbox's side of translation in the original
+# root shell, with the translation cache on the Service and a mail folder's generation behind a method;
 # give the busy-wait test a file of its own):
 #   go run ./scripts/assistant_extract -tests -export-members -trim translate \
 #     -set inbox_translate.go,inbox_translate_segments_adapter.go,inbox_translate_stream.go,inbox_translate_wait_test.go \
 #     -state replyTranslations,translations -field zzinboxtranslate -to internal/assistant/inboxtranslate \
 #     -map scripts/assistant_extract/platform.map,scripts/assistant_extract/inboxtranslate.map rewrite
 # Then the hand edits, which the move's commit lists: s.zzinboxtranslate.X becomes s.inboxtranslate().X
-# (inboxtranslate_wire.go makes the component on first use, and its Host adapter), the component's field moves from
+# (the original root shell made the component on first use, with its Host adapter), the component's field moves from
 # the Service onto the inbox's book (inbox_book.go, where the cache was: service.go names nothing of the inbox,
 # archguard's inbox_kernel_test.go), the Host embeds platform.Routes,
 # inboxtranslate/host.go (the package doc, the layer and the Host), inboxtranslate/shared.go (the copy below),
@@ -16,11 +16,14 @@
 # translatePollHold and translateIdle, which stay unexported behind ReplyTranslationWaits), the cache's type staying
 # unexported, and the moved test on the platform's fake.
 #
-# What stays in the root, and why: the inbox's side, which reads and writes the inbox's book under its lock — the
+# What stayed in the root at the extraction: the inbox's side, which reads and writes the inbox's book under its lock — the
 # background pass that translates new mail into its item (translateInbox), the translation an item keeps of a mail
 # (storedMailTranslation, which the component asks for through its Host), a mail folder's generation (mailGeneration,
 # the same) and the item's translation type (InboxTranslation). It moves with the inbox.
 
+# Current tree: the later C1 shell removal moved construction and the Host adapter to inbox_hub.go and kernel/assembly/workflows.go;
+# the background pass and job checks live in inbox_collect.go, and routes register through the existing inbox module's Kernel.
+# The replay steps below describe the original extraction commit.
 # The Service members the component reaches through its Host, under the names it gives them.
 host inboxModelJSON ModelJSON
 host inboxMailBody MailBody

@@ -11,6 +11,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/outboundonce"
 	"github.com/nwverse/persona/server/internal/assistant/schedule"
 	"github.com/nwverse/persona/server/internal/assistant/trackdispatch"
+	"github.com/nwverse/persona/server/internal/assistant/workouts"
 	"github.com/nwverse/persona/server/internal/compat"
 	"path"
 	"slices"
@@ -54,6 +55,17 @@ func (s *Service) healthTell() *healthtell.Component {
 		UserSpoke:        s.UserSpoke,
 	}))
 	return s.healthTells.Load()
+}
+
+// workouts makes the stateless workout-upload component on each use; its ports read the current Health layer and
+// schedule.
+func (s *Service) workouts() *workouts.Component {
+	return assembly.NewWorkouts(s, s, assembly.WorkoutsPorts{
+		HealthWorkoutReceived: s.healthWorkoutReceived,
+		HealthWorkoutReport:   s.healthWorkoutReport,
+		LockedSchedule:        func(ctx context.Context) (*schedule.Schedule, error) { return s.schedule().LockedSchedule(ctx) },
+		SaveLocked:            func(sc *schedule.Schedule, tasks []schedule.Task) error { return s.schedule().SaveLocked(sc, tasks) },
+	})
 }
 
 func (s *Service) healthTrainingChatOpen(ctx context.Context, machine, session string, ongoing bool) bool {

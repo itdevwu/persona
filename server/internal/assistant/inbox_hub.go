@@ -9,6 +9,8 @@ import (
 
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/assistant/approvaldurable"
+	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
+	"github.com/nwverse/persona/server/internal/assistant/kernel/assembly"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/outboundvoice"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -124,6 +126,45 @@ func (s *Service) inboxMailBody(ctx context.Context, ref assistantwire.InboxMail
 	var m assistantwire.InboxMailMessage
 	err := s.appCall(ctx, AppInbox, assistantwire.InboxMailBody, ref, &m)
 	return m, err
+}
+
+// inboxtranslate makes the translation component on first use, sharing its cache through the inbox book. The
+// constructor ports adapt the inbox's locked book reads and the model component without a root Host type.
+func (s *Service) inboxtranslate() *inboxtranslate.Component {
+	if c := s.inbox.translation.Load(); c != nil {
+		return c
+	}
+	s.inbox.translation.CompareAndSwap(nil, assembly.NewInboxTranslate(s, s, assembly.InboxTranslatePorts{
+		MailBody:  s.inboxMailBody,
+		ModelJSON: s.inboxModelJSON,
+		Models:    s.models,
+		MailGeneration: func(folder string) uint32 {
+			s.inbox.mu.Lock()
+			defer s.inbox.mu.Unlock()
+			return s.inbox.mailBaselines[folder+"#e"]
+		},
+		StoredMailTranslation: s.storedMailTranslation,
+	}))
+	return s.inbox.translation.Load()
+}
+
+// storedMailTranslation returns the translation the matching inbox item keeps for this mail UID, made by the model
+// fingerprint names. It reads the inbox book under its lock.
+func (s *Service) storedMailTranslation(ctx context.Context, ref assistantwire.InboxMailRef, target, fingerprint string) (inboxtranslate.MailTranslation, bool) {
+	if s.inboxReady(ctx) != nil {
+		return inboxtranslate.MailTranslation{}, false
+	}
+	b := &s.inbox
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, it := range b.items {
+		m := it.Mail
+		if t := it.Translations[target]; m != nil && m.folderKey() == assistantwire.MailFolderKey(ref.AccountID, ref.Mailbox) && len(m.UIDs) > 0 &&
+			m.UIDs[len(m.UIDs)-1] == ref.UID && t != nil && t.Of == it.Last && t.Text != "" && t.ModelFingerprint == fingerprint {
+			return inboxtranslate.MailTranslation{Subject: t.Subject, Text: t.Text, Clipped: t.Clipped, ModelFingerprint: fingerprint}, true
+		}
+	}
+	return inboxtranslate.MailTranslation{}, false
 }
 
 type inboxExpectedSenderKey struct{}

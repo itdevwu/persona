@@ -573,6 +573,9 @@ func TestLimitFallbackLeavesWhatItShould(t *testing.T) {
 		{name: "off", id: "main-chat", set: func(r *conversationSwitchTestRig) {
 			setSettings(t, r.s, func(cfg *Settings) { cfg.LimitFallbacks = nil })
 		}},
+		{name: "autonomous without a named backup", id: "main-chat", set: func(r *conversationSwitchTestRig) {
+			setSettings(t, r.s, func(cfg *Settings) { cfg.OrchestrationPolicy, cfg.LimitFallbacks = "autonomous", nil })
+		}},
 		{name: "resets soon", id: "main-chat", row: usageLimitTurn(time.Now().Add(5 * time.Minute))},
 		{name: "no reset known", id: "main-chat", row: func(row *proto.Session) { row.TurnErrorResetsAt, row.TurnError = nil, "usage limit" }},
 		{name: "another error", id: "main-chat", row: func(row *proto.Session) { row.TurnErrorKind = proto.TurnErrorTransient }},

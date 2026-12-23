@@ -1082,17 +1082,8 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if err := codereview.RejectWorkerReviewSkip(args); err != nil {
 		return "", err
 	}
-	var a struct {
-		assistantwire.WorkerReportBase
-		ReportID   string                 `json:"report_id"`
-		ReportTask string                 `json:"report_todo_id"`
-		ReportedAt time.Time              `json:"reported_at"`
-		Criteria   []criterionReport      `json:"criteria"`
-		Handoff    *taskHandoffReceipt    `json:"handoff_receipt"`
-		Findings   *[]json.RawMessage     `json:"findings"`
-		Watch      *agentParkWatchRequest `json:"watch"`
-	}
-	if err := json.Unmarshal(args, &a); err != nil {
+	a, err := supervisequeue.DecodeWorkerReport(args)
+	if err != nil {
 		return "", supervisequeue.FormatReportArgsError(err)
 	}
 	readonlyStop, _ := ctx.Value(readonlyStopReportKey{}).(bool)
@@ -1152,8 +1143,11 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 	if session == "" {
 		return "Nobody receives this: the call came from outside an agent session.", errNoSupervisor
 	}
-	if a.Findings != nil && (a.Handoff != nil || a.Kind != upReportDone && a.Kind != upReportBlocked) {
-		return "", errors.New("investigation findings are for the task’s done or blocked report")
+	if err := supervisequeue.AdmitReportFindings(&a); err != nil {
+		return "", err
+	}
+	if a.Watch != nil && a.Kind != upReportBlocked {
+		return "", errors.New("watch is allowed only on a blocked report")
 	}
 	if a.Handoff != nil {
 		if phase != "" || a.PR != "" {
@@ -1194,7 +1188,7 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 	}()
 	if a.ReportID != "" {
-		receiptKey, previous, finish, err := supervisequeue.BeginReport(ctx, s.store(), t.ID, machine, session, a.ReportID, a.ReportTask, a.ReportedAt, taskRepositoryAgentLinkedAt(t, machine, session))
+		receiptKey, previous, finish, err := supervisequeue.BeginReport(ctx, s.store(), t.ID, machine, session, string(a.ReportID), a.ReportTask, a.ReportedAt, taskRepositoryAgentLinkedAt(t, machine, session))
 		if finish == nil {
 			return previous, err
 		}
@@ -1250,9 +1244,6 @@ func (s *Service) reportToSupervisor(ctx context.Context, machine, session strin
 		}
 	}
 	if a.Watch != nil {
-		if a.Kind != upReportBlocked {
-			return "", errors.New("watch is allowed only on a blocked report")
-		}
 		return s.parkAgentWatch(ctx, t, machine, session, *a.Watch, text, now)
 	}
 	reports, err := cleanCriterionReports(a.Criteria, t.Supervision.DoneWhen)

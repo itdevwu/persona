@@ -350,8 +350,8 @@ var movedClusters = []struct {
 	// and model check; only its text rule moved.
 	{"assistant", "assistant/outboundtext", []string{"outbound_mentions"}, nil},
 	// The translation component (#7891): short texts, a mail by reference and a reply block by block.
-	// inboxtranslate_wire.go is the root's side of that boundary (the inbox's background pass and the translations its
-	// items keep) and matches no prefix here.
+	// The inbox's background pass and job checks stay in inbox_collect.go, and the locked stored-translation read and
+	// construction port stay in inbox_hub.go; neither matches a prefix here. kernel/assembly supplies the Host.
 	{"assistant", "assistant/inboxtranslate", []string{"inbox_translate"}, nil},
 	// Durable conversation history (#7891): the reads answered from the database, the stores, the sweep, the archived
 	// generation's repair and the routes. durablehistory_wire.go is the root's side (the Host, the forwarders the rest
@@ -523,9 +523,9 @@ var movedClusters = []struct {
 	// the root and matches neither prefix; the root's integration tests keep their files' names.
 	{"assistant", "assistant/inboxvisibility", []string{"inbox_visibility_tools", "inbox_visibility_results"}, nil},
 	// The memory dreaming (#7891): the loop that settles the runs a restart left open and runs the preferences and the
-	// style passes, and the review routes of the runs and the proposals. memorydream_wire.go (the Host, the two privacy
-	// gates, the settings switch and the forwarders service_run.go, profile.go and settings_tool.go call) is the
-	// root's side and matches no prefix; the root's integration tests keep their files' names. The names are the
+	// style passes, and the review routes of the runs and the proposals. kernel/assembly supplies the Host and registers
+	// the routes and loop; the two privacy gates stay in memory_entity.go and the settings switch and construction stay
+	// in memory_rpc.go, matching no prefix. The root's integration tests keep their files' names. The names are the
 	// set's own in the root: the component exports Store and Snapshot, which the root also declares (the platform's
 	// Store, the hub's Snapshot).
 	{"assistant", "assistant/memorydream", []string{"memory_dream"}, []string{
@@ -678,9 +678,10 @@ var movedClusters = []struct {
 	{"assistant", "assistant/exttranscribe", []string{"extension_transcribe", "meeting_transcribe_ext",
 		"meeting_transcribe_job"}, nil},
 	// The workout uploads (#7891): the phone's report of a finished workout, its checks, the report task in the Health
-	// space with its receipt, and the strength report's prompt assembled when the task runs. healthworkouts_wire.go
-	// (the accessor whose route service.go binds, and the Host) matches no prefix, and health_layer.go (the Health
-	// module's adapter) stays in the root; the root's integration tests keep their file's name.
+	// space with its receipt, and the strength report's prompt assembled when the task runs. health.go makes the
+	// component and kernel/assembly supplies its Host and registers RoutesOn while Health is enabled; neither adds a
+	// root workouts_ file. health_layer.go (the Health module's adapter) stays in the root; the root's integration tests
+	// keep their file's name.
 	{"assistant", "assistant/workouts", []string{"workouts"}, nil},
 	// The secret cards (#7891): the password card, whose commands the target computer's node runs with the password the
 	// user typed, and the 1Password store's one approved write of sealed fields. secrets_wire.go (the Host, the alias of

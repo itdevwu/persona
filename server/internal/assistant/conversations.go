@@ -997,21 +997,8 @@ func (s *Service) sendRelay(ctx context.Context, machine, to string, msg relayMs
 	autonomy.PutContentTaint(params, msg.ContentTaint)
 	relaypriority.ApplyRelayInterject(params, msg.Interject, msg.Owner, relaypriority.BoolPtrOn(s.settings(ctx).RelayNoInterruptOwnerTurn), s.a2aOwnerTurnActive(to, time.Now()),
 		msg.InterruptAttempted || relaypriority.DigestSignalsInterruptAttempted(msg.Signals))
-	pick, kept, err := s.models().ReadModelPick(ctx, machine, to)
-	if err != nil {
-		return superviseRoundReply{}, false, err // unknown is not permission to use a process that still has an older ordinary connection
-	}
-	if !kept && proto.IsExternalLauncher(pick.Launcher) {
-		return superviseRoundReply{}, false, i18n.Err("external-adapter.scope_required") // a kept choice on another machine is not a fallback on this one
-	}
-	if kept {
-		if err := s.models().RelayOnPick(ctx, machine, to, params, pick); err != nil {
-			return superviseRoundReply{}, false, err
-		}
-	} else if s.isBackground(ctx, to) {
-		s.models().RelayBackgroundModel(ctx, machine, to, params) // its own model purpose, on every message as the main chat's is
-	} else if s.conversationModelPurpose(ctx, machine, to) == models.PurposeMain {
-		s.models().RelayMainModel(ctx, machine, to, params)
+	if err := s.models().ApplyRelay(ctx, machine, to, s.conversationModelPurpose(ctx, machine, to), msg.holdsSupervisionTurn(), params); err != nil {
+		return superviseRoundReply{}, false, err
 	}
 	if msg.standalonePermission() {
 		cfg := s.settings(ctx)

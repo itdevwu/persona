@@ -14,7 +14,6 @@ import (
 	"github.com/nwverse/persona/server/internal/ai"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/i18n"
-	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
@@ -237,10 +236,6 @@ func TestOutboundPrivacyScreenAtMessageSend(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestOutboundPrivacyPrompt(t *testing.T) {
-	golden(t, "info_tag.outbound", prompts.RenderInfoTag(prompts.InfoTag{Outbound: true}))
 }
 
 func TestOutboundPrivacyUsesIndependentTimeoutBudget(t *testing.T) {

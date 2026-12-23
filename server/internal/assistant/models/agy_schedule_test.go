@@ -65,7 +65,7 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 	} {
 		profiles.PoolMode = test.mode
 		row := proto.Session{Launcher: current.Launcher, TurnError: "failed", TurnErrorKind: test.kind}
-		got := component.LimitFallbackOrder(t.Context(), current, configured, test.kind == proto.TurnErrorUsageLimit, false, 8, nil)
+		got := component.LimitFallbackOrder(t.Context(), current, configured, test.kind == proto.TurnErrorUsageLimit)
 		if !slices.Equal(got, test.expected) {
 			t.Errorf("%s %s: order %v, want %v", test.mode, test.kind, got, test.expected)
 		}
@@ -86,7 +86,7 @@ func TestAgyProfileFallbackOrderAndRevalidation(t *testing.T) {
 			row := proto.Session{Launcher: current.Launcher, TurnError: "failed", TurnErrorKind: kind}
 			for _, saved := range [][]string{{"claude"}, {"claude", "agy@home"}} {
 				setSettings(t, component, func(settings *rootSettings) { settings.LimitFallbacks = saved })
-				got := component.LimitFallbackOrder(t.Context(), current, saved, false, false, 8, nil)
+				got := component.LimitFallbackOrder(t.Context(), current, saved, false)
 				if !slices.Equal(got, saved) {
 					t.Errorf("%s %s: order %v, want %v", mode, kind, got, saved)
 				}
@@ -108,30 +108,23 @@ func TestAgyProfileTimeoutDoesNotEnableAutonomousFallback(t *testing.T) {
 	host.setDevsT5(devices)
 	node.call = func(string, json.RawMessage) (any, error) { return nil, context.DeadlineExceeded }
 	current := ConversationExecution{Machine: "l4", Launcher: "agy"}
-	available := func(context.Context) ([]proto.Launcher, error) {
-		t.Fatal("profile timeout triggered autonomous launcher discovery")
-		return nil, nil
-	}
-	if got := component.LimitFallbackOrder(t.Context(), current, nil, true, true, 8, available); len(got) != 0 {
+	if got := component.LimitFallbackOrder(t.Context(), current, nil, true); len(got) != 0 {
 		t.Fatalf("unexpected fallback on timeout: %v", got)
 	}
 }
 
-func TestLimitFallbackAutonomousNativeAgy(t *testing.T) {
+func TestLimitFallbackNativeAgyRequiresNamedBackup(t *testing.T) {
 	component, host := launcherHealthHub(t)
 	devices := newFleetDevsT5()
 	node := devices.add("l4", "l4")
 	host.setDevsT5(devices)
-	available := func(context.Context) ([]proto.Launcher, error) {
-		return []proto.Launcher{{Name: "agy"}, {Name: "agy@work"}, {Name: "claude"}}, nil
-	}
 	for _, profiles := range [][]assistantwire.AgyProfileView{nil, {{Launcher: "agy"}}} {
 		node.call = func(string, json.RawMessage) (any, error) {
 			return assistantwire.AgyProfiles{PoolMode: assistantwire.AgyPoolExplicit, Profiles: profiles}, nil
 		}
 		current := ConversationExecution{Machine: "l4", Launcher: "agy"}
-		if got := component.LimitFallbackOrder(t.Context(), current, nil, true, true, 8, available); !slices.Equal(got, []string{"claude"}) {
-			t.Fatalf("native AGY lost autonomous fallback: %v", got)
+		if got := component.LimitFallbackOrder(t.Context(), current, nil, true); len(got) != 0 {
+			t.Fatalf("native AGY acquired an unconfigured backup: %v", got)
 		}
 	}
 }

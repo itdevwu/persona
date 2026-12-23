@@ -25,6 +25,17 @@ import (
 // queued input into the running turn, or into one turn, leaves the mark one turn longer for each; a list that shows the
 // queue shorter ends only the places behind the line's last mark, whose inputs left the queue; and a turn end while the
 // queue a list showed still holds an input gives the mark its start took back to the head of the line (queueHoldsLocked).
+//
+// A send heard of twice. The manager hears of the owner's app message as the owner's words (session.user_spoke) before
+// the hub hands it the send (assistant.send_params), and the message takes its place at the first. Heard of behind a
+// turn seen running and sent only once that turn's end was listed, it went in after that turn: answered queued, it
+// waits behind a turn not seen yet, whose start takes its place, and each start after that takes the entry of the turn
+// after its own, so a turn's end ends the mark of the message the next turn runs. The place stays as it is (an id sent
+// again keeps the place of its first send, and an id does not tell this from a retry). The line is taken to run a turn
+// start early instead (extDataEarly, placeInputLocked): while it does, a turn that ends leaves the message mark its
+// start took to the turn after it as well, where the owner's words do not end it before that turn is seen running. A
+// turn start that finds nothing in the line to take, or that the head of the line waits out, sets the line in step
+// again. This only ever keeps a mark longer than the line alone does.
 
 // queueSeen is what a session list last showed of a conversation's queue: how many inputs waited (n), and whether a
 // list ever showed one waiting (shows: the runtime shows its queue, so a shorter one means inputs left it).
@@ -269,7 +280,7 @@ func (e *Tracker) InputSent(machine, session, key string, now time.Time) {
 	now = e.at(now)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	e.placeInputLocked(machine, session, key, now)
+	e.placeInputLocked(machine, session, key, false, now)
 }
 
 // placeInputLocked gives the input key sent into session on machine a place at the end of the line when a turn is seen
@@ -278,17 +289,27 @@ func (e *Tracker) InputSent(machine, session, key string, now time.Time) {
 // the app's message): the place it has, or, first heard of while no turn was seen running, where that send went, ahead
 // of the messages sent after it, now that a turn is seen running as it goes in. A text sent again with no id gets a
 // place of its own. A send with neither (key "") gets none, only its answer does: it is kept for that (unnamedSend).
-// None where the node reports the conversation's turns.
-func (e *Tracker) placeInputLocked(machine, session, key string, now time.Time) {
+// None where the node reports the conversation's turns. heard: the manager hears of the message as the owner's words
+// (session.user_spoke), and its send is to come. When that send comes with no turn seen running, while the place its
+// words took still heads the line unanswered, the turn it was heard of behind ended before it went in: the line may run
+// a turn start early from here on (extDataEarly, the file comment).
+func (e *Tracker) placeInputLocked(machine, session, key string, heard bool, now time.Time) {
 	if e.reportsLocked(externalDataKey{machine: machine, session: session}, now) {
 		return
 	}
 	line, k, id := e.extDataLines[session], ranKey{session: session, id: key}, strings.HasPrefix(key, "id:")
+	_, running := e.extDataRunning[session]
+	if i := slices.IndexFunc(line, func(m externalDataMark) bool { return m.heard && m.id == key && m.on(machine) }); i >= 0 && !heard {
+		line[i].heard = false // this is the send its words told of
+		if !running && !line[i].tried && slices.IndexFunc(line, func(m externalDataMark) bool { return m.on(machine) }) == i {
+			early := externalDataMark{machine: machine, at: now}
+			e.extDataEarly = putTurnMark(e.extDataEarly, externalDataKey{machine: machine, session: session}, early, now)
+		}
+	}
 	if id && slices.ContainsFunc(line, func(m externalDataMark) bool { return m.reason == "" && m.id == key && m.on(machine) }) {
 		return
 	}
 	e.extDataSeq++
-	_, running := e.extDataRunning[session]
 	switch {
 	case key == "":
 		e.pendLocked(ranKey{session: session, id: unnamedSend}, e.extDataSeq, now)
@@ -297,8 +318,27 @@ func (e *Tracker) placeInputLocked(machine, session, key string, now time.Time) 
 	case id && e.pendingBeforeLocked(k, e.extDataSeq, now):
 		e.setLineLocked(session, e.placeQueuedLocked(machine, session, key, line, false, now), now) // the node's answer is to come
 	default:
-		e.setLineLocked(session, append(line, externalDataMark{id: key, machine: machine, at: now, sent: e.extDataSeq}), now)
+		e.setLineLocked(session, append(line, externalDataMark{id: key, machine: machine, at: now, sent: e.extDataSeq, heard: heard}), now)
 	}
+}
+
+// runsEarlyLocked reports whether the line of the conversation on (machine, session) may run a turn start early, within
+// ExternalDataTurnTTL: a turn not seen yet may take, or have taken, the place of an input heard of twice
+// (placeInputLocked), so each start takes the entry of the turn after its own.
+func (e *Tracker) runsEarlyLocked(machine, session string, now time.Time) bool {
+	early := false
+	forTurnKeys(e.extDataEarly, machine, session, func(k externalDataKey, m externalDataMark) {
+		if early = early || !m.expired(now); m.expired(now) {
+			delete(e.extDataEarly, k)
+		}
+	})
+	return early
+}
+
+// onTimeLocked records that the line of the conversation on (machine, session) is in step with its turns again: a turn
+// start took nothing from it.
+func (e *Tracker) onTimeLocked(machine, session string) {
+	forTurnKeys(e.extDataEarly, machine, session, func(k externalDataKey, _ externalDataMark) { delete(e.extDataEarly, k) })
 }
 
 // NoteExternalDataQueue records how many inputs a session list row of the conversation on (machine, session) shows

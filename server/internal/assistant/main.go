@@ -650,11 +650,6 @@ func readHubConfigAt(home string) (hubConfig, error) {
 	return hubConfig{DatabaseURL: url, Listen: listen}, err
 }
 
-func externalHub(deploy, listen string) (hub, fingerprint string, err error) {
-	hub, fingerprint, _, err = managerhost.ExternalHub(deploy, listen)
-	return hub, fingerprint, err
-}
-
 // errorTee is the manager process's log writer: lines go to stderr, and its error lines become the manager's error
 // reports while an extension takes them (ext is set once the manager exists).
 type errorTee struct {

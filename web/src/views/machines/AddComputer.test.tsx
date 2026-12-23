@@ -30,14 +30,16 @@ function hub(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   if (init?.method === "POST") posts.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined });
   if (path === "/auth/pair-codes") {
     if (refuse) return Promise.resolve(json({ error: "refused", code: refuse }, 409));
-    machine = { id: "home", name: "家里的服务器", online: false, trust: "pending", error_code: "never_connected" };
+    const body = init?.body ? (JSON.parse(String(init.body)) as { add?: { name?: string } }) : undefined;
+    const addedName = body?.add?.name || (typeof machine?.name === "string" ? machine.name : "家里的服务器");
+    machine = { id: "home", name: addedName, online: false, trust: "pending", error_code: "never_connected" };
     return Promise.resolve(
       json({
         token: "jp_x",
         expires_at: new Date(Date.now() + 600_000).toISOString(),
         pair_url: PAIR,
         machine: "home",
-        name: "家里的服务器",
+        name: addedName,
         trust: "pending",
         added: true,
         command: `persona-link pair '${PAIR}'`,
@@ -118,15 +120,134 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const customNameToggle = () => document.querySelector<HTMLButtonElement>("[data-custom-name] > button[aria-expanded]");
+const setCustomNameOpen = async (open: boolean) => {
+  const toggle = customNameToggle();
+  if (!toggle) throw new Error(`no custom-name toggle: ${text()}`);
+  if ((toggle.getAttribute("aria-expanded") === "true") !== open) {
+    await act(async () => toggle.click());
+    await flush();
+  }
+};
+
 async function startLinux() {
   await act(async () => root.render(<AddComputer open onClose={() => {}} />));
   await flush();
   await click("Linux");
+  await setCustomNameOpen(true);
   await type("  家里的服务器 ");
   await click("下一步");
 }
 
 describe("AddComputer", () => {
+  it("keeps custom name collapsed by default and lets the user advance directly with the Mac default name", async () => {
+    const closed = vi.fn();
+    await act(async () => root.render(<AddComputer open onClose={closed} />));
+    await flush();
+    expect(customNameToggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac");
+    expect(button("下一步")?.disabled).toBe(false);
+
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "我的 Mac", os: "mac" } } });
+    expect(text()).toContain("正在等待「我的 Mac」连接…");
+    expect(button("复制配对链接")).toBeTruthy();
+
+    await click("关闭");
+    expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it("updates the default name when switching systems before custom editing, and submits without typing", async () => {
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    await flush();
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac");
+
+    await click("Linux");
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Linux 电脑");
+
+    // Opening and closing custom name without editing keeps following system switches.
+    await setCustomNameOpen(true);
+    expect(document.querySelector("input")?.value).toBe("我的 Linux 电脑");
+    await setCustomNameOpen(false);
+
+    await click("Windows");
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Windows 电脑");
+
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "我的 Windows 电脑", os: "windows" } } });
+    expect(text()).toContain("正在等待「我的 Windows 电脑」连接…");
+    expect(text()).toContain("persona-link.exe install");
+  });
+
+  it("keeps a manually edited name when switching systems", async () => {
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    await flush();
+    await setCustomNameOpen(true);
+    await type("办公室主机");
+    await click("Linux");
+    expect(document.querySelector("input")?.value).toBe("办公室主机");
+    await click("Windows");
+    expect(document.querySelector("input")?.value).toBe("办公室主机");
+
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "办公室主机", os: "windows" } } });
+  });
+
+  it("blocks submitting an empty custom name and keeps it cleared across system switches until filled again", async () => {
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    await flush();
+    await setCustomNameOpen(true);
+    await type("   ");
+    expect(button("下一步")?.disabled).toBe(true);
+    await click("下一步");
+    expect(posts).toEqual([]);
+
+    await click("Linux");
+    expect(document.querySelector("input")?.value).toBe("   ");
+    expect(button("下一步")?.disabled).toBe(true);
+
+    await type("备用电脑");
+    expect(button("下一步")?.disabled).toBe(false);
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "备用电脑", os: "linux" } } });
+  });
+
+  it("resets custom name collapse and default name when reopened, and cancels cleanly", async () => {
+    const closed = vi.fn();
+    await act(async () => root.render(<AddComputer open onClose={closed} />));
+    await flush();
+    await click("Linux");
+    await setCustomNameOpen(true);
+    await type("临时电脑");
+    await click("取消");
+    expect(closed).toHaveBeenCalledOnce();
+    expect(posts).toEqual([]);
+
+    await act(async () => root.render(<AddComputer open={false} onClose={closed} />));
+    await act(async () => root.render(<AddComputer open onClose={closed} />));
+    await flush();
+    expect(customNameToggle()?.getAttribute("aria-expanded")).toBe("false");
+    expect(document.querySelector("[data-default-name-preview]")?.textContent).toBe("我的 Mac");
+    await click("下一步");
+    expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "我的 Mac", os: "mac" } } });
+  });
+
+  it("regenerates a pairing code after expiry without losing the default computer name", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    await act(async () => root.render(<AddComputer open onClose={() => {}} />));
+    await flush();
+    await click("下一步");
+    expect(text()).toContain("正在等待「我的 Mac」连接…");
+
+    await act(async () => { vi.advanceTimersByTime(601_000); });
+    await flush();
+    expect(text()).toContain("此链接已失效");
+
+    await click("重新生成");
+    expect(posts[1]).toEqual({ path: "/auth/pair-codes", body: { machine: "home" } });
+    expect(text()).toContain("正在等待「我的 Mac」连接…");
+  });
+
   it("adds a Linux computer, shows its one line, and confirms it once it is online", async () => {
     await startLinux();
     expect(posts[0]).toEqual({ path: "/auth/pair-codes", body: { add: { name: "家里的服务器", os: "linux" } } });
@@ -193,6 +314,7 @@ describe("AddComputer", () => {
   it("gives a Mac the pairing link and Persona Link's install guide, not a command", async () => {
     await act(async () => root.render(<AddComputer open onClose={() => {}} />));
     await flush();
+    await setCustomNameOpen(true);
     await type("我的 MacBook");
     await click("下一步");
     expect(posts[0]?.body).toEqual({ add: { name: "我的 MacBook", os: "mac" } });
@@ -206,7 +328,6 @@ describe("AddComputer", () => {
     refuse = "tls_required";
     await act(async () => root.render(<AddComputer open onClose={() => {}} />));
     await flush();
-    await type("我的 MacBook");
     await click("下一步");
     expect(text()).toContain("Persona 服务器尚未开启安全连接");
     expect(button("下一步")).toBeTruthy(); // still on the form, to try again
@@ -219,7 +340,6 @@ describe("AddComputer", () => {
     try {
       await act(async () => root.render(<AddComputer open onClose={() => {}} />));
       await flush();
-      await type("我的 MacBook");
       await click("下一步");
       const box = document.querySelector("[data-too-many]");
       expect(box?.textContent).toContain("但均尚未连接");
@@ -307,12 +427,14 @@ describe("SSH setup in Add Computer", () => {
     expect(sshHeader()?.textContent?.trim()).toBe("高级");
     expect(sshForm()).toBeNull();
     expect(button("下一步")).toBeDefined();
+    await setCustomNameOpen(true);
     await type("Laptop");
     await expand(true);
     expect(text()).toContain("通过 SSH 连接");
     expect(button("下一步")).toBeUndefined();
     await expand(false);
     expect(sshForm()).toBeNull();
+    expect(customNameToggle()?.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelector("input")?.value).toBe("Laptop");
     expect(button("下一步")).toBeDefined();
     expect(posts).toEqual([]);

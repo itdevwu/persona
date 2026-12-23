@@ -25,15 +25,30 @@ export interface HtmlReadScope {
   roots: HtmlReadRoot[];
 }
 
-/** An absolute path with its `.` and `..` worked out and no empty or trailing segments. */
+/** A Windows path with a drive (`C:/…`, `C:` alone): absolute, and never climbs above the drive. */
+const DRIVE = /^[A-Za-z]:(?:\/|$)/;
+
+/** Whether a path is absolute: `/…`, or a Windows drive's `C:/…`. */
+function isAbsolute(path: string): boolean {
+  return path.startsWith("/") || DRIVE.test(path);
+}
+
+/** An absolute path with its `.` and `..` worked out and no empty or trailing segments; a drive keeps its letter
+ * (`C:/Users/me`, the drive's root `C:/`). */
 function cleanPath(path: string): string {
+  const drive = DRIVE.test(path) ? path.slice(0, 2) : "";
   const parts: string[] = [];
-  for (const seg of path.split("/")) {
+  for (const seg of path.slice(drive.length).split("/")) {
     if (seg === "" || seg === ".") continue;
     if (seg === "..") parts.pop();
     else parts.push(seg);
   }
-  return "/" + parts.join("/");
+  return drive + "/" + parts.join("/");
+}
+
+/** `/` or a drive's root (`C:/`). */
+function isRoot(folder: string): boolean {
+  return folder === "/" || /^[A-Za-z]:\/$/.test(folder);
 }
 
 /** `path` with a leading `~` written as `home`. */
@@ -47,9 +62,9 @@ export function folderOf(path: string): string {
   return cut < 0 ? "" : path.slice(0, cut);
 }
 
-/** `/`, the home folder or a folder above it (only `/` when the home folder is unknown). */
+/** `/` (or a drive's root), the home folder or a folder above it (only the roots when the home folder is unknown). */
 function wide(folder: string, home?: string | null): boolean {
-  if (folder === "/") return true;
+  if (isRoot(folder)) return true;
   if (!home) return false;
   const h = cleanPath(home);
   return folder === h || h.startsWith(folder + "/");
@@ -60,7 +75,7 @@ export function htmlReadScope(page: string, cwd?: string | null, home?: string |
   const pageFolder = cleanPath(folderOf(expandHome(page, home)));
   const roots: HtmlReadRoot[] = [{ folder: pageFolder, subfolders: !wide(pageFolder, home) }];
   const folder = cwd == null ? null : expandHome(cwd, home);
-  if (home && folder?.startsWith("/")) {
+  if (home && folder != null && isAbsolute(folder)) {
     const c = cleanPath(folder);
     if (!wide(c, home) && c !== pageFolder) roots.push({ folder: c, subfolders: true });
   }
@@ -73,7 +88,7 @@ export function readsFile(scope: HtmlReadScope, path: string): boolean {
   const dot = name.lastIndexOf(".");
   if (dot <= 0 || !PAGE_FILE_TYPES.has(name.slice(dot + 1).toLowerCase())) return false;
   return scope.roots.some((root) => {
-    const prefix = root.folder === "/" ? "/" : root.folder + "/";
+    const prefix = root.folder.endsWith("/") ? root.folder : root.folder + "/";
     if (!path.startsWith(prefix)) return false;
     const below = path.slice(prefix.length).split("/");
     if (!root.subfolders && below.length !== 1) return false;

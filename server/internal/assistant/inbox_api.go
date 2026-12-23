@@ -52,7 +52,6 @@ func (s *Service) inboxRoutes() {
 	s.inboxHandoffRoutes()
 	s.inboxHistoryRoutes()
 	s.inboxTaskLinkRoutes()
-	s.inboxtranslate().Routes()
 	s.inboxScopeRoutes()
 	s.inboxSourceRoutes()
 	inboxrun.NewHTTP(s.Store(), inboxrun.NewCardStore(s.CreateAutomationCard, s.AutomationCardOutcome)).Register(s)
@@ -304,18 +303,16 @@ func writeInboxFiltered(
 	if !ok {
 		return
 	}
+	r, collected := inboxview.StartList(r)
 	items, asOf := s.inboxListWhere(all, func(it *InboxItem) bool {
 		if (omitFolded && !it.keepWithoutFoldedNoise()) || (filtered && !filter.Matches(it.Source, it.SourceLabel)) {
 			return false
 		}
 		return !aiVisible || inboxVisibilityAllowedLocked(&s.inbox, it, visCfg, providerAllowed)
 	})
+	collected(len(items))
 	if lean {
-		for i := range items {
-			if l := leanListed(&items[i]); l != nil {
-				items[i] = *l
-			}
-		}
+		inboxview.ReplaceItems(items, leanListed)
 	}
 	if s.projectInboxItems(w, r, items) {
 		apierr.WriteJSON(w, inboxListResponse{AsOf: asOf, Items: items, Triage: s.inboxTriage(), AIVisible: aiVisible})
@@ -639,7 +636,9 @@ func (s *Service) writeInboxSince(w http.ResponseWriter, r *http.Request, shape 
 	shape.owner, shape.lang = fullRole(r), inboxResponseLang(w, r).Or(i18n.Default)
 	shape.read = inboxview.StartRead(since == "0" && shape.all && !shape.lean && !shape.omitFolded && r.URL.Query().Get("first") == "50")
 	var hints inboxview.Hints
+	r, collected := inboxview.StartList(r)
 	raws, ids, asOf, ok := s.inboxListBytes(shape, true, &hints)
+	collected(len(raws))
 	if !inboxListMemoOn || !ok {
 		s.writeInboxList(w, r, shape.all, shape.omitFolded)
 		return

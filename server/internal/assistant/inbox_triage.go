@@ -565,14 +565,14 @@ func (s *Service) draftReplyVersionMode(ctx context.Context, id, instruction str
 			return "", err
 		}
 		text = strings.TrimSpace(text)
-		hit := quotesAny(text, neverQuote)
+		hit := inboxcontext.QuotesAny(text, neverQuote)
 		if hit == "" {
 			if composeMode == outboundcompose.ModeEnforce {
 				if res, ran := s.enforceComposeInboxReply(cctx, composeSnapBase.WithDraft(text)); ran {
 					if res.PendingActionID() != "" {
 						authorization.compose = &res
 					}
-					if res.Composed() && strings.TrimSpace(res.FinalText()) != "" && res.FinalText() != text && quotesAny(res.FinalText(), neverQuote) == "" {
+					if res.Composed() && strings.TrimSpace(res.FinalText()) != "" && res.FinalText() != text && inboxcontext.QuotesAny(res.FinalText(), neverQuote) == "" {
 						text, authorization.composeApplied = res.FinalText(), true
 					}
 				}

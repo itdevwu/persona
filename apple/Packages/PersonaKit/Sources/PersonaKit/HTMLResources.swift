@@ -35,16 +35,18 @@ public nonisolated enum HTMLResources {
         tag.lowercased().hasPrefix("<script") && attribute("type", in: tag)?.trimmingCharacters(in: .whitespaces).lowercased() == "module"
     }
 
-    /// Where a relative reference points from the folder `dir` ("a/../b.png?v=1" → "dir/b.png").
+    /// Where a relative reference points from the folder `dir` ("a/../b.png?v=1" → "dir/b.png"). A Windows folder with
+    /// a drive (`C:/…`) keeps its drive and never climbs above it.
     public static func resolve(_ dir: String, _ ref: String) -> String {
         var clean = ref.trimmingCharacters(in: .whitespaces)
         if let cut = clean.firstIndex(where: { $0 == "?" || $0 == "#" }) { clean = String(clean[..<cut]) }
         clean = clean.removingPercentEncoding ?? clean
-        var parts = dir.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+        let drive = HTMLReadScope.drive(of: dir)
+        var parts = dir.dropFirst(drive.count).split(separator: "/", omittingEmptySubsequences: true).map(String.init)
         for seg in clean.split(separator: "/", omittingEmptySubsequences: true) {
             if seg == ".." { if !parts.isEmpty { parts.removeLast() } } else if seg != "." { parts.append(String(seg)) }
         }
-        return "/" + parts.joined(separator: "/")
+        return drive + "/" + parts.joined(separator: "/")
     }
 
     public static func mime(_ path: String) -> String {

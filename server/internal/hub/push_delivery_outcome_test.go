@@ -656,10 +656,11 @@ func TestPushSentOutcomeWritebackInMemory(t *testing.T) {
 	})
 }
 
-// End-to-end test over the real Hub + Bus + Assistant Manager + Postgres stack: notify_user returns immediately with
-// unchanged copy, APNs refuses the only device, the hub writes outcome=refused on hub_push_sent and sends
-// push.delivery_failed over the bus, and the manager marks the notification record delivery_failed=true.
-func TestNotifyUserZeroAcceptanceEndToEndOverBus(t *testing.T) {
+// ownerAskedPushHub is the stack the notify_user delivery outcome tests run on: the hub over the bus with its Postgres,
+// a pusher whose APNs refuses token as gone (410) for device, and the assistant's node with session as the main
+// conversation, where the owner asked for the notice in their own words (ownerAskedNotice).
+func ownerAskedPushHub(t *testing.T, device, token, session string) (*Hub, *httptest.Server, *db.DB, *assistantNode) {
+	t.Helper()
 	h, srv, hubDB := newBusHub(t)
 	store := managerDB(t, h)
 	ctx := context.Background()
@@ -672,7 +673,7 @@ func TestNotifyUserZeroAcceptanceEndToEndOverBus(t *testing.T) {
 	clear()
 	t.Cleanup(clear)
 
-	f := &fakeAPNs{gone: map[string]bool{"tok-e2e-gone": true}}
+	f := &fakeAPNs{gone: map[string]bool{token: true}}
 	apnsSrv := httptest.NewServer(f)
 	t.Cleanup(apnsSrv.Close)
 	p := newPusher(t.TempDir(), hubDB, t.Logf)
@@ -689,26 +690,36 @@ func TestNotifyUserZeroAcceptanceEndToEndOverBus(t *testing.T) {
 	p.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
 	p.direct.Base = apnsSrv.URL
 	h.push = p
-	if err := h.push.register(Device{DeviceID: "phone-e2e", Name: "phone-e2e", APNSToken: "tok-e2e-gone", Topic: "app.example"}); err != nil {
+	if err := h.push.register(Device{DeviceID: device, Name: device, APNSToken: token, Topic: "app.example"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := h.push.setPrefs("phone-e2e", NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
+	if err := h.push.setPrefs(device, NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
 		t.Fatal(err)
 	}
 
 	n := newAssistantNode(t, h)
 	n.m.info.Home = "/home/me"
+	n.items = []proto.Item{{Seq: 1, Role: "user", Kind: proto.KindText, Text: ownerAskedNotice, TS: time.Now().UTC()}}
 	editSessions(n.m, func([]proto.Session) []proto.Session {
-		return []proto.Session{{SessionID: "main-e2e", Cwd: convDir, Title: "Main", UpdatedAt: time.Now().UTC()}}
+		return []proto.Session{{SessionID: session, Cwd: convDir, Title: "Main", UpdatedAt: time.Now().UTC()}}
 	})
-	n.known["main-e2e"] = true
-	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-e2e", Timezone: "UTC"}); err != nil {
+	n.known[session] = true
+	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: session, Timezone: "UTC"}); err != nil {
 		t.Fatal(err)
 	}
 	dialAssistant(t, h, srv.URL, false)
+	return h, srv, hubDB, n
+}
+
+// End-to-end test over the real Hub + Bus + Assistant Manager + Postgres stack: notify_user returns immediately with
+// unchanged copy, APNs refuses the only device, the hub writes outcome=refused on hub_push_sent and sends
+// push.delivery_failed over the bus, and the manager marks the notification record delivery_failed=true.
+func TestNotifyUserZeroAcceptanceEndToEndOverBus(t *testing.T) {
+	h, srv, hubDB, n := ownerAskedPushHub(t, "phone-e2e", "tok-e2e-gone", "main-e2e")
+	ctx := context.Background()
 
 	relatedKey := "e2e:zero-accept:" + t.Name()
-	rawArgs, _ := json.Marshal(map[string]string{"title": "E2E zero accept", "body": "Only device is gone.", "related_key": relatedKey, "push_level": "P0"})
+	rawArgs, _ := json.Marshal(map[string]string{"title": "E2E zero accept", "body": "Only device is gone.", "related_key": relatedKey, "owner_quote": ownerAskedNotice})
 	params, _ := json.Marshal(map[string]any{"name": "notify_user", "args": json.RawMessage(rawArgs), "session_id": "main-e2e", "assistant": true})
 	res, err := nodeAsks(ctx, n.m, "mcp.call", params)
 	if err != nil {
@@ -803,52 +814,8 @@ func TestNotifyUserZeroAcceptanceEndToEndOverBus(t *testing.T) {
 // End-to-end check over Hub + Bus + Assistant: when APNs accepts OR a live WebSocket client receives the push,
 // no push.delivery_failed event fires and the originating conversation is NOT woken.
 func TestNotifyUserAcceptedOrLiveWSDoesNotFollowUpEndToEnd(t *testing.T) {
-	h, srv, hubDB := newBusHub(t)
-	store := managerDB(t, h)
+	h, srv, _, n := ownerAskedPushHub(t, "phone-live", "tok-e2e-ws-gone", "main-ws")
 	ctx := context.Background()
-	keys := []string{"assistant", "assistant.tasks", "assistant.routines", "assistant.followups", "assistant.runs", "assistant.notifications"}
-	clear := func() {
-		for _, k := range keys {
-			_ = store.PutSetting(context.Background(), k, nil)
-		}
-	}
-	clear()
-	t.Cleanup(clear)
-
-	f := &fakeAPNs{gone: map[string]bool{"tok-e2e-ws-gone": true}}
-	apnsSrv := httptest.NewServer(f)
-	t.Cleanup(apnsSrv.Close)
-	p := newPusher(t.TempDir(), hubDB, t.Logf)
-	t.Cleanup(p.sends.Wait)
-	p.quiesce = &h.quiesce
-	p.revoked = h.isDeviceRevoked
-	p.hubID = h.hubID
-	p.onZeroAccepted = h.pushZeroAccepted
-	p.retryWaits = nil
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.direct = apns.NewWithKey(apnsConfig{KeyID: "K", TeamID: "T", Topic: "app.example"}, key)
-	p.direct.Base = apnsSrv.URL
-	h.push = p
-	if err := h.push.register(Device{DeviceID: "phone-live", Name: "phone-live", APNSToken: "tok-e2e-ws-gone", Topic: "app.example"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.push.setPrefs("phone-live", NotifyPrefs{Input: true, Done: DoneAlways}); err != nil {
-		t.Fatal(err)
-	}
-
-	n := newAssistantNode(t, h)
-	n.m.info.Home = "/home/me"
-	editSessions(n.m, func([]proto.Session) []proto.Session {
-		return []proto.Session{{SessionID: "main-ws", Cwd: convDir, Title: "Main", UpdatedAt: time.Now().UTC()}}
-	})
-	n.known["main-ws"] = true
-	if err := store.PutSetting(ctx, "assistant", assistant.Settings{MachineID: "server", Main: "main-ws", Timezone: "UTC"}); err != nil {
-		t.Fatal(err)
-	}
-	dialAssistant(t, h, srv.URL, false)
 
 	// Connect a live WebSocket client taking ws_notify events so even though APNs returns 410,
 	// a device still received the push over WebSocket and no follow-up wake should happen.
@@ -856,7 +823,7 @@ func TestNotifyUserAcceptedOrLiveWSDoesNotFollowUpEndToEnd(t *testing.T) {
 	app.wait(t, "client_hello_ack", func(m map[string]any) bool { return m["type"] == "client_hello_ack" })
 
 	relatedKey := "e2e:live-ws:" + t.Name()
-	rawArgs, _ := json.Marshal(map[string]string{"title": "Live WS delivered", "body": "Accepted over WS.", "related_key": relatedKey, "push_level": "P0"})
+	rawArgs, _ := json.Marshal(map[string]string{"title": "Live WS delivered", "body": "Accepted over WS.", "related_key": relatedKey, "owner_quote": ownerAskedNotice})
 	params, _ := json.Marshal(map[string]any{"name": "notify_user", "args": json.RawMessage(rawArgs), "session_id": "main-ws", "assistant": true})
 	res, err := nodeAsks(ctx, n.m, "mcp.call", params)
 	if err != nil {

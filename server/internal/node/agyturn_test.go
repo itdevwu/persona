@@ -4,6 +4,10 @@ package node
 
 import (
 	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,10 +23,12 @@ func TestAgyPaneListUsesCurrentNativeTurnEvidence(t *testing.T) {
 		a["agent_status"] = status
 		seedAgents(t, n, f, a)
 	}
+	middle := strings.Repeat("example ", 1024)
+	prompt := "Read " + middle + "carefully"
 	report := func(event string, extra map[string]any) {
 		t.Helper()
 		extra["conversationId"] = agyTestID
-		extra["lastUserInput"] = "Read the example"
+		extra["lastUserInput"] = prompt
 		raw, _ := json.Marshal(extra)
 		rep, ok := nodeclient.ParseAgyReport(event, raw)
 		if !ok {
@@ -35,29 +41,39 @@ func TestAgyPaneListUsesCurrentNativeTurnEvidence(t *testing.T) {
 	}
 	assert := func(status string, verified bool, lastText string) {
 		t.Helper()
-		for _, row := range listSessions(t, n) {
-			if row.SessionID != agyTestRow {
-				continue
-			}
-			data, _ := json.Marshal(row)
-			var wire struct {
-				Verified bool `json:"native_turn_verified"`
-			}
-			_ = json.Unmarshal(data, &wire)
-			if row.Status != status || wire.Verified != verified || row.LastText != lastText {
-				t.Fatalf("got status %q, verified %v, reply %q; want %q, %v, %q",
-					row.Status, wire.Verified, row.LastText, status, verified, lastText)
-			}
-			return
+		row := agyTestPaneRow(t, n)
+		data, _ := json.Marshal(row)
+		var wire struct {
+			Verified bool `json:"native_turn_verified"`
 		}
-		t.Fatal("missing AGY pane row")
+		_ = json.Unmarshal(data, &wire)
+		if row.Status != status || wire.Verified != verified || row.LastText != lastText {
+			t.Fatalf("got status %q, verified %v, reply %q; want %q, %v, %q",
+				row.Status, wire.Verified, row.LastText, status, verified, lastText)
+		}
 	}
 	seed(proto.StatusWorking)
 	assert(proto.StatusWorking, false, "")
-	const input = `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z","content":"<USER_REQUEST>\nRead the example\n</USER_REQUEST>"}` + "\n"
+	const record = `{"step_index":0,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:00Z",` +
+		`"content":"<USER_REQUEST>\nRead %scarefully\n</USER_REQUEST>"%s}`
+	preview := fmt.Sprintf(`\n<truncated %d bytes>\n`, len(middle))
+	input := fmt.Sprintf(record, preview, `,"truncated_fields":["content"]`) + "\n"
+	full := fmt.Sprintf(record, middle, "")
 	const reply = `{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","created_at":"2025-01-01T00:00:01Z","content":"Example verified."}` + "\n"
 	file := agyTestFile(t, n.agyDataRoot(), agyTestID, input)
+	// Keep the compact export cacheable while only the full export changes.
+	past := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(file, past, past); err != nil {
+		t.Fatal(err)
+	}
+	fullPath := filepath.Join(n.agyDataRoot(), "brain", agyTestID, agyFullTranscriptPath)
 	report("PreInvocation", map[string]any{"initialNumSteps": 1})
+	assert(proto.StatusWorking, false, "")
+	agyTestWrite(t, fullPath, strings.Replace(full, "00:00:00Z", "00:00:01Z", 1)+"\n")
+	assert(proto.StatusWorking, false, "") // Same prompt, different step identity.
+	agyTestWrite(t, fullPath, full)
+	assert(proto.StatusWorking, false, "") // The final line is incomplete.
+	agyTestAppend(t, fullPath, "\n")
 	assert(proto.StatusWorking, true, "")
 	agyTestAppend(t, file, reply)
 	seed(proto.StatusDone)
@@ -68,9 +84,13 @@ func TestAgyPaneListUsesCurrentNativeTurnEvidence(t *testing.T) {
 	assert(proto.StatusDone, false, "Example verified.")
 	report("Stop", map[string]any{"fullyIdle": true, "terminationReason": "NO_TOOL_CALL"})
 	assert(proto.StatusDone, true, "Example verified.")
+	if err := os.Remove(fullPath); err != nil {
+		t.Fatal(err)
+	}
+	assert(proto.StatusDone, false, "Example verified.")
 
 	// Typing the same prompt again cannot reuse a Stop from the previous turn.
-	agyTestAppend(t, file, `{"step_index":2,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:02Z","content":"Read the example"}`+"\n")
+	agyTestAppend(t, file, `{"step_index":2,"type":"USER_INPUT","source":"USER_EXPLICIT","created_at":"2025-01-01T00:00:02Z","content":"`+prompt+`"}`+"\n")
 	assert(proto.StatusDone, false, "")
 
 	// A cancelled ERROR_MESSAGE clears stale tool activity and drops NativeTurnVerified on Working without a Stop hook.
@@ -80,10 +100,8 @@ func TestAgyPaneListUsesCurrentNativeTurnEvidence(t *testing.T) {
 	assert(proto.StatusWorking, true, "")
 	agyTestAppend(t, file, `{"step_index":4,"type":"ERROR_MESSAGE","source":"MODEL","status":"CANCELLED","created_at":"2025-01-01T00:00:04Z","error":"Cancelled"}`+"\n")
 	assert(proto.StatusWorking, false, "")
-	for _, row := range listSessions(t, n) {
-		if row.SessionID == agyTestRow && row.Activity != "" {
-			t.Fatalf("cancelled turn retained stale Activity %q", row.Activity)
-		}
+	if row := agyTestPaneRow(t, n); row.Activity != "" {
+		t.Fatalf("cancelled turn retained stale Activity %q", row.Activity)
 	}
 }
 

@@ -68,7 +68,7 @@ func (n *Node) liveSwitch(ctx context.Context, p *assistantProc, launcher string
 	p.mu.Lock()
 	p.model.Model, p.model.ExplicitModel, p.model.ModelAliases = execution.Model, execution.ExplicitModel, execution.ModelAliases
 	p.model.Effort, p.model.UseEffort = execution.Effort, execution.UseEffort
-	p.model.Exec = execution.Exec
+	p.model.Exec, p.model.supervision = execution.Exec, execution.supervision
 	p.model.Fingerprint, p.model.ProcFingerprint = execution.Fingerprint, execution.ProcFingerprint // the hub's includes the model
 	model := p.model
 	p.mu.Unlock()

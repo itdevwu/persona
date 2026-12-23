@@ -68,7 +68,7 @@ struct HTMLFileView: View {
         let name = (path as NSString).lastPathComponent
         // What the page itself asks for is held to its own folder only (not the conversation's), by the same scope.
         let scope = open ? HTMLReadScope(page: path, cwd: nil, home: home) : nil
-        return HTMLPageSite.address(of: (folder == "/" ? "" : folder) + "/" + name)
+        return HTMLPageSite.address(of: (folder.hasSuffix("/") ? String(folder.dropLast()) : folder) + "/" + name)
             .map { .init(address: $0, folder: folder, fetch: fetch(open ? [folder] : []), scope: scope) }
     }
 

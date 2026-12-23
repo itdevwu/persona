@@ -604,6 +604,26 @@ func canWaitSLADuration(f *Facts) (time.Duration, bool) {
 	return canWaitEscalateAfter, true
 }
 
+// BriefingHolds answers, for each to-do id, whether its decision held for a briefing still stands at clock() under an
+// SLA of hours (0: aging disabled) and when that hold ends. It copies what it needs from asks when called (held gives
+// an ask's asked-at time and whether it is held for a briefing), under the caller's lock on the acceptance book, so
+// answering later takes no lock (#39237). loaded false, a book that could not be read, holds nothing.
+func BriefingHolds[A any](loaded bool, asks map[string]A, held func(A) (time.Time, bool), hours int, clock func() time.Time) func(string) (bool, time.Time) {
+	asked := map[string]time.Time{}
+	for id, a := range asks {
+		if at, ok := held(a); loaded && ok {
+			asked[id] = at
+		}
+	}
+	return func(id string) (bool, time.Time) {
+		at, ok := asked[id]
+		if !ok {
+			return false, time.Time{}
+		}
+		return CanWaitHeld(at, clock(), hours, hours == 0)
+	}
+}
+
 // CanWaitHeld reports whether a can_wait decision asked at askedAt retains its deferred urgency at now, and the
 // finite SLA deadline that ends it. The projection and conversation work share this rule.
 func CanWaitHeld(askedAt, now time.Time, hours int, disabled bool) (bool, time.Time) {

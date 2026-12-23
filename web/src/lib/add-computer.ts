@@ -14,6 +14,11 @@ export type ComputerOS = "mac" | "linux" | "windows";
 
 export const COMPUTER_OSES: readonly ComputerOS[] = ["mac", "linux", "windows"];
 
+/** Friendly localized default computer name for the selected system, so new users can advance without naming first. */
+export function defaultComputerName(os: ComputerOS): string {
+  return t(`machines-addcomputer.default_name_${os}`);
+}
+
 /** How to build and install Persona Link on a Mac until there is a download (docs/assistant/onboarding.md decision 1). */
 export const PERSONA_LINK_INSTALL_DOC = "https://github.com/nwverse/persona/blob/main/docs/operations/persona-link-install.md";
 

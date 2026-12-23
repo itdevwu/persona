@@ -386,10 +386,6 @@ func TestUsageLimitTaskState(t *testing.T) {
 	}
 }
 
-func TestGoldenAgentLimitContinue(t *testing.T) {
-	golden(t, "agent_limit_continue", prompts.RenderAgentLimitContinue(""))
-}
-
 // The wait's wakes end a turn each: a task agent's usage-limit wait is looked at again once, not once per turn; an
 // earlier look takes over.
 func TestUsageLimitLooksOncePerAgent(t *testing.T) {

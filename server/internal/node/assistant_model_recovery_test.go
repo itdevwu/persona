@@ -11,30 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/modelhttp"
 	"github.com/nwverse/persona/server/internal/proto"
 )
-
-// A gateway names when an exhausted account is back; the bare clock form is the next such moment in UTC, the dated
-// form is read as written. Other words name no time.
-func TestGatewayAvailableAgain(t *testing.T) {
-	at := time.Date(2026, 11, 14, 15, 16, 0, 0, time.UTC)
-	for _, c := range []struct {
-		text string
-		want time.Time
-		ok   bool
-	}{
-		{"an account becomes available again at 15:48 UTC (in 32m)", time.Date(2026, 11, 14, 15, 48, 0, 0, time.UTC), true},
-		{"an account becomes available again at 09:00 UTC (in 17h44m)", time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC), true},
-		{"available again at 2026-11-17 04:03 UTC (in 2d12h)", time.Date(2026, 11, 17, 4, 3, 0, 0, time.UTC), true},
-		{"API Error: Rate limit reached", time.Time{}, false},
-		{"available again at 25:00 UTC", time.Time{}, false},
-	} {
-		got, ok := GatewayAvailableAgain(c.text, at)
-		if ok != c.ok || !got.Equal(c.want) {
-			t.Errorf("%q: %v %v, want %v %v", c.text, got, ok, c.want, c.ok)
-		}
-	}
-}
 
 // recoveryTestNode is a node with conversation id recorded as the main conversation on launcher "claude" asking for
 // primary-model, and recovery pinned to an ordered list primary → fallback → last, with sends captured.
@@ -487,70 +466,34 @@ func waitRecovery(t *testing.T, what string, ok func() bool) {
 	waitWithin(t, 3*time.Second, what, ok)
 }
 
-// When the 30-minute fallback hold expires on its own, the next message asks for the configured model again even if no
-// availability probe can run: the marker must not linger after the conversation has effectively returned (#7824).
+// Both an in-memory marker and one reloaded after reconnect must expire with the hold.
 func TestRecoveryMarkerClearsWhenTheHoldExpiresWithoutAProbe(t *testing.T) {
-	const id = "11111111-2222-3333-4444-555555555555"
-	n, _ := recoveryTestNode(t, id, true, false)
-	// A marker on the fallback, and a hold whose window has already passed.
-	n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonQuota})
-	n.fallbacks = map[string]*assistantFallback{id: {launcher: "claude",
-		from:  modelExecution{Model: "primary-model"},
-		to:    modelExecution{Model: "fallback-model"},
-		at:    time.Now().Add(-assistantRefusalSticky - time.Minute), // older than both the hold and the sticky window
-		until: time.Now().Add(-time.Minute)}}
-	// No gateway can be probed in this node (assistantModelProbe is replaced by recoveryTestNode to return false).
-	asked := modelExecution{Model: "primary-model"}
-	got := n.heldFallback(id, "claude", asked)
-	if got.Model != "primary-model" {
-		t.Fatalf("the expired hold did not return the asked model: %q", got.Model)
-	}
-	backViaHold := asked.Model == "primary-model" && got.Model == "primary-model"
-	if !backViaHold {
-		t.Fatal("the natural-expiry condition should hold")
-	}
-	// Mirror assistantSend: natural expiry clears only the marker, with no successful probe required.
-	if r := n.modelRecovery(id); r != nil {
-		n.clearModelRecovery(id)
-	}
-	if n.modelRecovery(id) != nil {
-		t.Fatal("the marker outlived the expired hold")
-	}
-	if got := n.heldFallback(id, "claude", asked); got.Model != "primary-model" {
-		t.Fatalf("a later message is not on the configured model: %q", got.Model)
+	const id = recoveryChoiceProvenanceID
+	for _, reconnect := range []bool{false, true} {
+		n, _ := recoveryTestNode(t, id, true, false)
+		n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonQuota})
+		age := assistantRefusalSticky + time.Minute
+		if reconnect {
+			n.recoveryMarks = nil
+			age = assistantFallbackHold + time.Minute
+		}
+		asked := modelExecution{Model: "primary-model"}
+		expired := &assistantFallback{launcher: "claude", from: asked, to: modelExecution{Model: "fallback-model"},
+			at: time.Now().Add(-age), until: time.Now().Add(-time.Minute)}
+		n.fallbacks = map[string]*assistantFallback{id: expired}
+		if n.modelRecovery(id) == nil {
+			t.Fatalf("reconnect=%t: missing preexisting marker", reconnect)
+		}
+		if got := recoveryChoiceClassify(n, "claude", asked); got.Model != asked.Model {
+			t.Fatalf("reconnect=%t: expired hold kept %q", reconnect, got.Model)
+		}
+		if st, _ := n.state.get(id); st.ModelRecovery != nil || n.modelRecovery(id) != nil || n.heldFallback(id, "claude", asked).Model != asked.Model {
+			t.Fatalf("reconnect=%t: marker or fallback survived expiry", reconnect)
+		}
 	}
 }
 
-// A reconnect has the same expired hold and persisted marker, but no recoveryMarks map entry yet.
-func TestRecoveryStateOnlyMarkerClearsWhenTheHoldExpiresWithoutAProbe(t *testing.T) {
-	const id = "11111111-2222-3333-4444-555555555555"
-	n, _ := recoveryTestNode(t, id, true, false)
-	n.putModelRecovery(id, &proto.ModelRecovery{From: "primary-model", To: "fallback-model", Reason: proto.ModelRecoveryReasonQuota})
-	n.recoveryMarks = nil
-	n.fallbacks = map[string]*assistantFallback{id: {launcher: "claude",
-		from: modelExecution{Model: "primary-model"}, to: modelExecution{Model: "fallback-model"},
-		at: time.Now().Add(-assistantFallbackHold - time.Minute), until: time.Now().Add(-time.Minute)}}
-	if r := n.modelRecovery(id); r == nil {
-		t.Fatal("the state-only marker is not visible before assistantSend")
-	}
-	asked := modelExecution{Model: "primary-model"}
-	got := n.heldFallback(id, "claude", asked)
-	backViaHold := asked.Model == "primary-model" && got.Model == "primary-model"
-	if !backViaHold {
-		t.Fatalf("the expired hold did not reach assistantSend's backViaHold branch: %+v", got)
-	}
-	// Mirror assistantSend's natural-expiry branch: clear the marker but keep the sticky fallback record.
-	n.clearModelRecovery(id)
-	if n.modelRecovery(id) != nil {
-		t.Fatal("the state-only marker outlived the expired hold")
-	}
-	if st, _ := n.state.get(id); st.ModelRecovery != nil {
-		t.Fatal("the state-only marker was not cleared from session state")
-	}
-}
-
-// Natural hold expiry clears the visible marker, but a new 429 inside the two-hour sticky window goes straight to the
-// fallback instead of paying for another same-model retry. This drives the real assistantSend branch and needs no zsh.
+// A protected send clears even a pre-upgrade sticky hold.
 func TestRecoveryHoldExpiryKeepsStickyFallback(t *testing.T) {
 	const id = "11111111-2222-3333-4444-555555555555"
 	n, sent := recoveryTestNode(t, id, true, false)
@@ -885,12 +828,16 @@ func TestProtectedExecutionBeforeSessionState(t *testing.T) {
 	for _, execution := range []modelExecution{
 		{Model: "primary-model", IsMain: true},
 		{Model: "primary-model", FollowsSetting: true},
+		{Model: "primary-model", Source: modelhttp.Source{Role: "main"}},
+		{Model: "primary-model", supervision: true},
 	} {
 		n, sent := recoveryTestNode(t, id, false, false)
 		p := &assistantProc{id: id, agent: "claude", launcher: "claude", model: execution}
 		n.processes.Register(id, "", p)
-		if n.recoverAssistantResult(p, true, "API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 23:59 UTC (in 32m)", proto.TurnErrorTransient, assistantRecordKind) || len(sent) != 0 {
-			t.Fatal("an unpersisted protected role entered quota fallback")
+		for _, failure := range []string{"API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 23:59 UTC (in 32m)", "API Error: safeguards flagged this message"} {
+			if n.recoverAssistantResult(p, true, failure, proto.TurnErrorTransient, assistantRecordKind) || len(sent) != 0 {
+				t.Fatalf("an unpersisted protected role entered fallback after %s", failure)
+			}
 		}
 	}
 }
@@ -919,7 +866,7 @@ func TestProtectedClaudeQuotaClassificationRetainsResetWait(t *testing.T) {
 			writeRefusalTranscript(t, n, id, `{"type":"assistant","uuid":"quota","timestamp":"2026-11-20T12:00:00Z","isApiErrorMessage":true,"apiErrorStatus":429,"message":{"role":"assistant","model":"<synthetic>","content":[{"type":"text","text":"API Error: Request rejected (429) · upstream account quota usage limit has been reached; an account becomes available again at 13:00 UTC (in 60m)"}]}}`)
 			kinds := n.claudeResultKinds(id)
 			want := proto.TurnErrorTransient
-			if protected && !strict {
+			if !strict {
 				want = proto.TurnErrorUsageLimit
 			}
 			if len(kinds) != 2 || kinds[0] != want || kinds[1] != assistantRecordKind {
@@ -1137,4 +1084,16 @@ func TestProbeModelRecoveriesIgnoresStaleProbeAfterMarkerChanges(t *testing.T) {
 			t.Fatalf("stale probe resurrected cleared marker: %+v", got)
 		}
 	})
+}
+
+func TestSupervisionLeavesTheOwnerModelOnResume(t *testing.T) {
+	const id = recoveryChoiceProvenanceID
+	n, _ := recoveryTestNode(t, id, true, false)
+	st, _ := n.state.get(id)
+	st.ModelEffort, st.ModelFingerprint = "high", "owner"
+	n.state.put(id, st)
+	n.persistAssistantSendMetadata(id, "backup", st.Cwd, modelExecution{supervision: true, Model: "review", Effort: "low", Fingerprint: "temporary", IsMain: true}, false, true, true)
+	if got, _ := n.state.get(id); got.Launcher != st.Launcher || got.Model != st.Model || got.ModelEffort != st.ModelEffort || got.ModelFingerprint != st.ModelFingerprint {
+		t.Fatal("a supervision turn changed the owner's next model")
+	}
 }

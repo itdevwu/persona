@@ -43,6 +43,9 @@ vi.mock("../../lib/message-send", () => ({
 }));
 vi.mock("../../lib/store", () => ({
   useStore: mocks.useStore,
+  // the default panel's photos ask whether the hub and the computer are reachable (ChatPicture.tsx)
+  subscribe: () => () => {},
+  getState: () => ({ conn: "online", machines: [] }),
 }));
 vi.mock("./queue-restore", () => ({
   restoreQueued: mocks.restoreQueued,

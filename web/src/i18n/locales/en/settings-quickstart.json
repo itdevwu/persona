@@ -4,6 +4,11 @@
   "retry": "Retry",
   "read_only_badge": "Read-only",
   "read_only_notice": "Setup controls are read-only with your current access. Use a paired device with full access to make changes.",
+  "advanced_title": "Advanced setup",
+  "advanced_hint": "Readiness status and starter presets",
+  "advanced_hint_matrix": "Check readiness status for this assistant",
+  "advanced_hint_presets": "Switch starter presets for this assistant",
+  "list_separator": ", ",
   "presets_title": "Starter presets",
   "presets_hint": "Pick a starting setup for this assistant. You can preview every change before applying and switch anytime.",
   "presets_error": "Could not load starter presets.",
@@ -20,6 +25,8 @@
   "preview_error": "Could not preview this preset: {error}",
   "preview_changes_one": "{count} change",
   "preview_changes_other": "{count} changes",
+  "preview_summary_one": "Updates {count} setting ({items}). You can undo right after applying.",
+  "preview_summary_other": "Updates {count} settings ({items}). You can undo right after applying.",
   "preview_no_changes": "Already matches",
   "preview_already_matches": "This assistant already uses every setting in this preset.",
   "preview_unset": "Not set",
@@ -92,5 +99,6 @@
   "onboarding_step_skipped": "Skipped",
   "onboarding_step_next": "Up next",
   "onboarding_conflict": "Progress was updated on another device. Refreshed to the latest step.",
+  "onboarding_load_error": "Could not load setup guide right now.",
   "onboarding_error": "Could not update setup progress: {error}"
 }

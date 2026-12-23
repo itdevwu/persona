@@ -292,8 +292,9 @@ describe("SpatialBridge", () => {
     expect(document.documentElement.classList.contains("is-spatial")).toBe(true);
     expect(document.documentElement.dataset.spatial).toBe("true");
     expect(document.documentElement.dataset.spatialReady).toBe("true");
-    // Spatial rail collapse must remain transient and never leak into 2D browser localStorage.
+    // Spatial rail collapse must remain transient and never leak into the browser's or this window's storage.
     expect(localStorage.getItem("persona.sidebarCollapsed")).toBeNull();
+    expect(sessionStorage.getItem("persona.sidebarCollapsed")).toBeNull();
 
     act(() => root.unmount());
     expect(document.documentElement.classList.contains("is-spatial")).toBe(false);

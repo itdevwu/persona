@@ -279,12 +279,12 @@ func TestFallbackProviderLauncherResolutionAndLimitHandoff(t *testing.T) {
 	}
 
 	// LimitFallbackOrder expands fallback providers into underlying concrete launcher names.
-	order := s.LimitFallbackOrder(ctx, ConversationExecution{Machine: mid, Launcher: "primary-cli"}, []string{"auto-code"}, true, false, 8, nil)
+	order := s.LimitFallbackOrder(ctx, ConversationExecution{Machine: mid, Launcher: "primary-cli"}, []string{"auto-code"}, true)
 	if !slices.Contains(order, "backup-cli") {
 		t.Fatalf("LimitFallbackOrder = %v, want backup-cli included", order)
 	}
 	// Strictly forward: from backup-cli, primary-cli must NOT be offered backwards.
-	backOrder := s.LimitFallbackOrder(ctx, ConversationExecution{Machine: mid, Launcher: "backup-cli"}, []string{"auto-code"}, true, false, 8, nil)
+	backOrder := s.LimitFallbackOrder(ctx, ConversationExecution{Machine: mid, Launcher: "backup-cli"}, []string{"auto-code"}, true)
 	if slices.Contains(backOrder, "primary-cli") {
 		t.Fatalf("LimitFallbackOrder(backup-cli) = %v, must not include earlier primary-cli", backOrder)
 	}

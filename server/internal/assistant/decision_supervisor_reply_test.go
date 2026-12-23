@@ -4,6 +4,7 @@ package assistant
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -375,6 +376,36 @@ func TestSupervisorHandBackRoutingSurvivesRestart(t *testing.T) {
 	}
 }
 
+// A change to a decision held for a briefing reaches the conversations' work counted before it (#39237): answered in
+// words, or aged out by a shorter Can wait SLA, the counted work is the fresh count, no longer the held one.
+func TestBriefingHoldChangesReachCountedWork(t *testing.T) {
+	for _, change := range []func(*Service, Todo){
+		func(s *Service, todo Todo) {
+			mustDo(t, s.answeredInWordsErr(context.Background(), todo.ID, askOf(s, todo.ID).AskedAt))
+		},
+		func(s *Service, _ Todo) {
+			setSettings(t, s, func(v *Settings) { v.TodosV2CanWaitSLAHours = intPtr(24) })
+		},
+	} {
+		s, _, todo := decisionAgentReplyService(t)
+		work := func() string {
+			return fmt.Sprint(s.todos.workCache.TodoWorkCached(time.Now(), s.todos.gen.Load(), s.withTodoWorkSource))
+		}
+		s.accept.mu.Lock()
+		a := s.accept.asks[todo.ID]
+		a.ForBriefing, a.NoCard, a.AskedAt = true, true, time.Now().Add(-30*time.Hour) // held under the 48-hour default
+		s.accept.mu.Unlock()
+		s.todos.workCache.Invalidate()
+		held := work()
+		change(s, todo)
+		got := work()
+		s.todos.workCache.Invalidate()
+		if fresh := work(); got != fresh || got == held {
+			t.Fatalf("counted work %s after the change, want the fresh count %s, not the held %s", got, fresh, held)
+		}
+	}
+}
+
 // A can_wait decision held for a briefing has no card and the owner has never seen this round.
 // Any message in its supervisor conversation must leave the hold, the card and the ask untouched:
 // neither release it for hand-back nor settle an option label.
@@ -388,7 +419,7 @@ func TestHeldForBriefingDecisionIgnoresSupervisorConversation(t *testing.T) {
 	}
 	a.ForBriefing, a.NoCard = true, true
 	s.accept.mu.Unlock()
-	if heldNow, _ := s.waitsForBriefing(todo.ID); !heldNow {
+	if heldNow, _ := s.briefingHolds()(todo.ID); !heldNow {
 		t.Fatal("the fixture ask is not held for a briefing")
 	}
 	before := askOf(s, todo.ID)

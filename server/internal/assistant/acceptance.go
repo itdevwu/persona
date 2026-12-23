@@ -216,6 +216,7 @@ func (s *Service) loadAcceptLocked(ctx context.Context) bool {
 		}
 	}
 	b.asks, b.outside, b.loaded = asks, outside, true
+	s.todos.workCache.Invalidate() // work counted before the book was read held nothing for a briefing
 	return true
 }
 
@@ -236,6 +237,7 @@ func (s *Service) saveAcceptErrLocked(ctx context.Context) error {
 
 // saveOutsideLocked writes through the gate of task supervision's writes: none once stopped for good (stopTasks).
 func (s *Service) saveOutsideLocked(ctx context.Context, decisionID string, create bool) error {
+	defer s.todos.workCache.Invalidate() // a decision held for a briefing may have changed: work is counted again (#39237)
 	return s.tasks.turns.judging.Write(ctx, func(ctx context.Context) error { return s.writeOutsideLocked(ctx, decisionID, create) })
 }
 

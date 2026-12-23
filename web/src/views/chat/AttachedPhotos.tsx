@@ -1,11 +1,11 @@
 // Photos that came with a message as `<attached_images>` paths. A single preview takes its shape from the loaded image.
-// The machine's thumbnail falls back to the file itself, and a click opens the full image in the viewer.
+// The machine's thumbnail falls back to the file itself and a failed load tries again (ChatPicture.tsx); a click opens
+// the full image in the viewer, also from the placeholder of a photo that did not come.
 import { useState } from "react";
 import { fileDownloadURL, fileThumbURL } from "../../lib/api";
 import { getSession } from "../../lib/store";
-import { Icon } from "../../ui/icons";
-import { SignedImg } from "../../ui/SignedImg";
 import { imageAspectRatio, useIntrinsicImageSize } from "../../ui/use-intrinsic-image-size";
+import { ChatPicture } from "./ChatPicture";
 import { ImageViewer } from "./LazyImageViewer";
 import { PhotoGrid } from "./PhotoGrid";
 import { t } from "../../i18n";
@@ -25,47 +25,36 @@ export interface AttachedPhotosProps {
 
 export function AttachedPhotos({ paths, mid, sid, cwd: controlledCWD, resolveThumbURL, resolveDownloadURL }: AttachedPhotosProps) {
   const [open, setOpen] = useState<number | null>(null);
-  // per photo: 0 its thumbnail, 1 the file itself (the machine could not draw a thumbnail), 2 neither
-  const [failed, setFailed] = useState<Record<string, number>>({});
   const single = paths.length === 1;
   const cwd = controlledCWD ?? (resolveThumbURL && resolveDownloadURL ? undefined : getSession(mid, sid)?.cwd);
   const thumbURL = (path: string) => resolveThumbURL ? resolveThumbURL(path, THUMB_SIZE) : fileThumbURL(mid, path, cwd, THUMB_SIZE);
   const downloadURL = (path: string) => resolveDownloadURL ? resolveDownloadURL(path, { inline: true }) : fileDownloadURL(mid, path, cwd, { inline: true });
-  const sources = paths.map((path) => {
-    const tries = failed[path] ?? 0;
-    return tries === 0 ? thumbURL(path) : tries === 1 ? downloadURL(path) : undefined;
-  });
-  const { size, imageProps } = useIntrinsicImageSize(single ? sources[0] : undefined);
+  // a lone photo's shape, from whichever of its sources loaded (both are the same picture)
+  const { size, imageProps } = useIntrinsicImageSize(single ? thumbURL(paths[0]) : undefined);
   if (!paths.length) return null;
   return (
     <div className="flex w-full flex-col" data-attached-photos>
       <PhotoGrid
-        pictures={paths.map((path, i) => {
-          const src = sources[i];
-          return {
-            key: path,
-            title: path,
-            label: t("chat-attachedphotos.photo", { n: i + 1 }),
-            open: () => setOpen(i),
-            ratio: imageAspectRatio(size),
-            draw: src === undefined ? (
-              <span className="flex size-full items-center justify-center text-ink-3">
-                <Icon name="image" size={18} />
-              </span>
-            ) : (
-              <SignedImg
-                key={src}
-                {...(single ? imageProps : undefined)}
-                src={src}
-                alt=""
-                loading="lazy"
-                decoding="async"
-                onError={() => setFailed((f) => ({ ...f, [path]: (f[path] ?? 0) + 1 }))}
-                className={single ? "size-full object-contain" : "size-full object-cover"}
-              />
-            ),
-          };
-        })}
+        pictures={paths.map((path, i) => ({
+          key: path,
+          title: path,
+          label: t("chat-attachedphotos.photo", { n: i + 1 }),
+          open: () => setOpen(i),
+          ratio: imageAspectRatio(size),
+          draw: (
+            <ChatPicture
+              kind="attached"
+              mid={resolveThumbURL && resolveDownloadURL ? undefined : mid}
+              sources={[{ url: thumbURL(path), stage: "thumb" }, { url: downloadURL(path), stage: "original" }]}
+              imgRef={single ? imageProps.ref : undefined}
+              onLoad={single ? imageProps.onLoad : undefined}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              className={single ? "size-full object-contain" : "size-full object-cover"}
+            />
+          ),
+        }))}
       />
       {open !== null && (
         <ImageViewer images={paths.map((path) => ({ id: path, src: downloadURL(path) }))} start={open} onClose={() => setOpen(null)} />

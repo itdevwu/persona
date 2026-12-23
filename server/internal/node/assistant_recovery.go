@@ -162,19 +162,9 @@ func (n *Node) noteAssistantRecoveryProcess(ctx context.Context, p *assistantPro
 	n.mu.Unlock()
 }
 
-// The failure-classification regexes and rules are the node-free assistantrecovery core. The root package keeps these
-// identifiers as thin aliases because modelrun.go and the root tests match on them directly.
-var (
-	assistantServerError = assistantrecovery.ServerErrorRe
-	assistantRateLimit   = assistantrecovery.RateLimitRe
-	assistantClientError = assistantrecovery.ClientErrorRe
-)
-
 // The pure rules are the single source in assistantrecovery; these root aliases keep existing call sites and tests.
 var (
-	assistantRecoverableError      = assistantrecovery.RecoverableError
 	assistantSafeguardsRefusal     = assistantrecovery.SafeguardsRefusal
-	assistantModelUnavailable      = assistantrecovery.ModelUnavailable
 	assistantModelRouteUnavailable = assistantrecovery.ModelRouteUnavailable
 	assistantRecoverable           = assistantrecovery.Recoverable
 	resolvedAssistantDefault       = assistantrecovery.ResolvedDefault
@@ -212,11 +202,10 @@ func (n *Node) claudeResultKinds(id string) []string {
 	}
 	if f.kind == proto.TurnErrorUsageLimit && assistantwire.GatewayQuotaText(f.text) {
 		st, _ := n.state.get(id)
-		if !n.recoveryProtected(id) || st.TaskExecution {
-			// Workers and strict task turns keep their existing bounded same-model retry policy.
+		if st.TaskExecution {
+			// Only strict tasks own a bounded same-model retry.
 			return []string{proto.TurnErrorTransient, assistantRecordKind}
 		}
-		// Ordinary protected conversations retain the reset wait, without choosing another model.
 	}
 	return []string{f.kind, assistantRecordKind}
 }

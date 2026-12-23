@@ -19,7 +19,7 @@ import (
 
 func reportHandoffTest(s *Service, session, kind string, receipt map[string]string) (string, error) {
 	args, _ := json.Marshal(map[string]any{"kind": kind, "text": "The release check ran.",
-		"evidence": []string{"check-release: 4 passed"}, "handoff_receipt": receipt})
+		"evidence": []string{"check-release: 4 passed"}, "handoff_receipt": receipt, "findings": []any{}})
 	return s.reportToSupervisor(context.Background(), "box", session, args, time.Now())
 }
 

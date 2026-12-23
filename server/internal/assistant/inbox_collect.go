@@ -15,6 +15,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/inboxcontext"
 	"github.com/nwverse/persona/server/internal/assistant/inboxread"
 	"github.com/nwverse/persona/server/internal/assistant/inboxrun"
+	"github.com/nwverse/persona/server/internal/assistant/inboxtranslate"
 	"github.com/nwverse/persona/server/internal/assistant/inboxview"
 	"github.com/nwverse/persona/server/internal/assistant/repository"
 	"github.com/nwverse/persona/server/internal/assistant/urgentcall"
@@ -724,4 +725,114 @@ func (s *Service) publishSyntheticInbox(ctx context.Context, source, kind, ident
 		s.forwardInboxSoon(ctx)
 	}
 	return true, nil
+}
+
+// translateJob is one mail target language whose translation may be stale. Its fields snapshot the item version and
+// mail coordinates so the pass can recheck the live item before and after the model call.
+type translateJob struct {
+	id, source, target, account, mailbox, last string
+	updatedAt                                  time.Time
+	generation, uid                            uint32
+}
+
+func (j translateJob) sameMailVersion(it *InboxItem) bool {
+	return it != nil && it.open() && it.Source == j.source && it.Last == j.last && it.BodyOf == j.last && it.UpdatedAt.Equal(j.updatedAt) && it.Mail != nil && it.Mail.AccountID == j.account && it.Mail.Mailbox == j.mailbox && it.Mail.Generation == j.generation && len(it.Mail.UIDs) > 0 && it.Mail.UIDs[len(it.Mail.UIDs)-1] == j.uid
+}
+
+func (s *Service) translateJobAllowed(ctx context.Context, j translateJob) (bool, error) {
+	s.inbox.mu.Lock()
+	it := s.inbox.items[j.id]
+	current := j.sameMailVersion(it) && !it.VisibilityExcluded
+	s.inbox.mu.Unlock()
+	if !current {
+		return false, nil
+	}
+	return s.inboxVisibilityModelAllowed(ctx, it)
+}
+
+// translateInbox translates what needs it, in the background, one pass at a time.
+func (s *Service) translateInbox(ctx context.Context) {
+	// Like triageInbox: the pass outlives the caller, since a pull to refresh answers before it is done.
+	ctx = context.WithoutCancel(ctx)
+	b := &s.inbox
+	if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) || !b.translating.TryLock() {
+		return
+	}
+	go func() {
+		defer b.translating.Unlock()
+		cfg, err := s.fetchInboxConfig(ctx, assistantwire.InboxConfigParams{Cached: true, Translate: true})
+		if err != nil || len(cfg.Translate) == 0 {
+			return
+		}
+		fingerprint, err := s.inboxtranslate().Fingerprint(ctx)
+		if err != nil {
+			return
+		}
+		b.mu.Lock()
+		var jobs []translateJob
+		for _, it := range b.items {
+			if it.Mail == nil || len(it.Mail.UIDs) == 0 {
+				continue
+			}
+			m := it.Mail
+			for _, t := range cfg.Translate {
+				if inboxtranslate.MailPassCandidate(true, it.open(), len(m.UIDs), it.BodyOf == it.Last,
+					it.Translations[t], it.Last, fingerprint, it.Title+"\n"+it.Preview, t) {
+					jobs = append(jobs, translateJob{id: it.ID, source: it.Source, target: t, account: m.AccountID, mailbox: m.Mailbox, last: it.Last, updatedAt: it.UpdatedAt, generation: m.Generation, uid: m.UIDs[len(m.UIDs)-1]})
+				}
+			}
+		}
+		b.mu.Unlock()
+		sort.Slice(jobs, func(i, j int) bool { return jobs[i].updatedAt.After(jobs[j].updatedAt) }) // newest first
+		for _, j := range jobs {
+			if ctx.Err() != nil {
+				return
+			}
+			if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+				return
+			}
+			if allowed, err := s.translateJobAllowed(ctx, j); err != nil {
+				s.logf("inbox: translate %s: chat visibility: %v", j.id, err)
+				return
+			} else if !allowed {
+				continue
+			}
+			t, err := s.inboxtranslate().MailFresh(ctx, assistantwire.InboxMailRef{AccountID: j.account, UID: j.uid, Mailbox: j.mailbox}, j.target, fingerprint)
+			if err != nil {
+				if paused, _ := modelPaused(err); paused {
+					return
+				}
+				s.logf("inbox: translate %s into %s: %v", j.id, j.target, err)
+				continue
+			}
+			if b.trHook != nil {
+				b.trHook()
+			}
+			if v, _ := s.settingsLastGood(ctx); !inboxTranslateEnabledOf(v) {
+				return
+			}
+			if allowed, err := s.translateJobAllowed(ctx, j); err != nil {
+				s.logf("inbox: translate %s: chat visibility: %v", j.id, err)
+				return
+			} else if !allowed {
+				continue
+			}
+			b.mu.Lock()
+			cur := b.items[j.id]
+			if !j.sameMailVersion(cur) || cur.VisibilityExcluded {
+				b.mu.Unlock()
+				continue
+			}
+			w := beginWrite(cur)
+			if cur.Translations == nil {
+				cur.Translations = map[string]*InboxTranslation{}
+			}
+			cur.Translations[j.target] = &InboxTranslation{Subject: t.Subject, Preview: clip(oneLine(t.Text), 200), Text: t.Text,
+				Clipped: t.Clipped, Of: j.last, ModelFingerprint: t.ModelFingerprint}
+			b.settle(w)
+			b.mu.Unlock()
+			// Undone (#4981), the item holds what its row does: the next pass makes this one again, from the cache.
+			s.saveWrites(ctx, []*inboxWrite{w}, "its translation")
+		}
+	}()
 }

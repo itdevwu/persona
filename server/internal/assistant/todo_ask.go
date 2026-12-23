@@ -288,16 +288,14 @@ func askRisk(a *acceptAsk, agents []TodoAgent) string {
 	return assistantwire.OwnerAskRiskSafe
 }
 
-// waitsForBriefing reports whether task id's decision is held for a briefing at the current Can wait SLA and when
-// that hold ends (zero when aging is disabled).
-func (s *Service) waitsForBriefing(id string) (bool, time.Time) {
-	a, ok := s.askCopy(id)
-	if !ok || !heldForBriefing(&a) {
-		return false, time.Time{}
-	}
+// briefingHolds is each decision held for a briefing at the current Can wait SLA and when the hold ends (zero when
+// aging is disabled), read once under s.accept.mu: take it before s.todos.mu, never under it (#39237).
+func (s *Service) briefingHolds() func(string) (bool, time.Time) {
 	cfg, _ := s.cachedSettingsRead()
-	h := cfg.todosV2CanWaitSLAHours()
-	return projection.CanWaitHeld(a.AskedAt, time.Now(), h, h == 0)
+	s.accept.mu.Lock()
+	defer s.accept.mu.Unlock()
+	return projection.BriefingHolds(s.loadAcceptLocked(context.Background()), s.accept.asks,
+		func(a *acceptAsk) (time.Time, bool) { return a.AskedAt, heldForBriefing(a) }, cfg.todosV2CanWaitSLAHours(), time.Now)
 }
 
 // askChanged: a to-do's ask came up, was taken or ended: the apps read the to-dos again ({"type":"todos"}) and the board

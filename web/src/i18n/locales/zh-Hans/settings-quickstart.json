@@ -4,6 +4,11 @@
   "retry": "重试",
   "read_only_badge": "只读",
   "read_only_notice": "当前访问权限仅支持查看。请在已配对的完整权限设备上修改起步设置。",
+  "advanced_title": "高级起步设置",
+  "advanced_hint": "查看能力就绪状态与场景预设",
+  "advanced_hint_matrix": "查看当前助手各项能力的就绪状态",
+  "advanced_hint_presets": "按使用习惯切换起步场景预设",
+  "list_separator": "、",
   "presets_title": "场景预设",
   "presets_hint": "按使用习惯选择一套起步配置。应用前可先预览全部差异，之后随时可以切换。",
   "presets_error": "暂时无法获取场景预设。",
@@ -19,6 +24,7 @@
   "preview_loading": "正在检查将要调整的设置…",
   "preview_error": "暂时无法预览该预设：{error}",
   "preview_changes_other": "将调整 {count} 项",
+  "preview_summary_other": "将调整 {count} 项设置（{items}），应用后可随时撤销。",
   "preview_no_changes": "已是当前配置",
   "preview_already_matches": "当前助手的设置已与这套预设完全一致。",
   "preview_unset": "未设置",
@@ -91,5 +97,6 @@
   "onboarding_step_skipped": "已跳过",
   "onboarding_step_next": "下一步",
   "onboarding_conflict": "引导进度已在其他设备更新，已为你同步到最新一步。",
+  "onboarding_load_error": "暂时无法加载分步上手引导。",
   "onboarding_error": "更新引导进度未成功：{error}"
 }

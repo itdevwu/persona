@@ -13,6 +13,7 @@ import (
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
+	"github.com/nwverse/persona/server/internal/rpc"
 	"github.com/nwverse/persona/server/internal/testkit"
 )
 
@@ -578,5 +579,66 @@ func TestTheSameWordsAnsweredQueuedAreTheFirstSendsNotALaterOnes(t *testing.T) {
 		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_same_words_%d", i)); got != want {
 			t.Fatalf("turn %d (the first \"Continue\"'s, the message's own, the second's) asked the owner: %v, want %v", i, got, want)
 		}
+	}
+}
+
+// The manager hears of the owner's app message twice, as session.user_spoke and then as assistant.send_params, and a
+// turn's end is listed between the two (#39247): the message goes in after the turn its words were heard of behind,
+// while a turn the runtime started on its own, which no list has shown yet, runs. The node queues it, and a
+// third-party message is queued behind it. The turn not seen yet takes the owner's place, and the owner's turn the
+// third-party message's mark, which it leaves to the next turn at its end: the message's own turn asks the owner, and
+// the one after it does not.
+func TestATurnEndsBetweenTheTwoNoticesOfASend(t *testing.T) {
+	const text = "Please also run the tests"
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	svc, hub, _, _ := relayService(t, relayAnswers{})
+	listedQueue(svc, hub, proto.StatusIdle)
+	listedQueue(svc, hub, proto.StatusWorking) // a turn is seen running
+	svc.UserSpokeMessage(ctx, assistant.SessionRef{MachineID: "server", SessionID: "main-sess"}, text, "app-1", true)
+	listedQueue(svc, hub, proto.StatusDone)   // it ends
+	sendOwnerText(t, ctx, svc, "app-1", text) // assistant.send_params, for the same message
+	report, _ := json.Marshal(assistantwire.QueuedInput("server", map[string]any{"session_id": "main-sess", "client_msg_id": "app-1", "text": text}))
+	svc.InputQueued(report) // the node queued it behind a turn no list has shown yet
+	sendQuote(t, ctx, svc, "quote-1")
+	for i, want := range []bool{true, true, true, false} { // the turn not seen yet, the owner's, the message's own, the next
+		if got := turnAsks(t, ctx, svc, hub, fmt.Sprintf("ix_two_notices_%d", i)); got != want {
+			t.Errorf("turn %d (the turn not seen yet, the owner's, the message's own, the next) asked the owner: %v, want %v", i, got, want)
+		}
+	}
+}
+
+// The owner's app message, a third-party message and a third-party outcome go out behind a turn no list has shown
+// yet. The node queues the first two and refuses the outcome, and both the hub's report that it queued the owner's
+// message and the refusal come late (#39247): the owner's turn took the third-party message's mark and ended it, and
+// that message's own turn took the outcome's. The report gives the outcome's mark back to the line, where it stands
+// for the mark of the message that runs. The refusal that comes then leaves it with the running turn: an outward write
+// in the rest of that turn asks the owner.
+func TestALateRefusalLeavesTheRunningTurnItsMark(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	clock := &testClock{now: time.Now().UTC()}
+	refusal := &rpc.Error{Code: "unknown_conversation_mode", Message: "refused before acceptance", Data: json.RawMessage(`{"delivered":"none"}`)}
+	svc, hub, r, database := relayService(t, relayAnswers{hold: true, fail: refusal, clock: clock.Now})
+	listedQueue(svc, hub, proto.StatusIdle)
+	sendOwnerText(t, ctx, svc, "app-1", "Please also run the tests")
+	sendQuote(t, ctx, svc, "quote-1")
+	deliverFeedOutcome(t, ctx, svc, hub, r)    // the outcome goes out, and the node holds its answer
+	listedQueue(svc, hub, proto.StatusWorking) // the turn ahead
+	listedQueue(svc, hub, proto.StatusDone)
+	listedQueue(svc, hub, proto.StatusWorking) // the owner's: it takes the third-party message's mark
+	listedQueue(svc, hub, proto.StatusDone)
+	listedQueue(svc, hub, proto.StatusWorking) // the third-party message's own: it takes the outcome's
+	report, _ := json.Marshal(assistantwire.QueuedInput("server", map[string]any{"session_id": "main-sess", "client_msg_id": "app-1", "text": "Please also run the tests"}))
+	svc.InputQueued(report) // the owner's message was queued ahead of both
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_late_refusal_before") {
+		t.Fatal("the third-party message's own turn wrote outward without the owner before the refusal came")
+	}
+	close(r.hold) // the node refuses the outcome
+	waitRelayRows(t, ctx, database, "the refusal in, the outcome kept for a later try", func(rows []relayRow) bool {
+		return len(rows) == 1 && rows[0].TriedAt.IsZero()
+	})
+	if !askOutward(t, ctx, svc, hub, "main-sess", "ix_late_refusal_after") {
+		t.Fatal("the refusal took the mark off the third-party message's own turn: it wrote outward without the owner")
 	}
 }

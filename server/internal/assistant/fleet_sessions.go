@@ -941,9 +941,10 @@ func todoWorkSource(todos map[string]*Todo, held func(string) (bool, time.Time))
 }
 
 func (s *Service) withTodoWorkSource(fn func(uint64, convworkapply.TodoSource)) {
+	held := s.briefingHolds()
 	s.todos.mu.RLock()
 	defer s.todos.mu.RUnlock()
-	fn(s.todos.gen.Load(), todoWorkSource(s.todos.todos, s.waitsForBriefing))
+	fn(s.todos.gen.Load(), todoWorkSource(s.todos.todos, held))
 }
 
 func (s *Service) buildTodoIndexSnapshotLocked() fleetinventory.TodoIndexSnapshot {

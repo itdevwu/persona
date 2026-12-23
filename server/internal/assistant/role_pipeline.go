@@ -767,6 +767,15 @@ func (h rolePipelineManagerHost) ResumePlan(ctx context.Context, todoID string, 
 func (h rolePipelineManagerHost) MarkReviewState(ctx context.Context, todoID string, p *assistantwire.RolePipeline, now time.Time) error {
 	t, ok := h.s.todoNow(todoID)
 	if !ok {
+		if err := h.s.ensureTodosLoaded(ctx); err != nil {
+			return err
+		}
+		t, ok = h.s.todoNow(todoID)
+	}
+	if !ok {
+		if h.s.todoDB() == nil {
+			return nil
+		}
 		return rolepipeline.ErrNotFound
 	}
 	return h.s.markRolePipelineReview(ctx, t, p, now)

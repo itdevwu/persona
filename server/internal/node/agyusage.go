@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"time"
 
@@ -43,6 +44,9 @@ type agyMetaEntry struct {
 	path    string
 	meta    agySessionMeta
 	dirs    agyMetaDirs
+
+	needsFull bool // The turn depends on the full export even if it was missing.
+	full      os.FileInfo
 }
 
 type (
@@ -247,7 +251,8 @@ func (n *Node) agyTranscriptMetaIn(dir, conversation string, now time.Time, rel 
 		n.forgetMissingAgyMeta(key, cached, os.ErrNotExist)
 		return agySessionMeta{}, false
 	}
-	if cached.reusable(files.Path(), files.File(), now) && files.Dirs().Matches(cached.dirs, fileChangeTime) && sameAgyExport(cached.notices, files.Notices()) && sameAgyExport(cached.steered, files.Steered()) && sameAgyExport(cached.retries, files.Retries()) {
+	if cached.reusable(files.Path(), files.File(), now) && !cached.needsFull && files.Dirs().Matches(cached.dirs, fileChangeTime) &&
+		sameAgyExport(cached.notices, files.Notices()) && sameAgyExport(cached.steered, files.Steered()) && sameAgyExport(cached.retries, files.Retries()) {
 		return cached.meta, true
 	}
 	return n.readAgyTranscriptMeta(dir, conversation, now, rel, key, cached, files)
@@ -291,6 +296,28 @@ func (n *Node) agyVerifiedSnapshot(snapKey, rel string) *agyParsed {
 	return nil
 }
 
+func (e *agyMetaEntry) fullUnchanged(root *os.Root, now time.Time) bool {
+	if !e.needsFull {
+		return true
+	}
+	info, _ := root.Lstat(agyFullTranscriptPath)
+	return sameAgyExport(info, e.full) && agyExportReusable(info, now)
+}
+
+func (n *Node) agyFullInputSteps(root *os.Root, key, conversation string, now time.Time, entry *agyMetaEntry) []agyStep {
+	entry.full, _ = root.Lstat(agyFullTranscriptPath)
+	if entry.full == nil || !entry.full.Mode().IsRegular() {
+		return nil
+	}
+	last := n.agyVerifiedSnapshot(key, agyFullTranscriptPath)
+	full, _, _, err := agytranscript.ReadExport(root, agyFullTranscriptPath, entry.full, conversation, last, *newAgyRevision(), now, false)
+	if err != nil {
+		entry.full = nil // Retry a failed read even if the file is unchanged.
+		return nil
+	}
+	return full.Fold().Steps()
+}
+
 func (n *Node) readAgyTranscriptMeta(dir, conversation string, now time.Time, rel, key string, cached *agyMetaEntry, files agyMetaFiles) (agySessionMeta, bool) {
 	root, err := agyBrain(dir, conversation)
 	if err != nil {
@@ -313,9 +340,11 @@ func (n *Node) readAgyTranscriptMeta(dir, conversation string, now time.Time, re
 		dirs = files.Dirs()
 	}
 	if cached.reusable(rel, info, now) && sameAgyExport(cached.notices, noticesFile) && sameAgyExport(cached.steered, steeredFile) &&
-		sameAgyExport(cached.retries, retriesFile) {
+		sameAgyExport(cached.retries, retriesFile) && cached.fullUnchanged(root, now) {
 		if dirs[0] != nil {
-			n.storeAgyMeta(key, &agyMetaEntry{file: info, notices: noticesFile, steered: steeredFile, retries: retriesFile, path: rel, meta: cached.meta, dirs: dirs})
+			updated := *cached
+			updated.dirs = dirs
+			n.storeAgyMeta(key, &updated)
 		}
 		return cached.meta, true
 	}
@@ -339,13 +368,28 @@ func (n *Node) readAgyTranscriptMeta(dir, conversation string, now time.Time, re
 	}
 	steps = withAgyPromptNotices(root, agyPrepareInputs(steps, agyinput.ReadSteered(root), agyinput.ReadRetries(root)))
 	usage := extractAgyUsage(steps)
-	usage.SetTurn(summarizeAgyTurn(steps))
+	entry := &agyMetaEntry{file: info, notices: noticesFile, steered: steeredFile, retries: retriesFile, path: rel, dirs: dirs}
+	turnSteps := steps
+	if rel != agyFullTranscriptPath {
+		if i := agytranscript.TruncatedTurnInput(steps); i >= 0 {
+			entry.needsFull = true
+			// The compact steps may belong to a shared pane snapshot.
+			turnSteps = slices.Clone(steps)
+			turnSteps[i].SetTruncatedFields([]string{"content"})
+			full := n.agyFullInputSteps(root, filepath.Join(dir, conversation), conversation, now, entry)
+			if !agytranscript.RestoreFullText(turnSteps[i:i+1], full, nil) {
+				turnSteps[i].SetContent("") // Never verify a digest of the preview.
+			}
+		}
+	}
+	usage.SetTurn(summarizeAgyTurn(turnSteps))
 	usage.SetModTime(info.ModTime().UTC())
 	usage.SetSize(info.Size())
 	subs := agysubagent.Extract(conversation, agySubagentSteps(steps), agysubagent.ExternalReader(root), now).Subagents()
 	meta := agySessionMeta{agyTranscriptUsage: usage, background: agyBackgroundAt(steps, conversation, dir, root, now), subagents: subs, completeRead: completeRead}
 	meta.ownStrings()
-	n.storeAgyMeta(key, &agyMetaEntry{file: info, notices: noticesFile, steered: steeredFile, retries: retriesFile, path: rel, meta: meta, dirs: dirs})
+	entry.meta = meta
+	n.storeAgyMeta(key, entry)
 	return meta, true
 }
 
