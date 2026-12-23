@@ -94,6 +94,8 @@ type sessionBridge struct {
 	// c5c2OwnerActions redeems OwnerActionRefs against the Manager's durable store. Nil in unit harnesses fails closed.
 	c5c2OwnerActions c5c2OwnerActions
 	c5c2RunBinding   func(extID string) (storageKey, generation string)
+	// c5c2ProcessGeneration names the current candidate process for room-data reads. Nil fails those reads closed.
+	c5c2ProcessGeneration func() uint64
 }
 
 // StartSessionBridge starts the session seam on path (empty: the manager's data

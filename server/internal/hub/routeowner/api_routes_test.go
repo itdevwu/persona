@@ -2,6 +2,7 @@ package routeowner
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -78,5 +79,40 @@ func TestAPIOwnerDoesNotLetWildcardTakeLiteralRecordingRoute(t *testing.T) {
 	})
 	if owner, api := APIOwner("", manager, reporters, lookup, "recordings", http.MethodPut, literal); owner != "" || api != nil {
 		t.Fatalf("exact literal declaration took the resident route: owner=%q api=%+v", owner, api)
+	}
+}
+
+func TestRecordingMixedVersionHubManagerRouteBoundaries(t *testing.T) {
+	const (
+		manager = assistantwire.AssistantID
+		method  = http.MethodPost
+		path    = "/api/v1/recordings/rec-1/just-me"
+		pattern = "POST /api/v1/recordings/{id}/just-me"
+	)
+	reporters := []string{manager}
+	lookup := func(id string) []extwire.APIPrefix {
+		if id != manager {
+			return nil
+		}
+		return []extwire.APIPrefix{{Prefix: "recordings", Routes: []string{"POST /{id}/just-me"}}}
+	}
+
+	// A new Hub with an old Manager that publishes no candidate routes keeps the native default path.
+	oldManager := func(string) []extwire.APIPrefix { return nil }
+	if owner, api := APIOwner("", manager, reporters, oldManager, "recordings", method, path); owner != "" || api != nil {
+		t.Fatalf("old Manager report selected owner=%q api=%+v, want native fallback", owner, api)
+	}
+	// A Manager that publishes the complete current report owns the matching route.
+	if owner, api := APIOwner("", manager, reporters, lookup, "recordings", method, path); owner != manager || api == nil {
+		t.Fatalf("new Manager report selected owner=%q api=%+v", owner, api)
+	}
+
+	// An old Hub whose own route table lacks the pattern cannot relay it even when a new Manager declares it.
+	oldHubRoutes := slices.DeleteFunc(slices.Clone(assistantwire.Routes), func(route string) bool { return route == pattern })
+	if extwire.MatchRoutePatterns(oldHubRoutes, method, path) {
+		t.Fatal("old Hub route table matched a route it does not contain")
+	}
+	if !extwire.MatchRoutePatterns(assistantwire.Routes, method, path) {
+		t.Fatal("current Hub route table does not contain the recording route")
 	}
 }

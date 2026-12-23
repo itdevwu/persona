@@ -112,6 +112,12 @@ func (b *sessionBridge) setC5c2OwnerActions(store c5c2OwnerActions, binding func
 	b.c5c2Mu.Unlock()
 }
 
+func (b *sessionBridge) setC5c2ProcessGeneration(current func() uint64) {
+	b.c5c2Mu.Lock()
+	b.c5c2ProcessGeneration = current
+	b.c5c2Mu.Unlock()
+}
+
 // ownerActionContext atomically consumes an owner-selected Agent grant and returns the context proof for the
 // Assistant backend. Unknown, expired, replayed or differently bound refs are the same fail-closed invalid result.
 func (b *sessionBridge) ownerActionContext(ctx context.Context, g *bridgeGrant, recordingID, machineID,
@@ -163,6 +169,16 @@ func (h *Manager) installSessionC5c2(session *sessionBridge, provider captureHos
 	}
 	session.setC5c2Backend(raw)
 	session.setC5c2OwnerActions(h.recordingOwnerActionStore(), h.c5c2RunBinding)
+	session.setC5c2ProcessGeneration(func() uint64 {
+		if h == nil || h.extensions == nil {
+			return 0
+		}
+		hp := h.extensions.get(recordingExtensionID)
+		if hp == nil || hp.proc == nil {
+			return 0
+		}
+		return hp.proc.Generation()
+	})
 	session.setC5c2ModelScope(func(extID, scope string) bool {
 		if h == nil || h.extensions == nil {
 			return false
@@ -187,6 +203,7 @@ func (b *sessionBridge) registerC5c2Routes(mux *http.ServeMux) {
 	} {
 		mux.HandleFunc(path, handle)
 	}
+	b.registerC5eRoomRoutes(mux)
 }
 
 // authorizeC5c2 requires a live grant issued to the approved recording consumer. Other extensions are rejected even

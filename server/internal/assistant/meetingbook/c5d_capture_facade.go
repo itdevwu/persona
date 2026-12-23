@@ -342,6 +342,37 @@ func (f *candidateCaptureFacade) RegisterDocReader(kind recordingwire.CaptureKin
 	}
 }
 
+// ReadCaptureDoc invokes the read-only document readers registered by capture integrations. The recording's own
+// capture kind goes first; the remaining kinds are sorted so fallback order is reproducible across restarts.
+func (f *candidateCaptureFacade) ReadCaptureDoc(ctx context.Context, preferred recordingwire.CaptureKind,
+	in recordingwire.CaptureDocRead) (recordingwire.CaptureDoc, bool, error) {
+	f.mu.Lock()
+	readers := make([]recordingwire.CaptureDocReader, 0, len(f.docs))
+	if fn := f.docs[preferred]; fn != nil {
+		readers = append(readers, fn)
+	}
+	kinds := make([]string, 0, len(f.docs))
+	for kind := range f.docs {
+		if kind != preferred {
+			kinds = append(kinds, string(kind))
+		}
+	}
+	sort.Strings(kinds)
+	for _, kind := range kinds {
+		if fn := f.docs[recordingwire.CaptureKind(kind)]; fn != nil {
+			readers = append(readers, fn)
+		}
+	}
+	f.mu.Unlock()
+	for _, fn := range readers {
+		doc, ok, err := fn(ctx, in)
+		if ok || err != nil {
+			return doc, ok, err
+		}
+	}
+	return recordingwire.CaptureDoc{}, false, nil
+}
+
 func (f *candidateCaptureFacade) RegisterWaitStopper(kind recordingwire.CaptureKind, fn recordingwire.CaptureWaitStopper) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

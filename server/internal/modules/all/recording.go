@@ -6,10 +6,12 @@ import (
 	recordingext "github.com/nwverse/persona/server/extensions/recording"
 	recordingkbport "github.com/nwverse/persona/server/extensions/recording/kbport"
 	recordingsessionport "github.com/nwverse/persona/server/extensions/recording/sessionport"
+	"github.com/nwverse/persona/server/internal/assistant/meetingbook"
 	"github.com/nwverse/persona/server/internal/builtinext"
 	"github.com/nwverse/persona/server/internal/kb/kbdocadapt"
 	"github.com/nwverse/persona/server/internal/meetingsession/meetingsessionapp"
 	"github.com/nwverse/persona/server/internal/modules/recording"
+	"github.com/nwverse/persona/server/internal/modules/recording/writers"
 	"github.com/nwverse/persona/server/internal/recordinghost"
 	"github.com/nwverse/persona/server/internal/recordingwire"
 )
@@ -28,6 +30,11 @@ var _ recordingkbport.Store = (*kbdocadapt.Adapter)(nil)
 var _ recordingkbport.Store = (recordingwire.KBDocStore)(nil)
 var _ recordingwire.KBDocStore = (*kbdocadapt.Adapter)(nil)
 
+// The candidate room tools read the same ranked earlier material, artifact book and recording metadata as the legacy
+// tools without making the legacy Layer the writer. Writers constructed here are request-local and read-only for
+// these three methods.
+var _ recordinghost.RoomMaterialReader = (*writers.Writers)(nil)
+
 // Compile-time binding of the resident meeting-session service's scalar adapter
 // to the recording extension's domain-neutral session port (Wave B3, S2,
 // PR-B3-6). The adapter lives in meetingsessionapp (the adapter layer cannot
@@ -43,6 +50,8 @@ func init() {
 		func(h recordinghost.Host, knobs *recordinghost.Knobs) recordinghost.Layer {
 			return recording.New(h, knobs)
 		})
+	meetingbook.SetRoomMaterialFactory(
+		func(core recordingwire.Core) recordinghost.RoomMaterialReader { return writers.New(core, nil) })
 
 	// Transitional registration for the standalone recording standard extension
 	// (Tracking #34719, Wave B; Wave C1b #36339 unifies its launch entry). Wave B

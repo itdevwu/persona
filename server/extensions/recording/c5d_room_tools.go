@@ -8,12 +8,20 @@ import (
 
 	"github.com/nwverse/persona/server/extensions/recording/docwriter"
 	"github.com/nwverse/persona/server/extensions/recording/livealgo"
+	"github.com/nwverse/persona/server/extensions/recording/sessionport"
 )
 
 type c5dRoomToolResult struct {
-	Text    string            `json:"text"`
-	Failed  bool              `json:"failed,omitempty"`
-	Sources []json.RawMessage `json:"sources,omitempty"`
+	Text    string          `json:"text"`
+	Failed  bool            `json:"failed,omitempty"`
+	Sources json.RawMessage `json:"sources,omitempty"`
+}
+
+// c5dRoomDataPort is the narrow host read surface for the three tools whose data and credentials remain host-side.
+type c5dRoomDataPort interface {
+	RoomEarlier(context.Context, string, json.RawMessage) (sessionport.RoomToolResult, error)
+	RoomArtifacts(context.Context, string, json.RawMessage) (sessionport.RoomToolResult, error)
+	RoomReadDoc(context.Context, string, json.RawMessage) (sessionport.RoomToolResult, error)
 }
 
 type c5dRoomMetaReader interface {
@@ -82,11 +90,39 @@ func (a *runtimeApp) runC5dRoomTool(ctx context.Context, id, name string, args j
 		return a.c5dTopicsSet(ctx, id, args)
 	case "meeting_highlights_set":
 		return a.c5dHighlightsSet(ctx, id, args)
+	case "meeting_earlier", "meeting_artifacts", "meeting_read_doc":
+		return a.c5dHostRoomTool(ctx, id, name, args)
 	default:
-		// meeting_earlier visibility-filtered material, durable artifact formatting and owner-fallback document reads
-		// need narrow host data ports; fail closed rather than reading another meeting or an unowned document here.
-		return c5dRoomFailure("this meeting tool is not available in the candidate yet")
+		return c5dRoomFailure("unknown tool " + name)
 	}
+}
+
+func (a *runtimeApp) c5dHostRoomTool(ctx context.Context, id, name string, args json.RawMessage) c5dRoomToolResult {
+	unavailable := "the meeting's material is not available now"
+	if a.roomData == nil {
+		return c5dRoomFailure(unavailable)
+	}
+	var (
+		out sessionport.RoomToolResult
+		err error
+	)
+	switch name {
+	case "meeting_earlier":
+		out, err = a.roomData.RoomEarlier(ctx, id, args)
+		unavailable = "earlier meetings are not available"
+	case "meeting_artifacts":
+		out, err = a.roomData.RoomArtifacts(ctx, id, args)
+		unavailable = "this meeting's shared artifacts are not available now"
+	case "meeting_read_doc":
+		out, err = a.roomData.RoomReadDoc(ctx, id, args)
+		unavailable = "could not read that document right now"
+	default:
+		return c5dRoomFailure("unknown tool " + name)
+	}
+	if err != nil {
+		return c5dRoomFailure(unavailable)
+	}
+	return c5dRoomToolResult{Text: out.Text, Failed: out.Failed, Sources: out.Sources}
 }
 
 func (a *runtimeApp) c5dStartedAt(ctx context.Context, id string) time.Time {

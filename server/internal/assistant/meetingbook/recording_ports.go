@@ -41,6 +41,9 @@ type Ports struct {
 	// roomTurns holds only the current processes' exact-turn read evidence and validated tool sources. It is never
 	// persisted: a Manager or bridge restart fails closed instead of guessing which room turn produced an answer.
 	roomTurns roomTurnEvidenceStore
+	// room supplies the host-only language, to-do state and cloud document reader used by the candidate room's read
+	// tools. It is attached by the Assistant root and never comes from the extension request.
+	room *roomHostPorts
 }
 
 // newRecordingPorts binds the bridge to the Assistant's existing lazy accessors.

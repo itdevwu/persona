@@ -59,6 +59,34 @@ func (r *RecordingRuntime) RoomToolCall(ctx context.Context, recording, name str
 	return proto.TextResult(text, failed), nil
 }
 
+// ReadCaptureDoc lets the host room-data port use the document readers registered on the selected candidate capture.
+// The caller has already authorized this recording and decided whether owner-token fallback is allowed.
+func (r *RecordingRuntime) ReadCaptureDoc(ctx context.Context, rec recordingwire.Recording, rawURL string,
+	allowOwner bool) (recordingwire.CaptureDoc, bool, error) {
+	if r == nil {
+		return recordingwire.CaptureDoc{}, false, ErrRecordingWriterUnavailable
+	}
+	r.mu.Lock()
+	capture := r.capture
+	r.mu.Unlock()
+	reader, ok := capture.(interface {
+		ReadCaptureDoc(context.Context, recordingwire.CaptureKind, recordingwire.CaptureDocRead) (recordingwire.CaptureDoc, bool, error)
+	})
+	if !ok {
+		return recordingwire.CaptureDoc{}, false, ErrRecordingWriterUnavailable
+	}
+	in := recordingwire.CaptureDocRead{URL: rawURL, RecordingID: rec.ID, AllowOwnerFallback: allowOwner}
+	preferred := recordingwire.CaptureKind("")
+	if rec.Conv != nil && rec.Conv.Capture != nil {
+		in.Owner = rec.Conv.Capture.Owner
+		preferred = rec.Conv.Capture.Kind
+	}
+	if preferred == "" && rec.Device == recordingwire.DeviceLark {
+		preferred = recordingwire.CaptureKindLark
+	}
+	return reader.ReadCaptureDoc(ctx, preferred, in)
+}
+
 // MeetingRoomToolNames is the closed seven-tool allowlist registered for a candidate room.
 func MeetingRoomToolNames() []string {
 	return []string{"meeting_lines", "meeting_earlier", "meeting_photo_note", "meeting_topics_set",

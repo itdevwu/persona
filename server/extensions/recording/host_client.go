@@ -40,6 +40,7 @@ type runtimeApp struct {
 	kb             *kbport.Client
 	store          kbport.Store
 	sessions       *sessionport.Client
+	roomData       c5dRoomDataPort
 	audio          *audioport.Client
 	transcribe     *transcribeport.Client
 	docs           recordingDocs
@@ -144,7 +145,7 @@ func newRuntimeApp(hub *ext.Hub, token string) (*runtimeApp, error) {
 	store := &recordingKBStore{Client: kb}
 	docs := docwriter.New(store)
 	app := &runtimeApp{
-		kb: kb, store: store, sessions: sessions, audio: audio, transcribe: transcribe,
+		kb: kb, store: store, sessions: sessions, roomData: sessions, audio: audio, transcribe: transcribe,
 		docs: docs, hub: hub, zone: time.UTC,
 		apiBroadcast: func(ctx context.Context, event string, payload any) error {
 			return hub.APIBroadcast(ctx, event, payload)

@@ -178,7 +178,7 @@ func (s *Service) recordingPorts() *meetingbook.Ports {
 		Models: s.models, JustMeMarkE: mark,
 		EnsureTodo: lifecycle.RecordingSourceTodoEnsurer(func() lifecycle.SettingsReader { return s.store() }), PublishTodo: s.publishSourceTodo,
 		ReadTurn: s.readTurn, RoomOf: host.RoomOf, GuestOf: host.GuestOf, RoomHost: host,
-	}, ports))
+	}, ports)).WithRoomHost(s.lang, s.actionTodo, s.RecordingRuntime().ReadCaptureDoc)
 }
 
 func (s *Service) RecordingBridge() any { return s.recordingPorts() }
