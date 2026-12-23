@@ -69,3 +69,57 @@ func TestOrdinaryQuotaDefersWithoutLocalRetryOrCatalogSwitch(t *testing.T) {
 		}
 	}
 }
+
+func TestClassifyFailureSafeguardsRefusalStopsImmediately(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	refusals := []string{
+		"API Error: Opus 5.5's safeguards flagged this message",
+		"API Error: 500 The model's safeguards flagged this request",
+		"API Error: 429 safeguards flagged this message",
+		"API Error: Opus 5.5 can't help with this. Start a new session to continue.",
+		"API Error: safety classifier refused the request",
+		"API Error: content_filter blocked output",
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		for _, strict := range []bool{false, true} {
+			for _, switched := range []bool{false, true} {
+				for _, text := range refusals {
+					v := ClassifyFailure(true, strict, false, switched, false, false, agent,
+						text, "primary-model", now.Add(-time.Minute), now, AnsweredRecently,
+						[]string{proto.TurnErrorTransient, ModelServiceFailure})
+					if !v.Stop() || v.Ordinary() || v.DeferScheduler() || v.ToolSearch() || v.Unavailable() {
+						t.Fatalf("agent=%s strict=%v switched=%v text=%q: got %+v, want stop-only", agent, strict, switched, text, v)
+					}
+				}
+			}
+		}
+	}
+
+	// Non-refusal recovery classes stay unchanged.
+	if v := ClassifyFailure(true, false, false, false, false, false, "claude",
+		"API Error: 503 Service Unavailable", "", time.Time{}, now, AnsweredRecently, nil); !v.DeferScheduler() {
+		t.Fatalf("503 non-strict: got %+v, want DeferScheduler", v)
+	}
+	if v := ClassifyFailure(true, true, false, false, false, false, "claude",
+		"API Error: 503 Service Unavailable", "", time.Time{}, now, AnsweredRecently, nil); !v.Ordinary() || v.DeferScheduler() {
+		t.Fatalf("503 strict: got %+v, want Ordinary", v)
+	}
+	if v := ClassifyFailure(true, false, false, false, false, false, "claude",
+		"API Error: 429 Too many requests", "", time.Time{}, now, AnsweredRecently, nil); !v.DeferScheduler() {
+		t.Fatalf("429 non-strict: got %+v, want DeferScheduler", v)
+	}
+	if v := ClassifyFailure(true, true, false, false, false, false, "claude",
+		"API Error: 429 Too many requests", "", time.Time{}, now, AnsweredRecently, nil); !v.Ordinary() || v.DeferScheduler() {
+		t.Fatalf("429 strict: got %+v, want Ordinary", v)
+	}
+	if v := ClassifyFailure(true, false, false, true, false, false, "claude",
+		"There's an issue with the selected model (x). It may not exist or you may not have access to it.",
+		"", time.Time{}, now, AnsweredRecently, []string{proto.TurnErrorUser, RecordKind}); !v.Unavailable() || !v.Ordinary() {
+		t.Fatalf("switched unavailable model: got %+v, want Unavailable+Ordinary", v)
+	}
+	if v := ClassifyFailure(true, false, false, false, false, false, "claude",
+		"API Error: 400 ToolSearch is not supported on this endpoint (defer_loading:true, tool_search_*, tool_reference)",
+		"", time.Time{}, now, AnsweredRecently, nil); !v.ToolSearch() || v.Ordinary() {
+		t.Fatalf("tool search refused: got %+v, want ToolSearch", v)
+	}
+}

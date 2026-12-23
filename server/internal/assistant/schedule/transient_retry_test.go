@@ -69,6 +69,8 @@ func TestClassifyTransientErrorText(t *testing.T) {
 		{"permanent 422", "API Error: 422 unprocessable entity", ""},
 		{"permanent 501", "HTTP 501 Not Implemented", ""},
 		{"permanent safeguards wrapping 500", "API Error: 500 The model's safeguards flagged this request", ""},
+		{"permanent frontier refusal wrapping 500", "API Error: 500 Opus can't help with this. Start a new session to continue.", ""},
+		{"permanent safety classifier wrapping 503", "API Error: 503 safety classifier refused the request", ""},
 		{"permanent context length", "prompt is too long: context_length_exceeded", ""},
 		{"permanent user abort", "request was aborted by user", ""},
 		{"non-status digits 4010", "process 4010 exited cleanly", ""},

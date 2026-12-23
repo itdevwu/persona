@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nwverse/persona/server/internal/apierr"
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistant/scheduledrun"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/devicewire"
@@ -313,7 +314,7 @@ func isTransientTurnFailure(sess proto.Session, sessionCode, textCode, text stri
 		return false
 	}
 	code := cmp.Or(sessionCode, textCode)
-	if isPermanentTurnCode(code) {
+	if isPermanentTurnCode(code) || safetyrefusal.BlocksAutoRetry(sess, code) || safetyrefusal.Text(text) {
 		return false
 	}
 	if cls := ClassifyTransientErrorText(text); cls != "" {
@@ -342,7 +343,7 @@ func isNonRetryableTurnFailure(sess proto.Session, sessionCode, textCode, text s
 		return true
 	}
 	code := cmp.Or(sessionCode, textCode)
-	if isPermanentTurnCode(code) || code == proto.TurnErrorAuthFailed {
+	if isPermanentTurnCode(code) || code == proto.TurnErrorAuthFailed || safetyrefusal.BlocksAutoRetry(sess, code) {
 		return true
 	}
 	return proto.UnrecoverableTurnErrorCode(text) != "" ||

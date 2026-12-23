@@ -105,3 +105,41 @@ func TestCodexWindows(t *testing.T) {
 		t.Fatal("a Codex without the subcommand gave windows")
 	}
 }
+
+// Reproduces the managed gateway launcher catalog where every tier alias resolves to the same 1M model while
+// message_start reports the bare id without [1m]: NextModel must skip all same-model aliases and pick only a
+// genuinely distinct model (or stop if none exists).
+func TestNextModelSkipsEntriesResolvingToSameGatewayModel(t *testing.T) {
+	raw := proto.LauncherModels{Agent: "claude", Models: []proto.AgentModel{
+		{ID: "default", Default: true, Resolved: "claude-opus-5-5[1m]"},
+		{ID: "opus", Resolved: "claude-opus-5-5[1m]"},
+		{ID: "opus[1m]", Resolved: "claude-opus-5-5[1m]"},
+		{ID: "sonnet", Resolved: "claude-opus-5-5[1m]"},
+		{ID: "sonnet[1m]", Resolved: "claude-opus-5-5[1m]"},
+		{ID: "haiku", Resolved: "claude-opus-5-5[1m]"},
+		{ID: "opusplan"}, // empty Resolved, mapped by gateway claudeModelArg
+		{ID: "claude-sonnet-5", Resolved: "claude-sonnet-5"},
+	}}
+	list := ResolveListModels(raw, func(id string) string {
+		if IsTierAlias(id) {
+			return "claude-opus-5-5[1m]"
+		}
+		return id
+	})
+	// message_start recorded bare replyModel without [1m].
+	used := map[string]bool{"claude-opus-5-5": true}
+	got, ok := NextModel(list, "claude-opus-5-5", used, Fit{})
+	if !ok || got != "claude-sonnet-5" {
+		t.Fatalf("NextModel = %q %v, want claude-sonnet-5 (skipping all same-model tier aliases)", got, ok)
+	}
+	MarkUsed(used, list, got)
+	if again, ok := NextModel(list, got, used, Fit{}); ok {
+		t.Fatalf("expected catalog exhaustion after distinct fallback, got %q", again)
+	}
+
+	// Catalog with only aliases pointing to the same gateway model: exhausted at once.
+	sameOnly := proto.LauncherModels{Agent: "claude", Models: list.Models[:len(list.Models)-1]}
+	if got, ok := NextModel(sameOnly, "claude-opus-5-5", map[string]bool{"claude-opus-5-5": true}, Fit{}); ok {
+		t.Fatalf("same-model gateway catalog selected %q, want none", got)
+	}
+}

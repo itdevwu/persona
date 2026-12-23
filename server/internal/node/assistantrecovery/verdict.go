@@ -57,6 +57,9 @@ func ClassifyFailure(failed, strict, executionProtected, switched, toolSearchFor
 	if failed && slices.Contains(kinds, proto.TurnErrorUsageLimit) {
 		return Verdict{stop: true}
 	}
+	if failed && SafeguardsRefusal(result) {
+		return Verdict{stop: true}
+	}
 	if failed && !strict && (assistantwire.GatewayQuotaText(result) || modelretry.RateLimited(result)) {
 		return Verdict{deferScheduler: true}
 	}

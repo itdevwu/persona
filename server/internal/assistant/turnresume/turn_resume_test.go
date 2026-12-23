@@ -611,3 +611,34 @@ func TestRecordManagerCallSystemTurnsAndExclusions(t *testing.T) {
 		t.Fatalf("expected hydrated scheduled turn continuation, got %d sends", len(host.sentMethods))
 	}
 }
+
+func TestTurnResumeDoesNotContinueSafeguardsRefusal(t *testing.T) {
+	conv := &db.LogicalConversation{
+		MachineID: "m1",
+		SessionID: "claude-main",
+		Epoch:     1,
+		Segments: []logwire.Segment{{
+			ID: "seg-1", MachineID: "m1", SessionID: "claude-main",
+			State: "active", Engine: "claude", Launcher: "claude",
+		}},
+	}
+	store := newFakeTurnStore(conv)
+	host := &fakeTurnHost{
+		store:     store,
+		execution: proto.AssistantExecution{State: proto.ExecutionStopped},
+	}
+	comp := New(host)
+	ownerText := "please continue"
+	comp.RecordOwner(context.Background(), "m1", "claude-main", "msg-refused", ownerText, nil)
+	host.items = []proto.Item{
+		{ID: "u1#0", Seq: 10, Role: "user", Kind: proto.KindText, ClientMsgID: "msg-refused", Text: ownerText},
+		{ID: "a1#0", Seq: 11, Role: "assistant", Kind: proto.KindText, IsError: true, Text: "API Error: Opus 5.5's safeguards flagged this message"},
+	}
+	comp.RecoverOne(context.Background(), *store.rows["msg-refused"])
+	if len(host.sentMethods) != 0 {
+		t.Fatalf("turnresume sent continuation after safeguards refusal: %v", host.sentMethods)
+	}
+	if got := store.rows["msg-refused"].State; got != db.TurnNeedsManual {
+		t.Fatalf("refused turn finished as %q, want %q", got, db.TurnNeedsManual)
+	}
+}

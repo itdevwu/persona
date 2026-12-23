@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/modelretry"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -112,7 +113,7 @@ func ContainsAnyFold(text string, markers []string) bool {
 
 // HasPermanentTransientMarker reports whether text carries a permanent HTTP status code or failure marker.
 func HasPermanentTransientMarker(text string) bool {
-	return hasBoundedHTTPStatus(text, transientPermanentStatusCodes) || ContainsAnyFold(text, transientPermanentMarkers)
+	return safetyrefusal.Text(text) || hasBoundedHTTPStatus(text, transientPermanentStatusCodes) || ContainsAnyFold(text, transientPermanentMarkers)
 }
 
 // ClassifyTransientErrorText classifies an error string into a transient retry class ("401", "429", "5xx", "network")
@@ -122,7 +123,8 @@ func ClassifyTransientErrorText(text string) string {
 	if t == "" {
 		return ""
 	}
-	if proto.UnrecoverableTurnErrorCode(t) != "" ||
+	if safetyrefusal.Text(t) ||
+		proto.UnrecoverableTurnErrorCode(t) != "" ||
 		assistantwire.InlineMediaBudgetErrorText(t) ||
 		assistantwire.ImageLimitErrorText(t) ||
 		assistantwire.ContextTooLongErrorText(t) ||

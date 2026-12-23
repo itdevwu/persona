@@ -441,9 +441,9 @@ while IFS= read -r line; do
         count=$(cat "$CLI_FAKE_DIR/primary-calls" 2>/dev/null || echo 0)
         count=$((count+1))
         echo "$count" > "$CLI_FAKE_DIR/primary-calls"
-        if [ "$count" -eq 1 ]; then
+        if [ "$count" -le 2 ]; then
           echo '{"type":"stream_event","event":{"type":"message_start","message":{"model":"primary-model","usage":{"input_tokens":5}}},"parent_tool_use_id":null}'
-          echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"API Error: safeguards flagged this message"}'
+          echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"There is an issue with the selected model (primary-model). It may not exist or you may not have access to it."}'
         else
           echo '{"type":"stream_event","event":{"type":"message_start","message":{"model":"primary-model","usage":{"input_tokens":5}}},"parent_tool_use_id":null}'
           echo '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"recovered ok"}},"parent_tool_use_id":null}'

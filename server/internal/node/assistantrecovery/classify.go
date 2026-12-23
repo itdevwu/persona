@@ -32,23 +32,32 @@ var (
 // they stop on a frontier model's refusal and tell the user to start a new session, the refused prompt being stuck in
 // the resumed context.
 func SafeguardsRefusal(result string) bool {
-	t := strings.ToLower(result)
+	t := strings.ToLower(strings.TrimSpace(result))
+	if t == "" {
+		return false
+	}
 	return strings.Contains(t, "safeguards flagged") ||
-		strings.Contains(t, "can't help with this") && strings.Contains(t, "start a new session to continue")
+		(strings.Contains(t, "can't help with this") && strings.Contains(t, "start a new session to continue")) ||
+		strings.Contains(t, "safety classifier refused") ||
+		strings.Contains(t, "safety_classifier") ||
+		strings.Contains(t, "safety refusal") ||
+		strings.Contains(t, "content_filter") ||
+		strings.Contains(t, `"stop_reason":"refusal"`) ||
+		strings.Contains(t, `"stop_reason": "refusal"`)
 }
 
-// RecoverableError is deliberately narrower than the Agents' transient-continuation rule. Only the failure classes in
-// #3204 replay a request: an upstream safeguards refusal, throttling, or a 5xx. In particular, the hub's own 400s,
-// authentication, model routing, usage limits and over-context requests remain the user's to fix. limitWords: the
-// words may tell a usage limit, as they must when no record classified the failure. With a record, a gateway's
-// "upstream account quota usage limit has been reached" 429 is an ordinary throttle another model gets past (#3788).
+// RecoverableError is deliberately narrower than the Agents' transient-continuation rule. Only throttling and 5xx
+// replay a request. Safeguards refusals, the hub's own 400s, authentication, model routing, usage limits and
+// over-context requests remain the user's to act on. limitWords: the words may tell a usage limit, as they must when
+// no record classified the failure. With a record, a gateway's "upstream account quota usage limit has been reached"
+// 429 is an ordinary throttle another model gets past (#3788).
 func RecoverableError(failed bool, result string, limitWords bool) bool {
 	if !failed {
 		return false
 	}
 	t := strings.ToLower(strings.TrimSpace(result))
 	if SafeguardsRefusal(t) {
-		return true // the provider's transient refusal may itself be an HTTP 400 (#3204)
+		return false // a declined turn must never be replayed automatically on the same model or another
 	}
 	if limitWords && (strings.Contains(t, "usage limit") || strings.Contains(t, "usage_limit") || strings.Contains(t, "account_quota_exhausted")) {
 		return false // no record to say otherwise: a subscription reset is not an ordinary 429 retry
@@ -88,20 +97,16 @@ func ModelRouteUnavailable(result string) bool {
 
 // Recoverable reports whether a failed turn is replayed, from its words and the kinds the agent's record gives
 // (kinds[0] is the session's TurnErrorKind). The structured kind wins over the words (#3495): a usage limit has its own
-// continuation that an immediate retry cannot spend back, and authentication, a model route or a bad request are the
-// user's. Only a safeguards refusal, which may itself come as a bad request, is replayed whatever the kind.
+// continuation that an immediate retry cannot spend back, and authentication, a model route, a bad request, or a
+// safeguards refusal are the user's to act on.
 func Recoverable(failed bool, result string, kinds []string) bool {
-	if !failed {
+	if !failed || SafeguardsRefusal(result) {
 		return false
 	}
 	if len(kinds) > 0 {
 		switch kinds[0] {
-		case proto.TurnErrorUsageLimit:
+		case proto.TurnErrorUsageLimit, proto.TurnErrorUser:
 			return false
-		case proto.TurnErrorUser:
-			if !SafeguardsRefusal(result) {
-				return false
-			}
 		}
 	}
 	return RecoverableError(failed, result, !slices.Contains(kinds, RecordKind)) ||

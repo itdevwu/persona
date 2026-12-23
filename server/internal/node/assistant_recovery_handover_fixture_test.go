@@ -74,6 +74,8 @@ func TestAssistantCarriedFailureWithoutFallbackEndsTurn(t *testing.T) {
 			p := keptProc(t, a, id, "claude")
 			stubHandoverRecovery(t, a, b)
 			p.launcher, p.model, p.busy = "claude", modelExecution{Model: "primary-model"}, true
+			p.replyModel, p.repliedAt = "primary-model", time.Now()
+			a.recoveryReg().Replace(map[string]*assistantTurnRecovery{id: {retried: map[string]bool{"primary-model": true}, used: map[string]bool{"primary-model": true}, proc: p}})
 			assistantRecoveryModels = func(context.Context, *Node, string) (proto.LauncherModels, error) {
 				if name == "catalog unavailable" {
 					return proto.LauncherModels{}, errors.New("synthetic catalog unavailable")
@@ -85,7 +87,7 @@ func TestAssistantCarriedFailureWithoutFallbackEndsTurn(t *testing.T) {
 				return nil
 			}
 			a.handOverAssistants()
-			if !a.recoverAssistantResult(p, true, "API Error: safeguards flagged") {
+			if !a.recoverAssistantResult(p, true, "There is an issue with the selected model (primary-model). It may not exist or you may not have access to it.") {
 				t.Fatal("the first failure in the handover gap was not carried")
 			}
 			if adopted := k.adopt(b); len(adopted) != 1 || adopted[0] != p {
@@ -118,6 +120,7 @@ func TestAssistantRecoveryCrossGenerationRace(t *testing.T) {
 	id := "11111111-2222-3333-4444-555555555555"
 	p := keptProc(t, a, id, "claude")
 	p.launcher, p.model, p.busy = "claude", modelExecution{Model: "primary-model"}, true
+	failure := recoveryChoiceFailure(p)
 	release := make(chan struct{})
 	stubHandoverRecovery(t, a, b)
 	assistantRecoverySend = func(context.Context, *Node, *assistantProc, string, string, modelExecution) error {
@@ -132,7 +135,7 @@ func TestAssistantRecoveryCrossGenerationRace(t *testing.T) {
 			go func() { defer wg.Done(); fn() }()
 		}
 	}
-	burst(12, func() { _ = a.recoverAssistantResult(p, true, "API Error: safeguards flagged") })
+	burst(12, func() { _ = a.recoverAssistantResult(p, true, failure) })
 	burst(1, func() { _ = k.adopt(b) })
 	burst(8, func() {
 		for range 200 {
@@ -171,7 +174,7 @@ func TestAssistantRecoveryForwardsGapFailureAfterAdoptionOwnerChange(t *testing.
 	a.handOverAssistants()
 	assistantRecoveryGapGate = func() { _ = k.adopt(b) }
 	t.Cleanup(func() { assistantRecoveryGapGate = nil })
-	_ = a.recoverAssistantResult(p, true, "API Error: safeguards flagged")
+	_ = a.recoverAssistantResult(p, true, recoveryChoiceFailure(p))
 	select {
 	case got := <-owner:
 		if got != b {

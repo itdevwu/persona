@@ -10,6 +10,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/nwverse/persona/server/internal/assistant/safetyrefusal"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
@@ -271,6 +272,10 @@ func (c *Component) RecoverOne(ctx context.Context, t db.TurnExecution) {
 		c.manual(ctx, t, "missing checkpoint identity", notifyChannel)
 		return
 	}
+	if turnEndedInSafetyRefusal(pageItems, boundary.OwnerSeq()) {
+		c.manual(ctx, t, "turn ended with model safety refusal", false)
+		return
+	}
 	publicLastItemID := active.ItemID(boundary.LastItemID())
 	ref := fmt.Sprintf("%s#%d", publicLastItemID, boundary.LastSeq())
 	changed, err := ledger.MarkTurnCheckpoint(ctx, t, int64(boundary.LastSeq()), ref, db.TurnRecoverable, "")
@@ -432,6 +437,18 @@ func (c *Component) manual(ctx context.Context, t db.TurnExecution, reason strin
 	if notify {
 		c.notifyInterruptedChannel(ctx, t)
 	}
+}
+
+func turnEndedInSafetyRefusal(items []proto.Item, ownerSeq int) bool {
+	for _, it := range items {
+		if it.Seq <= ownerSeq {
+			continue
+		}
+		if it.ModelRefusal != nil || ((it.IsError || it.Kind == proto.KindNotice) && safetyrefusal.Text(it.Text)) {
+			return true
+		}
+	}
+	return false
 }
 
 func randomTurnToken() string {

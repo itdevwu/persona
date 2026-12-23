@@ -73,12 +73,47 @@ func PreferWindow(windows map[string]int, recorded int, candidates ...string) in
 	return recorded
 }
 
+// ResolveListModels returns a copy of list whose tier-alias or unresolved entries carry their launcher-resolved
+// concrete model id, so fallback selection skips multiple entries that route to the same underlying gateway model.
+func ResolveListModels(list proto.LauncherModels, resolve func(string) string) proto.LauncherModels {
+	if resolve == nil || len(list.Models) == 0 {
+		return list
+	}
+	models := slices.Clone(list.Models)
+	for i, m := range models {
+		if m.ID == "" || m.ID == "default" {
+			continue
+		}
+		if m.Resolved == "" || IsTierAlias(m.ID) {
+			if r := resolve(m.ID); r != "" && !IsTierAlias(r) && r != m.ID {
+				models[i].Resolved = r
+			}
+		}
+	}
+	list.Models = models
+	return list
+}
+
+// MarkUsed records id (and any concrete model id list resolves it to) in used so another alias for the same
+// underlying model is not selected again in this chain.
+func MarkUsed(used map[string]bool, list proto.LauncherModels, id string) {
+	if used == nil || id == "" {
+		return
+	}
+	used[id] = true
+	for _, m := range list.Models {
+		if m.ID == id && m.Resolved != "" {
+			used[m.Resolved] = true
+		}
+	}
+}
+
 // NextModel is the next concrete entry in the launcher's own ordered list: the entries after current, then those
 // before it (#10277). "default" is a placeholder, not a fallback. A configured model ID can match an alias's
-// resolved model; custom entries absent from the list start at its first concrete entry. Where fit knows the windows
-// (a Codex launcher's catalog), an entry whose window cannot hold the conversation is skipped, and those whose window
-// is at least the asked-for model's come first; with none known the order is the list's. Nothing here invents an order
-// for the named Agent presets in ModelProfile.Tiers.
+// resolved model (with or without a "[1m]" window suffix); custom entries absent from the list start at its first
+// concrete entry. Where fit knows the windows (a Codex launcher's catalog), an entry whose window cannot hold the
+// conversation is skipped, and those whose window is at least the asked-for model's come first; with none known the
+// order is the list's. Nothing here invents an order for the named Agent presets in ModelProfile.Tiers.
 func NextModel(list proto.LauncherModels, current string, used map[string]bool, fit Fit) (string, bool) {
 	if list.Locked != "" {
 		return "", false
@@ -96,10 +131,37 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 			}
 		}
 	}
+	declaredCurrent := DeclaredModelID(current)
+	declaredUsed := make(map[string]bool, len(used)+2)
+	if declaredCurrent != "" {
+		declaredUsed[declaredCurrent] = true
+	}
+	for k, ok := range used {
+		if ok {
+			if d := DeclaredModelID(k); d != "" {
+				declaredUsed[d] = true
+			}
+		}
+	}
 	for i, m := range list.Models {
 		if current != "" && (m.ID == current || m.Resolved == current) {
 			at = i
 			break
+		}
+	}
+	if at < 0 && declaredCurrent != "" {
+		for i, m := range list.Models {
+			if DeclaredModelID(m.ID) == declaredCurrent || (m.Resolved != "" && DeclaredModelID(m.Resolved) == declaredCurrent) {
+				at = i
+				break
+			}
+		}
+	}
+	if at >= 0 {
+		if m := list.Models[at]; m.Resolved != "" {
+			if d := DeclaredModelID(m.Resolved); d != "" {
+				declaredUsed[d] = true
+			}
 		}
 	}
 	order := make([]int, 0, len(list.Models))
@@ -112,8 +174,12 @@ func NextModel(list proto.LauncherModels, current string, used map[string]bool, 
 	next := ""
 	for _, i := range order {
 		m := list.Models[i]
+		idDeclared := DeclaredModelID(m.ID)
+		resDeclared := DeclaredModelID(m.Resolved)
 		if m.Default || m.ID == "" || m.ID == "default" || !proto.ValidModelID(m.ID) || m.ID == current ||
-			(m.Resolved != "" && (m.Resolved == current || used[m.Resolved])) || used[m.ID] || !fit.Holds(m) {
+			used[m.ID] || (idDeclared != "" && declaredUsed[idDeclared]) ||
+			(m.Resolved != "" && (m.Resolved == current || used[m.Resolved] || (resDeclared != "" && declaredUsed[resDeclared]))) ||
+			!fit.Holds(m) {
 			continue
 		}
 		if fit.Preferred(m) {
