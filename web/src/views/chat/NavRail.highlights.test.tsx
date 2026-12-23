@@ -5,6 +5,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NavRailTick } from "../../lib/nav-rail";
+import type { UserInputPosition } from "../../lib/user-input-index";
+import { NAV_RAIL_METRICS as M } from "../../ui/nav-rail-metrics";
 import { t } from "../../i18n";
 
 const finePointer = vi.hoisted(() => {
@@ -323,5 +325,177 @@ describe("NavRail timeline highlights", () => {
     ]) {
       expect(css, selector).toContain(selector);
     }
+  });
+});
+
+describe("NavRail merged stretch card", () => {
+  type Read = { excerpt?: UserInputPosition; loading: boolean; failed?: boolean; settled?: boolean };
+  const compact: NavRailTick[] = Array.from({ length: 180 }, (_, i) => ({ id: `seg:${i + 1}`, seq: i * 2 + 1, ordinal: i + 1, preview: "", loadPreview: true }));
+  const reads = new Map<number, Read>();
+  const previewAt = (at: number): Read => reads.get(at) ?? { loading: true, failed: false, settled: false };
+  let sc: HTMLDivElement;
+  const show = (props: Partial<Parameters<typeof NavRail>[0]> = {}) => {
+    act(() => root.render(<NavRail ticks={compact} total={180} scroller={sc} onJump={() => {}} previewAt={previewAt} reset="stretch" highlights {...props} />));
+    act(() => vi.advanceTimersByTime(50));
+  };
+  const buckets = () => [...host.querySelectorAll<HTMLButtonElement>("button[data-bucket]")];
+  const hover = (el: Element) => act(() => el.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: document.body })));
+  const rows = () => [...host.querySelectorAll<HTMLButtonElement>("[data-nav-bucket-row]")];
+
+  beforeEach(() => {
+    reads.clear();
+    sc = scrollerWith(1000, 480);
+    vi.useFakeTimers();
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it("lists the first turn, the dot's own and the last, and reads them once the pointer rests", () => {
+    const onPreviews = vi.fn();
+    const onJump = vi.fn();
+    show({ onPreviews, onJump });
+    expect(buckets().length).toBeGreaterThan(2);
+    hover(buckets()[10]);
+    act(() => vi.advanceTimersByTime(100));
+    hover(buckets()[12]);
+    act(() => vi.advanceTimersByTime(M.bucketRestMs - 1));
+    expect(onPreviews).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(onPreviews).toHaveBeenCalledTimes(1);
+    const [start, mid, end] = onPreviews.mock.calls[0][0] as number[];
+    expect(start).toBeLessThan(mid);
+    expect(mid).toBeLessThan(end);
+
+    const card = host.querySelector<HTMLElement>("[data-nav-bucket-preview]")!;
+    expect(card.querySelector("[data-nav-preview-title]")!.textContent).toBe(t("chat-navrail.bucket_range", { start: start + 1, end: end + 1, count: end - start + 1 }));
+    expect(rows().map((row) => row.textContent)).toEqual([String(start + 1), String(mid + 1), String(end + 1)]);
+    expect(card.querySelectorAll("[data-nav-bucket-skeleton]")).toHaveLength(3);
+    expect(card.querySelector('[role="status"]')!.textContent).toBe(t("chat-navrail.loading_preview"));
+    expect(rows().some((row) => row.textContent?.includes("…"))).toBe(false);
+
+    // The row the dot itself opens starts selected, like a menu's default item; the pointer moves the selection.
+    expect(rows()[1].dataset.selected).toBe("true");
+    expect(rows()[1].getAttribute("aria-description")).toBe(t("chat-navrail.bucket_dot_opens"));
+    expect(rows()[0].getAttribute("aria-description")).toBeNull();
+    hover(rows()[0]);
+    expect(rows()[0].dataset.selected).toBe("true");
+    expect(rows()[1].dataset.selected).toBeUndefined();
+    act(() => rows()[2].click());
+    expect(onJump).toHaveBeenCalledWith(`seg:${end + 1}`);
+  });
+
+  it("waits while the transcript or its history loads", () => {
+    const onPreviews = vi.fn();
+    show({ onPreviews, previewsWait: true });
+    hover(buckets()[12]);
+    act(() => vi.advanceTimersByTime(M.bucketRestMs * 3));
+    expect(onPreviews).not.toHaveBeenCalled();
+    show({ onPreviews, previewsWait: false });
+    act(() => vi.advanceTimersByTime(M.bucketRestMs));
+    expect(onPreviews).toHaveBeenCalledTimes(1);
+  });
+
+  it("shows words, attachments, no text and a failed read with a retry", () => {
+    const onPreviews = vi.fn();
+    show({ onPreviews });
+    hover(buckets()[12]);
+    act(() => vi.advanceTimersByTime(M.bucketRestMs));
+    const [start, mid, end] = onPreviews.mock.calls[0][0] as number[];
+    reads.set(start, { excerpt: { id: `${start}`, seq: compact[start].seq!, preview: "Pack for the trip" }, loading: false, failed: false, settled: true });
+    reads.set(mid, { excerpt: { id: `${mid}`, seq: compact[mid].seq!, attachments: 2 }, loading: false, failed: false, settled: true });
+    reads.set(end, { loading: false, failed: true, settled: false });
+    show({ onPreviews });
+    expect(rows()[0].textContent).toBe(`${start + 1}Pack for the trip`);
+    expect(rows()[1].textContent).toBe(`${mid + 1}${t("chat-navrail.attachments", { count: 2 })}`);
+    expect(rows()[2].textContent).toBe(`${end + 1}…`);
+    const card = host.querySelector<HTMLElement>("[data-nav-bucket-preview]")!;
+    expect(card.querySelector("[data-nav-bucket-skeleton]")).toBeNull();
+    expect(card.textContent).toContain(t("chat-navrail.bucket_failed"));
+    act(() => card.querySelector<HTMLButtonElement>("[data-nav-bucket-retry]")!.click());
+    expect(onPreviews).toHaveBeenLastCalledWith([start, mid, end]);
+
+    reads.set(end, { loading: false, failed: false, settled: true });
+    show({ onPreviews });
+    expect(rows()[2].textContent).toBe(`${end + 1}${t("chat-navrail.bucket_no_words")}`);
+    expect(rows()[2].getAttribute("aria-label")).toBe(`${t("chat-navrail.bucket_turn", { index: end + 1 })}: ${t("chat-navrail.bucket_no_words")}`);
+    expect(card.querySelector("[data-nav-bucket-retry]")).toBeNull();
+  });
+
+  it("keeps the card while the pointer crosses other dots on its way to it", () => {
+    show();
+    const title = () => host.querySelector("[data-nav-bucket-preview] [data-nav-preview-title]")?.textContent;
+    const track = host.querySelector<HTMLElement>("[data-nav-track]")!;
+    const move = (x: number, y: number) => act(() => track.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: x, clientY: y })));
+    hover(buckets()[12]);
+    const first = title();
+    host.querySelector<HTMLElement>("[data-nav-bucket-preview]")!.getBoundingClientRect = () => ({ left: 528, right: 900, top: 150, bottom: 450 } as DOMRect);
+    move(930, 300);
+    move(922, 302);
+    move(915, 305);
+    hover(buckets()[13]);
+    expect(title()).toBe(first);
+    hover(host.querySelector("[data-nav-bucket-preview]")!);
+    act(() => vi.advanceTimersByTime(M.cardAimMs * 2));
+    expect(title()).toBe(first);
+
+    // Moving along the rail, not toward the card, previews each dot at once; a held-back switch lands if the pointer stops.
+    move(930, 300);
+    move(930, 310);
+    hover(buckets()[14]);
+    expect(title()).not.toBe(first);
+    const third = title();
+    host.querySelector<HTMLElement>("[data-nav-bucket-preview]")!.getBoundingClientRect = () => ({ left: 528, right: 900, top: 150, bottom: 450 } as DOMRect);
+    move(930, 300);
+    move(915, 305);
+    hover(buckets()[15]);
+    expect(title()).toBe(third);
+    act(() => vi.advanceTimersByTime(M.cardAimMs));
+    expect(title()).not.toBe(third);
+  });
+
+  it("takes Tab into the rows at the selected one, and arrow keys and Enter stay with the rows", () => {
+    const onJump = vi.fn();
+    show({ onJump });
+    const rail = host.querySelector<HTMLElement>("[data-nav-rail]")!;
+    act(() => rail.focus());
+    const key = (target: Element, k: string) => act(() => target.dispatchEvent(new KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true })));
+    for (let i = 0; i < 12; i++) key(rail, "ArrowUp");
+    expect(host.querySelector("[data-nav-bucket-preview]")).not.toBeNull();
+    key(rail, "Tab");
+    expect(document.activeElement).toBe(rows()[1]);
+    key(rows()[1], "ArrowDown");
+    expect(document.activeElement).toBe(rows()[2]);
+    expect(rows()[2].dataset.selected).toBe("true");
+    key(rows()[2], "Enter");
+    expect(onJump).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-nav-bucket-preview]")).not.toBeNull();
+  });
+
+  it("keeps a touch-held card open after the finger lifts, and a quick tap still jumps", () => {
+    finePointer.matches = false;
+    const onJump = vi.fn();
+    show({ onJump });
+    const track = host.querySelector<HTMLElement>("[data-nav-track]")!;
+    track.setPointerCapture = vi.fn();
+    track.releasePointerCapture = vi.fn();
+    track.getBoundingClientRect = () => ({ top: 0, left: 900, right: 944 } as DOMRect);
+    const pointer = (type: string, target: Element = track) => {
+      const e = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: 930, clientY: 1 });
+      Object.defineProperty(e, "pointerId", { value: 3 });
+      Object.defineProperty(e, "pointerType", { value: "touch" });
+      act(() => target.dispatchEvent(e));
+    };
+    pointer("pointerdown");
+    act(() => vi.advanceTimersByTime(M.bucketHoldMs));
+    pointer("pointerup");
+    expect(onJump).not.toHaveBeenCalled();
+    expect(host.querySelector("[data-nav-bucket-preview]")).not.toBeNull();
+    act(() => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
+    expect(host.querySelector("[data-nav-bucket-preview]")).toBeNull();
+
+    pointer("pointerdown");
+    act(() => vi.advanceTimersByTime(M.bucketHoldMs / 4));
+    pointer("pointerup");
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(host.querySelector("[data-nav-bucket-preview]")).toBeNull();
   });
 });

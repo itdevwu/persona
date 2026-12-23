@@ -28,7 +28,8 @@ import { HighlightMarkPills, HighlightShapeGlyph, highlightMarkLabel, highlightO
 import type { TurnStarControl } from "./timeline-star";
 import "./nav-rail.css";
 
-interface PreviewSelection { id: string; origin: "pointer" | "keyboard" | "drag" }
+/** "hold": a touch press rested on a merged stretch's dot, so its card stays open after the finger lifts. */
+interface PreviewSelection { id: string; origin: "pointer" | "keyboard" | "drag" | "hold" }
 interface RailDrag {
   pointer: number;
   slots: NavRailSlot[];
@@ -39,6 +40,8 @@ interface RailDrag {
   height: number;
   y: number;
   cancelled: boolean;
+  /** The merged stretch a touch press has rested on long enough to keep its card open. */
+  held?: string;
 }
 
 /** A question's state as its tick draws it (#13021): read keeps the plain rail's colors. */
@@ -59,6 +62,9 @@ const FILTER_OPTIONS: { id: HighlightFilter; labelKey: string; mark?: HighlightM
 ];
 
 const stateWord = (state: QuestionState) => t(`chat-navrail.state_${state}`);
+
+/** Controls inside the rail and its cards: focusing one keeps the preview, and they take their own keys. */
+const OWN_KEYS = "[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow], [data-nav-preview-star], [data-nav-bucket-expand], [data-nav-bucket-row], [data-nav-bucket-retry]";
 
 /** Throttle observer-driven re-measurements so streaming DOM growth does not force full layout every frame. */
 export const NAV_RAIL_OBSERVER_MS = 250;
@@ -148,13 +154,17 @@ function isTailOnlyMutation(
   return true;
 }
 
-export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, reset, marks, highlights = false, turnStar, side = "right" }: {
+export function NavRail({ ticks, total, scroller, onJump, onPreview, onPreviews, previewAt, previewsWait = false, reset, marks, highlights = false, turnStar, side = "right" }: {
   ticks: NavRailTick[];
   total?: number;
   scroller: HTMLDivElement | null;
   onJump: (id: string) => void | Promise<void>;
   onPreview?: (index: number) => void;
-  previewAt?: (index: number) => { excerpt?: UserInputPosition; loading: boolean } | undefined;
+  /** Reads exactly these positions' excerpts: the rows a merged stretch's card shows. */
+  onPreviews?: (indexes: readonly number[]) => void | Promise<void>;
+  previewAt?: (index: number) => { excerpt?: UserInputPosition; loading: boolean; failed?: boolean; settled?: boolean } | undefined;
+  /** The transcript or its history is loading: a merged stretch's card waits with its read rather than compete with it. */
+  previewsWait?: boolean;
   reset: string;
   /** Each question's state by line id in Persona chats. A follow-up's tick is shorter. These marks also allow touch
    *  navigation when the gutter fits the rail. */
@@ -181,6 +191,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const [filterOpen, setFilterOpen] = useState(false);
   const [forceAllLod, setForceAllLod] = useState(false);
   const [expandedBuckets, setExpandedBuckets] = useState<ReadonlySet<string>>(() => new Set());
+  /** The row a merged stretch's card shows selected after the pointer or focus moved onto it (else the dot's own turn). */
+  const [bucketRow, setBucketRow] = useState<{ bucket: string; row: number } | null>(null);
   const navRef = useRef<HTMLElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const track = useRef<HTMLDivElement>(null);
@@ -205,6 +217,9 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const observerTimer = useRef(0);
   const lastObserverRun = useRef(-Infinity);
   const offsets = useRef<{ index: number; top: number }[]>([]);
+  /** The pointer's last few positions over the track, and a preview switch held back while it heads for the open card. */
+  const aim = useRef<{ points: { x: number; y: number }[]; timer: number }>({ points: [], timer: 0 });
+  const holdTimer = useRef(0);
   const previewId = useId();
 
   const resetInteraction = useCallback(() => {
@@ -213,6 +228,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
     drag.current = null;
     cancelAnimationFrame(dragFrame.current);
     dragFrame.current = 0;
+    clearTimeout(aim.current.timer);
+    clearTimeout(holdTimer.current);
     selected.current = null;
     suppressClick.current = false;
     setPreview(null);
@@ -419,6 +436,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
     frame.current = 0;
     cancelAnimationFrame(dragFrame.current);
     dragFrame.current = 0;
+    clearTimeout(aim.current.timer);
+    clearTimeout(holdTimer.current);
   }, []);
 
   const positions = useMemo(() => new Map(ticks.map((tick, i) => [tick.id, i])), [ticks]);
@@ -457,6 +476,21 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   const previewSlot = previewIndex >= 0 && previewY >= 0 && previewY <= plan.viewport ? displaySlots[previewIndex] : undefined;
   const previewBase = previewSlot?.kind === "tick" ? previewSlot.tick : undefined;
   const previewBucket = previewSlot?.kind === "bucket" ? previewSlot : undefined;
+  // A merged stretch only ever holds ordinary turns (marked, pinned, current and latest turns keep their own marks), so
+  // its card shows the first, the one its dot opens, and the last.
+  const bucketRows = previewBucket ? [...new Set([previewBucket.startIndex, previewBucket.midIndex, previewBucket.endIndex])].map((at) => {
+    const read = previewAt?.(at);
+    const tick = withInputPreview(ticks[at], read?.excerpt);
+    const words = tick.preview || tick.comments?.join(" · ") || "";
+    return { at, tick, read, words, attachments: words ? 0 : tick.attachmentsOnly ?? 0 };
+  }) : [];
+  const bucketTarget = previewBucket ? bucketRows.findIndex((row) => row.at === previewBucket.midIndex) : -1;
+  const selectedRow = previewBucket && bucketRow?.bucket === previewBucket.id ? bucketRow.row : bucketTarget;
+  const bucketUnread = bucketRows.filter((row) => !row.words && !row.attachments);
+  const bucketLoading = bucketUnread.some((row) => row.read?.loading);
+  const bucketFailed = !bucketLoading && bucketUnread.some((row) => row.read?.failed);
+  const bucketKey = bucketRows.map((row) => row.at).join(",");
+  const bucketText = bucketRows.map((row) => row.words).join("\n");
   const requestAt = previewBase ? positions.get(previewBase.id) ?? -1 : -1;
   const previewRead = previewAt?.(requestAt);
   const previewTick = previewBase && withInputPreview(previewBase, previewRead?.excerpt);
@@ -525,12 +559,22 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   useEffect(() => {
     if (previewBase?.loadPreview && requestAt >= 0) requestPreview.current?.(requestAt);
   }, [previewBase?.id, previewBase?.loadPreview, requestAt]);
+  const requestPreviews = useRef(onPreviews);
+  requestPreviews.current = onPreviews;
+  // A merged stretch's rows are read in one request once the pointer or keyboard rests on its dot, and not while the
+  // transcript, its history or a jump is loading: the browser has few connections to the Persona server and those come first.
+  const previewsHold = previewsWait || pending !== null;
+  useEffect(() => {
+    if (!bucketKey || previewsHold) return;
+    const timer = window.setTimeout(() => { void requestPreviews.current?.(bucketKey.split(",").map(Number)); }, M.bucketRestMs);
+    return () => clearTimeout(timer);
+  }, [bucketKey, previewsHold]);
 
   useLayoutEffect(() => {
     if (!card.current || !previewSlot) return;
     const cardHeight = card.current.offsetHeight;
     card.current.style.top = `${Math.max(0, Math.min(trackY + previewY - cardHeight / 2, railHeight - cardHeight))}px`;
-  }, [previewSlot, previewTick, previewBucket, previewRead?.loading, previewMark, railHeight, trackY, previewY]);
+  }, [previewSlot, previewTick, previewBucket, previewRead?.loading, previewMark, railHeight, trackY, previewY, bucketText, bucketFailed]);
 
   const dismissPreview = () => {
     selected.current = null;
@@ -538,6 +582,8 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
   };
   const pick = (id: string, origin: PreviewSelection["origin"] = "pointer") => {
     if (selected.current?.id === id && selected.current.origin === origin) return;
+    // A card opening on another mark starts on the turn its dot opens.
+    if (selected.current?.id !== id) setBucketRow(null);
     selected.current = { id, origin };
     setPreview(selected.current);
   };
@@ -585,8 +631,66 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
     drag.current = null;
     cancelAnimationFrame(dragFrame.current);
     dragFrame.current = 0;
+    clearTimeout(holdTimer.current);
     if (scrub && track.current?.hasPointerCapture?.(scrub.pointer)) track.current.releasePointerCapture(scrub.pointer);
   };
+  /** A touch press that rests on a merged stretch's dot keeps its card open after the finger lifts. */
+  const armHold = () => {
+    clearTimeout(holdTimer.current);
+    const scrub = drag.current;
+    const id = selected.current?.id;
+    if (!scrub || !id) return;
+    scrub.held = undefined;
+    if (!scrub.slots.some((slot) => slot.id === id && slot.kind === "bucket")) return;
+    holdTimer.current = window.setTimeout(() => {
+      if (drag.current === scrub && !scrub.cancelled && selected.current?.id === id) scrub.held = id;
+    }, M.bucketHoldMs);
+  };
+  const noteAim = (x: number, y: number) => {
+    const points = aim.current.points;
+    points.push({ x, y });
+    if (points.length > 3) points.shift();
+  };
+  /** Whether the pointer is heading for the open card: moving toward it, inside the triangle from where it was a few
+   *  moves ago to the card's two corners on the rail's side. */
+  const towardCard = () => {
+    const points = aim.current.points;
+    const el = card.current;
+    if (!previewSlot || !el || points.length < 2) return false;
+    const from = points[0];
+    const to = points[points.length - 1];
+    if (isLeft ? to.x <= from.x : to.x >= from.x) return false;
+    const box = el.getBoundingClientRect();
+    const x = isLeft ? box.left : box.right;
+    const side = (a: { x: number; y: number }, b: { x: number; y: number }) => (b.x - a.x) * (to.y - a.y) - (b.y - a.y) * (to.x - a.x);
+    const top = { x, y: box.top };
+    const bottom = { x, y: box.bottom };
+    const turns = [side(from, top), side(top, bottom), side(bottom, from)];
+    return !(turns.some((d) => d < 0) && turns.some((d) => d > 0));
+  };
+  /** Hovering a mark previews it, unless the pointer is on its way to the open card across other marks. */
+  const hoverPick = (id: string) => {
+    if (touch || drag.current) return;
+    clearTimeout(aim.current.timer);
+    if (selected.current?.id !== id && towardCard()) {
+      aim.current.timer = window.setTimeout(() => { if (hovered.current && !drag.current) pick(id); }, M.cardAimMs);
+      return;
+    }
+    pick(id);
+  };
+  const holding = preview?.origin === "hold";
+  useEffect(() => {
+    if (!holding) return;
+    // A held card stays open until a row is chosen or the user touches somewhere else.
+    const away = (e: PointerEvent) => {
+      const target = e.target as Node;
+      if (card.current?.contains(target) || track.current?.contains(target)) return;
+      selected.current = null;
+      setPreview(null);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [holding]);
 
   const hasVisibleContent = shownSlots.length > 0 || (highlights && filter !== "all" && layout !== null);
   if (!enabled || !hasVisibleContent) return null;
@@ -617,7 +721,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
       onFocus={(e) => {
         if (selected.current || drag.current) return;
         const targetEl = e.target as HTMLElement;
-        if (targetEl.closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow], [data-nav-preview-star], [data-nav-bucket-expand]")) return;
+        if (targetEl.closest(OWN_KEYS)) return;
         const button = targetEl.closest<HTMLElement>("[data-tick]");
         const id = (button && displaySlots[Number(button.dataset.tick)]?.id) || active || displaySlots.at(-1)?.id;
         if (id) pick(id, "keyboard");
@@ -642,7 +746,26 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           setFilterOpen(false);
           return;
         }
-        if ((e.target as HTMLElement).closest("[data-nav-controls], [data-nav-filter-popover], [data-nav-lod-toggle], [data-nav-overflow], [data-nav-preview-star], [data-nav-bucket-expand]")) {
+        if (e.key === "Tab" && !e.shiftKey && previewBucket && e.target === e.currentTarget) {
+          // Tab from the rail goes straight into the open stretch's rows, at the selected one.
+          const row = card.current?.querySelectorAll<HTMLElement>("[data-nav-bucket-row]")[Math.max(0, selectedRow)];
+          if (row) {
+            e.preventDefault();
+            e.stopPropagation();
+            row.focus();
+            return;
+          }
+        }
+        if ((e.target as HTMLElement).closest(OWN_KEYS)) {
+          const row = (e.target as HTMLElement).closest<HTMLElement>("[data-nav-bucket-row]");
+          if (row && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+            const rows = [...(card.current?.querySelectorAll<HTMLElement>("[data-nav-bucket-row]") ?? [])];
+            const at = rows.indexOf(row) + (e.key === "ArrowDown" ? 1 : -1);
+            e.preventDefault();
+            e.stopPropagation();
+            rows[Math.max(0, Math.min(rows.length - 1, at))]?.focus();
+            return;
+          }
           if (e.key === "Escape") {
             e.preventDefault();
             e.stopPropagation();
@@ -821,6 +944,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
         <div ref={track} data-nav-track className="nav-rail-track pointer-events-auto"
           style={{ height: plan.viewport, touchAction: touch ? "none" : undefined }}
           onScroll={(e) => setTrackTop(e.currentTarget.scrollTop)}
+          onMouseMove={(e) => noteAim(e.clientX, e.clientY)}
           onWheel={(e) => {
             if (!e.deltaY && !e.deltaX) return;
             if (overflow) {
@@ -850,6 +974,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
             suppressClick.current = true;
             el.setPointerCapture(e.pointerId);
             pickInDrag(drag.current, el);
+            if (e.pointerType === "touch" || e.pointerType === "pen") armHold();
           }}
           onPointerMove={(e) => {
             if (drag.current?.pointer !== e.pointerId) return;
@@ -865,7 +990,9 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
               return;
             }
             drag.current.cancelled = false;
+            const before = selected.current?.id;
             pickInDrag(drag.current, e.currentTarget);
+            if ((e.pointerType === "touch" || e.pointerType === "pen") && selected.current?.id !== before) armHold();
             if (!dragFrame.current && overflow) dragFrame.current = requestAnimationFrame(glideDrag);
           }}
           onPointerUp={(e) => {
@@ -875,7 +1002,12 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
             if (!wasCancelled) pickInDrag(drag.current, e.currentTarget);
             const id = wasCancelled ? undefined : selected.current?.id;
             const slot = id ? drag.current.slots.find((s) => s.id === id) : undefined;
+            const held = id !== undefined && drag.current.held === id;
             stopDrag();
+            if (held) {
+              pick(id, "hold");
+              return;
+            }
             if (slot?.kind === "tick") void jump(slot.tick.id);
             else if (slot?.kind === "bucket") void jump(slot.midTick.id);
             if (id && hovered.current) pick(id);
@@ -901,7 +1033,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     aria-describedby={slot.id === previewSlot?.id ? previewId : undefined}
                     className={cx("nav-hl-bucket-btn relative flex w-full items-center", !isLeft && "flex-row-reverse", slot.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
                     style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset + 3 } : { height: plan.pitch, paddingRight: M.tickInset + 3 }}
-                    onMouseEnter={() => { if (!touch && !drag.current) pick(slot.id); }}
+                    onMouseEnter={() => hoverPick(slot.id)}
                     onClick={(e) => {
                       if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
                       void jump(slot.midTick.id);
@@ -941,7 +1073,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                     aria-describedby={tick.id === previewTick?.id ? previewId : undefined}
                     className={cx("relative flex w-full items-center", !isLeft && "flex-row-reverse", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
                     style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset } : { height: plan.pitch, paddingRight: M.tickInset }}
-                    onMouseEnter={() => { if (!touch && !drag.current) pick(tick.id); }}
+                    onMouseEnter={() => hoverPick(tick.id)}
                     onClick={(e) => {
                       if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
                       void jump(tick.id);
@@ -1002,7 +1134,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
                   aria-describedby={tick.id === previewTick?.id ? previewId : undefined}
                   className={cx("relative flex w-full items-center", !isLeft && "flex-row-reverse", tick.id === focusTarget && "rounded-control group-focus-visible/nav:outline group-focus-visible/nav:-outline-offset-1 group-focus-visible/nav:outline-accent")}
                   style={isLeft ? { height: plan.pitch, paddingLeft: M.tickInset + 3 } : { height: plan.pitch, paddingRight: M.tickInset + 3 }}
-                  onMouseEnter={() => { if (!touch && !drag.current) pick(tick.id); }}
+                  onMouseEnter={() => hoverPick(tick.id)}
                   onClick={(e) => {
                     if (suppressClick.current && e.detail > 0) { suppressClick.current = false; return; }
                     void jump(tick.id);
@@ -1089,6 +1221,7 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           // The card opens toward the transcript; padding connects its hit box to the rail without a timer or an
           // unhoverable gap.
           style={isLeft ? { left: M.width, width: previewWidth, paddingLeft: M.previewGap } : { right: M.width, width: previewWidth, paddingRight: M.previewGap }}
+          onMouseEnter={() => clearTimeout(aim.current.timer)}
         >
           <div data-nav-preview-surface className="overflow-hidden rounded-nav-preview border border-line bg-surface shadow-nav-preview" style={{ maxHeight: railHeight, padding: M.previewPadding }}>
             {highlights && previewTick.origin && (
@@ -1225,13 +1358,63 @@ export function NavRail({ ticks, total, scroller, onJump, onPreview, previewAt, 
           data-nav-bucket-preview
           className="pointer-events-auto absolute z-20"
           style={isLeft ? { left: M.width, width: previewWidth, paddingLeft: M.previewGap } : { right: M.width, width: previewWidth, paddingRight: M.previewGap }}
+          onMouseEnter={() => clearTimeout(aim.current.timer)}
         >
           <div data-nav-preview-surface className="overflow-hidden rounded-nav-preview border border-line bg-surface shadow-nav-preview" style={{ maxHeight: railHeight, padding: M.previewPadding }}>
             <p data-nav-preview-title className="text-sm font-semibold text-ink">
               {t("chat-navrail.bucket_range", { start: previewBucket.startOrdinal, end: previewBucket.endOrdinal, count: previewBucket.count })}
             </p>
-            <p className="mt-1 text-xs text-ink-3">{t("chat-navrail.bucket_hint")}</p>
+            <div data-nav-bucket-rows className="-mx-2 mt-2 flex flex-col">
+              {bucketRows.map((row, i) => {
+                const ordinal = row.tick.ordinal ?? row.at + 1;
+                const aside = row.attachments ? t("chat-navrail.attachments", { count: row.attachments }) : "";
+                const quiet = !row.words && !aside && !row.read?.loading && !row.read?.failed && (!row.read || row.read.settled);
+                return (
+                  <button
+                    key={row.tick.id}
+                    type="button"
+                    data-nav-bucket-row={i}
+                    data-selected={i === selectedRow ? "true" : undefined}
+                    data-nav-bucket-target={i === bucketTarget ? "true" : undefined}
+                    aria-label={[t("chat-navrail.bucket_turn", { index: ordinal }), row.words || aside || (quiet ? t("chat-navrail.bucket_no_words") : "")].filter(Boolean).join(": ")}
+                    aria-description={i === bucketTarget ? t("chat-navrail.bucket_dot_opens") : undefined}
+                    className={cx("flex w-full items-baseline gap-2 rounded-control px-2 py-1.5 text-left", i === selectedRow && "bg-hover")}
+                    onMouseEnter={() => setBucketRow({ bucket: previewBucket.id, row: i })}
+                    onFocus={() => setBucketRow({ bucket: previewBucket.id, row: i })}
+                    onClick={() => {
+                      if (selected.current?.origin === "hold") dismissPreview();
+                      void jump(row.tick.id);
+                    }}
+                  >
+                    <span aria-hidden className="shrink-0 text-right text-xs text-ink-3 tabular-nums" style={{ minWidth: `${String(previewBucket.endOrdinal).length}ch` }}>{ordinal}</span>
+                    {row.words
+                      ? <span aria-hidden className="line-clamp-2 min-w-0 flex-1 break-words text-sm text-ink">{row.words}</span>
+                      : aside || quiet
+                        ? <span aria-hidden className="min-w-0 flex-1 truncate text-sm text-ink-3">{aside || t("chat-navrail.bucket_no_words")}</span>
+                        : row.read?.loading
+                          ? <span aria-hidden data-nav-bucket-skeleton className="h-2.5 w-3/4 self-center animate-pulse busy-motion rounded-full bg-field" />
+                          : <span aria-hidden className="min-w-0 flex-1 text-sm text-ink-3">…</span>}
+                  </button>
+                );
+              })}
+            </div>
             <div className="nav-hl-bucket-actions">
+              <span className="flex min-w-0 items-center gap-2 text-xs text-ink-3">
+                {bucketLoading && <span role="status" className="sr-only">{t("chat-navrail.loading_preview")}</span>}
+                {bucketFailed && (
+                  <>
+                    <span role="status" className="min-w-0 truncate">{t("chat-navrail.bucket_failed")}</span>
+                    <button
+                      type="button"
+                      data-nav-bucket-retry
+                      className="nav-hl-bucket-expand shrink-0"
+                      onClick={() => void requestPreviews.current?.(bucketRows.map((row) => row.at))}
+                    >
+                      {t("chat-navrail.bucket_retry")}
+                    </button>
+                  </>
+                )}
+              </span>
               <button
                 type="button"
                 data-nav-bucket-expand

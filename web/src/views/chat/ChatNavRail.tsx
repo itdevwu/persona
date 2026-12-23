@@ -30,11 +30,13 @@ export interface IndexedJump {
 
 /** The full index and preview cache load with the rail. The transcript keeps its own live read. */
 export const ChatNavRail = memo(function ChatNavRail({ mid, sid, lines, items, retained, history, replaceEpoch, includeBeforeClear, stretchStart, reload,
-  scroller, onJump, questionsOn, loading, busy, retainedBusy, highlightsOn = false, drawerOpen = false, onCloseDrawer }: {
+  scroller, onJump, questionsOn, loading, historyLoading = false, busy, retainedBusy, highlightsOn = false, drawerOpen = false, onCloseDrawer }: {
   mid: string; sid: string; lines: ChatLine[]; items: Item[]; retained?: Item[];
   history?: string; replaceEpoch?: number; includeBeforeClear?: boolean; stretchStart?: number; reload: () => void;
   scroller: HTMLDivElement | null; onJump: (id: string, indexed?: IndexedJump, pinItemId?: string) => Promise<boolean | void>;
   questionsOn: boolean; loading: boolean; busy?: string; retainedBusy?: boolean;
+  /** An opened window, earlier or later messages are loading: the rail's stretch previews wait for them. */
+  historyLoading?: boolean;
   highlightsOn?: boolean; drawerOpen?: boolean; onCloseDrawer?: () => void;
 }) {
   const navRailSide = useNavRailSide();
@@ -112,7 +114,7 @@ export const ChatNavRail = memo(function ChatNavRail({ mid, sid, lines, items, r
     if (staleHistory) return index ? filterInternalReviewInputs(index, lines, live) : index;
     return inputIndex;
   }, [staleHistory, index, inputIndex, lines, live]);
-  const { loadPreview, previewAt } = useInputPreviews(mid, sid, scope, previewIndex, ticks, historyChanged, highlightsOn);
+  const { loadPreview, loadPreviews, previewAt } = useInputPreviews(mid, sid, scope, previewIndex, ticks, historyChanged, highlightsOn);
   const [marks, setMarks] = useState<ReadonlyMap<string, QuestionMark>>();
   const questionOpened = useRef<((id: string) => void) | undefined>(undefined);
   const setOpened = useCallback((callback: ((id: string) => void) | undefined) => { questionOpened.current = callback; }, []);
@@ -136,7 +138,7 @@ export const ChatNavRail = memo(function ChatNavRail({ mid, sid, lines, items, r
         </Suspense>
       )}
       {(Math.max(ticks.length, inputIndex?.total ?? 0) >= NAV_RAIL_MIN_INPUTS || (pins.length > 0 && ticks.length > 0)) && <NavRail ticks={ticks} total={inputIndex?.total} scroller={scroller} onJump={openQuestion} reset={`${mid}/${sid}/${replaceEpoch ?? 0}`} marks={marks}
-        highlights={highlightsOn} onPreview={loadPreview} previewAt={previewAt} turnStar={turnStar} side={navRailSide} />}
+        highlights={highlightsOn} onPreview={loadPreview} onPreviews={loadPreviews} previewAt={previewAt} previewsWait={loading || historyLoading} turnStar={turnStar} side={navRailSide} />}
       {highlightsOn && drawerOpen && onCloseDrawer && (
         <Suspense fallback={null}>
           <TimelineHighlightsDrawer open={drawerOpen} onClose={onCloseDrawer} ticks={ticks} onJump={openQuestion}

@@ -24,6 +24,12 @@ export const NAV_RAIL_METRICS = {
   tickInset: 8,
   minHeight: 36,
   wheelHoldMs: 160,
+  // A merged stretch's rows are read only after the pointer or keyboard rests on its dot this long, so a sweep reads
+  // nothing; holding the dot this long on a touch screen keeps its card open after the finger lifts; a move toward an
+  // open card may cross other marks for this long before they take the preview.
+  bucketRestMs: 200,
+  bucketHoldMs: 400,
+  cardAimMs: 150,
   previewWidth: 360,
   previewGap: 12,
   previewPadding: 16,

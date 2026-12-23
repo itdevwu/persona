@@ -5,7 +5,8 @@ import { readInputPreviews } from "./input-navigation";
 
 const NEIGHBORS = 4;
 
-/** A rail owns one cache per history. Only missing positions near an explicitly previewed tick are requested. */
+/** A rail owns one cache per history. Only missing positions near an explicitly previewed tick, or the few rows a merged
+ *  stretch's card shows, are requested. */
 export function useInputPreviews(mid: string, sid: string, scope: string, index: UserInputIndex | null,
   ticks: NavRailTick[], historyChanged: () => void, highlights = false) {
   const history = index?.history;
@@ -23,12 +24,8 @@ export function useInputPreviews(mid: string, sid: string, scope: string, index:
     cache.pending.clear();
   }, [cache]);
 
-  const loadPreview = async (at: number) => {
-    const target = index?.inputs[at];
-    if (!index || !target || !ticks[at]?.loadPreview || cache.unavailable || cache.resolved.has(target.id) || cache.pending.has(target.id)) return;
-    const start = Math.max(0, at - NEIGHBORS);
-    const positions = index.inputs.slice(start, at + NEIGHBORS + 1).filter(({ id }, i) =>
-      ticks[start + i].loadPreview && !cache.resolved.has(id) && !cache.pending.has(id));
+  const read = async (positions: UserInputPosition[]) => {
+    if (!index || !positions.length) return;
     const request = new AbortController();
     cache.requests.add(request);
     for (const { id } of positions) {
@@ -57,14 +54,35 @@ export function useInputPreviews(mid: string, sid: string, scope: string, index:
       }
     }
   };
+  const wanted = (at: number) => {
+    const input = index?.inputs[at];
+    return input && ticks[at]?.loadPreview && !cache.resolved.has(input.id) && !cache.pending.has(input.id) ? input : undefined;
+  };
+
+  const loadPreview = async (at: number) => {
+    const target = index?.inputs[at];
+    if (!index || !target || !ticks[at]?.loadPreview || cache.unavailable || cache.resolved.has(target.id) || cache.pending.has(target.id)) return;
+    const start = Math.max(0, at - NEIGHBORS);
+    const positions = index.inputs.slice(start, at + NEIGHBORS + 1).filter(({ id }, i) =>
+      ticks[start + i].loadPreview && !cache.resolved.has(id) && !cache.pending.has(id));
+    await read(positions);
+  };
+  /** Exactly these positions in one read, no neighbours: a merged stretch's few rows. A failed one is asked again. */
+  const loadPreviews = async (ats: readonly number[]) => {
+    if (cache.unavailable) return;
+    await read(ats.flatMap((at) => wanted(at) ?? []));
+  };
   return {
     loadPreview,
+    loadPreviews,
     previewAt: (at: number) => {
       const id = index?.inputs[at]?.id;
       if (!id || !ticks[at].loadPreview) return;
       return {
         excerpt: cache.resolved.get(id),
         loading: !cache.unavailable && !cache.resolved.has(id) && !cache.failed.has(id),
+        failed: cache.failed.has(id),
+        settled: cache.resolved.has(id),
       };
     },
   };
