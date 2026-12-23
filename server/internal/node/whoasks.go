@@ -274,6 +274,8 @@ func (n *Node) ownersIn(ctx context.Context, line []int, parent func(int) (int, 
 	if visitors {
 		return false
 	}
+	// A terminal's Agent is no start's of a visitor's in another: one in its own is told by it (paneCaller).
+	owner := func(pane string) bool { id := n.paneCaller(pane); return id != "" && !n.isVisitorSession(id) }
 	for _, pid := range line {
 		if roots[pid] != "" {
 			return true
@@ -282,11 +284,11 @@ func (n *Node) ownersIn(ctx context.Context, line []int, parent func(int) (int, 
 				return n.knownOwners(n.t3codeThreadOf(c, parent)) // T3 Code says which of its threads this is
 			}
 			return !desktopEntrypoint(c.Entrypoint) || n.knownOwners(c.SessionID)
-		} else if slices.ContainsFunc(n.panesForKnownPID(pid), func(pane string) bool { return n.knownOwners(n.paneCaller(pane)) }) {
+		} else if slices.ContainsFunc(n.panesForKnownPID(pid), owner) {
 			return true
 		}
 		for _, pane := range n.panesOfPID(pid) {
-			if n.knownOwners(n.paneCaller(pane)) && n.paneMatchesHostProcesses(ctx, pane, line) {
+			if owner(pane) && n.paneMatchesHostProcesses(ctx, pane, line) {
 				return true
 			}
 		}

@@ -431,6 +431,11 @@ func TestWhoseToolsAProcessGets(t *testing.T) {
 	asks("while both start", map[string]bool{"own-owners": false, "own-visitors": true, "": true, "given": true, "mine": false})
 	mine.End(false, false)
 	theirs.End(false, false)
+	stuck := n.starts.visitors.Begin("", "given", map[string]bool{}, true) // never answered: held until its terminal closes
+	n.starts.visitors.Opened(stuck.With(t.Context()), "w1:p2")
+	if _, theirs := n.whoseProcess(t.Context(), 9011, nil, parent, sockRequest{}, "", nil); theirs {
+		t.Error("the owner's Codex in a terminal of its own, begun since a visitor's start that is held, is given a visitor's tools")
+	}
 }
 
 // Until the node has read its records, whether a visitor's session is on a runtime is not known: a request that names none
