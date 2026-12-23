@@ -37,7 +37,7 @@ vi.mock("./router", () => ({ navigate: vi.fn() }));
 vi.mock("./edge-auth", async (actual) => ({ ...(await actual<typeof import("./edge-auth")>()), reloadForSignIn: vi.fn(() => true) }));
 vi.mock("../ui/atoms", async (actual) => ({ ...(await actual<typeof import("../ui/atoms")>()), toast: vi.fn() }));
 
-import { acceptOutgoing, arrived, checkOutbox, conversationSwitching, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
+import { acceptOutgoing, arrived, canRecoverEdgeAuthToDraft, checkOutbox, conversationSwitching, degradePendingToUnconfirmed, entryReason, FAILED_RETENTION_MS, failureText, forgetOutgoing, askPersona, discardOutbox, inSendOrder, isFastSettleCommand, keepFailed, keepOutgoing, notePendingHandoff, noteSent, noteWritten, outboxMessage, outboxWhileLoading, placeFailed, pruneOutboxBefore, queueToSession, registerOutboxRecheck, resendOutbox, resetOutboxClaimsForTests, resetRestoredForTests, restoreOutbox, retryCompactionWaiters, retryOutbox, sendToSession, waitsForCompaction, settle, settleOutbox, SENT_GRACE_MS, startOutboxRechecks, type OutboxEntry } from "./outbox";
 import { askPersona as askPersonaLoaded, askPersonaOfWithContext } from "./ask-persona";
 import { messageFeedback, resetMessageFeedback } from "./message-send";
 import type { ChatLine } from "./turns";
@@ -95,12 +95,29 @@ describe("which bubbles stay", () => {
     expect(arrived(entry({ text: '<persona-context kind="context" title="t" url="">x</persona-context>\n\n说说' }), [{ text: "说说", images: [] }])).toBe(true);
   });
 
-  it("keeps failed ones, and sent ones only for a while", () => {
-    const users = [{ text: "别的", images: [] }];
-    const list = [entry({ id: "a" }), entry({ id: "b", state: "failed" }), entry({ id: "c", state: "sending" }), entry({ id: "d", at: 1000 - SENT_GRACE_MS })];
-    expect(settle(list, users, 1000).map((e) => e.id)).toEqual(["a", "b", "c"]);
+  it("degrades un-echoed sent user messages past SENT_GRACE_MS into unconfirmed entries while fast-settling slash commands", () => {
+    const users = [{ text: "other", images: [] }];
+    const list = [
+      entry({ id: "a" }),
+      entry({ id: "b", state: "failed" }),
+      entry({ id: "c", state: "sending" }),
+      entry({ id: "d", text: "ordinary message", at: 1000 - SENT_GRACE_MS }),
+      entry({ id: "cmd", text: "/compact", at: 1000 - SENT_GRACE_MS }),
+      entry({ id: "old", text: "past retention", at: 1000 - FAILED_RETENTION_MS }),
+    ];
+    const kept = settle(list, users, 1000);
+    expect(kept.map((e) => e.id)).toEqual(["a", "b", "c", "d"]);
+    expect(kept.find((e) => e.id === "d")).toMatchObject({
+      state: "failed",
+      inDoubt: true,
+      checkFailed: true,
+      unconfirmedEcho: true,
+      newId: false,
+    });
     const copies = ["u1", "u2", "u3"].map((id) => ({ id, text: "你好", images: [] }));
-    expect(settle(list, copies, 1000).map((e) => e.id)).toEqual(["b"]);
+    expect(settle(list, copies, 1000).map((e) => e.id)).toEqual(["b", "d"]);
+    // Once the transcript finally echoes the degraded message, it settles cleanly.
+    expect(settle(kept, [{ id: "u4", text: "ordinary message", images: [] }], 1000).map((e) => e.id)).toEqual(["a", "b", "c"]);
   });
 
   it("drops a failed one the hub tied a copy to (it went in after all), and only that one", () => {
@@ -1125,24 +1142,54 @@ describe("messages kept across a reload", () => {
     expect(store.size).toBe(0);
   });
 
-  it("expires accepted copies without extending their grace on reload, leaving unconfirmed sends alone", () => {
+  it("degrades un-echoed accepted copies past SENT_GRACE_MS on reload while fast-settling slash commands", () => {
     const clock = vi.spyOn(Date, "now").mockReturnValue(1000);
     try {
-      keepOutgoing("m/s", entry({ id: "accepted", state: "sending" }));
+      keepOutgoing("m/s", entry({ id: "accepted", text: "Real user message", state: "sending" }));
       acceptOutgoing("m/s", "accepted");
+      keepOutgoing("m/s", entry({ id: "cmd", text: "/compact", state: "sending" }));
+      acceptOutgoing("m/s", "cmd");
       keepOutgoing("m/s", entry({ id: "unconfirmed", state: "sending" }));
       clock.mockReturnValue(1000 + SENT_GRACE_MS - 1);
       restoreOutbox("m", "s");
-      expect(outbox()["m/s"]).toMatchObject([{ id: "accepted", at: 1000, state: "sent" }, { id: "unconfirmed", state: "failed" }]);
+      expect(outbox()["m/s"]).toMatchObject([
+        { id: "accepted", at: 1000, state: "sent" },
+        { id: "cmd", at: 1000, state: "sent" },
+        { id: "unconfirmed", state: "failed" },
+      ]);
       reload();
       clock.mockReturnValue(1000 + SENT_GRACE_MS);
       restoreOutbox("m", "s");
-      expect(outbox()["m/s"]).toMatchObject([{ id: "unconfirmed", state: "failed" }]);
-      expect(store.has("outbox-msg:m/s/accepted")).toBe(false);
+      expect(outbox()["m/s"]).toMatchObject([
+        { id: "accepted", state: "failed", inDoubt: true, checkFailed: true, unconfirmedEcho: true, newId: false },
+        { id: "unconfirmed", state: "failed" },
+      ]);
+      expect(store.has("outbox-msg:m/s/accepted")).toBe(true);
+      expect(store.has("outbox-msg:m/s/cmd")).toBe(false);
       expect(store.has("outbox-msg:m/s/unconfirmed")).toBe(true);
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("promotes pending messages via degradePendingToUnconfirmed and lets resendOutbox post under a fresh id", async () => {
+    expect(isFastSettleCommand({ text: "/compact", images: [] })).toBe(true);
+    expect(isFastSettleCommand({ text: "Check /compact docs", images: [] })).toBe(false);
+    expect(isFastSettleCommand({ text: "/compact", images: [{ mime: "image/png", data: "AA==" }] })).toBe(false);
+
+    degradePendingToUnconfirmed("m", "s", {
+      id: "pend-1", text: "Waiting past 60s", images: [], at: 1000, acceptedAt: 1000,
+    });
+    expect(outbox()["m/s"]).toMatchObject([
+      { id: "pend-1", text: "Waiting past 60s", state: "failed", inDoubt: true, checkFailed: true, unconfirmedEcho: true, newId: false },
+    ]);
+
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ ok: true }));
+    vi.stubGlobal("fetch", fetcher);
+    const { id: freshId, sent } = resendOutbox("m", "s", "pend-1");
+    expect(freshId).not.toBe("pend-1");
+    expect(await sent).toBe(true);
+    expect(JSON.parse(fetcher.mock.calls[0][1].body).client_msg_id).toBe(freshId);
   });
 
   it("expires abandoned failed entries past retention on restore while keeping fresh refusals retryable", async () => {
@@ -1536,6 +1583,17 @@ describe("messages kept across a reload", () => {
     expect(outbox()[key] ?? []).toEqual([]);
     expect(store.has("outbox-msg:m/s/edge-1")).toBe(false);
     expect(store.get("draft:m/s")).toBe("draft words");
+  });
+
+  it("classifies plain vs structured payloads consistently in canRecoverEdgeAuthToDraft", () => {
+    expect(canRecoverEdgeAuthToDraft({ text: "plain words", images: [] })).toBe(true);
+    expect(canRecoverEdgeAuthToDraft({ text: "   ", images: [] })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: "with image", images: [{ mime: "image/png", data: "AA==" }] })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: '<persona-context kind="page">body</persona-context>\n\nask', images: [] })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: '<persona-file path="/tmp/a.pdf" name="a.pdf" />\n\nask', images: [] })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: "edited prompt", images: [], reuseImagesFromItemId: "item-1" })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: "edited prompt", images: [], editGroupId: "grp-1" })).toBe(false);
+    expect(canRecoverEdgeAuthToDraft({ text: "rewound prompt", images: [], afterRewind: true })).toBe(false);
   });
 });
 

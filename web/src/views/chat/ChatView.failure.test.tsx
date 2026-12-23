@@ -1288,20 +1288,27 @@ describe("accepted messages waiting for their transcript copy (#2792)", () => {
     expect(bodies).toEqual([]);
   });
 
-  it("expires a restored accepted bubble even when no further transcript arrives", async () => {
+  it("degrades a restored accepted user bubble to unconfirmed past SENT_GRACE_MS while fast-settling slash commands", async () => {
     vi.useFakeTimers();
     const key = "outbox-msg:hub/c1/accepted";
+    const cmdKey = "outbox-msg:hub/c1/cmd";
     keepOutgoing(outboxKey("hub", "c1"), { id: "accepted", text: "Waiting for a copy", images: [], at: Date.now(), state: "sent" });
+    keepOutgoing(outboxKey("hub", "c1"), { id: "cmd", text: "/compact", images: [], at: Date.now(), state: "sent" });
     try {
       act(() => root.render(<ChatView mid="hub" sid="c1" />));
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
       expect(host.querySelector('[data-outbox="accepted"] [data-user-bubble]')?.getAttribute("data-send-state")).toBe("sent");
+      expect(host.querySelector('[data-outbox="cmd"] [data-user-bubble]')?.getAttribute("data-send-state")).toBe("sent");
       expect(localStorage.getItem(key)).not.toBeNull();
 
       await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS); });
       await act(async () => { await vi.advanceTimersByTimeAsync(100); });
-      expect(host.querySelector('[data-outbox="accepted"]')).toBeNull();
-      expect(localStorage.getItem(key)).toBeNull();
+      expect(host.querySelector('[data-outbox="cmd"]')).toBeNull();
+      expect(localStorage.getItem(cmdKey)).toBeNull();
+      expect(host.querySelector('[data-outbox="accepted"] [data-in-doubt="unknown"]')).not.toBeNull();
+      expect(host.querySelector('[data-outbox="accepted"]')?.textContent).toContain(t("chat-outboxbubbles.check"));
+      expect(host.querySelector('[data-outbox="accepted"]')?.textContent).toContain(t("chat-outboxbubbles.resend"));
+      expect(localStorage.getItem(key)).not.toBeNull();
       expect(bodies).toEqual([]);
     } finally {
       act(() => root.render(null));

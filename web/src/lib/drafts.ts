@@ -419,6 +419,11 @@ export function onDraftEvent(key: string, l: Listener): () => void {
   };
 }
 
+/** Whether a mounted composer is currently listening for draft events on `key`. */
+export function hasDraftListener(key: string): boolean {
+  return Boolean(listeners.get(key)?.size);
+}
+
 /** Tests only: how many draft keys have a listener set. */
 export function draftListenerKeysForTests() {
   return listeners.size;

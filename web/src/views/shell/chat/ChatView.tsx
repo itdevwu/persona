@@ -54,7 +54,7 @@ import { spawnedChild, workLineStyle } from "../../../lib/work-groups";
 import { echoed, taggedSeen, type Sent } from "../../../lib/echo";
 import { AGENT_MESSAGE_HOLD_FEATURE, assertDelivered, isKept, keptBubble, showKept, shownUndelivered, type KeptReply } from "../../../lib/undelivered";
 import { lazyPage } from "../../../lib/lazy-page";
-import { acceptOutgoing, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../../lib/outbox";
+import { acceptOutgoing, canRecoverEdgeAuthToDraft, degradePendingToUnconfirmed, discardOutbox, FAILED_RETENTION_MS, forgetOutgoing, inSendOrder, isFastSettleCommand, keepFailed, keepOutgoing, noteWritten, outboxKey, outboxSent, outboxWhileLoading, placeFailed, pruneOutboxBefore, registerOutboxRecheck, relayNotice, restoreOutbox, retryCompactionWaiters, retryOutbox, SENT_GRACE_MS, settleOutbox, type DeliveryReply } from "../../../lib/outbox";
 import { effectiveRequestedModel } from "../../../lib/model-change";
 import { apiOp } from "../../../lib/ops";
 import { beginMessageSend, markMessageQueued, messageWentIn, observeMessageItems, resumeMessageHandoff, settleMessageEcho, settleMessageWithdrawn, useMessageFeedback, useMessageFeedbackDelivered } from "../../../lib/message-send";
@@ -62,7 +62,8 @@ import { claimRestore, noteOwnSend, withdrawnOwnSend } from "../../../lib/own-se
 import { conversationKey, pickedLauncher, pickedModel, usePickedLauncher, usePickedModel } from "../../../lib/assistant-chat";
 import { splitSkillDraft } from "../../../lib/skill-mentions";
 import { openAsk, unlinkAgentFromTodo, waitsForOwner } from "../../../lib/todos";
-import { sendDraft, storeDraft, storedPageDraft, withUnsent, type CommentImagePicker } from "../../../lib/drafts";
+import { recoverUnsentDraft, sendDraft, type CommentImagePicker } from "../../../lib/drafts";
+import { isComposerDraftRecovery, markEdgeAuthRejected } from "../../../lib/composer-outgoing";
 import { backgroundSource, projectChatLines, emptyResponseKey, exchangeSteps, freshWords, isUserInput, openRecap, parseUserText, savedReply, segments, unconfirmedEmptyResponses, withoutEmptyResponses, withoutTrailingEmptyResponse, withSessionTurnError, type ChatLine, type UserMessage } from "../../../lib/turns";
 import { collectBlockedReviewIds } from "../../../lib/internal-card-review";
 import { foldsBackgroundRounds, relayNeedsAttention } from "../../../lib/background-fold";
@@ -1501,8 +1502,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [deliveryEchoes, live.firstRead, refusedNoRow]);
 
-  // Expire sends even when the transcript is quiet. Queue reconciliation runs in a layout
-  // effect before this timer, so a queue projection can claim a send at the deadline.
+  // Reconcile accepted sends past SENT_GRACE_MS even when the transcript is quiet. Queue reconciliation runs in a
+  // layout effect before this timer, so a queue projection can claim a send at the deadline. Slash commands fast-settle,
+  // while ordinary user messages degrade into an unconfirmed outbox bubble (Check / Copy / Resend / Delete) instead of
+  // vanishing silently until the transcript echoes them, the user removes them, or FAILED_RETENTION_MS expires.
   useEffect(() => {
     const deadlines = [
       ...expiringPending.map((e) => (e.acceptedAt ?? e.at) + SENT_GRACE_MS),
@@ -1512,12 +1515,28 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     if (!deadlines.length) return;
     const timer = setTimeout(() => {
       settleOutbox(mid, sid, []);
-      const expired = new Set(expiringPending.filter((p) => Date.now() - (p.acceptedAt ?? p.at) >= SENT_GRACE_MS).map((p) => p.id));
-      for (const id of expired) forgetOutgoing(outboxKey(mid, sid), id);
-      if (expired.size) setPending((ps) => ps.filter((p) => !expired.has(p.id)));
+      const now = Date.now();
+      const timedOut = expiringPending.filter((p) => now - (p.acceptedAt ?? p.at) >= SENT_GRACE_MS);
+      if (!timedOut.length) return;
+      const key = outboxKey(mid, sid);
+      const launcher = assistant ? pickedLauncher(conversationKey(mid, sid)) : undefined;
+      const model = assistant ? pickedModel(conversationKey(mid, sid)) : undefined;
+      const drop = new Set<string>();
+      for (const p of timedOut) {
+        drop.add(p.id);
+        const images = p.images ?? [];
+        if (isFastSettleCommand({ text: p.raw, images })) {
+          forgetOutgoing(key, p.id);
+        } else {
+          degradePendingToUnconfirmed(mid, sid, {
+            id: p.id, text: p.raw, images, at: p.at, acceptedAt: p.acceptedAt, launcher, model,
+          });
+        }
+      }
+      setPending((ps) => ps.filter((p) => !drop.has(p.id)));
     }, Math.max(0, Math.min(...deadlines) - Date.now()));
     return () => clearTimeout(timer);
-  }, [mid, sid, expiringPending, outbox]);
+  }, [mid, sid, assistant, expiringPending, outbox]);
 
   // A message of this tab's that Claude Code took back before answering it (#24231): the chat no longer draws it
   // (lib/turns.ts), its send settled above by its client_msg_id, and its words, pictures and attachments go back into
@@ -2797,14 +2816,28 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
           return true;
         }
         setPending((ps) => ps.filter((x) => x.id !== id));
-        // An upstream sign-in interception is not a hub outage and must not leave a red failed bubble across reload.
-        // Drop the outgoing record, preserve the normal draft text immediately, and let the composer restore its box.
+        // An upstream sign-in interception is not a hub outage: recover plain-text sends cleanly to the draft (letting
+        // Composer.submit own interactive draft recovery without double-writing), while keeping messages that carry
+        // memory-only or structured payload (contexts, uploaded files, images, edit/image metadata) as retryable
+        // outbox entries so nothing is lost across sign-in reload.
         if (isEdgeAuthError(e)) {
+          const canRecoverDraft = canRecoverEdgeAuthToDraft({
+            text: out.text,
+            images: out.images,
+            editGroupId: meta?.editGroupId,
+            reuseImagesFromItemId: meta?.reuseImagesFromItemId,
+            afterRewind: meta?.afterRewind,
+          });
+          if (!canRecoverDraft) {
+            failed(e, out, p, meta);
+            toast(errorText(e), "error");
+            return true;
+          }
           forgetOutgoing(key, id);
-          const recovered = parseUserText(out.text).text;
-          if (recovered.trim()) {
-            const existing = storedPageDraft(draftKey);
-            storeDraft(draftKey, existing.trim() ? withUnsent(existing, recovered) : recovered);
+          if (attempt === 0 && isComposerDraftRecovery(out)) {
+            markEdgeAuthRejected(out);
+          } else {
+            recoverUnsentDraft(draftKey, parseUserText(out.text).text);
           }
           toast(errorText(e), "error");
           return false;
@@ -2843,7 +2876,7 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
     }, e);
     if (e instanceof ApiError && e.code === "input_draft") {
       setDraftRefusal({ id: p.id, draft: String(e.body.draft ?? ""), clearable: typeof e.body.clearable === "string" ? e.body.clearable : undefined });
-    } else if (assistant && !(e instanceof ApiError && (e.code === "dialog_open" || e.body.delivered === "unknown"))) {
+    } else if (assistant && !(e instanceof ApiError && (e.code === "dialog_open" || e.body.delivered === "unknown" || isEdgeAuthError(e)))) {
       // the card is for a refusal with something to set up first (a code or an action, with its button); a failure with
       // nothing more to it (the hub away, a server error) is the bubble's alone, said once with its one Retry
       const failure = codedFailure(e);
@@ -3432,10 +3465,10 @@ function ActiveChatView({ mid, sid, assistant, assistantManager, starting: launc
   const prePromoteHandoff = shownPending.some((p) => p.queueAccepted && !p.handoff);
   const handoffPending = prePromoteHandoff || shownPending.some((p) => p.handoff);
   const acceptedPending = !postingPending && shownPending.length > 0 && (state !== "working" || handoffPending) && !liveSeg;
+  const hasUnconfirmedOutbox = visibleOutbox.some((e) => e.state === "failed" && e.inDoubt);
   const feedbackOwnedByLive = Boolean(liveSeg);
-  const suppressUnknownFeedback = feedbackOwnedByLive || (state === "working" && sendFeedbackDelivered);
   const sendFeedbackShown = sendFeedback === "unknown"
-    ? (suppressUnknownFeedback ? "" : sendFeedback)
+    ? (feedbackOwnedByLive || hasUnconfirmedOutbox ? "" : sendFeedback)
     : feedbackOwnedByLive ? "" : sendFeedback;
   const hasFeedback = Boolean(
     (!feedbackOwnedByLive && (waitingPending || prePromoteHandoff)) ||

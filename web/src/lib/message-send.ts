@@ -67,15 +67,6 @@ function wait(e: Flight) {
   e.timer = setTimeout(() => {
     if (!current(e) || !e.feedback) return;
     if (e.echoed) { e.settled = true; end(e); publish(); return; }
-    const row = deps.getSession(e.mid, e.sid);
-    const state = row ? activityOf(row) : undefined;
-    if (e.phase === "delivered" && (state === "working" || state === "needs_you")) {
-      e.settled = true;
-      end(e);
-      reconcile(e);
-      publish();
-      return;
-    }
     e.feedback = "unknown";
     reconcile(e); // read the transcript; never retry a message on the strength of a receipt
     publish();
@@ -379,7 +370,7 @@ function handoffAuthority() {
     const queued = !e.handoff && !e.echoed && e.text && (row.queued ?? []).filter(q => sameMessage(q, e.text!)).length > e.queued.filter(q => sameMessage(q, e.text!)).length;
     if (queued) { end(e); changed = true; continue; }
     const fresh = e.state !== "working" && (row.state_since !== e.since || state !== e.state);
-    const executing = (fresh || ((!e.handoff || e.feedback === "unknown") && e.phase === "delivered") || e.echoed) && (state === "working" || state === "needs_you");
+    const executing = (fresh || (!e.handoff && e.phase === "delivered" && e.feedback !== "unknown") || e.echoed) && (state === "working" || state === "needs_you");
     const completed = (e.handoff || e.state !== "working") && ((row.work?.phase === "done" && e.work !== "done") || (row.failure_reason && row.failure_reason !== e.failure) || ((e.handoff || fresh) && (state === "offline" || state === "unread")));
     if (executing || completed) { e.settled = true; end(e); changed = true; }
   }

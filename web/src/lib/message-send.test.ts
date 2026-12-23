@@ -387,7 +387,7 @@ describe("per-message hub feedback", () => {
     inFlightHandoff.finish("queued");
     expect(messageFeedback("example", "chat", "msg-inflight")).toBe("");
   });
-  it("settles a delivered handoff while working after 60s instead of flipping to unknown", () => {
+  it("does not silently settle a delivered un-echoed handoff while working after 60s; marks unknown and reconciles", () => {
     fake.row = { ...fake.row!, state: "working", state_since: "2026-11-12T09:00:00Z", queued: [] } as unknown as Session;
     const flight = beginMessageSend("example", "chat", "msg-working", "Follow up");
     flight.finish("queued");
@@ -399,7 +399,7 @@ describe("per-message hub feedback", () => {
     expect(messageFeedbackDelivered("example", "chat")).toBe(true);
 
     vi.advanceTimersByTime(60_000);
-    expect(messageFeedback("example", "chat", "msg-working")).toBe("");
+    expect(messageFeedback("example", "chat", "msg-working")).toBe("unknown");
     expect(fake.send.mock.calls.some(([m]) => m.type === "subscribe")).toBe(true);
   });
   it("tracks delivered phase separately from explicit unknown receipts", () => {

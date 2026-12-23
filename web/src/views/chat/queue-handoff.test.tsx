@@ -58,7 +58,8 @@ const { ChatView } = await import("../shell/chat/ChatView");
 const { QueuePanel } = await import("../shell/chat/QueuePanel");
 const { preloadQueuePanel } = await import("../shell/chat/QueueStrip");
 const { configureMessageFeedback, resetMessageFeedback } = await import("../../lib/message-send");
-const { resetOutboxClaimsForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
+const { outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
+const { setOutbox } = await import("../../lib/store");
 await preloadQueuePanel();
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -132,6 +133,8 @@ describe("ChatView queue-to-turn handoff continuity", () => {
     captured.send = undefined;
     captured.interrupt = undefined;
     resetOutboxClaimsForTests();
+    resetRestoredForTests();
+    setOutbox(outboxKey("hub", "c1"), []);
     resetMessageFeedback();
     localStorage.clear();
     host = document.createElement("div");
@@ -170,7 +173,8 @@ describe("ChatView queue-to-turn handoff continuity", () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(host.querySelector("[data-queue-panel]")).toBeNull();
-    expect(host.querySelector("[data-user-bubble]")).toBeNull();
+    expect(host.querySelector("[data-outbox] [data-in-doubt='unknown']")).not.toBeNull();
+    expect(host.querySelector("[data-user-bubble]")?.textContent).toContain(text);
   });
 
   it("promotes dequeued queued sends back to UserBubble with Processing before late transcript echo", async () => {

@@ -146,9 +146,9 @@ export function partitionPendingForRender<T extends HandoffTrackable>(
       if (claimed.has(p.id)) inQueueIds.add(p.id);
       continue;
     }
-    // An HTTP queue receipt keeps the row visible through the normal grace. Only queue ownership
-    // confirmed by QueuePanel can keep it past that deadline in a quiet session.
-    if (!working && !p.posting && !p.waits) expiringPending.push(p);
+    // Accepted non-queueing bubbles degrade to unconfirmed after SENT_GRACE_MS in both idle and working states;
+    // optimistic queued sends degrade once the session becomes idle without QueuePanel claiming them.
+    if (!p.posting && !p.waits && (!working || !p.queueing)) expiringPending.push(p);
     if (p.queueing && !p.waits && (p.posting || working || p.queued)) {
       optimisticQueue.push(p);
       inQueueIds.add(p.id);

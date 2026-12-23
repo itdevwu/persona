@@ -95,7 +95,7 @@ const { t } = await import("../../i18n");
 const { reloadForSignIn } = await import("../../lib/edge-auth");
 const { setToken } = await import("../../lib/api");
 const { applyCompleteSessions, getSession, onHubEvent, send, setOutbox, subscribe } = await import("../../lib/store");
-const { outboxKey, resetOutboxClaimsForTests, resetRestoredForTests } = await import("../../lib/outbox");
+const { outboxKey, resetOutboxClaimsForTests, resetRestoredForTests, SENT_GRACE_MS } = await import("../../lib/outbox");
 const { beginMessageSend, configureMessageFeedback, receiveMessageSend, resetMessageFeedback } = await import("../../lib/message-send");
 
 configureMessageFeedback({ getSession, send, onHubEvent, subscribe, receiptsAllowed: () => true });
@@ -188,24 +188,85 @@ describe("ChatView edge auth interception and delivery feedback", () => {
     expect(host.textContent).not.toContain(t("lib-outbox.delivery_unknown"));
   });
 
-  it("does not show an unknown banner when the session is working and HTTP 200 OK already succeeded", async () => {
-    vi.useFakeTimers();
+  it.each(["idle", "working"] as const)(
+    "degrades an HTTP 200 OK un-echoed message at 60s in %s state into an unconfirmed bubble with Check, Copy, and Resend instead of vanishing",
+    async (sessionState) => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      const posted: Array<{ client_msg_id: string; text: string }> = [];
+      vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        if (String(input).endsWith("/messages")) {
+          posted.push(JSON.parse(String(init?.body ?? "{}")) as { client_msg_id: string; text: string });
+          return Promise.resolve(json({ ok: true, queued: false }));
+        }
+        return Promise.resolve(json({}));
+      }));
+      captured.session = {
+        machine_id: "hub", session_id: "c1", title: "Conversation", cwd: "/code",
+        state: sessionState, status: sessionState,
+      } as Session;
+      applyCompleteSessions([captured.session]);
+
+      act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+      await flush();
+
+      await act(async () => {
+        expect(await captured.onSend!({ text: "Must not vanish past 60s", images: [] })).toBe(true);
+      });
+      await flush();
+      expect(posted).toHaveLength(1);
+      expect(host.querySelector("[data-user-bubble]")?.textContent).toContain("Must not vanish past 60s");
+
+      // Advance past SENT_GRACE_MS (60s) with no items echo: bubble must NOT vanish in either idle or working state.
+      await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS + 100); });
+      await flush();
+
+      const outboxRow = host.querySelector("[data-outbox]");
+      expect(outboxRow).not.toBeNull();
+      expect(outboxRow?.textContent).toContain("Must not vanish past 60s");
+      expect(outboxRow?.querySelector('[data-in-doubt="unknown"]')).not.toBeNull();
+      expect(outboxRow?.textContent).toContain(t("chat-outboxbubbles.check"));
+      expect(outboxRow?.querySelector('[data-testid="outbox-copy"]')?.textContent).toBe(t("chat-outboxbubbles.copy"));
+      const resendBtn = outboxRow?.querySelector<HTMLButtonElement>('[data-testid="outbox-resend"]');
+      expect(resendBtn?.textContent).toBe(t("chat-outboxbubbles.resend"));
+      // No redundant second unknown status row below the unconfirmed outbox bubble.
+      expect(host.querySelector('[data-message-feedback="unknown"]')).toBeNull();
+
+      if (sessionState === "idle") {
+        // When the transcript eventually echoes the message, the unconfirmed bubble settles cleanly.
+        transcript.items = [
+          { id: "u-late", seq: 1, role: "user", kind: "text", text: "Must not vanish past 60s", client_msg_id: posted[0].client_msg_id },
+        ];
+        act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
+        await flush();
+        expect(host.querySelector("[data-outbox]")).toBeNull();
+      } else {
+        // Explicit Resend posts a fresh attempt under a new client_msg_id.
+        await act(async () => { resendBtn!.click(); });
+        await flush();
+        expect(posted).toHaveLength(2);
+        expect(posted[1].client_msg_id).not.toBe(posted[0].client_msg_id);
+        expect(posted[1].text).toBe("Must not vanish past 60s");
+      }
+    },
+  );
+
+  it("fast-settles a slash command past 60s without leaving an unconfirmed bubble", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) =>
+      String(input).endsWith("/messages") ? Promise.resolve(json({ ok: true })) : Promise.resolve(json({}))));
+
     act(() => root.render(<ChatView mid="hub" sid="c1" assistant />));
     await flush();
 
-    const flight = beginMessageSend("hub", "c1", "m-delivered-working", "Run the check");
-    act(() => {
-      flight.finish("delivered");
-      vi.advanceTimersByTime(60_000);
+    await act(async () => {
+      expect(await captured.onSend!({ text: "/compact", images: [] })).toBe(true);
     });
     await flush();
-    expect(host.querySelector('[data-message-feedback="unknown"]')).not.toBeNull();
 
-    // Once the session is working, the already-delivered turn must not keep showing an unknown alarm.
-    captured.session = { ...captured.session!, state: "working", status: "working" } as Session;
-    act(() => applyCompleteSessions([captured.session!]));
+    await act(async () => { await vi.advanceTimersByTimeAsync(SENT_GRACE_MS + 100); });
     await flush();
-    expect(host.querySelector('[data-message-feedback="unknown"]')).toBeNull();
+    expect(host.querySelector("[data-outbox]")).toBeNull();
+    expect(host.querySelector("[data-user-bubble]")).toBeNull();
   });
 
   it("shows accurate delivered-waiting copy and a real Refresh button that reloads items", async () => {

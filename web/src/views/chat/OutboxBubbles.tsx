@@ -5,10 +5,10 @@
 import { useRef, useState } from "react";
 import { findContextBlocks } from "../../lib/compatibility";
 import { contextBody } from "../../lib/context-body";
-import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, retryOutbox, waitsForCompaction, type OutboxEntry } from "../../lib/outbox";
+import { checkOutbox, discardOutbox, entryReason, heldOnComputer, outboxMessage, resendOutbox, retryOutbox, waitsForCompaction, type OutboxEntry } from "../../lib/outbox";
 import { navigate } from "../../lib/router";
-import { tagAttrs } from "../../lib/turns";
-import { toast } from "../../ui/atoms";
+import { parseUserText, tagAttrs } from "../../lib/turns";
+import { copyText, toast } from "../../ui/atoms";
 import { UserBubble } from "./SegmentView";
 import { useChatActions } from "./chat-actions";
 import { matchesQueuedEntry } from "./queue-match";
@@ -114,6 +114,16 @@ export function OutboxBubbles({ mid, sid, entries, queued, canRetry = true, hasC
                 {e.inDoubt && e.checkFailed && (
                   <button type="button" disabled={checking === e.id} aria-busy={checking === e.id} onClick={() => void check(e)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
                     {t(checking === e.id ? "chat-outboxbubbles.checking" : "chat-outboxbubbles.check")}
+                  </button>
+                )}
+                {e.inDoubt && Boolean(parseUserText(e.text).text.trim()) && (
+                  <button type="button" data-testid="outbox-copy" onClick={() => void copyText(parseUserText(e.text).text).then((ok) => { if (ok) toast(t("chat-outboxbubbles.copied"), "ok"); })} className="whitespace-nowrap font-medium text-ink-2 hover:underline">
+                    {t("chat-outboxbubbles.copy")}
+                  </button>
+                )}
+                {e.inDoubt && e.unconfirmedEcho && canRetry && (
+                  <button type="button" data-testid="outbox-resend" onClick={() => void resendOutbox(mid, sid, e.id)} className="whitespace-nowrap font-medium text-accent-ink hover:underline">
+                    {t("chat-outboxbubbles.resend")}
                   </button>
                 )}
                 {!e.inDoubt && canRetry && (
