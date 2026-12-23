@@ -236,6 +236,65 @@ final class TaskMentionMenuTests: XCTestCase {
         unroute(app)
     }
 
+    // MARK: - Skills and a task route (#6171 review)
+
+    /// What the mock has taken: messages sent to Persona (`/mock/sent`) and the conversation's routed items.
+    @MainActor private func delivered(_ words: String) async throws -> Bool {
+        func get(_ path: String) async throws -> String {
+            var request = URLRequest(url: try XCTUnwrap(URL(string: hub + path)))
+            request.setValue("Bearer mock", forHTTPHeaderField: "Authorization")
+            return String(decoding: try await URLSession.shared.data(for: request).0, as: UTF8.self)
+        }
+        let conversation = String(Self.main.split(separator: "/")[1])
+        let sent = try await get("/mock/sent")
+        let feed = try await get("/api/v1/assistant/conversations/\(conversation)/feed")
+        return sent.contains(words) || feed.contains(words)
+    }
+
+    /// A skill picked for Persona while the next message goes to a task: Send sends nothing, says why, and keeps the
+    /// words, the skill and the route (the web's `skills_route`). Needs MOCK_SKILL_CATALOG=1 with the tasks mock.
+    @MainActor func testASkillPickedWithATaskRouteIsNotSentAndStays() async throws {
+        var probe = URLRequest(url: try XCTUnwrap(URL(string: hub + "/api/v1/assistant/skills")))
+        probe.setValue("Bearer mock", forHTTPHeaderField: "Authorization")
+        guard (try await URLSession.shared.data(for: probe).1 as? HTTPURLResponse)?.statusCode == 200 else {
+            throw XCTSkip("this mock hub has no skills: start it with MOCK_SKILL_CATALOG=1 as well")
+        }
+        let app = launch()
+        let field = openList(app)
+        let task = app.buttons[Self.working]
+        XCTAssertTrue(task.waitForExistence(timeout: 15), "no task to message:\n\(app.debugDescription)")
+        task.tap()
+        let route = app.descendants(matching: .any)["composer-route-top"].firstMatch
+        XCTAssertTrue(route.waitForExistence(timeout: 5), "the task was not picked:\n\(app.debugDescription)")
+
+        field.typeText("/co")
+        let skill = app.buttons["slash-menu.skill.code-review"]
+        XCTAssertTrue(skill.waitForExistence(timeout: 10), "no skill row:\n\(app.debugDescription)")
+        skill.tap()
+        let quotes = app.descendants(matching: .any)["composer.quotes"].firstMatch
+        XCTAssertTrue(quotes.waitForExistence(timeout: 5), "the skill did not go over the box")
+
+        let words = "check the retry change \(Int(Date().timeIntervalSince1970))"
+        field.typeText(words)
+        app.buttons["shell-composer-send"].firstMatch.tap()
+
+        let notice = app.descendants(matching: .any)["toast"].firstMatch
+        XCTAssertTrue(notice.waitForExistence(timeout: 5), "Send said nothing:\n\(app.debugDescription)")
+        shot(app, "skills-route-blocked")
+        XCTAssertEqual(field.value as? String, words, "the words left the box")
+        XCTAssertTrue(quotes.exists, "the skill left the box")
+        XCTAssertTrue(route.exists, "the task route was dropped")
+        settle(2)
+        let gone = try await delivered(words)
+        XCTAssertFalse(gone, "the message was sent")
+
+        // Clean up for the next test: the skill, the words and the route.
+        quotes.buttons.firstMatch.tap()
+        XCTAssertTrue(quotes.waitForNonExistence(timeout: 5))
+        clear(field)
+        unroute(app)
+    }
+
     // MARK: - Helpers
 
     /// The composer with the keyboard up, an empty draft and "@" typed: the list is open.
