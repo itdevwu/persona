@@ -433,6 +433,7 @@
   "Tray.PR": "PR #{0}",
   "Tray.Progress": "Progress",
   "Tray.ToVerify": "To verify",
+  "State.Error": "Error",
   "State.Idle": "Idle",
   "State.NeedsYou": "Needs you",
   "State.Offline": "Offline",
