@@ -181,6 +181,13 @@ func ParseRelayQuoteID(text string) string {
 	return ""
 }
 
+// NotTheOwners reports whether a user-role item was sent by something other than the owner: another conversation, a
+// schedule, an extension or Persona's own notices. Text the owner wrote or pasted that only looks like one is theirs.
+func NotTheOwners(it proto.Item) bool {
+	return it.From != "" || it.Injected != nil || ItemSource(it) != nil ||
+		it.ClientMsgID == "" && !UserAuthoredContext(it.Text) && ParseInjected(it.Text) != nil
+}
+
 // ItemSource prefers explicit fields, then persisted provenance, then existing
 // injected metadata and exact legacy templates. App messages with IDs accept
 // only provenance from a manager-assigned delivery. Item.From is a name.

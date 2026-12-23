@@ -599,7 +599,7 @@ func TestBoundAndRenderBoundedHandoffPreserveLargeMultibyteCore(t *testing.T) {
 	if len(prefix) > BlockMaxBytes || !utf8.ValidString(rendered) {
 		t.Fatalf("rendered block exceeded its envelope: prefix=%d max=%d valid=%v", len(prefix), BlockMaxBytes, utf8.ValidString(rendered))
 	}
-	if !strings.Contains(prefix, core) || !strings.Contains(prefix, "UNIQUE_SEGMENT_CORE_TAIL") {
+	if !strings.Contains(quotedSummary(prefix), core) || !strings.Contains(prefix, "UNIQUE_SEGMENT_CORE_TAIL") {
 		t.Fatal("RenderBoundedHandoff did not preserve the complete multibyte core")
 	}
 	if !strings.Contains(prefix, "RECENT_TURN_MARKER") {

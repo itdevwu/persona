@@ -62,7 +62,7 @@ func TestConversationSwitchRejectsClientAutomaticSectionMarker(t *testing.T) {
 	}
 }
 
-func newFreshAgyRig(t *testing.T, summary string) *conversationSwitchTestRig {
+func newFreshAgyRig(t *testing.T, summary string, window int) *conversationSwitchTestRig {
 	t.Helper()
 	r := newConversationSwitchTestRig(t)
 	model := "test-model"
@@ -74,7 +74,7 @@ func newFreshAgyRig(t *testing.T, summary string) *conversationSwitchTestRig {
 	r.f.mu.Unlock()
 	putLaunchers(t, r.s, models.StoredLauncher{ManagedLauncher: proto.ManagedLauncher{
 		Name: "gem-agy", Agent: "agy", BaseURL: "https://provider.example", Model: model,
-		Models: []proto.ProviderModel{{ID: model}},
+		Models: []proto.ProviderModel{{ID: model, ContextWindow: window}},
 	}})
 	r.f.answerNode("assistant.segment.check", func(string, json.RawMessage) (any, error) {
 		return segmentTarget{Registered: true, Engine: "agy", SupervisionPolicy: true, Prepare: true}, nil
@@ -87,7 +87,7 @@ func newFreshAgyRig(t *testing.T, summary string) *conversationSwitchTestRig {
 
 func TestConversationSwitchFreshSegmentQueuesOnActiveMainAgy(t *testing.T) {
 	const handoff = "Open to-do: todo-123; unresolved wait: the owner's decision; key file: docs/assistant/assistant.md."
-	r := newFreshAgyRig(t, handoff)
+	r := newFreshAgyRig(t, handoff, 0)
 	ctx := t.Context()
 	row, _ := r.s.session(ctx, "server", "agy-chat")
 	row.SessionID, row.Status, row.State = "main-chat", proto.StatusWorking, proto.StateWorking
@@ -188,7 +188,7 @@ func TestConversationSwitchFreshSegmentQueuesOnActiveMainAgy(t *testing.T) {
 func TestAutoFreshCompactionFailedSessionsChanged(t *testing.T) {
 	for _, sid := range []string{"main-chat", "lead-chat", "side-chat"} {
 		t.Run(sid, func(t *testing.T) {
-			r := newFreshAgyRig(t, "")
+			r := newFreshAgyRig(t, "", 0)
 			ctx, now := t.Context(), time.Now().UTC()
 			if r.s.autoFreshSegmentPolicy().Enabled() {
 				t.Fatal("routine rotation must default to off")
@@ -218,8 +218,8 @@ func TestAutoFreshCompactionFailedSessionsChanged(t *testing.T) {
 			}
 			conversationSwitchTestDrive(t, r.s, batch.ID, map[string]string{sid: convswitch.Switched})
 			receipt := freshSegmentSwitchToolCall(t, r.s, `{"batch_id":"`+batch.ID+`"}`).Items[0]
-			if receipt.SummarySource != proto.HandoffSummaryNone || receipt.SummaryFallback == "" {
-				t.Fatalf("expected a completed handoff even without a summary: %+v", receipt)
+			if receipt.SummarySource != proto.HandoffSummaryTranscript || receipt.SummaryFallback != "" {
+				t.Fatalf("expected the short conversation to be carried as it is: %+v", receipt)
 			}
 			c, err := r.d.LogicalConversation(ctx, "server", sid)
 			if err != nil || c == nil || c.Epoch != 2 || len(c.Segments) != 2 || c.SessionID != sid {
@@ -277,7 +277,7 @@ func TestConversationSwitchFreshSegmentRefusesPendingInteraction(t *testing.T) {
 func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 	t.Run("live runtime summary bypasses stale empty persisted summary", func(t *testing.T) {
 		const checkpointSummary = "Live agy CHECKPOINT summary"
-		r := newFreshAgyRig(t, checkpointSummary)
+		r := newFreshAgyRig(t, checkpointSummary, 0)
 		ctx := t.Context()
 		// Seed Postgres conversation_histories with SummaryKnown=true and empty summary (as recorded before agy checkpoint extraction).
 		mustDo(t, r.d.PutConversationPage(ctx, db.ConversationPage{MachineID: "server", SessionID: "agy-chat", History: "h1", Revision: 100, FromSeq: 0, ThroughSeq: 2, Tail: true, Items: []proto.Item{
@@ -308,8 +308,8 @@ func TestConversationSwitchSummarySourceAndFallbackReceipt(t *testing.T) {
 	})
 
 	t.Run("fallback degradation exposes summary_source and summary_fallback on batch receipt", func(t *testing.T) {
-		// An empty runtime summary forces synthesis, which returns no summary in this fixture.
-		r := newFreshAgyRig(t, "")
+		// No runtime summary and a target window too small for the transcript force synthesis, which returns none here.
+		r := newFreshAgyRig(t, "", 40)
 		logicalSummaryTestTimeout(t, 50*time.Millisecond)
 		started := freshSegmentSwitchToolCall(t, r.s, `{"conversation_ids":["agy-chat"],"launcher":"gem-agy","model":"test-model","fresh_segment":true}`)
 		conversationSwitchTestDrive(t, r.s, started.BatchID, map[string]string{"agy-chat": convswitch.Switched})
@@ -357,7 +357,7 @@ func TestAutoFreshSegmentManagerConfigAndBoundedRender(t *testing.T) {
 }
 
 func TestAutoFreshInputWinsAtActivation(t *testing.T) {
-	r := newFreshAgyRig(t, "")
+	r := newFreshAgyRig(t, "", 0)
 	ctx, now := t.Context(), time.Now()
 	const sid = "main-chat"
 	row := proto.Session{MachineID: "server", SessionID: sid, Assistant: true, Agent: "agy", Launcher: "gem-agy", Model: "test-model", Status: proto.StatusIdle, State: proto.StateIdle, ContextTokens: 100, Rev: 100, UpdatedAt: now.Add(-time.Hour)}

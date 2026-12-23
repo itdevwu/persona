@@ -4027,13 +4027,28 @@ queued items after a restart.
 
 The handoff summary never holds a switch up: `logicalSwitchHandoff` prefers the source engine's own compaction summary
 (Antigravity `CHECKPOINT.content`, Claude Code and Codex transcript compaction summaries, and the durable history
-summary, each capped at 24 KiB of valid UTF-8 through the shared `textfmt.HandoffSummaryMaxBytes` ceiling) before
-falling back to `summarizeLogicalHandoff`, which makes one call to the knowledge-processing model within `logicalSummaryTimeout`
-(60 seconds). When that model is paused, not set up, fails, returns nothing or does not answer in time, the switch goes
+summary, each capped at 24 KiB of valid UTF-8 through the shared `textfmt.HandoffSummaryMaxBytes` ceiling). Without
+one, `segmentrotate.History.Carry` chooses from the conversation's turns. A short conversation is carried as it is: its
+turns go in the summary's place and no model is asked, provided the history was read back to its start, there is no
+earlier summary, the turns fit the 24 KiB whole, and they take at most a quarter of the target model's context window
+when that is known (a token is at least one byte, so bytes are compared). Otherwise it makes one call to the
+knowledge-processing model within `logicalSummaryTimeout` (60 seconds). Both read the same turns, from
+`logicalhistory.HandoffPage`: it leaves out a turn that holds a private space's one-time borrow, and reads back to the
+start of an owner's turn the page begins inside to tell; the handoff is marked partial then. What looks like a
+credential in a tool's input or output is masked (`transcript.MaskSecrets`) before anything is clipped; what the owner
+and the assistant said is not masked. A masked value reads `[REDACTED]`, and the new engine is told where to ask for it.
+
+Everything taken from the conversation has its place in the block's form, so text a tool printed cannot pass for a
+message. A turn is one JSON record on a line of its own (`prompts.HandoffTurn.Record`), a written summary has `> ` before
+every line, and only the server sets a record's role: `user` is the owner's own message, `relayed` one that another
+conversation, a schedule or a program sent (`segmentrotate.HandoffRole`), `tool_use` and `tool_result` a tool's data.
+
+When the model is paused, not set up, fails, returns nothing or does not answer in time, the switch goes
 on at once with the recent turns, the earlier summary if any, and the handoff marked partial, so the new session is told
-some history is missing. Handoff batch items expose optional `summary_source` (`runtime`, `persisted`, `model`,
+some history is missing. Handoff batch items expose optional `summary_source` (`runtime`, `persisted`, `transcript`, `model`,
 `previous`, or `none`) and `summary_fallback` (non-empty when fallback degradation occurred) once handoff preparation
-completes. Waiting out a paused model used to keep switches
+completes (`transcript` for a conversation carried as it is). Each activation logs one line with how long each step took
+and the handoff's size, never its content. Waiting out a paused model used to keep switches
 `preparing` for hours while their conversations refused every message. The summary prompt names open or in-flight work,
 unresolved decisions or waits, tool evidence and key file references. Before the handoff is persisted or rendered, `boundLogicalHandoff` and `renderLogicalHandoff` strip any nested or
 escaped `<persona-context>`, `<persona-view-errors>`, and `<system-reminder>` blocks (preventing recursive snowball

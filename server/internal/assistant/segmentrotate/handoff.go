@@ -262,12 +262,23 @@ func BoundWorkflowProtocols(raw string) string {
 	return clean
 }
 
+// HandoffRole is the role a message is carried with. "user" is the owner's own message only: one that another
+// conversation, a schedule, a program or Persona itself sent is "relayed", also when it reports the owner's answer.
+func HandoffRole(item proto.Item) string {
+	if item.Role == "user" && (item.Wake || item.Task != nil || prompts.NotTheOwners(item)) {
+		return "relayed"
+	}
+	return item.Role
+}
+
 func handoffError(role, text string) bool {
 	return assistantwire.InlineMediaBudgetErrorText(text) ||
 		role == "assistant" && strings.HasPrefix(text, "API Error:") && strings.Contains(text, "stream idle timeout (10m0s)")
 }
 
-// HandoffTurnFromItem converts one transcript proto.Item into a bounded prompts.HandoffTurn for segment summary input.
+// HandoffTurnFromItem converts one transcript proto.Item into a bounded prompts.HandoffTurn for segment summary input,
+// what looks like a credential in a tool's input or output masked. What the owner and the assistant said stays as it
+// is. The role comes from the item's kind, never from its text.
 func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 	switch item.Kind {
 	case proto.KindText:
@@ -277,11 +288,11 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 		if item.Stored != nil && !item.Stored.Complete {
 			return prompts.HandoffTurn{}, false, true
 		}
-		text := strings.TrimSpace(transcript.StripInjected(item.Text))
+		text, cut := transcript.StripInjectedCut(item.Text)
 		if text == "" || handoffError(item.Role, text) {
-			return prompts.HandoffTurn{}, false, false
+			return prompts.HandoffTurn{}, false, cut
 		}
-		return prompts.HandoffTurn{Role: item.Role, Text: text}, true, false
+		return prompts.HandoffTurn{Role: HandoffRole(item), Text: text}, true, cut
 	case proto.KindToolUse:
 		name := strings.TrimSpace(item.ToolName)
 		raw := strings.TrimSpace(string(item.ToolInput))
@@ -290,12 +301,15 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 		}
 		text := name
 		if raw != "" {
-			text = name + "(" + ClipUTF8Bytes(strings.Join(strings.Fields(raw), " "), 400) + ")"
+			text = name + "(" + ClipUTF8Bytes(strings.Join(strings.Fields(maskedInput(item.ToolInput)), " "), 400) + ")"
 		}
 		return prompts.HandoffTurn{Role: "tool_use", Text: text}, true, item.Stored != nil && !item.Stored.Complete
 	case proto.KindToolResult:
 		name := strings.TrimSpace(item.ToolName)
-		body := strings.TrimSpace(transcript.StripInjected(item.Text))
+		body, cut := transcript.StripInjectedCut(item.Text)
+		if cut {
+			body += "…"
+		}
 		if name == "" && body == "" {
 			return prompts.HandoffTurn{}, false, false
 		}
@@ -310,7 +324,7 @@ func HandoffTurnFromItem(item proto.Item) (prompts.HandoffTurn, bool, bool) {
 			}
 		}
 		if body != "" {
-			b.WriteString(ClipUTF8Bytes(body, 800))
+			b.WriteString(maskedClip(body, 800))
 		}
 		return prompts.HandoffTurn{Role: "tool_result", Text: b.String()}, true, item.Stored != nil && !item.Stored.Complete
 	default:
@@ -470,6 +484,15 @@ func ClipSummaryUTF8Bytes(s string, maxBytes int) string {
 	return textfmt.ClipHandoffSummaryBytes(s, maxBytes)
 }
 
+// BoundSummary is a summary an engine wrote, sanitized and clipped to SummaryMaxBytes; clipped says some of it was cut.
+func BoundSummary(s string) (bounded string, clipped bool) {
+	s = SanitizeText(s)
+	if len(s) <= SummaryMaxBytes {
+		return s, false
+	}
+	return ClipSummaryUTF8Bytes(s, SummaryMaxBytes), true
+}
+
 // BoundHandoff sanitizes and enforces UTF-8 byte limits on every cross-segment handoff field.
 // keepSourcePartial leaves partial describing source completeness instead of prompt budgeting when true.
 func BoundHandoff(fromLauncher, fromModel, summary string, recent []prompts.HandoffTurn, partial bool, keepSourcePartial ...bool) (launcher, model, outSummary string, outRecent []prompts.HandoffTurn, outPartial bool) {
@@ -561,6 +584,8 @@ func RenderSegment(h prompts.SegmentHandoff) string {
 			WorkflowProtocols: curProtocols,
 			Text:              body,
 			Partial:           curPartial,
+			Transcript:        h.Transcript,
+			Masked:            masked(curSummary, curRecent),
 		})
 	}
 	if len(renderBlock(cleanSummary, cleanRecent, cleanOpenTodos, cleanProtocols, isPartial, "")) > BlockMaxBytes {

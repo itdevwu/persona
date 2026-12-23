@@ -12,6 +12,8 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/compat"
 	"github.com/nwverse/persona/server/internal/conversationlog/logread"
@@ -218,7 +220,7 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 		if err != nil {
 			return nil, err
 		}
-		partial, summary := page.Partial, ""
+		partial, summary := page.Partial || page.BorrowSkipped, ""
 		var recent []prompts.HandoffTurn
 		if hs, ok := s.host.Store().(durablehistory.PageStore); ok {
 			segs := HistorySegments(c, false)
@@ -247,11 +249,16 @@ func (s *Component) Call(ctx context.Context, st ports.LogicalConversationStore,
 			if p.SkipBackground && background {
 				continue
 			}
-			text := strings.TrimSpace(transcript.StripInjected(it.Text))
+			text, cut := transcript.StripInjectedCut(it.Text)
+			partial = partial || cut
 			if text == "" {
 				continue
 			}
-			recent = append(recent, prompts.HandoffTurn{Role: it.Role, Text: textfmt.Clip(text, 800)})
+			role := it.Role
+			if p.MarkRelayed {
+				role = segmentrotate.HandoffRole(it)
+			}
+			recent = append(recent, prompts.HandoffTurn{Role: role, Text: textfmt.Clip(text, 800)})
 		}
 		return s.host.Handoff(summary, recent, partial)
 	}
@@ -346,9 +353,48 @@ func (s *Component) Page(ctx context.Context, st ports.LogicalConversationStore,
 	return s.page(ctx, st, c, p, false)
 }
 
-// HandoffPage cleans user turns by source segment before recent excerpts or summaries are clipped.
+// HandoffPage is a page of the conversation as another engine may be given it: with agy's own wrapping of the owner's
+// messages removed, and without a turn that holds a private space's one-time borrow (BorrowSkipped then). Everything a
+// handoff carries is read through it.
 func (s *Component) HandoffPage(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, p durablehistory.Params) (durablehistory.Page, error) {
-	return s.page(ctx, st, c, p, true)
+	page, err := s.page(ctx, st, c, p, true)
+	if err != nil {
+		return page, err
+	}
+	kept, sure := s.withoutBorrow(ctx, st, c, page)
+	page.Items, page.BorrowSkipped = kept, !sure || len(kept) != len(page.Items)
+	return page, nil
+}
+
+const (
+	handoffBackPages = 4
+	handoffBackItems = 500
+)
+
+// withoutBorrow is page's items without a borrowed turn. Only the main conversation borrows. Its page can start inside
+// an owner's turn, and then does not show whether that turn holds a borrow: older pages are read back to the message
+// that started it. When that can't be reached, the unfinished turn is left out if the page has another after it; a page
+// that is all one unfinished turn is kept, and sure is false.
+func (s *Component) withoutBorrow(ctx context.Context, st ports.LogicalConversationStore, c *db.LogicalConversation, page durablehistory.Page) (items []proto.Item, sure bool) {
+	head := slices.IndexFunc(page.Items, spaceborrow.OwnerInput)
+	if head == 0 || len(page.Items) == 0 || page.HasMore == nil || !*page.HasMore || !s.host.IsMain(ctx, c.MachineID, c.SessionID) {
+		return spaceborrow.Without(c.SessionID, page.Items), true
+	}
+	first := page.Items[0].Seq
+	items = page.Items
+	for range handoffBackPages {
+		before := items[0].Seq
+		older, err := s.page(ctx, st, c, durablehistory.Params{Before: &before, Limit: handoffBackItems, LazyImages: true}, true)
+		if err != nil || len(older.Items) == 0 {
+			break
+		}
+		items = append(slices.Clone(older.Items), items...)
+		if slices.ContainsFunc(older.Items, spaceborrow.OwnerInput) || older.HasMore == nil || !*older.HasMore {
+			kept := spaceborrow.Without(c.SessionID, items)
+			return slices.DeleteFunc(slices.Clone(kept), func(it proto.Item) bool { return it.Seq < first }), true
+		}
+	}
+	return spaceborrow.Without(c.SessionID, page.Items[max(0, head):]), head > 0
 }
 
 // backgroundPendingIDs resolves the O(1) active-card set for a background fold from the root-injected fleet

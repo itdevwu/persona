@@ -892,6 +892,8 @@ const (
 	HandoffSummaryPersisted HandoffSummarySource = "persisted"
 	// HandoffSummaryModel: freshly synthesized by the fallback knowledge-processing model.
 	HandoffSummaryModel HandoffSummarySource = "model"
+	// HandoffSummaryTranscript: the conversation was short enough to carry as it is, so no summary was written.
+	HandoffSummaryTranscript HandoffSummarySource = "transcript"
 	// HandoffSummaryPrevious: kept an earlier segment's summary after fallback synthesis did not produce one.
 	HandoffSummaryPrevious HandoffSummarySource = "previous"
 	// HandoffSummaryNone: no handoff summary was available or synthesized.

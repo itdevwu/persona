@@ -4,15 +4,18 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nwverse/persona/server/internal/assistant/durablehistory"
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/platform/platformtest"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
+	"github.com/nwverse/persona/server/internal/assistant/spaceborrow"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -292,6 +295,162 @@ func checkAgyHandoffUserText(t *testing.T, engine string) {
 	}
 	if summary, partial := segmentrotate.SummaryTurns(page.Items, 120000); partial || !slices.Equal(summary, turns) {
 		t.Fatalf("summary input differs from recent turns: %+v", summary)
+	}
+}
+
+// turnPageHost is the main conversation's source: it answers a page of items as a node does, by turns or by limit.
+type turnPageHost struct {
+	fakeHost
+	items      []proto.Item
+	unreadable int // the source cannot be read before this
+}
+
+func (turnPageHost) IsMain(context.Context, string, string) bool { return true }
+
+func (turnPageHost) Handoff(_ string, recent []prompts.HandoffTurn, partial bool) (json.RawMessage, error) {
+	return json.Marshal(map[string]any{"recent": recent, "partial": partial})
+}
+
+func (h turnPageHost) HistoryAnswer(_ context.Context, _, _ string, raw json.RawMessage) (json.RawMessage, bool, error) {
+	var p struct {
+		Turns  int `json:"turns"`
+		Limit  int `json:"limit"`
+		Before int `json:"before_seq"`
+	}
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return nil, true, err
+	}
+	end := len(h.items)
+	for end > 0 && p.Before > 0 && h.items[end-1].Seq >= p.Before {
+		end--
+	}
+	if end < h.unreadable {
+		return nil, true, errors.New("the source is away")
+	}
+	start, turns := end, 0
+	for start > 0 && (p.Turns > 0 && turns < p.Turns || p.Turns == 0 && end-start < p.Limit) {
+		start--
+		if h.items[start].Role == "user" {
+			turns++
+		}
+	}
+	from, to, more := 0, h.items[end-1].Seq, start > 0
+	if more {
+		from = h.items[start].Seq
+	}
+	out, err := json.Marshal(durablehistory.Page{History: "h1", FromSeq: &from, ToSeq: &to, HasMore: &more, Items: h.items[start:end]})
+	return out, true, err
+}
+
+// Nothing a handoff carries holds a borrowed turn: the recent turns, a transcript, a summary's input, an interrupted
+// turn's tools. Nothing is recorded in memory here, as after a restart, so only the envelope in the history tells, and
+// a page that starts after it, among messages other conversations sent into the same turn, does not show it.
+func TestAHandoffLeavesOutABorrowedTurn(t *testing.T) {
+	text := func(role, words string) proto.Item { return proto.Item{Role: role, Kind: proto.KindText, Text: words} }
+	sent := text("user", "a report from another conversation")
+	sent.From = "other-chat"
+	before := []proto.Item{text("user", "Check the report, and never touch the archive table."), text("assistant", "It has 42 rows. Set maxTokens: 2048.")}
+	borrow := []proto.Item{text("user", "Look at the other space once."),
+		{Role: "assistant", Kind: proto.KindToolResult, ToolName: "conversation_read", Text: spaceborrow.Envelope("fake-id", "health", 2, "a made-up private line")},
+		text("assistant", "It says: a made-up private line.")}
+	relayed := func(rounds, each int) (out []proto.Item) {
+		for range rounds {
+			out = append(out, sent)
+			for range each {
+				out = append(out, text("assistant", "Noted: a made-up private line."))
+			}
+		}
+		return out
+	}
+	after := []proto.Item{text("user", "Back to the report.")}
+	for _, tc := range []struct {
+		name       string
+		items      [][]proto.Item
+		unreadable int
+		want       []string
+	}{
+		{"all of it on the page", [][]proto.Item{before, borrow, after}, 0, []string{"never touch the archive table", "maxTokens: 2048", "Back to the report."}},
+		{"a page that starts inside the turn", [][]proto.Item{before, borrow, relayed(7, 1)}, 0, nil},
+		{"long rounds, further back than one page", [][]proto.Item{before, borrow, relayed(7, 90), after}, 0, []string{"Back to the report."}},
+		{"the start of the turn can't be read", [][]proto.Item{before, borrow, relayed(7, 90), after}, 600, []string{"Back to the report."}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := slices.Concat(tc.items...)
+			for i := range items {
+				items[i].ID, items[i].Seq = fmt.Sprint("i", i+1), i+1
+			}
+			conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "logical:h1",
+				Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: "claude", SourceHistory: "h1", State: "active"}}}
+			component, st := New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, tc.unreadable}, nil), &narrowLogicalStore{conv: conv}
+			raw, err := component.Call(t.Context(), st, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(`{"mark_relayed":true}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(raw), `"partial":true`) {
+				t.Errorf("the recent turns do not say that something was left out: %.200s", raw)
+			}
+			got := map[string]string{"recent turns": string(raw)}
+			page, err := component.HandoffPage(t.Context(), st, conv, durablehistory.Params{Limit: 500, LazyImages: true})
+			if err != nil || !page.BorrowSkipped {
+				t.Fatalf("page: skipped=%v %v", page.BorrowSkipped, err)
+			}
+			for way, window := range map[string]int{"transcript": 0, "summary input": 1} {
+				var draft prompts.SegmentHandoff
+				if _, _, err := segmentrotate.NewHistory(page.Items, true, page.BorrowSkipped, "").Carry(t.Context(), &draft, window, time.Minute, func(_ context.Context, input string) (assistantwire.ModelCompleteResult, error) {
+					draft.Text = input
+					return assistantwire.ModelCompleteResult{Text: "a summary"}, nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if !draft.Partial {
+					t.Errorf("%s does not say that something was left out", way)
+				}
+				got[way] = draft.Summary + draft.Text
+			}
+			for way, text := range got {
+				if strings.Contains(text, "private line") {
+					t.Errorf("%s holds the borrow: %.300s", way, text)
+				}
+				for _, want := range tc.want {
+					if !strings.Contains(text, want) {
+						t.Errorf("%s lost %q: %.300s", way, want, text)
+					}
+				}
+			}
+		})
+	}
+}
+
+// The way back to the start of a turn never narrows the page: what it held stays, its first turn included.
+func TestAHandoffPageKeepsALongFirstTurn(t *testing.T) {
+	sent := proto.Item{Role: "user", Kind: proto.KindText, Text: "a report", From: "other-chat"}
+	items := []proto.Item{{Role: "user", Kind: proto.KindText, Text: "Check the report."}, sent}
+	for range 800 {
+		items = append(items, proto.Item{Role: "assistant", Kind: proto.KindText, Text: "a step"})
+	}
+	items = append(items, proto.Item{Role: "user", Kind: proto.KindText, Text: "Never touch the archive table."})
+	for i := range items {
+		items[i].ID, items[i].Seq = fmt.Sprint("i", i+1), i+1
+	}
+	conv := &db.LogicalConversation{MachineID: "server", SessionID: "main-chat", History: "logical:h1",
+		Segments: []logwire.Segment{{ID: "one", Ordinal: 1, MachineID: "server", SessionID: "live", Engine: "claude", SourceHistory: "h1", State: "active"}}}
+	component := New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, 0}, nil)
+	page, err := component.HandoffPage(t.Context(), &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Turns: 2, LazyImages: true})
+	if err != nil || page.BorrowSkipped || len(page.Items) != 802 || page.Items[0].Text != "a report" {
+		t.Fatalf("%d items, skipped=%v, %v", len(page.Items), page.BorrowSkipped, err)
+	}
+	// All one unfinished turn whose start can't be read: it is kept, and the handoff says that it is not sure.
+	component = New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items[:700], 600}, nil)
+	page, err = component.HandoffPage(t.Context(), &narrowLogicalStore{conv: conv}, conv, durablehistory.Params{Limit: 50, LazyImages: true})
+	if err != nil || len(page.Items) != 50 || !page.BorrowSkipped {
+		t.Fatalf("%d items, skipped=%v, %v", len(page.Items), page.BorrowSkipped, err)
+	}
+	component = New(turnPageHost{fakeHost{platformtest.NewBase(t)}, items, 0}, nil)
+	for params, role := range map[string]string{`{"mark_relayed":true}`: "relayed", `{}`: "user"} { // the main handoff's words know no third role
+		raw, err := component.Call(t.Context(), &narrowLogicalStore{conv: conv}, conv, assistantwire.DeviceAssistantHandoff, json.RawMessage(params))
+		if want := `{"role":"` + role + `","text":"a report"}`; err != nil || !strings.Contains(string(raw), want) {
+			t.Fatalf("%s: no %s in the recent turns, %v", params, want, err)
+		}
 	}
 }
 

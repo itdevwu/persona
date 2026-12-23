@@ -25,7 +25,7 @@ func Message(it proto.Item) (assistantwire.AssistantMessage, bool) {
 	msg := assistantwire.AssistantMessage{Seq: it.Seq, At: it.TS, Truncated: it.FullSize > 0}
 	switch it.Role {
 	case "user":
-		if it.From != "" || it.Injected != nil || prompts.ItemSource(it) != nil || it.ClientMsgID == "" && !prompts.UserAuthoredContext(it.Text) && prompts.ParseInjected(it.Text) != nil {
+		if prompts.NotTheOwners(it) {
 			return msg, false
 		}
 		text := transcript.StripInjected(it.Text)

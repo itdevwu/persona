@@ -295,21 +295,28 @@ var injectedOpenRe = lazyre.New(`<(?:persona-view-errors|system-reminder)\b`)
 // StripInjected is what the user wrote in a message, for a line that shows it (a title, a notification): without the
 // injected blocks, a block cut off by a clip, and the paste wrappers (what was pasted stays). "" when nothing is left.
 func StripInjected(s string) string {
+	s, _ = StripInjectedCut(s)
+	return s
+}
+
+// StripInjectedCut is StripInjected, and whether an opening tag with no end took the rest of the text with it. That is
+// a block a clip cut, or someone writing about the tag.
+func StripInjectedCut(s string) (text string, cut bool) {
 	if !strings.Contains(s, "<") {
-		return strings.TrimSpace(s)
+		return strings.TrimSpace(s), false
 	}
 	s = compat.StripContextBlocks(s, " ", false)
 	for _, re := range injectedBlockRes {
 		s = re.ReplaceAllString(s, " ")
 	}
 	if loc := clippedContextOpenRe.FindStringIndex(s); loc != nil {
-		s = s[:loc[0]]
+		s, cut = s[:loc[0]], true
 	}
 	if loc := injectedOpenRe.FindStringIndex(s); loc != nil {
-		s = s[:loc[0]]
+		s, cut = s[:loc[0]], true
 	}
 	s = cutPartialTag(s)
-	return strings.TrimSpace(pastedRe.ReplaceAllString(s, ""))
+	return strings.TrimSpace(pastedRe.ReplaceAllString(s, "")), cut
 }
 
 // injectedNames are the injected blocks' tag names, for an opening tag a clip cut inside its name.

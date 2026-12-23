@@ -1286,6 +1286,9 @@ func (m *Meta) said(t string, ts time.Time) {
 // ansiRe matches terminal escape sequences (colors, bold) that local command output keeps.
 var ansiRe = lazyre.New(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
 
+// StripANSI is s without terminal escape sequences.
+func StripANSI(s string) string { return ansiRe.ReplaceAllString(s, "") }
+
 // apiErrorText is what an api_error line says went wrong: error.formatted / error.message, or older lines' content.
 func apiErrorText(e entry) string {
 	var s string

@@ -36,7 +36,7 @@ func TestBoundAndRenderPreserveMixedLanguageSummaryAboveRuneGate(t *testing.T) {
 
 	rendered := RenderBoundedHandoff("en", launcher, model, summary, nil, "", false, "continue")
 	prefix := strings.TrimSuffix(rendered, "continue")
-	if !strings.Contains(prefix, summary) || !strings.Contains(prefix, "UNIQUE_SEGMENT_RUNE_GATE_TAIL") {
+	if quotedSummary(prefix) != summary || !strings.Contains(prefix, "UNIQUE_SEGMENT_RUNE_GATE_TAIL") {
 		t.Fatal("RenderBoundedHandoff lost part of the intact summary")
 	}
 	if strings.Contains(prefix, "Some history is unavailable.") {

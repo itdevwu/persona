@@ -252,6 +252,11 @@ func (r LogicalSwitchRequest) NeedsFreshSegmentExecution() bool {
 	return r.FreshSegment && (r.MachineID == "" || (r.Launcher == "" && r.Runtime == "" && r.Channel == ""))
 }
 
+// Execution is what the target segment runs.
+func (r LogicalSwitchRequest) Execution() models.ConversationExecution {
+	return models.ConversationExecution{Machine: r.MachineID, Runtime: r.Runtime, Channel: r.Channel, Launcher: r.Launcher, Model: r.Model, Effort: r.Effort, PermissionMode: r.PermissionMode}
+}
+
 // ApplyFreshSegmentExecution fills omitted target execution fields from the conversation's current execution.
 func (r *LogicalSwitchRequest) ApplyFreshSegmentExecution(cur models.ConversationExecution) {
 	if r.MachineID == "" {
