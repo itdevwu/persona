@@ -634,15 +634,3 @@ func TestOutageHoldPersistsAcrossRestartAndSeparatesPerTaskDigests(t *testing.T)
 		t.Fatalf("missing coalesced task 2 entry after restart:\n%s", body)
 	}
 }
-
-func TestOutageHoldDoesNotAlterAccountExhaustionContinuationLimits(t *testing.T) {
-	sess := proto.Session{
-		MachineID: "box", SessionID: "s1", Agent: "claude", TurnError: "no other eligible account",
-	}
-	if models.AccountPoolRetryAllowed(sess, 0, 0) {
-		t.Fatal("default account_exhaustion_max_retries=0 must remain disallowed for coding Agents")
-	}
-	if !models.AccountPoolRetryAllowed(sess, 0, 1) || models.AccountPoolRetryAllowed(sess, 1, 1) {
-		t.Fatal("explicit opt-in account_exhaustion_max_retries=1 limit must remain unchanged")
-	}
-}

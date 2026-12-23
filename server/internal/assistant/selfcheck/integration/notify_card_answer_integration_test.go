@@ -40,6 +40,12 @@ type cardAnswerEnv struct {
 
 func newCardAnswerEnv(t *testing.T, conversations ...string) *cardAnswerEnv {
 	t.Helper()
+	return newCardAnswerEnvOn(t, grouptest.Inventory("m1", conversations...), nil)
+}
+
+// newCardAnswerEnvOn is newCardAnswerEnv with the computer node, and what seed writes before the Manager starts.
+func newCardAnswerEnvOn(t *testing.T, node *grouptest.Node, seed func(*db.DB)) *cardAnswerEnv {
+	t.Helper()
 	baseDSN := requireRealPostgres(t)
 	hubProc := newRealHubProc(t, baseDSN, []map[string]any{{"id": "m1", "name": "m1", "kind": "link"}}, func(ctx context.Context, d *db.DB) {
 		seedRealBusIdentity(ctx, d, realManagerID, realManagerToken)
@@ -62,11 +68,14 @@ func newCardAnswerEnv(t *testing.T, conversations ...string) *cardAnswerEnv {
 	}
 	t.Cleanup(managerDB.Close)
 	realManagerSettings(t, managerDB)
+	if seed != nil {
+		seed(managerDB)
+	}
 	store := repositorystore.New(managerDB)
 	hubProc.start()
 	app := dialRealApp(t, hubProc.url, realOwnerToken)
 	// The Manager has its computers, as in production: cards are recorded, routed and answered by its fleet.
-	fleet, logs := grouptest.Inventory("m1", conversations...).Fleet(), &capturedLog{}
+	fleet, logs := node.Fleet(), &capturedLog{}
 	bh := assistant.NewBusHub(assistant.BusOptions{ID: realManagerID, Hub: hubProc.url, Token: realManagerToken, Logf: logs.Logf,
 		Backoff: 20 * time.Millisecond, Outbox: store, Devices: fleet})
 	svc := assistant.New(assistant.Options{ID: realManagerID, Hub: bh, Store: func() assistant.Store { return store }, Logf: logs.Logf, Devices: fleet})

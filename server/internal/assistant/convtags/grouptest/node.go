@@ -18,6 +18,7 @@ type Node struct {
 	Machine string
 	Rows    []proto.Session
 	Cards   chan proto.Interaction
+	Items   []proto.Item // every conversation's latest turn, set before the manager starts
 }
 
 func Inventory(machine string, ids ...string) *Node {
@@ -49,6 +50,9 @@ func (n *Node) DeviceCall(_ context.Context, p w.DeviceCall) (json.RawMessage, e
 			}
 		}
 		return json.RawMessage(`{"ok":false,"exists":false}`), nil
+	}
+	if p.Method == w.DeviceSessionItems && n.Items != nil {
+		return json.Marshal(map[string]any{"items": n.Items})
 	}
 	return json.RawMessage(`{}`), nil
 }

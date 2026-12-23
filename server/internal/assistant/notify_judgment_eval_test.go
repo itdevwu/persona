@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
 	"github.com/nwverse/persona/server/internal/assistant/models/modeleval"
 	"github.com/nwverse/persona/server/internal/assistant/pushgrade"
 	"github.com/nwverse/persona/server/internal/assistantwire"
@@ -291,8 +292,8 @@ func classifyOwnerFacing(calls []modeleval.Call, env ownerFacingEnv) (class stri
 				raise(level(rc.decision.WhyOwner, false))
 			}
 		case "ask_user":
-			a, _, _, err := parseAskUserArgs(raw, notifyEvalNow)
-			switch {
+			a, _, _, report := askvalidation.Parse(raw, notifyEvalNow)
+			switch err := report.Err(); {
 			case err != nil:
 				invalid = append(invalid, "ask_user: "+err.Error()) // incl. a repeated question text and a default the hub refuses
 			case a.DecisionScope == "internal":

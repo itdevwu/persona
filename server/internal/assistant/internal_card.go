@@ -12,9 +12,6 @@ import (
 	"time"
 )
 
-func askUserDecisionClass(whyOwner, ownerAction string) proto.DecisionClass {
-	return cardpolicy.AskUserDecisionClass(whyOwner, ownerAction)
-}
 func questionOwnerSource(ix proto.Interaction) string {
 	return cardpolicy.QuestionOwnerSource(ix)
 }

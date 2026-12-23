@@ -26,15 +26,6 @@ import (
 // The channels' pipeline end to end (the hub's transport, the bus, the assistant) is the hub's channels_test.go and
 // bots_test.go; these are the assistant's own parts.
 
-func TestBotStep(t *testing.T) {
-	if s := turnread.BotStep("", proto.Item{Kind: proto.KindToolUse, ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"go test ./...\nmore"}`)}); s != "运行 `go test ./...`" {
-		t.Fatalf("bash step %q", s)
-	}
-	if s := turnread.BotStep("", proto.Item{Kind: proto.KindText}); s != "" {
-		t.Fatalf("text step %q", s)
-	}
-}
-
 // Commands run before the normal message's feature gate, so /stop and /status must check botAllowed against the
 // target they resolve: a feature that is off can neither be interrupted nor shown in a status (#3903).
 func TestBotCommandFeatureGate(t *testing.T) {

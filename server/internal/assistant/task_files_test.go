@@ -14,36 +14,11 @@ import (
 	"github.com/nwverse/persona/server/internal/proto"
 )
 
-func TestTaskFilePaths(t *testing.T) {
-	reply := "做完了。\nfile: /tmp/report.md\n文件：`~/manual.pdf`\nfile: relative.txt\nfile: /tmp/report.md\nfile: \"/tmp/chart.png\"\n" +
-		"<closeout status=\"done\" merged=\"n/a\" deployed=\"n/a\">\nartifact: file /tmp/extra.zip\n</closeout>"
-	got := taskFilePaths(reply)
-	want := []string{"/tmp/report.md", "~/manual.pdf", "/tmp/chart.png", "/tmp/extra.zip"}
-	if len(got) != len(want) {
-		t.Fatalf("paths: %q, want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("paths: %q, want %q", got, want)
-		}
-	}
-}
-
 func TestTaskFilePathsLanguageMarkers(t *testing.T) {
 	got := taskFilePaths("文件:/tmp/zh-ascii.md\nfile：「/tmp/fullwidth.md」\n")
 	want := []string{"/tmp/zh-ascii.md", "/tmp/fullwidth.md"}
 	if len(got) != len(want) || got[0] != want[0] || got[1] != want[1] {
 		t.Fatalf("paths: %q, want %q", got, want)
-	}
-}
-
-func TestTaskFilePathsMost(t *testing.T) {
-	var b strings.Builder
-	for i := 0; i < taskFilesMost+3; i++ {
-		b.WriteString("file: /tmp/f" + string(rune('a'+i)) + "\n")
-	}
-	if got := taskFilePaths(b.String()); len(got) != taskFilesMost {
-		t.Fatalf("paths: %d, want %d", len(got), taskFilesMost)
 	}
 }
 

@@ -232,9 +232,6 @@ func (s *Service) remindOverdue(ctx context.Context, id string, asked time.Time)
 
 type askDeadline = askround.Deadline
 
-// askDeadlineArgs are ask_user's deadline arguments.
-type askDeadlineArgs = askround.DeadlineArgs
-
 var askDeadlineOf = askround.DeadlineOf
 
 // askTodoDeadlineDue: question a's to-do is past its deadline, unanswered and not handled yet, or its default was

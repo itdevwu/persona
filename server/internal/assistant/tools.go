@@ -20,6 +20,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/actionbatchhost"
 	"github.com/nwverse/persona/server/internal/assistant/admissionline"
 	"github.com/nwverse/persona/server/internal/assistant/agentwait"
+	"github.com/nwverse/persona/server/internal/assistant/askround"
 	"github.com/nwverse/persona/server/internal/assistant/askvalidation"
 	"github.com/nwverse/persona/server/internal/assistant/autonomy"
 	"github.com/nwverse/persona/server/internal/assistant/callerror"
@@ -2144,7 +2145,7 @@ func (s *Service) reserveDecision(ctx context.Context, id, todo string, i *decis
 
 func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, args json.RawMessage) (string, error) {
 	now := time.Now()
-	a, da, deadline, report := parseAskUserArgsReport(args, now)
+	a, da, deadline, report := askvalidation.Parse(args, now)
 	if err := askvalidation.Check(ctx, args, a, report, func() error {
 		return s.maybeRedirectTaskAcceptanceAsk(ctx, sessionID, args)
 	}); err != nil {
@@ -2162,7 +2163,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	ix := proto.Interaction{
 		ID: "ix_" + randomHex(6), MachineID: machine, SessionID: sessionID, SessionTitle: "Persona", Kind: proto.IxQuestion, CanCancel: true,
-		ToolName: "ask_user", ToolInput: args, ContextView: a.ContextView, DecisionClass: askUserDecisionClass(a.WhyOwner, a.OwnerAction),
+		ToolName: "ask_user", ToolInput: args, ContextView: a.ContextView, DecisionClass: cardpolicy.AskUserDecisionClass(a.WhyOwner, a.OwnerAction),
 		CreatedAt: now.UTC(), ExpiresAt: expires.UTC(),
 	}
 	if err := askvalidation.Populate(ctx, &ix, a, da, deadline, s.lang(ctx), s.location(ctx), s.bindExplicitAskTodo); err != nil {
@@ -2237,18 +2238,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 		}
 		return "The user did not answer (dismissed or timed out). Don't go ahead with what you asked about; say what is waiting for them.", nil
 	}
-	var b strings.Builder
-	if r.AnsweredBy == proto.AnsweredByAssistant {
-		b.WriteString("The designated supervisor answered as the assistant:\n")
-	} else {
-		b.WriteString("The user answered:\n")
-	}
-	for _, q := range a.Questions {
-		if ans, ok := r.Answers[q.Question]; ok {
-			fmt.Fprintf(&b, "- %s → %s\n", q.Question, ans)
-		}
-	}
-	return b.String(), nil
+	return askround.AnsweredText(ix, r), nil
 }
 
 // ask puts ix on the phone (the snapshot's interactions: the hub shows it like any agent's card, pushes it and
@@ -3140,21 +3130,4 @@ func (s *Service) healthTools(ctx context.Context, machine, session string) []pr
 		return nil
 	}
 	return localizedMCPTools(toolsNamed(healthToolNames), s.toolLanguage(ctx))
-}
-
-// askUserCall is the parsed ask_user arguments; the aggregated validator lives in the askvalidation component so the
-// assistant root package does not grow.
-type askUserCall = askvalidation.Call
-
-// parseAskUserArgs validates question tool calls for the manager and notify judgment evaluation. It returns every
-// independent argument problem in one aggregated error (a single problem keeps its original error verbatim).
-func parseAskUserArgs(args json.RawMessage, now time.Time) (a askUserCall, da askDeadlineArgs, deadline askDeadline, err error) {
-	a, da, deadline, report := parseAskUserArgsReport(args, now)
-	return a, da, deadline, report.Err()
-}
-
-// parseAskUserArgsReport is parseAskUserArgs with the structured findings, used by toolAskUser to merge the
-// decision-brief gate into the same one-retry report.
-func parseAskUserArgsReport(args json.RawMessage, now time.Time) (a askUserCall, da askDeadlineArgs, deadline askDeadline, report *askvalidation.Report) {
-	return askvalidation.Parse(args, now)
 }
