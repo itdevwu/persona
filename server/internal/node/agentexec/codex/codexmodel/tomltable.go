@@ -119,17 +119,16 @@ func joinKey(table, key string) string {
 	return table + "." + key
 }
 
-// TomlValues reads every string or bool value outside arrays of tables, by its full dotted key
+// TomlTableEntries reads every string or bool value outside arrays of tables, by its full dotted key
 // (`[ui]` + `yolo = true` → "ui.yolo"; a top-level `ui.yolo = true` reads the same).
-func TomlValues(text string) map[string]any {
-	out := map[string]any{}
-	lines := strings.Split(text, "\n")
-	for _, l := range scanTables(lines) {
+func TomlTableEntries(text string) []TomlEntry {
+	var out []TomlEntry
+	for _, l := range scanTables(strings.Split(text, "\n")) {
 		if l.key == "" || l.inner || l.table == "[[" {
 			continue
 		}
 		if v, ok := TomlScalar(l.value); ok {
-			out[joinKey(l.table, l.key)] = v
+			out = append(out, TomlEntry{key: joinKey(l.table, l.key), value: v})
 		}
 	}
 	return out

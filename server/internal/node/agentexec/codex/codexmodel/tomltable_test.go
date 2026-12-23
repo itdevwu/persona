@@ -31,8 +31,17 @@ default = "array entry"
 url = "https://example.com/two"
 `
 
+// tableValues is what TomlTableEntries reads, by key.
+func tableValues(text string) map[string]any {
+	out := map[string]any{}
+	for _, e := range TomlTableEntries(text) {
+		out[e.Key()] = e.Value()
+	}
+	return out
+}
+
 func TestTomlValuesReadsTables(t *testing.T) {
-	v := TomlValues(sampleGrokConfig)
+	v := tableValues(sampleGrokConfig)
 	if v["theme"] != "dark" || v["models.default"] != "grok-old" || v["ui.yolo"] != false {
 		t.Fatalf("%v", v)
 	}
@@ -41,7 +50,7 @@ func TestTomlValuesReadsTables(t *testing.T) {
 			t.Fatalf("%s is not a key of the file's tables: %v", k, v)
 		}
 	}
-	if got := TomlValues("ui.compact_mode = true\n")["ui.compact_mode"]; got != true {
+	if got := tableValues("ui.compact_mode = true\n")["ui.compact_mode"]; got != true {
 		t.Fatalf("a top-level dotted key reads as its table's: %v", got)
 	}
 }
@@ -66,7 +75,7 @@ func TestTomlSetDottedAddsToExistingTable(t *testing.T) {
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
-	if v := TomlValues(got); v["ui.permission_mode"] != "ask" || v["ui.yolo"] != false {
+	if v := tableValues(got); v["ui.permission_mode"] != "ask" || v["ui.yolo"] != false {
 		t.Fatalf("%v", v)
 	}
 }
@@ -109,7 +118,7 @@ func TestTomlSetDottedRemoves(t *testing.T) {
 
 func TestTomlQuotedHeaderEndsTheTable(t *testing.T) {
 	in := "[ui]\nyolo = true\n\n[projects.\"/home/me/repo\"]\ntrust_level = \"trusted\"\ncompact_mode = true\n"
-	v := TomlValues(in)
+	v := tableValues(in)
 	if _, ok := v["ui.compact_mode"]; ok {
 		t.Fatalf("a key under a quoted header is not the previous table's: %v", v)
 	}
@@ -124,7 +133,7 @@ func TestTomlQuotedHeaderEndsTheTable(t *testing.T) {
 	if got != want {
 		t.Fatalf("got\n%s\nwant\n%s", got, want)
 	}
-	if got := TomlValues(got)["ui.compact_mode"]; got != false {
+	if got := tableValues(got)["ui.compact_mode"]; got != false {
 		t.Fatalf("read back %v", got)
 	}
 }
@@ -161,7 +170,7 @@ func TestTomlSetDottedSubtableMultilineAndEscapedTripleQuotes(t *testing.T) {
 		if got != want {
 			t.Fatalf("wrote parent key inside child subtable:\ngot:\n%s\nwant:\n%s", got, want)
 		}
-		vals := TomlValues(got)
+		vals := tableValues(got)
 		if vals["ui.compact_mode"] != true || vals["ui.theme.dark"] != true {
 			t.Fatalf("unexpected values: %v", vals)
 		}
@@ -192,7 +201,7 @@ func TestTomlSetDottedSubtableMultilineAndEscapedTripleQuotes(t *testing.T) {
 
 	t.Run("escaped_triple_quotes_inside_multiline_basic_string", func(t *testing.T) {
 		in := "[ui]\nnote = \"\"\"\nescaped \\\"\"\"\n[models]\ndefault = \"spoofed\"\n\"\"\"\n\n[models]\ndefault = \"real\"\n"
-		vals := TomlValues(in)
+		vals := tableValues(in)
 		if vals["models.default"] != "real" {
 			t.Fatalf("escaped triple quotes broke table scan: %v", vals)
 		}

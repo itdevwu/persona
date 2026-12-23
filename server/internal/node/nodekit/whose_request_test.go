@@ -20,16 +20,13 @@ func TestWhoseRequest(t *testing.T) {
 		{name: "by its word beside theirs", named: []string{"owners"}, here: true, theirs: true},
 		{name: "naming nothing beside theirs", here: true, theirs: true},
 	} {
-		session, theirs := Request{
-			Found: c.found, Named: c.named, Theirs: func(id string) bool { return id == "v1" || id == "v2" },
-			Here: func() bool { return c.here },
-			Owners: func() bool {
+		session, theirs := WhoseRequest(c.found, c.named, func(id string) bool { return id == "v1" || id == "v2" }, func() bool { return c.here },
+			func() bool {
 				if !c.here {
 					t.Errorf("%s: the owner's was asked to be verified with none of a visitor's there", c.name)
 				}
 				return c.owners
-			},
-		}.Whose()
+			})
 		if session != c.session || theirs != c.theirs {
 			t.Errorf("%s: %q, a visitor's %v; want %q, %v", c.name, session, theirs, c.session, c.theirs)
 		}

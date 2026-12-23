@@ -51,10 +51,8 @@ func (n *Node) whoseProcess(ctx context.Context, pid int, err error, parent func
 	if h == nil || rt != nil && h != rt {
 		h, at = rt, len(line)
 	}
-	id, theirs := nodekit.Request{
-		Found: n.sessionsIn(line, thread, parent), Named: n.sessionsNamed(req, session, thread), Theirs: n.isVisitorSession,
-		Here: func() bool { return n.visitorHere(h) },
-		Owners: func() bool {
+	id, theirs := nodekit.WhoseRequest(n.sessionsIn(line, thread, parent), n.sessionsNamed(req, session, thread), n.isVisitorSession,
+		func() bool { return n.visitorHere(h) }, func() bool {
 			switch {
 			case err != nil: // the system does not tell who asks: what it says of itself is all there is
 				return n.ownersNamed(req, session)
@@ -62,8 +60,7 @@ func (n *Node) whoseProcess(ctx context.Context, pid int, err error, parent func
 				return n.ownersOn(h, line, at, parent, req)
 			}
 			return n.ownersIn(ctx, line, parent)
-		},
-	}.Whose()
+		})
 	return cmp.Or(id, session), theirs
 }
 
@@ -77,18 +74,16 @@ func (n *Node) runtimeVisitor(h *runtimeConn, session string, guest bool) (given
 	own, _, _ := strings.Cut(session, subagentSep)
 	given, may := n.starts.visitors.Asks(h.id(), own)
 	theirs, making := n.starts.visitors.Gave(h.id(), own)
-	r := nodekit.Request{
-		Named: []string{own}, Here: func() bool { return n.visitorHere(h) },
-		Theirs: func(id string) bool {
-			return n.isVisitorSession(id) || id == own && (making && theirs || !making && may)
-		},
-		Owners: func() bool { return own != "" && (making || n.runtimes.owns(h, own)) },
-	}
+	var found []string
 	if pid := runtimeConnPID(h); pid > 0 && n.visitorHere(nil) { // one a visitor's session itself started is theirs
 		line := lineage(pid, parentPID)
-		r.Found = n.sessionsIn(line, outermostCodexThread(line), parentPID)
+		found = n.sessionsIn(line, outermostCodexThread(line), parentPID)
 	}
-	if _, visitor = r.Whose(); making {
+	isTheirs := func(id string) bool {
+		return n.isVisitorSession(id) || id == own && (making && theirs || !making && may)
+	}
+	if _, visitor = nodekit.WhoseRequest(found, []string{own}, isTheirs, func() bool { return n.visitorHere(h) },
+		func() bool { return own != "" && (making || n.runtimes.owns(h, own)) }); making {
 		given = ""
 	}
 	return given, visitor

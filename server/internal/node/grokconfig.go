@@ -38,7 +38,7 @@ func (n *Node) getGrokSettings() ([]ClaudeSetting, error) {
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	vals := codexmodel.TomlValues(string(b))
+	vals := grokValues(string(b))
 	out := make([]ClaudeSetting, len(grokSettings))
 	for i, s := range grokSettings {
 		if v, ok := vals[s.Key]; ok {
@@ -47,6 +47,15 @@ func (n *Node) getGrokSettings() ([]ClaudeSetting, error) {
 		out[i] = s
 	}
 	return out, nil
+}
+
+// grokValues are the file's string and bool values by their full dotted key.
+func grokValues(text string) map[string]any {
+	vals := map[string]any{}
+	for _, e := range codexmodel.TomlTableEntries(text) {
+		vals[e.Key()] = e.Value()
+	}
+	return vals
 }
 
 func (n *Node) setGrokSetting(key string, value any) error {

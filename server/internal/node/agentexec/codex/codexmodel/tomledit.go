@@ -169,7 +169,7 @@ type TomlEntry struct {
 	value any
 }
 
-// Key is the top-level TOML key.
+// Key is the TOML key: a top-level one, or a full dotted one (TomlTableEntries).
 func (e TomlEntry) Key() string { return e.key }
 
 // Value is the decoded string or bool scalar.

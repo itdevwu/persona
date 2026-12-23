@@ -6,8 +6,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/nwverse/persona/server/internal/node/agentexec/codex/codexmodel"
 )
 
 func TestGrokSettingsOnTheNode(t *testing.T) {
@@ -148,7 +146,7 @@ func TestAgentSettingsSavedTogetherKeepEachOther(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		v := codexmodel.TomlValues(string(b))
+		v := grokValues(string(b))
 		for _, k := range keys {
 			if v[k] != want {
 				t.Fatalf("round %d: two saves at once lost %s:\n%s", round, k, b)
