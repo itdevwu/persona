@@ -781,7 +781,10 @@ user is cleared. Explicit structured asks are unaffected.
 Decision rights apply before either wait mode publishes a card. Internal execution questions name
 `decision_scope: "internal"` and actively wake their designated supervisor. Owner-only questions supply `why_owner`
 or `owner_action`; a personal unlock uses `owner_action: "personal_unlock"`, without asking for the credential itself.
-Calls with no decision-right metadata are rejected for clarification. Both modes keep that metadata in `ToolInput`;
+A call that says neither is not refused: it is the owner's in a turn the owner started in their own chat, and internal
+anywhere else (`docs/assistant/unified-entry.md`, "Asks go to the supervisor first (#3589)"). When it is read as
+internal, what the tool returns says so, and that a question only the owner can decide is taken back and asked once
+more with its reason. Both modes keep that metadata in `ToolInput`;
 asynchronous records restore the same routing after restart. Supervisor answers are attributed to the assistant in
 the receipt, never to the owner. An internal cancellation or expiry returns unanswered and takes no default or
 owner to-do. The owner-card lifecycle below applies to questions explicitly addressed to the owner.

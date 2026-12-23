@@ -19,6 +19,30 @@ func TestP1B1BareQuestionDefaultsToInternalScope(t *testing.T) {
 	}
 }
 
+// ForOwner changes only a call that named no decision right, and what it changes is what the card keeps.
+func TestForOwnerTakesOnlyTheOmittedScope(t *testing.T) {
+	const ask = `"questions":[{"question":"Which region?","options":[{"label":"North"},{"label":"South"}]}]}`
+	for rights, want := range map[string]string{
+		``: "owner/only_owner_knows", `"decision_scope":"internal",`: "internal/",
+		`"why_owner":"priority",`: "/priority", `"decision_scope":"owner",`: "owner/only_owner_knows",
+	} {
+		raw := json.RawMessage(`{` + rights + ask)
+		a, _, _, r := Parse(raw, time.Now())
+		if a.ScopeOmitted != (rights == "") {
+			t.Errorf("%q: ScopeOmitted = %v", rights, a.ScopeOmitted)
+		}
+		a = ForOwner(a)
+		stored, _, err := StoredInput(raw, a, Deadline{}, time.Now(), time.Minute)
+		var kept struct {
+			DecisionScope string `json:"decision_scope"`
+			WhyOwner      string `json:"why_owner"`
+		}
+		if r.Err() != nil || err != nil || json.Unmarshal(stored, &kept) != nil || kept.DecisionScope+"/"+kept.WhyOwner != want {
+			t.Errorf("%q: kept %s, want %s (%v, %v)", rights, stored, want, r.Err(), err)
+		}
+	}
+}
+
 func TestP1B1NonRedlineWhyOwnerWithInternalScopeNormalizesToOwner(t *testing.T) {
 	raw := json.RawMessage(`{"decision_scope":"internal","why_owner":"priority","questions":[{"question":"Which task first?","options":[{"label":"A"},{"label":"B"}]}]}`)
 	a, _, _, r := Parse(raw, time.Now())

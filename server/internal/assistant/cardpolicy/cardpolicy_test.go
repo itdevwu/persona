@@ -124,6 +124,7 @@ func TestInternalQuestionSources(t *testing.T) {
 	}{
 		{internal, false, "", "ask_user"}, {internal, true, "", "ask_escalated"}, {internal, true, "only_owner_knows", "ask_escalated_owner_knows"},
 		{owner, true, "irreversible", "decision_direction"}, {stamped, true, "", "owner_irreversible"},
+		{link, false, "", "owner_in_person"}, {link, true, "", "owner_in_person"},
 	} {
 		if got := InputCardSourceWithWhy(c.ix, false, c.escalated, c.why); got != c.want {
 			t.Errorf("escalated=%v why=%q %s: source %q, want %q", c.escalated, c.why, c.ix.ToolInput, got, c.want)

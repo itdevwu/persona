@@ -2,10 +2,12 @@ package channelpace
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 
 	"github.com/nwverse/persona/server/internal/channel"
+	"github.com/nwverse/persona/server/internal/i18n"
 )
 
 // ReceiveBook is the locked ask book plus the command effects Receive needs. The root adapter owns every lock and
@@ -70,6 +72,16 @@ func Receive(ctx context.Context, b ReceiveBook, binding Binding, m channel.Mess
 		pluginErr = e
 		return v
 	})
+	// A mention channel sits in other people's chats, and only a message it says is the owner's may run a command, answer
+	// a card or start a turn (BuildChannelTurn). ReceiveMessage refused one that says it is not; this one does not say.
+	if m.Owner == nil {
+		if plugin().Kind == channel.KindMention {
+			return nil, false, errors.New(i18n.T(b.BotLang(ctx), "assistant-channels_plugin.mention_owner_required"))
+		}
+		if pluginErr != nil {
+			return nil, false, NewRetry(pluginErr)
+		}
+	}
 	text := strings.TrimSpace(m.Text)
 	if strings.HasPrefix(text, "/") && len(m.Images) == 0 && len(m.Files) == 0 {
 		// The route hook owns the root binding and may reset a thread generation; fold the refreshed value back into

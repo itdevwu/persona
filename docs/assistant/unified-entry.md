@@ -1295,9 +1295,23 @@ apps (`docs/apple/ios.md` "Suggested standing rule and held decisions") and the 
 
 Internal execution questions from `ask_user` declare `decision_scope: "internal"`. An owner decision instead carries
 `why_owner` (the existing decision reasons) or `owner_action` (`personal_unlock`, `login`, `second_factor`,
-`experience_check`, or `spending`). An unclassified call is rejected before publishing a card. A personal unlock stays
-in the owner's own app: question cards never collect passwords or private keys. These rights are kept in the original
-tool input, including `wait: false`, so restart does not change who may answer. Internal expiry authorizes nothing,
+`experience_check`, or `spending`). A call with none of the three takes its default from who is there to answer
+(`asksInOwnerTurn`):
+
+| The asking turn | Default |
+| --- | --- |
+| The owner started it, in a side chat, the main conversation or a leader, with nobody else over the conversation | The owner's (`only_owner_knows`): it rings once, as an ordinary Agent's question does there (`ownerTurnQuestion`) |
+| A conversation that was dispatched, or that an open task supervises, whoever wrote last | Internal: its supervisor has it, and passes up what is the owner's with `ask_escalate` |
+| A scheduled run, a supervision wake, another conversation's message, a guest's | Internal: nobody is there, and it must not ring |
+| One that cannot be read | Internal |
+
+The default never refuses a call. Requiring the field instead would cost a retry on every call that leaves it out, and
+a caller made to fill it in can write `internal` as easily as it left it out, which nothing could tell from a
+considered answer. An internal default is stated in what the tool returns, with the way to ask the owner after all. A
+private (Just me) turn still refuses a call with no reason.
+
+A personal unlock stays in the owner's own app: question cards never collect passwords or private keys. These rights
+are kept in the original tool input, including `wait: false`, so restart does not change who may answer. Internal expiry authorizes nothing,
 takes no recommended default and creates no owner decision. An internal question nobody reviewed (its hold ended, its
 reviewer takes no messages, or there is none) is answerable in the owner's app and rings nothing
 (`cardpolicy.InternalQuestion`). A call waiting on it lets go of its turn at once (`releaseUnreviewed`), and how it ends

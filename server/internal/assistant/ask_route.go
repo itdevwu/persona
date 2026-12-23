@@ -300,9 +300,18 @@ func (s *Service) cardTask(ctx context.Context, ix proto.Interaction) (Todo, boo
 
 // ownerTurnQuestion is an Agent question the owner answers on the spot. They started this turn, and no open Persona
 func (s *Service) ownerTurnQuestion(ctx context.Context, ix proto.Interaction) bool {
-	if !ownercard.AgentQuestionForOwner(ix) {
-		return false
-	}
+	return ownercard.AgentQuestionForOwner(ix) && s.inOwnerTurn(ctx, ix)
+}
+
+// asksInOwnerTurn: an ask_user from session is asked in a turn the owner started in a chat of their own. Nobody
+// dispatched it, no open task supervises it and no guest speaks in it. A turn that cannot be read is not one.
+func (s *Service) asksInOwnerTurn(ctx context.Context, machine, session string) bool {
+	ix := proto.Interaction{MachineID: machine, SessionID: session}
+	return session != "" && !s.callerRestrictions(ctx, s.canonical(machine), session).guest && s.cardDispatch(ctx, ix) == "" && s.inOwnerTurn(ctx, ix)
+}
+
+// inOwnerTurn: the owner started the turn ix was raised in, and no open Persona task supervises its conversation.
+func (s *Service) inOwnerTurn(ctx context.Context, ix proto.Interaction) bool {
 	if s.openTaskSupervises(ctx, ix) {
 		return false
 	}

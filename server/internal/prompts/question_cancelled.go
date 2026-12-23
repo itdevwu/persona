@@ -44,15 +44,24 @@ func RenderQuestionDefaulted(q QuestionDefaulted) string {
 
 // QuestionAskedLater is what ask_user returns with wait false (#4928): the card is up (interaction ID) until Until
 // (MM-DD HH:MM in the user's zone), and how it ends comes later as a new message. Internal is for
-// RenderQuestionReleased: an internal question, which nothing alerts the user to and which makes no to-do.
+// RenderQuestionReleased: an internal question, which nothing alerts the user to and which makes no to-do. ScopeOmitted:
+// it is internal only because the call did not say whose decision it is.
 type QuestionAskedLater struct {
 	ID       string
 	Until    string
 	Internal bool
+
+	ScopeOmitted bool
 }
 
 func RenderQuestionAskedLater(q QuestionAskedLater) string {
 	return render("agents/question_asked_later", q)
+}
+
+// RenderInternalQuestionEnded is what a waiting ask_user returns when its internal question expired, or ended otherwise,
+// unanswered. scopeOmitted: it was internal only because the call did not say whose decision it is.
+func RenderInternalQuestionEnded(expired, scopeOmitted bool) string {
+	return render("agents/question_internal_ended", struct{ Expired, ScopeOmitted bool }{expired, scopeOmitted})
 }
 
 // RenderSettingUnanswered is what persona_settings returns when its approval card ended without the user's own allow

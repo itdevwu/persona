@@ -178,6 +178,9 @@ func InputCardSourceWithWhy(ix proto.Interaction, outboundVerb, escalated bool, 
 		if src := DecisionClassCardSource(ix.DecisionClass); src != "" {
 			return src
 		}
+		if OwnerAuthLinkQuestion(ix) {
+			return "owner_in_person" // only the owner can open a sign-in link, whatever route the card took
+		}
 		if escalated {
 			return EscalatedCardSource(whyOwner) // its reviewer passed it up: counted as that decision, as an Agent's card is
 		}

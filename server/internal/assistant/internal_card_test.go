@@ -14,6 +14,8 @@ import (
 	"time"
 
 	preparedapproval "github.com/nwverse/persona/server/internal/approval"
+	"github.com/nwverse/persona/server/internal/assistantwire"
+	"github.com/nwverse/persona/server/internal/channel"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -1047,4 +1049,332 @@ func TestInternalReviewerConcurrentStaleRebuildStartsOnce(t *testing.T) {
 			t.Fatalf("worker %d got (%q, %q), want (%q, server)", i, r.to, r.home, want)
 		}
 	}
+}
+
+const unclassifiedAsk = `{%s"wait":%t,"questions":[{"question":"Which region?","options":[{"label":"North"},{"label":"South"}]}]}`
+
+// unclassifiedAskEnv is a manager on Postgres where session asker has a turn that input started, as its node pages it.
+func unclassifiedAskEnv(t *testing.T, input proto.Item) *routeEnv {
+	t.Helper()
+	e := newRouteEnv(t, todoTestDB(t), true)
+	e.f.mu.Lock()
+	e.f.known["bg1"], e.f.known["side1"] = true, true
+	e.f.mu.Unlock()
+	setSettings(t, e.s, func(v *Settings) {
+		v.AgentCardSupervision = "" // the default a fresh install has
+		v.BackgroundSupervisor, v.BackgroundSupervisorMachineID = "bg1", "server"
+	})
+	e.listed("server", []proto.Session{
+		{SessionID: "conv1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "lead1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "bg1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle},
+		{SessionID: "side1", MachineID: "server", Cwd: assistantHome, Assistant: true, Status: proto.StatusIdle}}...)
+	withTurn(t, e, input)
+	return e
+}
+
+// ask calls ask_user from session and gives the card once it is out, with what the call returns when it does.
+func (e *routeEnv) ask(machine, session, args string) (proto.Interaction, <-chan string) {
+	e.t.Helper()
+	got := make(chan string, 1)
+	go func() {
+		text, err := e.s.toolAskUser(e.t.Context(), machine, session, json.RawMessage(args))
+		got <- fmt.Sprint(text, err)
+	}()
+	var ix proto.Interaction
+	waitFor(e.t, "the question is out", func() bool {
+		for _, q := range e.s.pendingQuestions() {
+			if q.SessionID == session {
+				ix = q
+				_, up := e.s.pendingIx(q.ID)
+				return up
+			}
+		}
+		return false
+	})
+	return ix, got
+}
+
+// held reports whether card id waits with a reviewer.
+func (e *routeEnv) held(id string) bool {
+	e.s.fleet.mu.Lock()
+	defer e.s.fleet.mu.Unlock()
+	p := e.s.fleet.interactions[id]
+	return p != nil && p.route != nil
+}
+
+func (e *routeEnv) returned(got <-chan string) string {
+	e.t.Helper()
+	select {
+	case text := <-got:
+		return text
+	case <-time.After(10 * time.Second):
+		e.t.Fatal("the call still holds the turn")
+		return ""
+	}
+}
+
+// A question asked without saying whose decision it is, in a turn the owner started in their own chat, is theirs: it
+// rings once, counted as an owner decision, and stays theirs over a restart.
+func TestUnclassifiedAskInTheOwnersTurnRings(t *testing.T) {
+	for _, asker := range []string{"side1", "conv1", "lead1"} { // a side chat, the main conversation, a leader the owner writes in
+		for _, wait := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/wait=%t", asker, wait), func(t *testing.T) {
+				e := unclassifiedAskEnv(t, ownerInput())
+				ix, got := e.ask("server", asker, fmt.Sprintf(unclassifiedAsk, "", wait))
+				waitFor(t, "it reaches the owner or a reviewer", func() bool {
+					return cardsToday(t, e.s)[cardDecisionOwnerKnows].N == 1 || e.held(ix.ID)
+				})
+				e.settle()
+				if e.pushesOf(ix.ID) != 1 || todayLedgerTally(t, e.s).ByKind[cardCatNone] != 0 || questionOwnerSource(ix) == "" {
+					t.Fatalf("rang %d times, ledger %+v, input %s", e.pushesOf(ix.ID), cardsToday(t, e.s), ix.ToolInput)
+				}
+				if err := e.s.resolve(ix.ID, proto.Resolution{Answers: map[string]string{"Which region?": "North"}}); err != nil {
+					t.Fatal(err)
+				}
+				if text := e.returned(got); wait && !strings.Contains(text, "The user answered:") {
+					t.Fatalf("got %q", text)
+				}
+			})
+		}
+	}
+}
+
+// Anywhere else the same call stays internal and rings nothing, also when the first message of a dispatched, supervised
+// or guest conversation looks typed. The caller is told how it was read, so one the owner has to decide is not lost.
+func TestUnclassifiedAskElsewhereStaysQuietAndSaysSo(t *testing.T) {
+	automatic := func(kind string) proto.Item {
+		return proto.Item{ID: "auto", Role: "user", Kind: proto.KindText, Text: "Check the build", Source: &proto.MessageSource{Kind: kind}}
+	}
+	for _, tc := range []struct {
+		name, machine, asker string
+		input                proto.Item
+		arrange              func(t *testing.T, e *routeEnv)
+	}{
+		{"main woken by supervision", "server", "conv1", automatic(proto.SourceSupervision), nil},
+		{"scheduled run", "server", "side1", automatic(proto.SourcePatrol), nil},
+		{"message from another conversation", "server", "side1", automatic(proto.SourceConversation), nil},
+		{"supervised worker", "mac", "worker-1", ownerInput(), nil},
+		{"supervised lead", "server", "lead1", ownerInput(), func(t *testing.T, e *routeEnv) {
+			todo, err := e.s.createTodo(t.Context(), "Lead the release", "", "conv1", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			e.s.superviseTodo(t.Context(), todo.ID, "conv1", []string{"It is released"}, 30)
+			if err := e.s.linkTodoAgent(t.Context(), todo.ID, "server", "lead1", "Lead", assistantHome, "claude"); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"dispatched worker", "server", "side1", ownerInput(), func(t *testing.T, e *routeEnv) {
+			if err := e.s.custodyStore().PutCustody(t.Context(), db.CustodyRow{ChildMachine: "server", ChildSession: "side1",
+				ParentKind: db.CustodyParentConversation, ParentMachine: "server", ParentSession: "conv1", Origin: "todo", TodoID: "todo_custody"}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"guest", "server", "side1", ownerInput(), func(t *testing.T, e *routeEnv) {
+			if err := e.s.guestSet(t.Context(), "server", "side1", []string{"ask_user"}); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"turn cannot be read", "server", "side1", ownerInput(), func(_ *testing.T, e *routeEnv) {
+			e.f.mu.Lock()
+			e.f.itemsFail = 1 << 20
+			e.f.mu.Unlock()
+		}},
+	} {
+		for _, wait := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/wait=%t", tc.name, wait), func(t *testing.T) {
+				e := unclassifiedAskEnv(t, tc.input)
+				if tc.arrange != nil {
+					tc.arrange(t, e)
+				}
+				ix, got := e.ask(tc.machine, tc.asker, fmt.Sprintf(unclassifiedAsk, "", wait))
+				waitFor(t, "its reviewer holds it", func() bool { return e.held(ix.ID) })
+				e.s.askTick(time.Now().Add(askHoldFor + time.Second)) // and does not answer it
+				text := e.returned(got)
+				e.settle()
+				if tally := todayLedgerTally(t, e.s); e.pushesOf(ix.ID) != 0 || tally.ByKind[cardCatNone] != 0 {
+					t.Fatalf("rang the phone %d times, ledger %+v", e.pushesOf(ix.ID), tally)
+				}
+				if !strings.Contains(text, "did not say whose decision") || !strings.Contains(text, "why_owner") {
+					t.Fatalf("the caller was not told how its question was read: %q", text)
+				}
+				if tc.name != "scheduled run" {
+					return
+				}
+				// What the caller was told to do reaches the owner: one ring, and one card left.
+				if _, err := e.s.toolAskUserWithdraw(t.Context(), tc.machine, tc.asker, json.RawMessage(`{"interaction_id":"`+ix.ID+`","reason":"The owner decides"}`)); err != nil {
+					t.Fatal(err)
+				}
+				again, _ := e.ask(tc.machine, tc.asker, fmt.Sprintf(unclassifiedAsk, `"why_owner":"only_owner_knows",`, false))
+				waitFor(t, "the owner's phone rings", func() bool { return e.pushesOf(again.ID) == 1 })
+				if left := e.s.pendingQuestions(); len(left) != 1 || left[0].ID != again.ID {
+					t.Fatalf("%d questions out, want the owner's alone", len(left))
+				}
+			})
+		}
+	}
+}
+
+// A question marked internal is one in the owner's own turn too, with the answer it always had.
+func TestInternalAskInTheOwnersTurnStaysInternal(t *testing.T) {
+	e := unclassifiedAskEnv(t, ownerInput())
+	ix, got := e.ask("server", "side1", fmt.Sprintf(unclassifiedAsk, `"decision_scope":"internal",`, true))
+	waitFor(t, "its reviewer has it", func() bool { return hasRelayFrom(e.s, "conv1", cardAskUser, "") })
+	e.s.askTick(time.Now().Add(askHoldFor + time.Second))
+	text := e.returned(got)
+	e.settle()
+	if e.pushesOf(ix.ID) != 0 || !strings.Contains(text, "no longer holds this turn") || strings.Contains(text, "why_owner") {
+		t.Fatalf("rang %d times, got %q", e.pushesOf(ix.ID), text)
+	}
+}
+
+// heldRelease is a store that stops a release between keeping the question and changing its card.
+type heldRelease struct {
+	*db.DB
+	reached, resume chan struct{}
+}
+
+func (h *heldRelease) MarkInteractionResumable(ctx context.Context, id string) (bool, error) {
+	ok, err := h.DB.MarkInteractionResumable(ctx, id)
+	close(h.reached)
+	<-h.resume
+	return ok, err
+}
+
+// The owner answers while the question lets go of its turn. Once the answer has claimed the card it goes to the waiting
+// call; the release changes nothing on the card, which the answer reads without the lock (run with -race).
+func TestAnswerDuringReleaseGoesToTheCall(t *testing.T) {
+	st := &heldRelease{DB: todoTestDB(t), reached: make(chan struct{}), resume: make(chan struct{})}
+	e := newRouteEnv(t, st, false)
+	ix, got := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"decision_scope":"internal",`, true))
+	waitFor(t, "its reviewer has it", func() bool { return hasRelayFrom(e.s, "conv1", cardAskUser, "") })
+	claimed, finish := make(chan struct{}), make(chan struct{})
+	e.s.fleetEnded = func(ended proto.Interaction, r *proto.Resolution) {
+		if ended.ID == ix.ID && r != nil {
+			close(claimed)
+			<-finish
+		}
+	}
+	var work sync.WaitGroup
+	work.Go(func() { e.s.askTick(time.Now().Add(askHoldFor + time.Second)) })
+	<-st.reached
+	w := httptest.NewRecorder()
+	work.Go(func() {
+		e.s.fleetHandler(http.NotFoundHandler()).ServeHTTP(w, httptest.NewRequest("POST", "/api/v1/interactions/"+ix.ID+"/resolve", strings.NewReader(`{"answers":{"Which region?":"North"}}`)))
+	})
+	<-claimed
+	e.s.fleet.mu.Lock()
+	card := e.s.fleet.interactions[ix.ID]
+	e.s.fleet.mu.Unlock()
+	close(st.resume)
+	waitFor(t, "the release is over", func() bool {
+		e.s.questions.mu.Lock()
+		defer e.s.questions.mu.Unlock()
+		q := e.s.questions.m[ix.ID]
+		return q == nil || !q.releasing
+	})
+	e.s.fleet.mu.Lock()
+	changed := card != nil && card.ix.Resumable
+	e.s.fleet.mu.Unlock()
+	close(finish)
+	work.Wait()
+	if text := e.returned(got); w.Code != http.StatusOK || changed || !strings.Contains(text, "The user answered:") || !strings.Contains(text, "North") {
+		t.Fatalf("HTTP %d, claimed card changed: %t, the call got %q", w.Code, changed, text)
+	}
+	e.settle()
+	if left := e.s.pendingQuestions(); len(left) != 0 {
+		t.Fatalf("%d questions still out: the answer would be told again", len(left))
+	}
+}
+
+// The call has taken the answer off its channel and not yet dropped the question: a release in between must see that it
+// is answered, or the same answer is told once more as a message.
+func TestAnswerTakenByTheCallIsNotReleased(t *testing.T) {
+	e := newRouteEnv(t, todoTestDB(t), false)
+	ix, got := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"decision_scope":"internal",`, true))
+	waitFor(t, "its reviewer has it", func() bool { return hasRelayFrom(e.s, "conv1", cardAskUser, "") })
+	e.s.questions.mu.Lock()
+	q := e.s.questions.m[ix.ID]
+	taken := &question{ix: q.ix, answer: make(chan proto.Resolution, 1), release: make(chan struct{})}
+	e.s.questions.m[ix.ID] = taken // stands in for the call at the moment between its two steps
+	e.s.questions.mu.Unlock()
+	if _, err := e.s.Action(t.Context(), Action{Op: "answer", InteractionID: ix.ID, Answer: json.RawMessage(`{"answers":{"Which region?":"North"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	<-taken.answer
+	if e.s.releaseAsk(t.Context(), taken) || taken.later {
+		t.Fatal("an answered question let go of its turn: its answer is told twice")
+	}
+	e.s.questions.mu.Lock()
+	e.s.questions.m[ix.ID] = q
+	e.s.questions.mu.Unlock()
+	if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.returned(got)
+}
+
+// A sign-in link is the owner's to open, so an internal question with one rings under that decision on every route, also
+// from a dispatched conversation while Agents' cards come straight to the owner.
+func TestSignInLinkQuestionCountsAsInPerson(t *testing.T) {
+	for _, scope := range []string{agentCardSupervisionOff, agentCardSupervisionAll} {
+		for _, wait := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/wait=%t", scope, wait), func(t *testing.T) {
+				e := newRouteEnv(t, todoTestDB(t), false)
+				setSettings(t, e.s, func(v *Settings) { v.AgentCardSupervision = scope })
+				if err := e.s.custodyStore().PutCustody(t.Context(), db.CustodyRow{ChildMachine: "server", ChildSession: "standalone-agent",
+					ParentKind: db.CustodyParentConversation, ParentMachine: "server", ParentSession: "conv1", Origin: "todo", TodoID: "todo_custody"}); err != nil {
+					t.Fatal(err)
+				}
+				ix, got := e.ask("server", "standalone-agent", fmt.Sprintf(`{"decision_scope":"internal","wait":%t,"questions":[{"question":"Open https://login.example.com/oauth/authorize?client=x and sign in","options":[{"label":"Done"},{"label":"Skip"}]}]}`, wait))
+				waitFor(t, "the push is counted", func() bool { return len(cardsToday(t, e.s)) != 0 })
+				e.settle()
+				if got := cardsToday(t, e.s); e.pushesOf(ix.ID) != 1 || got["owner_in_person"].N != 1 || got[cardAskUser].N != 0 {
+					t.Fatalf("rang %d times, ledger %+v, want one as owner_in_person", e.pushesOf(ix.ID), got)
+				}
+				if err := e.s.resolve(ix.ID, proto.Resolution{Cancel: true}); err != nil {
+					t.Fatal(err)
+				}
+				e.returned(got)
+			})
+		}
+	}
+}
+
+// A mention channel sits in other people's chats. A message there that does not say it is the owner's neither answers a
+// card nor runs a command, as it starts no turn; the owner's own does.
+func TestMentionChannelMessageWithoutOwnerAnswersNoCard(t *testing.T) {
+	e := newRouteEnv(t, todoTestDB(t), false)
+	e.f.answerApp(AppChannels, ChannelsList, func(json.RawMessage) (any, error) {
+		return map[string]any{"channels": []channel.View{{ID: "examplechat", Name: "Example Chat", Kind: channel.KindMention, Source: channel.SourcePlugin,
+			Installed: true, Enabled: true, State: channel.StateConnected, Capabilities: channel.Capabilities{Asks: channel.AsksText}}}}, nil
+	})
+	e.f.answerApp(AppChannels, ChannelsSend, func(json.RawMessage) (any, error) { return map[string]any{}, nil })
+	e.f.answerApp(AppInteractions, assistantwire.InteractionsOwnerAction, func(json.RawMessage) (any, error) { return map[string]any{"ok": true}, nil })
+	ix, _ := e.ask("server", "lead1", fmt.Sprintf(unclassifiedAsk, `"why_owner":"only_owner_knows",`, false))
+	e.s.chans.mu.Lock()
+	e.s.loadChannelStateLocked(t.Context())
+	e.s.chans.st.Asks = append(e.s.chans.st.Asks, channel.NewAsk("examplechat", ix, time.Now()))
+	e.s.chans.mu.Unlock()
+	receive := func(raw string) error {
+		var m channel.Message
+		if err := json.Unmarshal([]byte(raw), &m); err != nil {
+			t.Fatal(err)
+		}
+		_, err := e.s.receiveChannelMessage(t.Context(), threadBindingRef{channel: "examplechat"}, m, "owner-action", nil)
+		return err
+	}
+	for _, text := range []string{"North", "/status"} {
+		if err := receive(`{"id":"m-` + text + `","text":"` + text + `"}`); err == nil {
+			t.Errorf("%q from nobody in particular was taken as the owner's", text)
+		}
+	}
+	if _, up := e.s.pendingIx(ix.ID); !up {
+		t.Fatal("a message that does not say it is the owner's answered the owner's card")
+	}
+	if err := receive(`{"id":"m-owner","owner":true,"text":"North"}`); err != nil {
+		t.Fatal(err)
+	}
+	e.noticeWith("lead1", "North")
 }

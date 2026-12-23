@@ -31,7 +31,8 @@
           "enum": [
             "internal",
             "owner"
-          ]
+          ],
+          "description": "Omitted: owner in a turn they started, else internal"
         },
         "why_owner": {
           "type": "string",
@@ -41,8 +42,7 @@
             "only_owner_knows",
             "visible_to_others",
             "irreversible"
-          ],
-          "description": "Owner reason"
+          ]
         },
         "owner_action": {
           "type": "string",
@@ -52,8 +52,7 @@
             "second_factor",
             "experience_check",
             "spending"
-          ],
-          "description": "Owner action; no credentials"
+          ]
         },
         "prior_decision": {
           "type": "string",

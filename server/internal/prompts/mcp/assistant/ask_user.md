@@ -10,17 +10,16 @@
     },
     "decision_scope": {
       "type": "string",
-      "enum": ["internal", "owner"]
+      "enum": ["internal", "owner"],
+      "description": "Omitted: owner in a turn they started, else internal"
     },
     "why_owner": {
       "type": "string",
-      "enum": ["priority", "acceptance", "only_owner_knows", "visible_to_others", "irreversible"]{{if not .Sota}},
-      "description": "Owner reason"{{end}}
+      "enum": ["priority", "acceptance", "only_owner_knows", "visible_to_others", "irreversible"]
     },
     "owner_action": {
       "type": "string",
-      "enum": ["personal_unlock", "login", "second_factor", "experience_check", "spending"]{{if not .Sota}},
-      "description": "Owner action; no credentials"{{end}}
+      "enum": ["personal_unlock", "login", "second_factor", "experience_check", "spending"]
     },
     "prior_decision": {
       "type": "string"{{if not .Sota}},

@@ -1,0 +1,1 @@
+The internal question {{if .Expired}}expired{{else}}ended{{end}} without a supervisor answer. Nothing was authorized; ask again if still needed{{if .ScopeOmitted}}, with why_owner or owner_action if only the owner can decide it{{end}}.

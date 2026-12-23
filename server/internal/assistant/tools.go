@@ -2081,6 +2081,7 @@ var askUserWait = 2 * time.Hour
 type question struct {
 	ix          proto.Interaction
 	answer      chan proto.Resolution
+	answered    bool // under questions.mu: its end was handed to answer, whether or not the call has taken it yet
 	sourceFacts string
 	// userSpoke is set (under questions.mu) when the question was withdrawn because the user wrote in the conversation.
 	userSpoke bool
@@ -2152,6 +2153,9 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	if a.DecisionScope == "internal" && s.justMeNow(machine, sessionID) {
 		return "", errors.New("cannot route an internal ask_user during a private (Just me) turn: decide execution details yourself or supply why_owner/owner_action for an owner decision")
 	}
+	if a.ScopeOmitted && s.asksInOwnerTurn(ctx, machine, sessionID) {
+		a = askvalidation.ForOwner(a)
+	}
 	args, expires, err := askvalidation.StoredInput(args, a, deadline, now, askUserWait)
 	if err != nil {
 		return "", err
@@ -2189,8 +2193,14 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 			return "", err
 		}
 	}
+	asked := prompts.QuestionAskedLater{ID: ix.ID, Internal: cardpolicy.InternalQuestion(ix), Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}
+	asked.ScopeOmitted = asked.Internal && a.ScopeOmitted // the caller is told how it was read, and can say otherwise
 	if a.Wait != nil && !*a.Wait {
-		return s.askLaterStart(ctx, ix)
+		text, err := s.askLaterStart(ctx, ix)
+		if err == nil && asked.ScopeOmitted {
+			text = prompts.RenderQuestionAskedLater(asked)
+		}
+		return text, err
 	}
 	r, err := s.ask(ctx, ix)
 	if errors.Is(err, errUserSpoke) {
@@ -2200,8 +2210,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 		return askUserWithdrawnResult(ix.ID, r.Reason), nil
 	}
 	if errors.Is(err, errReleased) { // a message waits for the conversation, or nobody reviewed it: the card stays up, unwaited (ask_release.go)
-		return prompts.RenderQuestionReleased(prompts.QuestionAskedLater{ID: ix.ID, Internal: cardpolicy.InternalQuestion(ix),
-			Until: ix.ExpiresAt.In(s.location(ctx)).Format("01-02 15:04")}), nil
+		return prompts.RenderQuestionReleased(asked), nil
 	}
 	if err != nil {
 		return "", err
@@ -2213,7 +2222,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 		return prompts.RenderQuestionCancelled(), nil
 	}
 	if s.askExpiredResolution(ix, r) && questionOwnerSource(ix) == "" {
-		return "The internal question expired without a supervisor answer. Nothing was authorized; ask again if still needed.", nil
+		return prompts.RenderInternalQuestionEnded(true, asked.ScopeOmitted), nil
 	}
 	if s.askExpiredResolution(ix, r) { // nobody answered in time: it waits as a to-do (ask_todo.go)
 		t, err := s.askExpired(context.WithoutCancel(ctx), ix)
@@ -2224,7 +2233,7 @@ func (s *Service) toolAskUser(ctx context.Context, machine, sessionID string, ar
 	}
 	if r.Dismiss || len(r.Answers) == 0 {
 		if questionOwnerSource(ix) == "" {
-			return "The internal question ended without a supervisor answer. Nothing was authorized; ask again if still needed.", nil
+			return prompts.RenderInternalQuestionEnded(false, asked.ScopeOmitted), nil
 		}
 		return "The user did not answer (dismissed or timed out). Don't go ahead with what you asked about; say what is waiting for them.", nil
 	}
@@ -2320,12 +2329,21 @@ func (s *Service) withdrawWaitingCards(session string) {
 		// The card is on the phone through the interaction queue, which hands the dismissal back to the question; before
 		// it got there (or with no queue) the question is handed the dismissal directly.
 		if err := s.resolve(q.ix.ID, r); err != nil {
-			select {
-			case q.answer <- r:
-			default:
-			}
+			s.questions.mu.Lock()
+			q.handLocked(r)
+			s.questions.mu.Unlock()
 		}
 	}
+}
+
+// handLocked hands the waiting call its end r; false when it has one already. Under questions.mu.
+func (q *question) handLocked(r proto.Resolution) bool {
+	if q.answered || q.answer == nil {
+		return false
+	}
+	q.answered = true
+	q.answer <- r // one slot, and this is the only send
+	return true
 }
 
 // pendingQuestions are the questions out to the user, oldest first: the ones a call waits on, and the ones asked
@@ -2417,13 +2435,7 @@ func (s *Service) Action(ctx context.Context, a Action) (ActionResult, error) {
 	// its turn takes to do so (ask_release.go): the answer goes to the call or is told as a message, never lost between.
 	s.questions.mu.Lock()
 	if !q.later {
-		delivered := false
-		select {
-		case q.answer <- r:
-			delivered = true
-		default: // answered already
-		}
-		if delivered && q.ix.ToolName == "ask_user" && !q.withdrawn {
+		if q.handLocked(r) && q.ix.ToolName == "ask_user" && !q.withdrawn {
 			status := endStatus(r)
 			if s.askExpiredResolution(q.ix, r) {
 				status = "expired"

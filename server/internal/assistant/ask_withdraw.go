@@ -65,7 +65,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 			s.questions.mu.Unlock()
 			return "", err
 		}
-		if out, ended := approvaldurable.EndedAskQuestionResult(id, q.withdrawn, q.withdrawnReason, q.userSpoke, !q.later && len(q.answer) > 0); ended {
+		if out, ended := approvaldurable.EndedAskQuestionResult(id, q.withdrawn, q.withdrawnReason, q.userSpoke, !q.later && q.answered); ended {
 			s.questions.mu.Unlock()
 			return out, nil
 		}
@@ -87,10 +87,7 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 			func(cancelRes proto.Resolution) {
 				s.questions.mu.Lock()
 				if !later {
-					select {
-					case q.answer <- cancelRes:
-					default:
-					}
+					q.handLocked(cancelRes)
 				} else {
 					s.questions.cards.End(ix.ID, true, time.Now())
 					delete(s.questions.m, ix.ID)
@@ -125,19 +122,17 @@ func (s *Service) toolAskUserWithdraw(ctx context.Context, machine, self string,
 func (s *Service) deliverWithdrawnQuestion(q *question, ix proto.Interaction, cancelRes proto.Resolution, reason string, record, revertOnFull bool) bool {
 	s.questions.mu.Lock()
 	defer s.questions.mu.Unlock()
-	select {
-	case q.answer <- cancelRes:
+	if q.handLocked(cancelRes) {
 		if record {
 			s.autopull.ObserveCard(ix, "cancelled", proto.Resolution{Dismiss: true, Reason: proto.DismissedWithdrawn})
 			s.questions.recordTerminalLocked(ix, "cancelled", reason)
 		}
 		return true
-	default:
-		if revertOnFull {
-			q.withdrawn, q.withdrawnReason = false, ""
-		}
-		return false
 	}
+	if revertOnFull {
+		q.withdrawn, q.withdrawnReason = false, ""
+	}
+	return false
 }
 
 func (s *Service) withdrawOneShotMessageSend(ctx context.Context, machine, self string, qIx proto.Interaction, q *question, reason string) (string, error) {
@@ -146,7 +141,7 @@ func (s *Service) withdrawOneShotMessageSend(ctx context.Context, machine, self 
 		func() (string, string) {
 			s.questions.mu.Lock()
 			defer s.questions.mu.Unlock()
-			st, prev := approvaldurable.ClassifyOneShotClaim(s.questions.m[qIx.ID] == q, q.withdrawn, q.withdrawnReason, len(q.answer) > 0)
+			st, prev := approvaldurable.ClassifyOneShotClaim(s.questions.m[qIx.ID] == q, q.withdrawn, q.withdrawnReason, q.answered)
 			if st == "claimed" {
 				q.withdrawn, q.withdrawnReason = true, reason
 			}
