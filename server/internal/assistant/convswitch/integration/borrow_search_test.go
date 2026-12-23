@@ -90,6 +90,37 @@ func (h *longTurnHub) DeviceCall(ctx context.Context, p assistant.DeviceCall) (j
 	return h.handoffTestHub.DeviceCall(ctx, p)
 }
 
+// logUntilDone is t.Logf while the test runs: a service can log a moment after its Run ended.
+func logUntilDone(t *testing.T) func(string, ...any) {
+	var mu sync.Mutex
+	done := false
+	t.Cleanup(func() { mu.Lock(); defer mu.Unlock(); done = true })
+	return func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if !done {
+			t.Logf(format, args...)
+		}
+	}
+}
+
+// askToSwitch asks for a switch of the conversation chat, again while the answer is to try again: a service that has
+// just started may hold the conversation's row for a moment.
+func askToSwitch(ctx context.Context, t *testing.T, svc *assistant.Service, body string) {
+	t.Helper()
+	for {
+		w := httptest.NewRecorder()
+		svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations/chat/switch", strings.NewReader(body)))
+		if w.Code == http.StatusOK {
+			return
+		}
+		if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), `"code":"busy"`) || ctx.Err() != nil {
+			t.Fatalf("switch: %d %s", w.Code, w.Body)
+		}
+		<-time.After(50 * time.Millisecond)
+	}
+}
+
 // A search that never answers costs a switch seconds, never the switch or the first message: the new engine is told
 // that something is missing, and gets none of what could not be checked.
 func TestASwitchGoesOnWhenTheBorrowSearchHangs(t *testing.T) {
@@ -122,19 +153,14 @@ func TestASwitchGoesOnWhenTheBorrowSearchHangs(t *testing.T) {
 		stored = "gen-1"
 	}
 	store := &hangingSearch{DB: d}
-	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}, Logf: t.Logf})
+	svc := assistant.New(assistant.Options{Hub: hub, Store: func() assistant.Store { return store }, Modules: []modapi.Module{}, Logf: logUntilDone(t)})
 	stopped := make(chan struct{})
 	runCtx, stop := context.WithCancel(ctx)
 	go func() { defer close(stopped); svc.Run(runCtx) }()
 	defer func() { stop(); <-stopped }()
 
 	began := time.Now()
-	w := httptest.NewRecorder()
-	svc.ServeHTTP(w, httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/assistant/conversations/chat/switch",
-		strings.NewReader(`{"operation_id":"move","expected_epoch":1,"source_machine_id":"server","machine_id":"server","launcher":"claude"}`)))
-	if w.Code != http.StatusOK {
-		t.Fatalf("switch: %d %s", w.Code, w.Body)
-	}
+	askToSwitch(ctx, t, svc, `{"operation_id":"move","expected_epoch":1,"source_machine_id":"server","machine_id":"server","launcher":"claude"}`)
 	must(svc.Call(ctx, "server", assistant.DeviceSessionSend, map[string]any{"session_id": "chat", "text": "the first message", "client_msg_id": "m1"}, nil))
 	until := func(what string, ok func() bool) {
 		t.Helper()
