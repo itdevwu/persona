@@ -23,9 +23,18 @@ prerequisite's page lists it under `blocks`), and "Release check", waiting for a
 item type. The gate routes (GET / POST /api/v1/tasks/{id}/gates, POST …/gates/{gid}/satisfy, DELETE …/gates/{gid}) change
 them until /mock/reset. =before answers as a hub before #26743: no titles on the wait or the gates, no `blocks`, an extra
 container task the assistant had to make for the link, and "Release check" left out of the list (Personal To-dos, off,
-was its home)."""
+was its home).
+
+MOCK_CORE_TASKS_MANY=<n> (with MOCK_CORE_TASKS=1) adds n made-up tasks and answers the list as the hub pages it: `limit` 1-200
+(50 by default) with `next_cursor`, newest `updated_at` first, each page with a weak ETag (304 for it) and the list's
+`X-Persona-Tasks-Revision`. GET /mock/core-tasks-churn?n=20&ms=4000 touches one of them each round and pushes `todos`, as
+a running task's reports do; GET /mock/core-tasks-mark touches one and pushes once, answering when; GET
+/mock/core-tasks-reads[?log=1][&reset=1] counts the list reads (full pages, 304s, later pages; log: each first page's time)."""
 import copy
+import hashlib
+import json
 import os
+import time
 import re
 import threading
 from datetime import datetime, timedelta, timezone
@@ -36,6 +45,10 @@ ANSWER = os.environ.get("MOCK_CORE_TASKS_ANSWER", "")
 SEARCH = os.environ.get("MOCK_CORE_TASKS_SEARCH", "") != "off"
 REFUSE = os.environ.get("MOCK_CORE_TASKS_SEARCH", "") == "refuse"
 BLOCKERS = os.environ.get("MOCK_TASK_BLOCKERS", "")
+MANY = int(os.environ.get("MOCK_CORE_TASKS_MANY", "0") or 0)
+READS = {"pages": 0, "not_modified": 0, "later_pages": 0}
+# When each first page was asked for (epoch seconds), for /mock/core-tasks-reads?log=1.
+FIRST_PAGES = []
 BEFORE = BLOCKERS == "before"
 PREP, REPORT, CHAIN, RELEASE = "todo_demo_prep", "todo_demo_report", "todo_demo_chain", "todo_demo_release"
 TITLES = {PREP: "Organize the test data", REPORT: "Generate the report", CHAIN: "Prep → report chain (prerequisite container)",
@@ -197,6 +210,101 @@ def _tasks():
     return out
 
 
+_BULK = []
+
+
+def _bulk():
+    """MOCK_CORE_TASKS_MANY's tasks, made once: open, idle or working, a few minutes apart."""
+    if MANY and not _BULK:
+        for i in range(MANY):
+            t = {"id": "task_bulk_%04d" % i, "manager": "assistant", "title": "Bulk task %04d: tidy the module %d" % (i, i % 37),
+                 "phase": "working" if i % 9 == 0 else "idle", "updated_at": _at(0.1 * (i + 1))}
+            if t["phase"] == "idle" and MODE != "old":
+                t["idle"] = {"reason": "not_started"}
+            _BULK.append(t)
+    return _BULK
+
+
+def _tag(value):
+    return 'W/"' + hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:24] + '"'
+
+
+def _paged_list(h, req, shown, counts):
+    """The list as the hub pages it (MOCK_CORE_TASKS_MANY): newest first, `limit` 1-200, an offset cursor, a weak ETag per
+    page (304 for it) and the whole list's revision in X-Persona-Tasks-Revision."""
+    rows = sorted(shown, key=lambda t: (t["updated_at"], t["id"]), reverse=True)
+    try:
+        limit = max(1, min(200, int((req.query.get("limit") or ["50"])[0])))
+    except ValueError:
+        limit = 50
+    cursor = (req.query.get("cursor") or [""])[0]
+    start = int(cursor[1:]) if cursor.startswith("o") and cursor[1:].isdigit() else 0
+    page = rows[start:start + limit]
+    answer = {"tasks": page, "counts": counts}
+    if start + limit < len(rows):
+        answer["next_cursor"] = "o%d" % (start + limit)
+    revision = _tag([(t["id"], t["updated_at"]) for t in rows])
+    tag = _tag(answer)
+    headers = {"X-Persona-Tasks-Revision": revision, "ETag": tag}
+    if "owner_rows" in ((req.query.get("include") or [""])[0]).split(","):
+        headers["X-Persona-Tasks-Owner-Rows"] = "1"
+    if cursor:
+        READS["later_pages"] += 1
+    else:
+        FIRST_PAGES.append(time.time())
+        del FIRST_PAGES[:-500]
+    if any(v.strip() == tag for raw in (h.headers.get_all("If-None-Match") or []) for v in raw.split(",")):
+        READS["not_modified"] += 1
+        h.send_response(304)
+        for k, v in headers.items():
+            h.send_header(k, v)
+        h.end_headers()
+        return
+    READS["pages"] += 1
+    h.send_json(answer, headers=headers)
+
+
+def _churn(h, req, hub):
+    def number(name, default):
+        try:
+            return int((req.query.get(name) or [default])[0])
+        except ValueError:
+            return int(default)
+
+    rounds, ms = number("n", "20"), number("ms", "4000")
+
+    def run():
+        for i in range(rounds):
+            rows = _bulk()
+            if rows:
+                rows[i % len(rows)]["updated_at"] = _at(0)
+            hub.push_todos()
+            time.sleep(ms / 1000)
+
+    threading.Thread(target=run, daemon=True).start()
+    h.send_json({"rounds": rounds, "ms": ms})
+
+
+def _mark(h, hub):
+    """One task touched and `todos` pushed now: what an Agent starting on the owner's Start does. Answers the push's time."""
+    rows = _bulk()
+    if rows:
+        rows[-1]["updated_at"] = _at(0)
+    at = time.time()
+    hub.push_todos()
+    h.send_json({"pushed_at": at})
+
+
+def _reads(h, req):
+    out = dict(READS)
+    if (req.query.get("log") or ["0"])[0] == "1":
+        out["first_pages"] = list(FIRST_PAGES)
+    h.send_json(out)
+    if (req.query.get("reset") or ["0"])[0] == "1":
+        READS.update(pages=0, not_modified=0, later_pages=0)
+        FIRST_PAGES.clear()
+
+
 def _gates():
     if not GATES:
         GATES[REPORT] = [{"id": "blk_demo_prep", "kind": "todo_done", "target": PREP, "state": "active", "edge_epoch": 1,
@@ -343,6 +451,9 @@ def register(d):
            "the waiting task's ask and decisions in the to-do ledger (#24893); MOCK_CORE_TASKS_ANSWER=pending|refused: how answering it ends; "
            "MOCK_CORE_TASKS_SEARCH=off: no tasks_search_v1, the list ignores q; =refuse: listed, but q answers 409 (#24893); "
            "MOCK_TASK_BLOCKERS=1: a task blocked by another, with titles, and a waiting one; =before: as a hub before #26743")
+    d.help("MOCK_CORE_TASKS_MANY=<n> with MOCK_CORE_TASKS=1: n more tasks, the list paged as the hub pages it (limit up to 200, "
+           "next_cursor, a weak ETag per page, X-Persona-Tasks-Revision); GET /mock/core-tasks-churn?n=&ms= touches one each "
+           "round and pushes todos; GET /mock/core-tasks-reads[?reset=1] counts the list reads")
     d.help("MOCK_CORE_TASKS_REVIEW=1 with MOCK_TASK_BLOCKERS=1 and MOCK_TURN_CHANGES=1: report links, "
            "in-memory workspace reclaim and /mock/core-tasks-review request log")
     # The route exists in both modes: with Core Tasks off it emulates a hub
@@ -405,6 +516,11 @@ def register(d):
             shown = [t for t in shown if words in t["title"].lower() or words in NOTES.lower()]
         # Mirror the Core contract: include=owner_rows is honored and marked so the Web backbone accepts the
         # projection instead of falling back to the legacy /todos ledger.
+        if MANY:
+            bulk = [t for t in _bulk() if f in ("", "active") or f == "needs_you" and t["phase"] == "needs_you"]
+            if SEARCH and words:
+                bulk = [t for t in bulk if words in t["title"].lower()]
+            return _paged_list(h, req, shown + bulk, counts(rows + _bulk()))
         include = (req.query.get("include") or [""])[0]
         headers = {"X-Persona-Tasks-Owner-Rows": "1"} if "owner_rows" in include.split(",") else None
         h.send_json({"tasks": shown, "counts": counts(rows)}, headers=headers)
@@ -531,3 +647,7 @@ def register(d):
             lambda h, req: h.send_json({"id": req.match["id"], "manager": "assistant", "events": []}))
     d.route("GET", r"/api/v1/tasks/(?P<id>[^/?]+)", detail)
     d.route("GET", r"/api/v1/tasks", task_list)
+    if MANY:
+        d.route("GET", "/mock/core-tasks-churn", lambda h, req: _churn(h, req, d.hub))
+        d.route("GET", "/mock/core-tasks-mark", lambda h, req: _mark(h, d.hub))
+        d.route("GET", "/mock/core-tasks-reads", _reads)

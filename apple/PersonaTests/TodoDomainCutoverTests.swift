@@ -44,7 +44,7 @@ struct TodoDomainCutoverTests {
     }
 
     private func pushedStore(counts: DomainCallCounts) -> TodoStore {
-        let pushes = TodoStore.Pushes(gap: .zero, maxGap: .zero, hiddenWait: .zero, revisionListed: { true },
+        let pushes = TodoStore.Pushes(cooldown: .zero, hiddenWait: .zero, revisionListed: { true },
                                       shown: { true },
                                       revision: { _, _ in
                                           counts.revisions += 1

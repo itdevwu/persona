@@ -346,9 +346,10 @@ final class TasksStore {
                 viewStore.receive(item, group: group)
             }
         }
-        // As a `todos` push: spaced, and only when the hub's revision moved (`TodoStore.pushed`).
+        // As a `todos` push: spaced, and only when the hub's revision moved (`TodoStore.pushed`). A plan waiting for the
+        // owner's Start reads at once: its tasks' rows are what the owner is about to look at.
         if item.kind == .plan || item.kind == .task || item.kind == .receipt || item.kind == .review || item.kind == .report {
-            todoStore.pushed()
+            todoStore.pushed(now: item.kind == .plan && item.plan?.isPendingStart == true)
         }
         if item.kind == .task, let id = item.ref, todoStore.byID[id] == nil {
             todoStore.ensureTodo(id, writeSeq: item.todoWriteSeq)
