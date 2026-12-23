@@ -15,6 +15,9 @@ import (
 // WaitSummary makes the one bounded summary call: it never waits out a pause or retries, and it stops waiting
 // at timeout even when run does not honour its context.
 func WaitSummary(ctx context.Context, timeout time.Duration, run func(context.Context) (assistantwire.ModelCompleteResult, error)) (assistantwire.ModelCompleteResult, error) {
+	if err := ctx.Err(); err != nil { // given up already: the model is not asked
+		return assistantwire.ModelCompleteResult{}, err
+	}
 	call, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	type answer struct {

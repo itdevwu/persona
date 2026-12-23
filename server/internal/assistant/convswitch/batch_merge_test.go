@@ -282,3 +282,33 @@ func TestBatchSettlesInThePassAfterAdmission(t *testing.T) {
 		t.Fatalf("the caller continues from %+v, the store holds %+v", state, saved)
 	}
 }
+
+// A summary written after its switch went on is told on the receipt, though the item is settled by then.
+func TestALateSummaryIsToldOnASettledItem(t *testing.T) {
+	ctx := t.Context()
+	base := platformtest.NewBase(t)
+	c := New(fakeHost{base})
+	batch := queuedBatch("a", "one", "two")
+	for i := range batch.Items {
+		batch.Items[i].Outcome, batch.Items[i].Phase = Switched, "accepted"
+	}
+	var state ConversationSwitchState
+	submit(t, c, &state, batch)
+	cancel := queuedBatch("cancel", "one", "three")
+	cancel.Items[0].Cancel, cancel.Items[0].OperationID = true, "a-one"
+	submit(t, c, &state, cancel)
+	c.RecordLateSummary(ctx, "server", "one", "a-one", proto.HandoffSummaryModel, "")
+	c.RecordLateSummary(ctx, "server", "one", "a-one", proto.HandoffSummaryNone, "a manager that came second")
+	c.RecordLateSummary(ctx, "server", "three", "cancel-three", proto.HandoffSummaryNone, "the model is paused")
+	state, _, err := c.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := state.batch("a").Items
+	if items[0].SummarySource != proto.HandoffSummaryModel || items[0].SummaryFallback != "" || items[0].Outcome != Switched || items[0].Version != 0 || items[1].SummarySource != "" {
+		t.Fatalf("settled items: %+v", items)
+	}
+	if others := state.batch("cancel").Items; others[0].SummarySource != "" || others[1].SummaryFallback != "the model is paused" || others[1].Version != 1 {
+		t.Fatalf("a cancellation, and an item under way: %+v", others)
+	}
+}

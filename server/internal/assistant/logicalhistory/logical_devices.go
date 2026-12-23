@@ -14,6 +14,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/histguard"
 	"github.com/nwverse/persona/server/internal/assistant/logicalrow"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/supervisequeue"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/bus"
@@ -46,7 +47,12 @@ type LogicalDeviceState struct {
 	watches    map[[2]string]json.RawMessage
 	// handoffs holds back, for a while, a handoff for the defaults that failed (follow_handoff.go).
 	handoffs convswitch.FollowHandoffs
+	// summaries are the ones being written for switches that went on without them.
+	summaries segmentrotate.LateSummaries
 }
+
+// LateSummaries is the book of the summaries being written for switches that went on without them.
+func (c *Component) LateSummaries() *segmentrotate.LateSummaries { return &c.logical.summaries }
 
 // FollowHandoffs is the shared follow-handoff book the root follow path passes to the switch planner.
 func (c *Component) FollowHandoffs() *convswitch.FollowHandoffs { return &c.logical.handoffs }

@@ -23,7 +23,8 @@ const deliveryLockWait = 500 * time.Millisecond
 // lockConversationRootForDelivery takes the conversation's row for a drain's claim or receipt, waiting up to
 // deliveryLockWait for a short holder. It runs first in the transaction, so the transaction's own NOWAIT locks on that
 // row that follow succeed at once; it restores the transaction's lock_timeout, so every other lock keeps its rule. Only
-// ClaimConversationInput and ResolveClaimedConversationDelivery call it: every other path keeps NOWAIT.
+// ClaimConversationInput, ResolveClaimedConversationDelivery and SettleOwedSummary, which tries again by itself, call it:
+// every other path keeps NOWAIT.
 func lockConversationRootForDelivery(ctx context.Context, tx pgx.Tx, machine, session string) error {
 	var was string
 	if err := tx.QueryRow(ctx, `SELECT current_setting('lock_timeout')`).Scan(&was); err != nil {
@@ -151,8 +152,7 @@ func (d *DB) ResolveHistoricalConversationDelivery(ctx context.Context, machine,
 // Only the original idle-accepted activation's handoff was carried by this
 // historical input. A future rollback must not attach that old handoff again.
 func consumeHistoricalInputHandoff(ctx context.Context, tx pgx.Tx, machine, session string, input ConversationInput) error {
-	_, err := tx.Exec(ctx, `UPDATE conversation_switches SET handoff=NULL WHERE logical_machine=$1 AND logical_session=$2 AND phase='accepted' AND target_segment=$3 AND expected_epoch+1=$4`, machine, session, input.DispatchSegment, input.DispatchEpoch)
-	return err
+	return spendHandoffTx(ctx, tx, machine, session, input.DispatchSegment, input.DispatchEpoch-1)
 }
 
 type ConversationInputResolution struct {
@@ -223,8 +223,7 @@ func (d *DB) ResolveConversationInputManually(ctx context.Context, machine, sess
 				return err
 			}
 			if p.Action == "accepted" {
-				_, err = tx.Exec(ctx, `UPDATE conversation_switches SET handoff=NULL WHERE logical_machine=$1 AND logical_session=$2 AND phase='accepted' AND target_segment=$3`, machine, session, p.Input.DispatchSegment)
-				return err
+				return spendHandoffTx(ctx, tx, machine, session, p.Input.DispatchSegment, -1)
 			}
 		}
 		return nil

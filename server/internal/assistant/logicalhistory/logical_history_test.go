@@ -434,11 +434,10 @@ func TestAHandoffLeavesOutABorrowedTurn(t *testing.T) {
 			}
 			for way, window := range map[string]int{"transcript": 0, "summary input": 1} {
 				var draft prompts.SegmentHandoff
-				if _, _, err := segmentrotate.NewHistory(page.Items, true, page.BorrowSkipped, "").Carry(t.Context(), &draft, window, time.Minute, func(_ context.Context, input string) (assistantwire.ModelCompleteResult, error) {
-					draft.Text = input
-					return assistantwire.ModelCompleteResult{Text: "a summary"}, nil
-				}); err != nil {
-					t.Fatal(err)
+				_, due := segmentrotate.NewHistory(page.Items, true, page.BorrowSkipped, "").Carry(&draft, window)
+				if due != nil {
+					input, _ := json.Marshal(due)
+					draft.Text = string(input)
 				}
 				if !draft.Partial {
 					t.Errorf("%s does not say that something was left out", way)

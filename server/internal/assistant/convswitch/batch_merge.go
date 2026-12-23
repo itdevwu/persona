@@ -349,6 +349,33 @@ func (c *Component) SummaryTarget(ctx context.Context, machine, id, operation st
 	return itemStep{}
 }
 
+// RecordLateSummary is RecordSummary for a summary written after its switch went on, when the item may be settled. A
+// settled item keeps its version: a restore the owner is being asked about has seen it, and has no step to lose. What
+// was told first stays: a second try for the same summary comes too late.
+func (c *Component) RecordLateSummary(ctx context.Context, machine, id, operation string, source proto.HandoffSummarySource, fallback string) {
+	var state ConversationSwitchState
+	err := c.update(ctx, &state, func(current *ConversationSwitchState) (changed bool, _ error) {
+		for b := range current.Batches {
+			for i := range current.Batches[b].Items {
+				item := &current.Batches[b].Items[i]
+				if item.Cancel || item.OperationID != operation || item.Machine != machine || item.ConversationID != id ||
+					item.SummarySource != "" || item.SummaryFallback != "" {
+					continue
+				}
+				item.SummarySource, item.SummaryFallback = source, fallback
+				if item.pending() {
+					item.Version++
+				}
+				changed = true
+			}
+		}
+		return changed, nil
+	})
+	if err != nil {
+		c.host.Logf("conversations_switch %s: record summary metadata: %v", operation, err)
+	}
+}
+
 // RecordSummary cannot attach a late summary to a newer or settled step.
 func (c *Component) RecordSummary(ctx context.Context, target itemStep, source proto.HandoffSummarySource, fallback string) {
 	if target.operation == "" || source == "" && fallback == "" {

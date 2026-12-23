@@ -12,7 +12,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/supervisionrole"
 	"github.com/nwverse/persona/server/internal/assistant/supervisors/supervisionstore"
 	"github.com/nwverse/persona/server/internal/assistantwire"
-	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
 	"github.com/nwverse/persona/server/internal/proto"
 )
@@ -86,7 +85,6 @@ type WritePort interface {
 	AdvanceLogicalSwitch(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation, clear *DirectionClearIntent) error
 	AfterLogicalSwitchCancel(ctx context.Context, st ports.LogicalSwitchStore, machine, id string)
 	ExpireLogicalSwitch(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation, now time.Time) bool
-	LogicalSwitchTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment) (int, error)
 	LogicalSwitchRejectedNotice(ctx context.Context, c *db.LogicalConversation, op *db.ConversationSwitch, reason string)
 	HistoryWake()
 	HistorySignal(machine, event string, raw json.RawMessage)

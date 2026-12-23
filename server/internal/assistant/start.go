@@ -27,6 +27,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/larkxdm"
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/requestrole"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/sessionauth"
 	assistantsettings "github.com/nwverse/persona/server/internal/assistant/settings"
 	"github.com/nwverse/persona/server/internal/assistant/sharedelegation"
@@ -993,6 +994,8 @@ type mainHandoff struct {
 	OpenTodos         string                     `json:"open_todos,omitempty"`
 	WorkflowProtocols string                     `json:"workflow_protocols,omitempty"`
 	Partial           bool                       `json:"partial,omitempty"`
+	SummaryDue        *segmentrotate.SummaryDue  `json:"summary_due,omitempty"` // Summary is still being written
+	Late              bool                       `json:"late,omitempty"`        // Summary comes after the session's first message
 	Recent            []struct {
 		Role string `json:"role"`
 		Text string `json:"text"`

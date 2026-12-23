@@ -10338,7 +10338,8 @@ read-only and creates no batch, operation or confirmation. Execution returns a
 batch ID, read-only `settled` (`true` when no item is `ready`, `queued` or `switching`) with an optional status `note`,
 and per-item before/target images, expected epochs, operation IDs, outcomes and read-only `phase` (projected from the
 underlying switch operation or `"accepted"`/`"rejected"` for synchronously settled non-preview items; plus optional
-`summary_source` and `summary_fallback` on handoff items once handoff preparation finishes). `ready`, `queued`, `switching`,
+`summary_source` and `summary_fallback` on handoff items once it is known how the summary ended, which can be after the
+item is `switched`). `ready`, `queued`, `switching`,
 `switched` and `refused` distinguish the plan and its progress. `GET /api/v1/assistant/conversation-switches/{batch}`
 reconciles and reads the durable batch. A batch has at most 50 items; items are independent: one refusal does not roll back the others.
 The MCP tool `conversations_switch` exposes the same operation with the caller's conversation-space isolation and one

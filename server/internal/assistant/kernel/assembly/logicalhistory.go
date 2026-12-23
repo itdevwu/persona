@@ -97,7 +97,6 @@ type logicalHistoryPorts struct {
 	AdvanceLogicalSwitch        func(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation, clear *logicalhistory.DirectionClearIntent) error
 	AfterLogicalSwitchCancel    func(ctx context.Context, st ports.LogicalSwitchStore, machine, id string)
 	ExpireLogicalSwitch         func(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation, now time.Time) bool
-	LogicalSwitchTail           func(ctx context.Context, c *db.LogicalConversation, source logwire.Segment) (int, error)
 	LogicalSwitchRejectedNotice func(ctx context.Context, c *db.LogicalConversation, op *db.ConversationSwitch, reason string)
 	HistoryWake                 func()
 	HistorySignal               func(machine, event string, raw json.RawMessage)
@@ -374,10 +373,6 @@ func (h logicalHistoryHost) AfterLogicalSwitchCancel(ctx context.Context, st por
 
 func (h logicalHistoryHost) ExpireLogicalSwitch(ctx context.Context, st ports.LogicalSwitchStore, c *db.LogicalConversation, now time.Time) bool {
 	return h.logicalHistoryPorts.ExpireLogicalSwitch(ctx, st, c, now)
-}
-
-func (h logicalHistoryHost) LogicalSwitchTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment) (int, error) {
-	return h.logicalHistoryPorts.LogicalSwitchTail(ctx, c, source)
 }
 
 func (h logicalHistoryHost) LogicalSwitchRejectedNotice(ctx context.Context, c *db.LogicalConversation, op *db.ConversationSwitch, reason string) {

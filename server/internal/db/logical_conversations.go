@@ -897,7 +897,8 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 	var source, target, phase string
 	var expected int64
 	var startClaimed bool
-	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch,start_claimed FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 FOR UPDATE`, machine, session, operation).Scan(&source, &target, &phase, &expected, &startClaimed); err != nil {
+	var handoff []byte
+	if err := tx.QueryRow(ctx, `SELECT source_segment,coalesce(target_segment,''),phase,expected_epoch,start_claimed,handoff FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3 FOR UPDATE`, machine, session, operation).Scan(&source, &target, &phase, &expected, &startClaimed, &handoff); err != nil {
 		return err
 	}
 	if settlement.preparationOnly && (epoch != expected || phase != "preparing" && phase != "in_doubt") {
@@ -956,7 +957,12 @@ func resolveConversationSwitch(ctx context.Context, tx pgx.Tx, machine, session,
 			}
 		}
 	}
-	_, err := tx.Exec(ctx, `UPDATE conversation_switches SET phase=$4,error=$5,handoff=CASE WHEN $4 IN ('accepted','rejected') AND NOT $6::boolean THEN NULL ELSE handoff END,updated_at=now() WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation, outcome, reason, settlement.keepHandoff)
+	if outcome == "accepted" && !settlement.keepHandoff {
+		handoff = owedHandoff(handoff)
+	} else if outcome == "rejected" && !settlement.keepHandoff {
+		handoff = nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE conversation_switches SET phase=$4,error=$5,handoff=$6,updated_at=now() WHERE logical_machine=$1 AND logical_session=$2 AND operation_id=$3`, machine, session, operation, outcome, reason, handoff)
 	return err
 }
 
@@ -1445,7 +1451,11 @@ func resolveConversationDeliveryTx(ctx context.Context, tx pgx.Tx, machine, sess
 	}
 	if outcome == "accepted" {
 		// The input carried the handoff an idle acceptance kept (drainLogicalInput attaches it): it is used up.
-		if _, err := tx.Exec(ctx, `UPDATE conversation_switches SET handoff=NULL WHERE logical_machine=$1 AND logical_session=$2 AND phase='accepted' AND handoff IS NOT NULL AND target_segment=(SELECT dispatch_segment FROM conversation_inputs WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3)`, machine, session, id); err != nil {
+		var segment string
+		if err := tx.QueryRow(ctx, `SELECT dispatch_segment FROM conversation_inputs WHERE logical_machine=$1 AND logical_session=$2 AND client_msg_id=$3`, machine, session, id).Scan(&segment); err != nil {
+			return err
+		}
+		if err := spendHandoffTx(ctx, tx, machine, session, segment, -1); err != nil {
 			return err
 		}
 	}
@@ -1531,11 +1541,12 @@ func (d *DB) PutConversationHandoff(ctx context.Context, machine, session, opera
 }
 
 // ConversationPendingHandoff is the handoff an idle acceptance kept for segment, the conversation's active one: the
-// next input the conversation is sent carries it, and its acceptance discards it (#14488). Nil when there is none.
+// next input the conversation is sent carries it, and its acceptance discards it (#14488). Nil when there is none, and
+// while there is only a summary still to be written (conversation_owed_summary.go).
 func (d *DB) ConversationPendingHandoff(ctx context.Context, machine, session, segment string) (json.RawMessage, error) {
 	var raw []byte
 	err := d.pool.QueryRow(ctx, `SELECT handoff FROM conversation_switches WHERE logical_machine=$1 AND logical_session=$2 AND target_segment=$3 AND phase='accepted' AND handoff IS NOT NULL ORDER BY updated_at DESC LIMIT 1`, machine, session, segment).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && onlyOwed(raw) {
 		return nil, nil
 	}
 	return json.RawMessage(raw), err

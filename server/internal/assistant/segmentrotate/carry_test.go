@@ -44,13 +44,17 @@ func carry(t *testing.T, items []proto.Item, previous string, window int) carrie
 func carryOf(t *testing.T, items []proto.Item, whole bool, previous string, window int) carried {
 	t.Helper()
 	out := carried{draft: prompts.SegmentHandoff{FromLauncher: "old", Recent: []prompts.HandoffTurn{{Role: "user", Text: "recent"}}}}
-	var err error
-	out.source, out.fallback, err = NewHistory(items, whole, false, previous).Carry(t.Context(), &out.draft, window, time.Minute, func(_ context.Context, input string) (assistantwire.ModelCompleteResult, error) {
-		out.inputs = append(out.inputs, input)
-		return assistantwire.ModelCompleteResult{Text: "a new summary"}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
+	source, due := NewHistory(items, whole, false, previous).Carry(&out.draft, window)
+	out.source = source
+	if due != nil {
+		var err error
+		out.source, out.fallback, err = due.Write(t.Context(), &out.draft, time.Minute, func(_ context.Context, input string) (assistantwire.ModelCompleteResult, error) {
+			out.inputs = append(out.inputs, input)
+			return assistantwire.ModelCompleteResult{Text: "a new summary"}, nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 	return out
 }

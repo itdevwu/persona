@@ -564,7 +564,7 @@ func (s *Component) ActivateDirectionClear(ctx context.Context, st LogicalSwitch
 	if !ok || !active {
 		return db.ErrConversationEpoch
 	}
-	end, err := s.w.LogicalSwitchTail(histguard.WithLiveRead(ctx), c, a)
+	end, err := s.SwitchTail(histguard.WithLiveRead(ctx), c, a)
 	if err != nil {
 		return err
 	}

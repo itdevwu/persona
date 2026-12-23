@@ -22,7 +22,6 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/reconcile"
 	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/settings"
-	"github.com/nwverse/persona/server/internal/assistant/undeliveredbg"
 	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/conversationlog/logwire"
 	"github.com/nwverse/persona/server/internal/db"
@@ -588,6 +587,11 @@ func (s *Service) logicalSweep(ctx context.Context) {
 	if !ok {
 		return
 	}
+	if run, ok := s.lateSummary(); ok && !s.hello(ctx).Assistant.Standby {
+		if err := s.logicalHistory().LateSummaries().Recover(s.runCtx(), run); err != nil {
+			s.logf("assistant: summaries still to be written: %v", err) // the next sweep tries again
+		}
+	}
 	rows, err := convswitch.SweepRows(ctx, st)
 	if err != nil {
 		return
@@ -988,7 +992,9 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 				if s.settings(ctx).workGuideOn() {
 					h.WorkflowProtocols = segmentrotate.FormatWorkflowProtocols([]string{segmentrotate.DefaultWorkGuideProtocolSummary(string(s.lang(ctx)))})
 				}
-				handoff, err = json.Marshal(boundLogicalHandoff(h))
+				if handoff, err = json.Marshal(boundLogicalHandoff(h)); err == nil {
+					handoff, err = segmentrotate.FitStored(handoff)
+				}
 				if err != nil {
 					return err
 				}
@@ -1000,8 +1006,11 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 				s.convswitch().RecordSummary(ctx, summaryTarget, source, fallback)
 			}
 		}
+		if run, ok := s.lateSummary(); ok {
+			s.logicalHistory().LateSummaries().Start(s.runCtx(), run, db.OwedSummary{MachineID: c.MachineID, SessionID: c.SessionID, OperationID: op.OperationID, CreatedAt: op.CreatedAt, Handoff: handoff})
+		}
 		timing.Step("carry", time.Now())
-		timing.Size("handoff", len(handoff))
+		timing.Handoff(handoff)
 		method := "assistant.segment.receipt"
 		instructions := make(map[string]any)
 		// notes: the preparation's move of a leader's notes block (direction_notes.go, #31715). The target is a new
@@ -1040,7 +1049,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 				method = "assistant.segment.prepare"
 			}
 		}
-		params := map[string]any{"operation_id": logicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode}
+		params := map[string]any{"operation_id": logicalhistory.LogicalNodeOperation(c, op.OperationID), "launcher": p.Launcher, "model": p.Model, "effort": p.Effort, "permission_mode": p.PermissionMode}
 		s.withSwitchExec(ctx, params, p)
 		if err := s.fingerprintSegmentTurn(ctx, params); err != nil {
 			s.logf("[%s] %s: prepared segment's model: %v", c.MachineID, short(c.SessionID), err)
@@ -1140,7 +1149,7 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 		var tailSeq int
 		if p.AllowOfflineSource {
 			tailSeq = p.MachineFallback.TailSeq
-		} else if tailSeq, err = s.logicalSwitchTail(ctx, c, source); err != nil {
+		} else if tailSeq, err = s.logicalHistory().SwitchTail(ctx, c, source); err != nil {
 			return err
 		}
 		var prepared logwire.Segment
@@ -1249,29 +1258,6 @@ func (s *Service) advanceLogicalSwitch(ctx context.Context, st logicalhistory.Lo
 	return s.drainLogicalInput(ctx, st, c)
 }
 
-// logicalSwitchTail asks for a proven physical end. A reserved empty session can lack a transcript.
-func (s *Service) logicalSwitchTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment) (int, error) {
-	var tail historyPage
-	var tailSeq int
-	err := s.logicalHistory().PhysicalCall(ctx, source.MachineID, DeviceSessionItems, map[string]any{"session_id": source.SessionID, "limit": 1, "lazy_images": true}, &tail)
-	if err == nil && tail.ToSeq != nil && !tail.MoreAfter {
-		tailSeq = *tail.ToSeq
-	} else if s.isZeroTurnEmptyTail(ctx, c, source, tail, err) {
-		tailSeq = 0
-	} else if err != nil {
-		return 0, err
-	} else {
-		return 0, logicalRefusal(ctx, "missing_generation")
-	}
-	return tailSeq, nil
-}
-
-func (s *Service) isZeroTurnEmptyTail(ctx context.Context, c *db.LogicalConversation, source logwire.Segment, tail historyPage, err error) bool {
-	emptyPage := err == nil && (tail.ToSeq == nil || *tail.ToSeq == 0) && len(tail.Items) == 0
-	missingTranscript := err != nil && logicalhistory.IsMissingTranscriptErr(err)
-	return (emptyPage || missingTranscript) && s.logicalHistory().IsZeroTurnPreparedSegment(ctx, c, source)
-}
-
 func (s *Service) beginZeroTurnRecoverySwitch(ctx context.Context, st logicalhistory.LogicalConversationStore, c *db.LogicalConversation, active logwire.Segment) (*db.LogicalConversation, error) {
 	launcher := active.Launcher
 	if launcher == "" {
@@ -1346,6 +1332,17 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 	pending, err := st.ConversationInputPending(ctx, c.MachineID, c.SessionID)
 	if err != nil || !pending {
 		return err
+	}
+	if waited, err := s.logicalHistory().LateSummaries().Wait(ctx, segmentrotate.NewRef(c.MachineID, c.SessionID), func() (json.RawMessage, error) {
+		return conversationInputHandoff(ctx, st, c, a.ID)
+	}); err != nil {
+		return err
+	} else if waited {
+		next, err := st.LogicalConversation(ctx, c.MachineID, c.SessionID) // it may have moved on meanwhile
+		if err != nil || next == nil {
+			return err
+		}
+		return s.drainLogicalInput(ctx, st, next)
 	}
 	vanishedActiveTarget := c.Switch != nil && c.Switch.Phase == "active" && s.logicalHistory().IsVanishedZeroTurnSegment(ctx, c, a)
 	delivery, ok := st.(logicalhistory.LogicalDeliveryStore)
@@ -1529,7 +1526,7 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 	if c.Switch != nil && !errors.Is(sendErr, errStandalonePermissionStale) {
 		operation = c.Switch.OperationID
 	}
-	startupRefused := outcome == "rejected" && logicalStartupRefused(sendErr)
+	startupRefused := outcome == "rejected" && logicalhistory.StartupRefused(sendErr)
 	if startupRefused {
 		outcome = db.ConversationDeliveryStartupRefused
 	}
@@ -1562,23 +1559,6 @@ func (s *Service) drainLogicalInput(ctx context.Context, st logicalhistory.Logic
 		return nil
 	}
 	return sendErr
-}
-
-// logicalStartupRefused requires both a startup refusal code and explicit non-delivery.
-func logicalStartupRefused(err error) bool {
-	if nodeDelivered(err) != "none" {
-		return false
-	}
-	code, _ := relayErrCode(err)
-	switch code {
-	case assistantwire.CodeAssistantStartFailed, assistantwire.CodeCodexWriterBusy, proto.CodeClaudeMissing, proto.CodeLauncherMissing:
-		return true
-	case assistantwire.CodeConversationBusy:
-		reason := undeliveredbg.ErrReason(err)
-		return reason == "runner_still_running" || reason == "runner_retire_timeout"
-	default:
-		return false
-	}
 }
 
 // Prepare, direct sends and queued sends share the public conversation's process
@@ -1632,12 +1612,8 @@ func renderLogicalHandoff(language string, h mainHandoff, text string) string {
 		Language: language, FromLauncher: h.FromLauncher, FromModel: h.FromModel,
 		Previous: prompts.EngineHandoffTranscript{Engine: h.FromEngine, Session: h.NativeSessionID, Path: h.TranscriptPath},
 		Summary:  h.Summary, Recent: turns, OpenTodos: h.OpenTodos, WorkflowProtocols: h.WorkflowProtocols, Partial: h.Partial, Text: text,
-		Transcript: h.SummarySource == proto.HandoffSummaryTranscript,
+		Transcript: h.SummarySource == proto.HandoffSummaryTranscript, Late: h.Late,
 	})
-}
-
-func logicalHandoffExecution(row proto.Session, c *db.LogicalConversation, items []proto.Item) (string, string) {
-	return logicalhistory.HandoffExecution(row, c, items)
 }
 
 // appendTrailingToolTurns appends bounded text-only completed tool outputs from the tail of history
@@ -1761,7 +1737,7 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 		return h, err
 	}
 	row, _ := s.session(ctx, c.MachineID, c.SessionID)
-	h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, nil)
+	h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, nil)
 	previousSummary, clipped := segmentrotate.BoundSummary(h.Summary)
 	h.Summary, h.Partial = "", h.Partial || clipped
 	addTailTools := func() {
@@ -1803,15 +1779,17 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	whole := !page.Partial && (page.HasMore == nil || !*page.HasMore)
 	history := segmentrotate.NewHistory(page.Items, whole, page.BorrowSkipped, previousSummary)
 	if h.FromLauncher == "" || h.FromModel == "" {
-		h.FromLauncher, h.FromModel = logicalHandoffExecution(row, c, page.Items)
+		h.FromLauncher, h.FromModel = logicalhistory.HandoffExecution(row, c, page.Items)
 	}
 	draft := prompts.SegmentHandoff{FromLauncher: h.FromLauncher, FromModel: h.FromModel, Partial: h.Partial}
 	timing.Step("read", time.Now())
-	source, fallback, err := history.Carry(ctx, &draft, s.models().ContextWindow(ctx, p.Execution()), logicalSummaryTimeout, func(ctx context.Context, input string) (assistantwire.ModelCompleteResult, error) {
-		return s.models().HandoffSummary(ctx, answerLanguage(s.hello(ctx).Locale), input)
-	})
-	if err != nil {
-		return h, err
+	source, due := history.Carry(&draft, s.models().ContextWindow(ctx, p.Execution()))
+	fallback := ""
+	if _, ok := s.lateSummary(); due != nil && (p.WholeSummary || p.AutoFreshSegment || !ok) {
+		if source, fallback, err = due.Write(ctx, &draft, logicalSummaryTimeout, s.writeHandoffSummary); err != nil {
+			return h, err
+		}
+		due = nil
 	}
 	h.Summary, h.SummarySource, h.SummaryFallback, h.Partial = draft.Summary, source, fallback, draft.Partial
 	if source == proto.HandoffSummaryTranscript {
@@ -1822,7 +1800,27 @@ func (s *Service) logicalSwitchHandoff(ctx context.Context, st logicalhistory.Lo
 	if fallback != "" {
 		s.logf("assistant: conversation handoff for %s/%s continues without a new summary: %s", c.MachineID, short(c.SessionID), fallback)
 	}
-	return boundLogicalHandoff(h), nil
+	h = boundLogicalHandoff(h)
+	if due != nil {
+		h.SummaryDue, h.Partial = due.Without(p.OperationID, h.Partial)
+		h.SummarySource = "" // known once it is written
+	}
+	return h, nil
+}
+
+// lateSummary writes the summary of a switch that went on without it (segmentrotate.LateSummaries); false when the
+// store cannot hold one back.
+func (s *Service) lateSummary() (segmentrotate.LateSummaryRun, bool) {
+	st, ok := s.store().(segmentrotate.LateSummaryStore)
+	return segmentrotate.NewLateSummaryRun(st, logicalSummaryTimeout, s.writeHandoffSummary, func(ctx context.Context, o db.OwedSummary, summary string, source proto.HandoffSummarySource, fallback string) {
+		s.convswitch().RecordLateSummary(ctx, o.MachineID, o.SessionID, o.OperationID, source, fallback)
+		s.logf("assistant: summary of switch %s of %s/%s ended %s after the request: source=%s bytes=%d %s", o.OperationID, o.MachineID, short(o.SessionID), time.Since(o.CreatedAt).Round(time.Millisecond), source, len(summary), fallback)
+		s.segmentTodos(ctx, o.SessionID, o.MachineID, summary) // audits what the summary claims
+	}, s.logf), ok
+}
+
+func (s *Service) writeHandoffSummary(ctx context.Context, input string) (assistantwire.ModelCompleteResult, error) {
+	return s.models().HandoffSummary(ctx, answerLanguage(s.hello(ctx).Locale), input)
 }
 
 func boundLogicalHandoff(h mainHandoff, keepSourcePartial ...bool) mainHandoff {
@@ -1852,11 +1850,6 @@ func boundLogicalHandoff(h mainHandoff, keepSourcePartial ...bool) mainHandoff {
 // switch never waits on the knowledge-processing model past it, while giving large histories enough room to finish.
 // A variable so tests can shorten it.
 var logicalSummaryTimeout = 60 * time.Second
-
-// Node receipts are scoped by logical identity as well as the public operation ID.
-func logicalNodeOperation(c *db.LogicalConversation, operation string) string {
-	return logicalhistory.LogicalNodeOperation(c, operation)
-}
 
 // specSwitchRequest is p with its spec and alias (projectSpec) on its target computer: a switch that names a runtime
 // or a channel runs that spec, one that names only a launcher the spec it stands for. A switch to a launcher no

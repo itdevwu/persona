@@ -856,7 +856,7 @@ func TestZeroTurnPreparedEmptyGenerationNeedsExplicitStateAndNoDelivery(t *testi
 			}
 			if tc.want {
 				zero := 0
-				if !rig.s.isZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil) {
+				if !rig.s.logicalHistory().IsZeroTurnEmptyTail(ctx, c, active, historyPage{History: page.History, ToSeq: &zero}, nil) {
 					t.Fatal("empty generation page refused despite prepared proof")
 				}
 			}

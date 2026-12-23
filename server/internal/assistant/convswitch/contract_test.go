@@ -96,3 +96,23 @@ func TestLogicalSwitchCarry(t *testing.T) {
 		t.Fatal("persisted an invalid carry mode")
 	}
 }
+
+// An automatic rotation and a backup that goes on by itself take over only with their summary: nobody waits for the one,
+// and the other's first message is Persona's own. Whoever asks for a switch is not made to wait for it.
+func TestWhichSwitchesTakeOverWithTheirWholeSummary(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		batch ConversationSwitchBatch
+		want  bool
+	}{
+		{"asked for", ConversationSwitchBatch{}, false},
+		{"a first message elsewhere", ConversationSwitchBatch{FirstTurn: true}, false},
+		{"a rotation", ConversationSwitchBatch{AutoFresh: &ConversationSwitchAutoFresh{}}, true},
+		{"a backup", ConversationSwitchBatch{FirstTurn: true, Fallback: &ConversationSwitchFallback{}}, true},
+		{"back from a backup", ConversationSwitchBatch{FirstTurn: true, RestoreOf: "a"}, false},
+	} {
+		if got := (ConversationSwitchItem{}).conditional(&tc.batch, SwitchSnapshot{}, models.ExecDecl{}).Handoff().WholeSummary; got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
+		}
+	}
+}

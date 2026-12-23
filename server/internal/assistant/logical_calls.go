@@ -17,6 +17,7 @@ import (
 	"github.com/nwverse/persona/server/internal/assistant/models"
 	"github.com/nwverse/persona/server/internal/assistant/modruntime"
 	"github.com/nwverse/persona/server/internal/assistant/ports"
+	"github.com/nwverse/persona/server/internal/assistant/segmentrotate"
 	"github.com/nwverse/persona/server/internal/assistant/swarmboard"
 	"github.com/nwverse/persona/server/internal/assistant/task/taskapp/roundbind"
 	"github.com/nwverse/persona/server/internal/assistant/turnresume"
@@ -377,7 +378,8 @@ func (s *Service) logicalCall(ctx context.Context, machine, method string, raw j
 				if err != nil {
 					return err
 				}
-				needsQueue = len(handoff) > 0
+				text, _ := p["text"].(string)
+				needsQueue = len(handoff) > 0 && !segmentrotate.HoldsBack(handoff, text)
 			}
 			if client == "" && needsQueue {
 				if _, external := ctx.Value(logicalTransportKey{}).(devicewire.NodeCall); external {
@@ -974,7 +976,6 @@ func (s *Service) logicalHistory() *logicalhistory.Component {
 		AdvanceLogicalSwitch:        s.advanceLogicalSwitch,
 		AfterLogicalSwitchCancel:    s.afterLogicalSwitchCancel,
 		ExpireLogicalSwitch:         s.expireLogicalSwitch,
-		LogicalSwitchTail:           s.logicalSwitchTail,
 		LogicalSwitchRejectedNotice: s.logicalSwitchRejectedNotice,
 		HistoryWake:                 s.historyWake,
 		HistorySignal:               s.historySignal,

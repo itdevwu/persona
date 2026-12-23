@@ -2,14 +2,11 @@ package segmentrotate
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"maps"
 	"slices"
 	"strings"
-	"time"
 
-	"github.com/nwverse/persona/server/internal/assistantwire"
 	"github.com/nwverse/persona/server/internal/lazyre"
 	"github.com/nwverse/persona/server/internal/prompts"
 	"github.com/nwverse/persona/server/internal/proto"
@@ -185,35 +182,30 @@ func masked(summary string, recent []prompts.HandoffTurn) bool {
 // Carry fills h's summary for a switch whose source engine left none of its own. A short conversation goes as it is
 // (HandoffSummaryTranscript) and no model is asked. That takes all of it: a history that does not reach its start, or
 // that follows an earlier summary, does not qualify. A longer one, or one too big for the target model's window
-// (tokens, 0 unknown), gets a new summary from run, whose input is JSON. Both read the same turns, so neither passes
-// on what the other leaves out.
-func (s History) Carry(ctx context.Context, h *prompts.SegmentHandoff, window int, timeout time.Duration,
-	run func(ctx context.Context, input string) (assistantwire.ModelCompleteResult, error)) (proto.HandoffSummarySource, string, error) {
+// (tokens, 0 unknown), is due a new summary; until that is written h has the earlier one, and h.Partial says whether
+// some history is missing even from the new one. Both read the same turns, so neither passes on what the other leaves
+// out.
+func (s History) Carry(h *prompts.SegmentHandoff, window int) (proto.HandoffSummarySource, *SummaryDue) {
 	turns, partial := SummaryTurns(s.items, summaryInputMaxBytes)
 	h.Partial = h.Partial || partial || s.skipped || !s.whole
 	if len(turns) == 0 { // nothing new to summarize
 		h.Summary = s.previous
 		if s.previous == "" {
-			return proto.HandoffSummaryNone, "", nil
+			return proto.HandoffSummaryNone, nil
 		}
-		return proto.HandoffSummaryPrevious, "", nil
+		return proto.HandoffSummaryPrevious, nil
 	}
 	if text, ok := carriedTranscript(turns, window); ok && s.whole && s.previous == "" {
 		h.Summary, h.Transcript, h.Recent = text, true, nil // the transcript ends with the recent turns
 		h.Partial = h.Partial || slices.ContainsFunc(s.items, func(it proto.Item) bool { return it.Kind == proto.KindImage })
-		return proto.HandoffSummaryTranscript, "", nil
+		return proto.HandoffSummaryTranscript, nil
 	}
-	payload := map[string]any{"previous_summary": s.previous, "history": turns}
-	if h.FromLauncher != "" || h.FromModel != "" {
-		payload["previous_execution"] = map[string]string{"launcher": h.FromLauncher, "model": h.FromModel}
+	due := newSummaryDue(s.previous, h.FromLauncher, h.FromModel, turns)
+	h.Summary = s.previous
+	if s.previous == "" {
+		return proto.HandoffSummaryNone, due
 	}
-	input, err := json.Marshal(payload)
-	if err != nil {
-		return proto.HandoffSummaryNone, "", err
-	}
-	return Summarize(ctx, h, timeout, s.previous, func(ctx context.Context) (assistantwire.ModelCompleteResult, error) {
-		return run(ctx, string(input))
-	})
+	return proto.HandoffSummaryPrevious, due
 }
 
 // carriedTranscript is turns as the handoff carries them, one record a line. It is false when they do not fit

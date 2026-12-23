@@ -1496,6 +1496,7 @@ type SegmentHandoff struct {
 	Partial           bool
 	Transcript        bool // Summary is the conversation itself, one HandoffTurn.Record a line
 	Masked            bool // some of a tool's data was masked as a credential
+	Late              bool // Summary was not ready for the session's first message and comes with a later one
 }
 
 func RenderSegmentHandoff(h SegmentHandoff) string { return render("assistant/segment_handoff", h) }

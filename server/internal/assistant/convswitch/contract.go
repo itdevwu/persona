@@ -135,6 +135,7 @@ type ConditionalSwitch struct {
 type switchAuthorization struct {
 	target                          models.ConversationExecution
 	listed, reset, fresh, autoFresh bool
+	goesOnAlone                     bool // the target takes the first message from Persona, not from a person
 	offline                         *ConversationSwitchMachineFallback
 }
 
@@ -148,7 +149,7 @@ func (item ConversationSwitchItem) conditional(batch *ConversationSwitchBatch, s
 		before: item.Before, automaticReturn: batch.FirstTurn && batch.RestoreOf != "",
 		candidate: decl.NormalExecution(target),
 		authorization: switchAuthorization{target: target, listed: item.ListedPick, reset: item.ResetPick,
-			fresh: item.FreshSegment, autoFresh: batch.AutoFresh != nil, offline: batch.MachineFallback},
+			fresh: item.FreshSegment, autoFresh: batch.AutoFresh != nil, offline: batch.MachineFallback, goesOnAlone: batch.Fallback != nil},
 	}
 }
 
@@ -234,7 +235,8 @@ func (q ConditionalSwitch) Handoff() LogicalSwitchRequest {
 	}
 	return LogicalSwitchRequest{ExpectedPickRevision: revision, OperationID: q.key.id, ExpectedEpoch: q.key.epoch, MachineID: t.Machine,
 		Runtime: t.Runtime, Channel: t.Channel, Launcher: t.Launcher, Model: t.Model, Effort: t.Effort, PermissionMode: t.PermissionMode,
-		AllowOfflineSource: a.offline != nil, MachineFallback: a.offline, AutoFreshSegment: a.autoFresh}
+		AllowOfflineSource: a.offline != nil, MachineFallback: a.offline, AutoFreshSegment: a.autoFresh,
+		WholeSummary: a.autoFresh || a.goesOnAlone}
 }
 
 // Receipt is a projection of one operation, never its stored request or private handoff.

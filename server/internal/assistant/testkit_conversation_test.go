@@ -1152,7 +1152,7 @@ func conversationSwitchTestPreparations(r *conversationSwitchTestRig) []map[stri
 
 func conversationSwitchTestPreparationFor(t *testing.T, r *conversationSwitchTestRig, item conversationSwitchTestItem) map[string]any {
 	t.Helper()
-	operation := logicalNodeOperation(&db.LogicalConversation{MachineID: item.Machine, SessionID: item.ConversationID}, item.OperationID)
+	operation := logicalhistory.LogicalNodeOperation(&db.LogicalConversation{MachineID: item.Machine, SessionID: item.ConversationID}, item.OperationID)
 	var found []map[string]any
 	for _, p := range conversationSwitchTestPreparations(r) {
 		if p["operation_id"] == operation {

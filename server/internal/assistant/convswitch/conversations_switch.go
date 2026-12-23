@@ -244,6 +244,9 @@ type LogicalSwitchRequest struct {
 	// FollowsDefault: a handoff of a conversation that follows the defaults onto their other kind of agent
 	// (follow_handoff.go). Manager-owned: the target segment then gets no model of its own.
 	FollowsDefault bool `json:"follows_default,omitempty"`
+	// WholeSummary: the switch takes over only once its summary is written, however long that takes: an automatic
+	// rotation, which nobody waits for, or a backup that goes on with stopped work by itself. Manager-owned.
+	WholeSummary bool `json:"whole_summary,omitempty"`
 }
 
 // NeedsFreshSegmentExecution reports whether a fresh_segment request relies on server-first resolution

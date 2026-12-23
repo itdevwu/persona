@@ -4033,7 +4033,7 @@ summary, each capped at 24 KiB of valid UTF-8 through the shared `textfmt.Handof
 one, `segmentrotate.History.Carry` chooses from the conversation's turns. A short conversation is carried as it is: its
 turns go in the summary's place and no model is asked, provided the history was read back to its start, there is no
 earlier summary, the turns fit the 24 KiB whole, and they take at most a quarter of the target model's context window
-when that is known (a token is at least one byte, so bytes are compared). Otherwise it makes one call to the
+when that is known (a token is at least one byte, so bytes are compared). Otherwise a new summary is due: one call to the
 knowledge-processing model within `logicalSummaryTimeout` (60 seconds). Both read the same turns, from
 `logicalhistory.HandoffPage`: it leaves out a turn that holds a private space's one-time borrow, and the handoff is
 marked partial then. Only the main conversation borrows. When its page begins
@@ -4049,11 +4049,29 @@ message. A turn is one JSON record on a line of its own (`prompts.HandoffTurn.Re
 every line, and only the server sets a record's role: `user` is the owner's own message, `relayed` one that another
 conversation, a schedule or a program sent (`segmentrotate.HandoffRole`), `tool_use` and `tool_result` a tool's data.
 
+The switch goes on while that summary is written (`segmentrotate.LateSummaries`, at most four at a time), and it goes
+with one message only:
+
+- The first message waits for the summary its own handoff owes, but no longer than 8 seconds from the switch request
+  (`FirstMessageWait`). In time, it is part of the handoff. Otherwise the message goes with the recent turns, marked
+  partial.
+- A summary that comes later goes with the next message, which says so (`SegmentHandoff.Late`). A slash command goes
+  without it, and the message after it takes it.
+- The handoff keeps what the summary is written from (`summary_due`, the oldest turns left out when it would not fit)
+  until it is in or cannot be had, so a restarted manager writes it again. Accepting the first message leaves only that
+  part and where the previous session is. `SettleOwedSummary` puts the summary in when no message is on its way
+  (`db/conversation_owed_summary.go`).
+- A switch that is rejected or cancelled drops it, and so does a later switch once it is accepted: that one read the whole
+  conversation again. A summary nothing owes any more is given up within seconds.
+- A switch marked `whole_summary` takes over only with its summary: an automatic rotation, which nobody waits for, and a
+  usage-limit backup, whose first message is Persona's own continuation.
+
 When the model is paused, not set up, fails, returns nothing or does not answer in time, the switch goes
-on at once with the recent turns, the earlier summary if any, and the handoff marked partial, so the new session is told
+on with the recent turns, the earlier summary if any, and the handoff marked partial, so the new session is told
 some history is missing. Handoff batch items expose optional `summary_source` (`runtime`, `persisted`, `transcript`, `model`,
 `previous`, or `none`) and `summary_fallback` (non-empty when fallback degradation occurred) once handoff preparation
-completes (`transcript` for a conversation carried as it is). Each activation logs one line with how long each step took
+completes (`transcript` for a conversation carried as it is). While a summary is still being written both are empty; they
+are filled in when it ends, also on an item that is done by then. Each activation logs one line with how long each step took
 and the handoff's size, never its content. Waiting out a paused model used to keep switches
 `preparing` for hours while their conversations refused every message. The summary prompt names open or in-flight work,
 unresolved decisions or waits, tool evidence and key file references. Before the handoff is persisted or rendered, `boundLogicalHandoff` and `renderLogicalHandoff` strip any nested or
@@ -4142,7 +4160,7 @@ input that rollback requeues keeps its payload until the restored source accepts
 it. Ambiguous deliveries retain their content for positive-receipt reconciliation.
 Terminal switch records discard their handoff summary, except the one an idle
 acceptance keeps until the conversation's next input is accepted, or a later
-switch is. Deleting the logical chat
+switch is, and what a summary still being written needs. Deleting the logical chat
 cascades to receipts, segments, inputs and switch context. Physical device aliases
 are locked together during first adoption, preventing concurrent managers from
 creating two logical roots for the same physical chat.
